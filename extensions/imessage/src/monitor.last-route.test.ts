@@ -49,6 +49,7 @@ import {
   setCachedIMessagePrivateApiStatus,
 } from "./private-api-status.js";
 import type { probeIMessagePrivateApi } from "./probe.js";
+import { getIMessageRuntime } from "./runtime.js";
 import { installIMessageConfiguredBindingRegistryForTest } from "./test-support/configured-binding.js";
 import { installIMessageStateRuntimeForTest } from "./test-support/runtime.js";
 
@@ -341,7 +342,17 @@ describe("iMessage monitor last-route updates", () => {
     });
   });
 
-  function createIMessageWatchClient(params: WatchClientParams = {}) {
+  function currentIngress() {
+    const ingress = vi.mocked(createIMessageDurableIngress).mock.results.at(-1);
+    if (ingress?.type !== "return") {
+      throw new Error("Expected the iMessage ingress owner");
+    }
+    return ingress.value;
+  }
+
+  function createIMessageWatchClient(
+    params: WatchClientParams & { closeDuringDispatch?: boolean } = {},
+  ) {
     let onNotification:
       | NonNullable<NonNullable<Parameters<typeof createIMessageRpcClient>[0]>["onNotification"]>
       | undefined;
@@ -367,13 +378,12 @@ describe("iMessage monitor last-route updates", () => {
             notify(message);
           }
         }
+        if (params.closeDuringDispatch) {
+          return;
+        }
         // Close only after admission and dispatch have settled. Suppressed and
         // held messages can be idle without producing a reply.
-        const ingress = vi.mocked(createIMessageDurableIngress).mock.results.at(-1);
-        if (ingress?.type !== "return") {
-          throw new Error("Expected the iMessage ingress owner");
-        }
-        await ingress.value.waitForIdle();
+        await currentIngress().waitForIdle();
         params.afterNotify?.();
       }),
       stop: vi.fn(async () => {}),
@@ -416,6 +426,114 @@ describe("iMessage monitor last-route updates", () => {
       runtime: params.runtime ?? { error: vi.fn(), exit: vi.fn(), log: vi.fn() },
     });
   }
+
+  async function closeDuringDispatch(signal: AbortSignal, release: () => void) {
+    const watching = runIMessageMonitor();
+    try {
+      await withinTest(watching, signal);
+    } finally {
+      release();
+      await watching;
+    }
+  }
+
+  it.for(["dispatch", "dispatchPriority"] as const)(
+    "keeps an unanchored message pending if the watch closes during %s lookup",
+    async (lane, { signal }) => {
+      const text = lane === "dispatchPriority" ? "/approve" : "hello";
+      const { notification } = createAnchorlessDirectPair(102, text, false);
+      const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      createIMessageWatchClient({
+        closeDuringDispatch: true,
+        requests: {
+          "watch.subscribe": { subscription: 1 },
+          "chats.list": async () => {
+            entered.resolve();
+            await release.promise;
+            return { chats: [] };
+          },
+        },
+        onClose: async (notify) => {
+          const owner = vi.mocked(createIMessageDurableIngress).mock.calls.at(-1)?.[0];
+          if (!owner) {
+            throw new Error("Expected the iMessage ingress callbacks");
+          }
+          const dispatch = vi.spyOn(owner, lane);
+          notify(notification);
+          await withinTest(entered.promise, signal);
+          const current = dispatch.mock.calls.at(-1)?.[1];
+          if (!current || current.abortSignal.aborted) {
+            throw new Error("Expected a live ingress claim during chat lookup");
+          }
+          current.abortSignal.addEventListener("abort", () => release.resolve(), { once: true });
+        },
+      });
+      await closeDuringDispatch(signal, () => release.resolve());
+      expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+      expect(await queue.listClaims()).toEqual([]);
+      expect(await queue.listPending({ limit: "all" })).toMatchObject([
+        { id: notification.guid, attempts: 0 },
+      ]);
+    },
+  );
+
+  it.for(["returns", "throws"] as const)(
+    "replays an unadopted GUID once when cancelled dispatch %s",
+    async (outcome, { signal }) => {
+      const message = createInboundMessage({ id: 101, guid: "watch-loss", text: "hello" });
+      const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
+      const started = createDeferred<AbortSignal>();
+      const release = createDeferred<void>();
+      dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async (params) => {
+        const aborted = params.replyOptions?.turnAdoptionLifecycle?.abortSignal;
+        if (!aborted) {
+          throw new Error("Expected a durable iMessage dispatch");
+        }
+        aborted.addEventListener("abort", () => release.resolve(), { once: true });
+        started.resolve(aborted);
+        await release.promise;
+        if (outcome === "throws") {
+          throw new Error("dispatch cancelled before admission");
+        }
+        return EMPTY_DISPATCH_RESULT;
+      });
+      createIMessageWatchClient({
+        closeDuringDispatch: true,
+        onClose: async (notify) => {
+          notify(message);
+          await withinTest(started.promise, signal);
+          expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
+        },
+      });
+      await closeDuringDispatch(signal, () => release.resolve());
+      expect((await started.promise).aborted).toBe(true);
+      expect(await queue.listClaims()).toEqual([]);
+      const pending = await queue.listPending({ limit: "all" });
+      expect(pending).toMatchObject([{ id: message.guid, attempts: 0 }]);
+      expect(pending[0]?.lastError).toBeUndefined();
+
+      // A new watch on the same state must replay before any fresh notification.
+      const replayed: string[] = [];
+      dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async (params) => {
+        replayed.push(...(await queue.listClaims()).map(({ id }) => id));
+        await params.replyOptions?.turnAdoptionLifecycle?.onAdopted();
+        return EMPTY_DISPATCH_RESULT;
+      });
+      await runMessageCase({
+        onClose: async (notify) => {
+          await withinTest(currentIngress().waitForIdle(), signal);
+          expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(2);
+          notify(message);
+        },
+      });
+      expect(replayed).toEqual([message.guid]);
+      expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(2);
+      expect(await queue.listClaims()).toEqual([]);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    },
+  );
 
   function createTestStateDir(prefix: string): string {
     const stateDir = tempDirs.make(prefix, sessionRoot);

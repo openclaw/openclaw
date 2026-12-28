@@ -377,28 +377,36 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       });
     },
     onFlush: (entries, createFlush) => {
-      const { lifecycle, settle, abandon } = fanInChannelIngressLifecycles(
+      const batch = fanInChannelIngressLifecycles(
         entries.flatMap((entry) => (entry.ingressLifecycle ? [entry.ingressLifecycle] : [])),
       );
       return createFlush({
-        lifecycle,
+        lifecycle: batch.lifecycle,
         dispatch: async (admissionLifecycle) => {
           if (entries.length === 0) {
             return;
           }
+          const { abortSignal } = admissionLifecycle;
           try {
-            if (admissionLifecycle.abortSignal.aborted) {
-              groupHistory.release(entries);
-              await abandon();
-              return;
+            if (!abortSignal.aborted) {
+              const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
+              await handleMessageNow(combined, admissionLifecycle);
             }
-            const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
-            await handleMessageNow(combined, admissionLifecycle);
-            groupHistory.release(entries, true);
-            await settle();
+            // Cancellation while waiting for a reply turn can return normally.
+            // Only adoption or an explicit handoff owns the claim in that case.
+            groupHistory.release(entries, !abortSignal.aborted);
+            if (abortSignal.aborted) {
+              await batch.cancel();
+            } else {
+              await batch.settle();
+            }
           } catch (err) {
             groupHistory.release(entries);
-            await abandon();
+            if (abortSignal.aborted) {
+              await batch.cancel();
+              return;
+            }
+            await batch.abandon();
             runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
           }
         },
@@ -1044,7 +1052,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     groupHistory,
     accountId: accountInfo.accountId,
     runtime,
-    dispatchPriority: async (message, _lifecycle, receivedAt, provenance) => {
+    dispatchPriority: async (message, ingressLifecycle, receivedAt, provenance) => {
       const bodyText = (message.text ?? "").trim();
       const isApprovalCommand = /^\/approve(?:@[^\s]+)?(?:\s|$)/i.test(bodyText);
       const isCandidate =
@@ -1058,6 +1066,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return { kind: "completed" };
       }
       const repairedMessage = await repairMessageConversationAnchor(message);
+      if (ingressLifecycle.abortSignal.aborted) {
+        return { kind: "pending" };
+      }
       if (!repairedMessage) {
         return { kind: "completed" };
       }
@@ -1074,6 +1085,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return { kind: "completed" };
       }
       const repairedMessage = await repairMessageConversationAnchor(message);
+      if (ingressLifecycle.abortSignal.aborted) {
+        return { kind: "pending" };
+      }
       if (!repairedMessage) {
         return { kind: "completed" };
       }

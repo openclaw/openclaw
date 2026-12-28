@@ -202,16 +202,18 @@ export function createIMessageDurableIngress(options: {
       const provenance = event.catchup ? { catchup: true } : {};
       let deferred = false;
       try {
-        lifecycle.abortSignal.throwIfAborted();
         options.groupHistory?.buffer(message);
-        const priority = await priorityDispatchQueue.enqueue(lane, async () =>
-          options.dispatchPriority?.(message, lifecycle, receivedAt, provenance),
-        );
+        // Shutdown can cancel a claim while it waits behind another message
+        // in either lane. Return it without dispatch or retry accounting.
+        const enqueue = (tasks: KeyedAsyncQueue, dispatch?: IMessageIngressDispatch) =>
+          tasks.enqueue<IMessageIngressDispatchResult | void>(lane, async () =>
+            lifecycle.abortSignal.aborted
+              ? { kind: "pending" }
+              : dispatch?.(message, lifecycle, receivedAt, provenance),
+          );
         const result =
-          priority ??
-          (await dispatchAdmissionQueue.enqueue(lane, async () =>
-            options.dispatch(message, lifecycle, receivedAt, provenance),
-          ));
+          (await enqueue(priorityDispatchQueue, options.dispatchPriority)) ??
+          (await enqueue(dispatchAdmissionQueue, options.dispatch));
         deferred = result?.kind === "deferred";
         return result;
       } finally {

@@ -6,6 +6,7 @@ import {
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred as deferred } from "openclaw/plugin-sdk/extension-shared";
+import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -130,6 +131,51 @@ describe("iMessage durable ingress", () => {
     await restarted.waitForIdle();
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
+
+  it.for(["priority", "ordinary"] as const)(
+    "leaves cancelled work in the %s queue pending without starting it",
+    async (lane, { signal }) => {
+      const enqueue = vi.spyOn(KeyedAsyncQueue.prototype, "enqueue");
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const dispatch = vi.fn<Parameters<typeof createIMessageDurableIngress>[0]["dispatch"]>(
+        async (message, lifecycle) => {
+          if (message.guid === "GUID-101") {
+            lifecycle.abortSignal.addEventListener("abort", () => release.resolve(), {
+              once: true,
+            });
+            started.resolve();
+            await release.promise;
+          }
+          return lifecycle.abortSignal.aborted ? { kind: "pending" } : { kind: "completed" };
+        },
+      );
+      const ingress = createIngress({
+        dispatchPriority: lane === "priority" ? dispatch : undefined,
+        dispatch,
+      });
+      ingress.start();
+      try {
+        await ingress.receive(rawRow());
+        await withinTest(started.promise, signal);
+        const waitingOn = enqueue.mock.contexts.at(-1);
+        expect(waitingOn).toBeDefined();
+        await ingress.receive(rawRow({ id: 102, guid: "GUID-102" }));
+        await vi.waitFor(() =>
+          expect(enqueue.mock.contexts.filter((owner) => owner === waitingOn)).toHaveLength(2),
+        );
+        await withinTest(ingress.stop(), signal);
+      } finally {
+        release.resolve();
+        await ingress.stop();
+      }
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(await queue.listClaims()).toEqual([]);
+      const pending = await queue.listPending({ limit: "all" });
+      expect(pending.map(({ id }) => id).toSorted()).toEqual(["GUID-101", "GUID-102"]);
+      expect(pending.every((row) => row.attempts === 0 && !row.lastError)).toBe(true);
+    },
+  );
 
   it("returns the same promise when stop is called twice", async () => {
     const ingress = createIngress();
