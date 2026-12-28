@@ -32,7 +32,7 @@ export type ActiveHandlerState<TPayload, TMetadata> = {
   claim: ChannelIngressQueueClaim<TPayload, TMetadata>;
   abortController: AbortController;
   startedAt: number;
-  phase: "dispatching" | "deferred" | "adopted" | "failed" | "settled";
+  phase: "dispatching" | "deferred" | "adopted" | "releasing" | "failed" | "settled";
   occupiesLane: boolean;
   task: Promise<void>;
   settlement?: Promise<void>;

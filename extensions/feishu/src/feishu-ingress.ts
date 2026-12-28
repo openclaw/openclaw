@@ -239,13 +239,13 @@ export function buildFeishuFlushIngressLifecycle(
     }
     await commitReplayClaims();
   };
-  const adoptAll = async () => {
+  const adoptAll = async (batch: Parameters<FeishuIngressLifecycle["onAdopted"]>[0]) => {
     if (settled) {
       return;
     }
     settled = true;
     try {
-      await transportLifecycle.onAdopted();
+      await transportLifecycle.onAdopted(batch);
     } catch (error) {
       releaseReplayClaims();
       await Promise.resolve(transportLifecycle.onAbandoned()).catch(() => undefined);
@@ -257,9 +257,9 @@ export function buildFeishuFlushIngressLifecycle(
     lifecycle: {
       abortSignal: transportLifecycle.abortSignal,
       assertDispatchable: transportLifecycle.assertDispatchable,
-      onAdopted: async () => {
+      onAdopted: async (batch) => {
         handedOff = true;
-        const adoption = adoptAll();
+        const adoption = adoptAll(batch);
         options?.trackTask?.(adoption);
         await adoption;
       },

@@ -9,6 +9,7 @@ import {
 } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { fanInChannelIngressLifecycles } from "../../plugin-sdk/channel-ingress-runtime.js";
 import { runDetachedWebhookWork } from "../../plugin-sdk/webhook-request-guards.js";
 import {
@@ -354,6 +355,81 @@ describe("channel ingress drain watchdog", () => {
         ]);
       } finally {
         first.drain.dispose();
+      }
+    });
+  });
+
+  it("recovers a live peer's failed cancellation without charging a delivery attempt", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("first", { text: "first" }, { laneKey: "first" });
+      const first = await deferNext(queue);
+      try {
+        await queue.enqueue("second", { text: "second" }, { laneKey: "second" });
+        const peer = await deferNext(queue);
+        const release = queue.release.bind(queue);
+        const writes = vi.spyOn(queue, "release").mockImplementation(async (claim, opts) => {
+          if (typeof claim !== "string" && claim.id === "second") {
+            throw new Error("release unavailable");
+          }
+          return await release(claim, opts);
+        });
+        try {
+          const { lifecycle } = fanInChannelIngressLifecycles([first.lifecycle, peer.lifecycle]);
+          first.drain.dispose();
+          expect(() => lifecycle?.assertDispatchable?.()).toThrow("ingress dispatch stopped");
+          await Promise.all([
+            expect(lifecycle?.onAbandoned()).rejects.toThrow("release unavailable"),
+            vi.advanceTimersByTimeAsync(127_000),
+          ]);
+          expect(writes).toHaveBeenCalledTimes(9);
+          expect(peer.lifecycle.abortSignal.aborted).toBe(false);
+          expect((await queue.listClaims()).map((claim) => claim.id)).toEqual(["second"]);
+          await peer.drain.recoverStaleClaims();
+          expect(writes).toHaveBeenCalledTimes(10);
+          writes.mockImplementation(release);
+          await peer.drain.recoverStaleClaims();
+          expect(await queue.listClaims()).toEqual([]);
+          expect(peer.drain.activeLaneKeys().size).toBe(0);
+          expect(
+            (await queue.listPending()).map(({ id, attempts, lastError }) => [
+              id,
+              attempts,
+              lastError,
+            ]),
+          ).toEqual([
+            ["first", 0, undefined],
+            ["second", 0, undefined],
+          ]);
+        } finally {
+          writes.mockRestore();
+          peer.drain.dispose();
+        }
+      } finally {
+        first.drain.dispose();
+      }
+    });
+  });
+
+  it("keeps custody after a cancellation release with an unknown outcome", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("uncertain", { text: "uncertain" }, { laneKey: "lane" });
+      const owner = await deferNext(queue);
+      const release = vi
+        .spyOn(queue, "release")
+        .mockRejectedValueOnce(
+          new SqliteWorkerError("Synthetic lost release outcome", "outcome-unknown"),
+        );
+      try {
+        await expectDefined(owner.lifecycle.onCancelled, "cancel callback")();
+        await owner.drain.recoverStaleClaims();
+        expect(release).toHaveBeenCalledOnce();
+        expect(await queue.listClaims()).toHaveLength(1);
+        expect(await queue.listPending()).toEqual([]);
+      } finally {
+        release.mockRestore();
+        owner.drain.dispose();
       }
     });
   });
