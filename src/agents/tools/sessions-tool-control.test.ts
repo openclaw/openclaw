@@ -95,7 +95,6 @@ it.each(["current", "replaced target", "retired Gateway"] as const)(
         expect(cancelled).toBe(false);
         callerCurrent = false;
         callerSignal.abort(new Error("Calling turn finished"));
-        // Cross the former in-process deadline before allowing the Gateway effect.
         await vi.advanceTimersByTimeAsync(10_000);
         if (boundary === "replaced target") {
           await upsertSessionEntryCore(target, { sessionId: "replacement-session", updatedAt: 2 });

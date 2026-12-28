@@ -11,13 +11,13 @@ import type {
   WorkboardRunAttempt,
   WorkboardWorkerLog,
 } from "@openclaw/workboard-contract";
+import type { EngineConnection as WorkboardSqlConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { definedFields } from "../record-fields.js";
-import type { WorkboardSqlConnection } from "./sqlite-store-schema.js";
 export type Row = Record<string, unknown>;
 
 export function jsonValue(value: unknown): string | null {
@@ -63,11 +63,20 @@ export function requiredNumber(row: Row, key: string): number {
   return value;
 }
 
+export function readCardStatus(row: Row): WorkboardCard["status"] {
+  // SAFETY: insertCard persists the WorkboardCard status unchanged.
+  return requiredString(row, "status") as WorkboardCard["status"];
+}
+
+export function readCardAutomation(row: Row): WorkboardMetadata["automation"] {
+  // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
+  return parseJson(row.automation_json) as WorkboardMetadata["automation"];
+}
+
 export function findCardIdsByPrefix(db: WorkboardSqlConnection, prefix: string): string[] {
   if (!prefix || !prefix.isWellFormed() || prefix.includes("\0")) {
     return [];
   }
-  // SQLite BINARY and PostgreSQL C collations both order these UTF-8 keys bytewise.
   const chars = Array.from(prefix);
   let upper: string | undefined;
   for (let char = chars.pop(); char !== undefined; char = chars.pop()) {
@@ -103,9 +112,6 @@ export function blobToBase64(value: unknown): string {
   return "";
 }
 
-// Every child table a card row expands into. Reading one card issues one query per
-// entry here; reading the whole board that way is a query per card per table, which
-// is why the batch read path preloads them instead.
 export const CARD_CHILD_TABLES = [
   "workboard_card_labels",
   "workboard_card_events",
@@ -125,12 +131,6 @@ export type WorkboardCardDatabase = Record<
   Row
 >;
 
-/**
- * Child rows for a whole batch of cards, grouped by card id.
- *
- * Present only on the batch read path. `lookup` passes none and keeps issuing the
- * per-card queries, which is already the cheapest shape for a single card.
- */
 type CardChildRows = {
   byTable: Map<string, Map<string, Row[]>>;
   workerProtocol: Map<string, Row>;
@@ -154,13 +154,10 @@ function groupByCardId(rows: Iterable<Row>): Map<string, Row[]> {
 }
 
 export function loadCardChildRows(db: WorkboardSqlConnection, cardIds?: string[]): CardChildRows {
-  // Group raw rows only: every preload must finish before card decoding can fail.
   const query = getNodeSqliteKysely<WorkboardCardDatabase>(db);
-  // Scope to captured IDs so a concurrent board move cannot discard a selected card's children.
   const selectedIds = cardIds ? sqliteStringSet(cardIds) : undefined;
   const byTable = new Map<string, Map<string, Row[]>>();
   for (const table of CARD_CHILD_TABLES) {
-    // Same order the per-card query produces, so grouped buckets stay ordinal-sorted.
     let rows = query
       .selectFrom(table)
       .selectAll()
@@ -194,12 +191,9 @@ function childRows(
   const cached = preloaded?.byTable.get(table);
   if (cached) {
     const rows = cached.get(cardId) ?? [];
-    // Each table is read once per card. Release the raw rows as the decoded card
-    // is built instead of retaining both complete representations of the board.
     cached.delete(cardId);
     return rows;
   }
-  // Finish native extraction before decoding; a later row can contain the first error.
   return db.prepare(`SELECT * FROM ${table} WHERE card_id = ? ORDER BY ordinal ASC`).all(cardId);
 }
 
@@ -380,8 +374,7 @@ function readMetadata(
     runId: stringValue(child, "run_id"),
   }));
   const protocol = workerProtocolRow(db, cardId, preloaded);
-  // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
-  const automation = parseJson(row.automation_json) as WorkboardMetadata["automation"] | undefined;
+  const automation = readCardAutomation(row);
   // SAFETY: insertCard serializes WorkboardMetadata.claim unchanged.
   const claim = parseJson(row.claim_json) as WorkboardMetadata["claim"] | undefined;
   // SAFETY: insertCard serializes WorkboardMetadata.stale unchanged.
@@ -427,8 +420,7 @@ export function readCard(
   const card: WorkboardCard = {
     id: requiredString(row, "id"),
     title: requiredString(row, "title"),
-    // SAFETY: insertCard persists the WorkboardCard status unchanged.
-    status: requiredString(row, "status") as WorkboardCard["status"],
+    status: readCardStatus(row),
     // SAFETY: insertCard persists the WorkboardCard priority unchanged.
     priority: requiredString(row, "priority") as WorkboardCard["priority"],
     labels: readLabels(db, requiredString(row, "id"), preloaded),

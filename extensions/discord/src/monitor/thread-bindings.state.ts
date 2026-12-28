@@ -47,9 +47,6 @@ type ThreadBindingsGlobalState = {
   ownerRuntime?: ReturnType<typeof getDiscordRuntime>;
 };
 
-// Plugin hooks can load this module through a separate runtime path while core
-// imports it via ESM. Store mutable state on globalThis so both paths share one
-// registry.
 const THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.discordThreadBindingsState");
 
 function createThreadBindingsGlobalState(): ThreadBindingsGlobalState {
@@ -307,8 +304,6 @@ export function refreshUnboundThreadWebhookIdentity(record: ThreadBindingRecord)
   if (!sourceId) {
     return;
   }
-  // The generic source identity keeps in-flight webhook echoes suppressed for
-  // a fresh window after the plugin removes its bound-thread preflight route.
   recordOutboundMessageIdentity({
     channel: "discord",
     accountId: record.accountId,
@@ -388,7 +383,6 @@ async function loadBindingsAsync() {
     }
     return;
   }
-  // A synchronous compatibility caller can initialize and mutate the registry while we wait.
   if (THREAD_BINDINGS_STATE.loadedBindings) {
     return;
   }

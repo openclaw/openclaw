@@ -2,7 +2,6 @@ import path from "node:path";
 import { isMissingPathError } from "../infra/errno.js";
 import { pluginCacheExistsSync, readPluginCacheDirectory } from "./plugin-cache-files.js";
 
-/** Resolves artifact paths in the caller's layout and filename preference order. */
 export function resolvePluginRootArtifactPath(
   rootDir: string,
   artifactPaths: readonly string[],
@@ -17,7 +16,6 @@ export function resolvePluginRootArtifactPath(
         try {
           skipDirectory = readPluginCacheDirectory(directory).length === 0;
         } catch (error) {
-          // Directory-list permissions do not determine whether a child can be accessed.
           skipDirectory = isMissingPathError(error);
         }
         checkedDirectory = directory;

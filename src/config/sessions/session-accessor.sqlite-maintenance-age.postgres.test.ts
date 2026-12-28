@@ -75,7 +75,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
             tiedAt,
             name === "alias",
           );
-          // A later tail catches eager continuation after the owner has its first eligible row.
           for (let index = 0; index < 129; index++) {
             write(`agent:${options.agentId}:later-${index}`, plannedAt - DAY_MS);
           }
@@ -407,8 +406,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
                   consumed.after = 0;
                   consumed.activityBefore = 0;
                   sent.mockClear();
-                  // Call the recording owner directly: cached facts must not turn a warm sample
-                  // into a no-query read. Capture remains disabled during fixture writes.
                   const fact = recordSessionEntryMaintenanceAgeFact(
                     writer,
                     {
@@ -430,8 +427,6 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL session maintenance age bound
                       .reduce((total, reply) => total + reply.rows, 0);
                     expect(returned).toBeGreaterThanOrEqual(consumed[query]);
                   }
-                  // These are V8 representation sizes, not wire bytes or clone allocations.
-                  // Returned counts stay metrics so bounded-query improvements remain valid.
                   console.log(
                     "PG_AGE_TRANSFER_V8 " +
                       JSON.stringify({

@@ -23,7 +23,6 @@ export function sessionPathAgentId(key: string, context: ApplicationContext): st
   return sessionAgentId(key, context) ?? resolveSessionNavigationAgentId(context);
 }
 
-/** Resolve the table's navigation from the same connected agent and profile as its menu. */
 export function sessionTableNavigation(context: ApplicationContext) {
   const gateway = context.gateway.snapshot;
   return {

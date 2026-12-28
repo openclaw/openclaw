@@ -10,7 +10,6 @@ import {
   type NodeWorkerWorkspaceLaunchReference,
 } from "./node-worker-workspace-identity.js";
 
-/** Node-owned grants; a worker descriptor cannot add filesystem permissions. */
 export async function prepareNodeWorkerFilesystem(params: {
   workspaceDir: string;
   bundleRoot: string;
@@ -19,12 +18,9 @@ export async function prepareNodeWorkerFilesystem(params: {
   homeDir?: string;
   env: NodeJS.ProcessEnv;
   args: string[];
-  /** Node-owned workspace operations may target their private staging directory. */
   commandWorkspace?: true;
-  /** Local Git inspection must not consume a model-writable HOME. */
   temporaryHome?: true;
   executable?: string;
-  /** Fresh operation-owned outputs, never paths from a worker descriptor. */
   outputDirectories?: readonly string[];
 }) {
   if (process.platform !== "linux") {
@@ -60,8 +56,6 @@ export async function prepareNodeWorkerFilesystem(params: {
     "/lib64",
     "/etc/ssl",
     "/etc/ca-certificates",
-    // RHEL-family OpenSSL config, includes, and public trust bundles. Do not
-    // grant the whole PKI tree: it can also contain host private keys.
     "/etc/pki/tls/openssl.cnf",
     "/etc/pki/tls/openssl.d",
     "/etc/pki/tls/fips_local.cnf",
@@ -94,8 +88,6 @@ export async function prepareNodeWorkerFilesystem(params: {
   const protectRuntimePath = (root: string) => {
     const canonicalRoot = fs.realpathSync.native(root);
     const inspectedPaths = new Set<string>();
-    // Trusted callers may resolve the original pathname again after launch.
-    // Ordinary directories before .. can be replaced too; protect entry parents.
     const protectPathEntries = (value: string) => {
       const absolute = path.isAbsolute(value) ? value : `${process.cwd()}/${value}`;
       for (
@@ -103,7 +95,6 @@ export async function prepareNodeWorkerFilesystem(params: {
         current !== path.dirname(current);
         current = path.dirname(current)
       ) {
-        // A trailing slash makes lstat follow the link instead of inspecting its entry.
         current = current.replace(/\/+$/u, "") || "/";
         if (inspectedPaths.has(current)) {
           break;
@@ -117,7 +108,6 @@ export async function prepareNodeWorkerFilesystem(params: {
         protectedNamespaceParents.push(parent);
         if (fs.lstatSync(current).isSymbolicLink()) {
           const target = fs.readlinkSync(current);
-          // Preserve segments such as link/.. until the filesystem resolves them.
           protectPathEntries(path.isAbsolute(target) ? target : `${parent}/${target}`);
         }
       }
@@ -129,7 +119,6 @@ export async function prepareNodeWorkerFilesystem(params: {
   const { placement } = params;
   const assignedRoot = placement && nodeWorkerManagedWorkspacePath(stateRoot, placement);
   const assignedWorkspace = workspace === params.workspaceDir && workspace === assignedRoot;
-  // Existing device folders keep their private HOME at the node-owned placement path.
   const assignedHome = hostHome === params.homeDir && hostHome === assignedRoot;
   const runtimeStorage =
     placement && (assignedWorkspace || assignedHome || params.commandWorkspace === true)
@@ -139,7 +128,6 @@ export async function prepareNodeWorkerFilesystem(params: {
     ...new Set([
       runtimeStorage,
       ...runtimePaths,
-      // Keep broad read grants from excluding otherwise disjoint project directories.
       ...readOnlyPaths.filter((root) => root !== "/usr" && root !== "/proc"),
     ]),
   ].map((root) =>
@@ -147,14 +135,12 @@ export async function prepareNodeWorkerFilesystem(params: {
       ? path.join(protectRuntimePath(path.dirname(root)), path.basename(root))
       : protectRuntimePath(root),
   );
-  // These roots allow writable children, but their lookup entries must stay trusted.
   protectRuntimePath(capturedHome);
   const temporaryParent = protectRuntimePath(resolvePreferredOpenClawTmpDir({ purpose: "worker" }));
   const assertWritableRoot = (
     kind: "workspace" | "model HOME" | "scratch" | "command output",
     directory: string,
   ) => {
-    // Landlock grants are additive: a read-only rule cannot subtract a write grant.
     const assigned =
       (kind === "workspace" && (assignedWorkspace || params.commandWorkspace === true)) ||
       (kind === "model HOME" && (assignedHome || params.commandWorkspace === true)) ||
@@ -201,8 +187,6 @@ export async function prepareNodeWorkerFilesystem(params: {
       cwd: workspace,
       readOnlyPaths: readOnlyPaths.map((root) => fs.realpathSync.native(root)),
       readWritePaths: [workspace, home, temporaryRoot, ...outputDirectories, "/dev/null"],
-      // Apply only after confinement: the trusted process owner must never use
-      // a model-writable HOME or code cache.
       env: {
         HOME: home,
         PATH: path.join(home, ".local", "bin") + path.delimiter + (params.env.PATH ?? ""),
@@ -213,7 +197,6 @@ export async function prepareNodeWorkerFilesystem(params: {
         NODE_COMPILE_CACHE: path.join(temporaryRoot, "node-compile-cache"),
       },
     });
-    // Native helpers can be installed outside the OpenClaw package tree.
     protectedRuntimePaths.push(
       protectRuntimePath(path.dirname(launch.command)),
       path.dirname(protectRuntimePath(launch.command)),

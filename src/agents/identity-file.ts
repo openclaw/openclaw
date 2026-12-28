@@ -11,8 +11,6 @@ import type { IdentityConfig } from "../config/types.base.js";
 import { isAvatarDataUrl } from "../shared/avatar-policy.js";
 import { DEFAULT_IDENTITY_FILENAME } from "./workspace-bootstrap-policy.js";
 
-// IDENTITY.md may contain the supported 2 MiB avatar encoded as a roughly
-// 2.7 MiB data URL. Keep bounded headroom for the remaining identity fields.
 export const MAX_IDENTITY_FILE_BYTES = 4 * 1024 * 1024;
 
 export type AgentIdentityFile = {
@@ -76,8 +74,6 @@ export function createAgentIdentityConfig(params: {
 }
 
 function normalizeIdentityValue(value: string): string {
-  // Normalize markdown decoration and punctuation so generated template
-  // placeholders do not accidentally become real identity values.
   let normalized = value.trim();
   normalized = normalized.replace(/^[*_`\s]+|[*_`\s]+$/g, "").trim();
   if (normalized.startsWith("(") && normalized.endsWith(")")) {
@@ -115,7 +111,6 @@ function stripIdentityValueDecoration(value: string): string {
       return cleaned;
     }
     cleaned = inner.trim();
-    // Code spans preserve their contents, including literal emphasis markers.
     if (marker.startsWith("`")) {
       return cleaned;
     }
@@ -150,8 +145,6 @@ function parseIdentityMarkdown(content: string): AgentIdentityFile | null {
 }
 
 function resolveIdentityInsertIndex(lines: string[]): number {
-  // New fields stay grouped with existing rich identity fields; otherwise place
-  // them directly after the title block so legacy prose remains intact.
   const lastIdentityIndex = lines.findLastIndex((line) =>
     isRichIdentityLabel(parseIdentityLine(line)?.label ?? ""),
   );
@@ -170,10 +163,6 @@ function resolveIdentityInsertIndex(lines: string[]): number {
   return insertIndex;
 }
 
-/**
- * Merge writable identity fields into existing IDENTITY.md content, replacing
- * duplicate labels and preserving unrelated markdown.
- */
 export function mergeIdentityMarkdownContent(
   content: string | undefined,
   identity: Pick<AgentIdentityFile, "name" | "theme" | "emoji" | "avatar">,
@@ -219,7 +208,6 @@ export async function buildIdentityMarkdownForWrite(params: {
   fallbackWorkspaceDir?: string;
   preferFallbackWorkspaceContent?: boolean;
 }): Promise<string> {
-  // Workspace moves prefer the previous user-edited file over a newly seeded one.
   const workspaces = params.fallbackWorkspaceDir
     ? params.preferFallbackWorkspaceContent
       ? [params.fallbackWorkspaceDir, params.workspaceDir]
@@ -240,7 +228,6 @@ export type IdentityFileSnapshot =
   | { kind: "loaded"; revision: string; size: number; identity: AgentIdentityFile | null }
   | { kind: "missing" | "too-large" | "invalid-encoding" };
 
-/** Shared admission kernel for the worker and the shipped synchronous SDK reader. */
 export function readIdentityFileSnapshot(input: IdentityFileRead): IdentityFileSnapshot {
   try {
     const resolvedPath = fs.realpathSync(input.identityPath);
@@ -292,7 +279,6 @@ export function readIdentityFileSnapshot(input: IdentityFileRead): IdentityFileS
   }
 }
 
-/** Load a specific identity file when it exists and contains real values. */
 export async function loadAgentIdentityFromFile(
   identityPath: string,
 ): Promise<AgentIdentityFile | null> {
@@ -315,7 +301,6 @@ export async function loadAgentIdentityFromFile(
   return result.kind === "loaded" ? result.identity : null;
 }
 
-/** Retained synchronous contract for the shipped agent-avatar Plugin SDK facade. */
 export function loadAgentIdentityFromWorkspace(workspace: string): AgentIdentityFile | null {
   const result = readIdentityFileSnapshot({
     identityPath: path.join(workspace, DEFAULT_IDENTITY_FILENAME),
@@ -323,7 +308,6 @@ export function loadAgentIdentityFromWorkspace(workspace: string): AgentIdentity
   return result.kind === "loaded" ? result.identity : null;
 }
 
-/** Workspace presentation treats unavailable or unreadable identity files as absent. */
 export async function loadAgentIdentityFromWorkspaceAsync(
   workspace: string,
 ): Promise<AgentIdentityFile | null> {

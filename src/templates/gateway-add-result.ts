@@ -4,7 +4,6 @@ import type { StatelessTemplateAddResult } from "./add-stateless-contract.js";
 export type GatewayTemplateAddApplyResult = TemplatesAddApplyResult;
 export type TemplateAddOutcomes = NonNullable<TemplatesAddApplyResult["outcomes"]>;
 
-/** Disclose actual operation receipts without prompts, credentials or internal owner facts. */
 export function projectTemplateAddOutcomes(
   result: StatelessTemplateAddResult,
 ): TemplateAddOutcomes {

@@ -73,7 +73,6 @@ it("uses builder ownership without displacing another plugin's adapter", () => {
   expect(building.embeddingProviders[1]?.pluginId).toBe("builder-plugin");
 });
 
-// /status and the boot warning must agree on registered providers.
 it("unions registered embedding provider ids and aliases for startup diagnostics", () => {
   const adapter = { ...createAdapter("global-embed"), aliases: ["global-alias"] };
   registerEmbeddingProvider(adapter, { ownerPluginId: "p" });

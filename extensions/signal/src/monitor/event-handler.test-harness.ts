@@ -1,4 +1,3 @@
-// Signal plugin module implements event handler harness behavior.
 import type {
   ChannelInboundEventRunnerParams,
   ChannelInboundTurnPlan,
@@ -105,7 +104,6 @@ export function createSignalPreparedDispatchRunner(
             runDispatch: async () => await dispatch(resolved),
             runDispatchLifecycle: {
               turnAdoptionLifecycle: resolved.replyOptions?.turnAdoptionLifecycle,
-              // The mock acquires no dispatcher resources; Signal's outer flush settles skips.
               onDispatchSkipped: () => {},
             },
           };

@@ -10,7 +10,6 @@ import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.j
 import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 
-/** Report the candidate without granting the authority of a committed config write. */
 export async function reportDoctorExternalConfigRepairs(
   ctx: DoctorHealthFlowContext,
 ): Promise<void> {
@@ -48,12 +47,10 @@ export async function reportDoctorExternalConfigRepairs(
   ctx.configResult.shouldWriteConfig = false;
   delete ctx.configResult.pendingChangePanels;
   delete ctx.configResult.retiredModelRefConfig;
-  // Subsequent state repairs and readiness checks must consume the persisted config.
   ctx.cfg = snapshot.config;
   ctx.cfgForPersistence = structuredClone(snapshot.config);
 }
 
-/** An externally managed config the Gateway would refuse: its validation or legacy issues. */
 async function readDoctorExternalConfigStartupRefusal() {
   if (!resolveIsConfigReadOnly()) {
     return undefined;
@@ -62,7 +59,6 @@ async function readDoctorExternalConfigStartupRefusal() {
   return persisted.valid && persisted.legacyIssues.length === 0 ? undefined : persisted;
 }
 
-/** Read-only: whether `validateDoctorExternalConfigForStartup` would refuse startup. */
 export async function checkDoctorExternalConfigPending(): Promise<DoctorMaintenancePending> {
   return (await readDoctorExternalConfigStartupRefusal()) ? "work" : "none";
 }

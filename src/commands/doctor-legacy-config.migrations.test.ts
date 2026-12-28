@@ -1,4 +1,3 @@
-// Load the shared migration mocks before their production consumers.
 // oxfmt-ignore
 import { mockPluginProviders, useDoctorLegacyConfigFixture } from "./doctor/shared/legacy-config-fixture.test-support.js";
 import { describe, expect, it } from "vitest";
@@ -209,7 +208,6 @@ describe("normalizeCompatibilityConfigValues", () => {
       },
     });
 
-    // No implicit model remains, so the first live fallback becomes the primary.
     expect(result.config.agents?.defaults?.model).toEqual({
       primary: "custom/kept",
       fallbacks: ["openai/gpt-6-astra"],
@@ -664,6 +662,29 @@ describe("normalizeCompatibilityConfigValues", () => {
       expect(res.changes).toEqual(["Removed nano-banana-pro from skills.allowBundled."]);
     },
   );
+
+  it("reports the Firecrawl setting after moving search and removing the fetch opt-out", async () => {
+    const result = await normalizeCompatibilityConfigValues({
+      tools: {
+        web: {
+          search: { firecrawl: { apiKey: "search-key" } },
+          fetch: { firecrawl: { enabled: false } },
+        },
+      },
+    });
+    expect(result.config.plugins?.entries?.firecrawl).toEqual({
+      enabled: true,
+      config: { webSearch: { apiKey: "search-key" } },
+    });
+    expect(result.config.tools?.web?.fetch).toEqual({});
+    const notice = result.changes.find((change) =>
+      change.includes("tools.web.fetch.firecrawl.enabled=false"),
+    );
+    expect(notice).toContain("plugins.entries.firecrawl.enabled=true");
+    expect(notice).toContain("tools.web.fetch.provider");
+    expect(result.changes.join(" ")).not.toContain("search-key");
+    expect((await normalizeCompatibilityConfigValues(result.config)).changes).toEqual([]);
+  });
 
   it("migrates legacy web search provider config to plugin-owned config paths", async () => {
     const res = await normalizeCompatibilityConfigValues({

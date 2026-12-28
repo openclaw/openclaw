@@ -31,12 +31,6 @@ export type ChannelRuntimeContextRegistry = {
   }) => () => void;
 };
 
-/**
- * Minimal channel-runtime surface exported through the public plugin SDK.
- *
- * Gateway startup supplies the full plugin channel runtime, but external callers
- * may still type context-only helpers against this compatibility surface.
- */
 export type ChannelRuntimeSurface = {
   runtimeContexts: ChannelRuntimeContextRegistry;
   [key: string]: unknown;

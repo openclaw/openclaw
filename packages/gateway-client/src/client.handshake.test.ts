@@ -103,7 +103,7 @@ it("rejects oversized UTF-8 requests without disconnecting or losing a smaller r
   const onClose = vi.fn();
   const received: string[] = [];
   server.on("connection", (socket) => {
-    socket.on("error", () => {}); // ws reports its payload rejection before closing with 1009.
+    socket.on("error", () => {});
     sendChallenge(socket, { nonce: "payload-limit", ts: Date.now() });
     socket.on("message", (raw) => {
       const frame = JSON.parse(rawDataToString(raw)) as { id: string; method: string };
@@ -341,7 +341,7 @@ it.each([
   { advertised: false, modelCatalog: { agentId: "alpha" } },
   { advertised: true, modelCatalog: { agentId: "alpha", sessionKey: "agent:alpha:saved" } },
 ])(
-  "negotiates catalog input with a compatible Gateway: %j",
+  "negotiates catalog input and computer actions with a compatible Gateway: %j",
   async ({ advertised, modelCatalog }) => {
     const { server: wss, url } = await startWebSocketServer();
     const connected = createDeferred();
@@ -350,7 +350,14 @@ it.each([
       sendChallenge(socket, {
         nonce: "catalog-handshake",
         ts: Date.now(),
-        ...(advertised ? { capabilities: [GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT] } : {}),
+        ...(advertised
+          ? {
+              capabilities: [
+                GATEWAY_SERVER_CAPS.MODEL_CATALOG_SNAPSHOT,
+                GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
+              ],
+            }
+          : {}),
       });
       socket.once("message", (raw) => {
         const frame = JSON.parse(rawDataToString(raw)) as { id: string; params: unknown };
@@ -372,11 +379,15 @@ it.each([
       url,
       deviceIdentity: null,
       modelCatalog,
+      computerUse: { actions: ["type", "run_steps"] },
       onHelloOk: () => connected.resolve(),
       onConnectError: connected.reject,
     });
     await connected.promise;
     const frame = await received.promise;
+    expect(frame.params).toMatchObject({
+      computerUse: { actions: advertised ? ["type", "run_steps"] : ["type"] },
+    });
     if (advertised) {
       expect(frame.params).toMatchObject({ modelCatalog, caps: ["model-catalog-snapshot"] });
     } else {
@@ -409,8 +420,6 @@ it("keeps a hello received during WebSocket closing in the pre-hello failure pat
     sendChallenge(socket, { nonce: "synthetic-nonce", ts: Date.now() });
     socket.once("message", (raw) => {
       const frame = JSON.parse(rawDataToString(raw)) as { id: string };
-      // Write both frames before admitting the peer's close reply, preserving
-      // their wire order without waiting for retired application callbacks.
       socket.pause();
       client.updateNodeManifest(structuredClone(nodeManifest));
       sendResponse(socket, frame.id, { type: "hello-ok" });
@@ -476,7 +485,6 @@ describe("GatewayClient", () => {
   });
 
   afterEach(() => {
-    // Timer spies must restore their fake functions before the clock uninstalls them.
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
@@ -519,7 +527,6 @@ describe("GatewayClient", () => {
       onHelloOk: () => {
         helloCount += 1;
         if (helloCount === 1) {
-          // Keep the real reconnect lifecycle fast without changing production defaults.
           const { protocol } = client as unknown as {
             protocol: { reconnectSupervisor: { reset(delay: number): void } };
           };

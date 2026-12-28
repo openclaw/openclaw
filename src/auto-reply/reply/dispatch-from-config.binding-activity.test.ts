@@ -338,8 +338,6 @@ describe("channel-derived ACP route admission", () => {
     const finalizedRoute = threadId
       ? { ...route, sessionKey: `${route.sessionKey}:thread:${threadId}` }
       : route;
-    // Bundled channels carry route facts into the shared builder; finalization and
-    // dispatch also accept copies of the finalized context.
     return {
       ...buildChannelInboundEventContext({
         channel: "discord",
@@ -403,7 +401,6 @@ describe("channel-derived ACP route admission", () => {
         dispatcher,
         replyResolver,
       });
-      // Attach settlement immediately so an intended rejection never becomes unhandled.
       const result = dispatch.then(
         () => ({ error: undefined }),
         (error: unknown) => ({ error }),

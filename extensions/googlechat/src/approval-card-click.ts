@@ -109,7 +109,6 @@ export async function maybeHandleGoogleChatApprovalCardClick(params: {
       accountId: params.target.account.accountId,
       senderId: actor,
     });
-    // Render the canonical first-answer result without retaining any actionable buttons.
     const { approval } = result;
     const kindLabel = approval.presentation.kind === "plugin" ? "Plugin" : "Exec";
     const detailLines = [

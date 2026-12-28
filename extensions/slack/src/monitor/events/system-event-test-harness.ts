@@ -1,4 +1,3 @@
-// Slack plugin module implements system event test harness behavior.
 import type { AllMiddlewareArgs } from "@slack/bolt";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { installSlackTestRuntime } from "../../test-runtime.test-support.js";

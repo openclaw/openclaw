@@ -64,7 +64,6 @@ it.each([
     },
     context,
   );
-  // Skill names are conversation evidence, so private sessions withhold them with the messages.
   expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
     { runId: "run-1", messages: [], success: false, durationMs: 42 },
     { ...context, turnTainted: "unknown" },

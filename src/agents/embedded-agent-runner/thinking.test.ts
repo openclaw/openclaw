@@ -1,5 +1,3 @@
-// Thinking sanitization tests cover reasoning-block retention, stripping, and
-// recovery behavior for provider transcripts and active assistant turns.
 import type { AgentMessage, StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";

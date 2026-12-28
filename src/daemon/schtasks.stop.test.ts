@@ -201,7 +201,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
           "without an active schema lease or maintenance scope",
         );
       } finally {
-        // The test retains handles only to clean its fixture; production retires the CLI process.
         failCleanup = false;
         await resources?.close();
         captured.exclusion?.release();
@@ -386,7 +385,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
 
       await expect(terminateScheduledTaskGatewayListeners(env)).resolves.toEqual([4242]);
 
-      // The installed launcher declares its port, not the inspecting CLI's profile.
       expect(readWindowsProcessStartTimeSync).toHaveBeenCalledWith(4242, 5_000, {
         USERPROFILE: env.USERPROFILE,
         APPDATA: env.APPDATA,
@@ -445,7 +443,6 @@ describe("Scheduled Task stop/restart cleanup", () => {
       () => {
         removed = true;
       },
-      // Model the lagging CIM result from the packaged Windows failure.
       () => [installedGateway, powershellProcess],
     );
 

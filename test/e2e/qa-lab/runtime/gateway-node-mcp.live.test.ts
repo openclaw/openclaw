@@ -154,8 +154,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
                   ...cfg.agents?.defaults,
                   timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1_000),
                   mediaModels: undefined,
-                  // Authored QA transport params select the built-in runtime.
-                  // Keep the official route unmodified to prove the default Codex harness.
                   models: { [MODEL_REF]: {} },
                 },
                 entries: {
@@ -236,7 +234,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
           { runId, timeoutMs: REQUEST_TIMEOUT_MS },
           { timeoutMs: REQUEST_TIMEOUT_MS + 5_000 },
         );
-        // The run owner records the final reply; history below proves both MCP tool results.
         expect(terminal, gateway.logs()).toMatchObject({
           runId,
           status: "ok",
@@ -248,7 +245,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
         })) as { messages?: HistoryMessage[] };
         const messages = history.messages ?? [];
         expectCompletedTool(messages, {
-          // Codex owns configured Gateway MCP and records its native server.tool name.
           name: "gatewayLive.parity_probe",
           marker: gatewayMarker,
           label: "gateway-live",

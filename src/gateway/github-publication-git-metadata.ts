@@ -36,8 +36,6 @@ export async function assertGitHubPublicationIndexHasNoFilters(
   ) => Promise<Pick<BufferedCommandResult, "code" | "stdout" | "stderr" | "termination" | "error">>,
   maxOutputBytes: number,
 ): Promise<void> {
-  // This private index just produced the accepted tree, including admission pruning.
-  // Select attributes in Git instead of buffering every path in that tree.
   const listing = await runPublicationCommand(
     [
       "git",
@@ -91,7 +89,6 @@ export async function assertGitHubPublicationIndexHasNoFilters(
       code: "unavailable",
     });
   }
-  // Git reports disabled attribute paths as an empty, diagnostic-free exit 1.
   if (
     attributeFiles.some(
       (result) =>

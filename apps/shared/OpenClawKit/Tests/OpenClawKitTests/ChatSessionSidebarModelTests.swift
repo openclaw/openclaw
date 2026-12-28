@@ -5,6 +5,8 @@ import Testing
 
 @MainActor
 struct ChatSessionSidebarModelTests {
+    private typealias SessionRow = OpenClawChatSessionEntry
+
     @Test func `conversation clock prefers the latest valid activity`() {
         var row = OpenClawChatSessionEntry(key: "draft", updatedAt: 900)
         row.createdAt = 50
@@ -36,9 +38,10 @@ struct ChatSessionSidebarModelTests {
         #expect(sections[0].nodes[0].children.isEmpty)
         let roots = sections[1].nodes
         #expect(roots.map(\.id) == ["child"])
-        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in true }).map(\.depth) == [0, 1])
-        #expect(ChatSessionSidebarModel.rows(roots, showsChildren: { _ in false }).map(\.id) == ["child"])
-
+        #expect(sections[1].outline.map(\.depth) == [0, 1])
+        let recent = ChatSessionSidebarModel.recentRoots(in: sections, limit: 1)
+        #expect(recent.map(\.id) == ["child"])
+        #expect(recent.first?.children.map(\.id) == ["grandchild"])
     }
 
     private func mixedRoster() throws -> [OpenClawChatSessionEntry] {
@@ -120,7 +123,7 @@ struct ChatSessionSidebarModelTests {
         var order = ChatSessionSidebarModel.ObservedOrder()
         order.observe(sessions.map(OpenClawChatSessionSidebarData.identity))
         // A transient paging gap and a reordered refresh must not reverse tied rows.
-        order.observe([OpenClawChatSessionSidebarData.identity(self.entry(key: "older"))])
+        order.observe([OpenClawChatSessionSidebarData.identity(SessionRow(key: "older"))])
         sessions.reverse()
         order.observe(sessions.map(OpenClawChatSessionSidebarData.identity))
         for (sort, expected) in [
@@ -137,7 +140,7 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `sidebar creation dates put zero before missing or invalid and fall back to key`() {
-        var rows = ["z", "a", "zero", "invalid", "negative"].map { self.entry(key: $0) }
+        var rows = ["z", "a", "zero", "invalid", "negative"].map { SessionRow(key: $0) }
         rows[2].createdAt = 0
         rows[3].createdAt = .infinity
         rows[4].createdAt = -1
@@ -154,7 +157,27 @@ struct ChatSessionSidebarModelTests {
         ("agent:main:cronicle:nightly", false), (":agent:main:cron:nightly", false),
     ])
     func `sidebar automation classification mirrors web display keys`(key: String, automation: Bool) {
-        #expect(ChatSessionSidebarModel.ViewOptions().includes(self.entry(key: key)) == !automation)
+        #expect(ChatSessionSidebarModel.ViewOptions().includes(SessionRow(key: key)) == !automation)
+    }
+
+    @Test(arguments: [
+        ("agent:main:planning:active-memory:012345abcdef", "Active Memory recall", true),
+        ("agent:main:active-memory:abcdef012345", nil, true),
+        (" agent:main:active-memory:ABCDEF012345 ", nil, true),
+        ("agent:main:planning", nil, false),
+        ("agent:main:active-memory:abcdef01234", nil, false),
+        ("agent:main:active-memory:abcdef01234g", nil, false),
+        ("agent:main:active-memory:abcdef012345:child", nil, false),
+        ("agent::active-memory:abcdef012345", nil, false),
+    ] as [(String, String?, Bool)])
+    func `active memory recall rows are system rows, not automation rows`(
+        key: String, label: String?, recall: Bool)
+    {
+        var row = SessionRow(key: key)
+        row.label = label
+        #expect(ChatSessionSidebarModel.ViewOptions().includes(row) == !recall)
+        #expect(ChatSessionSidebarModel.ViewOptions(showAutomation: true).includes(row) == !recall)
+        #expect(ChatSessionSidebarModel.ViewOptions(showSystem: true).includes(row))
     }
 
     @Test func `sidebar system classification uses exact provenance and explicit names only`() throws {
@@ -182,7 +205,7 @@ struct ChatSessionSidebarModelTests {
     #if os(macOS)
     @Test func `sidebar preview off keeps attention failures and queued status without ambient text`() {
         let now = Date(timeIntervalSince1970: 1)
-        var row = self.entry(key: "preview", status: "running", hasActiveRun: true, activeRunIds: ["run"])
+        var row = SessionRow(key: "preview", status: "running", hasActiveRun: true, activeRunIds: ["run"])
         func subtitle(show: Bool = false) -> String? {
             ChatSessionRowPresentation(
                 session: row, isConnected: true, preview: "Recent answer", showPreview: show, now: now).subtitle
@@ -214,35 +237,36 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `activity expires attention without mistaking child work for its finished parent`() {
         let status = OpenClawChatSessionAgentStatus(note: "Choose a destination", expiresAt: 2000, attention: "hand")
-        let parent = self.entry(
-            key: "agent:research:parent", status: "done",
+        let parent = SessionRow(
+            key: "agent:research:parent",
             agentStatus: status,
             observerDigest: .init(revision: 1, updatedAt: 1000, headline: "Parent finished", health: "done"),
+            status: "done",
             hasActiveSubagentRun: true)
         #expect(ChatSessionSidebarModel.activity(for: parent, now: 1000)?.kind == .attention)
         let expired = ChatSessionSidebarModel.activity(for: parent, now: 3000)
         #expect(expired?.kind == .running)
         #expect(expired?.text == "Working")
-        #expect(ChatSessionSidebarModel.activity(for: self.entry(key: "unknown"), now: 3000) == nil)
+        #expect(ChatSessionSidebarModel.activity(for: SessionRow(key: "unknown"), now: 3000) == nil)
     }
 
     @Test func `agent summaries count owned rows once and do not revive read failures`() {
-        var global = self.entry(key: "global", unread: true, status: "running", hasActiveRun: true)
+        var global = SessionRow(key: "global", unread: true, status: "running", hasActiveRun: true)
         global.agentId = "research"
         var foreign = global
         foreign.agentId = "main"
-        let attention = self.entry(
+        let attention = SessionRow(
             key: "agent:research:review", unread: true,
             agentStatus: .init(note: "Review the result", expiresAt: 5000, attention: "hand"))
-        let queued = self.entry(key: "agent:research:queued", status: "queued", hasActiveRun: true)
-        let readFailure = self.entry(
+        let queued = SessionRow(key: "agent:research:queued", status: "queued", hasActiveRun: true)
+        let readFailure = SessionRow(
             key: "agent:research:old", updatedAt: 1000, lastReadAt: 2000,
             status: "failed", lastRunError: "Old failure", endedAt: 1000)
         let summary = ChatSessionSidebarModel.agentSummary(for: "research", sessions: [
             global, foreign, attention, queued, queued, readFailure,
-            self.entry(key: "unknown", unread: true, status: "running"),
-            self.entry(key: "agent:research:onboarding", unread: true, status: "running"),
-            self.entry(key: "agent:research:archived", archived: true, unread: true, status: "failed"),
+            SessionRow(key: "unknown", unread: true, status: "running"),
+            SessionRow(key: "agent:research:onboarding", unread: true, status: "running"),
+            SessionRow(key: "agent:research:archived", archived: true, unread: true, status: "failed"),
         ], now: 3000)
         #expect(summary?.runningCount == 1)
         #expect(summary?.queuedCount == 1)
@@ -280,79 +304,12 @@ struct ChatSessionSidebarModelTests {
         #expect((preview?.count ?? 0) <= 245)
     }
 
-    private func entry(
-        key: String,
-        displayName: String? = nil,
-        label: String? = nil,
-        autoLabel: String? = nil,
-        subject: String? = nil,
-        sessionId: String? = nil,
-        updatedAt: Double? = nil,
-        pinned: Bool? = nil,
-        pinnedAt: Double? = nil,
-        archived: Bool? = nil,
-        unread: Bool? = nil,
-        lastReadAt: Double? = nil,
-        category: String? = nil,
-        parentSessionKey: String? = nil,
-        spawnedBy: String? = nil,
-        childSessions: [String]? = nil,
-        status: String? = nil,
-        lastRunError: String? = nil,
-        hasActiveRun: Bool? = nil,
-        activeRunIds: [String]? = nil,
-        agentStatus: OpenClawChatSessionAgentStatus? = nil,
-        observerDigest: OpenClawChatSessionObserverDigest? = nil,
-        endedAt: Double? = nil,
-        hasActiveSubagentRun: Bool? = nil) -> OpenClawChatSessionEntry
-    {
-        OpenClawChatSessionEntry(
-            key: key,
-            kind: nil,
-            displayName: displayName,
-            surface: nil,
-            subject: subject,
-            room: nil,
-            space: nil,
-            updatedAt: updatedAt,
-            sessionId: sessionId,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil,
-            label: label,
-            autoLabel: autoLabel,
-            category: category,
-            pinned: pinned,
-            pinnedAt: pinnedAt,
-            archived: archived,
-            unread: unread,
-            agentStatus: agentStatus,
-            observerDigest: observerDigest,
-            lastReadAt: lastReadAt,
-            parentSessionKey: parentSessionKey,
-            spawnedBy: spawnedBy,
-            childSessions: childSessions,
-            status: status,
-            lastRunError: lastRunError,
-            hasActiveRun: hasActiveRun,
-            activeRunIds: activeRunIds,
-            hasActiveSubagentRun: hasActiveSubagentRun,
-            endedAt: endedAt)
-    }
-
     @Test func `pinned sessions get their own section, rest sorted by recency`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "a", updatedAt: 100),
-                self.entry(key: "b", updatedAt: 300, pinned: true),
-                self.entry(key: "c", updatedAt: 200),
+                SessionRow(key: "a", updatedAt: 100),
+                SessionRow(key: "b", updatedAt: 300, pinned: true),
+                SessionRow(key: "c", updatedAt: 200),
             ],
             currentSessionKey: "a",
             query: "")
@@ -366,9 +323,9 @@ struct ChatSessionSidebarModelTests {
     @Test func `pinned sidebar sessions follow gateway pin chronology`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "pinned-old", updatedAt: 300, pinned: true, pinnedAt: 100),
-                self.entry(key: "pinned-new", updatedAt: 100, pinned: true, pinnedAt: 300),
-                self.entry(key: "recent", updatedAt: 400),
+                SessionRow(key: "pinned-old", updatedAt: 300, pinned: true, pinnedAt: 100),
+                SessionRow(key: "pinned-new", updatedAt: 100, pinned: true, pinnedAt: 300),
+                SessionRow(key: "recent", updatedAt: 400),
             ],
             currentSessionKey: "recent",
             query: "")
@@ -381,9 +338,9 @@ struct ChatSessionSidebarModelTests {
     @Test func `sidebar sessions preserve deterministic gateway key ties`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "z-tie", updatedAt: 100),
-                self.entry(key: "a-tie", updatedAt: 100),
-                self.entry(key: "m-tie", updatedAt: 100),
+                SessionRow(key: "z-tie", updatedAt: 100),
+                SessionRow(key: "a-tie", updatedAt: 100),
+                SessionRow(key: "m-tie", updatedAt: 100),
             ],
             currentSessionKey: "a-tie",
             query: "")
@@ -394,9 +351,9 @@ struct ChatSessionSidebarModelTests {
     @Test func `gateway groups preserve canonical session order`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "project-z", updatedAt: 100, category: "Projects"),
-                self.entry(key: "project-a", updatedAt: 100, category: "Projects"),
-                self.entry(key: "recent", updatedAt: 50),
+                SessionRow(key: "project-z", updatedAt: 100, category: "Projects"),
+                SessionRow(key: "project-a", updatedAt: 100, category: "Projects"),
+                SessionRow(key: "recent", updatedAt: 50),
             ],
             currentSessionKey: "recent",
             groups: [OpenClawChatSessionGroup(name: "Projects", position: 0)],
@@ -408,7 +365,7 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `single unpinned section carries no title`() {
         let sections = ChatSessionSidebarModel.sections(
-            sessions: [self.entry(key: "a", updatedAt: 100)],
+            sessions: [SessionRow(key: "a", updatedAt: 100)],
             currentSessionKey: "a",
             query: "")
 
@@ -419,10 +376,10 @@ struct ChatSessionSidebarModelTests {
     @Test func `gateway groups render between pinned and recent and retain trees`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "pinned", pinned: true),
-                self.entry(key: "parent", category: "Projects", childSessions: ["child"]),
-                self.entry(key: "child", category: "Projects", parentSessionKey: "parent"),
-                self.entry(key: "recent"),
+                SessionRow(key: "pinned", pinned: true),
+                SessionRow(key: "parent", category: "Projects", childSessions: ["child"]),
+                SessionRow(key: "child", category: "Projects", parentSessionKey: "parent"),
+                SessionRow(key: "recent"),
             ],
             currentSessionKey: "recent",
             groups: [OpenClawChatSessionGroup(name: "Projects", position: 0)],
@@ -436,9 +393,9 @@ struct ChatSessionSidebarModelTests {
     @Test func `group placement uses exact gateway category names`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "exact", category: "Projects"),
-                self.entry(key: "case", category: "projects"),
-                self.entry(key: "spaces", category: " Projects "),
+                SessionRow(key: "exact", category: "Projects"),
+                SessionRow(key: "case", category: "projects"),
+                SessionRow(key: "spaces", category: " Projects "),
             ],
             currentSessionKey: "exact",
             groups: [OpenClawChatSessionGroup(name: "Projects", position: 0)],
@@ -452,8 +409,8 @@ struct ChatSessionSidebarModelTests {
     @Test func `pinned descendants are placed independently of unpinned parents`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "parent", updatedAt: 200, childSessions: ["child"]),
-                self.entry(key: "child", updatedAt: 100, pinned: true, parentSessionKey: "parent"),
+                SessionRow(key: "parent", updatedAt: 200, childSessions: ["child"]),
+                SessionRow(key: "child", updatedAt: 100, pinned: true, parentSessionKey: "parent"),
             ],
             currentSessionKey: "parent",
             query: "")
@@ -467,9 +424,9 @@ struct ChatSessionSidebarModelTests {
     @Test func `hides onboarding and archived sessions, keeps the active one`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "agent:main:onboarding", updatedAt: 500),
-                self.entry(key: "gone", updatedAt: 400, archived: true),
-                self.entry(key: "main", updatedAt: 300),
+                SessionRow(key: "agent:main:onboarding", updatedAt: 500),
+                SessionRow(key: "gone", updatedAt: 400, archived: true),
+                SessionRow(key: "main", updatedAt: 300),
             ],
             currentSessionKey: "main",
             query: "")
@@ -502,7 +459,7 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `main aliases select the resolved row without adding a placeholder`() {
-        let sessions = [self.entry(key: "agent:default:main", updatedAt: 100)]
+        let sessions = [SessionRow(key: "agent:default:main", updatedAt: 100)]
         let sections = ChatSessionSidebarModel.sections(
             sessions: sessions,
             currentSessionKey: "main",
@@ -520,15 +477,15 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `agent scope keeps active agent and unprefixed sessions`() {
-        var foreignGlobal = self.entry(key: "global", updatedAt: 250)
+        var foreignGlobal = SessionRow(key: "global", updatedAt: 250)
         foreignGlobal.agentId = "other"
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "agent:ops:main", updatedAt: 400),
-                self.entry(key: "agent:ops:deploy", updatedAt: 300),
-                self.entry(key: "agent:other:private", updatedAt: 200),
+                SessionRow(key: "agent:ops:main", updatedAt: 400),
+                SessionRow(key: "agent:ops:deploy", updatedAt: 300),
+                SessionRow(key: "agent:other:private", updatedAt: 200),
                 foreignGlobal,
-                self.entry(key: "global-tool", updatedAt: 100),
+                SessionRow(key: "global-tool", updatedAt: 100),
             ],
             currentSessionKey: "main",
             mainSessionKey: "agent:ops:main",
@@ -551,11 +508,11 @@ struct ChatSessionSidebarModelTests {
     @Test func `main row is excluded while its children are promoted`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(
+                SessionRow(
                     key: "agent:ops:main",
                     updatedAt: 300,
                     childSessions: ["agent:ops:child"]),
-                self.entry(
+                SessionRow(
                     key: "agent:ops:child",
                     updatedAt: 200,
                     parentSessionKey: "agent:ops:main"),
@@ -571,8 +528,8 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `bare global stays distinct from an ordinary qualified global row`() {
         let sessions = [
-            self.entry(key: "global", updatedAt: 200),
-            self.entry(key: "agent:ops:global", updatedAt: 100, archived: true),
+            SessionRow(key: "global", updatedAt: 200),
+            SessionRow(key: "agent:ops:global", updatedAt: 100, archived: true),
         ]
         let sections = ChatSessionSidebarModel.sections(
             sessions: sessions,
@@ -592,8 +549,8 @@ struct ChatSessionSidebarModelTests {
     @Test func `query filters on display name and key`() {
         let sections = ChatSessionSidebarModel.sections(
             sessions: [
-                self.entry(key: "agent:main:research", displayName: "Deep Research", updatedAt: 200),
-                self.entry(key: "agent:main:main", updatedAt: 100),
+                SessionRow(key: "agent:main:research", displayName: "Deep Research", updatedAt: 200),
+                SessionRow(key: "agent:main:main", updatedAt: 100),
             ],
             currentSessionKey: "agent:main:main",
             query: "research")
@@ -603,15 +560,15 @@ struct ChatSessionSidebarModelTests {
 
     @Test(arguments: ["holiday", "KYOTO", "session-123", "team planning", "  HoLiDaY  "])
     func `sidebar search matches every canonical gateway session field`(_ query: String) {
-        let matching = self.entry(
+        let matching = SessionRow(
             key: "agent:main:roadmap",
             displayName: "Planning",
-            label: "Summer holiday",
             subject: "Kyoto itinerary",
-            sessionId: "session-123",
             updatedAt: 200,
+            sessionId: "session-123",
+            label: "Summer holiday",
             category: "Team Planning")
-        let other = self.entry(
+        let other = SessionRow(
             key: "agent:main:other",
             displayName: "Unrelated",
             updatedAt: 100)
@@ -625,20 +582,20 @@ struct ChatSessionSidebarModelTests {
 
     @Test(arguments: ["holiday", "KYOTO", "session-123"])
     func `canonical search never reveals hidden or archived sidebar sessions`(_ query: String) {
-        let archived = self.entry(
+        let archived = SessionRow(
             key: "agent:main:archived",
-            label: "Summer holiday",
             subject: "Kyoto itinerary",
-            sessionId: "session-123",
             updatedAt: 300,
-            archived: true)
-        let onboarding = self.entry(
-            key: "agent:main:onboarding",
-            label: "Summer holiday",
-            subject: "Kyoto itinerary",
             sessionId: "session-123",
-            updatedAt: 200)
-        let active = self.entry(key: "agent:main:active", updatedAt: 100)
+            label: "Summer holiday",
+            archived: true)
+        let onboarding = SessionRow(
+            key: "agent:main:onboarding",
+            subject: "Kyoto itinerary",
+            updatedAt: 200,
+            sessionId: "session-123",
+            label: "Summer holiday")
+        let active = SessionRow(key: "agent:main:active", updatedAt: 100)
 
         let sections = ChatSessionSidebarModel.sections(
             sessions: [archived, onboarding, active],
@@ -719,18 +676,18 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `display name prefers explicit names over key prettifying`() {
-        let named = self.entry(key: "agent:main:x", displayName: "  Weekly Sync  ")
+        let named = SessionRow(key: "agent:main:x", displayName: "  Weekly Sync  ")
         #expect(ChatSessionSidebarModel.displayName(for: named) == "Weekly Sync")
 
-        let unnamed = self.entry(key: "agent:main:x")
+        let unnamed = SessionRow(key: "agent:main:x")
         #expect(ChatSessionSidebarModel.displayName(for: unnamed) == "x")
 
-        let androidStamp = self.entry(
+        let androidStamp = SessionRow(
             key: "agent:main:node-1234567890ab",
             displayName: "Generated title",
             autoLabel: "OpenClaw App · Pixel · 1234567890ab")
         #expect(ChatSessionSidebarModel.displayName(for: androidStamp) == "Generated title")
-        let unnamedAndroidSession = self.entry(
+        let unnamedAndroidSession = SessionRow(
             key: "agent:main:node-1234567890ab",
             autoLabel: "OpenClaw App · Pixel · 1234567890ab")
         #expect(
@@ -743,7 +700,7 @@ struct ChatSessionSidebarModelTests {
             "OpenClaw App · Pixel · 1234567890ab",
             "OpenClaw App · Release planning · 1234567890ab",
         ] {
-            let manuallyNamed = self.entry(
+            let manuallyNamed = SessionRow(
                 key: "agent:main:node-1234567890ab",
                 displayName: "Generated title",
                 label: label,
@@ -751,7 +708,7 @@ struct ChatSessionSidebarModelTests {
             #expect(ChatSessionSidebarModel.displayName(for: manuallyNamed) == label)
         }
 
-        let manualPrefix = self.entry(
+        let manualPrefix = SessionRow(
             key: "agent:main:dashboard:fresh",
             displayName: "Generated title",
             label: "OpenClaw App · Release planning")
@@ -822,22 +779,12 @@ struct ChatSessionSidebarModelTests {
             key: "agent:reviewer:child",
             kind: "subagent",
             displayName: "Review",
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
             updatedAt: 1_700_000_000_000,
             sessionId: "session-1",
-            systemSent: nil,
-            abortedLastRun: nil,
             thinkingLevel: "high",
             verboseLevel: "full",
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
             modelProvider: "openai",
             model: "gpt-5.6",
-            contextTokens: nil,
             category: "Projects",
             hasActiveRun: true,
             worktree: OpenClawChatSessionWorktree(
@@ -861,7 +808,7 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `queued sessions keep their distinct inspector and sidebar state`() {
-        let session = self.entry(key: "queued", status: "queued", hasActiveRun: true)
+        let session = SessionRow(key: "queued", status: "queued", hasActiveRun: true)
 
         #expect(ChatSessionInspectorDetails(session: session).runState == "Queued")
         #expect(
@@ -871,13 +818,13 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `tree nests children and bubbles run failure and unread badges`() {
         let nodes = ChatSessionSidebarModel.tree(from: [
-            self.entry(key: "parent", childSessions: ["child"]),
-            self.entry(
+            SessionRow(key: "parent", childSessions: ["child"]),
+            SessionRow(
                 key: "child",
                 spawnedBy: "parent",
                 childSessions: ["grandchild"],
                 status: "running"),
-            self.entry(key: "grandchild", unread: true, parentSessionKey: "child", status: "failed"),
+            SessionRow(key: "grandchild", unread: true, parentSessionKey: "child", status: "failed"),
         ])
 
         #expect(nodes.map(\.id) == ["parent"])
@@ -889,13 +836,13 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `tree keeps queued work separate from running work`() {
         let nodes = ChatSessionSidebarModel.tree(from: [
-            self.entry(key: "parent", childSessions: ["queued", "running"]),
-            self.entry(
+            SessionRow(key: "parent", childSessions: ["queued", "running"]),
+            SessionRow(
                 key: "queued",
                 parentSessionKey: "parent",
                 status: "queued",
                 hasActiveRun: true),
-            self.entry(
+            SessionRow(
                 key: "running",
                 parentSessionKey: "parent",
                 status: "running",
@@ -907,8 +854,8 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `tree breaks cycles without dropping or duplicating sessions`() {
         let nodes = ChatSessionSidebarModel.tree(from: [
-            self.entry(key: "a", parentSessionKey: "b", childSessions: ["b"]),
-            self.entry(key: "b", parentSessionKey: "a", childSessions: ["a"]),
+            SessionRow(key: "a", parentSessionKey: "b", childSessions: ["b"]),
+            SessionRow(key: "b", parentSessionKey: "a", childSessions: ["a"]),
         ])
 
         func keys(_ nodes: [ChatSessionSidebarModel.Node]) -> [String] {
@@ -919,8 +866,8 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `omitted gateway child roster excludes stale persisted parent metadata`() {
         let nodes = ChatSessionSidebarModel.tree(from: [
-            self.entry(key: "parent"),
-            self.entry(key: "stale-child", parentSessionKey: "parent"),
+            SessionRow(key: "parent"),
+            SessionRow(key: "stale-child", parentSessionKey: "parent"),
         ])
 
         #expect(nodes.map(\.id) == ["parent", "stale-child"])
@@ -928,8 +875,8 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `orphaned parents remain visible as roots`() {
         let nodes = ChatSessionSidebarModel.tree(from: [
-            self.entry(key: "orphan", parentSessionKey: "missing"),
-            self.entry(key: "root"),
+            SessionRow(key: "orphan", parentSessionKey: "missing"),
+            SessionRow(key: "root"),
         ])
 
         #expect(nodes.map(\.id) == ["orphan", "root"])
@@ -937,8 +884,8 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `sessions without hierarchy data keep flat ordering`() {
         let nodes = ChatSessionSidebarModel.tree(from: [
-            self.entry(key: "a"),
-            self.entry(key: "b"),
+            SessionRow(key: "a"),
+            SessionRow(key: "b"),
         ])
 
         #expect(nodes.map(\.id) == ["a", "b"])
@@ -947,33 +894,33 @@ struct ChatSessionSidebarModelTests {
 
     @Test func `main aliases cannot archive while ordinary sessions can`() {
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "main"),
+            SessionRow(key: "main"),
             mainSessionKey: "agent:main:main"))
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "global"),
+            SessionRow(key: "global"),
             mainSessionKey: "agent:main:main"))
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "agent:main:main"),
+            SessionRow(key: "agent:main:main"),
             mainSessionKey: "agent:main:main"))
         #expect(ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "agent:main:child", sessionId: "session-child"),
+            SessionRow(key: "agent:main:child", sessionId: "session-child"),
             mainSessionKey: "agent:main:main"))
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "agent:main:missing-id"),
+            SessionRow(key: "agent:main:missing-id"),
             mainSessionKey: "agent:main:main"))
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "agent:main:blank-id", sessionId: "  "),
+            SessionRow(key: "agent:main:blank-id", sessionId: "  "),
             mainSessionKey: "agent:main:main"))
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "agent:main:running", status: "running"),
+            SessionRow(key: "agent:main:running", status: "running"),
             mainSessionKey: "agent:main:main"))
         #expect(!ChatSessionSidebarModel.canArchiveSession(
-            self.entry(key: "agent:main:active", hasActiveSubagentRun: true),
+            SessionRow(key: "agent:main:active", hasActiveSubagentRun: true),
             mainSessionKey: "agent:main:main"))
     }
 
     @Test func `observer events require the server run and advance monotonically`() throws {
-        let running = self.entry(
+        let running = SessionRow(
             key: "agent:main:work",
             status: "running",
             hasActiveRun: true,
@@ -1027,18 +974,18 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `global reconnect rejects foreign and stale observer projections`() throws {
-        let running = self.entry(
+        let running = SessionRow(
             key: "global",
-            status: "running",
-            hasActiveRun: true,
-            activeRunIds: ["run-work"],
             observerDigest: .init(
                 agentId: "work",
                 runId: "run-work",
                 revision: 4,
                 updatedAt: 400,
                 headline: "Current work status",
-                health: "grinding"))
+                health: "grinding"),
+            status: "running",
+            hasActiveRun: true,
+            activeRunIds: ["run-work"])
 
         let foreign = try #require(ChatSessionSidebarModel.applying(
             sessionChange: .init(
@@ -1075,7 +1022,7 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `global observer events require the active agent owner`() {
-        let running = self.entry(
+        let running = SessionRow(
             key: "global",
             status: "running",
             hasActiveRun: true,
@@ -1108,17 +1055,17 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `run rollover clears a stale digest before the replacement event`() throws {
-        let existing = self.entry(
+        let existing = SessionRow(
             key: "agent:main:work",
-            status: "running",
-            hasActiveRun: true,
-            activeRunIds: ["run-1"],
             observerDigest: .init(
                 runId: "run-1",
                 revision: 8,
                 updatedAt: 800,
                 headline: "Old run",
-                health: "on-track"))
+                health: "on-track"),
+            status: "running",
+            hasActiveRun: true,
+            activeRunIds: ["run-1"])
         let rolled = try #require(ChatSessionSidebarModel.applying(
             sessionChange: .init(
                 sessionKey: existing.key,
@@ -1150,7 +1097,7 @@ struct ChatSessionSidebarModelTests {
 
         #expect(ChatSessionSidebarModel.applying(
             sessionChange: change,
-            to: [self.entry(key: "agent:main:existing")]) == nil)
+            to: [SessionRow(key: "agent:main:existing")]) == nil)
     }
 
     @Test func `partial session change preserves observer and status metadata`() throws {
@@ -1164,15 +1111,15 @@ struct ChatSessionSidebarModelTests {
             updatedAt: 300,
             headline: "Reviewing",
             health: "waiting-on-user")
-        let existing = self.entry(
+        let existing = SessionRow(
             key: "agent:main:work",
             updatedAt: 100,
+            agentStatus: agentStatus,
+            observerDigest: observerDigest,
             status: "running",
             lastRunError: "Previous warning",
             hasActiveRun: true,
-            activeRunIds: ["run-1"],
-            agentStatus: agentStatus,
-            observerDigest: observerDigest)
+            activeRunIds: ["run-1"])
 
         let updated = try #require(ChatSessionSidebarModel.applying(
             sessionChange: .init(
@@ -1227,7 +1174,7 @@ struct ChatSessionSidebarModelTests {
     }
 
     @Test func `active run id tombstone clears exact ids while omission is inert`() throws {
-        let existing = self.entry(
+        let existing = SessionRow(
             key: "agent:main:work",
             updatedAt: 100,
             status: "running",
@@ -1267,16 +1214,16 @@ struct ChatSessionSidebarModelTests {
             note: "Agent note",
             expiresAt: 10000,
             attention: nil)
-        let session = self.entry(
+        let session = SessionRow(
             key: "work",
             updatedAt: 500,
+            agentStatus: agent,
+            observerDigest: digest,
             lastReadAt: 100,
             status: "failed",
             lastRunError: "Needs approval",
             hasActiveRun: true,
             activeRunIds: ["run-1"],
-            agentStatus: agent,
-            observerDigest: digest,
             endedAt: 500)
 
         #expect(ChatSessionSidebarModel.subtitle(
@@ -1284,13 +1231,13 @@ struct ChatSessionSidebarModelTests {
             workSubtitle: "Work",
             now: 1000) == "Needs approval")
         #expect(ChatSessionSidebarModel.subtitle(
-            for: self.entry(
+            for: SessionRow(
                 key: "work",
+                agentStatus: agent,
+                observerDigest: digest,
                 status: "running",
                 hasActiveRun: true,
-                activeRunIds: ["run-1"],
-                agentStatus: agent,
-                observerDigest: digest),
+                activeRunIds: ["run-1"]),
             workSubtitle: "Work",
             now: 1000) == "Agent note")
     }
@@ -1301,8 +1248,8 @@ struct ChatSessionSidebarModelTests {
             updatedAt: 2000,
             headline: "Finished with warnings",
             health: "done")
-        let unread = self.entry(key: "work", lastReadAt: 1999, observerDigest: digest)
-        let read = self.entry(key: "work", lastReadAt: 2000, observerDigest: digest)
+        let unread = SessionRow(key: "work", observerDigest: digest, lastReadAt: 1999)
+        let read = SessionRow(key: "work", observerDigest: digest, lastReadAt: 2000)
 
         #expect(ChatSessionSidebarModel.subtitle(for: unread, workSubtitle: "Work") == "Finished with warnings")
         #expect(ChatSessionSidebarModel.subtitle(for: read, workSubtitle: "Work") == "Work")
@@ -1314,11 +1261,11 @@ struct ChatSessionSidebarModelTests {
             updatedAt: 2000,
             headline: "Finished",
             health: "done")
-        var session = self.entry(
+        var session = SessionRow(
             key: "agent:main:work",
+            observerDigest: digest,
             lastReadAt: 1000,
-            status: "done",
-            observerDigest: digest)
+            status: "done")
 
         #expect(ChatSessionSidebarModel.subtitle(for: session, workSubtitle: "Work") == "Finished")
         session.status = "running"

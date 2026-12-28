@@ -24,6 +24,7 @@ import {
 import { resolveSessionIdMatchSelection } from "../sessions/session-id-resolution.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
 import { parseSessionLabel } from "../sessions/session-label.js";
+import { prepareAgentDatabaseReadAdmissions } from "../state/agent-database-admission.js";
 import { hasOperatorBoundary } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
@@ -119,18 +120,14 @@ function sessionUrlCandidates(projection: SessionRowProjection, p: SessionsResol
   );
 }
 
-/** Prepare session facts, then resolve and consume against current caller state without a yield. */
 export async function withPreparedSessionResolve<T>(
   params: Parameters<typeof resolveSessionKeyFromResolveParams>[0] & { isCurrent?: () => boolean },
   consume: (result: SessionsResolveResult) => T,
 ): Promise<T> {
   const { projection, p } = params;
-  // An exact key is a proof-of-knowledge read: its membership comes from committed SQLite.
-  // Anonymous public reads and callers without an operator boundary never consult membership.
   const key = normalizeOptionalString(p.key);
   const startCfg = projection.getPolicyConfig();
   const keyAgent = key && resolveRequestedSessionAgentId(startCfg, key, p.agentId, "read");
-  // Incognito keys are gated pre-dispatch and keep the same not-found path as before.
   let keyAccess: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const prepare = async () => {
     keyAccess =
@@ -156,7 +153,6 @@ export async function withPreparedSessionResolve<T>(
       }
     };
     const pending = new Map<string, SessionResolveLookup>();
-    // A literal key wins before its title fallback; unrelated archives stay cold.
     let selectionParams = normalizeOptionalString(p.reference?.slug)
       ? { ...p, reference: { key: p.reference!.key }, allowMissing: true }
       : p;
@@ -187,7 +183,6 @@ export async function withPreparedSessionResolve<T>(
     while (true) {
       try {
         if (!key && !lookup && (sessionId || label.ok)) {
-          // Readiness admits stores; the indexed lookup never drains unrelated row metadata.
           await withReadySessionRows(
             projection,
             () => [],
@@ -220,7 +215,6 @@ export async function withPreparedSessionResolve<T>(
             return selected;
           },
           resolve,
-          // Discovery needs current selection metadata, not every session's display row.
           {
             committedAccess: access !== undefined,
             selection:
@@ -249,7 +243,6 @@ export async function withPreparedSessionResolve<T>(
     }
   };
   try {
-    // Indexed URL/key reads prepare only their candidates, independent of roster refreshes.
     return await (p.key || p.reference || p.shortId
       ? prepare()
       : projection.withSelectionPreparation(prepare));
@@ -270,17 +263,16 @@ export function resolveSessionKeyFromResolveParams(params: {
   client: GatewayClient | null;
   projection: SessionRowProjection;
   p: SessionsResolveParams;
-  /** Anonymous HTTP audience sees only current publication grants, never operator discovery. */
   publicOnly?: boolean;
   candidateKeys?: ReadonlySet<string>;
   preparedRead?: SessionRowReadView;
-  /** Exact-key sharing facts from the request's committed read; discovery uses the projection. */
   keyFacts?: () => { target: SessionSharingTarget | null; membership: ReadonlySet<string> };
 }): SessionsResolveResult {
   const { client, p, projection } = params;
   const noSessionFoundResult = (message: string): SessionsResolveResult =>
     p.allowMissing ? { ok: true, missing: true } : invalidSessionRequest(message);
   const { cfg, policyConfig } = projection.state;
+  const readAdmission = prepareAgentDatabaseReadAdmissions();
   const keyFacts = params.keyFacts?.();
   const sharing = prepareProjectedSessionSharing({
     cfg: policyConfig,
@@ -298,12 +290,11 @@ export function resolveSessionKeyFromResolveParams(params: {
           cfg,
           key,
           selected?.agentId ?? p.agentId,
-          "read",
+          readAdmission,
         );
         if (!owner.ok) {
           return false;
         }
-        // A legacy store key names the same session as its canonical key.
         const target = keyFacts
           ? keyFacts.target?.canonicalKey === key || keyFacts.target?.storeKeys.includes(key)
             ? keyFacts.target
@@ -416,8 +407,6 @@ export function resolveSessionKeyFromResolveParams(params: {
 
   if (p.reference) {
     const exactKey = sessionReferenceKey(cfg, p);
-    // URL references are discovery, including exact keys. Keep hidden rows out
-    // before choosing a winner; the separate key selector retains its read contract.
 
     const slug = normalizeOptionalString(p.reference.slug);
     const candidates = (lookupKey?: string) => {
@@ -462,9 +451,7 @@ export function resolveSessionKeyFromResolveParams(params: {
   }
 
   if (hasKey) {
-    // Exact-key lookup follows the proof-of-knowledge read semantics of get/describe/history;
-    // only discovery selectors use list visibility. Incognito keys are gated pre-dispatch.
-    const requestedAgent = resolveRequestedSessionAgentId(cfg, key, p.agentId, "read");
+    const requestedAgent = resolveRequestedSessionAgentId(cfg, key, p.agentId, readAdmission);
     if (!requestedAgent.ok) {
       return requestedAgent;
     }
@@ -526,7 +513,7 @@ export function resolveSessionKeyFromResolveParams(params: {
             cfg,
             agentSelection.sessionKey,
             agentId,
-            "read",
+            readAdmission,
           );
           if (entry && owner.ok) {
             ownerTaggedMatches.set(`${owner.agentId}\0${agentSelection.sessionKey}`, {
@@ -575,7 +562,7 @@ export function resolveSessionKeyFromResolveParams(params: {
         cfg,
         selection.sessionKey,
         undefined,
-        "read",
+        readAdmission,
       );
       if (!resolvedOwner.ok) {
         return resolvedOwner;
@@ -620,13 +607,11 @@ export function resolveSessionKeyFromResolveParams(params: {
     const slugMatches = slugHint
       ? matches.filter((candidate) => controlUiSessionSlug(candidate.displayName) === slugHint)
       : [];
-    // A stale display-name hint may narrow a tie, but it must never invalidate the id.
     const narrowed = slugMatches.length > 0 ? slugMatches : matches;
     if (narrowed.length === 0) {
       return noSessionFoundResult(`No session found: ${shortId}`);
     }
     if (narrowed.length > 1) {
-      // Bound the ambiguity payload; callers treat a full ten rows as possibly truncated.
       return { ok: true, ambiguous: true, candidates: narrowed.slice(0, 10) };
     }
     const selected = expectDefined(narrowed[0], "short session match at 0");

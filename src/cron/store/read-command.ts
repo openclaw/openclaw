@@ -9,7 +9,6 @@ import { readCronRunReceiptCurrentFactsInDatabase } from "./run-receipt-read.js"
 
 type CronStateReadCommand = Extract<OpenClawStateReadCommand, { type: `cron.${string}` }>;
 
-/** Runs Cron queries inside the shared reader's admitted native frame. */
 export function readCronStateCommandInDatabase(
   db: EngineConnection,
   command: CronStateReadCommand,

@@ -7,9 +7,11 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { runCodeModeScriptHeadless, type CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { createAgentPluginRuntimeRefresh } from "../agents/plugin-runtime-refresh.js";
 import { clearToolSearchCatalog } from "../agents/tool-search.js";
 import { jsonResult, type AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
 
 type EvaluatorDeps = Parameters<typeof createCronScriptRuntime>[0];
@@ -84,6 +86,26 @@ function execEvaluator(host: "auto" | "node" | "gateway", node?: string) {
     },
   }).evaluateTrigger;
 }
+
+it("uses the scheduled tool catalog when the turn that queued a trigger has ended", async () => {
+  const schedule = createScheduledGatewayRunner();
+  const turn = createAgentPluginRuntimeRefresh();
+  const evaluate = execEvaluator("gateway");
+  const pending = turn.run(() =>
+    schedule(async () => {
+      await Promise.resolve();
+      return evaluate({
+        ...INPUT,
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+        toolsAllow: ["exec"],
+        script:
+          'const check = await exec({ command: "printf ready" }); return { fire: false, state: check.aggregated };',
+      });
+    }),
+  );
+  turn.close();
+  await expect(pending).resolves.toEqual({ kind: "evaluated", fire: false, state: "ready" });
+});
 
 function triggerNamespace(entries: Array<[string, unknown]>) {
   return [
@@ -187,7 +209,6 @@ it.each([
 ] as const)(
   "honors current host $host for a canonically captured pinned exec cap",
   async ({ host, expected }) => {
-    // Conflicting requests fail at the pin; targetless calls still honor current host restrictions.
     const evaluate = execEvaluator(host, "configured-node-must-not-run");
     const input = {
       ...INPUT,
@@ -257,7 +278,6 @@ it("projects typed exec details into trigger scripts without content wrappers", 
 it.skipIf(process.platform === "win32")(
   "waits for a slow trigger command instead of handing back a running process",
   async () => {
-    // The incident shape: a yield window shorter than the command, then a check for "completed".
     await expect(
       execEvaluator("gateway")({
         ...INPUT,
@@ -275,7 +295,6 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-// The child writes its pid after spawn; a detached spawn can return before that write lands.
 async function readChildPid(pidFile: string): Promise<number> {
   for (let attempt = 0; attempt < 50; attempt++) {
     const text = fs.existsSync(pidFile) ? fs.readFileSync(pidFile, "utf8").trim() : "";
@@ -312,7 +331,6 @@ it.skipIf(process.platform === "win32").each([
       "return { state: { fast: ms < 1500, status: r.status ?? null, sessionId: r.sessionId ?? null, pid: r.pid ?? null } };",
     code: undefined,
   },
-  // The script outlives its own budget after the call returned; the abort must spare the service.
   {
     name: "after a script timeout",
     after: 'await exec({ host: "gateway", command: "sleep 30" });',
@@ -322,7 +340,6 @@ it.skipIf(process.platform === "win32").each([
   "returns an explicit background exec at once and keeps it running $name (#210803)",
   async ({ after, code }) => {
     const pidFile = path.join(tempDirs.make("openclaw-cron-bg-"), "child.pid");
-    // The child records its own pid; `exec` keeps that pid for the sleep.
     const command = `echo $$ > ${JSON.stringify(pidFile)}; exec sleep 30`;
     let pid: number | undefined;
     try {
@@ -360,7 +377,6 @@ it.skipIf(process.platform === "win32").each([
 it.skipIf(process.platform === "win32")(
   "keeps an explicit background exec in the foreground when the script has no process tool",
   async () => {
-    // Nothing in this run could poll or stop a detached command.
     await expect(
       execPayload()({
         ...INPUT,
@@ -387,7 +403,6 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
   "gives a trigger only the command's output when the command leaves a process running",
   async () => {
-    // One JSON line, then a child that outlives the command (as `gh` does with its telemetry).
     const command = `printf '{"ok":true}\\n'; (sleep 5 >/dev/null 2>&1 &)`;
 
     await expect(
@@ -519,7 +534,6 @@ it("keeps preparation past the trigger deadline and evicts it at its own limit",
         signals.push(params.signal);
       }
       if (signals.length === 1) {
-        // A non-cooperative preparation can finish after its cache entry expires.
         await release.promise;
         return { ...createPreparedRuntime(params.runtimeConfig), [Symbol.dispose]: dispose };
       }
@@ -724,6 +738,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
   const { executePayload, runHeadless } = createEvaluator(
     completed({
       notify: "queue changed",
+      checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       wake: "now",
       state: { revision: 2, dropped: undefined, nonFinite: Number.NaN },
       nextCheck: "5m",
@@ -741,6 +756,7 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
     kind: "completed",
     sessionKey: "cron:test:trigger",
     notify: "queue changed",
+    checks: [{ id: "replies", requestRepair: "Reader stopped" }],
     wake: "now",
     stateChanged: true,
     state: { revision: 2, nonFinite: null },
@@ -761,6 +777,9 @@ it("uses payload-grade capped budgets and exposes frozen trigger state", async (
 });
 
 it.each([
+  [{ checks: [{ id: "reader", verified: true, requestRepair: "Broken" }] }, "checks require"],
+  ["Time to stretch", "must return an object"],
+  [undefined, "must return an object"],
   [{ notify: 42 }, "notify must be a string"],
   [{ result: { outcome: "needs_attention" } }, "valid automation result"],
   [{ wake: "later" }, 'wake must be "now" or "next-heartbeat"'],

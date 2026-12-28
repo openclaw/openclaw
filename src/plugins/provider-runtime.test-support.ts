@@ -8,7 +8,6 @@ import type { AnyAgentTool } from "./types.js";
 type ProviderRuntime = typeof import("./provider-runtime.js");
 
 export async function loadProviderRuntimeTestOwners() {
-  // Load after suite mocks are installed so every owner uses the same registry hooks.
   const auth = await import("./provider-runtime-auth.js");
   const catalog = await import("./provider-catalog-augment.js");
   const failover = await import("./provider-failover.js");

@@ -1,4 +1,3 @@
-// The installer runs this checkout's admission check before installing its dependencies.
 import { isDirectRunUrl } from "./direct-run.mjs";
 import { parsePositiveInt } from "./numeric-options.mjs";
 import { readProcessMemoryCapacity, type MemoryLimitParams } from "./process-memory.mts";
@@ -55,8 +54,6 @@ export function resolveTsdownMemoryBudget(
   }
 
   const limitMb = Math.floor(limitBytes / 1024 / 1024);
-  // Never exceed the budget just discovered: a floor applied on top of a real limit produces
-  // a heap the cgroup cannot honour, which is an OOM kill rather than a smaller build.
   const cgroupCap = Math.max(1, limitMb - TSDOWN_CGROUP_MEMORY_HEADROOM_MB);
   return {
     maxOldSpaceMb: Math.min(defaultMaxOldSpaceMb, cgroupCap),
@@ -65,23 +62,8 @@ export function resolveTsdownMemoryBudget(
   };
 }
 
-/**
- * Measured against this repo's former eleven-invocation build inside real cgroups.
- * The current four-invocation build retains the runtime graph that sets this floor:
- * a 5GiB slice resolves this heap, completes, and peaks at 4730MiB. A 4GiB slice (3328MB heap)
- * and a 2816MiB slice (2048MB heap) are both killed in the third, unified-runtime invocation,
- * which also runs when declarations are disabled. Roughly 380MiB of the peak is rolldown, a
- * native addon which --max-old-space-size does not govern at all.
- */
 const MEASURED_MIN_TSDOWN_HEAP_MB = 4352;
 
-/**
- * Describes a host that cannot fit the build, or null when it can. Reported before any
- * output is cleaned: a host that cannot rebuild must not also lose the build it already
- * has. Fatal by default because continuing either aborts partway through the invocation
- * list or, when the heap outruns a container limit, thrashes at the ceiling instead of
- * failing, which starves every other process on the machine.
- */
 export function describeInsufficientTsdownHeap(
   params: ResolvedMemoryLimitParams = {},
   budget = resolveTsdownMemoryBudget(params),

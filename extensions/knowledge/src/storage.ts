@@ -1,3 +1,4 @@
+import { runSqliteReadSnapshotSync } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import type { Static } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -14,9 +15,11 @@ import { connections } from "./connections.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
 import { buildGateEntries, buildMemoryIndex } from "./memory-index.js";
+import { PublicationFiles } from "./publication-files.js";
 import { GateCandidatesInput } from "./recall-gate.js";
 import { keywordCandidates } from "./recall-keyword.js";
 import { recentActivity } from "./recent-activity.js";
+import { readRecentIndex } from "./recent-index.js";
 import type { RecentInput } from "./recent.js";
 import { withinBudget } from "./response-budget.js";
 import type { SearchInput, LookupInput } from "./retrieval-contract.js";
@@ -39,8 +42,6 @@ import { StorageConversations } from "./storage-conversations.js";
 import { scopeKey } from "./storage-types.js";
 import { verifyRecords } from "./verification.js";
 
-// Bounds the recall-gate index at the worker boundary; the decision model also
-// gets its own character budget.
 const GATE_INDEX_MAX_ENTRIES = 2_000;
 
 export class KnowledgeStorage extends StorageConversations {
@@ -66,8 +67,6 @@ export class KnowledgeStorage extends StorageConversations {
       ].includes(operation)
     ) {
       const records = returnedRecords(result);
-      // Best effort: observation must not turn a successful read into a failed read.
-      // Authority failures still prevent delivery, even when telemetry fails.
       access.assertCurrent();
       try {
         this.store.withDatabase((db) =>
@@ -80,9 +79,7 @@ export class KnowledgeStorage extends StorageConversations {
             records,
           ),
         );
-      } catch {
-        /* This is a session explorer, not a complete security audit log. */
-      }
+      } catch {}
     }
     access.assertCurrent();
     return result;
@@ -106,6 +103,7 @@ export class KnowledgeStorage extends StorageConversations {
     if (!Check(ScribeCheckpointInput, input) || access.scope.visibility !== "private") {
       throw new Error("Scribe progress is kept only in the agent's private store.");
     }
+    this.assertReadable();
     return this.run(access, async () => {
       access.assertCurrent();
       return this.store.withDatabase((db) =>
@@ -113,7 +111,6 @@ export class KnowledgeStorage extends StorageConversations {
       );
     });
   }
-  /** Keep durable withdrawal tombstones authoritative even after external file restoration. */
   async evidenceRead(input: EvidenceReadInput, access: VaultAccess) {
     if (!Check(EvidenceReadInput, input)) {
       throw new Error("Invalid evidence passage input.");
@@ -126,11 +123,16 @@ export class KnowledgeStorage extends StorageConversations {
       return vault.evidenceRead(input, withdrawn);
     });
   }
-  async search(input: SearchInput, access: VaultAccess) {
+  async search(
+    input: SearchInput,
+    access: VaultAccess,
+    minScore?: number,
+    includeMatchOffset = false,
+  ) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       access.assertCurrent();
-      return this.store.withDatabase((db) =>
+      const result = this.store.withDatabase((db) =>
         keywordSearch(
           db,
           data,
@@ -138,8 +140,18 @@ export class KnowledgeStorage extends StorageConversations {
           this.retrievalBinding(access),
           this.config.vaultId,
           withdrawnIds(db, this.retrievalBinding(access)),
+          minScore,
+          includeMatchOffset,
         ),
       );
+      // Historical searches also include records outside their validity period.
+      if ((input.lifecycle ?? "active") === "active" && result.hits.length && data.ontology) {
+        result.writeFences = {
+          expectedVaultId: this.config.vaultId,
+          expectedOntologyFingerprint: data.ontology.fingerprint,
+        };
+      }
+      return result;
     });
   }
   async verify(input: VerifyInput, access: VaultAccess): Promise<VerifyOutput> {
@@ -181,7 +193,6 @@ export class KnowledgeStorage extends StorageConversations {
       );
     });
   }
-  /** Enumerates approved automatic-recall projections without returning record bodies. */
   async memoryCandidates(
     input: { kind: "trigger" | "project"; limit: number },
     access: VaultAccess,
@@ -221,7 +232,6 @@ export class KnowledgeStorage extends StorageConversations {
         records: records.slice(0, input.limit),
         complete: data.issues.length === 0 && records.length <= input.limit,
       };
-      // Bound the worker boundary as well as the final provider projection.
       while (!withinBudget(result) && result.records.length) {
         result.records.pop();
         result.complete = false;
@@ -230,10 +240,15 @@ export class KnowledgeStorage extends StorageConversations {
       return result;
     });
   }
-  /** Renders the standing index of this partition's current records as of `asOf`. */
   async memoryIndex(input: { asOf: number }, access: VaultAccess) {
     if (!Number.isFinite(input.asOf)) {
       throw new Error("Invalid memory index cutoff.");
+    }
+    access.assertCurrent();
+    const recent = this.recentIndex(input.asOf, access);
+    if (recent !== undefined) {
+      access.assertCurrent();
+      return { text: recent };
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
@@ -244,7 +259,24 @@ export class KnowledgeStorage extends StorageConversations {
       return { text: buildMemoryIndex(records, input.asOf) };
     });
   }
-  /** Recall-gate entries for this partition's current pages, capped for transport. */
+  private recentIndex(asOf: number, access: VaultAccess): string | undefined {
+    if (!this.config.writesEnabled) {
+      return undefined;
+    }
+    try {
+      return this.store.withDatabase((db) =>
+        runSqliteReadSnapshotSync(db, () => {
+          const files = new PublicationFiles(this.config.root);
+          this.identity(db, files);
+          return this.assertPublishedReadable(db)
+            ? undefined
+            : readRecentIndex(db, files, access.scope, this.retrievalBinding(access), asOf);
+        }),
+      );
+    } catch {
+      return undefined;
+    }
+  }
   async gateIndex(access: VaultAccess) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
@@ -255,7 +287,6 @@ export class KnowledgeStorage extends StorageConversations {
       return { entries: buildGateEntries(records, Date.now()).slice(0, GATE_INDEX_MAX_ENTRIES) };
     });
   }
-  /** Keyword-shortlisted recall-gate candidates with excerpts of their best passages. */
   async gateCandidates(input: GateCandidatesInput, access: VaultAccess) {
     if (!Check(GateCandidatesInput, input)) {
       throw new Error("Invalid recall gate candidate input.");
@@ -276,7 +307,6 @@ export class KnowledgeStorage extends StorageConversations {
       return { offered: pages.length, entries };
     });
   }
-  /** Read temporal projections within the same authority and identity fence as search. */
   private withChronicle<O>(access: VaultAccess, query: (source: ChronicleSource) => O) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();

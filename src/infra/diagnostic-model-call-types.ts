@@ -1,3 +1,4 @@
+import type { IsolatedCompletionPurpose } from "../agents/isolated-completion-purpose.js";
 import type { DiagnosticBaseEvent } from "./diagnostic-event-snapshot.js";
 import type { DiagnosticMemoryUsage } from "./diagnostic-process-types.js";
 import type { DiagnosticRunScopeFields } from "./diagnostic-run-types.js";
@@ -32,7 +33,6 @@ type DiagnosticModelCallTerminalFields = {
   responseStreamBytes?: number;
   timeToFirstByteMs?: number;
   usage?: DiagnosticModelCallUsage;
-  /** Provider-reported model from the terminal message; `model` stays the requested id, never synthesized. */
   responseModel?: string;
 };
 type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
@@ -44,8 +44,8 @@ type DiagnosticModelCallBaseEvent = DiagnosticBaseEvent &
     model: string;
     api?: string;
     transport?: string;
-    /** Defaults to request for emitters created before turn-level CLI diagnostics. */
     observationUnit?: "request" | "turn";
+    purpose?: IsolatedCompletionPurpose;
     contextTokenBudget?: number;
     contextWindowSource?: "model" | "modelsConfig" | "agentContextTokens" | "default";
     contextWindowReferenceTokens?: number;
@@ -77,7 +77,6 @@ export type DiagnosticModelResponseObservedEvent = Omit<
 > & {
   type: "model.response.observed";
   upstreamRequestIdHash: string;
-  /** The event timestamp is receipt time, not a provider completion boundary. */
   timestampSource: "receipt";
   usageSource: "native-normalized";
   usageScope: "response";

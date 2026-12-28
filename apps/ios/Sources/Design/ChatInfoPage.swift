@@ -2,16 +2,36 @@ import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
+extension OpenClawChatSessionEntry {
+    var offersDashboardShortcut: Bool {
+        self.hasBoard ?? (self.boardFace == "dashboard")
+    }
+}
+
+private struct PanelCatalog: Decodable, Sendable {
+    struct Plugin: Decodable, Sendable {
+        let uiCapabilities: [String]?
+    }
+
+    let plugins: [Plugin]
+}
+
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
+    let openDashboard: (OpenClawChatSessionTarget) -> Void
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
+    @State private var panelVisit: PanelLookup?
     @State private var scrolled = false
+    @State private var avatarScroll = ChatInfoAvatarScroll()
+    @State private var visibleHeight: CGFloat = 0
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
+    @State private var showsContext = false
+    @State private var showsChanges = false
     @State private var transcriptShareItem: TranscriptShareItem?
     @State private var transcriptExportTask: Task<Void, Never>?
 
@@ -33,13 +53,46 @@ struct ChatInfoPage: View {
         self.isCurrent ? self.visit.model.activeSessionEntry() ?? self.visit.session : self.visit.session
     }
 
+    private var latestRun: (input: Int, output: Int)? {
+        guard let input = self.session?.inputTokens, let output = self.session?.outputTokens else { return nil }
+        return (input, output)
+    }
+
     private var title: String {
         guard !self.visit.isProfile, let session else { return self.visit.agentName }
         return SessionPresentation.title(session, includesRoutingFallback: false) ?? self.visit.agentName
     }
 
+    private struct PanelLookup: Equatable {
+        let visitID: UUID
+        let gatewayID: String
+        let authority: UInt64
+    }
+
+    private var panelLookup: PanelLookup? {
+        guard self.isCurrent, self.session?.offersDashboardShortcut != true,
+              self.appModel.isOperatorGatewayConnected, let gatewayID = self.visit.catalogGatewayID else { return nil }
+        return PanelLookup(
+            visitID: self.visit.id, gatewayID: gatewayID, authority: self.appModel.operatorAuthorityGeneration)
+    }
+
     var body: some View {
         self.page
+            .task(id: self.panelLookup) {
+                guard let lookup = self.panelLookup, self.panelVisit != lookup else { return }
+                let gateway = self.appModel.operatorSession
+                guard let route = await gateway.currentRoute(ifGatewayID: lookup.gatewayID),
+                      await gateway.supportsServerCapability(.controlUIDashboardPanels, ifCurrentRoute: route) == true,
+                      await gateway.supportsServerMethod("plugins.controlUi.list", ifCurrentRoute: route) == true,
+                      let data = try? await gateway.request(
+                          method: "plugins.controlUi.list", paramsJSON: "{}", ifCurrentRoute: route),
+                      let catalog = try? await GatewayPayloadDecoding.decode(PanelCatalog.self, from: data),
+                      await gateway.currentRoute() == route, !Task.isCancelled,
+                      self.panelLookup == lookup else { return }
+                if catalog.plugins.contains(where: { $0.uiCapabilities?.contains("panel") ?? true }) {
+                    self.panelVisit = lookup
+                }
+            }
             .onChange(of: self.visit.model.contextUsage, initial: true) { _, usage in
                 if self.isCurrent, let usage { self.catalog.usage = usage }
             }
@@ -74,12 +127,29 @@ struct ChatInfoPage: View {
     }
 
     private var page: some View {
-        ScrollView(.vertical) { self.sections }
+        ScrollView(.vertical) { self.sections.modifier(ChatInfoCollapseRoom(visibleHeight: self.visibleHeight)) }
             // Both headers carry the title in the page; the bar shows it once the header scrolls away.
                 .onScrollGeometryChange(for: Bool.self) {
-                    $0.contentOffset.y + $0.contentInsets.top > (self.visit.isProfile ? 102 : 72)
+                    $0.contentOffset.y + $0.contentInsets.top >
+                        (self.visit.isProfile ? ChatInfoAvatarMotion.titleHandoff : 72)
                 } action: { _, collapsed in self.scrolled = collapsed }
+                .onScrollGeometryChange(for: CGFloat.self) {
+                    self.visit.isProfile
+                        ? min($0.contentOffset.y + $0.contentInsets.top, ChatInfoAvatarMotion.size)
+                        : 0
+                } action: { _, offset in self.avatarScroll.offset = offset }
+                .onGeometryChange(for: CGFloat.self) { self.visit.isProfile ? $0.size.height : 0 } action: {
+                    self.visibleHeight = $0
+                }
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                .overlay {
+                    if self.visit.isProfile {
+                        ChatInfoAvatarCollapse(
+                            image: self.visit.avatar,
+                            badge: self.visit.badge,
+                            scroll: self.avatarScroll)
+                    }
+                }
                 .background((self.colorScheme == .dark ? OpenClawBrand.canvas : OpenClawBrand.surfaceMuted)
                     .ignoresSafeArea())
                 .navigationTitle(self.scrolled ? self.title : "")
@@ -114,35 +184,113 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            if let environment = self.visit.environment {
+            if self.isCurrent, self.session?.offersDashboardShortcut == true {
+                self.dashboardShortcut
+            }
+            let machine = self.visit.isProfile ? nil : ChatInfoMachine(
+                session: self.session,
+                pendingRuns: self.visit.model.pendingRunCount)
+            if self.visit.environment != nil || machine != nil {
                 ChatInfoSection("Environment") {
-                    ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    VStack(spacing: 0) {
+                        if let environment = self.visit.environment {
+                            if self.visit.reviewsChanges {
+                                Button { self.showsChanges = true } label: {
+                                    ChatInfoEnvironmentRow(
+                                        environment: environment,
+                                        changes: self.visit.checkoutChanges)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(Text("Shows the changed files"))
+                                .accessibilityIdentifier("chat-info-changes-open")
+                                .sheet(isPresented: self.$showsChanges) {
+                                    ChatChangesSheet(read: ChatChangesRead(
+                                        target: self.visit.catalogTarget,
+                                        gatewayID: self.visit.catalogGatewayID))
+                                }
+                            } else {
+                                ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                            }
+                        }
+                        if let machine {
+                            if self.visit.environment != nil { Divider().padding(.leading, 47) }
+                            ChatInfoMachineRow(
+                                machine: machine,
+                                gatewayID: self.visit.catalogGatewayID,
+                                current: {
+                                    self.isCurrent ? ChatInfoMachine(
+                                        session: self.session,
+                                        pendingRuns: self.visit.model.pendingRunCount) : nil
+                                },
+                                disabled: self.disabled)
+                        }
+                    }
                 }
             }
             if let pullRequests = self.visit.pullRequests {
                 ChatInfoSection("Pull requests") { pullRequests }
             }
             ChatInfoMedia(visit: self.visit)
-            ChatInfoSection("Automations") { ChatInfoAutomations(visit: self.visit) }
+            ChatInfoAutomations(visit: self.visit)
             if let usage = self.visit.model.contextUsage ?? self.catalog.usage {
                 ChatInfoSection("Context") {
                     ChatInfoContext(
                         usage: usage,
                         canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
-                        compact: { self.visit.model.requestSessionCompact() })
+                        compact: { self.visit.model.requestSessionCompact() },
+                        open: { self.showsContext = true })
+                }
+                .sheet(isPresented: self.$showsContext) {
+                    ChatContextSheet(
+                        read: ChatContextWeightRead(
+                            target: self.visit.catalogTarget,
+                            gatewayID: self.visit.catalogGatewayID,
+                            sessionID: self.session?.sessionId,
+                            model: self.session.flatMap { $0.activeModel ?? $0.model },
+                            provider: self.session.flatMap { $0.activeModelProvider ?? $0.modelProvider }),
+                        usage: usage,
+                        latestRun: self.latestRun,
+                        canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
+                        compact: {
+                            self.visit.model.requestSessionCompact()
+                            self.showsContext = false
+                        })
                 }
             }
+            if let panelVisit, panelVisit == self.panelLookup {
+                self.dashboardShortcut
+            }
         }
-        .padding(.horizontal, 16).padding(.top, self.visit.isProfile ? -52 : 6).padding(.bottom, 24)
+        .padding(.horizontal, 16).padding(.bottom, 24)
+        .padding(.top, self.visit.isProfile ? -ChatInfoAvatarMotion.size / 2 : 6)
+    }
+
+    private var dashboardShortcut: some View {
+        Button {
+            self.openDashboard(.init(
+                sessionKey: self.session?.key ?? self.visit.catalogTarget.sessionKey,
+                agentID: self.session?.agentId ?? self.visit.catalogTarget.agentID))
+        } label: {
+            ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
+                HStack {
+                    Text("Dashboard").font(OpenClawType.body)
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
+                        .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
+                }
+            }.contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .chatSectionSurface(OpenClawBrand.surfaceRaised)
+        .accessibilityIdentifier("chat-info-dashboard")
     }
 
     @ViewBuilder private var header: some View {
         if self.visit.isProfile {
             VStack(spacing: 14) {
-                ChatInfoAvatar(image: self.visit.avatar, badge: self.visit.badge, size: 104)
-                Text(verbatim: self.title).font(OpenClawType.title2)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("chat-info-agent-title")
+                Color.clear.frame(height: ChatInfoAvatarMotion.size).accessibilityHidden(true)
+                ChatInfoAgentTitle(name: self.title, scroll: self.avatarScroll)
             }.frame(maxWidth: .infinity)
         } else {
             VStack(spacing: 6) {

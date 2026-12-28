@@ -1,4 +1,3 @@
-/* The initial sign-in panel and later wizard controls share one lazy stylesheet. */
 @import "./wizard-sign-in.css";
 
 .wizard-step__form {
@@ -111,10 +110,4 @@
   color: var(--accent);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wizard-step__spinner {
-    animation: none;
-  }
 }

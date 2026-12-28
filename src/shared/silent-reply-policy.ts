@@ -6,7 +6,6 @@ export type SilentReplyPolicyShape = {
   group?: SilentReplyPolicy;
 };
 
-/** Classifies a reply context for silent-reply policy from explicit type, session key, or surface. */
 export function classifySilentReplyConversationType(params: {
   sessionKey?: string;
   surface?: string;

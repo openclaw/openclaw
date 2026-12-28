@@ -1,5 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { resolveAgentIdentity } from "../agents/identity.js";
+import { resolveAgentEntry } from "../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveProjectedAgentRunProgressState } from "../infra/agent-run-registry.js";
 import type { ControlUiSessionPullRequest } from "./control-ui-contract.js";
@@ -12,7 +12,7 @@ import { projectGatewaySessionRunState } from "./session-utils-display.js";
 
 export type PublicSessionCardFacts = Pick<
   PublicSessionCard,
-  "agentName" | "status" | "durationMinutes" | "repoSlug" | "worktree"
+  "agentName" | "publicCard" | "status" | "durationMinutes" | "repoSlug" | "worktree"
 >;
 
 const PR_STATES = {
@@ -43,7 +43,6 @@ function checkSummary(checks: ControlUiSessionPullRequest["checks"]): string | u
   );
 }
 
-/** The caller admits publication; this projects only its recorded and already cached facts. */
 export function resolvePublicSessionCardFacts(params: {
   cfg: OpenClawConfig;
   record: MaterializedRow;
@@ -90,12 +89,12 @@ export function resolvePublicSessionCardFacts(params: {
     (startedAt !== undefined && (temporal.endedAt !== undefined || running)
       ? (temporal.endedAt ?? now) - startedAt
       : undefined);
-  const agentName = cardText(resolveAgentIdentity(cfg, record.agentId)?.name, 80);
+  const agent = resolveAgentEntry(cfg, record.agentId);
+  const agentName = cardText(agent?.identity?.name, 80);
   const target =
     entry.worktree || entry.projectId
       ? resolveProjectedControlUiSessionPrTarget(cfg, record)
       : undefined;
-  // A cold public card must never discover a checkout or start a GitHub request.
   const snapshot = target ? params.pullRequests?.readPrepared(target, () => false) : undefined;
   const branch = cardText(entry.worktree?.branch, 180);
   const branchFacts =
@@ -109,6 +108,7 @@ export function resolvePublicSessionCardFacts(params: {
   const checks = checkSummary(pullRequest?.checks);
   return {
     ...(agentName ? { agentName } : {}),
+    ...(agent?.publicCard ? { publicCard: agent.publicCard } : {}),
     ...(status ? { status } : {}),
     ...(durationMs !== undefined && Number.isFinite(durationMs) && durationMs >= 0
       ? { durationMinutes: Math.round(durationMs / 60_000) }

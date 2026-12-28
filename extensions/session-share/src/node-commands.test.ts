@@ -41,7 +41,6 @@ it.each([false, true])(
               ...sessionStore,
               createSessionEntryListReader: async (params) => async () => ({
                 entries: await sessionStore.listSessionEntriesAsync(params),
-                // This fixture keeps the physical database fixed; row updates remain real.
                 assertCurrent() {},
               }),
             },

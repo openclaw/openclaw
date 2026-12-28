@@ -143,6 +143,32 @@ it("uses the channel picker and clears the account filter when the channel chang
   expect(onPairingFilterChange).toHaveBeenCalledWith("telegram", null);
 });
 
+it("distinguishes identical account names within the selected channel before filtering", async () => {
+  const onPairingFilterChange = vi.fn();
+  const props = createProps({ pairingChannelFilter: "whatsapp", onPairingFilterChange });
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [
+      personal,
+      { ...personal, accountId: "west", accountLabel: "Support" },
+      { ...personal, accountId: "east", accountLabel: "Support" },
+      { ...personal, channel: "telegram", channelLabel: "Telegram" },
+    ],
+  });
+  const container = renderInto(props);
+  await updatePickers(container);
+  const account = container.querySelectorAll<SelectPicker>("openclaw-select-picker").item(1);
+  await openPicker(account);
+  const choices = [...account.querySelectorAll<HTMLElement>('[role="option"]')];
+  expect(choices.map((option) => option.textContent?.trim())).toEqual([
+    "All accounts",
+    "Personal",
+    "Support (west)",
+    "Support (east)",
+  ]);
+  choices.find((option) => option.textContent?.trim() === "Support (east)")!.click();
+  expect(onPairingFilterChange).toHaveBeenCalledWith("whatsapp", "east");
+});
+
 it("disables every request action while one mutation is active", () => {
   const props = createProps({
     channels: { pairingBusy: { requestId: request.requestId, action: "approve" } },
@@ -242,6 +268,37 @@ it("shows explicit notification and first-owner choices for an admin", () => {
   expect(container.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
 });
 
+it("keeps Reef approval separate from owner access and limits who can block", () => {
+  const props = createProps({
+    canAdmin: true,
+    pairingPrompt: {
+      kind: "approve",
+      request: {
+        ...request,
+        channel: "reef",
+        senderId: "mira",
+        metadata: { fingerprint: "ae31 4df2", reefApproval: "private-marker" },
+      },
+      notify: false,
+      bootstrapCommandOwner: false,
+      linkProfileId: null,
+    },
+  });
+  const container = renderInto(props, renderChannelPairingPrompt);
+  expect(container.textContent).toContain("Connect with @mira?");
+  expect(container.textContent).toContain("ae31 4df2");
+  expect(container.textContent).not.toContain("private-marker");
+  expect(container.textContent).not.toContain("command owner");
+  const local = createProps({
+    pairingPrompt: { ...props.pairingPrompt!, kind: "dismiss" },
+  });
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("does not block the sender");
+  local.channels.canDeclineReef = true;
+  renderChannelView(renderChannelPairingPrompt, local, container);
+  expect(container.textContent).toContain("Decline @mira?");
+});
+
 it("links a channel account detail back to the filtered request queue", () => {
   const review = vi.fn();
   const props = createProps({ onPairingReviewAccount: review });
@@ -264,6 +321,32 @@ it("links a channel account detail back to the filtered request queue", () => {
   expect(container.querySelector("button")).toBe(button);
   expect(container.textContent).toContain("No pending requests");
   expect(container.textContent).not.toContain("1 pending");
+});
+
+it("counts channel requests without rescanning for each listed account", () => {
+  const props = createProps();
+  let visits = 0;
+  props.channels.pairingSnapshot = pairingSnapshot({
+    accounts: [personal, { ...personal, accountId: "work", accountLabel: "Work" }],
+    requests: [
+      { ...request, channel: "telegram" },
+      {
+        ...request,
+        requestId: "unlisted",
+        accountId: "unlisted",
+        get channel() {
+          visits++;
+          return personal.channel;
+        },
+      },
+    ],
+  });
+  const panel = renderInto(props, (current) =>
+    renderChannelPairingDetail(personal.channel, current),
+  );
+  expect(panel.querySelector("details")?.open).toBe(true);
+  expect(panel.textContent?.match(/No pending requests/g)).toHaveLength(2);
+  expect(visits).toBeLessThanOrEqual(2);
 });
 
 it("lets an admin link the approved sender to themselves or another person", async () => {

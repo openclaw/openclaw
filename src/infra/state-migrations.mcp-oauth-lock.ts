@@ -32,7 +32,6 @@ function readLegacyRawPayload(payload: unknown): string {
     : "";
 }
 
-/** Share the retired runtime's sidecar protocol without leaving the pinned state root. */
 export async function withRootBoundedLegacyFileLock<T>(
   params: { stateRoot: Root; targetRelativePath: string },
   run: () => Promise<T>,

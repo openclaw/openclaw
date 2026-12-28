@@ -187,7 +187,6 @@ suite.define(() => {
         await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
         await page.mouse.down();
         try {
-          // A peer refresh can arrive between pointer down and native activation.
           const historyRequests = await gateway.deferNext("chat.history");
           await gateway.emitGatewayEvent("session.message", {
             sessionKey: key,

@@ -230,8 +230,6 @@ export async function collectSecurityWarnings(
     if (!(error instanceof ExecApprovalsMigrationRequiredError)) {
       throw error;
     }
-    // Preflight already reported why it preserved the legacy source.
-    // Skip only approval-dependent checks so the rest of Doctor can continue.
   }
   if (approvals) {
     findings.push(...collectExecPolicyConflictWarnings(cfg, approvals));
@@ -260,7 +258,6 @@ export async function collectSecurityWarnings(
     findings.push(...collectDurableExecApprovalWarnings(approvals));
   }
 
-  // Network exposure needs auth proof before doctor can treat non-loopback bind as intentional.
   const tailscaleMode = cfg.gateway?.tailscale?.mode ?? "off";
   const gatewayBind = (cfg.gateway?.bind ?? "loopback") as string;
   const customBindHost = cfg.gateway?.customBindHost?.trim();

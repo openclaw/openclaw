@@ -48,7 +48,6 @@ export async function resolveCodexProviderWebSearchSupportForClient(params: {
       params.modelProviderOverride?.trim() || params.expectedNativeModelProvider;
     let standalone = false;
     if (expectedProvider) {
-      // The capability RPC describes the configured provider, not a persisted thread.
       const configured = await params.client.request(
         "config/read",
         { includeLayers: false },
@@ -90,8 +89,6 @@ export async function resolveCodexProviderWebSearchSupport(params: {
 }): Promise<CodexNativeWebSearchSupport> {
   const overrideSupport = resolveOverriddenProviderWebSearchSupport(params.modelProviderOverride);
   if (overrideSupport) {
-    // Never serialize the prewarmed app-server startup behind a capability
-    // probe whose answer is already fixed by the selected thread provider.
     return overrideSupport;
   }
   let client: CodexAppServerClient | undefined;
@@ -121,7 +118,6 @@ export async function resolveCodexProviderWebSearchSupport(params: {
   }
 }
 
-/** Opt in by the native inference base URL, never the model slug or app-server transport URL. */
 export async function usesCodexDirectToolEndpoint(params: {
   endpoints: readonly string[] | undefined;
   modelProvider: string | undefined;
@@ -139,8 +135,6 @@ export async function usesCodexDirectToolEndpoint(params: {
     });
     let provider = config.model_provider ?? "openai";
     if (params.modelProvider && params.modelProvider !== provider) {
-      // config/read already contains the required provider table. Only a conflicting thread
-      // selection needs disambiguation: Codex gives a managed provider pin precedence over it.
       const { requirements } = await params.request<CodexConfigRequirementsReadResponse>({
         method: "configRequirements/read",
       });
@@ -149,7 +143,6 @@ export async function usesCodexDirectToolEndpoint(params: {
           ? params.modelProvider
           : (requirements.modelProvider ?? params.modelProvider);
     }
-    // Codex supplies these OSS providers itself and ignores model_providers.*.base_url for them.
     if (
       typeof provider !== "string" ||
       provider === CODEX_RESPONSES_OAUTH_PROVIDER ||
@@ -165,9 +158,6 @@ export async function usesCodexDirectToolEndpoint(params: {
     ) {
       return false;
     }
-    // Native provider bearers take precedence even when sign-in is required. Check the env
-    // variable's name or the inline token's origin, never either credential. Origins omit
-    // managed replacements and cannot distinguish dots in a provider ID from nested fields.
     if (
       provider !== "openai" &&
       (readProviderField(config, provider, "requires_openai_auth") !== true ||
@@ -177,8 +167,6 @@ export async function usesCodexDirectToolEndpoint(params: {
     ) {
       return true;
     }
-    // Without a known provider bearer, use the selected login, not the daemon default.
-    // An auth-independent daemon default reports no account even after a successful login.
     if (params.preparedAuthKind !== undefined) {
       return params.preparedAuthKind === "apiKey";
     }
@@ -194,7 +182,6 @@ export async function usesCodexDirectToolEndpoint(params: {
     ) {
       throw error;
     }
-    // Unknown endpoint/auth must preserve the existing native tool surface.
     return false;
   }
 }

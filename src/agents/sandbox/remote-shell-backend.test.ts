@@ -34,6 +34,17 @@ const expectText = async (file: string, text: string) =>
   expect(await fs.readFile(file, "utf8")).toBe(text);
 const run = (backend: Awaited<ReturnType<typeof createRemoteShellSandboxBackend>>) =>
   backend.runShellCommand({ script: "true" });
+function waitForUpload(
+  gate: ReturnType<typeof createEnteredGate>,
+  operation: ReturnType<typeof run>,
+) {
+  return Promise.race([
+    gate.entered,
+    operation.then(() => {
+      throw new Error("Workspace initialization finished before reaching the upload gate");
+    }),
+  ]);
+}
 async function writeFile(file: string, text: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, text);
@@ -193,7 +204,6 @@ describe("remote skills refresh", () => {
     const following = await createCommandCancellationFixture(workspaceDir);
     const upload = createEnteredGate();
     active.session.uploadDirectory.mockImplementationOnce(upload.wait);
-    // Hold any premature clear so it cannot finish before the abort assertion.
     waiting.session.runCommand.mockImplementationOnce(async () => {
       await upload.wait();
       return emptyResult();
@@ -365,7 +375,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         const one = run(first);
         const two = run(second);
         try {
-          await Promise.all([firstGate.entered, secondGate.entered]);
+          await Promise.all([waitForUpload(firstGate, one), waitForUpload(secondGate, two)]);
           firstGate.release();
           await one;
           const runtimeRoot = path.dirname(first.workdir);
@@ -467,7 +477,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       const backend = await fixture.pausedBackend("source", publish);
       const pending = run(backend);
       try {
-        await publish.entered;
+        await waitForUpload(publish, pending);
         const runtimeRoot = path.dirname(backend.workdir);
         await writeFile(path.join(backend.workdir, "full.txt"), "concurrent edit");
         await fs.chmod(runtimeRoot, 0o777);
@@ -557,6 +567,27 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     } finally {
       await fs.writeFile(claimFile, "original");
       await prepared.cleanup();
+      await session.dispose();
+    }
+  });
+
+  it("drains archive padding after the remote extractor finishes", async () => {
+    const upload = await uploadFixture("remote-shell-padding-", "payload");
+    const bin = path.join(upload.root, "bin");
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, "tar"),
+      '#!/bin/sh\nPATH="${PATH#*:}" tar "$@" && head -c 1048576 /dev/zero\n',
+      { mode: 0o700 },
+    );
+    const originalPath = process.env.PATH ?? "";
+    const session = sessionFor(upload.root, undefined, { ...process.env });
+    vi.stubEnv("PATH", [bin, originalPath].join(path.delimiter));
+    try {
+      await session.uploadDirectory(upload);
+      await expectText(path.join(upload.remoteDir, "payload"), "payload");
+    } finally {
+      vi.unstubAllEnvs();
       await session.dispose();
     }
   });

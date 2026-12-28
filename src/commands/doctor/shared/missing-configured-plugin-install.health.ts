@@ -51,7 +51,6 @@ function recordedInstallIdentity(record: PluginInstallRecord | undefined) {
   };
 }
 
-/** Detect configured plugin installs that Doctor can repair without mutating package state. */
 export async function detectConfiguredPluginInstallHealthIssues(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

@@ -85,6 +85,8 @@ final class IOSChatViewModelOwner {
     }
 
     private var wasConnected = false
+    @ObservationIgnored private var needsInitialLoad = false
+    @ObservationIgnored private var recoveriesBeforeReconnect: UInt64 = 0
     @ObservationIgnored private var hydratedComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
     @ObservationIgnored private var controlUIInputs: GatewayConnectConfig.ControlUIInputs?
     @ObservationIgnored private var isObservingPendingSend = false
@@ -94,7 +96,7 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
-    func sync(appModel: NodeAppModel) {
+    func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
@@ -105,6 +107,9 @@ final class IOSChatViewModelOwner {
         let authorityChanged = self.controlUIInputs != nil && controlUIInputs != nil &&
             self.controlUIInputs != controlUIInputs
         let reconnected = connected && !self.wasConnected
+        if !connected, self.wasConnected {
+            self.recoveriesBeforeReconnect = self.viewModel?.transportRecoveryCount ?? 0
+        }
         self.wasConnected = connected
         if authorityChanged { self.viewModel?.retireQuestionAuthority() }
         if let viewModel, !viewModel.isQuestionAuthorityRetired, !authorityChanged,
@@ -122,11 +127,26 @@ final class IOSChatViewModelOwner {
                 self.refreshPresentationName(appModel: appModel)
             }
             if let controlUIInputs { self.controlUIInputs = controlUIInputs }
-            if reconnected { viewModel.refresh() }
+            if self.needsInitialLoad {
+                guard appModel.isSceneActive else { return }
+                self.needsInitialLoad = false
+                viewModel.load()
+            } else if reconnected {
+                let recovering = viewModel.transportRecoveryCount != self.recoveriesBeforeReconnect
+                if viewModel.messages.isEmpty, viewModel.pendingRunCount == 0 {
+                    if !recovering || !viewModel.hasAppliedLiveHistory { viewModel.refresh() }
+                } else if !recovering {
+                    viewModel.recoverAfterReconnect()
+                }
+            }
             return
         }
-        // Recording, staging, and delivery retain their captured route until the owner releases it.
-        guard self.viewModel?.isAttachmentOwnerPinned != true else { return }
+        let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
+        let previousPresentation = self.isCurrent(appModel: appModel) && (controlUIInputs != nil || verifiedOffline)
+            ? self.viewModel : nil
+        let carriesDraft = previousPresentation?.sessionKey == appModel.chatSessionKey &&
+            previousPresentation?.canCarryNewChatDraft == true
+        guard carriesDraft || self.viewModel?.isAttachmentOwnerPinned != true else { return }
         let isDefaultAgentHydration = self.viewModel?.isQuestionAuthorityRetired == false &&
             self.ownerID == ownerID && self.controlUIInputs == controlUIInputs &&
             self.transportAgentID.isEmpty && !agentID.isEmpty &&
@@ -141,8 +161,6 @@ final class IOSChatViewModelOwner {
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
         let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
-        let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
-            self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
         if previousComposer == nil { self.presentationID = UUID() }
         self.infoCatalogs.removeAll()
@@ -159,6 +177,10 @@ final class IOSChatViewModelOwner {
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
             activeAgentId: appModel.chatDeliveryAgentId,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
+            displayProfileID: { [weak appModel] in
+                guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
+                return appModel.sidebarProfileID ?? appModel.sidebarOwner?.profileID
+            },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
@@ -171,12 +193,22 @@ final class IOSChatViewModelOwner {
                 appModel?.focusChatSession(sessionKey)
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
-        if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        if let previousPresentation {
+            viewModel.inheritNewChatDraft(from: previousPresentation)
+            if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
-        viewModel.load()
+        self.recoveriesBeforeReconnect = 0
+        self.needsInitialLoad = transcript != nil
+        if let transcript {
+            viewModel.showRestoredTranscript(transcript)
+        } else {
+            viewModel.load()
+        }
     }
 
     /// Keep roster changes out of the view's observation dependencies. One-shot tracking reads the

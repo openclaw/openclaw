@@ -13,7 +13,6 @@ import {
 } from "./sqlite-readonly-location-cleanup.js";
 import { isSqliteSnapshotStagingName } from "./sqlite-snapshot-retirement.js";
 
-/** A bounded command result does not release snapshot ownership before late process cleanup. */
 export function withUpdateStateInspectionWork<T>(
   run: () => Promise<T>,
   signal?: AbortSignal,
@@ -35,8 +34,6 @@ function removeInterruptedInspectionDirectories(directory: string): void {
     removeInterruptedInspectionDirectories(child);
     if (isSqliteSnapshotStagingName(entry.name)) {
       try {
-        // Joined inspection workers can die between mkdir and token creation.
-        // Nonrecursive removal touches no payload or native ownership token.
         fs.rmdirSync(child);
       } catch (error) {
         if (!hasErrnoCode(error, "ENOTEMPTY") && !hasErrnoCode(error, "EEXIST")) {
@@ -59,8 +56,6 @@ export async function withStateInspectionCleanup<T>(
     outcome = { cause };
   }
   if ("cause" in outcome && hasCommandProcessCleanupError(outcome.cause)) {
-    // Command settlement failed. Keep the bytes for the existing snapshot
-    // reclaimer instead of registering another exit/signal deletion attempt.
     releaseSnapshotTempDirectory(stagingRoot);
     throw new Error(
       `${formatErrorMessageWithCode(outcome.cause)}. Staging retained at ${stagingRoot}. Confirm that update workers have stopped before retrying the update.`,

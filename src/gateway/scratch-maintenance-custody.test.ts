@@ -357,7 +357,6 @@ it.each(["running", "queued", "mailbox"] as const)(
       expect(live()).toEqual([path.resolve("/fixture/busy")]);
       await release();
       expect(live()).toEqual([]);
-      // Recent, unarchived sessions alone do not retain scratch.
       expect(
         prepared.targets.find((target) => target.root === path.resolve("/fixture/idle"))?.isLive(),
       ).toBe(false);
@@ -403,7 +402,6 @@ it("keeps unrelated checkouts eligible when another worktree acquires a lease", 
 
 it("publishes a late-bound queue workspace without rereading session metadata", async () => {
   const prepared = await prepareScratchMaintenanceTargets(config);
-  // First check consumes the prepared facts before a new source arrives.
   expect(prepared.targets[0]!.isLive()).toBe(false);
   const input = reserveSessionControllerSource("agent:main:new", { policy: { mode: "followup" } });
   await prepared.targets[0]!.prepare?.();
@@ -478,7 +476,6 @@ it("reclaims old scratch across restarts before a newer checkout exhausts the ca
   const root = await fs.realpath(await tempDirs.make("scratch-restart-order-"));
   const recent = path.join(root, "recent");
   const older = path.join(root, "older");
-  // The registry publishes newest-created worktrees first.
   fixtures.records = [
     { id: "recent", path: recent },
     { id: "older", path: older },
@@ -573,8 +570,6 @@ it.each(["missing", "stale", "unmapped"] as const)(
         assertCurrent: () => {},
         pause: async () => {},
       });
-      // Missing identity protects only roots newer than its registration. A known
-      // session protects its own old root even while metadata churn stays continuous.
       expect(result).toMatchObject({ entriesRemoved: 2, skippedLive: 1, deferred: 0, errors: [] });
       const retained = binding === "stale" ? 1 : 2;
       for (let index = 0; index < files.length; index++) {
@@ -650,7 +645,6 @@ it("preserves a successor's existing project scratch while its changed binding i
           { trackOwner: true },
         );
       }
-      // Stored-row publications invalidate the captured reply during both cleanup prepares.
       sessionChanges.emit({ sessionKey, scope: "session-entry" });
     }
     return snapshot;

@@ -1,8 +1,7 @@
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 
-/** Read authored update configuration without selecting or opening a database. */
-async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv) {
+async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv, profileOnly = false) {
   const [
     { cloneEnvWithPlatformSemantics },
     { createConfigIO },
@@ -15,11 +14,12 @@ async function readUpdateDatabaseEngineConfig(env: NodeJS.ProcessEnv) {
     import("../../infra/dotenv.js"),
   ]);
   const configEnv = cloneEnvWithPlatformSemantics(env);
-  await loadDotEnvAsync({ env: configEnv });
+  await loadDotEnvAsync(profileOnly ? { env: configEnv, cwd: undefined } : { env: configEnv });
   const snapshot = await createConfigIO({
     env: configEnv,
     observe: false,
     pluginValidation: "core-only",
+    ...(profileOnly ? { shellEnvFallback: "defer" } : {}),
   }).readConfigFileSnapshot();
   return {
     configEnv,
@@ -37,7 +37,6 @@ export async function withUpdateDatabaseEngine<T>(
   const { configEnv, snapshot, readFailed, sourceInvalid } =
     await readUpdateDatabaseEngineConfig(env);
   if (readFailed || sourceInvalid) {
-    // Preview preflight reports the refusal without inferring an engine from unreadable config.
     if (opts?.dryRun) {
       return await run(false, readFailed ? undefined : snapshot);
     }
@@ -48,25 +47,45 @@ export async function withUpdateDatabaseEngine<T>(
   );
 }
 
-async function withConfiguredUpdateDatabaseEngine<T>(
+export async function withGatewayRecoveryDatabase<T>(
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+) {
+  const { configEnv, snapshot, readFailed, sourceInvalid } = await readUpdateDatabaseEngineConfig(
+    env,
+    true,
+  );
+  if (readFailed || sourceInvalid) {
+    throw createUpdateConfigFailure(snapshot);
+  }
+  return await withScopedDatabaseEngine(snapshot.sourceConfig, configEnv, run);
+}
+
+async function withScopedDatabaseEngine<T>(
   config: ConfigFileSnapshot["sourceConfig"],
   env: NodeJS.ProcessEnv,
   run: () => Promise<T>,
 ): Promise<T> {
-  // Candidate Doctor owns config recovery; admission only needs the authored engine choice.
   const [{ resolveDatabaseEngineSelection }, { withDatabaseEngineSelection }] = await Promise.all([
     import("../../infra/database-engine/config.js"),
     import("../../infra/database-engine/context.js"),
   ]);
   const selection = await resolveDatabaseEngineSelection(config, env);
-  return await withDatabaseEngineSelection(selection, async () => {
+  return await withDatabaseEngineSelection(selection, run);
+}
+
+async function withConfiguredUpdateDatabaseEngine<T>(
+  config: ConfigFileSnapshot["sourceConfig"],
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+): Promise<T> {
+  return await withScopedDatabaseEngine(config, env, async () => {
     const { preparePostgresPoolForUpdate } = await import("../../infra/postgres-sync/pool.js");
     await preparePostgresPoolForUpdate("openclaw update repair");
     return await run();
   });
 }
 
-/** Record acceptance on the shared-state owner before admitting work that can touch other stores. */
 export async function withUpdateFinishDatabaseEngines<T>(
   env: NodeJS.ProcessEnv,
   recordHistory: () => T,

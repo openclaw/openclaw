@@ -1,7 +1,3 @@
-// How long the reference membership authority keeps an invite record. A record matters only
-// while its cap is valid (a consumed record stops the same cap from being registered again)
-// or while a redemption waits for an owner. Once the cap has expired, registration and
-// redemption refuse it anyway, so the record can be deleted without keeping any history.
 import { MAX_INVITE_LIFETIME_SECONDS } from "../invites.js";
 import type { UnixSeconds } from "../statements/types.js";
 import {
@@ -11,15 +7,10 @@ import {
   type NodeInviteRecord,
 } from "./state.js";
 
-/**
- * True when an invite record can be deleted at `now`: its cap expired more than the clock skew
- * ago and no redemption is pending on it (pending ones wait for an owner or for their own expiry).
- */
 export function isInviteSpent(invite: InviteRecord | NodeInviteRecord, now: UnixSeconds): boolean {
   return invite.status !== "pending" && invite.cap.expires_at + CERT_CLOCK_SKEW_SECONDS <= now;
 }
 
-/** Deletes every spent invite record; returns the new state and the deleted invite ids. */
 export function withoutSpentInvites(
   state: AuthorityState,
   now: UnixSeconds,
@@ -40,8 +31,6 @@ export function withoutSpentInvites(
   return { state: { ...state, invites, node_invites }, removed };
 }
 
-// Why an invite expiring at `expiresAt` cannot be registered at `now`, or null: it has already
-// expired, or it lasts longer than MAX_INVITE_LIFETIME_SECONDS (beyond the clock skew).
 export function inviteLifetimeError(
   expiresAt: UnixSeconds,
   now: UnixSeconds,

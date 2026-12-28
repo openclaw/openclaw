@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover internal behavior.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -94,8 +93,6 @@ describe("memory host SDK package internals", () => {
     await fs.writeFile(path.join(memoryDir, "sample.md"), "");
     const scan = await fsUtils.walkDirectory(memoryDir);
     const sample = expectDefined(scan.entries[0], "sample file");
-    // Vitest workers can have a larger stack than the CLI. Share fixture entries
-    // to exercise the transfer limit without allocating a million files or doing I/O.
     const count = 1_100_000;
     const first = { ...sample, path: path.join(memoryDir, "first.md") };
     const entries = Array<(typeof scan.entries)[number]>(count).fill(sample);
@@ -287,7 +284,6 @@ describe("memory host SDK package internals", () => {
     await fs.writeFile(path.join(workspaceDir, "memory", "current.md"), "Current truth");
     await fs.writeFile(path.join(archiveDir, "old.md"), "Old note");
     await fs.writeFile(path.join(archiveDir, "pinned.keep.md"), "Kept note");
-    // Bun's path.matchesGlob has no extglobs.
     const kept = await listMemoryFiles(workspaceDir, undefined, undefined, undefined, [
       "memory/archive/**/!(*.keep).md",
     ]);
@@ -313,7 +309,6 @@ describe("memory host SDK package internals", () => {
     expect(skipped("../other/memory/archive/old.md")).toBe(false);
     expect(skipped("..notes/report.md", ["..notes/**"])).toBe(true);
     expect(skipped("memory/archive/2025/old.md", [])).toBe(false);
-    // Dreaming's generated reports are skipped without configuration.
     expect(skipped("memory/dreaming", [])).toBe(true);
     expect(skipped("memory/dreaming/light/report.md", [])).toBe(true);
     expect(skipped("memory/dreaming-notes.md", [])).toBe(false);
@@ -581,8 +576,6 @@ describe("memory host SDK package internals", () => {
       const outsideDir = path.join(tmpDir, "outside");
       fsSync.mkdirSync(outsideDir, { recursive: true });
       fsSync.writeFileSync(path.join(outsideDir, "shared-user.md"), "# Outside user profile");
-      fsSync.writeFileSync(path.join(tmpDir, "USER.md"), "# placeholder, replaced below");
-      fsSync.unlinkSync(path.join(tmpDir, "USER.md"));
       expect(
         tryCreateSymlink(path.join(outsideDir, "shared-user.md"), path.join(tmpDir, "USER.md")),
       ).toBe(true);
@@ -615,10 +608,9 @@ describe("memory host SDK package internals", () => {
     },
   );
 
-  it("allows top-level dreams path casing variants", () => {
+  it("allows user notes but excludes retired diaries", () => {
     expect(isMemoryPath("USER.md")).toBe(true);
-    expect(isMemoryPath("dreams.md")).toBe(true);
-    expect(isMemoryPath("DREAMS.md")).toBe(true);
+    expect(isMemoryPath("DREAMS.md")).toBe(false);
   });
 
   it("builds markdown and multimodal file entries", async () => {
@@ -705,7 +697,6 @@ describe("memory host SDK package internals", () => {
     vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof realOpen>) => {
       const handle = await realOpen(...args);
       if (args[0] === filePath) {
-        // Change the real pathname after open, before the guarded read inspects it.
         await fs.unlink(filePath);
         if (mutation === "replacement") {
           await fs.writeFile(filePath, "replacement");
@@ -763,8 +754,6 @@ describe("memory host SDK package internals", () => {
   });
 
   it("keeps chunks within budget when overlap carries a long segment", () => {
-    // A 3000-char line is sliced into 1600-char segments; without a bounded
-    // carry the emitted chunk used to reach 3001 chars (budget 1600).
     const chunks = chunkMarkdown("a".repeat(3000), { tokens: 400, overlap: 80 });
 
     for (const chunk of chunks) {
@@ -794,9 +783,6 @@ describe("memory host SDK package internals", () => {
       `${"a".repeat(900)}\n${"b".repeat(100)}`,
       `${"b".repeat(100)}\n${"c".repeat(1450)}`,
     ]);
-    for (const chunk of chunks) {
-      expect(chunk.text.length).toBeLessThanOrEqual(1600);
-    }
   });
 
   it.each([
@@ -813,7 +799,6 @@ describe("memory host SDK package internals", () => {
 
     const chunks = chunkMarkdown(content, { tokens: 400, overlap: 80 });
 
-    // The 100-unit overlap window reserves one unit for its separator.
     expect(chunks.map((chunk) => chunk.text)).toEqual([
       firstLine,
       `${character.repeat(retained)}\n${nextLine}`,

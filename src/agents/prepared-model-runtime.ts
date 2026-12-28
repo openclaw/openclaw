@@ -1,9 +1,9 @@
-/** Lifecycle-owned auth/model discovery snapshots for agent runs. */
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { materializeErrorStack, throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { enqueueKeyedTask } from "../plugin-sdk/keyed-async-queue.js";
+import { runOutsidePluginCache } from "../plugins/plugin-cache.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import { registerRuntimeAuthProfileStoreMutationListener } from "./auth-profiles/runtime-snapshots.js";
@@ -20,6 +20,7 @@ import {
   bindPreparedRuntimeAuthMaterializationPublisher,
 } from "./prepared-model-runtime-materializations.js";
 import * as configuredRefresh from "./prepared-model-runtime.configured-refresh.js";
+import { PreparedModelRuntimePluginGenerationRetiredError } from "./prepared-model-runtime.errors.js";
 import {
   capturePreparedModelRuntimeLifetime,
   closePreparedModelRuntimeSnapshots,
@@ -98,8 +99,6 @@ export type {
 export type { PreparedModelCatalogRefreshOptions } from "./prepared-model-runtime.types.js";
 
 const log = createSubsystemLogger("agents/prepared-model-runtime");
-// Match channel startup grace. Startup releases its foreground wait at this
-// deadline; the completion chain continues to own acquisition and serialization.
 const DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS = 120_000;
 let modelRuntimeBuildTimeoutMs = DEFAULT_MODEL_RUNTIME_BUILD_TIMEOUT_MS;
 
@@ -156,20 +155,17 @@ let releaseProcessLifetime: (() => void) | undefined;
 function captureModelRuntimeLifetime(): () => void {
   const assertCurrent = capturePreparedModelRuntimeLifetime();
   if (!releaseProcessLifetime) {
-    // Completed process teardown ends the previous refresh admission fence.
     refreshCancellation = new AbortController();
     releaseProcessLifetime = registerPreparedModelRuntimeClose(closeModelRuntime);
   }
   return assertCurrent;
 }
 
-/** Seal refresh admission and cancel acquisition after every Gateway fences admission. */
 export function cancelPreparedModelRuntimeRefresh(): void {
   if (releaseProcessLifetime && refreshCancellation.signal.aborted) {
     return;
   }
   captureModelRuntimeLifetime();
-  // Fence pending publications before cancellation can reenter a provider callback.
   refreshRequestEpoch += 1;
   refreshCancellation.abort(new Error("prepared model runtime acquisition stopped for shutdown"));
 }
@@ -180,7 +176,6 @@ async function closeModelRuntime(error: Error): Promise<void> {
   pendingModelRuntimeReplacement?.reject(error);
   pendingModelRuntimeReplacement = undefined;
   setPreparedModelRuntimeStartupStatus(undefined);
-  // The final generation owner observes failures after all build and caller joins.
   void closeEphemeralPreparedModelRuntimeResources().catch(() => {});
   const closingOwners = [...owners.values()];
   owners.clear();
@@ -201,14 +196,12 @@ async function closeModelRuntime(error: Error): Promise<void> {
   throwSettledAggregate(results, "Prepared model work failed to close");
 }
 
-/** Retire deleted-agent publications before closing readers that their builds can reopen. */
 export async function retirePreparedModelRuntimeAgent(
   target: AgentRuntimeRetirement,
 ): Promise<void> {
   await retirePreparedModelRuntimeAgentOwners(target, preparedModelRuntimeLeaseContext);
 }
 
-/** Resolves a published owner or activates a standalone lifecycle owner. */
 export async function loadPreparedModelRuntimeSnapshot(
   rawInput: PreparedModelRuntimeInput,
 ): Promise<PreparedModelRuntimeSnapshot> {
@@ -220,7 +213,6 @@ export async function loadPreparedModelRuntimeSnapshot(
   );
 }
 
-/** Borrows the selected publication without changing its activation or retention policy. */
 export async function acquirePublishedPreparedModelRuntime(
   rawInput: PreparedModelRuntimeInput,
 ): Promise<PreparedModelRuntimeLease> {
@@ -232,7 +224,6 @@ export async function acquirePublishedPreparedModelRuntime(
   );
 }
 
-/** Retains existing execution owners, including switched-away models, without loading plugins. */
 export async function acquireAgentRuntimeCleanupRegistries(agentDir: string) {
   return await acquireRetainedAgentRuntimeCleanupRegistries(
     normalizeOptionalDir(agentDir),
@@ -240,7 +231,6 @@ export async function acquireAgentRuntimeCleanupRegistries(agentDir: string) {
   );
 }
 
-/** Returns an already-published generation without starting discovery. */
 export function getPreparedModelRuntimeSnapshot(
   rawInput: PreparedModelRuntimeInput,
 ): PreparedModelRuntimeSnapshot | undefined {
@@ -249,7 +239,6 @@ export function getPreparedModelRuntimeSnapshot(
     : readPublishedModelRuntimeSnapshot(owners, rawInput);
 }
 
-/** Cleanup borrows the workspace's published inbound registrations without rebuilding a run. */
 export function getPreparedInboundPluginRegistry(input: PreparedModelRuntimeInput) {
   const snapshot = getPreparedModelRuntimeSnapshot(input);
   const owner = snapshot && resolvePreparedModelRuntimeOwnerBySnapshot(snapshot);
@@ -258,7 +247,6 @@ export function getPreparedInboundPluginRegistry(input: PreparedModelRuntimeInpu
     : undefined;
 }
 
-/** Reads replacement or selected-owner publication without starting catalog acquisition. */
 export function getPendingPreparedModelRuntimeReplacement(
   rawInput?: PreparedModelRuntimeInput,
 ): Promise<void> | undefined {
@@ -274,10 +262,8 @@ export function getPendingPreparedModelRuntimeReplacement(
   })?.pending?.then(() => undefined);
 }
 
-/** Fence new execution while plugin work drains, without withdrawing the active catalog. */
 export const beginPreparedModelRuntimePluginDrain = modelRuntimeDrain.begin;
 
-/** Publishes one owner from an explicit startup/activation lifecycle boundary. */
 export async function publishPreparedModelRuntimeSnapshot(
   rawInput: PreparedModelRuntimeInput,
   options: PreparedModelRuntimePublicationOptions = {},
@@ -305,7 +291,6 @@ export async function publishPreparedModelRuntimeSnapshot(
       return existing.snapshot;
     }
   }
-  // Explicit discovery gets its full deadline in addition to normal generation preparation.
   return await publishModelRuntimeSnapshot(
     input,
     owners,
@@ -322,7 +307,6 @@ export async function publishPreparedModelRuntimeSnapshot(
   );
 }
 
-/** Activates lifecycle publication for direct embedded runtimes without a gateway startup. */
 export async function activateStandalonePreparedModelRuntime(
   rawInput: PreparedModelRuntimeInput,
   options: Pick<
@@ -333,8 +317,6 @@ export async function activateStandalonePreparedModelRuntime(
   const assertLifetime = captureModelRuntimeLifetime();
   const input = await prepareModelRuntimeInput(rawInput);
   assertLifetime();
-  // One writer per owner key prevents conflicting config activations from alternately
-  // superseding each other's generation while preserving each caller's requested snapshot.
   return await enqueueKeyedTask({
     tails: standaloneActivationTails,
     key: ownerKey(input),
@@ -351,11 +333,8 @@ export async function activateStandalonePreparedModelRuntime(
         isPreparedModelRuntimeGatewayLifecycleActive() &&
         (!input.readOnly || overlapsConfiguredOwner)
       ) {
-        // Gateway startup/reload owns configured identities. Isolated read-only drafts may publish
-        // separately, but stale drafts must never replace an overlapping configured generation.
         return undefined;
       }
-      // A crossing reload fails this standalone request; the next request selects its new owner.
       return await publishPreparedModelRuntimeSnapshot(
         {
           ...input,
@@ -384,12 +363,9 @@ const publishedModelRuntime = createPublishedModelRuntimeAccess(
   preparedModelRuntimeLeaseContext,
   getBlockingReplacement,
 );
-/** Retains the selected publication without activating an unpublished owner. */
 export const acquirePreparedModelRuntimeSnapshot = publishedModelRuntime.acquire;
-/** Returns the published snapshot; only passive catalog reads may bypass execution drainage. */
 export const prepareModelRuntimeSnapshot = publishedModelRuntime.prepare;
 
-/** Acquires a run generation from configured facts; full catalog discovery is explicit. */
 export async function acquireAgentRunPreparedModelRuntime(
   rawInput: PreparedModelRuntimeInput,
   options: PreparedModelRuntimeLeaseOptions = {},
@@ -402,7 +378,6 @@ export async function acquireAgentRunPreparedModelRuntime(
   );
 }
 
-/** Acquires an exact read-only generation scoped to the returned lease. */
 export async function acquireReadOnlyPreparedModelRuntime(
   rawInput: PreparedModelRuntimeInput,
   options: PreparedModelRuntimeLeaseOptions = {},
@@ -415,7 +390,6 @@ export async function acquireReadOnlyPreparedModelRuntime(
   );
 }
 
-/** Initializes or refreshes inventory on catalog demand; turn admission remains static. */
 export async function refreshPreparedModelRuntimeCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
   options: PreparedModelCatalogRefreshOptions = {},
@@ -423,7 +397,6 @@ export async function refreshPreparedModelRuntimeCatalog(
   return await refreshPublishedModelRuntimeCatalog(snapshot, owners, options);
 }
 
-/** Invalidates every published generation before config/plugin runtime replacement. */
 export function markPreparedModelRuntimeSnapshotsStale(
   reason = "prepared model runtime owner is stale after config publication",
   options: {
@@ -448,10 +421,8 @@ export function markPreparedModelRuntimeSnapshotsStale(
     const superseded = pendingModelRuntimeReplacement;
     const replacement = createPreparedModelRuntimeReplacement(options.agentIds);
     pendingModelRuntimeReplacement = replacement;
-    // Admission precedes queued work; retain its failure before retiring acquisition.
     publicationQueue.admit(replacement.promise, () => requestEpoch === refreshRequestEpoch);
     authPublication.adopt(replacement.gateId);
-    // Superseded readers retry against the newer replacement gate.
     superseded?.resolve();
   } else if (!options.preserveReplacementWait && pendingModelRuntimeReplacement) {
     const cancelled = pendingModelRuntimeReplacement;
@@ -463,7 +434,6 @@ export function markPreparedModelRuntimeSnapshotsStale(
     retireStandalone: true,
     resetPluginGeneration: !options.preservePluginGenerations,
   });
-  // Fence epochs and admission before cancellation can reenter a plugin callback.
   previousCancellation.abort(new PreparedModelRuntimePublicationSupersededError(reason));
   materializeErrorStack(previousCancellation.signal.reason);
   const replacement = getBlockingReplacement();
@@ -477,7 +447,6 @@ export function markPreparedModelRuntimeSnapshotsStale(
   return pendingModelRuntimeReplacement?.gateId;
 }
 
-/** Rejects readers waiting for a replacement when its owning reload cannot continue. */
 export function rejectPendingPreparedModelRuntimeReplacement(
   gateId: PreparedModelRuntimeReplacementGateId | undefined,
   error: unknown,
@@ -509,7 +478,6 @@ const remoteCatalogPublication = configuredRefresh.createRemoteCatalogPublicatio
   publicationQueue,
   replyDispatchPublication,
   getCancellationSignal: () => refreshCancellation.signal,
-  // Catalog adoption also waits for a degraded startup's final publication.
   getPendingReplacement: () =>
     (modelRuntimeDrain.pending ?? pendingModelRuntimeReplacement)?.promise,
   onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
@@ -517,7 +485,6 @@ const remoteCatalogPublication = configuredRefresh.createRemoteCatalogPublicatio
 export const { applyRemoteModelCatalogUpdate, advancePreparedModelRuntimeConfig } =
   remoteCatalogPublication;
 
-/** Serializes config/plugin publications so only the latest completed refresh retires owners. */
 export function refreshPreparedModelRuntimeSnapshots(
   config: OpenClawConfig | (() => OpenClawConfig | Promise<OpenClawConfig>),
   options: PreparedModelRuntimeRefreshOptions = {},
@@ -529,7 +496,6 @@ export function refreshPreparedModelRuntimeSnapshots(
   const initialAgentIds =
     typeof config === "function" ? undefined : resolveSafeRefreshAgentIds(config, options, owners);
   const forceFullRefresh = requestedScopedRefresh && initialAgentIds === undefined;
-  // Admit replacement and Gateway lifetime synchronously before this task can be superseded.
   markPreparedModelRuntimeSnapshotsStale(undefined, {
     waitForReplacement: true,
     agentIds: initialAgentIds,
@@ -570,7 +536,6 @@ export function refreshPreparedModelRuntimeSnapshots(
       : undefined;
   const rejectReplacement = (error: Error) => {
     if (requestEpoch === refreshRequestEpoch) {
-      // A lost external claim can leave partially built owners; fence them even without a successor.
       updateOwnersForScopedRefresh(owners, publicationAgentIds, error, {
         clearPending: true,
         resetPluginGeneration: !options.preservePluginGenerations,
@@ -578,7 +543,7 @@ export function refreshPreparedModelRuntimeSnapshots(
     }
     rejectPendingPreparedModelRuntimeReplacement(replacement?.gateId, error);
   };
-  const commitReplacement = () => {
+  const commitReplacement = (configuredOwners: readonly PreparedModelRuntimeOwner[]) => {
     if (!replacement || pendingModelRuntimeReplacement !== replacement) {
       return;
     }
@@ -598,10 +563,11 @@ export function refreshPreparedModelRuntimeSnapshots(
       authPublication.resolve(adoptedAuthTransaction, owners);
     }
     replacement.resolve();
-    // Publication listeners may synchronously read the committed owner. Clear the lifecycle
-    // gate before announcing availability so they cannot observe a false missing generation.
     notifyPreparedModelRuntimePublication({ phase: "published" });
-    refreshCommittedProviderCatalogs(owners.values());
+    const authOwners = adoptedAuthTransaction?.publishedOwners;
+    refreshCommittedProviderCatalogs(
+      authOwners?.size ? new Set([...configuredOwners, ...authOwners]) : configuredOwners,
+    );
   };
   const publication = publicationQueue
     .enqueue(async () => {
@@ -616,10 +582,11 @@ export function refreshPreparedModelRuntimeSnapshots(
         ? undefined
         : resolveSafeRefreshAgentIds(currentConfig, options, owners);
       retainedGatewayRunOwners.clear(owners);
-      await configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(
-        currentConfig,
-        { ...options, agentIds: publicationAgentIds },
-        {
+      // The queue retains isPublicationCurrent. Keep the batch local to this task so a
+      // surviving owner cannot pin its retired siblings after publication.
+      let refreshOptions = { ...options, agentIds: publicationAgentIds };
+      const prepare = () =>
+        configuredRefresh.refreshPreparedModelRuntimeSnapshotsNow(currentConfig, refreshOptions, {
           owners,
           agentBuildCompletions,
           gatewayLifecycleActive: isPreparedModelRuntimeGatewayLifecycleActive(),
@@ -628,17 +595,31 @@ export function refreshPreparedModelRuntimeSnapshots(
           progress: startup?.progress,
           acquisitionSignal,
           onPluginGenerationRetired: modelRuntimeRecovery.recoverPlugin,
-        },
-      );
+        });
+      const configuredOwners = await prepare().catch((error: unknown) => {
+        if (
+          !options.retryRetiredPluginGeneration ||
+          !(error instanceof PreparedModelRuntimePluginGenerationRetiredError) ||
+          !isPublicationCurrent() ||
+          acquisitionSignal.aborted
+        ) {
+          throw error;
+        }
+        refreshOptions = {
+          ...refreshOptions,
+          preservePluginGenerations: false,
+          pluginMetadataSnapshot: undefined,
+        };
+        // Leave the retired operation scope; the process owns the current cache.
+        return runOutsidePluginCache(prepare);
+      });
       if (!isPublicationCurrent()) {
         return;
       }
       const drain = () =>
         drainPendingAuthMutations(
-          // The final queue check, dispatch rebuild, and replacement resolution are one synchronous
-          // commit. A mutation before it is adopted; a mutation after it starts a new auth transaction.
-          commitReplacement,
-          options.pluginMetadataSnapshot,
+          () => commitReplacement(configuredOwners),
+          refreshOptions.pluginMetadataSnapshot,
         );
       if (replacement?.degraded) {
         await publicationQueue.enqueue(drain);
@@ -646,18 +627,21 @@ export function refreshPreparedModelRuntimeSnapshots(
         await drain();
       }
     }, startup?.release)
-    .then(commitReplacement, (error: unknown) => {
-      const refreshError = toStringifiedError(error);
-      if (replacement?.degraded && isPublicationCurrent()) {
-        startup?.update(true);
-        if (pendingModelRuntimeReplacement === replacement) {
-          pendingModelRuntimeReplacement = undefined;
+    .then(
+      () => commitReplacement([]),
+      (error: unknown) => {
+        const refreshError = toStringifiedError(error);
+        if (replacement?.degraded && isPublicationCurrent()) {
+          startup?.update(true);
+          if (pendingModelRuntimeReplacement === replacement) {
+            pendingModelRuntimeReplacement = undefined;
+          }
+        } else {
+          rejectReplacement(refreshError);
         }
-      } else {
-        rejectReplacement(refreshError);
-      }
-      throw refreshError;
-    });
+        throw refreshError;
+      },
+    );
   return publicationQueue.complete(publication, isPublicationCurrent, options, startup);
 }
 
@@ -667,9 +651,15 @@ async function drainPendingAuthMutations(
 ): Promise<void> {
   await authPublication.drain({
     owners,
-    publish: async (ownersToPublish, includeCredentialProviders, reuseGenerations) =>
+    publish: async (
+      ownersToPublish,
+      includeCredentialProviders,
+      reuseGenerations,
+      isBuildCurrent,
+    ) =>
       await publishPreparedModelRuntimeOwnerBatch({
         ownersToPublish,
+        isBuildCurrent,
         owners,
         agentBuildCompletions,
         buildTimeoutMs: modelRuntimeBuildTimeoutMs,
@@ -691,15 +681,11 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
   const { invalidatedOwners, invalidatedConfiguredAgentIds } =
     invalidatePreparedModelRuntimeOwnersForAuthMutation(owners, event);
   if (invalidatedOwners.length === 0) {
-    // A first owner reads the already-published auth snapshot while it builds. Replaying an earlier
-    // mutation would immediately stale that initial generation even though no prior owner existed.
     return;
   }
   replyDispatchPublication.remove(invalidatedConfiguredAgentIds);
   const transaction = authPublication.enqueue(invalidatedOwners, event.profileSetChanged);
   if (getBlockingReplacement()) {
-    // The active config transaction drains this event before its atomic dispatch commit. Retire
-    // the superseded build gate; queuing another task would make this commit depend on future work.
     authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
     notifyPreparedModelRuntimePublication({ phase: "invalidated" });
     return;
@@ -709,16 +695,11 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
     return;
   }
   const publish = async () => {
-    // A pending replacement gate means a queued config publication owns the next generation:
-    // it drains queued auth mutations against the new config and rebuilds/announces the
-    // dispatch publication. Rebuilding here would revive stale owners with the old config or
-    // throw on them, emitting a spurious failed/published event that wedges chat metadata.
     if (getBlockingReplacement()) {
       authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
       return;
     }
     await drainPendingAuthMutations(() => {
-      // Admission waits only for static publication; account discovery owns a separate lifetime.
       if (getBlockingReplacement()) {
         authPublication.adoptTransaction(transaction, getBlockingReplacement()!.gateId);
         return;
@@ -728,12 +709,11 @@ function invalidateForAuthMutation(event: PreparedModelRuntimeAuthMutation): voi
       }
       if (pendingModelRuntimeReplacement?.degraded || configuredOwnersAreRequestVisible(owners)) {
         notifyPreparedModelRuntimePublication({ phase: "published" });
-        refreshCommittedProviderCatalogs(owners.values());
       }
+      // Independent auth components can commit even when a sibling is still unavailable.
+      refreshCommittedProviderCatalogs(transaction.publishedOwners);
     });
   };
-  // Wait for plugin replacement without occupying its queue. Publication owns its reads
-  // and must outlive the auth emitter's temporary SQLite and plugin invocation scopes.
   const publication = runInDetachedAsyncContext(() =>
     modelRuntimeDrain.runAfter(publicationQueue, publish),
   );

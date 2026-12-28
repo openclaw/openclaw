@@ -1,4 +1,3 @@
-/** Static SSH adapter and management hooks for the shared remote-shell workspace owner. */
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import type {
   CreateSandboxBackendParams,
@@ -55,7 +54,6 @@ async function runSshRuntimeManagement(
   }
 }
 
-/** SSH backend lifecycle hooks for probing and removing remote sandbox copies. */
 export const sshSandboxBackendManager: SandboxBackendManager = {
   async describeRuntime(params) {
     const { cfg, result } = await runSshRuntimeManagement(params, "describe");
@@ -108,7 +106,6 @@ async function createSshSandboxBackendInternal(
   });
 }
 
-/** Create a static SSH sandbox using the shared remote workspace lifecycle. */
 export async function createSshSandboxBackend(
   params: CreateSandboxBackendParams,
   guard?: WorkspaceStateGuard,
@@ -116,7 +113,6 @@ export async function createSshSandboxBackend(
   return createSshSandboxBackendInternal(params, undefined, guard);
 }
 
-/** Adopt a placement-owned worktree without mirroring local files into it. */
 export async function createPreprovisionedSshSandboxBackend(
   params: CreateSandboxBackendParams,
   preprovisionedWorkdir: { runtimeId: string; remoteWorkspaceDir: string },

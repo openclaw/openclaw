@@ -29,7 +29,6 @@ registerEnglishCatalog(registerChatSessionEnglish);
 registerEnglishCatalog(registerChatDetailsEnglish);
 
 type Props = {
-  /** Read the native host's projection; it owns observation, refresh and stop authority. */
   processes: () => ProcessesPanelData | undefined;
   presented: boolean;
   expanded: boolean;
@@ -79,7 +78,7 @@ function ProcessRow(props: {
         <span class="chat-details-processes__icon" aria-hidden="true">
           <Icon name="squareTerminal" />
           <span class="chat-details-processes__badge" data-status="running">
-            <span class="chat-details-processes__spinner" />
+            <span class="spinner-art chat-details-processes__spinner" />
           </span>
         </span>
         <span class="chat-details-processes__name" ref={nameOverflow}>
@@ -99,7 +98,7 @@ function ProcessRow(props: {
           }}
         >
           <Show when={stop().stopping()} fallback={<Icon name="stop" />}>
-            <span class="chat-details-processes__spinner" />
+            <span class="spinner-art chat-details-processes__spinner" />
           </Show>
         </button>
       </Show>
@@ -112,7 +111,6 @@ function ProcessRow(props: {
   );
 }
 
-/** Desktop list using the same process snapshot and operations as the full panel. */
 export function ChatDetailsProcesses(props: Props) {
   const presentation = createProcessesPresentation(() => props.processes(), true);
   const snapshot = () => props.processes()?.snapshot;
@@ -235,7 +233,6 @@ export function ChatDetailsProcesses(props: Props) {
       </Loading>
     </Errored>
   );
-  // The disclosure's layout owner must survive pending and errored body reads.
   return (
     <Show when={props.onOpen}>
       <Show when={receipt()} keyed>

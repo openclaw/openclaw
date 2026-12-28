@@ -114,7 +114,6 @@ suite.define(() => {
       await reconnectMockGateway(page, gateway);
       await gateway.waitForRequest("users.self", { after: beforeAccountChange });
       await gateway.resolveDeferred("users.self");
-      // Transport readiness precedes profile adoption, which retires the old account's launcher.
       await expect
         .poll(() =>
           evaluateControlUiContext(page, (context) => context.gateway.snapshot.selfUser?.id),
@@ -339,7 +338,6 @@ suite.define(() => {
           if (width === 390) {
             expect(await start.locator("kbd").count()).toBe(0);
           }
-          // Leave the attachment hover target before testing the palette's Escape shortcut.
           await page.mouse.move(0, 0);
           await input.press("Escape");
           await input.waitFor({ state: "hidden" });

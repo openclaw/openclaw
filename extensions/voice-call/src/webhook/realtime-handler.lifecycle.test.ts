@@ -605,7 +605,6 @@ function defer<T>(fallback: T) {
   return deferred;
 }
 afterEach(() => {
-  // afterEach runs before the harness's onTestFinished socket/provider joins.
   for (const release of releases.splice(0)) {
     release();
   }

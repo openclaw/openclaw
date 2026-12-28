@@ -5,10 +5,6 @@ export type SessionResetRecallCutoff =
   | { state: "invalid" }
   | { cutoffLine: number; state: "valid" };
 
-/**
- * Tracks the first raw transcript line owned by the current reset generation while events
- * stream in source order. Retains one index per event id, never event bodies.
- */
 export function createSessionResetRecallCutoffTracker() {
   const firstIndexById = new Map<string, number>();
   let cutoff: SessionResetRecallCutoff = { state: "absent" };
@@ -41,7 +37,6 @@ export function createSessionResetRecallCutoffTracker() {
   };
 }
 
-/** Resolves the first raw transcript line owned by the current reset generation. */
 export function resolveSessionResetRecallCutoff(
   events: readonly unknown[],
 ): SessionResetRecallCutoff {

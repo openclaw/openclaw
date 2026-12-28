@@ -1,4 +1,3 @@
-// Feishu tests cover the doctor contract artifact surface.
 import { buildChannelConfigSchema } from "openclaw/plugin-sdk/channel-config-schema";
 import { describe, expect, it, vi } from "vitest";
 import { legacyConfigRules, normalizeCompatibilityConfig } from "./doctor-contract-api.js";
@@ -17,9 +16,6 @@ describe("feishu doctor contract artifact", () => {
   });
 
   it("exposes registry-shaped streaming alias rules and the config normalizer", () => {
-    // The doctor contract registry keeps rules whose path is an array and
-    // whose message is a string (coerceLegacyConfigRules); anything else is
-    // silently dropped, which would disable the migration for installed builds.
     expect(legacyConfigRules.length).toBeGreaterThan(0);
     for (const rule of legacyConfigRules) {
       expect(Array.isArray(rule.path)).toBe(true);

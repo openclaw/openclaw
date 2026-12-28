@@ -8,12 +8,6 @@ const owners = resolveGlobalSingleton(
   () => new Map<LifecycleWriteCustodyPhase, { count: number }>(),
 );
 
-/**
- * Records an existing owner's lifetime; this observation grants no write authority.
- * Pass the original failure when settling. Uncertain command cleanup retains custody:
- * only this handle may release it after independent proof that owned work stopped.
- * Without that proof, the fact remains for this process's lifetime, not a timeout.
- */
 export function beginLifecycleWriteCustody(
   phase: LifecycleWriteCustodyPhase,
 ): (failure?: unknown) => void {

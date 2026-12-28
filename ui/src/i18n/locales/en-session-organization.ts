@@ -5,7 +5,6 @@ import { en } from "./en.ts";
 const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessionsView;
 const sharedWorktrees = registerSessionOrganizationSharedEnglish.catalog.worktrees;
 
-// Management dialogs load independently of session-menu copy.
 const enSessionOrganization = {
   sessionsView: {
     pullRequestCount: en.sessionsView.pullRequestCount,
@@ -66,8 +65,10 @@ const enSessionOrganization = {
     transcriptSearchIndexing: "Results may be incomplete. Search again shortly.",
     transcriptSearchArchivedExcluded: sharedSessions.transcriptSearchArchivedExcluded,
     transcriptSearchEmpty: "No messages match your search.",
+    transcriptSearchEmptyRecent:
+      "No matching messages in recent history. Add a distinctive word to search older messages.",
     transcriptSearchMatches: "Message matches: {count}",
-    transcriptSearchTruncated: "Showing the first 25 matches.",
+    transcriptSearchTruncated: "More matches may exist. Refine your search.",
     user: en.sessionsView.user,
     assistant: en.sessionsView.assistant,
     selected: "{count} selected",
@@ -114,7 +115,6 @@ const enSessionOrganization = {
     showChildSessions: en.sessionsView.showChildSessions,
     hideChildSessions: en.sessionsView.hideChildSessions,
     childSessions: en.sessionsView.childSessions,
-    showMoreChildren: en.sessionsView.showMoreChildren,
     pinned: "Pinned",
     unread: en.sessionsView.unread,
     incognito: en.sessionsView.incognito,
@@ -158,6 +158,7 @@ const enSessionOrganization = {
     renameSessionStale:
       "Connection changed before the rename was confirmed. Review the current name before trying again.",
     sessionNameInUse: "A session already uses this name. Enter a different name.",
+    archivedSessionNameInUse: en.sessionsView.archivedSessionNameInUse,
     newGroupMoveSkipped:
       "Group created, but the move was skipped because the list changed. Move from the row menu.",
     stopCloudWorkerConfirm: sharedSessions.stopCloudWorkerConfirm,
@@ -186,9 +187,9 @@ const enSessionOrganization = {
     automationPauseArchiveOther:
       "Automations are bound to {count} of these conversations. Archiving a conversation pauses its automations.",
     automationDeleteWarningOne:
-      'Automations linked to "{session}" may keep running after deletion. Disable or remove them separately.',
+      'Automations linked to "{session}" may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.',
     automationDeleteWarningOther:
-      "Automations linked to {count} of these conversations may keep running after deletion. Disable or remove them separately.",
+      "Automations linked to {count} of these conversations may keep running after deletion. In Automations, disable jobs to stop future runs. To remove copied chat text, edit or delete the reminder.",
     automationPauseUnlisted: "Automation names are unavailable right now.",
     automationPauseMore: "+{count} more",
     archiveAnyway: "Archive anyway",
@@ -275,6 +276,10 @@ const enSessionOrganization = {
     loadMore: "Load more",
     filtersActive: "Filters, {count} active",
     person: "Person",
+    device: "Device",
+    allDevices: "All devices",
+    gatewayDevice: "Gateway",
+    noDevice: "No device",
     allGroups: "All groups",
     allPeople: "Everyone",
     sort: "Sort",

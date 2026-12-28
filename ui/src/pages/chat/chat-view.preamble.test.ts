@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
@@ -7,17 +7,13 @@ import { message, nativeMessage, queued, signedText } from "./chat-thread-fixtur
 import * as chatThread from "./chat-thread.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createTestTranscript, renderChatInto, waitForElement } from "./chat-view.test-helpers.ts";
+import { createMessageGroup } from "./components/chat-message.test-support.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
+  useTranscriptDom,
 } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 const runId = "run-preamble";
 const activeTool = message("toolResult", "Read complete.", undefined, {
@@ -146,30 +142,29 @@ it("announces a run preamble and its later terminal answer separately", async ()
   onTestFinished(() => builder.mockRestore());
   const transcript = createTestTranscript();
   const container = createComposerContainer();
-  const initialUser = {
-    kind: "group",
-    key: "group:user:announcement",
-    role: "user",
-    visibleContent: "text",
-    messages: [
-      {
-        key: "message:user:announcement",
-        message: {
-          role: "user",
-          content: "Start",
-          __openclaw: { id: "user:announcement", idempotencyKey: "run-announcement:user" },
-        },
-      },
-    ],
-    timestamp: 1,
-    isStreaming: false,
-  };
+  const announcementRun = "run-announcement";
+  const initialUser = createMessageGroup(
+    {
+      role: "user",
+      content: "Start",
+      __openclaw: { id: "user:announcement", idempotencyKey: "run-announcement:user" },
+    },
+    "user",
+    { key: "group:user:announcement", timestamp: 1 },
+  );
+  const reading = (key: string, startedAt: number) => ({
+    kind: "reading-indicator" as const,
+    key,
+    startedAt,
+    runId: announcementRun,
+    boundaryId: "send:run-announcement",
+  });
   const renderItems = (items: ReturnType<typeof chatThread.buildCachedChatItems>) => {
     vi.mocked(chatThread.buildCachedChatItems).mockReturnValue(items);
     renderChatInto(container, { transcript, messages: items });
   };
 
-  renderItems([initialUser] as ReturnType<typeof chatThread.buildCachedChatItems>);
+  renderItems([initialUser]);
   await waitForElement(container, ".chat-virtual-row");
   const stream = {
     kind: "stream" as const,
@@ -177,20 +172,10 @@ it("announces a run preamble and its later terminal answer separately", async ()
     text: "Latest streamed narration",
     startedAt: 2,
     isStreaming: true,
-    runId: "run-announcement",
+    runId: announcementRun,
     boundaryId: "send:run-announcement",
   };
-  renderItems([
-    initialUser,
-    stream,
-    {
-      kind: "reading-indicator",
-      key: "reading:announcement",
-      startedAt: 2,
-      runId: "run-announcement",
-      boundaryId: "send:run-announcement",
-    },
-  ] as ReturnType<typeof chatThread.buildCachedChatItems>);
+  renderItems([initialUser, stream, reading("reading:announcement", 2)]);
 
   expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
     "Latest streamed narration",
@@ -198,33 +183,17 @@ it("announces a run preamble and its later terminal answer separately", async ()
 
   renderItems([
     initialUser,
-    {
-      kind: "group",
-      key: "group:assistant:persisted-announcement",
-      role: "assistant",
-      visibleContent: "text",
-      messages: [
-        {
-          key: "assistant:persisted-announcement",
-          message: {
-            role: "assistant",
-            content: "Persisted narration while the run continues",
-            runId: "run-announcement",
-          },
-        },
-      ],
-      timestamp: 3,
-      isStreaming: false,
-      runId: "run-announcement",
-    },
-    {
-      kind: "reading-indicator",
-      key: "reading:persisted-announcement",
-      startedAt: 4,
-      runId: "run-announcement",
-      boundaryId: "send:run-announcement",
-    },
-  ] as ReturnType<typeof chatThread.buildCachedChatItems>);
+    createMessageGroup(
+      {
+        role: "assistant",
+        content: "Persisted narration while the run continues",
+        runId: announcementRun,
+      },
+      "assistant",
+      { key: "group:assistant:persisted-announcement", timestamp: 3, runId: announcementRun },
+    ),
+    reading("reading:persisted-announcement", 4),
+  ]);
 
   expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
     "Persisted narration while the run continues",
@@ -233,46 +202,26 @@ it("announces a run preamble and its later terminal answer separately", async ()
   renderItems([
     initialUser,
     { ...stream, isStreaming: false },
-    {
-      kind: "group",
-      key: "group:tool:announcement",
-      role: "tool",
-      visibleContent: "text",
-      messages: [
-        {
-          key: "tool:announcement",
-          message: {
-            role: "toolResult",
-            content: "Tool output",
-            runId: "run-announcement",
-          },
-        },
-      ],
-      timestamp: 3,
-      isStreaming: false,
-      runId: "run-announcement",
-    },
-    {
-      kind: "group",
-      key: "group:assistant:announcement",
-      role: "assistant",
-      visibleContent: "text",
-      messages: [
-        {
-          key: "assistant:announcement",
-          message: {
-            role: "assistant",
-            phase: "final_answer",
-            content: "Terminal answer",
-            runId: "run-announcement",
-          },
-        },
-      ],
-      timestamp: 4,
-      isStreaming: false,
-      runId: "run-announcement",
-    },
-  ] as ReturnType<typeof chatThread.buildCachedChatItems>);
+    createMessageGroup(
+      {
+        role: "toolResult",
+        content: "Tool output",
+        runId: announcementRun,
+      },
+      "tool",
+      { key: "group:tool:announcement", timestamp: 3, runId: announcementRun },
+    ),
+    createMessageGroup(
+      {
+        role: "assistant",
+        phase: "final_answer",
+        content: "Terminal answer",
+        runId: announcementRun,
+      },
+      "assistant",
+      { key: "group:assistant:announcement", timestamp: 4, runId: announcementRun },
+    ),
+  ]);
 
   expect(container.querySelector(".chat-transcript-announcement")?.textContent).toBe(
     "Terminal answer",

@@ -14,8 +14,6 @@ const lowerCase = /[a-z]/u;
 
 export type ComposerSkillReference = { start: number; end: number; name: string; label: string };
 
-/** Presentation only: the canonical $command remains the draft and wire format.
- * Unknown names, shell variables, escaped dollars and code stay ordinary text. */
 export function readComposerSkillReferences(
   value: string,
   editingAt?: number,
@@ -77,8 +75,6 @@ export function transcriptSkillReferences(
     : undefined;
 }
 
-/** Native drafts need only prove absence. Leave any possible reference (even an
- * unknown name) to the parser, since the caret or catalog may admit it later. */
 export function createNativeSkillProbe(
   node: HTMLTextAreaElement,
   requestActivation: () => void,
@@ -121,7 +117,6 @@ export function createNativeSkillProbe(
     beforeInput(event: InputEvent) {
       const { data } = event;
       const start = node.selectionStart;
-      // The delimiter immediately after the last token must survive the edit.
       insertion =
         event.isTrusted &&
         !event.isComposing &&
@@ -150,7 +145,6 @@ export function createNativeSkillProbe(
         value.length ===
           inspected.length + insertion.start - insertion.end + insertion.data.length &&
         node.selectionStart === insertion.start + insertion.data.length &&
-        // A later beforeinput listener can rewrite the draft without changing its length.
         value.startsWith(inspected.slice(0, insertion.start)) &&
         value.startsWith(insertion.data, insertion.start) &&
         value.endsWith(inspected.slice(insertion.end))

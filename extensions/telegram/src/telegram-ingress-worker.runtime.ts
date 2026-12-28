@@ -23,8 +23,6 @@ import type {
 import { TELEGRAM_INGRESS_WORKER_RUNTIME_MARKER } from "./telegram-ingress-worker.protocol.js";
 
 const pollLimit = 100;
-// getUpdates can return up to 100 updates; 4 MiB is a generous bound that no legitimate
-// Telegram Bot API response will reach, guarding against misbehaving/hostile endpoints.
 const TELEGRAM_GET_UPDATES_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const TELEGRAM_EMPTY_POLL_BACKOFF_POLICY: BackoffPolicy = {
   initialMs: 50,
@@ -156,9 +154,6 @@ export async function runTelegramIngressWorkerRuntime(params: {
           typeof json.description === "string"
             ? json.description
             : `Telegram getUpdates failed with HTTP ${response.status}`;
-        // Preserve the Bot API error_code across the worker boundary so the
-        // parent session can distinguish getUpdates conflicts (409) from fatal
-        // errors (401) without parsing description strings.
         throw createTelegramGetUpdatesError({
           message,
           errorCode: typeof json.error_code === "number" ? json.error_code : response.status,
@@ -197,7 +192,6 @@ export async function runTelegramIngressWorkerRuntime(params: {
   });
 
   const proxyFetch = options.proxy ? makeProxyFetch(options.proxy) : undefined;
-  // Capture loads after the stop listener, and only when the parent enabled it.
   const transport = options.debugProxyCapture
     ? (await import("./fetch.js")).resolveTelegramTransport(proxyFetch, {
         network: options.network,
@@ -214,8 +208,6 @@ export async function runTelegramIngressWorkerRuntime(params: {
       port.postMessage({ type: "poll-start", offset, startedAt });
       try {
         const result = await fetchJson({
-          // Confirm getUpdates ownership with a completed short poll before
-          // entering the long poll; request start alone cannot prove connectivity.
           timeout: pollingConfirmed ? pollTimeoutSeconds : 0,
           limit: pollLimit,
           allowed_updates: resolveTelegramAllowedUpdates(),
@@ -235,9 +227,6 @@ export async function runTelegramIngressWorkerRuntime(params: {
               queued: result.length,
             });
           });
-          // Confirm exactly this response. Telegram restarts update ids at a random number
-          // after a week without updates and serves an offset past its queue tail from the
-          // queue head, so keeping a higher stale offset would never confirm them.
           lastUpdateId = updateId;
           port.postMessage({ type: "spooled", updateId, queued: result.length });
         }
@@ -255,8 +244,6 @@ export async function runTelegramIngressWorkerRuntime(params: {
         }
         consecutiveEmptyPolls += 1;
         if (consecutiveEmptyPolls > 1) {
-          // Some Bot API endpoints return empty long polls immediately. Escalate only
-          // while idle, then reset above so active chats keep draining without delay.
           const minIntervalMs = computeBackoff(
             TELEGRAM_EMPTY_POLL_BACKOFF_POLICY,
             consecutiveEmptyPolls - 1,
@@ -275,10 +262,7 @@ export async function runTelegramIngressWorkerRuntime(params: {
         consecutiveEmptyPolls = 0;
         failures += 1;
         const retryAfterMs = readTelegramRetryAfterMs(err);
-        // The parent must observe the exact flood wait this worker actually honors.
         postPollError(port, err, retryAfterMs);
-        // 409 must propagate to the parent: it owns duplicate-poller/webhook
-        // conflict recovery. Transient Bot API errors stay local to this worker.
         if (!isRetryableTelegramApiError(err)) {
           throw err;
         }

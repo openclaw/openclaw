@@ -3,7 +3,7 @@ import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.j
 import { setRuntimeConfigSnapshot } from "../config/io.js";
 import { getAgentRunRegistryState } from "../infra/agent-run-registry-state.js";
 import { expectCollected } from "../test-utils/retention.js";
-import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
+import { resolveMcpLoopbackScopedTools } from "./mcp-http.runtime.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };
@@ -15,24 +15,23 @@ beforeEach(() => setRuntimeConfigSnapshot({}));
 it("releases rebuilt MCP tool sets while their run stays open", async () => {
   const admission = prepareSystemAgentRunAdmission(cfg, "computer-rebuilds", "main", "test");
   const admittedRunContext = await admission.admit("embedded");
-  const cache = new McpLoopbackToolCache();
   const handlers = runCloseHandlers();
   const rebuilt: WeakRef<object>[] = [];
   try {
     for (let rebuild = 0; rebuild < 3; rebuild += 1) {
-      const { tools } = await cache.resolve({
+      const refs = await resolveMcpLoopbackScopedTools({
         cfg,
         admittedRunContext,
-        grantToken: "computer-rebuilds",
         context: {
           sessionKey: "agent:main:computer-rebuilds",
           senderIsOwner: true,
           runId: admittedRunContext.operationalRunInstance.runId,
         },
+      }).then(({ tools }) => {
+        expect(tools.map((tool) => tool.name)).toContain("computer");
+        return tools.map((tool) => new WeakRef(tool));
       });
-      expect(tools.map((tool) => tool.name)).toContain("computer");
-      rebuilt.push(...tools.map((tool) => new WeakRef(tool)));
-      cache.clear();
+      rebuilt.push(...refs);
     }
     expect(runCloseHandlers()).toBe(handlers);
     await expectCollected(...rebuilt);

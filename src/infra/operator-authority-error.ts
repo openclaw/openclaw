@@ -12,7 +12,6 @@ export class GatewayOperatorAccessDeniedError extends Error {
   }
 }
 
-/** The admitting request ended before a retained plugin operation could finish. */
 export const GatewayRequestAuthorityExpiredError = resolveGlobalSingleton(
   Symbol.for("openclaw.gatewayRequestAuthorityExpiredError"),
   () =>
@@ -23,7 +22,6 @@ export const GatewayRequestAuthorityExpiredError = resolveGlobalSingleton(
     },
 );
 
-/** A failed policy evaluation refuses this operation without revoking its source. */
 export const GatewayOperatorAccessUnavailableError = resolveGlobalSingleton(
   Symbol.for("openclaw.gatewayOperatorAccessUnavailableError"),
   () =>
@@ -40,6 +38,32 @@ export function isOperatorAuthorityUnavailable(error: unknown): boolean {
     (candidate) => candidate instanceof GatewayOperatorAccessUnavailableError,
   );
 }
+
+const pendingChatRecovery = resolveGlobalSingleton(
+  Symbol.for("openclaw.pendingChatRecoveryErrors"),
+  () => new WeakSet<Error>(),
+);
+
+export function markPendingChatRecovery(error: unknown): void {
+  if (error instanceof Error && isOperatorAuthorityUnavailable(error)) {
+    pendingChatRecovery.add(error);
+  }
+}
+
+export function isPendingChatRecovery(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) => candidate instanceof Error && pendingChatRecovery.has(candidate),
+  );
+}
+
+/**
+ * The requester may not use this session. Trying again later cannot help.
+ * It keeps the plain "Error" name because automations show the text to people.
+ */
+export class SessionAccessRefusedError extends Error {}
+
+/** A setting turned this work off. Trying again later cannot help. */
+export class WorkTurnedOffError extends Error {}
 
 type OperatorAuthorityFailure = {
   operatorAuthorityReason:
@@ -76,7 +100,6 @@ export function createOperatorAuthorityInactiveError(
   );
 }
 
-/** Preserve owner facts through sandbox/lease wrappers and duplicate module copies. */
 export function readOperatorAuthorityFailure(error: unknown): OperatorAuthorityFailure | undefined {
   for (const cause of collectNestedErrorCandidates(error)) {
     try {
@@ -85,9 +108,7 @@ export function readOperatorAuthorityFailure(error: unknown): OperatorAuthorityF
       if (descriptor?.value) {
         return descriptor.value;
       }
-    } catch {
-      // Opaque unrelated causes must not break lane diagnostics.
-    }
+    } catch {}
   }
   return undefined;
 }

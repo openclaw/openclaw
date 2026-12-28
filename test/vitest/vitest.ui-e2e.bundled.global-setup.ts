@@ -1,4 +1,3 @@
-// The first selected bundle consumer owns the invocation-wide build/preview and teardown.
 import type { TestProject } from "vitest/node";
 import type { ControlUiE2eBuildIdentity } from "../../ui/src/test-helpers/control-ui-e2e-shared-preview.ts";
 import {
@@ -18,8 +17,6 @@ declare module "vitest" {
 
 export default async function setup(project: TestProject) {
   const root = project.vitest.getRootProject();
-  // Vitest initializes selected project setups sequentially and tears them down only
-  // when the invocation closes. Later consumers borrow the root fact, not its cleanup.
   if (root.getProvidedContext().controlUiE2eServerBaseUrl !== undefined) {
     return undefined;
   }
@@ -30,13 +27,9 @@ export default async function setup(project: TestProject) {
   }
 
   const prebuilt = root.getProvidedContext().controlUiE2ePrebuiltAssets;
-  // Publish native plugin fixtures before test transforms can borrow the shared
-  // compiled-subprocess owner and seal its resolution namespace.
   const nativePluginBuilds = prebuilt
     ? []
     : (await prepareNativeControlUiPluginFixtures(workboardUi.nativePlugins)).preparedBuilds;
-  // Local full-suite runs can fan shards into separate processes in one checkout.
-  // Keep every build out of canonical dist so those processes cannot clobber it.
   const tempDirs = createTempDirTracker();
   const buildRoot = prebuilt?.root ?? tempDirs.make("openclaw-ui-e2e-");
   const startServer = prebuilt

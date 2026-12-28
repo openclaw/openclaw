@@ -20,7 +20,6 @@ function normalizeScriptTimeoutSeconds(value: number | undefined): number {
   );
 }
 
-/** The payload both the offer preview and its revision-checked Switch action submit. */
 export function buildCronScriptSwitchPayload(
   source: CronPayload,
   script: string,
@@ -46,7 +45,6 @@ export function buildCronScriptSwitchPayload(
   };
 }
 
-/** Applies the persisted defaults and hard caps for unattended script payloads. */
 export function normalizeCronScriptPayload(
   payload: Extract<CronPayload, { kind: "script" }>,
 ): Extract<CronPayload, { kind: "script" }> {

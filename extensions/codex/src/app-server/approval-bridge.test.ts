@@ -109,12 +109,13 @@ function approve(
   requestParams: JsonObject,
   options: Omit<
     ApprovalRequest,
-    "threadId" | "turnId" | "requestParams" | "paramsForRun" | "method"
-  > & { method?: string } = {},
+    "threadId" | "turnId" | "requestParams" | "paramsForRun" | "method" | "defaultCwd"
+  > & { method?: string; defaultCwd?: string } = {},
 ) {
   return handleCodexAppServerApprovalRequest({
     method: "item/commandExecution/requestApproval",
     ...codexTestTurnIds(),
+    defaultCwd: "/workspace",
     ...options,
     paramsForRun: params,
     requestParams: { ...codexTestTurnIds(), itemId: "cmd", ...requestParams },
@@ -236,6 +237,52 @@ describe("Codex app-server approval bridge", () => {
       message: "Codex app-server approval granted for this byte-bound command only.",
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "binds a script run through a login shell and denies it when changed during review",
+    async () => {
+      const { tempDir, scriptPath } = await createScript();
+      await fs.chmod(scriptPath, 0o755);
+      requestApproval.mockResolvedValueOnce({ id: "plugin:login-script-drift" });
+      waitForApproval.mockImplementationOnce(async () => {
+        await fs.writeFile(scriptPath, "#!/bin/sh\necho mutated\n");
+        return { decision: "allow-once", terminalReason: undefined };
+      });
+      const result = await approve({
+        command: "/bin/bash -lc ./script.sh",
+        cwd: tempDir,
+        availableDecisions: ["accept", "acceptForSession", "cancel"],
+      });
+      expect(result).toEqual({ decision: "decline" });
+      expect(gatewayRequestPayload().allowedDecisions).toEqual(["allow-once", "deny"]);
+      approvalEvent(params, {
+        status: "denied",
+        approvalId: "plugin:login-script-drift",
+        message: "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+      });
+    },
+  );
+
+  it
+    .runIf(process.platform !== "win32" && process.getuid?.() !== 0)
+    .each(["rg x | head", "cd a && pnpm test"])(
+    "keeps the full card for login-shell command %s",
+    async (payload) => {
+      const { tempDir } = await createScript();
+      mockApprovalDecision("plugin:login-command", "allow-once");
+      const result = await approve({
+        command: `/bin/bash -lc '${payload}'`,
+        cwd: tempDir,
+        availableDecisions: ["accept", "acceptForSession", "cancel"],
+      });
+      expect(result).toEqual({ decision: "accept" });
+      expect(gatewayRequestPayload().allowedDecisions).toEqual([
+        "allow-once",
+        "allow-always",
+        "deny",
+      ]);
+    },
+  );
 
   it("requires the final human decision for execve approvals even with auto-review configured", async () => {
     configureExecReviewer(params);
@@ -600,6 +647,9 @@ describe("Codex app-server approval bridge", () => {
       command: "cat /tmp/private_key",
     });
     expect(result).toEqual({ decision: "decline" });
+    expect(beforeToolCall).toHaveBeenCalledWith(
+      expect.objectContaining({ requiresUnchangedParams: true }),
+    );
     expectNoHumanApproval();
     approvalEvent(params, {
       status: "denied",
@@ -684,6 +734,27 @@ describe("Codex app-server approval bridge", () => {
     approvalEvent(params, { status: "pending", command: visible });
   });
 
+  it("names the command directory only when it differs from the turn directory", async () => {
+    params = createParams({ prepareMutableFileApproval: noMutableFile });
+    mockApprovalDecision("plugin:approval-turn-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/workspace" });
+    mockApprovalDecision("plugin:approval-other-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing" });
+    mockApprovalDecision("plugin:approval-spaced-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing  old\u202e\u001b[2K" });
+    mockApprovalDecision("plugin:approval-edge-space-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/srv/billing " });
+    mockApprovalDecision("plugin:approval-home-cwd", "allow-once");
+    await approve({ command: "rm -rf build", cwd: "/home/alice/project" });
+    expect(requestApproval.mock.calls.map(([request]) => request.description)).toEqual([
+      "Command: rm -rf build",
+      "CWD: /srv/billing\nCommand: rm -rf build",
+      'CWD: "/srv/billing\\u{20}\\u{20}old\\u{202E}\\u{1B}[2K"\nCommand: rm -rf build',
+      'CWD: "/srv/billing\\u{20}"\nCommand: rm -rf build',
+      "CWD: /home/alice/project\nCommand: rm -rf build",
+    ]);
+  });
+
   it("fails closed when no approval route is available", async () => {
     const onNativeToolFailureDisposition = vi.fn();
     requestApproval.mockResolvedValueOnce({
@@ -711,7 +782,7 @@ describe("Codex app-server approval bridge", () => {
     const warn = vi.spyOn(embeddedAgentLog, "warn").mockImplementation(() => {});
     const onNativeToolFailureDisposition = vi.fn();
     const reason =
-      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command";
+      "SYSTEM_RUN_DENIED: approval cannot safely bind this interpreter/runtime command. Retry the executable directly by absolute path with an explicit working directory.";
     try {
       const result = await approve(
         { command: "/bin/bash -c 'touch /tmp/openclaw-probe && echo created'" },
@@ -856,6 +927,7 @@ describe("Codex app-server approval bridge", () => {
         command: "pnpm test",
       },
       paramsForRun: params,
+      defaultCwd: "/workspace",
     });
     expect(result).toBeUndefined();
     expectNoHumanApproval();

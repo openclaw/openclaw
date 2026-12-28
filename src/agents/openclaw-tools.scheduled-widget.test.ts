@@ -45,7 +45,6 @@ it("applies tool policy to recovered dashboard authoring", async () => {
   };
   expectPinnedOnlySchema(createOpenClawCodingTools(options));
   expectPinnedOnlySchema(await createOpenClawCodingToolsAsync({ ...options, clientCaps: [] }));
-  // A session keeps show_widget listed; without an inline client its calls are refused.
   for (const listingClientCaps of [[], ["tool-events"]]) {
     const listed = widget(createOpenClawCodingTools({ ...options, listingClientCaps }));
     expect(listed && isAgentToolExecutionAvailable(listed)).toBe(false);
@@ -64,7 +63,6 @@ it.each([
     config: { tools: { deny: ["show_widget"] } },
   },
 ])("applies scheduled widget capability and deny policy: %j", (options) => {
-  // The session keeps show_widget listed; a scheduled turn without an inline client cannot call it.
   const listed = createWidget({
     agentSessionKey: "agent:main:dashboard:scheduled",
     gatewayCallerScheduled: true,

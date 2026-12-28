@@ -1,8 +1,5 @@
-/** Detects system-scope systemd ownership before mutating a user gateway unit. */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -17,12 +14,8 @@ import {
   readSystemdUnitObjectPath,
   systemdUnitCallArgs,
 } from "./systemd-bus-query.js";
-import {
-  execBusctlSystem,
-  execSystemctl,
-  isRunningAsRoot,
-  readSystemctlDetail,
-} from "./systemd-exec.js";
+import { createSystemdBusctlQuery } from "./systemd-busctl-query.js";
+import { execSystemctl, isRunningAsRoot, readSystemctlDetail } from "./systemd-exec.js";
 
 type SystemSystemdOwnership =
   | { status: "absent"; unitName: string }
@@ -111,7 +104,6 @@ async function findInstalledSystemUnitInPaths(
   return { status: "absent", unitName };
 }
 
-/** Do not activate a system manager or load a unit during update admission. */
 async function inspectLoadedSystemOwnership(
   unitName: string,
   timeoutMs?: number,
@@ -119,71 +111,42 @@ async function inspectLoadedSystemOwnership(
   return await withServiceInspectionBudget<Promise<SystemSystemdOwnership>>(
     async (inspectionBudget) => {
       const manager = "org.freedesktop.systemd1";
-      const missingUnit = Symbol("affirmative native absence");
       const deadline =
         inspectionBudget.now() +
         (timeoutMs && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000);
       const unavailable = () => new Error("Non-loading system manager inspection unavailable.");
-      const query = async (
-        args: string[],
-        signature: string,
-        allowMissing = false,
-      ): Promise<unknown> => {
-        const remaining = deadline - inspectionBudget.now();
-        if (remaining <= 0) {
-          throw unavailable();
-        }
-        const result = await execBusctlSystem(
-          ["--auto-start=no", "--json=short", ...args],
-          remaining,
-        );
-        if (result.termination !== "exit" || inspectionBudget.now() >= deadline) {
-          throw unavailable();
-        }
-        if (result.code !== 0) {
-          // systemd 245 busctl colors this line even when stderr is not a terminal.
-          if (
-            allowMissing &&
-            [
-              `Call failed: Unit ${unitName} not loaded.`,
-              `Call failed: Unit ${unitName} not found.`,
-            ].includes(stripAnsi(result.stderr).trim())
-          ) {
-            return missingUnit;
-          }
-          throw unavailable();
-        }
-        const parsed = asOptionalRecord(JSON.parse(result.stdout));
-        if (parsed?.type !== signature) {
-          throw unavailable();
-        }
-        return parsed.data;
-      };
-      const readOwner = () =>
-        readSystemdBusOwner(
-          async (args, signatures) => [await query(args, signatures[0]!)],
-          unavailable,
-        );
+      const query = createSystemdBusctlQuery({
+        env: process.env,
+        scope: "system",
+        deadline,
+        calls: 1,
+        boundCalls: false,
+        noAutoStart: true,
+        unitName,
+        unavailable,
+      });
       try {
         if (path.posix.basename(unitName) !== unitName) {
           throw unavailable();
         }
-        const owner = await readOwner();
+        const owner = await readSystemdBusOwner(query, unavailable);
         const readLoaded = async () => {
-          const value = await query(systemdUnitCallArgs(owner, unitName, "GetUnit"), "o", true);
-          if (value === missingUnit) {
+          const reply = await query(systemdUnitCallArgs(owner, unitName, "GetUnit"), ["o"]);
+          if (!reply) {
             return false;
           }
-          readSystemdUnitObjectPath(value, unavailable);
+          readSystemdUnitObjectPath(reply[0], unavailable);
           return true;
         };
         if (await readLoaded()) {
           return { status: "loaded", unitName };
         }
-        const paths = await query(
-          ["get-property", owner, "/org/freedesktop/systemd1", `${manager}.Manager`, "UnitPath"],
-          "as",
-        );
+        const paths = (
+          await query(
+            ["get-property", owner, "/org/freedesktop/systemd1", `${manager}.Manager`, "UnitPath"],
+            ["as"],
+          )
+        )?.[0];
         if (
           !Array.isArray(paths) ||
           paths.length === 0 ||

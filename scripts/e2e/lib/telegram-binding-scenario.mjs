@@ -85,8 +85,6 @@ function currentSpawnResult(tail, args) {
   return null;
 }
 
-// Responses-only fixture selection. Markers correlate synthetic requests; they
-// never attest a session's role, binding, or authority. Live proof checks those.
 export function createTelegramBindingScenario() {
   const issued = new Set();
   return (body) => {

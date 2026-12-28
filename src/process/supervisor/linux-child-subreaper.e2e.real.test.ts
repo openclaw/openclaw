@@ -11,8 +11,6 @@ const driverSource = fileURLToPath(
   new URL("linux-child-subreaper.e2e.driver.test-support.ts", import.meta.url),
 );
 
-/** The shadow mounts an empty tmpfs over the launching shell's own /proc/<pid>/task,
- * so per-thread children files disappear while /proc/<pid>/stat stays readable. */
 function selectShadowWrapper(): string | undefined {
   const candidates = process.getuid?.() === 0 ? ["unshare -m", "unshare -Urm"] : ["unshare -Urm"];
   for (const unshare of candidates) {
@@ -28,14 +26,11 @@ function selectShadowWrapper(): string | undefined {
   return undefined;
 }
 
-// "" only when the platform is not Linux or no shadow can be constructed there.
 const shadowWrapper = process.platform === "linux" ? ((selectShadowWrapper() ?? "") as string) : "";
 
 describe.skipIf(shadowWrapper === "")("real child subreaper e2e with children files absent", () => {
   beforeAll(() => {
     mkdirSync(bundleDirectory, { recursive: true });
-    // A bundled driver runs as plain node without source-loader hooks, so the
-    // dedicated-owner admission of the shipped anchor accepts the process.
     const bundle = spawnSync(join(repoRoot, "node_modules", ".bin", "esbuild"), [
       driverSource,
       "--bundle",

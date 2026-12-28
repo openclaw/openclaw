@@ -24,7 +24,6 @@ export type TelegramMediaRef = {
   path?: string;
   contentType?: string;
   fileName?: string;
-  /** Telegram source identity, stable across file-id changes and local restaging. */
   fileUniqueId?: string;
   stickerMetadata?: StickerMetadata;
   sourceMessageId?: string;
@@ -37,10 +36,8 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
-  /** Telegram delivered this request as one original message from an identified human. */
   directUserMessage?: boolean;
   commandSource?: "text" | "native";
-  /** Raw joined text and protected ranges, before Telegram entity rendering. */
   preparedCommandSource?: ChannelCommandSource;
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
@@ -51,12 +48,9 @@ export type TelegramMessageContextOptions = {
   ambientTranscriptBody?: string;
   bufferedMessages?: readonly Message[];
   spooledReplay?: boolean;
-  /** Use an attempt-local participant so an outer retry loop owns final spool settlement. */
   isolateSpooledReplaySettlement?: boolean;
   channelIngressResolvers?: readonly TelegramChannelIngressResolver[];
-  /** A native plugin command that already ran and continued; the reply pipeline applies its result. */
   pluginCommandDispatch?: PluginCommandDispatch;
-  /** Batched messages an authorized Stop dropped from this sender's buffer before dispatch. */
   cancelledQueuedCount?: number;
 };
 
@@ -87,10 +81,8 @@ export type BuildTelegramMessageContextParams = {
   allMedia: TelegramMediaRef[];
   replyMedia?: TelegramMediaRef[];
   replyChain?: TelegramReplyChainEntry[];
-  /** Hydrates a buffered reply only after context selection keeps its target. */
   resolveBufferedReplyMedia?: (message: Message) => Promise<TelegramMediaRef | undefined>;
   promptContext?: TelegramPromptContextEntry[];
-  /** Hydrates images the sender posted just before addressing the bot in a mention-gated group. */
   resolveSenderMedia?: () => Promise<
     { media: TelegramMediaRef[]; promptContext: TelegramPromptContextEntry[] } | undefined
   >;
@@ -118,6 +110,5 @@ export type BuildTelegramMessageContextParams = {
   runtime?: TelegramMessageContextRuntimeOverrides;
   sessionRuntime: TelegramMessageContextSessionRuntime;
   upsertPairingRequest?: typeof import("openclaw/plugin-sdk/conversation-runtime").upsertChannelPairingRequest;
-  /** Global (per-account) handler for sendChatAction 401 backoff. */
   sendChatActionHandler: TelegramSendChatActionHandler;
 };

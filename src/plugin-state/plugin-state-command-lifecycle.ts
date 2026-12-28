@@ -37,7 +37,6 @@ export function publicationScope(
       return { pluginId, namespace };
     }
     case "pluginState.executeOperation": {
-      // The kernel refuses writes, including evictions, outside the declared write stores.
       const { stores, writeStores } = command.input;
       return writeStores.flatMap((index) => {
         const store = stores[index];
@@ -45,12 +44,10 @@ export function publicationScope(
       });
     }
     default:
-      // Compound operations retain database-wide denial without an exact write scope.
       return undefined;
   }
 }
 
-/** Scope of a keyed registration, which may evict other keys only under an evicting policy. */
 export function registrationPublicationScope(input: {
   pluginId: string;
   namespace: string;
@@ -58,7 +55,6 @@ export function registrationPublicationScope(input: {
   overflowPolicy?: string;
 }): PluginStatePublicationScope {
   const { pluginId, namespace, key, overflowPolicy } = input;
-  // These policies cannot evict another live key; readers already filter expiry.
   return {
     pluginId,
     namespace,
@@ -109,8 +105,6 @@ export function publicationEffect(
   if (command.type === "pluginState.observe") {
     return Object.freeze({ kind: "unchanged" });
   }
-  // Only exact-key CAS writes have a bounded set of possible values: the
-  // committed row on conflict/rollback, or this immutable serialized postimage.
   if (
     command.type === "pluginState.compareUpdate" &&
     registrationPublicationScope(command.input).key !== undefined

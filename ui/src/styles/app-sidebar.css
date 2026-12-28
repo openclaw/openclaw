@@ -3,7 +3,6 @@
   --sidebar-session-menu-size: 36px;
 }
 
-/* Keep metadata, but do not charge a title for an empty endcap or a hidden draft badge. */
 .shell--mobile-nav .sidebar-recent-session--single-line:not(.sidebar-recent-session--team) {
   .sidebar-recent-session__details:not(
     :has(.session-row-badge:not(.session-row-badge--draft), .viewer-facepile, .session-row-trail)
@@ -12,8 +11,6 @@
   }
 }
 
-/* Center the dots on New session above. The 36px hit target starts at the same
-   edge as the 28px toolbar button; its extra width stays tappable. */
 .shell--mobile-nav .sidebar-recent-session {
   &[draggable="true"] > .sidebar-recent-session__link {
     -webkit-touch-callout: none;
@@ -40,10 +37,7 @@
   }
 }
 
-/* Every row pays once for the menu at its edge. Signals exist only when they have
-   something to say, so a row without any gives that width back to its title. */
 .shell--mobile-nav .sidebar-recent-session:not(.sidebar-recent-session--team) {
-  /* Ordinary rows extend past the toolbar button; roster targets end flush with it. */
   --row-menu-padding: 0 var(--sidebar-inset);
   padding-inline: var(--sidebar-session-row-inset) var(--sidebar-session-menu-size);
 
@@ -81,8 +75,6 @@
     padding-inline-end: 0;
   }
 
-  /* A phone has no hover gesture to reveal the marquee's faded tail, so the end of
-     the title box always fades; text that stops before that zone is untouched. */
   .sidebar-recent-session__name {
     text-overflow: clip;
     mask-image: linear-gradient(
@@ -96,7 +88,6 @@
     display: inline;
   }
 
-  /* Participant stacks stay inside the lead so every state shares one axis. */
   .session-owner-stack {
     direction: ltr;
     width: var(--sidebar-lead);
@@ -126,8 +117,6 @@
   padding-inline: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset));
 }
 
-/* Each person pays only for what it shows: the dots end on the filter control's edge and
-   the counts sit against them, so a row without a running count gives that width to its name. */
 .shell--mobile-nav {
   .sidebar-online__list {
     grid-template-columns: minmax(0, 1fr);

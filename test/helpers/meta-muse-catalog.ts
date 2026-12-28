@@ -10,7 +10,6 @@ import hosted from "../fixtures/model-catalog/hosted-meta.json" with { type: "js
 import acceptedNative from "../fixtures/model-catalog/muse-meta-expected.json" with { type: "json" };
 import openrouter from "../fixtures/model-catalog/openrouter-meta.json" with { type: "json" };
 
-/** Source-response fixture composition through the real enrichment and picker projection. */
 export async function projectMetaMuseFixture(workspace: string) {
   const api: ModelCatalogEntry[] = hosted.models
     .filter((row) => row.provider === "meta")

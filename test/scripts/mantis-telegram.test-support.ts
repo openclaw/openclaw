@@ -33,7 +33,6 @@ export async function makeIngress(
   options: Pick<Parameters<typeof startTelegramProofIngress>[0], "lease"> &
     Partial<Parameters<typeof startTelegramProofIngress>[0]>,
 ) {
-  // Keep Unix sockets below Darwin's 104-byte limit.
   const socket =
     process.platform === "win32"
       ? `\\\\.\\pipe\\mantis-${randomUUID()}`

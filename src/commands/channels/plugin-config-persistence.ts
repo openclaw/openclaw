@@ -12,7 +12,6 @@ import { getPath, setPathExistingStrict } from "../../secrets/path-utils.js";
 import { resolveDefaultSecretProviderAlias } from "../../secrets/ref-contract.js";
 import { discoverConfigSecretTargets } from "../../secrets/target-registry.js";
 
-/** Moves new or changed plaintext channel credentials into the protected secret store. */
 export async function storeChannelSetupCredentials(params: {
   cfg: OpenClawConfig;
   previousConfig: OpenClawConfig;
@@ -30,12 +29,10 @@ export async function storeChannelSetupCredentials(params: {
     ) {
       continue;
     }
-    // A fresh 128-bit name avoids changing a credential another config key uses.
     const name = `CHANNEL_SETUP_${randomBytes(16).toString("hex").toUpperCase()}`;
     const value = typeof target.value === "string" ? target.value : JSON.stringify(target.value);
     await params.beforePersistentEffect?.();
     if (sourceConfig === params.cfg) {
-      // Refuse a known immutable config before leaving a credential it cannot reference.
       assertConfigWriteAllowedInCurrentMode();
     }
     await runWithLocalStateOwner({
@@ -110,7 +107,6 @@ export async function persistChannelPluginConfig(params: {
     return committed;
   } catch (error) {
     if (storedNames.length > 0) {
-      // Publication can fail after writing config; retaining entries keeps any published refs valid.
       params.runtime.log(
         `Channel setup did not complete. Protected credentials remain in the secret store: ${storedNames.join(", ")}. Inspect the config before retrying or removing unused entries.`,
       );

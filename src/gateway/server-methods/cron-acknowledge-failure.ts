@@ -43,8 +43,6 @@ export const cronAcknowledgeFailureHandler = scopedCronJobHandler(
           profile.assertCurrent();
           assertPersonal();
         },
-        // A v2 ID may arrive after recovery. Mark its history as imported once so
-        // another old browser cannot hide a failure that happens after this visit.
         cronFailure: { jobId, failedAtMs: failedAtMs ?? job.state.lastRunAtMs ?? 0, adopt },
       },
     );

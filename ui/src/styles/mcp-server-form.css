@@ -1,5 +1,3 @@
-/* The add-server dialog is reached from Settings and from the chat composer, so
- * its rules load with the form rather than with either page's stylesheet. */
 .mcp-server-dialog {
   width: 100%;
   gap: var(--space-4);

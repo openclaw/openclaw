@@ -14,7 +14,6 @@ import {
 import type { SqliteWriterAdmissionResult } from "./sqlite-writer-admission-contract.js";
 import { WorkerTaskPool } from "./worker-task-pool.js";
 
-/** Profile checks alone do not grant a native write or replace the final host COMMIT guard. */
 type SqliteProfileAdmissionRequest = {
   kind: "assert-bound-revision" | "read-current-settled-facts";
   authority: ProfileAuthorityDescriptor;
@@ -29,7 +28,6 @@ type SqliteWriterAdmissionRequest =
   | SqliteProfileAdmissionRequest
   | { kind: "connect"; port: MessagePort };
 
-/** This checks broker custody only; other authority owners and final COMMIT remain required. */
 export function assertSqliteWriterBrokerAdmission(
   connection: SqliteWriterAdmissionConnection,
   custody: SqliteWorkerRequestCustodyDescriptor,
@@ -48,7 +46,6 @@ export function assertSqliteWriterBrokerAdmission(
   while (Atomics.load(decision, 0) === 0) {
     const remainingMs = Number(deadline - process.hrtime.bigint()) / 1e6;
     if (remainingMs <= 0) {
-      // A late service reply cannot turn an expired request into a grant.
       Atomics.compareExchange(decision, 0, 0, 3);
     } else {
       Atomics.wait(decision, 0, 0, remainingMs);
@@ -63,13 +60,11 @@ export function assertSqliteWriterBrokerAdmission(
   }
 }
 
-/** Read-only prerequisite service; mixed authority and native settlement remain host-owned. */
 export function createSqliteWriterAdmissionService() {
   const lifetimes = new Set<Int32Array<SharedArrayBuffer>>();
   const pool = new WorkerTaskPool<SqliteWriterAdmissionRequest, SqliteWriterAdmissionResult>({
     workerUrl: resolveRuntimeProcessEntrypointUrl("sqliteWriterAdmission"),
     workerClass: "singleton",
-    // Connected native readers own their lifetime; ordinary task idle time is not their lease.
     idleTimeoutMs: 0,
     prepareWorker() {
       const lifetime = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -86,7 +81,6 @@ export function createSqliteWriterAdmissionService() {
   });
   return {
     async read(request: SqliteProfileAdmissionRequest) {
-      // The existing task owner joins failed workers before settling their requests.
       const result = await pool.run(request, { timeoutMs: 30_000 });
       if (typeof result !== "string") {
         throw new Error("SQLite profile admission received a connection result");

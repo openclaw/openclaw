@@ -1,4 +1,3 @@
-// Program context tests cover shared CLI context helpers and runtime injections.
 import { describe, expect, it, vi } from "vitest";
 import { createProgramContext } from "./context.js";
 
@@ -13,24 +12,20 @@ vi.mock("../channel-options.js", () => ({
 }));
 
 describe("createProgramContext", () => {
-  it("builds program context from version and resolved channel options", () => {
-    resolveCliChannelOptionsMock.mockClear().mockReturnValue(["telegram", "whatsapp"]);
-    const ctx = createProgramContext();
-    expect(ctx).toEqual({
+  it.each([
+    [
+      "builds program context from version and resolved channel options",
+      ["telegram", "whatsapp"],
+      "telegram|whatsapp",
+      "last|telegram|whatsapp",
+    ],
+    ["handles empty channel options", [], "", "last"],
+  ] as const)("%s", (_name, channels, messageChannelOptions, agentChannelOptions) => {
+    resolveCliChannelOptionsMock.mockClear().mockReturnValue([...channels]);
+    expect(createProgramContext()).toEqual({
       programVersion: "9.9.9-test",
-      messageChannelOptions: "telegram|whatsapp",
-      agentChannelOptions: "last|telegram|whatsapp",
-    });
-    expect(resolveCliChannelOptionsMock).toHaveBeenCalledOnce();
-  });
-
-  it("handles empty channel options", () => {
-    resolveCliChannelOptionsMock.mockClear().mockReturnValue([]);
-    const ctx = createProgramContext();
-    expect(ctx).toEqual({
-      programVersion: "9.9.9-test",
-      messageChannelOptions: "",
-      agentChannelOptions: "last",
+      messageChannelOptions,
+      agentChannelOptions,
     });
     expect(resolveCliChannelOptionsMock).toHaveBeenCalledOnce();
   });

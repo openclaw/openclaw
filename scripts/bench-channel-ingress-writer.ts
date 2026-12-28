@@ -1,4 +1,3 @@
-// Synthetic shared-writer benchmark. Seed on preparation cores; measure on an isolated pair.
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
@@ -102,7 +101,6 @@ async function seed(
   assert(!existsSync(resolveDatabasePath(options)), "Seed requires a new state database");
   const database = openOpenClawStateDatabase(options);
   const owner = { ...options, database };
-  // Canonical first-use owners create the tables and installation-local HMAC key.
   const template = processExecutionIdentityAdmissionWorkInDatabase(
     identityWork(ANCHOR, fixtureTime),
     owner,
@@ -120,7 +118,6 @@ async function seed(
         contextId: `seed-${index}:context`,
         executionId: `seed-${index}:execution`,
         runId: `seed-${index}:run`,
-        // Equal timestamps exercise the real composite retention ordering.
         createdAt: fixtureTime - 3_600_000 + Math.floor(index / 100),
       };
       const encoded = JSON.stringify(context);
@@ -459,7 +456,6 @@ This is an owner-boundary workload, not a Gateway/channel/model end-to-end bench
   const integer = (value: string, flag: string, min: number, max: number) =>
     parseBenchmarkInteger(value, flag, min, max);
   const epoch = (value: string, flag: string) => integer(value, flag, 1, Number.MAX_SAFE_INTEGER);
-  // Audit owners intentionally unref their scheduling; the harness must keep shutdown alive.
   const keepAlive = setInterval(() => {}, 1_000);
   try {
     const result = values["seed-only"]

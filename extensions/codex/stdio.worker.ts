@@ -20,14 +20,11 @@ port.on("message", (message: CodexStdioWorkerRequest) => {
     return;
   }
   try {
-    // uv_spawn can block on its exec-status pipe. Only this thread waits for exec.
     child = spawn(message.command, message.args, { ...message.options, stdio: "pipe" });
     child.on("error", fail);
     child.once("spawn", () => port.postMessage({ type: "spawn", pid: child!.pid }));
     child.once("exit", (code, signal) => port.postMessage({ type: "exit", code, signal }));
     child.once("close", () => {
-      // Worker stdin releases its port reference on end, not destroy. The native
-      // consumer is gone; finish this reader even if the caller left input open.
       process.stdin.unpipe(child!.stdin);
       process.stdin.push(null);
       process.stdin.resume();

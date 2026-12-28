@@ -1,7 +1,6 @@
 import { nextSessionSnoozeWakeAt } from "../sessions/session-snooze.ts";
 import { createTimeout } from "./timers.ts";
 
-/** A mounted roster owns one wake timer, independent of other surfaces or pagination. */
 export function createSessionSnoozeWake(invalidate: () => void) {
   let armed: number | null = null;
   const timer = createTimeout(() => {

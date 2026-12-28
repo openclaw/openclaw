@@ -23,8 +23,6 @@ const LATE = "The background link check also finished: no broken links.";
 const now = Date.UTC(2026, 10, 16, 9, 0);
 const minute = 60_000;
 
-// A raw transcript shaped like a long autonomous session; the real Gateway
-// projection hides each wake input and marks the row after it.
 function activity(id: string, name: string, title: string) {
   return {
     itemId: `tool:${id}`,
@@ -178,7 +176,6 @@ suite.define(() => {
           {
             key: sessionKey,
             sessionId: "docs-upgrade",
-            // A shared session keeps the avatar gutter, as on multi-user Gateways.
             kind: "group",
             label: "Docs upgrade",
             status: "done",
@@ -210,8 +207,6 @@ suite.define(() => {
         await writeFile(file, frame.png);
         console.log(`Screenshot: ${file}`);
       }
-      // A background command wake adds no row when the following tool log is visible.
-      // The narration, child completion, and next prompt keep their own boundaries.
       expect(await thread.locator(".chat-group.assistant").count()).toBe(2);
       const agent = thread.locator(".chat-tool-row--subagent", { hasText: "An agent finished" });
       expect(await agent.count()).toBe(1);

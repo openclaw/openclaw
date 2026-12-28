@@ -252,7 +252,6 @@ describe("resolveCliRuntimeExecutionProvider", () => {
       { provider: "claude-cli", id: "claude-opus-5" },
       { provider: "anthropic", id: "claude-haiku-5", agentRuntime: { id: "claude-cli" } },
       { provider: "claude-cli", id: "claude-haiku-5" },
-      // A session runtime override, not config, routes this row through Claude CLI.
       { provider: "anthropic", id: "claude-sonnet-5", agentRuntime: { id: "claude-cli" } },
       { provider: "claude-cli", id: "claude-sonnet-5" },
       { provider: "anthropic", id: "claude-fable-5", agentRuntime: { id: "openclaw" } },
@@ -276,7 +275,6 @@ describe("resolveCliRuntimeExecutionProvider", () => {
       "anthropic/claude-fable-5",
       "claude-cli/claude-fable-5",
     ]);
-    // A role that may see only the Claude CLI rows keeps them.
     const cliOnly = prepareOperatorModelPolicy({
       cfg: config,
       policy: { allow: ["claude-cli/*"] },

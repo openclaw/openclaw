@@ -1,4 +1,3 @@
-// Provider auth contract helpers define reusable tests for provider auth implementations.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../../agents/auth-profiles/runtime-snapshots.js";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
@@ -247,7 +246,6 @@ export function describeGithubCopilotProviderAuthContract(
           pending.then(() => false),
         ]);
         expect(openedBeforeCompletion).toBe(true);
-        // Browser handoff follows the profile, device-code, and prompt work.
         await vi.advanceTimersByTimeAsync(1_000);
         return await pending;
       } finally {

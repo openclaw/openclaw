@@ -1,22 +1,26 @@
 ---
-summary: "Bonjour/mDNS discovery + debugging (Gateway beacons, clients, and common failure modes)"
+summary: "Bonjour/mDNS discovery: enable it, use it across networks, and debug it"
 read_when:
   - Debugging Bonjour discovery issues on macOS/iOS
   - Changing mDNS service types, TXT records, or discovery UX
 title: "Bonjour discovery"
 ---
 
-OpenClaw can use Bonjour (mDNS/DNS-SD) to discover an active gateway (WebSocket endpoint). Multicast `local.` browsing is a **LAN-only convenience**: the bundled `bonjour` plugin owns LAN advertising, auto-starting on macOS hosts and opt-in on Linux, Windows, and containerized gateway deployments. The same beacon can also publish through a configured wide-area DNS-SD domain for cross-network discovery. Discovery is best-effort and does **not** replace SSH or Tailnet-based connectivity.
+OpenClaw can use Bonjour (mDNS/DNS-SD) so apps and nodes find your gateway automatically. Multicast discovery works only on the local network. To discover a gateway across networks, publish the same records through a wide-area DNS-SD domain.
+
+Discovery is best-effort and does not replace SSH or Tailnet connectivity.
+
+The bundled `bonjour` plugin starts automatically on macOS hosts. On Linux and Windows it is opt-in.
 
 ## Wide-area Bonjour (Unicast DNS-SD) over Tailscale
 
-If the node and gateway are on different networks, multicast mDNS can't cross the boundary. Keep the same discovery UX by switching to **unicast DNS-SD** ("Wide-Area Bonjour") over Tailscale:
+Multicast cannot cross networks. To keep the same discovery experience over Tailscale:
 
 1. Run a DNS server on the gateway host, reachable over the Tailnet.
-2. Publish DNS-SD records for `_openclaw-gw._tcp` under a dedicated zone (example: `openclaw.internal.`).
-3. Configure Tailscale **split DNS** so your chosen domain resolves via that DNS server for clients, including iOS.
+2. Publish DNS-SD records for `_openclaw-gw._tcp` under a dedicated zone, such as `openclaw.internal.`.
+3. Configure Tailscale **split DNS** so clients resolve that zone through your DNS server.
 
-`openclaw.internal.` above is just an example — OpenClaw supports any discovery domain. iOS/Android nodes browse both `local.` and your configured wide-area domain.
+You can use any domain. iOS and Android nodes browse both `local.` and your configured domain.
 
 ### Gateway config
 
@@ -27,20 +31,17 @@ If the node and gateway are on different networks, multicast mDNS can't cross th
 }
 ```
 
-Setting `discovery.wideArea.domain` enables Gateway wide-area publishing. The `OPENCLAW_WIDE_AREA_DOMAIN` environment variable supplies a default for CLI discovery and DNS setup; it does not enable Gateway publishing by itself.
+Setting `discovery.wideArea.domain` enables publishing. `OPENCLAW_WIDE_AREA_DOMAIN` only sets a default for CLI discovery and DNS setup.
 
 ### One-time DNS server setup (gateway host, macOS only)
+
+This needs Homebrew and a running Tailscale connection. Run it without `--apply` first to preview the plan.
 
 ```bash
 openclaw dns setup --apply
 ```
 
-This command is macOS-only and requires Homebrew and a running Tailscale connection. It installs CoreDNS (`brew install coredns`) and configures it to:
-
-- listen on port 53 only on the gateway's Tailscale interfaces
-- serve your chosen domain (example: `openclaw.internal.`) from `~/.openclaw/dns/<domain>.db`
-
-Run without `--apply` first to preview the plan (domain, zone file path, detected Tailnet IP, recommended config) without installing anything.
+It installs CoreDNS, listens on port 53 on the gateway's Tailscale interfaces only, and serves your domain from `~/.openclaw/dns/<domain>.db`.
 
 Validate from a Tailnet-connected machine:
 
@@ -56,49 +57,42 @@ In the Tailscale admin console:
 - Add a nameserver pointing at the gateway's Tailnet IP (UDP/TCP 53).
 - Add split DNS so your discovery domain uses that nameserver.
 
-Once clients accept Tailnet DNS, iOS nodes and CLI discovery can browse `_openclaw-gw._tcp` in your discovery domain without multicast.
-
 ### Gateway listener security
 
-The gateway WS port (default `18789`) binds to loopback by default. For LAN/Tailnet access, bind explicitly and keep auth enabled. For Tailnet-only setups, set `gateway.bind: "tailnet"` in `~/.openclaw/openclaw.json` and restart the gateway (or the macOS menubar app).
+On regular hosts, the gateway port (default `18789`) binds to loopback by default. For Tailnet-only access, set `gateway.bind: "tailnet"` in `~/.openclaw/openclaw.json`, restart the gateway, and keep auth enabled.
 
-## What advertises
-
-Only the gateway advertises `_openclaw-gw._tcp`. LAN multicast advertising comes from the bundled `bonjour` plugin when enabled; wide-area DNS-SD publishing stays gateway-owned.
-
-## Service types
-
-- `_openclaw-gw._tcp` - gateway transport beacon, used by macOS/iOS/Android nodes.
+<a id="what-advertises" />
+<a id="service-types" />
 
 ## TXT keys (non-secret hints)
 
-| Key                           | When present                                                                   |
-| ----------------------------- | ------------------------------------------------------------------------------ |
-| `role=gateway`                | Always.                                                                        |
-| `displayName=<friendly name>` | Always.                                                                        |
-| `lanHost=<hostname>.local`    | LAN mDNS only; omitted from wide-area DNS-SD.                                  |
-| `gatewayPort=<port>`          | Always (gateway WS + HTTP).                                                    |
-| `transport=gateway`           | Always.                                                                        |
-| `gatewayTls=1`                | Only when TLS is enabled.                                                      |
-| `gatewayTlsSha256=<sha256>`   | Only when TLS is enabled and a fingerprint is available.                       |
-| `gatewayDirectReachable=1`    | Only when the gateway is directly reachable (not only via a relay/proxy path). |
-| `tailnetDns=<magicdns>`       | When resolved: LAN mDNS in full mode; wide-area DNS-SD in every mode.          |
-| `sshPort=<port>`              | Full mode only; omitted in minimal and off modes.                              |
-| `cliPath=<path>`              | Full mode only; omitted in minimal and off modes.                              |
+Only the gateway advertises. It uses one service type, `_openclaw-gw._tcp`, with these TXT keys:
 
-Security notes:
+| Key                           | When present                                                          |
+| ----------------------------- | --------------------------------------------------------------------- |
+| `role=gateway`                | Always.                                                               |
+| `displayName=<friendly name>` | Always.                                                               |
+| `lanHost=<hostname>.local`    | LAN mDNS only.                                                        |
+| `gatewayPort=<port>`          | Always (gateway WS + HTTP).                                           |
+| `transport=gateway`           | Always.                                                               |
+| `gatewayTls=1`                | When TLS is enabled.                                                  |
+| `gatewayTlsSha256=<sha256>`   | When TLS is enabled and a fingerprint is available.                   |
+| `gatewayDirectReachable=1`    | When the gateway is reachable without a relay or proxy.               |
+| `tailnetDns=<magicdns>`       | When resolved: LAN mDNS in full mode; wide-area DNS-SD in every mode. |
+| `sshPort=<port>`              | Full mode only.                                                       |
+| `cliPath=<path>`              | Full mode only.                                                       |
 
-- Bonjour/mDNS TXT records are **unauthenticated**. Clients must not treat TXT as authoritative routing.
-- Clients that offer discovery-based routing should use the resolved service endpoint (SRV + A/AAAA). Treat `lanHost`, `tailnetDns`, `gatewayPort`, and `gatewayTlsSha256` as hints only.
-- Where supported, SSH auto-targeting should likewise use the resolved service host, not TXT-only hints.
-- TLS pinning must never let an advertised `gatewayTlsSha256` override a previously stored pin.
-- iOS/Android nodes should treat discovery-based direct connects as **TLS-only** and require explicit user confirmation before trusting a first-time fingerprint.
+TXT records are **unauthenticated**. If you build a client:
 
-The macOS app treats the resolved endpoint as a hint too. Selecting **Nearby Gateways** opens the connection editor; it does not authenticate to the advertised destination, change a saved route, or import SSH details or a certificate pin. Supply a trusted address, SSH target, or owner-provided setup code, then save the connection. See [Configure in the app](/platforms/mac/remote#configure-in-the-app).
+- Connect to the resolved service endpoint (SRV + A/AAAA). Treat `lanHost`, `tailnetDns`, `gatewayPort`, and `gatewayTlsSha256` as hints. The same applies to SSH targets.
+- Never let an advertised `gatewayTlsSha256` replace a stored pin.
+- On iOS and Android, use TLS only and ask the user to confirm a first-time fingerprint.
+
+If a discovered gateway's certificate changes, the iOS app offers **Trust certificate** only when the host is inside the discovery domain. Otherwise, review the certificate, or forget the gateway and pair again.
+
+On macOS, selecting a gateway under **Nearby Gateways** opens the connection editor; it does not connect. Supply a trusted address, SSH target, or setup code, then save. See [Configure in the app](/platforms/mac/remote#configure-in-the-app).
 
 ## Debugging on macOS
-
-Built-in tools:
 
 ```bash
 # Browse instances
@@ -108,154 +102,107 @@ dns-sd -B _openclaw-gw._tcp local.
 dns-sd -L "<instance>" _openclaw-gw._tcp local.
 ```
 
-If browsing works but resolving fails, you're usually hitting a LAN policy or mDNS resolver issue.
+If browsing works but resolving fails, suspect a LAN policy or mDNS resolver issue.
 
 ## Debugging in Gateway logs
 
-The gateway writes a rolling log file (printed on startup as `gateway log file: ...`). Look for `bonjour:` lines, especially:
+The gateway prints its log path on startup (`gateway log file: ...`). Look for `bonjour:` lines:
 
 - `bonjour: advertise failed ...`
 - `bonjour: suppressing ciao netmask assertion ...`
 - `bonjour: ... name conflict resolved` / `hostname conflict resolved`
 
-OpenClaw starts each Bonjour service once and leaves checking, retry, name-conflict resolution, and interface-change republishing to the mDNS responder. This avoids overlapping publish attempts during normal network churn. Repeated internal self-check messages are suppressed so they cannot flood the gateway log, as are transient `ENODEV` MDNS socket warnings that occur when a network interface (for example a short-lived Docker bridge) is removed between the responder's interface polls.
+Suffixes such as `(2)` are normal when several gateways advertise from the same host.
 
-Ciao diagnostics use the Bonjour plugin logger. These noise filters apply only to
-that responder's messages; they do not replace or filter the process console.
-
-When multiple OpenClaw gateways advertise from the same host, Bonjour may append suffixes such as `(2)` or `(3)` to keep service instance names unique. Those suffixes are normal conflict resolution.
-
-Bonjour uses the system hostname for the advertised `.local` host when it's a valid DNS label. If the system hostname contains spaces, underscores, or another invalid DNS-label character, OpenClaw falls back to `openclaw.local`. Set `OPENCLAW_MDNS_HOSTNAME=<name>` before starting the gateway when you need an explicit host label.
+If the system hostname is not a valid DNS label (spaces, underscores), OpenClaw advertises `openclaw.local`. Set `OPENCLAW_MDNS_HOSTNAME=<name>` before starting the gateway to choose a name.
 
 ## Debugging on iOS node
 
-The iOS node uses `NWBrowser` to discover `_openclaw-gw._tcp`.
+Turn on Settings -> Gateway -> Advanced -> **Discovery Debug Logs**. Then open **Discovery Logs** in the same place, reproduce the problem, and tap **Copy**.
 
-To capture logs: Settings -> Gateway -> Advanced -> **Discovery Debug Logs**, then Settings -> Gateway -> Advanced -> **Discovery Logs** -> reproduce -> **Copy**. The log includes browser state transitions and result-set changes.
+<a id="enabling-disabling-configuration" />
 
 ## When to enable Bonjour
 
-Bonjour auto-starts for empty-config gateway startup on macOS hosts, since the local app and nearby iOS/Android nodes commonly rely on same-LAN discovery.
-
-Enable it explicitly when same-LAN auto-discovery is useful on Linux, Windows, or another non-macOS host:
+On Linux or Windows, enable it when you want discovery on the same LAN:
 
 ```bash
 openclaw plugins enable bonjour
 ```
 
-When enabled, Bonjour uses `discovery.mdns.mode` to control LAN mDNS advertising:
+`discovery.mdns.mode` controls LAN advertising. Changes apply without a restart.
 
 | Mode                | LAN mDNS behavior                                              |
 | ------------------- | -------------------------------------------------------------- |
 | `minimal` (default) | Core TXT keys only; omits `sshPort`, `cliPath`, `tailnetDns`.  |
 | `full`              | Adds `sshPort` and available `cliPath` and `tailnetDns` hints. |
-| `off`               | Suppresses LAN multicast without changing plugin enablement.   |
+| `off`               | No LAN multicast. The plugin stays enabled.                    |
 
-In `minimal` mode, a Gateway bound to loopback (the default) advertises on the
-LAN only when the host accepts SSH on port 22, such as macOS **Remote Login**.
-Other devices can reach a loopback Gateway only over SSH. Without SSH, Bonjour
-skips the beacon, so macOS does not ask for Local Network access when the
-Gateway starts. If you turn on SSH later, it takes effect the next time the
-Gateway starts.
+In `minimal` mode, a gateway bound to loopback (the default) advertises only when the host accepts SSH on port 22, such as macOS **Remote Login**. If you turn on SSH later, restart the gateway.
 
-Configured wide-area DNS-SD publishes independently of LAN advertising. The mode
-gates only its `sshPort` and `cliPath` hints: both require `full`. A resolved
-`tailnetDns` hint remains in wide-area records in `minimal`, `full`, and `off` modes.
+Wide-area DNS-SD publishes in every mode, but includes `sshPort` and `cliPath` only in `full`.
 
-Mode changes hot-apply without restarting the Gateway or disconnecting clients.
-The discovery owner stops the prior advertisements before publishing the new
-mode. Leaving `full` removes SSH/CLI hints from any configured wide-area DNS-SD
-zone; a resolved `tailnetDns` hint remains. Changing the mode does not enable a
-disabled Bonjour plugin.
+| Setting                                              | Effect                                                              |
+| ---------------------------------------------------- | ------------------------------------------------------------------- |
+| `openclaw plugins enable bonjour`                    | Turn on LAN discovery where it is not on by default.                |
+| `openclaw plugins disable bonjour`                   | Turn off LAN discovery for this config.                             |
+| `OPENCLAW_DISABLE_BONJOUR=1` (or `true`/`yes`/`on`)  | Turn off LAN advertising without changing config.                   |
+| `OPENCLAW_DISABLE_BONJOUR=0` (or `false`/`no`/`off`) | Force LAN advertising on, including inside containers.              |
+| `OPENCLAW_SSH_PORT`                                  | Override the advertised SSH port (full mode).                       |
+| `OPENCLAW_TAILNET_DNS`                               | Override `tailnetDns` (LAN full mode, and wide-area in every mode). |
+| `OPENCLAW_CLI_PATH`                                  | Override the advertised CLI path (full mode).                       |
 
 ## When to disable Bonjour
 
-Leave Bonjour disabled when LAN multicast advertising is unnecessary, unavailable, or harmful — common cases are non-macOS servers, Docker bridge networking, WSL, or a network policy that drops mDNS multicast. The gateway stays reachable through its published URL, SSH, Tailnet, or wide-area DNS-SD; only LAN auto-discovery is unreliable.
+Disable it when LAN multicast is unnecessary or blocked: servers, Docker bridge networking, WSL, or networks that drop mDNS. The gateway stays reachable through its URL, SSH, Tailnet, or wide-area DNS-SD.
 
-Use the env override for deployment-scoped problems (safe for Docker images, service files, launch scripts, one-off debugging — it disappears when the environment does):
+Use `OPENCLAW_DISABLE_BONJOUR=1` for one deployment, or `openclaw plugins disable bonjour` for the whole config.
 
-```bash
-OPENCLAW_DISABLE_BONJOUR=1
-```
+<a id="docker-gotchas" />
 
-Use plugin configuration when you intentionally want to turn off the bundled LAN discovery plugin for that OpenClaw config:
+## Docker
 
-```bash
-openclaw plugins disable bonjour
-```
+Bonjour turns itself off in detected containers, because bridge networks usually do not forward multicast. This does not change `gateway.bind`; Docker still defaults to `OPENCLAW_GATEWAY_BIND=lan` so the published port works.
 
-## Docker gotchas
+Set `OPENCLAW_DISABLE_BONJOUR=0` only with host networking, macvlan, or another network that passes mDNS.
 
-The bundled Bonjour plugin auto-disables LAN multicast advertising in detected containers when `OPENCLAW_DISABLE_BONJOUR` is unset. Docker bridge networks usually don't forward mDNS multicast (`224.0.0.251:5353`) between the container and the LAN, so advertising from the container rarely makes discovery work.
+<a id="troubleshooting-disabled-bonjour" />
 
-Gotchas:
+### A node no longer finds the gateway in Docker
 
-- Bonjour auto-starts on macOS hosts and is opt-in elsewhere. Leaving it disabled doesn't stop the gateway — it only skips LAN multicast advertising.
-- Disabling Bonjour doesn't change `gateway.bind`; Docker still defaults to `OPENCLAW_GATEWAY_BIND=lan` so the published host port works.
-- Disabling Bonjour doesn't disable wide-area DNS-SD. Use wide-area discovery or Tailnet when the gateway and node aren't on the same LAN.
-- Reusing the same `OPENCLAW_CONFIG_DIR` outside Docker doesn't persist the container auto-disable policy.
-- Set `OPENCLAW_DISABLE_BONJOUR=0` only for host networking, macvlan, or another network where mDNS multicast is known to pass; set it to `1` to force-disable.
-
-## Troubleshooting disabled Bonjour
-
-If a node no longer auto-discovers the gateway after Docker setup:
-
-1. Confirm whether the gateway is running in auto, forced-on, or forced-off mode:
+1. Check whether advertising is forced on or off:
 
    ```bash
    docker compose config | grep OPENCLAW_DISABLE_BONJOUR
    ```
 
-2. Confirm the gateway itself is reachable through the published port:
+2. Check that the gateway is reachable:
 
    ```bash
    curl -fsS http://127.0.0.1:18789/healthz
    ```
 
-3. Use a direct target when Bonjour is disabled:
-   - Control UI or local tools: `http://127.0.0.1:18789`
-   - LAN clients: `http://<gateway-host>:18789`
-   - Cross-network clients: Tailnet MagicDNS, Tailnet IP, SSH tunnel, or wide-area DNS-SD
+3. Connect directly instead:
+   - Same host: `http://127.0.0.1:18789`
+   - LAN: `http://<gateway-host>:18789`
+   - Other networks: Tailnet MagicDNS or IP, SSH tunnel, or wide-area DNS-SD
 
-4. If you deliberately enabled the Bonjour plugin in Docker and forced advertising with `OPENCLAW_DISABLE_BONJOUR=0`, test multicast from the host:
+4. If you forced advertising on, test multicast from the host with `dns-sd -B _openclaw-gw._tcp local.`. If nothing appears, set `OPENCLAW_DISABLE_BONJOUR=1` again.
 
-   ```bash
-   dns-sd -B _openclaw-gw._tcp local.
-   ```
-
-   If browsing is empty, or Gateway logs show repeated ciao check failures, restore `OPENCLAW_DISABLE_BONJOUR=1` and use a direct or Tailnet route.
+<a id="escaped-instance-names-032" />
 
 ## Common failure modes
 
-- **Bonjour doesn't cross networks**: use Tailnet or SSH.
-- **Multicast blocked**: some Wi-Fi networks disable mDNS.
-- **Advertiser stuck in checking/announcing**: hosts with blocked multicast, container bridges, WSL, or interface churn can leave the responder in a non-announced state. The gateway remains available through direct, SSH, Tailnet, or wide-area DNS-SD routes; disable LAN Bonjour with `discovery.mdns.mode: "off"` or `OPENCLAW_DISABLE_BONJOUR=1` when multicast is unavailable.
-- **Docker bridge networking**: Bonjour auto-disables in detected containers. Set `OPENCLAW_DISABLE_BONJOUR=0` only for host, macvlan, or another mDNS-capable network.
-- **Sleep/interface churn**: macOS may temporarily drop mDNS results; retry.
-- **Browse works but resolve fails**: keep machine names simple (avoid emojis or punctuation), then restart the gateway. The service instance name derives from the host name, so overly complex names can confuse some resolvers.
+| Symptom                            | What to do                                                                                               |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Gateway is on another network      | Use Tailnet, SSH, or wide-area DNS-SD.                                                                   |
+| Advertiser never finishes starting | Multicast is blocked. Set `discovery.mdns.mode: "off"` or `OPENCLAW_DISABLE_BONJOUR=1`.                  |
+| Results vanish after sleep         | macOS can drop mDNS results temporarily; retry.                                                          |
+| Browse works but resolve fails     | Use a simple machine name without emoji or punctuation, then restart the gateway.                        |
+| Names contain `\032`               | Normal. DNS-SD escapes bytes as decimal `\DDD`; `\032` is a space. Clients should decode it for display. |
 
-## Escaped instance names (`\032`)
+## Related
 
-Bonjour/DNS-SD often escapes bytes in service instance names as decimal `\DDD` sequences (spaces become `\032`). This is normal at the protocol level; UIs should decode for display (iOS uses `BonjourEscapes.decode`).
-
-## Enabling / disabling / configuration
-
-| Setting                                              | Effect                                                                            |
-| ---------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `openclaw plugins enable bonjour`                    | Enables the bundled LAN discovery plugin on hosts where it isn't default-enabled. |
-| `openclaw plugins disable bonjour`                   | Disables LAN multicast advertising by disabling the bundled plugin.               |
-| `OPENCLAW_DISABLE_BONJOUR=1` (or `true`/`yes`/`on`)  | Disables LAN multicast advertising without changing plugin config.                |
-| `OPENCLAW_DISABLE_BONJOUR=0` (or `false`/`no`/`off`) | Forces LAN multicast advertising on, including inside detected containers.        |
-| `discovery.mdns.mode`                                | `off` \| `minimal` (default) \| `full` — see modes above.                         |
-| `gateway.bind`                                       | Controls the gateway bind mode in `~/.openclaw/openclaw.json`.                    |
-| `OPENCLAW_SSH_PORT`                                  | Overrides the SSH port when `sshPort` is advertised (full mode).                  |
-| `OPENCLAW_TAILNET_DNS`                               | Overrides `tailnetDns` in LAN full mode and every wide-area mode.                 |
-| `OPENCLAW_CLI_PATH`                                  | Overrides the advertised CLI path (full mode).                                    |
-
-macOS hosts auto-start the bundled LAN discovery plugin by default. When the Bonjour plugin is enabled and `OPENCLAW_DISABLE_BONJOUR` is unset, Bonjour advertises on normal hosts and auto-disables inside detected containers (Docker, Fly.io machines, and common container runtimes).
-
-## Related docs
-
-- Discovery policy and transport selection: [Discovery](/gateway/discovery)
-- Node pairing + approvals: [Gateway pairing](/gateway/pairing)
-- Wide-area DNS-SD setup helper: [`openclaw dns`](/cli/dns)
+- [Discovery](/gateway/discovery) — discovery policy and transport selection
+- [Gateway pairing](/gateway/pairing) — node pairing and approvals
+- [`openclaw dns`](/cli/dns) — wide-area DNS-SD setup helper

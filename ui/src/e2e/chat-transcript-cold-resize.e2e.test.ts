@@ -61,11 +61,8 @@ suite.define(() => {
           )
           .toBeLessThanOrEqual(2);
 
-        // Observe actual DOM geometry; do not drive the virtualizer or its measurement owner.
         const probe = await thread.evaluateHandle((element) => {
-          const rows = Array.from(
-            element.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
-          );
+          const rows = Array.from(element.querySelectorAll<HTMLElement>(".chat-virtual-row"));
           const retained = rows[Math.floor(rows.length / 2)];
           const first = rows[0];
           if (!retained || !first) {
@@ -82,7 +79,6 @@ suite.define(() => {
               .filter((row) => Number(row.dataset.index) < firstIndex)
               .map((row) => ({
                 index: Number(row.dataset.index),
-                prepared: row.dataset.preparedRow === "true",
                 height: row.getBoundingClientRect().height,
               })),
           });
@@ -101,7 +97,6 @@ suite.define(() => {
           const finished = new Promise<ReturnType<typeof read>[]>((resolve) => {
             const sample = () => {
               const observed = read();
-              // Start the observation budget at the resize, not at a remote action deadline.
               if (observed.viewportHeight > initial.viewportHeight) {
                 frames.push(observed);
               }
@@ -125,7 +120,6 @@ suite.define(() => {
         });
         try {
           const initial = await probe.evaluate((value) => value.initial);
-          // A native window resize exposes predecessors without a first reader gesture.
           await page.setViewportSize({ width: 1200, height: 1000 });
           const frames = await probe.evaluate((value) => value.finished);
           const inputs = await probe.evaluate((value) => value.inputs);
@@ -153,9 +147,7 @@ suite.define(() => {
           expect(inputs).toEqual([]);
           expect(resized.length).toBeGreaterThan(0);
           expect(resized.every((frame) => frame.retained)).toBe(true);
-          expect(resized.some((frame) => frame.predecessors.some((row) => !row.prepared))).toBe(
-            true,
-          );
+          expect(resized.some((frame) => frame.predecessors.length > 0)).toBe(true);
           expect(Math.max(...errors)).toBeLessThanOrEqual(2);
         } finally {
           await probe.evaluate((value) => value.dispose());

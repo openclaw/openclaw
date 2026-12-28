@@ -1,19 +1,25 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expect, it } from "vitest";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
+import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest as closeDatabases,
   openOpenClawAgentDatabase as openDatabase,
 } from "./openclaw-agent-db.js";
 import {
   ensureSessionTranscriptArchiveSchema as ensureArchives,
+  ensureSessionTranscriptColdCleanupMarksSchema as ensureMarks,
   SESSION_TRANSCRIPT_ARCHIVES_TABLE,
+  SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE,
 } from "./openclaw-agent-session-transcript-archive-schema.js";
+import {
+  assertOpenClawMigrationWitnessPreserved,
+  captureOpenClawMigrationWitness,
+} from "./openclaw-migration-witness.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 const schemaEntry = (database: Parameters<typeof ensureArchives>[0], type: string, name: string) =>
   database
     .prepare("SELECT name FROM main.sqlite_schema WHERE type = ? AND name = ?")
@@ -44,8 +50,6 @@ function metadata(database: Parameters<typeof ensureArchives>[0]) {
       .get(),
   };
 }
-
-afterEach(() => closeDatabases());
 
 it("keeps a current database table-free until first archive use without changing its version", () => {
   const { options, before } = withMissingArchiveTable();
@@ -84,4 +88,33 @@ it("repairs a missing index on first admission and local companion-table removal
   expect(database.prepare("SELECT session_id FROM session_transcript_cold_archives").all()).toEqual(
     [],
   );
+});
+
+it("admits a same-version database without cleanup marks and creates them on first use", () => {
+  const options = {
+    agentId: "main",
+    env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-cold-cleanup-marks-schema-") },
+  };
+  const { path: pathname } = openDatabase(options);
+  closeDatabases();
+  const witness = (database: DatabaseSync) =>
+    captureOpenClawMigrationWitness(database, { role: "agent", agentId: "main" });
+  let before: ReturnType<typeof metadata>;
+  let withoutMarks: ReturnType<typeof witness>;
+  {
+    using database = new DatabaseSync(pathname);
+    database.exec(`DROP TABLE ${SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE}`);
+    before = metadata(database);
+    withoutMarks = witness(database);
+    expect(() => assertOpenClawMigrationWitnessPreserved(withoutMarks, withoutMarks)).not.toThrow();
+  }
+  const reopened = openDatabase(options).db;
+  const marks = () => schemaEntry(reopened, "table", SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE);
+  expect(marks()).toBeUndefined();
+  ensureMarks(reopened);
+  expect(marks()).toEqual({ name: SESSION_TRANSCRIPT_COLD_CLEANUP_MARKS_TABLE });
+  expect(metadata(reopened)).toEqual(before);
+  closeDatabases();
+  using database = new DatabaseSync(pathname);
+  expect(witness(database).migrationSchemaSha256).toBe(withoutMarks.migrationSchemaSha256);
 });

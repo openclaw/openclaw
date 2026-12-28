@@ -66,7 +66,6 @@ describe("command explainer tree-sitter runtime", () => {
       );
       expect(explanations.every((explanation) => explanation.ok)).toBe(true);
       expect(liveTrees.size).toBe(0);
-      // The outer command and two nested wrapper payloads share one native-memory lifetime.
       expect(peakLiveTrees).toBeGreaterThan(0);
       expect(peakLiveTrees).toBeLessThanOrEqual(3);
     } finally {
@@ -324,12 +323,12 @@ describe("command explainer tree-sitter runtime", () => {
     ["x=([y]+=1); :", true],
     ["x+=([y]=1); :", true],
     ["x=([0]=1); :", true],
-    ["x=(one two); :", false],
-    ["x=$HOME; :", false],
-    ["x='$((y))'; :", false],
+    ["x=(one two); :", true],
+    ["x=$HOME; :", true],
+    ["x='$((y))'; :", true],
     ["x=$((y)) env", false],
     ["declare x=${y:z}", false],
-  ])("marks recursively evaluated standalone assignments: %s", async (source, flagged) => {
+  ])("marks standalone assignments regardless of literal syntax: %s", async (source, flagged) => {
     const explanation = await explainShellCommand(source);
     expect(explanation.risks.some((risk) => risk.kind === "dynamic-assignment")).toBe(flagged);
   });

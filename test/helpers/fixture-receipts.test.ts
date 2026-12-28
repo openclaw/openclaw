@@ -185,7 +185,6 @@ it("waits for every associated connection and releases later associations", asyn
   const allExited = receipts.waitForExit("shared").then(() => {
     exited = true;
   });
-  // A receipt round trip lets an erroneous early exit resolution become observable.
   receipts.release("shared", "checkpoint");
   await wait(receipts.waitFor("shared", "held"));
   expect(exited).toBe(false);
@@ -221,7 +220,6 @@ it.skipIf(process.platform === "win32")(
       openFixtureReleaseFifo(tempDirs.make("fixture-release-"), "release"),
       signal,
     );
-    // Buffered release must survive until a later reader opens the FIFO.
     await withinTest(fifo.release(), signal);
     const child = spawn("sh", ["-c", 'read -r _ < "$FIFO"; echo released'], {
       env: { ...process.env, FIFO: fifo.path },

@@ -43,7 +43,6 @@ function createCompactionCleanup() {
   };
 }
 
-/** Opt in only where the suite owns these fake clients and every compaction it starts. */
 export function beginCompactionTestCleanup() {
   if (compactionTestCleanup) {
     throw new Error("Previous compaction test cleanup has not finished");
@@ -54,8 +53,6 @@ export function beginCompactionTestCleanup() {
   return async (failed: boolean) => {
     const unfinished = cleanup.pending.size > 0;
     try {
-      // A returned result may still own normal async release; only failed or unfinished calls
-      // need cancellation and fake terminal events before their retained cleanup can drain.
       if (failed || unfinished) {
         cleanup.controller.abort(new Error("Compaction test ended before its owned work settled"));
         for (const client of cleanup.clients) {
@@ -84,7 +81,6 @@ type MaybeCompactOptions = Omit<CompactOptions, "bindingStore"> &
 type CompactTestParams = Omit<CompactParams, "hostCapabilities"> &
   Partial<Pick<CompactParams, "hostCapabilities">>;
 
-/** Supplies only the admitted System host; explicit binding-store tests keep their own target. */
 export function compactCodexSessionWithTestHost(
   params: CompactTestParams,
   options: CompactOptions,
@@ -100,7 +96,6 @@ export function compactCodexSessionWithTestHost(
     cleanup.released.delete(released);
   });
   const pending = runWithAsyncWorkResources(async (onAcquired) => {
-    // This release follows retained queue cleanup, even if the logical result canceled first.
     onAcquired({ release });
     return await runCompactionWithTestHost(
       {
@@ -425,7 +420,6 @@ export function createFakeCodexCompactionClient(
         if (typeof threadId !== "string") {
           throw new Error("thread/compact/start requires threadId");
         }
-        // Codex may emit item notifications before acknowledging the start RPC.
         completeCompaction(threadId);
       }
       return {};

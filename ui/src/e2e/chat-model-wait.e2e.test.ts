@@ -87,7 +87,6 @@ suite.define(() => {
         stream: "assistant",
         data: { text: "First result." },
       });
-      // The first response has finished before this same run requests another model turn.
       await gateway.emitGatewayEvent("session.message", {
         sessionKey,
         runId,

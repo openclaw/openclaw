@@ -32,7 +32,6 @@ const auth = CLIENT_CREDENTIAL_SCHEMA_SQL.slice(
   CLIENT_CREDENTIAL_SCHEMA_SQL.indexOf("CREATE TABLE device_auth_tokens"),
   CLIENT_CREDENTIAL_SCHEMA_SQL.indexOf("CREATE TABLE gateway_origin_device_tokens"),
 );
-// Shipped macOS PortGuardian DDL, independent of the credential schema contract.
 const portGuardian = `
 CREATE TABLE macos_port_guardian_records (
   pid INTEGER NOT NULL PRIMARY KEY,

@@ -136,7 +136,6 @@ export function completeContext(context: ApplicationContext) {
   }
 }
 
-/** Mount the same owner used by the page; fixtures only supply its external capabilities. */
 export function createAgentsPage(context: ApplicationContext, routeData?: AgentsRouteData) {
   completeContext(context);
   let state!: ReturnType<typeof createAgentsPageState>;
@@ -227,7 +226,6 @@ export function gateway(current: ApplicationGatewaySnapshot): ApplicationContext
       return () => snapshots.delete(notify);
     }),
   } as unknown as ApplicationContext["gateway"];
-  // Real Gateway connection publication binds the hello before any consumer reads.
   createGatewayMetadataObserver((next) => next === result.snapshot).synchronize(
     createApplicationGatewaySnapshot(),
     current,
@@ -332,7 +330,6 @@ export function pageContext(
   } as unknown as ApplicationContext;
 }
 
-/** Connection tests use the roster and selection owners that retire and publish together. */
 export async function ownedAgentsContext(
   currentGateway: ApplicationContext["gateway"],
   options?: Parameters<typeof pageContext>[2],

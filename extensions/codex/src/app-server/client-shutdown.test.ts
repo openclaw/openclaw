@@ -36,7 +36,6 @@ describe.skipIf(process.platform === "win32")("npm launcher shutdown", () => {
     Object.assign(harness.process, { pid: root.pid });
     const resumeRetry = Promise.withResolvers<void>();
     let scans = 0;
-    // Model OS reads/signals; the real containment owner must produce the receipt.
     vi.spyOn(processSnapshot, "readCodexAppServerProcessSnapshot").mockImplementation(
       async (deadline) => {
         if (cleanup === "joining deadline" && ++scans === 2) {
@@ -89,7 +88,6 @@ describe.skipIf(process.platform === "win32")("npm launcher shutdown", () => {
     }
     const closing = harness.client.closeAndWait({ forceKillDelayMs: 10, exitTimeoutMs: 100 });
     if (cleanup === "joining deadline") {
-      // Each waiter observes exit within its own deadline while the transport owns the retry.
       const later = harness.client.closeAndWait({ exitTimeoutMs: 150 });
       let diagnosticResult: CodexAppServerCloseResult | undefined;
       const diagnostics = closeCodexAppServerTransportAndWait(harness.process, {
@@ -122,7 +120,6 @@ describe.skipIf(process.platform === "win32")("npm launcher shutdown", () => {
       expect(kill).not.toHaveBeenCalledWith(-root.pid, "SIGKILL");
       return;
     }
-    // The existing exit wait leaves time to observe a real asynchronous process exit.
     await vi.advanceTimersByTimeAsync(cleanup === "deadline" ? 2_111 : 11);
     expect(kill).toHaveBeenCalledWith(-root.pid, "SIGKILL");
     await expect(closing).resolves.toEqual({
@@ -176,7 +173,6 @@ createInterface({ input: process.stdin }).on("line", line => {
 process.stdin.on("end", () => process.exit(0));
 `,
     );
-    // Same inherited stdio and exit-signal mirroring as codex-cli/bin/codex.js.
     await fs.writeFile(
       launcherPath,
       `import { spawn } from "node:child_process";
@@ -198,7 +194,6 @@ child.on("exit", (code, signal) => {
     try {
       await client.request("test/ready", {}, { timeoutMs: 5_000 });
       vi.useFakeTimers();
-      // Shared-client retirement calls close before its owner joins closeAndWait.
       client.close();
       const closing = client.closeAndWait();
       await vi.advanceTimersByTimeAsync(500);

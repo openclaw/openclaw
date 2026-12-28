@@ -7,7 +7,6 @@ import type { RolePatch, RolePatchError } from "./role-catalog.ts";
 
 type WriteState = { busy: boolean; error: string | null; notice: string | null };
 
-/** Admits one role write at a time and keeps its outcome for the page. */
 export class RolesWriter {
   readonly state: WriteState = { busy: false, error: null, notice: null };
 
@@ -64,7 +63,6 @@ export class RolesWriter {
     }
   }
 
-  /** Moves people one at a time; each move reconnects that person under the new role. */
   async assign(
     client: GatewayBrowserClient,
     isCurrent: () => boolean,

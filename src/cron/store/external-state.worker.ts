@@ -1,6 +1,7 @@
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveFailureAlert } from "../service/failure-alerts.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { applyJobResult } from "../service/timer-outcomes.js";
@@ -35,7 +36,7 @@ export function mutateCronExternalStateInWorker(
           }
           const { change } = input;
           if (
-            change.kind !== "counters" &&
+            "source" in change &&
             change.source &&
             !ownsCronSource(job, change.source.scheduleKey, change.source.identity)
           ) {
@@ -82,6 +83,14 @@ export function mutateCronExternalStateInWorker(
             case "retire":
               setCronSourceIdentity(job, change.nextIdentity);
               break;
+            case "review": {
+              const { offer, ...review } = change.review;
+              job.state.review =
+                offer && review.configRevision === resolveCronJobConfigRevision(job)
+                  ? { ...review, offer }
+                  : review;
+              break;
+            }
             case "counters":
               if (job.schedule.kind !== "stream") {
                 return { value: outcome };
@@ -109,6 +118,7 @@ export function mutateCronExternalStateInWorker(
         retire: "cron.retire-stream-source",
         counters: "cron.external-counters",
         failure: "cron.external-failure",
+        review: "cron.record-review",
       }[input.change.kind],
     },
   );

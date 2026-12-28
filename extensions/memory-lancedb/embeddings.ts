@@ -92,10 +92,6 @@ class OpenAiCompatibleEmbeddings {
     };
 
     ensureGlobalUndiciEnvProxyDispatcher();
-    // The OpenAI SDK's embeddings helper injects encoding_format=base64 when
-    // omitted, then decodes the response. Several compatible providers either
-    // reject encoding_format or always return float arrays, so use the generic
-    // transport and normalize the response ourselves.
     return await (
       await this.clientPromise
     ).post<EmbeddingCreateResponse>("/embeddings", {
@@ -139,9 +135,7 @@ function stringifyEmbeddingApiError(error: unknown): string {
     if (value && typeof value === "object") {
       try {
         parts.push(JSON.stringify(value));
-      } catch {
-        // The SDK error message and scalar fields still provide bounded detection.
-      }
+      } catch {}
     }
   }
   return parts.join("\n");
@@ -154,8 +148,6 @@ function truncateEmbeddingVector(embedding: number[], dimensions: number, model:
     );
   }
   const truncated = embedding.slice(0, dimensions);
-  // Prefix truncation changes vector magnitude. Re-normalize so LanceDB distance
-  // ranking compares fallback query and stored vectors on the same scale.
   const magnitude = Math.sqrt(truncated.reduce((sum, value) => sum + value * value, 0));
   return magnitude > 0 ? truncated.map((value) => value / magnitude) : truncated;
 }
@@ -185,7 +177,6 @@ class ProviderAdapterEmbeddings implements Embeddings {
       config,
       agentDir,
       promise: this.createProvider(config, agentDir, embedding).catch((err: unknown) => {
-        // Failed auth must not poison this agent or any other agent's provider cache.
         if (this.providers.get(agentId) === entry) {
           this.providers.delete(agentId);
         }
@@ -238,8 +229,6 @@ class ProviderAdapterEmbeddings implements Embeddings {
     this.retirement = Promise.allSettled([
       this.retirement,
       ...entries.map(async (entry) => {
-        // Admission records the entry lease before embed() first yields, so this
-        // covers invalidation, pending creation, and explicit service close.
         if (entry.activeUses > 0) {
           await new Promise<void>((resolve) => {
             entry.idleResolver = resolve;
@@ -266,8 +255,6 @@ class ProviderAdapterEmbeddings implements Embeddings {
     const { getMemoryEmbeddingProvider, registerRuntimeAuthProfileStoreMutationListener } =
       await loadMemoryEmbeddingProviderModule();
     if (!this.closed && !this.unregisterAuthMutationListener) {
-      // Auth profiles can rotate without replacing config. Observe their owner
-      // publication edge so cached clients never outlive the selected account.
       this.unregisterAuthMutationListener = registerRuntimeAuthProfileStoreMutationListener(
         (event) => this.invalidateProvidersForAuthMutation(event),
       );
@@ -316,7 +303,6 @@ class ProviderAdapterEmbeddings implements Embeddings {
       if (deadlineAtMs === undefined) {
         return await provider.embed(text, { inputType: "query" });
       }
-      // Shared initialization may finish after recall returns; never dispatch that expired query.
       const remainingTimeoutMs = Math.floor(deadlineAtMs - performance.now());
       if (remainingTimeoutMs <= 0) {
         throw new Error("memory-lancedb embedding timed out");
@@ -338,7 +324,6 @@ class ProviderAdapterEmbeddings implements Embeddings {
     } finally {
       entry.activeUses -= 1;
       if (entry.activeUses === 0) {
-        // Map removal gives each entry exactly one retirement waiter.
         const resolveIdle = entry.idleResolver;
         entry.idleResolver = undefined;
         resolveIdle?.();
@@ -356,7 +341,6 @@ class ProviderAdapterEmbeddings implements Embeddings {
     this.unregisterAuthMutationListener = undefined;
     const providers = Array.from(this.providers.values());
     this.providers.clear();
-    // Join this instance's admitted work; failed native closes require a Gateway restart.
     await this.retireProviders(providers);
   }
 }
@@ -367,8 +351,6 @@ export async function runWithTimeout<T>(params: {
 }): Promise<{ status: "ok"; value: T } | { status: "timeout" }> {
   const TIMEOUT = Symbol("timeout");
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 1);
-  // Share one absolute deadline with native work so the outer race cannot
-  // abandon a still-running operation after reporting a timeout.
   const deadlineAtMs = performance.now() + timeoutMs;
   try {
     const result = await raceWithTimeout(
