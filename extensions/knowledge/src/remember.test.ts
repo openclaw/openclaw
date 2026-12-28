@@ -155,6 +155,29 @@ it("resumes a tied segment without telling the worker to skip its first message"
   expect((await service.plan_conversations({ sources: [] }, owner)).coveredCount).toBe(1);
 });
 
+it("allows a verified full read to replace an unfinished segment with a later transcript position but earlier timestamp", async () => {
+  const { service, owner } = await fixture();
+  const sessionKey = "agent:main:backdated",
+    through = 1800000000000;
+  owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => ({ listedAt: through + 1, segment: { next: "A" } }),
+  };
+  await service.finish_conversation({ sessionKey, through, lessons: [] }, owner);
+  owner.tool.toolBindings = {
+    knowledge_finish_conversation: () => ({
+      listedAt: through + 1,
+      segment: { from: "A", next: "B" },
+    }),
+  };
+  await service.finish_conversation({ sessionKey, through: through - 1, lessons: [] }, owner);
+  owner.tool.toolBindings = { knowledge_finish_conversation: () => through + 1 };
+  await service.finish_conversation({ sessionKey, through, lessons: [] }, owner);
+  expect(
+    (await service.plan_conversations({ sources: [{ sessionKey, updatedAt: through + 1 }] }, owner))
+      .pending,
+  ).toEqual([]);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";

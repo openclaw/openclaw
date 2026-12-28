@@ -193,7 +193,7 @@ type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "
   Pick<
     ChatHistoryResponsePage,
     "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
-  > & { offset?: number; windowReset?: boolean };
+  > & { offset?: number; windowReset?: boolean; sessionId?: string };
 
 function sanitizeHistoryMessage(
   message: unknown,
@@ -802,34 +802,92 @@ export function createSessionsHistoryTool(opts?: {
               "Resume the conversation with conversationOnly: true and offset: 0.",
             );
           }
-          let oldestTotal: number | undefined;
-          for (;;) {
-            let page = await readPage(pageLimit, segment?.from ?? cursor);
-            if (
-              opts?.adaptiveRead &&
-              segment &&
-              !segment.from &&
-              (page.totalMessages ?? 0) >= 2000
-            ) {
-              oldestTotal = page.totalMessages ?? 0;
-              const size = Math.min(pageLimit ?? 200, 200);
-              readOffset = oldestTotal - size;
-              page = await fetchPage(size, undefined);
+          const currentSlice = async (total: number, start: number, size: number) => {
+            readOffset = Math.max(0, total - start - size);
+            try {
+              return await readPage(Math.min(size, total - start), undefined);
+            } finally {
               readOffset = 0;
-              if (
-                page.totalMessages !== oldestTotal ||
-                page.hasMore !== false ||
-                !page.newerCursor ||
-                page.messages.length !== size
-              ) {
-                throw new Error("Oldest page changed or incomplete");
-              }
             }
-            if (segment && (oldestTotal || segment.from)) {
-              if (page.windowReset || (page.newerCursor === segment.from && segment.from)) {
-                throw new Error("Unstable segment");
+          };
+          for (;;) {
+            let page = await readPage(segment?.from ? 1 : pageLimit, cursor);
+            if (
+              segment &&
+              (segment.from || (opts?.adaptiveRead && (page.totalMessages ?? 0) >= 2000))
+            ) {
+              const total = page.totalMessages;
+              if (!total || page.windowReset) {
+                throw new Error("Current history window unavailable");
               }
-              segment.next = page.newerCursor;
+              const size = Math.min(pageLimit ?? 200, 200);
+              const [hint, token] = segment.from?.split("|") ?? [];
+              const saved = decodeChatHistoryPageCursor(token);
+              const pos = Number(hint);
+              let resumed = false;
+              if (
+                saved &&
+                saved.sessionId === page.sessionId &&
+                Number.isSafeInteger(pos) &&
+                pos > 0 &&
+                pos < total
+              ) {
+                const next = await currentSlice(total, pos - 1, size + 1);
+                const first = next.messages[0];
+                const source = decodeChatHistoryPageCursor(next.olderCursor ?? next.newerCursor);
+                if (
+                  next.totalMessages === total &&
+                  !next.windowReset &&
+                  next.sessionId === saved.sessionId &&
+                  source?.source === saved.source &&
+                  readChatHistoryMessageId(first) === saved.messageId &&
+                  readChatHistoryMessageSeq(first) === pos
+                ) {
+                  page = { ...next, messages: next.messages.slice(1) };
+                  resumed = true;
+                }
+              }
+              if (!resumed) {
+                page = await currentSlice(total, 0, size);
+                if (page.totalMessages !== total || page.windowReset) {
+                  throw new Error("Current window moved; replan");
+                }
+                if (page.hasMore !== false) {
+                  if (size <= 1) {
+                    throw new Error("Cannot verify the oldest history page");
+                  }
+                  pageLimit = Math.floor(size / 2);
+                  continue;
+                }
+              }
+              if (!page.newerCursor && (resumed ? pos : 0) + size < total) {
+                throw new Error("Current history page lacks a continuation");
+              }
+              const skipped = new Set<string>();
+              while (
+                page.newerCursor &&
+                !stripToolMessages(page.messages, { allResultRoles: true }).length
+              ) {
+                const next = page.newerCursor;
+                if (skipped.has(next)) {
+                  throw new Error("Repeated history page");
+                }
+                skipped.add(next);
+                page = await readPage(size, next);
+                if (page.windowReset) {
+                  throw new Error("Current window moved; replan");
+                }
+              }
+              const last = page.messages.at(-1);
+              const seq = readChatHistoryMessageSeq(last);
+              const forward = decodeChatHistoryPageCursor(page.newerCursor);
+              if (
+                page.newerCursor &&
+                (!seq || !forward || forward.messageId !== readChatHistoryMessageId(last))
+              ) {
+                throw new Error("Missing coverage proof");
+              }
+              segment.next = page.newerCursor ? `${seq}|${page.newerCursor}` : undefined;
               page = {
                 ...page,
                 offset: 0,

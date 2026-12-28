@@ -446,13 +446,14 @@ export class StorageConversations extends StorageIngestion {
     ) {
       return published;
     }
-    if (cursor?.forward !== segment?.from) {
+    const completingFullRead = !segment && listedAt !== undefined && cursor?.forward;
+    if (cursor?.forward !== segment?.from && !completingFullRead) {
       throw new Error("Segment boundary changed. Replan.");
     }
-    if (!published && !segment && cursor?.through === input.through) {
+    if (!published && !cursor?.forward && cursor?.through === input.through) {
       throw new Error("No published receipt is available for this covered window.");
     }
-    if (cursor && cursor.through > input.through) {
+    if (cursor && !cursor.forward && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
     const row = segment?.next
@@ -474,7 +475,7 @@ export class StorageConversations extends StorageIngestion {
       ? lines.join("\n")
       : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
     let title = checkpoint?.title ?? conversationCheckpointTitle;
-    if (body.length > 10_000 && body.length > previous.length) {
+    if (!cursor?.forward && body.length > 10_000 && body.length > previous.length) {
       const last = parts.last;
       const tail = last?.note.body.trimEnd() ?? "";
       if (last && last.note !== checkpoint && tail.length + row.length + 2 <= 10_000) {

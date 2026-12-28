@@ -126,10 +126,22 @@ export class ConversationScribeWork {
   }
 
   observe(name: string, result: unknown, error: boolean) {
+    const data = asOptionalRecord(asOptionalRecord(result)?.details);
+    if (
+      name === "sessions_history" &&
+      data?.status === "error" &&
+      typeof data.error === "string" &&
+      data.error.startsWith("No session found: ")
+    ) {
+      const window = this.windows.get(data.error.slice("No session found: ".length));
+      if (window && outstanding(window)) {
+        window.state = "missing";
+        return;
+      }
+    }
     if (error) {
       this.toolFailed = true;
     }
-    const data = asOptionalRecord(asOptionalRecord(result)?.details);
     if (!data) {
       return;
     }
@@ -267,17 +279,6 @@ export class ConversationScribeWork {
         }
       }
     } else if (name === "sessions_history") {
-      if (
-        data.status === "error" &&
-        typeof data.error === "string" &&
-        data.error.startsWith("No session found: ")
-      ) {
-        const window = this.windows.get(data.error.slice("No session found: ".length));
-        if (window && outstanding(window)) {
-          window.state = "missing";
-        }
-        return;
-      }
       const window = typeof data.sessionKey === "string" && this.windows.get(data.sessionKey);
       if (!window || data.view !== undefined) {
         return;
@@ -371,12 +372,10 @@ export class ConversationScribeWork {
           this.invalidatePlan();
         }
         this.published++;
-        if (!data.alreadyPublished) {
-          if (window.segment?.next) {
-            this.partial++;
-          } else {
-            this.learned++;
-          }
+        if (window.segment?.next) {
+          this.partial++;
+        } else if (!data.alreadyPublished) {
+          this.learned++;
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }
@@ -399,7 +398,7 @@ export class ConversationScribeWork {
       conversationReadActivity.set(result, {
         scan: this.inventoryScan,
         activity: validActivity(activity) ? activity : null,
-        ...(window?.state === "pending" && !window.cursor
+        ...(window && outstanding(window) && !window.cursor
           ? { segment: { from: this.forward.get(key) } }
           : {}),
       });

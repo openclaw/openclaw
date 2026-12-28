@@ -11,6 +11,7 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
+import { conversationReadActivity } from "../knowledge-scribe-scope.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
@@ -165,6 +166,59 @@ afterAll(async () => {
     await closeOpenClawAgentDatabasesAsync(tempDir);
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+it("reads the current window instead of following a retained cursor after a same-ID reset", async () => {
+  const cursor = (id: string) =>
+    "history-page:" +
+    Buffer.from(
+      JSON.stringify({ sessionId: "same", messageId: id, source: "db", direction: "newer" }),
+    ).toString("base64url");
+  const messages = ["reset", "replacement", "new"].map((id, i) => ({
+    role: "user",
+    content: id,
+    timestamp: i + 1,
+    __openclaw: { id, seq: i + 1 },
+  }));
+  const { tool } = historyFixture(
+    ({ method, params }) => {
+      if (method !== "chat.history") {
+        return { key: "agent:main:example" };
+      }
+      const { limit, cursor: requested } = params as { limit: number; cursor?: string };
+      expect(requested).toBeUndefined();
+      return {
+        sessionId: "same",
+        totalMessages: 3,
+        hasMore: limit < 3,
+        olderCursor: cursor("replacement"),
+        messages: messages.slice(-limit),
+      };
+    },
+    {
+      agentSessionKey: "agent:main:example",
+      adaptiveRead: true,
+      historyAfter: (_, data) => {
+        conversationReadActivity.set(data, {
+          scan: {},
+          activity: 4,
+          segment: { from: `2|${cursor("old")}` },
+        });
+        return undefined;
+      },
+    },
+  );
+  const page = await readHistory(tool, {
+    sessionKey: "agent:main:example",
+    conversationOnly: true,
+    offset: 0,
+    limit: 5,
+  });
+  expect(page.messages).toMatchObject([
+    { content: "reset" },
+    { content: "replacement" },
+    { content: "new" },
+  ]);
 });
 
 it("declares complete success and closed error contracts", async () => {

@@ -479,21 +479,35 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
 });
 
 it("asks for the unread page on an early failure but preserves a real read error", () => {
-  const key = "agent:main:source";
+  const key = "agent:main:source",
+    missing = "agent:main:missing";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
     "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
   work.observe(
     "sessions_list",
-    { details: { sessions: [{ key, updatedAt: 2000 }], hasMore: false } },
+    {
+      details: {
+        sessions: [
+          { key, updatedAt: 2000 },
+          { key: missing, updatedAt: 2000 },
+        ],
+        hasMore: false,
+      },
+    },
     false,
   );
   work.inventory();
   work.observe(
     "knowledge_plan_conversations",
-    { details: { pending: [key], covered: [], remaining: 0, coveredCount: 0 } },
+    { details: { pending: [key, missing], covered: [], remaining: 0, coveredCount: 0 } },
     false,
+  );
+  work.observe(
+    "sessions_history",
+    { details: { status: "error", error: `No session found: ${missing}` } },
+    true,
   );
   const details = {
     sessionKey: key,
