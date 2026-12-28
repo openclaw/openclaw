@@ -435,24 +435,48 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it("releases the title owner at expiry and ignores a late transcript", async () => {
-    vi.useFakeTimers();
-    const late = createDeferredCore<{ firstUserMessage: string }>();
-    mocks.readTranscript.mockReturnValueOnce(late.promise);
-    const params = { ...titleParams(), cfg: { ...cfg, timeouts: { "session-title": 1_000 } } };
-    const naming = maybeGenerateDashboardSessionTitle(params);
-    try {
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(Promise.race([naming, Promise.resolve("still pending")])).resolves.toBe(false);
-      expectCalls(0, mocks.generate, mocks.patch);
-      await expect(maybeGenerateDashboardSessionTitle(params)).resolves.toBe(true);
-    } finally {
-      late.resolve({ firstUserMessage: "Discarded transcript" });
-      await naming;
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expectCalls(1, mocks.generate, mocks.patch);
-  });
+  it.each([
+    ["skill commands", "dashboard:chat-1", true],
+    ["transcript", "dashboard:chat-1", true],
+    ["skill commands", "discussion:chat-1", false],
+    ["transcript", "ios-chat-1", false],
+  ] as const)(
+    "expires %s preparation for %s without accepting its late result",
+    async (stage, target, fallbackReady) => {
+      vi.useFakeTimers();
+      const late = createDeferredCore<[] | { firstUserMessage: string }>();
+      const preparation = stage === "skill commands" ? mocks.prepareSkills : mocks.readTranscript;
+      preparation.mockReturnValueOnce(late.promise);
+      const params = {
+        ...titleParams(),
+        sessionKey: `agent:main:${target}`,
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      };
+      const naming = maybeGenerateSessionTitle(params);
+      try {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(preparation).toHaveBeenCalledOnce();
+        await expect(Promise.race([naming, Promise.resolve("still pending")])).resolves.toBe(false);
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        expect(mocks.load()).toEqual(
+          fallbackReady ? { ...baseEntry, titleFallbackReady: true } : baseEntry,
+        );
+      } finally {
+        late.resolve(
+          stage === "skill commands" ? [] : { firstUserMessage: "Discarded transcript" },
+        );
+        await naming;
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(mocks.generate).not.toHaveBeenCalled();
+      expect(mocks.patch).toHaveBeenCalledTimes(fallbackReady ? 1 : 0);
+      expect(mocks.load().displayName).toBeUndefined();
+
+      await expect(maybeGenerateSessionTitle(params)).resolves.toBe(true);
+      expect(mocks.generate).toHaveBeenCalledOnce();
+      expect(mocks.load().displayName).toBe("Release Planning");
+    },
+  );
 
   it("does not persist a deterministic title when utility-only speculation fails", async () => {
     mocks.generate.mockRejectedValueOnce(new Error("route unavailable"));

@@ -21,6 +21,56 @@ function timeoutFixture() {
   return { root, write, git };
 }
 
+it("only blocks native timeout operands in code, not examples beside them", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    ["apps/ios/Detail.swift", 'let detail = "Expected withTimeout(5000)"', []],
+    [
+      "apps/ios/Client.swift",
+      'let detail = #"Expected "withTimeout(51)""#; request.timeoutInterval = 52; // withTimeout(53)',
+      ["1 fixed timeoutInterval = 52"],
+    ],
+    [
+      "apps/android/Client.kt",
+      'val detail = """Expected "withTimeout(61)" """; /* outer /* inner */ withTimeout(62) */ withTimeout(63) { fetch() }',
+      ["1 fixed withTimeout(63"],
+    ],
+    [
+      "apps/android/Interpolation.kt",
+      'val detail = "Expected ${show("withTimeout(64)")}"; withTimeout(65) { fetch() }',
+      ["1 fixed withTimeout(65"],
+    ],
+    [
+      "scripts/client.py",
+      'detail = """Example:\nrequest(timeout=71) and "withTimeout(72)"\n"""; request(timeout=73) # withTimeout(74)',
+      ["3 fixed timeout=73"],
+    ],
+    [
+      "crates/example/src/client.rs",
+      'let detail = r##"Expected "client.timeout(Duration::from_secs(81))""##; /* timeout(82) */ client.timeout(Duration::from_secs(83));',
+      ["1 fixed timeout(Duration::from_secs(83"],
+    ],
+    [
+      "scripts/client.sh",
+      'printf "%s" "curl --max-time=91"; curl "--max-time=92" example.test',
+      ["1 fixed --max-time=92"],
+    ],
+  ] as const;
+  for (const [file, source] of cases) {
+    write(file, source);
+  }
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"]);
+  for (const [file, , expected] of cases) {
+    expect
+      .soft(
+        findings.filter((message) => message.startsWith(file + ":")),
+        file,
+      )
+      .toEqual(expected.map((hit) => file + ":" + hit));
+  }
+});
+
 it("distinguishes defaults and diagnostic data from deadlines that reach a request", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");

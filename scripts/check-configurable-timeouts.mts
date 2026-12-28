@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { createFileSystem } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
@@ -21,14 +21,55 @@ const clientType = /(?:Client|Transport|Connection|Session|Request|OpenAI|Anthro
 const operation =
   /(?:^|_)(?:send|request|fetch|execute|connect|listen|read|write|call|run|wait|spawn|open|dispatch|invoke|download|upload|timeout)(?:_|$)/iu;
 
+const nativeLanguages = new Map([
+  [".kt", "kotlin"],
+  [".py", "python"],
+  [".rs", "rust"],
+  [".swift", "swift"],
+]);
+
+async function nativeCode(text: string, language: string) {
+  const [{ default: lexer }, { Parser }] = await Promise.all([
+    import("highlight.js/lib/common"),
+    import("htmlparser2"),
+  ]);
+  const result = lexer.highlight(text, { language, ignoreIllegals: true });
+  if (result.errorRaised) {
+    return "";
+  }
+  const visible: boolean[] = [];
+  const parts: string[] = [];
+  new Parser({
+    onopentag(_tag, attrs) {
+      const scope = attrs.class;
+      visible.push(
+        scope === "hljs-subst" ||
+          ((visible.at(-1) ?? true) &&
+            scope !== "hljs-string" &&
+            scope !== "hljs-comment" &&
+            scope !== "hljs-regexp"),
+      );
+    },
+    onclosetag() {
+      visible.pop();
+    },
+    ontext(value) {
+      parts.push(
+        visible.at(-1) === false ? value.replace(/[^\r\n]+/gu, (s) => " ".repeat(s.length)) : value,
+      );
+    },
+  }).end(result.value);
+  return parts.join("");
+}
+
 function rustCallArguments(text: string) {
   const consumed = new Set<number>();
   const mutable = new WeakSet<Set<number>>();
   const tokens = Array.from(
     text.matchAll(
-      /\/\/[^\n]*|\/\*[\s\S]*?\*\/|(?:br|r)(#{0,255})"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\b(?:fn|let|for|if|else|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
+      /\b(?:fn|let|for|if|else|while|match)\b|=>|\b\w+(?:::<[\w:,\s]+>)?\s*\(|(?:&\s*(?:mut\s+)?)?(?:::)?(?:\w+::)*\w+\s*\{|\w+|\S/gu,
     ),
-  ).filter(([token]) => !token.startsWith("//") && !token.startsWith("/*"));
+  );
   const at = (i: number) => tokens[i]?.[0] ?? "";
   type Locals = Map<string, Set<number>>;
   function branch(locals: Locals) {
@@ -83,6 +124,9 @@ function rustCallArguments(text: string) {
       group.pattern = false;
     }
     if (token.endsWith("(") || token === "[") {
+      if (!group.pattern && /^\w/u.test(token)) {
+        consumed.add(i);
+      }
       const method = token.split(/[:(\s]/u, 1)[0]!;
       const constructor = prev === ":" && at(i - 2) === ":" && clientType.test(at(i - 3));
       groups.push({
@@ -123,6 +167,9 @@ function rustCallArguments(text: string) {
         }
       }
     } else {
+      if (prev === "." && next === "=") {
+        consumed.add(i);
+      }
       if (next === ":") {
         group.fields?.add(i);
       }
@@ -195,11 +242,8 @@ function nativeCallArguments(text: string, python: boolean) {
   let declarationLine = -1;
   const assignment = /(\w+)\s*([:=])\s*(\w+)/uy;
   const tokens =
-    /#[^\n]*|\/\/[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=,)])/gu;
+    /\b(?:(?:class|def|fun|func)\s+(?:<[\w.,:?*<>\s]+>\s*)?)?\w+\s*(?:<[\w.,:?*<>\s]+>|\[[\w.,:[\]\s]+\])?\s*\(|[([{)\]}]|\b\w+(?=\s*[:=,)])/gu;
   for (const { 0: token, index } of text.matchAll(tokens)) {
-    if (/^["'#/]/u.test(token)) {
-      continue;
-    }
     const lineStart = text.lastIndexOf("\n", index - 1) + 1;
     if (python && !groups.length && lineStart > declarationLine && !/\s/u.test(text[lineStart]!)) {
       bindings = moduleBindings;
@@ -210,6 +254,9 @@ function nativeCallArguments(text: string, python: boolean) {
         bindings = new Map(moduleBindings);
         groups.push("signature");
       } else {
+        if (token !== "(") {
+          offsets.add(index);
+        }
         groups.push(token === "(" ? "group" : "call");
       }
     } else if (token === "[" || token === "{") {
@@ -219,6 +266,9 @@ function nativeCallArguments(text: string, python: boolean) {
     } else {
       assignment.lastIndex = index;
       const match = assignment.exec(text);
+      if (match && /\.\s*$/u.test(text.slice(lineStart, index))) {
+        offsets.add(index);
+      }
       if (groups.at(-1) === "call") {
         offsets.add(index);
         if (
@@ -501,31 +551,35 @@ function dockerfileArguments(text: string, scan: Awaited<ReturnType<typeof shell
   return offsets;
 }
 
-function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>) {
+async function nativeTimeouts(file: string, text: string, shellArguments?: Set<number>) {
   const hits: TimeoutHit[] = [];
-  const args = file.endsWith(".rs")
-    ? rustCallArguments(text)
-    : /\.(?:kt|py|swift)$/u.test(file)
-      ? nativeCallArguments(text, file.endsWith(".py"))
-      : undefined;
+  const language = nativeLanguages.get(extname(file));
+  const code = language && (await nativeCode(text, language));
+  const operands =
+    code === undefined
+      ? shellArguments
+      : language === "rust"
+        ? rustCallArguments(code)
+        : nativeCallArguments(code, language === "python");
   let offset = 0;
   const fixed =
     /\b(?:withTimeout(?:OrNull)?|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)|\btimeout\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
-    if (/^\s*(?:#|\/\/|\*)/u.test(line)) {
-      continue;
-    }
+    const commentLine = /^\s*(?:#|\/\/|\*)/u.test(line);
     for (const hit of line.matchAll(fixed)) {
       if (!(Number.parseFloat((hit[1] ?? hit[2]!).replaceAll("_", "")) > 0)) {
         continue;
       }
-      const advisory = shellArguments
-        ? !shellArguments.has(lineStart + hit.index)
-        : /^\w+\s*[:=]/u.test(hit[0]) &&
-          !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index)) &&
-          !args?.has(lineStart + hit.index);
+      const operand = operands?.has(lineStart + hit.index);
+      if (commentLine && !operand) {
+        continue;
+      }
+      const advisory =
+        operand !== undefined
+          ? !operand
+          : /^\w+\s*[:=]/u.test(hit[0]) && !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index));
       hits.push({ key: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory });
     }
   }
@@ -1706,7 +1760,7 @@ export async function findNewFixedTimeouts(
       file.endsWith(".sh") || file === "Dockerfile"
         ? (bash ??= await shellScanner(resources))
         : undefined;
-    const scan = (source: string): TimeoutHit[] => {
+    const scan = async (source: string): Promise<TimeoutHit[]> => {
       if (!jsSource.test(file)) {
         const args =
           shell && (file === "Dockerfile" ? dockerfileArguments(source, shell) : shell(source));
@@ -1741,8 +1795,8 @@ export async function findNewFixedTimeouts(
       }
       return fixedTimeouts(parsed, program.getProject().checker);
     };
-    const existing = prior ? scan(prior) : [];
-    for (const hit of scan(text)) {
+    const existing = prior ? await scan(prior) : [];
+    for (const hit of await scan(text)) {
       const index = existing.findIndex(
         (old) => old.key === hit.key && old.advisory === hit.advisory,
       );

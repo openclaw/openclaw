@@ -45,6 +45,14 @@ const KEYED_CALL =
 const runtime = "runtime-dependent";
 const delegated = "set by caller or enclosing policy";
 
+function isLiveTestHarness(file: string) {
+  return (
+    file === "src/gateway/live-agent-probes.ts" ||
+    /^src\/gateway\/[^/]+\.live-(?:probe-)?helpers\.ts$/u.test(file) ||
+    /^scripts\/(?:lib\/)?(?:[^/]+-)?live-docker[.-]/u.test(file)
+  );
+}
+
 function eligible(file: string) {
   if (file === CHANNEL_SCHEMAS) {
     return true;
@@ -57,8 +65,7 @@ function eligible(file: string) {
   return (
     file !== SCRIPT &&
     !isTestOnlyPath(file) &&
-    file !== "src/gateway/live-agent-probes.ts" &&
-    file !== "src/gateway/gateway-cli-backend.live-probe-helpers.ts" &&
+    !isLiveTestHarness(file) &&
     !/(?:^|[./_-])(?:e2e|smoke|vitest|testkit|fixtures?|benchmarks?)(?:[./_-]|$)/iu.test(file) &&
     !/(?:^|\/)(?:\.|Tests(?:[^/]*Tests)?\/|[^/]*Tests\/|__tests__\/|__fixtures__\/|fixtures\/|e2e\/|docs\/|examples\/|contributing\/|test-utils\/|testkit\/|vendor\/|ThirdParty\/|generated\/)|(?:^|\/)(?:test[-_]|bench[-.]|vitest[.-])|(?:Tests?|_test)\.(?:swift|kt|rs|py|go)$|\.(?:e2e|fixture|generated|d)\./u.test(
       file,
@@ -252,8 +259,7 @@ function imported(
 }
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
-  ["openclaw/plugin-sdk/number-runtime", "operation"],
-  ["@openclaw/normalization-core/timeout-defaults", "operation"],
+  ["packages/normalization-core/src/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",

@@ -3,22 +3,38 @@ import { describe, expect, it } from "vitest";
 import { buildTimeoutCatalog } from "../../scripts/generate-operation-timeout-catalog.mts";
 
 describe("operation timeout catalog", () => {
-  it("publishes the Gateway cron naming operations but not the live agent probe budgets", () => {
+  it("publishes Gateway and QA controls but not live test harness budgets", () => {
     const files = [
       "src/gateway/live-agent-probes.ts",
       "src/gateway/gateway-cli-backend.live-probe-helpers.ts",
       "src/gateway/server-methods/cron-add.ts",
+      "scripts/lib/live-docker-auth.sh",
+      "extensions/qa-lab/src/live-transports/slack/slack-live.message-observations.ts",
     ];
-    const operations = buildTimeoutCatalog(
-      files.map((file) => ({
+    const operations = buildTimeoutCatalog([
+      ...files.map((file) => ({
         file,
         text: readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"),
       })),
-    )
+      {
+        file: "src/gateway/gateway-cli-backend.live-helpers.ts",
+        text: "const wait = process.env.OPENCLAW_CONNECT_TIMEOUT_MS ?? 3000;",
+      },
+      {
+        file: "scripts/lib/codex-live-docker-security.sh",
+        text: 'wait="${OPENCLAW_CONTAINER_TIMEOUT:-3s}"',
+      },
+      {
+        file: "scripts/lib/live-gateway.sh",
+        text: 'wait="${OPENCLAW_LIVE_RECONNECT_TIMEOUT:-12s}"',
+      },
+    ])
       .filter((row) => row.surface === "operation" || row.surface === "env")
       .map((row) => [row.key, row.fallback]);
 
     expect(operations).toEqual([
+      ["OPENCLAW_LIVE_RECONNECT_TIMEOUT", 12],
+      ["OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS", "set by caller or enclosing policy"],
       ["gateway.cron-add-naming", "runtime-dependent"],
       ["session-title", 5000],
     ]);
@@ -90,11 +106,11 @@ describe("operation timeout catalog", () => {
     ["resolvePackageTimeoutMs", "ms", 1500],
     ["resolvePackageTimeoutSeconds", "s", 2],
   ] as const)(
-    "recognizes an aliased %s from the private timeout entrypoint",
+    "recognizes an aliased %s from the internal resolver source",
     (name, unit, fallback) => {
       const file = "src/rpc/request.ts";
       const text = [
-        `import { ${name} as budget } from "@openclaw/normalization-core/timeout-defaults";`,
+        `import { ${name} as budget } from "../../packages/normalization-core/src/timeout-defaults.ts";`,
         `budget("rpc.request", ${fallback});`,
       ].join("\n");
       expect(buildTimeoutCatalog([{ file, text }])).toEqual([
@@ -192,7 +208,7 @@ describe("operation timeout catalog", () => {
   });
   it("includes schema-only settings and shipped QA suite controls but not counters or test cases", () => {
     const suite =
-      'import {resolveTimeoutMs} from "openclaw/plugin-sdk/number-runtime"; resolveTimeoutMs("qa.fetch", 2000);';
+      'import {resolveTimeoutMs} from "../../../src/config/timeout-defaults.js"; resolveTimeoutMs("qa.fetch", 2000);';
     const entries = buildTimeoutCatalog(
       [
         { file: "extensions/qa-lab/src/suite-runtime-probe.ts", text: suite },

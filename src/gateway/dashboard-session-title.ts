@@ -663,6 +663,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       monotonicNow,
     );
     if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
+      if (dashboard) {
+        await publishFallback();
+      }
       return false;
     }
     const transcriptScope = {
@@ -681,6 +684,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           monotonicNow,
         );
     if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
+      if (dashboard) {
+        await publishFallback();
+      }
       return false;
     }
     assertMemoryCurrent();
