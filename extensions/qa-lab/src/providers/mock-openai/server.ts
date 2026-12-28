@@ -1921,7 +1921,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     // Summaries and fixture checks can open a session without starting a task.
     // After a task starts an unknown call can belong to a superseded prompt.
     const recovering = !task.started && requestKind === "tool-continuation";
-    if (recovering && echoedPlan) {
+    if (recovering && echoedPlan && !completion.conflictingEcho) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
         task.yields.push(echoedPlan);
       } else if (

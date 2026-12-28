@@ -1353,6 +1353,15 @@ describe("qa mock openai server", () => {
       };
       expect(await openAiReply(server, [wrongTarget, resumed], options("waiting"))).toBe("");
       const stillPending = toolResult(callIdOf(wait, "wait"), pending.output);
+      const redirected = toolResult(
+        callIdOf(wait, "wait"),
+        native
+          ? [textBlock("Script running with cell ID other\nLive output:\n")]
+          : JSON.stringify({ status: "waiting", runId: "other" }),
+      );
+      const rejected = await respondOpenAi(server, [redirected], options("waiting"));
+      expectNoTool(rejected);
+      expect(outputText(rejected)).toBe("");
       const chain = [...running, wait, stillPending];
       const second = findToolCall(await respondOpenAi(server, chain, options("waiting")), "wait");
       const done = toolResult(callIdOf(second, "wait"), result.output);
@@ -1362,6 +1371,15 @@ describe("qa mock openai server", () => {
         expect(await openAiReply(server, [invalid, done], options("waiting"))).toBe("");
       }
       const restored = options("restored-chain");
+      for (const earlier of [
+        [wrongTarget, stillPending],
+        [wait, redirected],
+      ]) {
+        expect(await openAiReply(server, [...running, ...earlier, second, done], restored)).toBe(
+          "",
+        );
+        expect(await openAiReply(server, [done], restored)).not.toBe(marker);
+      }
       expect(await openAiReply(server, [...chain, second, done], restored)).toBe(marker);
       for (const invalid of [wrongTarget, otherWait]) {
         expect(await openAiReply(server, [invalid, done], restored)).toBe("");

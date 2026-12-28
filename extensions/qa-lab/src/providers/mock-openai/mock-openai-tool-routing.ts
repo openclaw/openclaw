@@ -186,12 +186,31 @@ function parseNativeCodeModeOutput(
   return null;
 }
 
+function asWaitArguments(cellId: unknown, runId: unknown) {
+  if (typeof cellId === "string" && cellId && runId === undefined) {
+    return { cell_id: cellId };
+  }
+  return typeof runId === "string" && runId && cellId === undefined ? { runId } : undefined;
+}
+
 function readWaitArguments(call: ResponsesInputItem) {
   const args = parseToolCallArguments(call);
-  if (typeof args?.cell_id === "string") {
-    return { cell_id: args.cell_id };
-  }
-  return typeof args?.runId === "string" ? { runId: args.runId } : undefined;
+  return asWaitArguments(args?.cell_id, args?.runId);
+}
+
+function pendingWaitTarget(receipt: Record<string, unknown> | null) {
+  return receipt?.status === "waiting" && !hasReceiptError(receipt)
+    ? asWaitArguments(receipt.cellId, receipt.runId)
+    : undefined;
+}
+
+function readPendingTarget(item: ResponsesInputItem) {
+  return hasReceiptError(item)
+    ? undefined
+    : pendingWaitTarget(
+        parseNativeCodeModeOutput(item.output) ??
+          parseToolOutputJson(stringifyScenarioToolOutput(item.output)),
+      );
 }
 
 function findGeneratedCodeModeWaitTarget(
@@ -202,30 +221,17 @@ function findGeneratedCodeModeWaitTarget(
     return undefined;
   }
   const args = readWaitArguments(toolCall);
-  const waitId = args?.cell_id ?? args?.runId;
-  if (!waitId) {
+  if (!args) {
     return undefined;
   }
   // A pending result can authorize only a later wait. An unrelated
   // exec later in the transcript cannot supply the missing root.
   for (let i = input.lastIndexOf(toolCall) - 1; i >= 0; i--) {
     const item = input[i];
-    if (
-      !item ||
-      !isResponsesToolCallOutput(item) ||
-      typeof item.call_id !== "string" ||
-      hasReceiptError(item)
-    ) {
+    if (!item || !isResponsesToolCallOutput(item) || typeof item.call_id !== "string") {
       continue;
     }
-    const native = parseNativeCodeModeOutput(item.output);
-    const parsed = native ?? parseToolOutputJson(stringifyScenarioToolOutput(item.output));
-    if (
-      parsed?.status === "waiting" &&
-      !hasReceiptError(parsed) &&
-      (("cellId" in parsed && parsed.cellId === waitId) ||
-        ("runId" in parsed && parsed.runId === waitId))
-    ) {
+    if (isDeepStrictEqual(readPendingTarget(item), args)) {
       const target = findToolCallByCallId(input.slice(0, i), item.call_id);
       if (target && isGeneratedCodeModeExecCall(target)) {
         // Only waits after this pending exec and through the answered call
@@ -348,19 +354,10 @@ export function buildPendingCodeModeWait(
   toolDeclarationBody: Record<string, unknown>,
   codeModeControlJson: ReturnType<typeof readScenarioToolCompletion>["codeModeControlJson"],
 ) {
-  if (
-    codeModeControlJson?.status === "waiting" &&
-    !hasReceiptError(codeModeControlJson) &&
-    hasToolDefinition(toolDeclarationBody, "wait")
-  ) {
-    if ("cellId" in codeModeControlJson && typeof codeModeControlJson.cellId === "string") {
-      return buildRawToolCallEventsWithArgs("wait", { cell_id: codeModeControlJson.cellId });
-    }
-    if ("runId" in codeModeControlJson && typeof codeModeControlJson.runId === "string") {
-      return buildRawToolCallEventsWithArgs("wait", { runId: codeModeControlJson.runId });
-    }
-  }
-  return undefined;
+  const args = pendingWaitTarget(codeModeControlJson);
+  return args && hasToolDefinition(toolDeclarationBody, "wait")
+    ? buildRawToolCallEventsWithArgs("wait", args)
+    : undefined;
 }
 
 // A wait result may omit any earlier part of its transcript. Check each
@@ -407,28 +404,44 @@ function readEchoedWaits(
   input: ResponsesInputItem[],
   chain: NonNullable<ReturnType<typeof findGeneratedCodeModeWaitTarget>>,
 ) {
+  // Another tool can be polled in the same turn. Only restore this target,
+  // but reject a pair when just one side names it. Otherwise a changed
+  // earlier poll could be silently skipped at restart.
+  const calls = new Map<string, ResponsesInputItem>();
   const waits: MockToolPlan[] = [];
-  for (
-    let i = chain.last;
-    i >= chain.first && waits.length < MOCK_OPENAI_DEBUG_REQUEST_LIMIT;
-    i--
-  ) {
-    const call = input[i];
-    if (
-      call?.type === "function_call" &&
-      call.name === "wait" &&
-      typeof call.call_id === "string" &&
-      isDeepStrictEqual(readWaitArguments(call), chain.args)
-    ) {
+  for (let i = chain.first; i <= chain.last; i++) {
+    const item = input[i];
+    if (!item || typeof item.call_id !== "string") {
+      continue;
+    }
+    if (isResponsesToolCallOutput(item)) {
+      const call = calls.get(item.call_id);
+      if (
+        call &&
+        isDeepStrictEqual(readWaitArguments(call), chain.args) !==
+          isDeepStrictEqual(readPendingTarget(item), chain.args)
+      ) {
+        return null;
+      }
+      continue;
+    }
+    if (item.type !== "function_call" || item.name !== "wait") {
+      continue;
+    }
+    calls.set(item.call_id, item);
+    if (typeof item.id === "string") {
+      calls.set(`${item.call_id}|${item.id}`, item);
+    }
+    if (isDeepStrictEqual(readWaitArguments(item), chain.args)) {
       waits.push({
-        plannedToolCallId: call.call_id,
+        plannedToolCallId: item.call_id,
         plannedToolName: "wait",
         plannedToolArgs: chain.args,
-        ...(typeof call.id === "string" ? { plannedToolItemId: call.id } : {}),
+        ...(typeof item.id === "string" ? { plannedToolItemId: item.id } : {}),
       });
     }
   }
-  return waits.reverse();
+  return waits.slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT);
 }
 
 export function readScenarioToolCompletion(
@@ -504,6 +517,15 @@ export function readScenarioToolCompletion(
           ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
         }
       : undefined;
+  const echoedWaits = echoedPlan && chain ? readEchoedWaits(input, chain) : [];
+  // A result-only poll has no call in this request. Its recorded target
+  // still owns every subsequent wait, including after a partial replay.
+  const expectedTarget =
+    plan?.matchedWait?.plannedToolArgs ?? chain?.args ?? plan?.waits?.[0]?.plannedToolArgs;
+  const changedTarget =
+    expectedTarget &&
+    codeModeControlJson?.status === "waiting" &&
+    !isDeepStrictEqual(pendingWaitTarget(codeModeControlJson), expectedTarget);
   return {
     rawToolOutput,
     hasCodeModeControlOutput,
@@ -511,11 +533,14 @@ export function readScenarioToolCompletion(
     toolOutput,
     completedToolName,
     echoedPlan,
-    echoedWaits: !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : [],
+    echoedWaits: !plan && echoedWaits ? echoedWaits : [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
-      plan &&
-      ((waitTarget && rootCallId !== plan.plannedToolCallId) || conflictsWithToolPlan(input, plan)),
+      changedTarget ||
+      echoedWaits === null ||
+      (plan &&
+        ((waitTarget && rootCallId !== plan.plannedToolCallId) ||
+          conflictsWithToolPlan(input, plan))),
     ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
