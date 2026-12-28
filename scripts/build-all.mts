@@ -134,7 +134,6 @@ export const BUILD_ALL_STEPS: BuildAllStep[] = [
   tsxStep("external-plugins:local-dist", "scripts/build-external-plugin-local-dist.mts"),
   tsxStep("check-cli-bootstrap-imports", "scripts/check-cli-bootstrap-imports.mts"),
   pluginAssetStep("copy"),
-  nodeStep("skills:creator:gen", ["scripts/prepare-skill-creator.mjs"]),
   tsxStep("runtime-postbuild", "scripts/runtime-postbuild.mts"),
   tsxStep("build-stamp", "scripts/build-stamp.mts"),
   tsxStep("runtime-postbuild-stamp", "scripts/runtime-postbuild-stamp.mts"),
@@ -180,7 +179,6 @@ const ASSET_RUNTIME_STEP_LABELS = [
   "tsdown",
   ...RUNTIME_SETUP_STEP_LABELS,
   "plugins:assets:copy",
-  "skills:creator:gen",
   ...RUNTIME_FINALIZE_STEP_LABELS,
 ];
 const BUILD_METADATA_STEP_LABELS = ["write-build-info", "write-cli-startup-metadata"] as const;

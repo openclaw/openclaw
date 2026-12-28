@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -5,6 +6,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
+import { resolveNodeRuntimeExecutable } from "../src/infra/node-runtime-executable.ts";
 import {
   readRuntimeDependencyOwnership,
   RUNTIME_DEPENDENCY_OWNERSHIP_RELATIVE_PATH,
@@ -59,6 +61,7 @@ const ROOT_STABLE_RUNTIME_ALIAS_PATTERN = /^.+\.(?:runtime|contract)\.js$/u;
 const ROOT_RUNTIME_IMPORT_SPECIFIER_PATTERN =
   /(["'])\.\/([^"']+\.(?:runtime|contract)-[A-Za-z0-9_-]+\.m?js)\1/gu;
 const OFFICIAL_CHANNEL_CATALOG_OUTPUT = "dist/channel-catalog.json";
+const SKILL_CREATOR_OUTPUT = "skills/skill-creator/scripts/skill-creator.mjs";
 const EXPORT_HTML_SOURCE_DIR = "src/auto-reply/reply/export-html";
 const EXPORT_HTML_OUTPUT_DIR = "dist/export-html";
 const EXPORT_HTML_OUTPUTS = [
@@ -215,6 +218,14 @@ function listCliDiagnosticCompanionOutputs(params: RuntimeFsParams = {}) {
     : [];
 }
 
+function listSkillCreatorOutputs(params: RuntimeFsParams = {}) {
+  const rootDir = params.rootDir ?? ROOT;
+  const fsImpl = params.fs ?? fs;
+  return fsImpl.existsSync(path.join(rootDir, "skills/skill-creator/SKILL.md"))
+    ? [SKILL_CREATOR_OUTPUT]
+    : [];
+}
+
 export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
   return [
     "dist/build-info.json",
@@ -222,6 +233,7 @@ export function listCoreRuntimePostBuildOutputs(params: RuntimeFsParams = {}) {
     OFFICIAL_CHANNEL_CATALOG_OUTPUT,
     ...listExportHtmlTemplateOutputs(params),
     ...listCliDiagnosticCompanionOutputs(params),
+    ...listSkillCreatorOutputs(params),
     ...listStableRootRuntimeAliasOutputs(params),
     ...listLegacyRootRuntimeCompatOutputs(params),
     ...LEGACY_CLI_EXIT_COMPAT_CHUNKS.map(({ dest }) => dest),
@@ -557,6 +569,18 @@ export function runRuntimePostBuild(params: RuntimePostBuildParams = {}) {
   runPhase("bundled hook metadata", () => copyHookMetadata(phaseParams));
   runPhase("official channel catalog", () => writeOfficialChannelCatalog(phaseParams));
   runPhase("export HTML assets", () => copyExportHtmlTemplates(phaseParams));
+  runPhase("skill-creator CLI", () => {
+    if (listSkillCreatorOutputs(phaseParams).length === 0) {
+      return;
+    }
+    // Source launches and release builds share this owner; run-node's tracked
+    // inputs and required outputs keep current launches out of postbuild.
+    execFileSync(
+      resolveNodeRuntimeExecutable({ env: params.env }) ?? process.execPath,
+      [path.join(rootDir, "scripts/prepare-skill-creator.mjs")],
+      { cwd: rootDir, env: params.env, stdio: ["inherit", 2, 2] },
+    );
+  });
   runPhase("private CLI diagnostic companions", () => {
     for (const output of listCliDiagnosticCompanionOutputs(phaseParams)) {
       writeTextFileIfChanged(

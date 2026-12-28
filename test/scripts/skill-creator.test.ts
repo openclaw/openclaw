@@ -2,22 +2,27 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { writeSkillCreatorSourceFixture } from "./skill-creator.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const node = resolveTestNodeExecPath();
-const skill = path.resolve("skills/skill-creator");
+const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
+let installed: string;
 const { createTempDir } = createScriptTestHarness();
 beforeAll(() => {
-  execFileSync(node, ["scripts/prepare-skill-creator.mjs"], { timeout: 30_000 });
+  const source = suiteDirs.make("skill-creator-build-");
+  writeSkillCreatorSourceFixture(source);
+  execFileSync(node, ["scripts/prepare-skill-creator.mjs"], { cwd: source, timeout: 30_000 });
+  installed = path.join(suiteDirs.make("skill-creator-installed-"), "installed skill");
+  fs.cpSync(path.join(source, "skills/skill-creator"), installed, { recursive: true });
 });
 
 function fixture() {
   const cwd = createTempDir("skill-creator-caller-");
-  const installed = path.join(cwd, "installed skill");
   const source = path.join(cwd, "my-skill");
-  fs.cpSync(skill, installed, { recursive: true });
   fs.mkdirSync(source);
   const manifest = path.join(source, "SKILL.md");
   fs.writeFileSync(manifest, "---\nname: sample\ndescription: Sample skill.\n---\n");

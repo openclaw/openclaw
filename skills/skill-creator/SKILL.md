@@ -31,8 +31,9 @@ For review or validation only, inspect the existing contract and resources, run 
    - Repository-owned skill source: use the repository's normal edit and review workflow.
    - **Done when:** the proposal or source diff implements every branch from step 1 and contains every resource from step 3.
 
-5. Validate with Node.
+5. Validate with Node or Bun.
    - Run `node "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>` and execute every touched helper's focused test.
+   - For a Bun-only installation, run `bun "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>`; use `bun` for packaging too.
    - **Done when:** frontmatter passes, resource pointers resolve, and every touched helper passes its focused test.
 
 For a requested distributable archive, run `node "{baseDir}/scripts/skill-creator.mjs" package <skill-directory> [output-directory]` and check the resulting `.skill` file.

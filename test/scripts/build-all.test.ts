@@ -310,12 +310,18 @@ describe("resolveBuildAllSteps", () => {
       expect(
         resolveBuildAllSteps(profile, {}).map((step) => step.label),
         profile,
-      ).toContain("skills:creator:gen");
+      ).toContain("runtime-postbuild");
+      expect(
+        resolveBuildAllSteps(profile, {}).some((step) =>
+          step.args.includes("scripts/prepare-skill-creator.mjs"),
+        ),
+      ).toBe(false);
     }
     const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
     expect(manifest.scripts["build:docker"].split(" && ")).toContain(
-      "node scripts/prepare-skill-creator.mjs",
+      "node scripts/runtime-postbuild.mjs",
     );
+    expect(manifest.scripts["build:docker"]).not.toContain("prepare-skill-creator.mjs");
   });
 
   it("plans protocol validators and native models before compilation", () => {
