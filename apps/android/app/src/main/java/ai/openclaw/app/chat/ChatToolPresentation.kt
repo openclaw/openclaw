@@ -116,7 +116,7 @@ internal class LiveToolActivityBridge(
           } else {
             null
           }
-        if (!matched && !linkedDispatcher && args == null && outcome == null && preview == null) return@removeAll true
+        if (!matched && !linkedDispatcher && args == null && outcome == null && preview == null && call.commandSummary == null) return@removeAll true
         entry.setValue(
           call.copy(
             name = display.name,

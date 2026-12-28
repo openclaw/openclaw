@@ -2975,7 +2975,7 @@ private fun ToolActivityDisclosure(
             ToolActivityItem(
               tool = tool,
               running = live?.isRunning() == true,
-              liveDiff = live?.liveDiff,
+              live = live,
               saveableKey = rowKey,
               parentStableKey = stableKey,
             )
@@ -3016,7 +3016,7 @@ private fun ToolActivityDisclosure(
 private fun ToolActivityItem(
   tool: ChatToolActivity,
   running: Boolean,
-  liveDiff: ChatDiffStat?,
+  live: ChatPendingToolCall?,
   saveableKey: Pair<String, String?>,
   parentStableKey: String,
 ) {
@@ -3028,7 +3028,7 @@ private fun ToolActivityItem(
   val context = LocalContext.current
   val toolDisplayConfig = remember(context) { (context.applicationContext as NodeApp).toolDisplayConfig }
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
-  val resultPresentation = completedToolResultPresentation(tool)
+  val resultPresentation = completedToolResultPresentation(tool, live?.commandSummary)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
   val command = if (kind == CompletedToolKind.Command) completedCommandText(tool) else null
@@ -3039,7 +3039,7 @@ private fun ToolActivityItem(
       ?.trim()
   val summary =
     if (kind == CompletedToolKind.Command) {
-      command ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      command ?: resultPresentation.commandSummary ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
     } else {
       val name = completedToolDisplayName(tool.name)
       preview?.substringAfter(": ", preview)?.let { "$name · $it" } ?: name
@@ -3103,7 +3103,7 @@ private fun ToolActivityItem(
             overflow = TextOverflow.Ellipsis,
           )
         }
-        liveDiff?.let { DiffStatChips(it) }
+        live?.liveDiff?.let { DiffStatChips(it) }
         if (expandable) {
           Icon(
             imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -3115,7 +3115,7 @@ private fun ToolActivityItem(
       }
     }
     if (expanded && kind == CompletedToolKind.Command) {
-      CompletedCommandOutput(tool)
+      CompletedCommandOutput(tool, resultPresentation)
     } else if (expanded) {
       tool.detail?.let { detail ->
         Text(
@@ -3158,8 +3158,10 @@ private fun ToolActivityItem(
 }
 
 @Composable
-private fun CompletedCommandOutput(tool: ChatToolActivity) {
-  val resultPresentation = completedToolResultPresentation(tool)
+private fun CompletedCommandOutput(
+  tool: ChatToolActivity,
+  resultPresentation: CompletedToolResultPresentation,
+) {
   val shellShape = RoundedCornerShape(14.dp)
   Column(
     modifier =
@@ -3188,6 +3190,9 @@ private fun CompletedCommandOutput(tool: ChatToolActivity) {
               color = ClawTheme.colors.text,
             )
           }
+        }
+        resultPresentation.commandSummary?.let { summary ->
+          Text(text = summary, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
         }
         resultPresentation.output?.let { result ->
           Text(

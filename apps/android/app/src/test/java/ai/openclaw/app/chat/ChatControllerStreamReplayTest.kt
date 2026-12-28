@@ -5,6 +5,7 @@ import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.CompletedToolResultPresentation
 import ai.openclaw.app.ui.chat.EmptyChatState
 import ai.openclaw.app.ui.chat.buildTimeline
 import ai.openclaw.app.ui.chat.completedCommandText
@@ -1770,6 +1771,36 @@ class ChatControllerStreamReplayTest {
       assertNull(completedCommandText(row))
       assertEquals("Not permitted", row.result)
       assertEquals("Blocked", completedToolResultPresentation(row).outcome)
+    }
+
+  @Test
+  fun observerUsesBoundedCommandSummaryUntilTheRealStartArrives() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":true,"result":"Missing draft"}""")
+      val label = "Check the draft: " + "x".repeat(700)
+
+      fun end(commandBearing: Boolean) {
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"failed","meta":"$label","commandBearing":$commandBearing}""")
+      }
+
+      fun presentation(): CompletedToolResultPresentation {
+        val call = controller.toolActivities.value.single()
+        return completedToolResultPresentation(controller.attachedRows().single(), call.commandSummary)
+      }
+      end(false)
+      assertNull(presentation().commandSummary)
+      end(true)
+      val prepared = presentation()
+      assertEquals(label.take(600) + "…", prepared.commandSummary)
+      assertNull(completedCommandText(controller.attachedRows().single()))
+      assertEquals("Missing draft", prepared.output)
+      assertEquals("Failed", prepared.outcome)
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"exec","args":{"command":"cat draft.txt"}}}""")
+      assertNull(presentation().commandSummary)
+      assertEquals("cat draft.txt", completedCommandText(controller.attachedRows().single()))
+      assertEquals("Missing draft", presentation().output)
     }
 
   @Test

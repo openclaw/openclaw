@@ -7758,7 +7758,13 @@ class ChatController internal constructor(
                   if (activity.isVisible || call.activity?.phase == "end") return
                   call.copy(hideFromChannelProgress = true)
                 } else {
-                  call.copy(activity = activity, isComplete = phase == "end")
+                  val summary =
+                    if (activity.kind == "tool" && phase == "end" && data["commandBearing"] == JsonPrimitive(true)) {
+                      boundedToolText(data["meta"].asJsonStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)
+                    } else {
+                      null
+                    }
+                  call.copy(activity = activity, isComplete = phase == "end", commandSummary = summary ?: call.commandSummary)
                 }
               }
 

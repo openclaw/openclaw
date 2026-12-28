@@ -70,22 +70,29 @@ internal data class CompletedToolResultPresentation(
   val output: String?,
   val outputLabel: String?,
   val outcome: String?,
+  val commandSummary: String?,
 )
 
 internal val ChatToolActivity.hasFailedOutcome: Boolean
   get() = if (activity != null || activityPrepared) activity?.status == "failed" else isError
 
-internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedToolResultPresentation {
+internal fun completedToolResultPresentation(
+  tool: ChatToolActivity,
+  commandSummary: String? = null,
+): CompletedToolResultPresentation {
   val result = tool.result?.takeIf { it.isNotBlank() }
   val isError = tool.hasFailedOutcome
+  val command = completedToolKind(tool.name) == CompletedToolKind.Command
   val hasDetail =
-    if (completedToolKind(tool.name) == CompletedToolKind.Command) {
+    if (command) {
       completedCommandText(tool, singleLine = false)?.isNotBlank() == true
     } else {
       tool.detail?.isNotBlank() == true
     }
+  val summary = commandSummary?.takeIf { command && !hasDetail && it.isNotBlank() }
   return CompletedToolResultPresentation(
-    expandable = result != null || hasDetail || isError,
+    expandable = result != null || hasDetail || summary != null || isError,
+    commandSummary = summary,
     output = result ?: if (isError) nativeString("No output — tool failed.") else null,
     outputLabel = if (isError) nativeString("Tool error") else null,
     outcome =
