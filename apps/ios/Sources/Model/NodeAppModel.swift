@@ -610,9 +610,9 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
-    @ObservationIgnored private var explicitChatFocusOwnerID: String?
+    private var explicitChatFocus: (ownerID: String, rowAgentID: String?)?
     private var focusedChatSessionKey: String? {
-        didSet { self.explicitChatFocusOwnerID = nil }
+        didSet { self.explicitChatFocus = nil }
     }
 
     private var chatSessionPreview: ChatSessionPreview?
@@ -1381,13 +1381,13 @@ final class NodeAppModel {
                 }
                 self.deferredRosterFocus = nil
             } else {
-                if binding == nil, savedProfile != nil, self.explicitChatFocusOwnerID == nil,
+                if binding == nil, savedProfile != nil, self.explicitChatFocus == nil,
                    let focus = self.focusedChatSessionKey
                 {
                     self.deferredRosterFocus = (key, focus)
                 }
                 let keepFocus = sameRoute && !self.isHomeChat &&
-                    self.explicitChatFocusOwnerID == self.chatViewModelOwnerID
+                    self.explicitChatFocus?.ownerID == self.chatViewModelOwnerID
                 self.discardAgentRoster(preservingRoute: binding != nil, preservingFocus: keepFocus)
             }
             if sameRoute { self.offlineAgentAccess = .existingHome(agentID: home, binding: binding) }
@@ -4273,7 +4273,14 @@ extension NodeAppModel {
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
+        let sourceAgentID = self.chatDeliveryAgentId
         let focusChanged = self.focusChatSession(sessionKey)
+        if let preview, preview.key.utf8.elementsEqual(self.chatSessionKey.utf8),
+           let sourceAgentID, Self.trimmedOrNil(preview.agentId)?.lowercased() == sourceAgentID,
+           !self.isHomeChat, !preview.key.lowercased().hasPrefix("agent:"), preview.key.lowercased() != "unknown"
+        {
+            self.explicitChatFocus?.rowAgentID = sourceAgentID
+        }
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -4502,8 +4509,16 @@ extension NodeAppModel {
             self.voiceWake.discardCaptureForRouteChange()
         }
         self.deferredRosterFocus = nil
-        self.focusedChatSessionKey = nextSessionKey
-        if nextSessionKey != nil { self.explicitChatFocusOwnerID = self.chatViewModelOwnerID }
+        if let nextSessionKey {
+            if self.explicitChatFocus?.ownerID != self.chatViewModelOwnerID ||
+                self.focusedChatSessionKey?.utf8.elementsEqual(nextSessionKey.utf8) != true
+            {
+                self.focusedChatSessionKey = nextSessionKey
+                self.explicitChatFocus = (self.chatViewModelOwnerID, nil)
+            }
+        } else {
+            self.focusedChatSessionKey = nil
+        }
         if let stableID = self.connectedGatewayID {
             GatewaySettingsStore.saveGatewayFocusedChatSessionKey(
                 stableID: stableID, sessionKey: self.focusedChatSessionKey)
@@ -4541,6 +4556,8 @@ extension NodeAppModel {
 
     private var bareChatAgentID: String? {
         if self.focusedChatSessionKey != nil {
+            if let focus = self.explicitChatFocus, focus.ownerID == self.chatViewModelOwnerID,
+               let agentID = focus.rowAgentID, !self.isHomeChat { return agentID }
             let selected = Self.trimmedOrNil(self.selectedAgentId)
             let fallback = Self.trimmedOrNil(self.gatewayDefaultAgentId)
             guard let agents = self.selectableGatewayAgents

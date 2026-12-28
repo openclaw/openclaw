@@ -474,6 +474,97 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
+    func testMountedBareHomeRestoresSubmissionAndRetryWhenDefaultReturns() async throws {
+        let app = NodeAppModel()
+        let gatewayID = "empty-home-" + UUID().uuidString
+        app.connectedGatewayID = gatewayID
+        let prepared = await app.prepareClientDatabases()
+        let databases = try XCTUnwrap(prepared)
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            app.voiceWake.stop()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+        }
+        let fixture = ChatSendHydrationGateway()
+        let gateway = try await self.connectOpeningChat(
+            fixture, approvals: false, outboxID: gatewayID, gateway: app.operatorSession)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        let store = try XCTUnwrap(app.makeChatOfflineStore())
+        let failed = OpenClawChatOutboxCommand(
+            id: "refused", sessionKey: "main", deliverySessionKey: "agent:main:main",
+            routingContract: "per-sender|main|main", agentID: "main", text: "First", thinking: "off",
+            createdAt: Date().timeIntervalSince1970, status: .failed, retryCount: 3, lastError: "Refused")
+        let enqueued = await store.enqueueCommand(failed)
+        XCTAssertTrue(enqueued)
+        owner.sync(appModel: app)
+        let model = try XCTUnwrap(owner.viewModel)
+        await model.bootstrapTask?.value
+        await model.composerDraftSync.load?.value
+        XCTAssertEqual(model.sessionKey, "main")
+        XCTAssertEqual(app.newChatAgents?.count, 0)
+        XCTAssertNil(app.chatDeliveryAgentId)
+        XCTAssertFalse(app.allowsChatSubmission(in: model))
+        XCTAssertNil(app.chatRetryAuthorization(in: model))
+        model.input = "Second"
+
+        func refresh(_ ids: [String]) async {
+            let composer = owner.composerModelResolver()
+            let input = model.input
+            await fixture.setAgentIDs(ids)
+            await app.refreshSidebarAgentRoster()
+            owner.sync(appModel: app)
+            await model.bootstrapTask?.value
+            await model.composerDraftSync.load?.value
+            XCTAssertTrue(owner.viewModel === model)
+            XCTAssertTrue(composer() === model)
+            XCTAssertEqual(model.input, input)
+            XCTAssertEqual(app.newChatAgents?.map(\.id), ids)
+        }
+
+        await refresh(["main"])
+        XCTAssertEqual(app.chatDeliveryAgentId, "main")
+        XCTAssertEqual(model.currentSessionTarget.agentID, "main")
+        XCTAssertTrue(app.allowsChatSubmission(in: model))
+        let message = try XCTUnwrap(model.messages.first)
+        let actions = try XCTUnwrap(ChatUserSendPresentation(message: message, viewModel: model)?.actions)
+        let staleRetry = try XCTUnwrap(actions.retryAction(allowing: app.chatRetryAuthorization))
+        await refresh([])
+        XCTAssertFalse(app.allowsChatSubmission(in: model))
+        XCTAssertNil(actions.retryAction(allowing: app.chatRetryAuthorization))
+        staleRetry()
+        let parked = await store.loadCommands()
+        XCTAssertEqual(parked.map(\.status), [.failed])
+
+        await refresh(["main"])
+        XCTAssertTrue(app.allowsChatSubmission(in: model))
+        let retry = try XCTUnwrap(actions.retryAction(allowing: app.chatRetryAuthorization))
+        retry()
+        await ChatSendHydrationObservation.wait {
+            model.outboxState(for: message.id) != .failed(reason: "Refused") || model.errorText != nil
+        }
+        await model.send()?.value
+        let queued = await store.loadCommands()
+        XCTAssertEqual(queued.map(\.text), ["First", "Second"])
+        XCTAssertEqual(queued.map(\.status), [.queued, .queued])
+        XCTAssertEqual(queued.map(\.agentID), ["main", "main"])
+        XCTAssertEqual(queued.map(\.deliverySessionKey), ["agent:main:main", "agent:main:main"])
+
+        app.openChat(sessionKey: "agent:main:saved")
+        await model.pendingCachedSelection?.task.value
+        await model.bootstrapTask?.value
+        await model.composerDraftSync.load?.value
+        XCTAssertEqual(model.sessionKey, "agent:main:saved")
+        model.input = "Other draft"
+        await refresh([])
+        XCTAssertTrue(app.allowsChatSubmission(in: model))
+        await refresh(["main"])
+        XCTAssertEqual(model.sessionKey, "agent:main:saved")
+        await gateway.disconnect()
+    }
+
     func testFocusedSecondHomeRetryNeedsTheCurrentConnectionLocalList() async throws {
         let app = NodeAppModel()
         let gatewayID = "retry-home-" + UUID().uuidString
