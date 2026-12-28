@@ -123,15 +123,18 @@ export async function sendPreparedChatQueueItem(
     queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? retryOwnerIsCurrent
       : undefined;
+  const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
+  const { routingSessionKey } = queued;
+  const route = routingSessionKey ?? queueSessionKey;
+  const presentation = { routingSessionKey, presentationSessionKey };
   let settingsPrepared = false;
   return settleDeliverySettings(
     host,
     queued,
     storageMode,
-    queued.sessionKey ?? queuedSessionKey,
+    queueSessionKey,
     options,
     async function deliver(settledItem, backgroundRetryLeaf): Promise<QueuedChatSendResult> {
-      const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
       const refreshTarget = options?.refreshTarget;
       if (
         (refreshTarget && pendingChatBranchChange(host)) ||
@@ -168,12 +171,7 @@ export async function sendPreparedChatQueueItem(
           : checkRetry || refreshTarget
             ? resolveQueuedChatLeaf(host, settledItem, options)
             : initialLeafEntryId;
-      const routingSessionKey = queued.routingSessionKey;
-      const route = routingSessionKey ?? queueSessionKey;
       let prepared = finishChatDeliveryAdmission(host, settledItem, storageMode, options);
-      if (typeof prepared !== "string" && queued.attachmentPayload) {
-        prepared = { ...prepared, attachments: queued.attachments };
-      }
       if (typeof prepared === "string") {
         return prepared;
       }
@@ -211,8 +209,11 @@ export async function sendPreparedChatQueueItem(
           queueSessionKey,
           queued.agentId,
           chatOfflineQueueStorageError(),
-          { routingSessionKey, presentationSessionKey },
+          presentation,
         );
+      }
+      if (queued.attachmentPayload) {
+        prepared = { ...prepared, attachments: queued.attachments };
       }
       if (approvedCommand) {
         prepared = {
@@ -225,8 +226,7 @@ export async function sendPreparedChatQueueItem(
       }
       const submitted = trimHumanMentions(prepared.text, prepared.mentions);
       const message = prepared.intent ? prepared.text : submitted.text;
-      const attachments =
-        (queued.attachmentPayload ? queued.attachments : prepared.attachments) ?? [];
+      const attachments = prepared.attachments ?? [];
       if (!message && attachments.length === 0) {
         return chatOutboxOwner(host).remove(host, id)
           ? "sent"
@@ -235,7 +235,7 @@ export async function sendPreparedChatQueueItem(
               queueSessionKey,
               prepared.agentId,
               chatOfflineQueueStorageError(),
-              { routingSessionKey, presentationSessionKey },
+              presentation,
             );
       }
       const sessionKey = prepared.sessionKey ?? host.sessionKey;
@@ -248,15 +248,11 @@ export async function sendPreparedChatQueueItem(
       const reportFailure = (error: string, display?: { inline?: boolean }) =>
         surfaceChatDeliveryFailure(host, sessionKey, prepared.agentId, error, {
           ...display,
-          routingSessionKey,
-          presentationSessionKey,
+          ...presentation,
         });
       const setState = deliveryStateWriter(host, storageMode, id, queued);
       const storageFailed = (error = chatOfflineQueueStorageError()) =>
-        reportChatQueueStorageFailure(host, sessionKey, prepared.agentId, error, {
-          routingSessionKey,
-          presentationSessionKey,
-        });
+        reportChatQueueStorageFailure(host, sessionKey, prepared.agentId, error, presentation);
       if (options?.target) {
         const access = readChatCommandTargetAccess(host, options.target);
         if (!access.allowed) {
@@ -278,10 +274,10 @@ export async function sendPreparedChatQueueItem(
         return "pending";
       }
 
-      if (
-        !options?.userInitiated &&
-        attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision)
-      ) {
+      const unboundRecording = attachments.some(
+        (clip) => clip.recordedAudio && !clip.recordingRevision,
+      );
+      if (!options?.userInitiated && unboundRecording) {
         return setState(
           queuedChatRejectionState(queued),
           t("chat.queue.recordingDestinationUnknown"),
@@ -368,6 +364,13 @@ export async function sendPreparedChatQueueItem(
       }
 
       const sendTiming = getControlUiSendTiming(runId);
+      const finishTiming = (outcome: ReturnType<typeof classifyControlUiErrorOutcome>) => {
+        if (outcome && isVisible()) {
+          sendTiming?.finish(outcome);
+        } else {
+          sendTiming?.cancel();
+        }
+      };
       try {
         if (options?.canDispatch && !options.canDispatch()) {
           if (!setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -375,11 +378,7 @@ export async function sendPreparedChatQueueItem(
             return storageFailed();
           }
           reportFailure(INTERRUPTED_SETTINGS_WAIT_ERROR);
-          if (isVisible()) {
-            sendTiming?.finish("error");
-          } else {
-            sendTiming?.cancel();
-          }
+          finishTiming("error");
           return "failed";
         }
         const deliveryLeafEntryId =
@@ -390,7 +389,7 @@ export async function sendPreparedChatQueueItem(
               : expectedLeafEntryId;
         const steering = prepared.queueMode === "steer" && isVisible() && hasDirectSessionRun(host);
         const steersSessionRun = steering && !host.chatRunId;
-        if (steering && isVisible()) {
+        if (steering) {
           const projectedMessage = buildSubmittedUserMessage();
           if (projectedMessage) {
             steerSubmission = host.chatSubmissions.retain({
@@ -417,6 +416,7 @@ export async function sendPreparedChatQueueItem(
           }
         }
         const request = routingSessionKey === undefined ? requestStoredChatSend : requestChatSend;
+        const guarded = sendingItem.offlineTarget === "guarded";
         const ack = await request(host, {
           message,
           workContext: prepared.workContext,
@@ -426,32 +426,30 @@ export async function sendPreparedChatQueueItem(
           runId,
           sessionKey: route,
           agentId: prepared.agentId,
-          ...(sendingItem.offlineTarget === "guarded"
-            ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
-            : {}),
-          ...((sendingItem.offlineTarget !== "guarded" || !options?.retryAbortedAttempt) &&
-          !attachments.some((clip) => clip.recordedAudio && !clip.recordingRevision) &&
-          sendingItem.localCommandName !== "reset" &&
-          (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
-            ? { resentOnReconnect: true }
-            : {}),
+          requireIdle: guarded || undefined,
+          retryAbortedAttempt: guarded ? options?.retryAbortedAttempt : undefined,
+          resentOnReconnect:
+            (!guarded || !options?.retryAbortedAttempt) &&
+            !unboundRecording &&
+            sendingItem.localCommandName !== "reset" &&
+            (sendingItem.sessionId || sendingItem.localCommandName || sendingItem.intent)
+              ? true
+              : undefined,
           retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           settingsPrepared,
-          ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
-          ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
-          ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),
-          ...(prepared.queueMode ? { queueMode: prepared.queueMode } : {}),
-          ...(prepared.widgetPrompt ? { widgetPrompt: true } : {}),
-          ...(prepared.queueMode !== "steer" && deliveryLeafEntryId !== undefined
-            ? { expectedLeafEntryId: deliveryLeafEntryId }
-            : {}),
-          ...(prepared.replyToId ? { replyToId: prepared.replyToId } : {}),
+          expectedSessionId: sendingItem.offlineTarget ? sendingItem.sessionId : undefined,
+          sessionId: prepared.intent ? prepared.sessionId : sendingItem.sessionId || undefined,
+          intent: prepared.intent,
+          queueMode: prepared.queueMode,
+          widgetPrompt: prepared.widgetPrompt,
+          expectedLeafEntryId: prepared.queueMode === "steer" ? undefined : deliveryLeafEntryId,
+          replyToId: prepared.replyToId,
         });
         if (!requestConnectionIsCurrent() || (ownsRetry && !ownsRetry())) {
           return "pending";
         }
         if (isTerminalFailureChatSendAck(ack)) {
-          if (sendingItem.offlineTarget === "guarded") {
+          if (guarded) {
             const current = readQueuedMessageById(host, id);
             if (!current || !sameQueuedDeliveryVersion(current, sendingItem)) {
               return "pending";
@@ -503,11 +501,7 @@ export async function sendPreparedChatQueueItem(
               clearToolStreamForRun: ownsLocalRun,
               publishRunStatus: false,
               armLocalTerminalReconcile:
-                !(
-                  sendingItem.offlineTarget === "guarded" &&
-                  ack.status === "timeout" &&
-                  ack.messageSeq === undefined
-                ) &&
+                !(guarded && ack.status === "timeout" && ack.messageSeq === undefined) &&
                 (!host.chatRunId || ownsLocalRun) &&
                 ack.runId === runId,
             });
@@ -518,11 +512,7 @@ export async function sendPreparedChatQueueItem(
           reportFailure(error, {
             inline: storageMode === "durable" && !restoreCommand,
           });
-          if (isVisible()) {
-            sendTiming?.finish(ack.status === "timeout" ? "timeout" : "error");
-          } else {
-            sendTiming?.cancel();
-          }
+          finishTiming(ack.status);
           return "failed";
         }
         const completed = ack.status === "ok";
@@ -632,22 +622,11 @@ export async function sendPreparedChatQueueItem(
           }
         }
         discardChatAttachmentDataUrls(excludeComposerAttachments(host, attachments));
-        if (retirementFailed) {
-          if (isVisible()) {
-            sendTiming?.finish("error");
-          } else {
-            sendTiming?.cancel();
-          }
-          return storageFailed(chatQueueCleanupError());
+        if (retirement === "retained") {
+          return "pending";
         }
-        if (retirement !== "retained") {
-          if (isVisible()) {
-            sendTiming?.finish("ok");
-          } else {
-            sendTiming?.cancel();
-          }
-        }
-        return retirement === "retained" ? "pending" : "sent";
+        finishTiming(retirementFailed ? "error" : "ok");
+        return retirementFailed ? storageFailed(chatQueueCleanupError()) : "sent";
       } catch (err) {
         if (!requestConnectionIsCurrent()) {
           return "pending";
@@ -728,25 +707,14 @@ export async function sendPreparedChatQueueItem(
           reportFailure((isVisible() && host.chatError) || error, {
             inline: storageMode === "durable" && !restored,
           });
-          if (isVisible()) {
-            const outcome = classifyControlUiErrorOutcome(err);
-            if (outcome) {
-              sendTiming?.finish(outcome);
-            } else {
-              sendTiming?.cancel();
-            }
-          } else {
-            sendTiming?.cancel();
-          }
+          finishTiming(classifyControlUiErrorOutcome(err));
           return "failed";
         }
         const failureResult = settleQueuedChatSendFailure(
           host,
           queued,
-          prepared,
           err,
           options,
-          scope,
           (retryDelayMs) =>
             scheduleStoredChatOutboxRetry(
               host,
@@ -755,19 +723,10 @@ export async function sendPreparedChatQueueItem(
               chatOutboxDrainDependencies,
               options?.retryGuard,
             ),
-          { finishSending, isVisible, presentationSessionKey },
+          { finishSending, isVisible, restoreComposer, setState, reportFailure, storageFailed },
         );
         if (failureResult === "failed") {
-          if (isVisible()) {
-            const outcome = classifyControlUiErrorOutcome(err);
-            if (outcome) {
-              sendTiming?.finish(outcome);
-            } else {
-              sendTiming?.cancel();
-            }
-          } else {
-            sendTiming?.cancel();
-          }
+          finishTiming(classifyControlUiErrorOutcome(err));
         }
         return failureResult;
       } finally {
