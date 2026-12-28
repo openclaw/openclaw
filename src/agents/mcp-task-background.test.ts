@@ -250,6 +250,48 @@ it.each(["returned", "completed", "cancelled", "failed"])(
   },
 );
 
+it("keeps the start of the error beside a long final status", async () => {
+  await withOpenClawTestState({ label: "mcp-task-status" }, async () => {
+    const sessionKey = "agent:main:mcp-job";
+    const detail = "detail ".repeat(2_000);
+    const image = { type: "image" as const, data: PNG, mimeType: "image/png" };
+    const passages = ["Storage is full.", "Second.", "Third.", "Fourth."].flatMap((reason) => [
+      { type: "text" as const, text: `${reason} ${detail}` },
+      image,
+    ]);
+    await followMcpTask(
+      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+      createFollowedMcpTask({
+        handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
+        get: async () => ({
+          taskId: "job",
+          status: "completed",
+          statusMessage: `Export stopped. ${detail}`,
+          result: { isError: true, content: passages },
+        }),
+        cancel: vi.fn(),
+        retired: new AbortController().signal,
+      }) as Parameters<typeof followMcpTask>[1],
+      {
+        serverName: "research",
+        toolName: "report",
+        label: "report",
+        waits: false,
+        acquireLease: () => () => {},
+      },
+    );
+    const job = expectDefined(listRunningSessions()[0], "background job");
+    await waitForExecSession(job);
+    const output = getFinishedSession(job.id)?.aggregated ?? "";
+    const text = output.replace(/^Image: .*$/gmu, "");
+
+    expect(output).toMatch(/^Export stopped\. /u);
+    expect(output).toContain("\nStorage is full. ");
+    expect(output.match(/^Image: /gmu)).toHaveLength(4);
+    expect(text.length).toBeLessThanOrEqual(2_020);
+  });
+});
+
 it("tells a child chat whose parent awaits its report to yield", async () => {
   await withOpenClawTestState({ label: "mcp-task-child" }, async () => {
     const sessionKey = "agent:main:dashboard:mcp-child";
