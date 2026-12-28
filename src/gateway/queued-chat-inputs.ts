@@ -7,6 +7,7 @@ import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
+import { readSessionEntryByIdReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import {
   readSessionPendingInput,
@@ -431,7 +432,8 @@ export async function continueSessionQueuedInputs(
     if (stop.error instanceof PendingStopReconciliationError) {
       return stop.error.reconcile(assertCurrent, options.ownsInput);
     }
-    const row = hasSqliteWorkerOutcomeUnknown(stop.error)
+    const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(stop.error);
+    const row = outcomeUnknown
       ? undefined
       : (await readSessionQueuedInputPage(target, { id })).rows[0];
     assertCurrent();
@@ -442,8 +444,23 @@ export async function continueSessionQueuedInputs(
         stop.error = error;
         throw error;
       }
-    } else if (!row && (await readSessionPendingInput(target, id))?.state === "queued") {
-      throw new Error("Waiting for the earlier message cancellation to settle.");
+    } else if (!row) {
+      const input = await readSessionPendingInput(target, id);
+      assertCurrent();
+      if (outcomeUnknown && !input) {
+        const current = await readSessionEntryByIdReadOnlyInWorker({
+          agentId: target.agentId,
+          storePath: target.storePath,
+          sessionId: target.sessionId,
+        });
+        assertCurrent();
+        if (!current) {
+          return;
+        }
+      }
+      if (outcomeUnknown ? input?.state !== "cancelled" : input?.state === "queued") {
+        throw new Error("Waiting for the earlier message cancellation to settle.");
+      }
     }
   };
   const recoverLateStop = async (id: string, settlement: Promise<void>) => {

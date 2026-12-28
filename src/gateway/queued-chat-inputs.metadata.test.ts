@@ -19,11 +19,13 @@ import {
   appendTranscriptMessage,
   listSessionPendingInputs,
   patchSessionEntryCore,
+  replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import * as pendingInputs from "../config/sessions/session-accessor.pending-inputs.js";
 import * as owners from "../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { captureCommandWorker } from "../config/sessions/session-native-binding.execution.test-support.js";
+import * as inputHistory from "../config/sessions/session-pending-input-history.js";
 import {
   captureSessionQueuedInputsForRestart,
   readSessionQueuedInputPage,
@@ -1428,6 +1430,7 @@ it.for([
   { outcome: "queued", stage: "first" },
   { outcome: "committed", stage: "first" },
   { outcome: "queued", stage: "restore" },
+  { outcome: "queued", stage: "replacement" },
   { outcome: "committed", stage: "restore" },
   { outcome: "committed", stage: "cleanup" },
   { outcome: "queued", stage: "prepared" },
@@ -1528,7 +1531,7 @@ it.for([
     const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
     const after = dashboardAuthority.createChatSendDashboardAuthority;
     using prep =
-      stage === "restore" || stage === "cleanup"
+      stage === "restore" || stage === "cleanup" || stage === "replacement"
         ? vi
             .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
             .mockImplementationOnce(recover)
@@ -1631,6 +1634,30 @@ it.for([
       expect(
         (await readSessionQueuedInputPage(retained.target)).rows.map((row) => row.run_id),
       ).toEqual([later]);
+      if (stage === "replacement") {
+        await replaceSessionEntry(
+          { agentId: scope.agentId, storePath: scope.storePath, sessionKey: scope.sessionKey },
+          { sessionId: "next-session", updatedAt: Date.now() },
+        );
+        await blocked.resume();
+        expect(blocked.retryInBackground).toBe(false);
+        expect(delivered).toEqual([]);
+        expect(fault.finishes).toBe(1);
+        return;
+      }
+      if (stage === "restore" && outcome === "queued") {
+        using missing = vi
+          .spyOn(inputHistory, "readSessionPendingInput")
+          .mockResolvedValueOnce(undefined);
+        await expect(blocked.resume()).rejects.toThrow(/earlier message cancellation/);
+        expect(missing).toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: scope.sessionId }),
+          id,
+        );
+        expect(blocked.retryInBackground).toBe(true);
+        expect(delivered).toEqual([]);
+        expect(fault.finishes).toBe(1);
+      }
       const result = await Promise.allSettled([blocked.resume()]);
       if (outcome === "committed") {
         await fixture.finishDispatch();
