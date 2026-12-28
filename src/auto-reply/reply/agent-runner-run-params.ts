@@ -254,7 +254,6 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
 
 export function buildReplyRunStateParams(run: FollowupRun["run"]) {
   const sourceDelivery = run.scheduledAutomation?.sourceDelivery;
-  const event = run.internalEventExecution;
   return {
     sessionFile: run.sessionFile,
     workspaceDir: run.workspaceDir,
@@ -275,12 +274,12 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     ...(sourceDelivery
       ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
       : {}),
-    ...(event?.replyOnExit && event.privateParentCompletion ? { finalAnswerOnly: true } : {}),
+    ...(run.internalEventExecution?.replyOnExit ? { finalAnswerOnly: true } : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),
     clientCaps: run.clientCaps,
-    pinnedWidgetAuthoring: event?.pinnedWidgetAuthoring,
+    pinnedWidgetAuthoring: run.internalEventExecution?.pinnedWidgetAuthoring,
     bootstrapUserProfileId: run.bootstrapUserProfileId,
     sessionUserProfileId: run.sessionUserProfileId,
     gatewayUiCommandTarget: run.gatewayUiCommandTarget,

@@ -921,7 +921,7 @@ describe("session event target custody", () => {
       id: "telegram",
       config: { listAccountIds: () => [named] },
     });
-    using _loaded = vi
+    using loaded = vi
       .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
       .mockReturnValue(plugin);
     const target = await capturePrivateParent(env);
@@ -931,6 +931,7 @@ describe("session event target custody", () => {
     expect(await allowed()).toBe(true);
     setRuntimeConfigSnapshot({ ...config, channels: { telegram: { enabled: true } } });
     expect(await allowed()).toBe(false);
+    expect(loaded).toHaveBeenCalledWith("telegram");
   });
 
   it("keeps private ancestry across recovered exits but never inherits the report request", async ({
