@@ -2,6 +2,7 @@ import { fromMarkdown, type CompileContext, type Token } from "mdast-util-from-m
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { findFenceSpanAt, scanFenceSpans, type FenceScanState, type FenceSpan } from "./fences.js";
+import { markdownSourceColumn } from "./ir-source-spacing.js";
 import { findMarkdownLinkSourceSpans, isMarkdownLinkNode } from "./link-spans.js";
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
@@ -33,6 +34,7 @@ type NestedMarkdownSplitSpans = MarkdownSplitSpans & { codeBlocks: SourceSpan[] 
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
+const TAB_BEFORE_CLOSING_LINE_RE = /^ *\t[ \t]*(?=(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$))/;
 const INDENTED_OR_NESTED_FENCE_RE =
   /^(?:[ \t>]|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t]))+(?:`{3,}[^`\n]*$|~{3})/m;
 const JOINS_PRECEDING_PARAGRAPH_RE =
@@ -240,15 +242,21 @@ export function findListContinuationEdits(
     }
     const open = line.containers.filter(({ itemStart = start }) => itemStart >= start);
     if (open.length < line.containers.length) {
+      const prefix = open.map(({ text }) => text).join("");
       const edit = {
         start: Math.max(start, line.start),
         end: line.end,
         text:
-          open.map(({ text }) => text).join("") +
+          prefix +
           (line.continuesParagraph && line.start > start
             ? " ".repeat(line.ownIndent)
             : line.padding),
       };
+      const [tabs] = TAB_BEFORE_CLOSING_LINE_RE.exec(markdown.slice(line.end)) ?? [];
+      if (tabs && markdownSourceColumn(edit.text + tabs) - prefix.length < 4) {
+        edit.end += tabs.length;
+        edit.text = prefix + " ".repeat(measureIndent(markdown, line, edit.end));
+      }
       edits.push(edit);
       end += edit.end - edit.start - edit.text.length;
     }
@@ -310,8 +318,16 @@ export function findUnclosedCodeEnd(
   if (line?.start !== lineStart || lineStart === fence.start) {
     return fence.end;
   }
-  const code = " ".repeat(line.ownIndent) + markdown.slice(line.end, end);
-  return new RegExp(`^ {0,3}${fence.marker}+$`).test(code) ? undefined : fence.end;
+  const markerIndent = new RegExp(`^[ \\t]*(?=${fence.marker}+$)`);
+  const [indent] = markerIndent.exec(markdown.slice(line.end, end)) ?? [];
+  const closesCode =
+    indent !== undefined && measureIndent(markdown, line, line.end + indent.length) < 4;
+  return closesCode ? undefined : fence.end;
+}
+
+function measureIndent(markdown: string, line: ContainerLine, end: number): number {
+  const codeColumn = line.columns - line.ownIndent;
+  return markdownSourceColumn(markdown.slice(line.start, end)) - codeColumn;
 }
 
 function resolveOpenFenceEnd(

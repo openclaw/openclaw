@@ -28,7 +28,11 @@ import {
   type MarkdownIRWithMetadata,
 } from "./ir-metadata.js";
 import { sliceMarkdownIR, sliceMarkdownIRRanges } from "./ir-slice.js";
-import { computeNextMappedBlockStarts, sourceBlockNewlineCount } from "./ir-source-spacing.js";
+import {
+  computeNextMappedBlockStarts,
+  markdownSourceColumn,
+  sourceBlockNewlineCount,
+} from "./ir-source-spacing.js";
 import {
   copyMarkdownLinkSpan,
   createMarkdownLinkSpan,
@@ -740,14 +744,6 @@ function isFenceClosed(token: MarkdownToken): boolean {
   const payloadLines =
     (content.match(/\n/gu)?.length ?? 0) + (content && !content.endsWith("\n") ? 1 : 0);
   return sourceLines >= payloadLines + 2;
-}
-
-function markdownSourceColumn(text: string): number {
-  let column = 0;
-  for (const character of text) {
-    column += character === "\t" ? 4 - (column % 4) : 1;
-  }
-  return column;
 }
 
 function handleLinkClose(state: RenderState) {

@@ -21,3 +21,11 @@ export function sourceBlockNewlineCount(
   }
   return nextBlockStart === undefined ? 0 : Math.max(1, nextBlockStart - blockLineEnd + 1);
 }
+
+export function markdownSourceColumn(text: string): number {
+  let column = 0;
+  for (const character of text) {
+    column += character === "\t" ? 4 - (column % 4) : 1;
+  }
+  return column;
+}

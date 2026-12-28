@@ -214,6 +214,16 @@ describe("chunkMarkdownText", () => {
       ["- Run:\n", " ```md\n Example:\n\n    ```\n ```", " ```md\n Done\n ```\n- Done"],
     ],
     [
+      "a quote in a list with a tab before a fence marker in its code",
+      "- Run:\n\n  > ```md\n  > Example:\n  > \t```\n  > Done\n  > ```\n- Done",
+      ["- Run:\n", "> ```md\n> Example:\n>     ```\n> ```", "> ```md\n> Done\n> ```\n- Done"],
+    ],
+    [
+      "a list item with a tab before a fence marker in its code",
+      "10. Run:\n\n    ```md\n    Example:\n    \t```\n    Done, then go\n    ```\n11. Done",
+      ["10. Run:\n", "```md\nExample:\n\t```\n```", "```md\nDone, then go\n```\n\n11. Done"],
+    ],
+    [
       "a list item that ends without a closing fence",
       "10. First run this:\n\n    ```sh\n    echo go\n  Then check.",
       ["10. First run this:\n", "```sh\necho go\n```\n  Then check."],
@@ -575,6 +585,9 @@ describe("chunkMarkdownTextWithMode", () => {
     ["- Run:\n\n  ```sh\n  > ```\u00a0", ["- Run:", "```sh\n> ```\u00a0\n```"]],
     ["- Run:\n\n  ```sh\n      ```\u00a0", ["- Run:", "```sh\n    ```\u00a0\n```"]],
     ["- Run:\n\n   ```\n      ```\u00a0", ["- Run:", "```\n   ```\u00a0\n```"]],
+    ["- Run:\n\n  ```\n  go\n\t  ```\u00a0", ["- Run:", "```\ngo\n    ```\u00a0\n```"]],
+    ["- Run this:\n\n  ```\n  go\n\t```\u00a0", ["- Run this:", "```\ngo\n```"]],
+    ["- Run this:\n\n  ```\n  go\n  \t```\u00a0", ["- Run this:", "```\ngo\n```"]],
     ["- Run:\n\n  ```sh\n  go\u2028```\u00a0", ["- Run:", "```sh\ngo\u2028```\u00a0\n```"]],
     ["- Run this:\n\n  ```\n  \u00a0", ["- Run this:", "```\n\u00a0\n```"]],
   ])("keeps the end of the code in %j in newline mode", (text, expected) => {
