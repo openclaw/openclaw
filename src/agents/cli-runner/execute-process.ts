@@ -624,9 +624,7 @@ export async function executeCliProcess(params: {
             return;
           }
           promptSubmitted = true;
-          if (!inputSession) {
-            onLaunch?.();
-          }
+          onLaunch?.();
           params.events.signalModelCallStarted();
           params.onPromptSubmitted?.();
         };
@@ -668,7 +666,6 @@ export async function executeCliProcess(params: {
         let sessionExitTimer: ReturnType<typeof setTimeout> | undefined;
         let stoppedFinishedSession = false;
         if (inputSession) {
-          onLaunch?.();
           try {
             if (!managedRun.stdin) {
               throw new Error("The CLI process has no stdin for its input session.");

@@ -244,7 +244,13 @@ describe("Gemini CLI image turns", () => {
     ).toMatchObject([{ type: "result", status: "error" }]);
   });
 
-  it("leaves usage unknown when Gemini reports none", () => {
+  it.each([
+    { label: "no usage", result: { stopReason: "end_turn" } },
+    {
+      label: "zeroed usage",
+      result: { stopReason: "end_turn", usage: { inputTokens: 0, outputTokens: 0 } },
+    },
+  ])("leaves usage unknown when Gemini reports $label", ({ result: promptResult }) => {
     const turn = startImageTurn(baseArgs);
     turn.agent({ jsonrpc: "2.0", id: turn.lastRequest("initialize").id, result: {} });
     turn.agent({
@@ -255,7 +261,7 @@ describe("Gemini CLI image turns", () => {
     const [result] = turn.agent({
       jsonrpc: "2.0",
       id: turn.lastRequest("session/prompt").id,
-      result: { stopReason: "end_turn" },
+      result: promptResult,
     });
     expect(result).toMatchObject({ type: "result", status: "success" });
     expect(result).not.toHaveProperty("stats");

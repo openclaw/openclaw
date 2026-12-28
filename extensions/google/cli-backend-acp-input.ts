@@ -240,7 +240,11 @@ export function createGeminiAcpInputSession(input: {
     const usage = isRecord(result.usage) ? result.usage : undefined;
     const inputTokens = readTokenCount(usage?.inputTokens);
     const outputTokens = readTokenCount(usage?.outputTokens);
-    if (inputTokens === undefined || outputTokens === undefined) {
+    if (
+      inputTokens === undefined ||
+      outputTokens === undefined ||
+      (inputTokens === 0 && outputTokens === 0)
+    ) {
       return finish({ status: "success" });
     }
     const cached = Math.min(readTokenCount(usage?.cachedReadTokens) ?? 0, inputTokens);
