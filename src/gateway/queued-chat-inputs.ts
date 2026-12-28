@@ -374,39 +374,56 @@ export async function continueSessionQueuedInputs(
   let through = -1;
   let replayActive = false;
   let settlingStops = 0;
-  const cancellations = new Map<string, { settlement: Promise<void>; release?: () => void }>();
-  let stopped: { id: string; uncertain: boolean; release?: () => void } | undefined;
+  type Stop = { id: string; uncertain: boolean };
+  const cancellations = new Map<
+    string,
+    {
+      settlement: Promise<void>;
+      release: () => void;
+      failed?: Stop;
+    }
+  >();
   const cancelInput = async (row: SessionPendingInputRow) => {
     const withdrawn = await failQueuedInput(context, target, row, assertCurrent, "user-stop");
     if (withdrawn !== row.input_id) {
       throw new Error("Could not confirm cancellation of the recovering message.");
     }
   };
-  const settleCancellations = async (preparing?: string) => {
-    for (const [id, { settlement, release }] of cancellations) {
+  const settleCancellations = async (preparing?: string, retry = false) => {
+    let failure: { error: unknown } | undefined;
+    for (const [id, cancellation] of cancellations) {
       if (id === preparing) {
-        break;
+        continue;
+      }
+      try {
+        await cancellation.settlement;
+      } catch (error) {
+        cancellation.failed ??= { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+        if (!retry) {
+          failure ??= { error };
+          continue;
+        }
+        try {
+          await reconcileStop(cancellation.failed);
+        } catch (retryError) {
+          failure ??= { error: retryError };
+          continue;
+        }
       }
       cancellations.delete(id);
-      try {
-        await settlement;
-      } catch (error) {
-        stopped = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error), release };
-        if (!preparing) {
-          throw error;
-        }
-        return false;
-      }
-      release?.();
+      cancellation.release();
       assertCurrent();
     }
-    return true;
+    if (failure && !preparing) {
+      throw failure.error;
+    }
+    return !failure;
   };
   const pendingStop = (preparing?: string) =>
     cancellations.size > 0 && !(preparing && cancellations.has(preparing))
       ? settleCancellations(preparing)
       : undefined;
-  const reconcileStop = async (stop: NonNullable<typeof stopped>) => {
+  const reconcileStop = async (stop: Stop) => {
     const { id, uncertain } = stop;
     const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
     assertCurrent();
@@ -575,11 +592,7 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
-            cancelBeforeAdoption: () => {
-              const settlement = cancelInput(row);
-              cancellations.set(row.input_id, { settlement });
-              return settlement;
-            },
+            cancelBeforeAdoption: () => cancelInput(row),
             pendingStop: () => pendingStop(row.input_id),
             onCancellation: (settlement) => {
               if (!replayActive) {
@@ -653,7 +666,10 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
-      if (stopped) {
+      if (
+        cancellations.size > 0 &&
+        [...cancellations.values()].some((cancellation) => cancellation.failed)
+      ) {
         throw error;
       }
       if (cancellations.has(row.input_id)) {
@@ -763,10 +779,8 @@ export async function continueSessionQueuedInputs(
     replayActive = true;
     let failure: QueuedInputReplayFailure | undefined;
     try {
-      if (stopped) {
-        await reconcileStop(stopped);
-        stopped.release?.();
-        stopped = undefined;
+      if (cancellations.size > 0) {
+        await settleCancellations(undefined, true);
       }
       failure = await continuePage();
       while (cancellations.size > 0) {
@@ -792,10 +806,10 @@ export async function continueSessionQueuedInputs(
         return failure.retryScriptWake;
       },
       get retryInBackground() {
-        return stopped !== undefined || failure.retryScriptWake;
+        return cancellations.size > 0 || failure.retryScriptWake;
       },
       shouldRetry: (error) =>
-        (stopped !== undefined || failure.retryScriptWake) && failure.error === error,
+        (cancellations.size > 0 || failure.retryScriptWake) && failure.error === error,
       resume() {
         flight ??= run(async () => {
           if (settlingStops > 0) {

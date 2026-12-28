@@ -854,7 +854,10 @@ it.for(["stop", "remove", "refuse"] as const)(
     } finally {
       release.resolve();
       spy.mockRestore();
-      await replay;
+      const pending = await replay;
+      if (scenario === "refuse") {
+        await expectDefined(pending, "Stop refusal must defer recovery").resume();
+      }
       await fixture.finishDispatch();
     }
     const deferred = await replay;
@@ -914,7 +917,8 @@ it("releases a recovered input committed before Stop but published later", async
   } finally {
     release.resolve();
     spy.mockRestore();
-    await replay;
+    const pending = await replay;
+    await pending?.resume();
     await fixture.finishDispatch();
     registered = observe.mock.calls.some(([owner]) => owner.inputId === retained.queuedInputIds[0]);
     observe.mockRestore();
@@ -997,7 +1001,9 @@ it.for(["slash", "refusal"] as const)(
     } finally {
       release.resolve();
       await replay;
-      await fixture.finishDispatch();
+      if (scenario === "slash") {
+        await fixture.finishDispatch();
+      }
     }
     if (scenario === "refusal") {
       expect(dispatch.mock.settledResults[0]?.type).toBe("fulfilled");
@@ -1520,101 +1526,178 @@ it.for([
   },
 );
 
-it("holds the mailbox while replay prepares another input", async ({ signal }) => {
-  const created = await createFixture();
-  await using fixture = created.fixture;
-  const { scope, context } = fixture;
-  const runId = fixture.params.idempotencyKey;
-  expectStarted(await fixture.send());
-  expectStarted(
-    await fixture.send(
-      undefined,
-      {},
-      { ...fixture.params, idempotencyKey: "later-replay", message: "Afterward" },
-    ),
-  );
-  const retained = await retireOriginalInputs(fixture);
-  const active = holdActiveReply(scope);
-  const delivered: string[] = [];
-  const queued = prepareRecoveredDispatch(fixture, true, delivered);
-  const entered = createTestCheckpoint();
-  const release = createDeferred();
-  const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
-  using prep = vi
-    .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
-    .mockImplementationOnce(recover)
-    .mockImplementationOnce(async (p) => {
+it.for(["restore", "before adoption", "younger failure", "two Stops"] as const)(
+  "holds the mailbox during replay: %s",
+  async (stage, { signal }) => {
+    const early = stage === "before adoption";
+    const both = stage === "two Stops";
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    const { scope, context } = fixture;
+    const runId = fixture.params.idempotencyKey;
+    expectStarted(await fixture.send());
+    expectStarted(
+      await fixture.send(
+        undefined,
+        {},
+        { ...fixture.params, idempotencyKey: "later-replay", message: "Afterward" },
+      ),
+    );
+    const retained = await retireOriginalInputs(fixture);
+    const active = holdActiveReply(scope);
+    const delivered: string[] = [];
+    const queued = prepareRecoveredDispatch(fixture, !early, delivered);
+    const entered = createTestCheckpoint();
+    const release = createDeferred();
+    const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
+    const prepare = attachments.prepareChatSendAttachments;
+    const dashboard = dashboardAuthority.createChatSendDashboardAuthority;
+    const hold = async () => {
       entered.resolve();
       await release.promise;
-      return recover(p);
+    };
+    using prep = early
+      ? vi.spyOn(attachments, "prepareChatSendAttachments").mockImplementationOnce(async (p) => {
+          await hold();
+          return prepare(p);
+        })
+      : both
+        ? vi
+            .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
+            .mockImplementationOnce(dashboard)
+            .mockImplementationOnce(async (p) => {
+              await hold();
+              return dashboard(p);
+            })
+        : vi
+            .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+            .mockImplementationOnce(recover)
+            .mockImplementationOnce(async (p) => {
+              await hold();
+              if (stage === "younger failure") {
+                throw new Error("Later input rejected");
+              }
+              return recover(p);
+            });
+    const writing = createTestCheckpoint();
+    const refused = createDeferred();
+    const attempts: string[] = [];
+    let unavailable = true;
+    using _ = interceptPendingInputWorker((worker) => ({
+      execute: async (command, options) => {
+        if (
+          unavailable &&
+          command.type === "session.pendingInputs.mutate" &&
+          isRecord(command.input) &&
+          command.input.kind === "finish"
+        ) {
+          attempts.push(String(command.input.runId));
+          if (both && command.input.runId === runId) {
+            writing.resolve();
+            await refused.promise;
+          }
+          throw new Error("write unavailable");
+        }
+        return worker.execute(command, options);
+      },
+    }));
+    const next = new AbortController();
+    let claim: SessionControllerMailboxClaim | undefined;
+    const lifetime = new AbortController();
+    const replay = continueSessionQueuedInputs(context, retained.target, {
+      ...retained,
+      signal: lifetime.signal,
     });
-  const next = new AbortController();
-  let claim: SessionControllerMailboxClaim | undefined;
-  const lifetime = new AbortController();
-  const replay = continueSessionQueuedInputs(context, retained.target, {
-    ...retained,
-    signal: lifetime.signal,
-  });
-  try {
-    await entered.waitBefore(replay, "No later admission", signal);
-    await queued.waitBefore(replay, "No first input", signal);
-    const source = expectDefined(rpcSourceTesting.get(runId), "Missing first source");
-    expect(isRpcSourceWaitingForTurn(source)).toBe(true);
-    const start = vi.fn((owned: SessionControllerMailboxClaim) => {
-      claim = owned;
-    });
-    const task = submitSessionControllerTask(scope.sessionKey, {
-      target: source.input.target,
-      signal: next.signal,
-      start,
-    });
-    void task.catch(() => {});
-    const respond = vi.fn<RespondFn>();
-    {
-      using _ = refusePendingInputCommit({
-        operation: "finish",
-        runId,
-        sessionId: scope.sessionId,
-        message: "write unavailable",
+    try {
+      await entered.waitBefore(replay, "No later admission", signal);
+      if (!early) {
+        await queued.waitBefore(replay, "No first input", signal);
+      }
+      const source = expectDefined(rpcSourceTesting.get(runId), "Missing first source");
+      expect(isRpcSourceWaitingForTurn(source)).toBe(true);
+      const start = vi.fn((owned: SessionControllerMailboxClaim) => {
+        claim = owned;
       });
-      await expect(stopRecoveringInput(fixture, respond, "stop-while-restoring")).rejects.toThrow(
-        "write unavailable",
-      );
+      const task = submitSessionControllerTask(scope.sessionKey, {
+        target: source.input.target,
+        signal: next.signal,
+        start,
+      });
+      void task.catch(() => {});
+      const respond = vi.fn<RespondFn>();
+      const first = stopRecoveringInput(fixture, respond, "stop-while-restoring");
+      void first.catch(() => {});
+      if (both) {
+        await writing.waitBefore(first, "No older cancellation", signal);
+        const other = expectDefined(rpcSourceTesting.get("later-replay"), "Missing later source");
+        const cancelling = createTestCheckpoint();
+        other.input.abortSignal.addEventListener("abort", () => cancelling.resolve(), {
+          once: true,
+        });
+        release.resolve();
+        const params = { sessionKey: scope.sessionKey, runId: "later-replay", userInitiated: true };
+        const second = handleChatAbortRequest({
+          params,
+          req: { type: "req", id: "stop-later", method: "chat.abort", params },
+          client: fixture.client,
+          context,
+          respond,
+          isWebchatConnect: () => true,
+        });
+        void second.catch(() => {});
+        await cancelling.waitBefore(second, "Later input was not stopped", signal);
+        refused.resolve();
+        await expect(second).rejects.toThrow("write unavailable");
+      }
+      await expect(first).rejects.toThrow("write unavailable");
       expect(respond).not.toHaveBeenCalled();
+      active.complete();
+      const rows = await listSessionPendingInputs(scope);
+      expect(rows.items.map((row) => row.state)).toEqual(["queued", "queued"]);
+      expect(prep).toHaveBeenCalledTimes(early ? 1 : 2);
+      expect(start).not.toHaveBeenCalled();
+      expect(delivered).toEqual([]);
+      release.resolve();
+      const blocked = expectDefined(await replay, "missing deferred stop");
+      expect(start).not.toHaveBeenCalled();
+      expect(blocked.retryInBackground).toBe(true);
+      expect(attempts).toEqual(
+        both || stage === "younger failure" ? [runId, "later-replay"] : [runId],
+      );
+      unavailable = false;
+      const resumed = blocked.resume();
+      if (both) {
+        await resumed;
+        expect((await listSessionPendingInputs(scope)).items).toMatchObject([
+          { runId, state: "cancelled", endCause: "user-stop" },
+          { runId: "later-replay", state: "cancelled", endCause: "user-stop" },
+        ]);
+      }
+      await withinTest(task, signal);
+      expect(start).toHaveBeenCalledOnce();
+      expect(
+        (await listSessionPendingInputs(scope)).items.find((r) => r.runId === runId),
+      ).toMatchObject({ state: "cancelled", endCause: "user-stop" });
+      releaseSessionControllerClaim(expectDefined(claim, "missing claim"));
+      claim = undefined;
+      await resumed;
+      await fixture.finishDispatch();
+      expect(delivered).toEqual(both ? [] : ["later-replay"]);
+    } finally {
+      refused.resolve();
+      lifetime.abort();
+      next.abort();
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+      }
+      release.resolve();
+      active.complete();
+      clearFollowupQueue(scope.sessionKey, "reset");
+      await Promise.allSettled([replay]);
+      await fixture.finishDispatch();
     }
-    active.complete();
-    const rows = await listSessionPendingInputs(scope);
-    expect(rows.items.map((row) => row.state)).toEqual(["queued", "queued"]);
-    expect(prep).toHaveBeenCalledTimes(2);
-    expect(start).not.toHaveBeenCalled();
-    expect(delivered).toEqual([]);
-    release.resolve();
-    const blocked = expectDefined(await replay, "missing deferred stop");
-    expect(start).not.toHaveBeenCalled();
-    const resumed = blocked.resume();
-    await withinTest(task, signal);
-    expect(start).toHaveBeenCalledOnce();
-    expect(
-      (await listSessionPendingInputs(scope)).items.find((r) => r.runId === runId),
-    ).toMatchObject({ state: "cancelled", endCause: "user-stop" });
-    releaseSessionControllerClaim(expectDefined(claim, "missing claim"));
-    claim = undefined;
-    await resumed;
-    await fixture.finishDispatch();
-    expect(delivered).toEqual(["later-replay"]);
-  } finally {
-    lifetime.abort();
-    next.abort();
-    if (claim) {
-      releaseSessionControllerClaim(claim);
-    }
-    release.resolve();
-    active.complete();
-    clearFollowupQueue(scope.sessionKey, "reset");
-    await Promise.allSettled([replay]);
-    await fixture.finishDispatch();
-  }
-});
+  },
+);
 
 it.for(["worker exit", "deferred worker exit", "queued", "committed"] as const)(
   "keeps the next turn behind a failed Stop while replay is idle: %s",
