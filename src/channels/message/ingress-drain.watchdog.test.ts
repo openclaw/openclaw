@@ -119,11 +119,13 @@ describe("channel ingress drain watchdog", () => {
         const run = createQueueTestRun({ prompt: "late admission" });
         run.turnAdoptionLifecycle =
           bindIngressLifecycleToReplyOptions(source).turnAdoptionLifecycle;
-        const pending = admitFollowupRunLifecycle(run, "dispatch");
+        const abort = vi.fn(() => true);
+        const pending = admitFollowupRunLifecycle(run, { abort });
         const lost = { name: "IngressAdoptionLostError", code: "guillotined" };
         try {
           await expect(pending).rejects.toSatisfy(isIngressAdoptionLostError);
           await expect(pending).rejects.toMatchObject(lost);
+          expect(abort).not.toHaveBeenCalled();
         } finally {
           completeFollowupRunLifecycle(run);
           const input = expectDefined(run.controllerInput, "late reply source");

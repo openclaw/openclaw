@@ -88,7 +88,7 @@ export function createFollowupTurnTestTurn(
 
 export async function executeQueuedFollowupTurnForTest(
   queued: FollowupRun,
-  params: { runId: string; opts?: InternalGetReplyOptions; admit: boolean },
+  params: { runId: string; opts?: InternalGetReplyOptions; admit: boolean | "runner" },
 ) {
   let turn = createFollowupTurnTestTurn({
     runId: params.runId,
@@ -131,6 +131,10 @@ export async function executeQueuedFollowupTurnForTest(
         .spyOn(configuredOwners, "prepareConfiguredCommandOwnerAuthority")
         .mockResolvedValue(undefined);
       try {
+        if (params.admit === "runner") {
+          const { createFollowupRunner } = await import("./followup-runner.js");
+          return await createFollowupRunner(defaults)(queued);
+        }
         const admission = await prepareReplyAgentTurn({ queued, defaults });
         assert(admission.kind === "admitted", "Expected queued owner admission");
         turn = admission.turn;

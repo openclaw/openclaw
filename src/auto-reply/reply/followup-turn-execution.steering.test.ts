@@ -2,7 +2,10 @@ import path from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import * as sandboxRuntime from "../../agents/sandbox/runtime-status.js";
-import { bindIngressLifecycleToReplyOptions } from "../../channels/message/ingress-drain-lifecycle.js";
+import {
+  bindIngressLifecycleToReplyOptions,
+  type ChannelIngressDispatchLifecycle,
+} from "../../channels/message/ingress-drain-lifecycle.js";
 import { createChannelIngressDrain } from "../../channels/message/ingress-drain.js";
 import {
   createTestIngressQueue,
@@ -16,6 +19,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { createChatSendMessageInjectionStarter } from "../../gateway/server-methods/chat-send-message-injection.js";
 import { createRpcSourceForTest } from "../../gateway/test-helpers.rpc-source.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { fanInChannelIngressLifecycles } from "../../plugin-sdk/channel-ingress-runtime.js";
 import type { ReplyToolAuthorityOverlay } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.identity.js";
 import {
@@ -326,6 +330,81 @@ describe("queued turn steering", () => {
 });
 
 describe("queued ingress cancellation", () => {
+  it("cancels a queued batch without a failure reply when its first completion retry stops", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      const q = createQueueCase({ mode: "followup", debounceMs: 0 });
+      const watch = new AbortController();
+      const claims: ChannelIngressDispatchLifecycle[] = [];
+      const drain = createChannelIngressDrain({
+        queue,
+        abortSignal: watch.signal,
+        dispatchClaimedEvent: (_event, lifecycle) => {
+          claims.push(lifecycle);
+          return { kind: "deferred" };
+        },
+        onLog: (message) => {
+          if (message.includes("completion retry 1 scheduled")) {
+            watch.abort();
+          }
+        },
+      });
+      const deliver = vi.fn(async () => {});
+      const onQueuedFollowupSettled = vi.fn();
+      const source = createTurn().queued;
+      source.run.sessionKey = q.key;
+      source.run.sessionId = q.key;
+      source.queuedFollowupReplyDisposition = { kind: "deliver", deliver };
+      using writes = vi
+        .spyOn(queue, "complete")
+        .mockRejectedValueOnce(new Error("write interrupted"));
+      try {
+        for (const id of ["first", "second"]) {
+          await queue.enqueue(id, { text: id }, { laneKey: id });
+        }
+        await drain.drainOnce();
+        await drain.waitForIdle();
+        expect(claims).toHaveLength(2);
+        const { lifecycle } = fanInChannelIngressLifecycles(claims);
+        assert(lifecycle);
+        source.abortSignal = lifecycle.abortSignal;
+        source.turnAdoptionLifecycle =
+          bindIngressLifecycleToReplyOptions(lifecycle).turnAdoptionLifecycle;
+        expect(q.add(source)).toBe(true);
+        assert(source.controllerInput);
+        const settled = source.controllerInput.settlement.promise;
+        q.start(async (queued) => {
+          await executeQueuedFollowupTurnForTest(queued, {
+            runId: "queued-batch",
+            admit: "runner",
+            opts: { onQueuedFollowupSettled },
+          });
+        });
+        await expect(settled).rejects.toThrow("ingress drain stopped during claim write");
+        expect(writes).toHaveBeenCalledOnce();
+        expect(watch.signal.aborted).toBe(true);
+        expect(lifecycle.abortSignal.aborted).toBe(false);
+        expect(onQueuedFollowupSettled).toHaveBeenCalledExactlyOnceWith("aborted", false);
+        expect(deliver).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            payloads: [],
+            completion: expect.objectContaining({ kind: "aborted" }),
+          }),
+        );
+        expect(state.execute).not.toHaveBeenCalled();
+        expect(await queue.listClaims()).toEqual([]);
+        const pending = await queue.listPending({ limit: "all" });
+        expect(pending.map(({ id }) => id).toSorted()).toEqual(["first", "second"]);
+        expect(pending.every((row) => row.attempts === 0 && !row.lastError)).toBe(true);
+      } finally {
+        watch.abort();
+        clearFollowupQueue(q.key, "reset");
+        await Promise.allSettled([source.controllerInput?.settlement.promise]);
+        drain.dispose();
+      }
+    });
+  });
+
   it.each(["watch", "user"])(
     "settles queued input when the %s stops before dispatch",
     async (stop) => {

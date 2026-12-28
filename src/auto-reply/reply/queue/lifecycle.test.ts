@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { IngressDispatchStoppedError } from "../../../channels/message/ingress-drain-state.js";
 import { captureSessionControllerSourceSettlement as settleSource } from "../../../sessions/session-controller.mailbox.js";
+import { createTestReplyOperation } from "../reply-run-registry.test-helpers.js";
 import {
   admitFollowupRunLifecycle as admit,
   completeFollowupRunLifecycle as complete,
@@ -53,17 +55,49 @@ it.each([false, true])(
     if (enqueued) {
       expect(markEnqueued(cancelled)).toBe(true);
     }
-    const pending = admit(cancelled, "dispatch");
+    const abort = vi.fn(() => true);
+    const pending = admit(cancelled, { abort });
     const reason = new Error("watch stopped");
     watch.abort(reason);
     try {
       await expect(pending).rejects.toBe(reason);
+      expect(abort).not.toHaveBeenCalled();
     } finally {
       complete(cancelled);
     }
     await expect(queue.settle(cancelled)).rejects.toBe(reason);
     expect(onAdopted).not.toHaveBeenCalled();
     expect(onAbandoned).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([false, true])(
+  "cancels joined dispatch only for an ingress stop (stopped=%s)",
+  async (stopped) => {
+    const input = queue.source("joined");
+    const refusal = new IngressDispatchStoppedError("watch stopped");
+    const failure = stopped ? refusal : new Error("write failed", { cause: refusal });
+    const onAdopted = vi.fn(async () => {
+      throw failure;
+    });
+    input.turnAdoptionLifecycle = { onAdopted };
+    const first = createTestReplyOperation({ sessionKey: "agent:main:joined-admission" });
+    onTestFinished(() => first.complete());
+    const joined = { abort: vi.fn(() => true) };
+    const outcomes = await Promise.allSettled([admit(input, first), admit(input, joined)]);
+    complete(input);
+    await expect(queue.settle(input)).rejects.toBe(failure);
+    expect(outcomes).toEqual(
+      Array.from({ length: 2 }, () => ({ status: "rejected", reason: failure })),
+    );
+    expect(onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
+    expect(first.result?.kind).toBe(stopped ? "aborted" : undefined);
+    if (stopped) {
+      expect(first.abortSignal.reason).toBe(refusal);
+      expect(joined.abort).toHaveBeenCalledExactlyOnceWith(refusal);
+    } else {
+      expect(joined.abort).not.toHaveBeenCalled();
+    }
   },
 );
 
@@ -89,15 +123,17 @@ it.each([false, true])(
       expect(markEnqueued(run)).toBe(true);
     }
     await expect(admit(run)).rejects.toThrow(failure);
-    const retry = admit(run, "dispatch");
+    const dispatch = { abort: vi.fn(() => true) };
+    const retry = admit(run, dispatch);
     await release.entered;
     watch.abort();
-    const concurrent = admit(run, "dispatch");
+    const concurrent = admit(run, dispatch);
     expect(onAdopted.mock.calls).toEqual([[], [{ beforeDispatch: true }]]);
     release.resolve();
     await Promise.all([retry, concurrent]);
-    await admit(run, "dispatch");
+    await admit(run, dispatch);
     expect(onAdopted).toHaveBeenCalledTimes(2);
+    expect(dispatch.abort).not.toHaveBeenCalled();
   },
 );
 
