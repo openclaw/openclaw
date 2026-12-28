@@ -316,7 +316,7 @@ export function detectChangedScope(changedPaths, workflowEventName = "") {
 
     if (
       IOS_BUILD_RE.test(path) ||
-      path === "scripts/ci-xcodebuild.py" ||
+      path === "scripts/ci-xcodebuild.mjs" ||
       isAppleBuildInput ||
       hasNativeProtocolInput
     ) {
