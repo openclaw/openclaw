@@ -8,6 +8,7 @@ import {
   CronJobConfigRevisionConflictError,
   resolveCronJobConfigRevision,
 } from "../../cron/config-revision.js";
+import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
@@ -176,7 +177,11 @@ export function cronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
     job.schedule.kind === "stream" ||
     job.schedule.kind === "on-exit" ||
     job.toolsAllowProvenance?.channelRequester ||
-    job.scheduledToolPolicy?.mode !== "account" ||
+    resolveCronScheduledToolPolicy({
+      toolsAllow: job.payload.toolsAllow,
+      scheduledToolPolicy: job.scheduledToolPolicy,
+      owner: job.owner,
+    })?.mode !== "account" ||
     (job.payload.kind === "agentTurn" &&
       [job.payload.model, ...(job.payload.fallbacks ?? [])].some(
         (ref) => ref && splitTrailingAuthProfile(ref).profile,
@@ -199,7 +204,11 @@ export function assertCronOwnerRecovery(human: HumanCronAccess, job: CronStoredJ
       "Only the signed-in personal owner can recover an eligible automation from Automations.",
     );
   }
-  if (job.state.runningAtMs !== undefined || job.state.runningReceiptId !== undefined) {
+  if (
+    job.state.queuedAtMs !== undefined ||
+    job.state.runningAtMs !== undefined ||
+    job.state.runningReceiptId !== undefined
+  ) {
     throw new TypeError("Wait for this automation to finish before changing its account.");
   }
 }

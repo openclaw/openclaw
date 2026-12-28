@@ -28,6 +28,7 @@ import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { holdNextCronCreatorRead } from "../../cron/creator-channel.test-support.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import { cronJobDefinitionFromReadView, cronJobReadView } from "../../cron/job-read-view.js";
+import { transferredCronAuthContext } from "../../cron/owner-transfer-account.js";
 import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
@@ -3150,6 +3151,10 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
         localOperator: true,
         openclawIdPrincipal: undefined,
       };
+      if (script) {
+        prior.sessionTarget = "main";
+        prior.delivery = { mode: "none", bestEffort: true };
+      }
       prior.operatorSource = {
         executionRevision: resolveCronOperatorExecutionRevision(prior),
         source: { kind: "gateway", version: 1, agentId: "main", sourceRunId: "legacy", snapshot },
@@ -3171,6 +3176,15 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
       };
       if (!script) {
         const viewer = captureHumanCronAccess(client);
+        expect(() =>
+          assertCronOwnerRecovery(viewer, { ...before, state: { ...before.state, queuedAtMs: 1 } }),
+        ).toThrow(/finish/);
+        expect(() =>
+          assertCronOwnerRecovery(viewer, {
+            ...before,
+            owner: { agentId: "main", sessionKey: "agent:main:other", accountId: "default" },
+          }),
+        ).toThrow(/personal owner/);
         expect(() =>
           assertCronOwnerRecovery(viewer, {
             ...before,
@@ -3199,7 +3213,8 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
         await expect(
           rpc(client, { ...request, expectedConfigRevision: "sha256:" + "a".repeat(43) }),
         ).rejects.toThrow(/changed|revision|matches/i);
-        await expect(rpc(admin, request)).rejects.toThrow();
+        await expect(rpc(profileWriter("unrelated"), request)).rejects.toThrow(/not found/i);
+        await expect(rpc(admin, request)).rejects.toThrow(/personal owner/);
         await expect(
           rpc(
             {
@@ -3220,6 +3235,7 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
       await rpc(client, request);
       const after = await get();
       expect(after.operatorSource?.source.snapshot.profileId).toBe(owner);
+      expect(transferredCronAuthContext(after, undefined, undefined, undefined)).toBeUndefined();
       expect({
         ...after,
         operatorSource: before.operatorSource,

@@ -208,6 +208,19 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondCronJobNotFound(respond, jobId);
       return;
     }
+    const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
+    const singleField = Object.keys(normalizedPatch).length === 1;
+    const acceptingOwner =
+      candidate.expectedConfigRevision &&
+      singleField &&
+      patch.ownerProfileId &&
+      patch.ownerProfileId === human.transferRecipient(currentJob)
+        ? patch.ownerProfileId
+        : undefined;
+    if (!human.canManage(currentJob, acceptingOwner)) {
+      respondCronJobNotFound(respond, jobId);
+      return;
+    }
     const recoverAccount = candidate.executionAccount === "self";
     if (recoverAccount) {
       try {
@@ -225,19 +238,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         respondUpdateError(err);
         return;
       }
-    }
-    const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
-    const singleField = Object.keys(normalizedPatch).length === 1;
-    const acceptingOwner =
-      candidate.expectedConfigRevision &&
-      singleField &&
-      patch.ownerProfileId &&
-      patch.ownerProfileId === human.transferRecipient(currentJob)
-        ? patch.ownerProfileId
-        : undefined;
-    if (!human.canManage(currentJob, acceptingOwner)) {
-      respondCronJobNotFound(respond, jobId);
-      return;
     }
     if (currentJob.openClawIdSuspension) {
       respondInvalidCronParams(

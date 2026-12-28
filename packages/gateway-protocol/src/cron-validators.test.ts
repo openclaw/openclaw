@@ -132,6 +132,7 @@ describe("cron protocol validators", () => {
     const nested = CronDeclarativeAddResultSchema.properties.job;
     expect(CronJobSchema.properties).toEqual({
       ...nested.properties,
+      recoverExecutionAccount: CronJobSchema.properties.recoverExecutionAccount,
       canAcceptTransfer: CronJobSchema.properties.canAcceptTransfer,
       transferBlockedBySuspension: CronJobSchema.properties.transferBlockedBySuspension,
     });
@@ -143,6 +144,8 @@ describe("cron protocol validators", () => {
       false,
     );
     for (const field of [
+      { recoverExecutionAccount: "available" },
+      { recoverExecutionAccount: "access-program" },
       { canAcceptTransfer: true },
       { canAcceptTransfer: false },
       { transferBlockedBySuspension: true },

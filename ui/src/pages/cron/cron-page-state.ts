@@ -813,10 +813,24 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       if (!scope || !canManageJob(job) || job !== cron.cronEditingJob) {
         return;
       }
+      if (cron.cronFormEdited || cron.cronTransferConflict) {
+        cron.cronNotice = t("cron.form.recoverDraft");
+        return;
+      }
+      const tools = "toolsAllow" in job.payload ? job.payload.toolsAllow : undefined;
       const confirmed = await showConfirmDialog({
+        details: t("cron.form.recoverTools", {
+          tools:
+            !tools || tools.includes("*")
+              ? t("cron.form.recoverAllTools")
+              : tools.join(", ") || t("cron.form.recoverNoTools"),
+        }),
         title: t("cron.form.recoverTitle", { name: job.displayName ?? job.name }),
         message: t("cron.form.recoverMessage"),
         confirmLabel: t("cron.form.recoverAccount"),
+      }).catch((error: unknown) => {
+        presentation.reportError(view, error);
+        return false;
       });
       if (
         confirmed &&

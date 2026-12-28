@@ -488,7 +488,7 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    if (!keepEventDelivery) {
+    if (!keepEventDelivery && Object.keys(patch).length > 0) {
       const failureDestination = job.delivery?.failureDestination;
       job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
     }

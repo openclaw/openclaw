@@ -203,15 +203,19 @@ const enCron = {
       transferSuspended:
         "Transfer to {name} pending. This automation needs reauthorization before the transfer can be accepted or canceled.",
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
-      recoverTitle: "Use your account for {name}?",
+      recoverTitle: "Use your Gateway account for {name}?",
       recoverMessage:
-        "Review the saved instructions and tools first. Future runs will use your signed-in account instead of the shared Gateway account. The schedule, conversation, tool limits and saved progress stay the same. This won’t start a run.",
+        "Check the instructions and tools before you confirm. Future runs will use your Gateway permissions. Model accounts, tool limits, schedule, conversation and progress stay unchanged. This won’t start a run.",
       recoverAccount: "Use my account",
+      recoverTools: "Saved tool limits: {tools}",
+      recoverAllTools: "All tools allowed by the existing policy",
+      recoverNoTools: "No tools",
+      recoverDraft: "Save or discard your draft before changing the execution account.",
       sharedExecution:
-        "This automation runs with the shared Gateway account. Use your account to edit what it runs.",
+        "This automation uses the shared Gateway sign-in. Switch to your Gateway permissions for future runs.",
       separateAccess:
         "This automation has separate access-program permissions. Review them before changing accounts.",
-      recoveredAccount: "Future runs will use your account.",
+      recoveredAccount: "Future runs will use your Gateway permissions.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
