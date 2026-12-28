@@ -241,6 +241,24 @@ describe("findCutPoint", () => {
     expect(findCutPoint(entries, 0, entries.length, 100).firstKeptEntryIndex).toBe(1);
   });
 
+  it("moves the cutoff only for a complete group of overlapping calls", () => {
+    const cut = (...results: AgentMessage[]) => {
+      const entries = [
+        userText("Read both reports.", 1),
+        callingAssistant("bash", "call-1"),
+        callingAssistant("read", "call-2"),
+        ...results,
+        assistantText("Done.", 6),
+      ].map(messageEntry);
+      const budget = { maxTokens: 1_000, reserveTokens: 0, estimateTokens };
+      return findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex;
+    };
+    const first = toolResultText("report ".repeat(100), 4);
+    const second = toolResult("details ".repeat(100), { toolCallId: "call-2", timestamp: 5 });
+    expect.soft(cut(first, second)).toBe(1);
+    expect.soft(cut(first)).toBe(4);
+  });
+
   it("preserves the pending suffix before a foreground budget exists", () => {
     const pending = messageEntry(userText("first admitted input", 3), 2);
     const entries = [

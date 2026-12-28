@@ -188,8 +188,9 @@ function createToolPairCutResolver(
   entryIndexes: number[],
   boundary: number | undefined,
 ) {
-  const ranges: Array<{ start: number; end: number }> = [];
-  let completeStart: number | undefined;
+  type Range = { start: number; end: number; complete: boolean };
+  const ranges: Range[] = [];
+  let boundaryGroup: Range | undefined;
   const entryIndexAt = (messageIndex: number): number => {
     const entryIndex = entryIndexes[messageIndex];
     if (entryIndex === undefined) {
@@ -199,27 +200,22 @@ function createToolPairCutResolver(
   };
   for (const frame of classifyToolPairingFacts(messages)) {
     const start = entryIndexAt(frame.startIndex);
-    let end = start;
-    for (const occurrence of frame.occurrences) {
-      if (occurrence.result) {
-        const index = entryIndexAt(occurrence.result.index);
-        if (
-          index === boundary &&
-          frame.occurrences.every((call) => call.result && !call.result.synthetic)
-        ) {
-          completeStart = start;
-        }
-        end = Math.max(end, index);
+    let group = ranges.at(-1);
+    if (!group || start > group.end) {
+      group = { start, end: start, complete: true };
+      ranges.push(group);
+    }
+    for (const { result } of frame.occurrences) {
+      if (!result || result.synthetic) {
+        group.complete = false;
       }
-    }
-    if (end === start) {
-      continue;
-    }
-    const previous = ranges.at(-1);
-    if (previous && start <= previous.end) {
-      previous.end = Math.max(previous.end, end);
-    } else {
-      ranges.push({ start, end });
+      if (result) {
+        const index = entryIndexAt(result.index);
+        group.end = Math.max(group.end, index);
+        if (index === boundary) {
+          boundaryGroup = group;
+        }
+      }
     }
   }
 
@@ -241,7 +237,10 @@ function createToolPairCutResolver(
     const range = ranges[low - 1];
     return range && index <= range.end ? range.start : index;
   };
-  return { resolveCutPoint, completeStart };
+  return {
+    resolveCutPoint,
+    completeStart: boundaryGroup?.complete ? boundaryGroup.start : undefined,
+  };
 }
 
 function adjacentMetadata(entry: CompactionCutEntryFact | undefined) {
@@ -366,12 +365,7 @@ export function findCutPointFromFacts(
   );
   lastAllowedCut = resolveCutPoint(lastAllowedCut);
   cutIndex = Math.min(resolveCutPoint(cutIndex), lastAllowedCut);
-  if (
-    completeStart !== undefined &&
-    completeStart > firstMessage &&
-    completeStart < cutIndex &&
-    resolveCutPoint(completeStart) === completeStart
-  ) {
+  if (completeStart !== undefined && completeStart > firstMessage && completeStart < cutIndex) {
     let start = completeStart;
     while (start > startIndex && adjacentMetadata(entries[start - 1])) {
       start--;
