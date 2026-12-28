@@ -15,7 +15,7 @@ import {
 } from "../chat-thread-run-identity.ts";
 import { persistedSteerTargetRunId } from "../stream-causal-boundary.ts";
 import {
-  readLiveTerminalDisposition,
+  assistantMessageIsInterrupted,
   readLiveTerminalRevision,
   readLiveTerminalRunId,
 } from "../terminal-message-identity.ts";
@@ -53,10 +53,7 @@ function terminalOutcome(message: unknown): "successful" | "settled" | null {
   ) {
     return null;
   }
-  const failed =
-    readLiveTerminalDisposition(message) !== null ||
-    asNullableRecord(record.openclawAbort)?.aborted === true ||
-    ["aborted", "cancelled", "canceled", "timeout", "timed_out", "error"].includes(stopReason);
+  const failed = assistantMessageIsInterrupted(message) || stopReason === "error";
   if (
     metadata?.runTerminal === true ||
     readLiveTerminalRunId(message) !== null ||

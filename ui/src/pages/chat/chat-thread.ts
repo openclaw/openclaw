@@ -27,7 +27,11 @@ import type { SystemEventRenderItem } from "./chat-system-event-grouping.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import { collectOwnedCanvasPreviews, stripOwnedCanvasShortcodes } from "./chat-thread-canvas.ts";
 import type { ChatItemsFacts } from "./chat-thread-facts.ts";
-import { sameChatItemsStructuralInput, sameEntries } from "./chat-thread-input-match.ts";
+import {
+  sameChatItemsStructuralInput,
+  sameEntries,
+  sameFields,
+} from "./chat-thread-input-match.ts";
 import type { ChatInputOrderState } from "./chat-thread-inputs.ts";
 import { sanitizeStreamText } from "./chat-thread-items.ts";
 import type { PrependFacts } from "./chat-thread-prepend.ts";
@@ -182,14 +186,6 @@ const CHAT_ITEM_FIELDS = {
   question: ["questionId", "startedAt"],
   senderSession: ["sessionKey", "agentId", "label"],
 } as const;
-
-function sameFields<T extends object>(
-  previous: T | null | undefined,
-  next: T | null | undefined,
-  fields: readonly (keyof T)[],
-): boolean {
-  return fields.every((field) => previous?.[field] === next?.[field]);
-}
 
 function sameChatItem(previous: RenderChatItem, next: RenderChatItem): boolean {
   if (previous.kind !== next.kind || previous.key !== next.key) {
