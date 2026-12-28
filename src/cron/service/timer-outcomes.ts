@@ -24,6 +24,7 @@ import type {
 import {
   finalizeAutomationChecks,
   finalizeCronFailureNotifications,
+  hasPendingFailureAlert,
   resolveFailureIncident,
   resolveFailureAlert,
 } from "./failure-alerts.js";
@@ -195,14 +196,6 @@ export function applyJobResult(
       deliveryState.status,
       deliveryState.deliverySuppressionReason,
     );
-  const pendingAlertAcrossSkip =
-    result.status === "skipped" && job.state.lastFailureNotificationDeliveryStatus === "unknown";
-  if ((!previousAlertNotDelivered && !pendingAlertAcrossSkip) || completionStatus === "succeeded") {
-    job.state.lastFailureNotificationDelivered = undefined;
-    job.state.lastFailureNotificationDeliveryStatus = "not-requested";
-    job.state.lastFailureNotificationDeliveryError = undefined;
-  }
-
   const runFailed =
     result.status === "error" &&
     !result.interruptedByRestart &&
@@ -237,6 +230,15 @@ export function applyJobResult(
     result.delivery?.resolved,
     result.triggerEval?.fired !== false,
   );
+  if (
+    completionStatus === "succeeded" ||
+    (!previousAlertNotDelivered &&
+      !hasPendingFailureAlert(job, alertConfig, result.failureNotificationDetail))
+  ) {
+    job.state.lastFailureNotificationDelivered = undefined;
+    job.state.lastFailureNotificationDeliveryStatus = "not-requested";
+    job.state.lastFailureNotificationDeliveryError = undefined;
+  }
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
       job.state.consecutiveErrors = previousConsecutiveErrors + 1;

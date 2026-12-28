@@ -1354,6 +1354,7 @@ describe("CronService failure alerts", () => {
         const text = alertCallArg(sendCronFailureAlert).text;
         expect(text).toContain("original chat");
         expect(text).toContain('toolsAllowMode: "exact"');
+        expect(text).toContain("recreate it from the intended account");
         expect(text).not.toContain("one-time");
         expect(text).not.toContain(privateError);
         expect(text).not.toContain("couldn't confirm whether");
@@ -1378,6 +1379,7 @@ describe("CronService failure alerts", () => {
           ...cronScriptFailureMetadata("payload", "creator_channel_missing"),
         });
         const alert = alertCallArg(sendCronFailureAlert);
+        await runJob(job, 1);
         await alert.onDeliverySettled({
           status,
           delivered: status === "unknown" ? undefined : status === "delivered",

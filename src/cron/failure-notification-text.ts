@@ -151,6 +151,7 @@ export function cronFailureDetailLines(
     return [
       "OpenClaw couldn’t start this automation because the creator’s channel wasn’t recorded.",
       'Ask the creator to save the same tool list in the original chat with toolsAllowMode: "exact".',
+      "If that fails, pause the job and recreate it from the intended account.",
       ...(options.oneTimeRunEnded
         ? ["This one-time run has ended. After restoring access, use Run Now or reschedule it."]
         : []),

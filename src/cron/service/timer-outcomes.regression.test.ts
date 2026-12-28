@@ -584,7 +584,7 @@ const operatorSource: RestartRecoveryOperatorSource = {
   },
 };
 
-it.each(["aborted", "internal_error"] as const)(
+it.each(["aborted", "internal_error", "creator_channel_missing"] as const)(
   "a key-linked watcher whose condition ends with %s stays enabled",
   (code) => {
     const { job, apply } = outcomeFixture(startedAt, {

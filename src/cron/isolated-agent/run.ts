@@ -640,13 +640,15 @@ async function runCronIsolatedAgentTurnInTrace(
                 !isCronLaneTimeout &&
                 !interruptedByRestart;
               const errorClassification: CronRunErrorClassification | undefined =
-                err instanceof CronOperatorSourceError || missingCreatorChannel
-                  ? { kind: "permanent" }
-                  : err instanceof CronSessionLifecycleClaimError
-                    ? { kind: "session-conflict" }
-                    : interruptedByRestart || lifecycleAbortController.signal.aborted
-                      ? { kind: "aborted" }
-                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+                missingCreatorChannel
+                  ? { kind: "permanent", recovery: "schedule" }
+                  : err instanceof CronOperatorSourceError
+                    ? { kind: "permanent" }
+                    : err instanceof CronSessionLifecycleClaimError
+                      ? { kind: "session-conflict" }
+                      : interruptedByRestart || lifecycleAbortController.signal.aborted
+                        ? { kind: "aborted" }
+                        : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||

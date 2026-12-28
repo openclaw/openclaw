@@ -42,7 +42,7 @@ export function cronScriptFailureMetadata(
       executionStarted: false,
       delivered: false,
       deliveryAttempted: false,
-      errorClassification: { kind: "permanent" as const },
+      errorClassification: { kind: "permanent", recovery: "schedule" } as const,
       failureNotificationDetail: { kind: "creator-channel-missing" as const, source },
     };
   }

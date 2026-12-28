@@ -745,6 +745,10 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   };
 }
 
+function matchesFailureIncident(job: CronJob, incident: FailureAlertSignal): boolean {
+  return job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+}
+
 function requestFailureNotification(
   state: CronJobPolicyContext,
   job: CronJob,
@@ -756,8 +760,7 @@ function requestFailureNotification(
   const lastAlert = job.state.lastFailureAlertAtMs;
   const sinceLastAlert =
     typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
-  const sameFailure =
-    job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
+  const sameFailure = matchesFailureIncident(job, incident);
   const quietMs = sameFailure
     ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
     : Math.max(0, alertConfig.cooldownMs);
@@ -816,6 +819,30 @@ function failureIncident(params: {
     ),
     scope,
   };
+}
+
+export function hasPendingFailureAlert(
+  job: CronJob,
+  route: ResolvedFailureAlert | null,
+  failureNotificationDetail?: CronFailureNotificationDetail,
+): boolean {
+  if (job.state.lastFailureNotificationDeliveryStatus !== "unknown") {
+    return false;
+  }
+  if (job.state.lastRunStatus === "skipped") {
+    return true;
+  }
+  if (job.state.lastRunStatus !== "error" || !route) {
+    return false;
+  }
+  const incident = failureIncident({
+    status: "error",
+    error: job.state.lastError,
+    errorReason: job.state.lastErrorReason,
+    failureNotificationDetail,
+    route,
+  });
+  return matchesFailureIncident(job, incident);
 }
 
 function cronFailureHashInput(
