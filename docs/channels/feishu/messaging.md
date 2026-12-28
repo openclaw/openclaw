@@ -83,6 +83,8 @@ Message creation and replies retry transient network and server failures up to t
 reusing the same UUID to prevent duplicate messages. Uploads and streaming-card
 entity creation do not retry ambiguous failures.
 
+If Feishu rejects an unexpired bot token (`99991663`) during a message send or streaming card operation, OpenClaw requests a token again and retries once without a restart. If Feishu rejects the retry, OpenClaw stops retrying that operation.
+
 Native Feishu/Lark audio bubbles use the Feishu `audio` message type and require
 Ogg/Opus upload media (`file_type: "opus"`). Only media identified as Ogg Opus
 from its bytes is sent directly as native audio. Ogg Vorbis, MP3/WAV/M4A, and
