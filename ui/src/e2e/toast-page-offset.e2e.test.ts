@@ -59,13 +59,14 @@ suite.define(() => {
     );
   });
 
-  it("keeps a running update inside both phone gutters", async () => {
+  it("keeps a running update between phone navigation and the conversation", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, reducedMotion: "reduce", locale: "en-US" },
       async ({ page }) => {
         const initial = createUpdateRunFixture();
         const run = { ...initial, origin: { ...initial.origin, noticeSurface: "app" as const } };
         await installMockGateway(page, {
+          historyMessages: [{ role: "assistant", content: "First message" }],
           methodResponses: {
             "update.status": { activeRun: run },
             "update.runs.get": { run },
@@ -77,6 +78,13 @@ suite.define(() => {
         const bounds = await toast.boundingBox();
         expect(bounds?.x).toBeCloseTo(12, 0);
         expect(bounds?.width).toBeCloseTo(366, 0);
+        const message = page.getByText("First message", { exact: true }).first();
+        await expectBrowser(message).toBeVisible();
+        expect((await message.boundingBox())?.y).toBeGreaterThanOrEqual(bounds!.y + bounds!.height);
+        await evaluateControlUiContext(page, (context) => context.navigate("new-session"));
+        await expectBrowser(page.locator(".new-session-page")).toBeVisible();
+        await page.getByRole("button", { name: "Expand sidebar" }).click({ trial: true });
+        await expectBrowser(toast).toContainText("Staging");
       },
     );
   });
