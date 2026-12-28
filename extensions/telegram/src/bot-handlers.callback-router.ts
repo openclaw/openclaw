@@ -55,6 +55,7 @@ import type {
 } from "./bot-handlers.types.js";
 import {
   createTelegramSpooledReplayDeferredParticipant,
+  getTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
@@ -244,7 +245,10 @@ export function createTelegramCallbackRouter({
 
     let sendRestartNotice: (() => Promise<unknown>) | undefined;
     const settleAfterRestartNotice = (cause: unknown): boolean => {
-      if (!isTelegramSessionRestartRequiredError(cause)) {
+      if (
+        !isTelegramSessionRestartRequiredError(cause) ||
+        getTelegramSpooledReplayDeferredParticipant()
+      ) {
         return false;
       }
       const participant = sendRestartNotice

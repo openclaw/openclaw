@@ -22,8 +22,11 @@ const {
   sendMessageSpy,
 } = await import("./bot.create-telegram-bot.test-harness.js");
 const { createTelegramBotCore } = await import("./bot-core.js");
-const { runWithTelegramSpooledReplayUpdate, runWithTelegramUpdateProcessingFrame } =
-  await import("./bot-processing-outcome.js");
+const {
+  createTelegramSpooledReplayDeferredParticipant,
+  runWithTelegramSpooledReplayUpdate,
+  runWithTelegramUpdateProcessingFrame,
+} = await import("./bot-processing-outcome.js");
 const { resolveTelegramIngressNonRetryableFailure, TelegramCallbackProcessingError } =
   await import("./telegram-ingress-non-retryable.js");
 const makeConfig = () => makeTelegramConfig({ dmPolicy: "open", allowFrom: ["*"] });
@@ -242,6 +245,42 @@ it.each([
   if (reason !== "session-restart-required") {
     expect(failure).toBe(sendError ?? refusal);
   }
+});
+
+it("leaves a refused turn from a plugin button to its own retry", async () => {
+  const refusal = Object.assign(new Error("Session access facts are unavailable"), {
+    name: "SessionSharingAuthorityUnknownError",
+  });
+  registerPluginInteractiveHandler("callback-fixture", {
+    channel: "telegram",
+    namespace: "callback-fixture",
+    handler: async () => {
+      createTelegramSpooledReplayDeferredParticipant("plugin-turn")?.settle({
+        kind: "failed-retryable",
+        error: refusal,
+      });
+      throw refusal;
+    },
+  });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
+  const context = createTelegramCallbackContext({
+    id: "plugin-turn",
+    data: "callback-fixture:choice",
+  });
+  const update = { update_id: 407, callback_query: context.callbackQuery };
+  const { deferredWork } = await runWithTelegramSpooledReplayUpdate(update, () =>
+    runWithTelegramUpdateProcessingFrame(() =>
+      getOnHandler("callback_query")({ ...context, update }),
+    ),
+  );
+
+  expect(deferredWork?.key).toBe("plugin-turn");
+  expect(await deferredWork?.task).toEqual({ kind: "failed-retryable", error: refusal });
+  expect(sendMessageSpy).not.toHaveBeenCalled();
 });
 
 it("does not send a queued restart notice after its ingress owner stops", async ({
