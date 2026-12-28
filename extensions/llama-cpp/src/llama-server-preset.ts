@@ -386,6 +386,27 @@ function updateModelSection(
   sections.set(name, appendSettings(contents, added, newline));
 }
 
+export function readNativeListener(contents: string) {
+  const { header, sections } = readModelSections(contents);
+  const listener: { host?: string; port?: string } = {};
+  for (const scope of [sections.get("*"), sections.get("default") ?? header]) {
+    const values = new Map(
+      [...(scope ?? "").matchAll(PRESET_SETTING_PATTERN)].map(
+        ([, key, , value]) => [key, value?.trim()] as const,
+      ),
+    );
+    const host = values.get("host") ?? values.get("LLAMA_ARG_HOST");
+    const port = values.get("port") ?? values.get("LLAMA_ARG_PORT");
+    if (host) {
+      listener.host = host;
+    }
+    if (port) {
+      listener.port = port;
+    }
+  }
+  return listener;
+}
+
 export function isManagedEmbeddingMediaSection(section: string | undefined) {
   return section?.split(/\r?\n/u).includes(EMBEDDING_MEDIA_MARKER) ?? false;
 }

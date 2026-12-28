@@ -614,6 +614,53 @@ it.each(["cli", "env"] as const)(
   },
 );
 
+it.each(["native", "repeated", "env"] as const)(
+  "tracks the effective %s listener across proxy recovery",
+  async (mode) => {
+    const { tempRoot, presetPath } = await createPresetFixture("effective-listener");
+    const proxy = await createReloadServer();
+    const backend = http.createServer((_req, res) => res.end());
+    onTestFinished(async () => {
+      if (backend.listening) {
+        await backend[Symbol.asyncDispose]();
+      }
+    });
+    const port = String(await listen(backend, 0));
+    const other = String(proxy.port);
+    const dir = path.join(tempRoot, "llama.cpp");
+    await fs.mkdir(dir);
+    const nativePort = mode === "native" ? port : other;
+    await fs.writeFile(
+      path.join(dir, "config.ini"),
+      `[*]\nhost = ::1\nport = ${other}\n[default]\nhost = 127.0.0.1\nport = ${nativePort}\n[unrelated]\nport = ${other}\n`,
+    );
+    const env = {
+      XDG_CONFIG_HOME: tempRoot,
+      APPDATA: tempRoot,
+      ...(mode === "native" ? {} : { LLAMA_ARG_PORT: mode === "env" ? port : other }),
+    };
+    const args = [
+      "--models-preset",
+      presetPath,
+      ...(mode === "repeated" ? ["--port", other, "--port", port] : []),
+    ];
+    const prepare = (embeddingLaunchSha256: string) =>
+      prepareManagedLlamaServer({
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: "/models/embedding.gguf",
+        embeddingProjectorPath: "/models/projector.gguf",
+        port: proxy.port,
+        reconcileBaseUrl: proxy.baseUrl,
+        embeddingLaunchSha256,
+        localService: { command: process.execPath, args, env },
+      });
+    await prepare("mean");
+    await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+    await backend[Symbol.asyncDispose]();
+    expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+  },
+);
+
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();

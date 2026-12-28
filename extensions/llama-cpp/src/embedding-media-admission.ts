@@ -9,6 +9,7 @@ import {
   assertMediaSource,
   assertMediaSourceSettings,
   readModelSections,
+  readNativeListener,
   mediaSourceError,
 } from "./llama-server-preset.js";
 
@@ -29,6 +30,45 @@ export function embeddingPresetDigest(contents: string, native = false) {
       .filter(Boolean),
   );
   return createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+}
+
+async function readConfig(config: string) {
+  return await fs.readFile(config, "utf8").catch((error: unknown) => {
+    if (asOptionalRecord(error)?.code !== "ENOENT") {
+      throw Object.assign(
+        new Error(
+          "Cannot verify managed media sources. Check read access to llama.cpp config.ini and the models preset, then retry.",
+        ),
+        { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+      );
+    }
+  });
+}
+
+export async function resolveEmbeddingListener(
+  service: NonNullable<ModelProviderConfig["localService"]>,
+) {
+  const env = { ...process.env, ...service.env };
+  const listener: { host?: string; port?: string } = {};
+  for (const file of nativeLlamaConfigPaths(env, service.cwd)) {
+    const contents = await readConfig(file);
+    if (contents) {
+      Object.assign(listener, readNativeListener(contents));
+    }
+  }
+  const args = service.args ?? [];
+  const lastOption = (name: string) => {
+    const index = args.findLastIndex((arg) => arg === name || arg.startsWith(name + "="));
+    return index < 0
+      ? undefined
+      : args[index] === name
+        ? args[index + 1]
+        : args[index]?.slice(name.length + 1);
+  };
+  return {
+    hostname: lastOption("--host") ?? env.LLAMA_ARG_HOST ?? listener.host ?? "127.0.0.1",
+    port: lastOption("--port") ?? env.LLAMA_ARG_PORT ?? listener.port ?? "9931",
+  };
 }
 
 export async function assertManagedMediaSettings(
@@ -89,16 +129,7 @@ export async function assertManagedMediaSettings(
     }
   }
   async function checkFile(config: string, native: boolean) {
-    const contents = await fs.readFile(config, "utf8").catch((error: unknown) => {
-      if (asOptionalRecord(error)?.code !== "ENOENT") {
-        throw Object.assign(
-          new Error(
-            "Cannot verify managed media sources. Check read access to llama.cpp config.ini and the models preset, then retry.",
-          ),
-          { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
-        );
-      }
-    });
+    const contents = await readConfig(config);
     if (contents) {
       assertMediaSourceSettings(contents, native);
       const digest = embeddingPresetDigest(contents, native);

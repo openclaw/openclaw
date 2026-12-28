@@ -40,7 +40,7 @@ import {
   resolveLlamaCppPresetPath,
 } from "./defaults.js";
 import { lookupDirectIoDefault } from "./direct-io-default.js";
-import { embeddingPresetDigest } from "./embedding-media-admission.js";
+import { embeddingPresetDigest, resolveEmbeddingListener } from "./embedding-media-admission.js";
 import {
   findManagedLlamaServerAsset,
   resolveManagedLlamaServerPaths,
@@ -505,6 +505,7 @@ async function updatePreset(
   presetPath: string,
   params: LlamaServerPresetOptions & {
     reconcileOrigin?: string;
+    embeddingListener?: { hostname: string; port: string };
     initialContents?: string;
     signal?: AbortSignal;
     embeddingSha256?: string;
@@ -592,17 +593,15 @@ async function updatePreset(
       );
     }
     if (params.embeddingLaunchSha256) {
-      const args = params.serviceSettings?.args ?? [];
-      const endpoint = new URL(reconcileOrigin);
-      const env = params.serviceSettings?.env;
-      const backendPort = parseTcpPort(readUniqueArgument(args, "--port") ?? env?.LLAMA_ARG_PORT);
+      const endpoint = params.embeddingListener ?? new URL(reconcileOrigin);
+      const port = parseTcpPort(endpoint.port);
+      if (port === null) {
+        throw new Error("Expected a valid loopback port for managed media embeddings.");
+      }
       revision.embeddingLaunch = {
         digest: params.embeddingLaunchSha256,
-        hostname:
-          readUniqueArgument(args, "--host") ??
-          env?.LLAMA_ARG_HOST ??
-          (backendPort ? "127.0.0.1" : endpoint.hostname),
-        port: backendPort ?? Number(endpoint.port),
+        hostname: endpoint.hostname,
+        port,
       };
     }
     const file = params.embeddingModelPath;
@@ -1033,6 +1032,10 @@ export async function prepareManagedLlamaServer(
       embeddingProjectorPath: params.embeddingProjectorPath,
       embeddingSha256: params.embeddingSha256,
       embeddingLaunchSha256: params.embeddingLaunchSha256,
+      embeddingListener:
+        params.embeddingLaunchSha256 && params.localService
+          ? await resolveEmbeddingListener(params.localService)
+          : undefined,
       embeddingMediaLifetime: params.embeddingMediaLifetime,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
