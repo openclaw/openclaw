@@ -3150,7 +3150,7 @@ class WearChatEventFlowTest {
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
-  fun appAbortOfForeignRunDoesNotCancelOwnAutomaticReplySpeech() =
+  fun appAbortOfForeignRunPreservesOwnPreviewInAutomaticAndManualSpeech() =
     withFlow { flow ->
       flow.observeApp(autoSpeak = true)
       val speech = shadowOf(checkNotNull(ShadowTextToSpeech.getLastTextToSpeechInstance()))
@@ -3162,9 +3162,14 @@ class WearChatEventFlowTest {
       flow.idle()
       assertEquals(ownRun, flow.state.pendingReply?.runId)
       assertNull(speech.lastSpokenText)
-      flow.historyMessages = """[{"id":"own","role":"assistant","content":"Own reply","idempotencyKey":"$ownRun"}]"""
+      flow.historyMessages = """[{"id":"own","role":"assistant","content":"Own reply","textTruncated":true,"idempotencyKey":"$ownRun"}]"""
       flow.emit("final", eventRunId = ownRun)
-      assertEquals("Own reply", speech.lastSpokenText)
+      val expected = "Here’s the start of the reply. Own reply"
+      assertEquals(expected, speech.lastSpokenText)
+      speech.clearLastSpokenText()
+      flow.clickAppAction("Speak latest reply")
+      flow.idle()
+      assertEquals(expected, speech.lastSpokenText)
     }
 
   @Test
