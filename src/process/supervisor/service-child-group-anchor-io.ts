@@ -50,13 +50,11 @@ export async function waitForCommandOutput(
   settled: Promise<unknown>,
 ): Promise<void> {
   const deadline = performance.now() + EXIT_STDIO_MAX_DRAIN_MS;
-  let done = false;
-  const completed = settled.then(() => {
-    done = true;
-  });
-  await Promise.race([completed, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
+  const completed = settled.then(() => true);
+  const settledWithin = (ms: number) => Promise.race([completed, delay(ms).then(() => false)]);
+  let done = await settledWithin(ROOT_EXIT_OUTPUT_GRACE_MS);
   while (!done && performance.now() < deadline && relays.some((relay) => relay.isDraining())) {
-    await Promise.race([completed, delay(OUTPUT_DRAIN_POLL_MS)]);
+    done = await settledWithin(OUTPUT_DRAIN_POLL_MS);
   }
 }
 
