@@ -12,6 +12,7 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import { isAbsolutePath } from "../../new-session/path.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import type {
@@ -282,20 +283,27 @@ export function SidebarFileFallback(props: {
         </div>
       </div>
       <div class="sidebar-file-view__workspace-body">
-        <PanelEmptyState
-          presentation="desktop"
-          icon={<Icon name="fileText" />}
-          heading={t("chat.attachments.previewUnavailable")}
-          description={t("chat.detailPanel.downloadToView")}
-          action={
-            <FileDownloadButton
-              scopeKey={props.file.artifactId ?? props.file.path}
-              download={props.file.download}
-              class="btn btn--sm"
-              showLabel
-            />
-          }
-        />
+        <FilePluginPreview
+          renderer={props.controls.filePreviewRenderer}
+          name={props.name}
+          source={props.file}
+          active={props.controls.active}
+        >
+          <PanelEmptyState
+            presentation="desktop"
+            icon={<Icon name="fileText" />}
+            heading={t("chat.attachments.previewUnavailable")}
+            description={t("chat.detailPanel.downloadToView")}
+            action={
+              <FileDownloadButton
+                scopeKey={props.file.artifactId ?? props.file.path}
+                download={props.file.download}
+                class="btn btn--sm"
+                showLabel
+              />
+            }
+          />
+        </FilePluginPreview>
       </div>
     </section>
   );

@@ -69,6 +69,16 @@ suite.define(() => {
         const announcements = page.locator(".chat-delivery-announcement > span");
         await expect.poll(() => announcements.allTextContents()).toEqual(["Waiting to send"]);
         const firstBubble = await pending.elementHandle();
+        const steeringOffset = await page
+          .locator(".chat-group-footer--send-status")
+          .evaluate((footer) => {
+            const centerY = (selector: string) => {
+              const box = footer.querySelector(selector)!.getBoundingClientRect();
+              return box.top + box.height / 2;
+            };
+            return Math.abs(centerY(".chat-steer-now__label") - centerY(".chat-reply-btn"));
+          });
+        expect(steeringOffset).toBeLessThanOrEqual(1);
         const second = "Keep the examples short.";
         await gateway.deferNext("chat.send");
         await composer.fill("/steer " + second);

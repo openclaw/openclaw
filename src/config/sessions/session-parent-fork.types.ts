@@ -17,8 +17,14 @@ export type ParentForkEntryPatch = {
   skipped?: Partial<SessionEntry>;
   forked?: Partial<SessionEntry>;
 };
-export type ParentForkTailOptions = { forkFrom?: "last-completed"; maxTokens?: number };
-export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard">;
+export type ParentForkTailOptions = {
+  forkFrom?: "last-completed";
+  fromContext?: boolean;
+  maxTokens?: number;
+};
+export type ParentForkEntryParams = Omit<ForkSessionEntryFromParentTargetParams, "commitGuard"> & {
+  contextOnly?: boolean;
+};
 export type ParentForkEntryPreparation = {
   parentEntry?: SessionEntry;
   base?: SessionEntry;
@@ -56,8 +62,16 @@ export type SessionForkOperations = {
     output: ParentForkEntryPreparation;
   };
   "session.parentFork.source": {
-    input: ParentForkTailOptions & { sessionId: string; decideFor?: SessionEntry };
-    output: ParentForkSourceTranscript | SessionParentForkDecision | null;
+    input: ParentForkTailOptions & {
+      sessionId: string;
+      decideFor?: SessionEntry;
+      contextOnly?: boolean;
+    };
+    output:
+      | ParentForkSourceTranscript
+      | SessionParentForkDecision
+      | { waitForIndex: boolean }
+      | null;
   };
   "session.parentFork.commit": { input: ParentForkCommit; output: SessionEntryPatchReceipt };
   "session.messageCut.fork": {

@@ -20,7 +20,7 @@ type OpenClawAssistantPanel = SolidBridgeElement<AssistantPanelProps, Methods> &
 };
 
 const controls = new WeakMap<HTMLElement, AssistantPanelOwner>();
-defineSolidBridge<AssistantPanelProps, Methods>(
+export const AssistantPanel = defineSolidBridge<AssistantPanelProps, Methods>(
   "openclaw-assistant-panel",
   (_props, element) => {
     const application = useOptionalApplication();
@@ -45,7 +45,6 @@ defineSolidBridge<AssistantPanelProps, Methods>(
       pageSessionKey: { default: "" },
       onNavigate: { default: undefined, attribute: false },
       onSheetOpen: { default: undefined, attribute: false },
-      getPrimaryChatPane: { default: undefined, attribute: false },
       pageAgentId: { default: "" },
       pageRouteId: { default: "chat" },
       pageRouteFailed: { default: false, type: Boolean },

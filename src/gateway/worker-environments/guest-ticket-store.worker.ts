@@ -13,6 +13,7 @@ import {
   type GuestTicketCommand,
   type GuestWorkerTicket,
 } from "./guest-ticket.js";
+import { decodeGuestTicketRow as ticket, type GuestTicketRow as Row } from "./store-row-codec.js";
 
 const table = "worker_guest_tickets";
 const dayMs = 86_400_000;
@@ -26,36 +27,6 @@ const ensureSchema = createSqliteSchemaEnsurer(() => getOpenClawStateFeatureSche
     "worker_guest_tickets_retention",
   ],
 });
-
-type Row = {
-  operation_id: string;
-  principal_id: string;
-  chat_digest: string;
-  intent_digest: string;
-  expires_at_ms: number;
-  granted_at_ms: number | null;
-  held_seconds: number;
-  stop_requested: number;
-  outcome: GuestWorkerTicket["outcome"];
-  settled_at_ms: number | null;
-  charged_seconds: number;
-  receipt_id: string | null;
-};
-
-function ticket(row: Row): GuestWorkerTicket {
-  return {
-    operationId: row.operation_id,
-    principalId: row.principal_id,
-    chatDigest: row.chat_digest,
-    intentDigest: row.intent_digest,
-    expiresAtMs: row.expires_at_ms,
-    grantedAtMs: row.granted_at_ms,
-    heldSeconds: row.held_seconds,
-    stopRequested: row.stop_requested === 1,
-    outcome: row.outcome,
-    chargedSeconds: row.charged_seconds,
-  };
-}
 
 function changedTicket(row: Row) {
   return Object.assign(ticket(row), { changed: true as const });

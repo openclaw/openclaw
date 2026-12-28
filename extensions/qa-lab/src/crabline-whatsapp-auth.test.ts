@@ -61,18 +61,23 @@ describe("Crabline WhatsApp fixture authentication", () => {
     await expect(fs.lstat(removedAuthDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("admits the actual restart scenario's direct peer through the Crabline provider contract", async () => {
+  it.each([
+    "whatsapp-access-control-dm-disabled",
+    "whatsapp-access-control-dm-open",
+    "whatsapp-pairing-block",
+    "whatsapp-restart-resume",
+  ])("admits the direct peer in %s through Crabline", async (scenarioId) => {
     await withTransport("whatsapp", async (transport) => {
-      const config = readQaScenarioExecutionConfig("whatsapp-restart-resume");
+      const config = readQaScenarioExecutionConfig(scenarioId);
       assert(typeof config?.conversationId === "string" && typeof config.senderId === "string");
       expect(config.conversationId).not.toBe(selfJid);
       await expect(
         transport.sendInbound({
           conversation: { id: config.conversationId, kind: "direct" },
           senderId: config.senderId,
-          text: "synthetic restart peer",
+          text: scenarioId,
         }),
-      ).resolves.toMatchObject({ text: "synthetic restart peer" });
+      ).resolves.toMatchObject({ text: scenarioId });
     });
   });
 

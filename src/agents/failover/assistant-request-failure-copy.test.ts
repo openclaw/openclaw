@@ -4,6 +4,7 @@ import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { OVERRIDE_CODES } from "../../shared/provider-run-failure-shape.js";
+import { HISTORY_SUMMARY_FAILED_MESSAGE } from "../../shared/run-failure-notice.js";
 import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
@@ -67,6 +68,13 @@ describe("renderAssistantRequestFailureCopy", () => {
       expect(text).not.toContain("credential gateway");
     }
   };
+  it("explains a missing history summary in the live and reopened chat", () => {
+    const text = `⚠️ ${HISTORY_SUMMARY_FAILED_MESSAGE}`;
+    expect(copies(makeAssistant({ errorMessage: HISTORY_SUMMARY_FAILED_MESSAGE }))).toEqual([
+      text,
+      text,
+    ]);
+  });
   it.each(["no_service", "not_in_session", "credential_not_found"])(
     "does not treat a provider SDK code as a credential gateway response: %s",
     (code) => {

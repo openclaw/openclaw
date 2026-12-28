@@ -7,10 +7,16 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
+import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/delivery-evidence.js";
+import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
-import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunRestartAbortReason,
+  isQueueClearedWithoutStop,
+} from "../../agents/run-termination.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import {
   composeSessionSourceAssertion,
@@ -24,9 +30,13 @@ import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
 import { sha256Base64Url } from "../../infra/crypto-digest.js";
-import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
+import {
+  hasUnansweredUserReplyExecRequestOwner,
+  setExecRequestOwnersUnansweredUserReply,
+} from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
+import { recordResumedAgentRunReply } from "../../infra/resumed-agent-run-replies.js";
 import {
   scheduledNoticePreparations,
   scheduledNoticeStarts,
@@ -43,9 +53,14 @@ import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-wo
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { isRequesterWakeEventSource } from "../../sessions/input-provenance.js";
+import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
-import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
+import { resolveSessionKeyConversationScope } from "../../sessions/session-conversation-scope.js";
+import {
+  resolveStoppedResultEndCause,
+  settleUserTurnPendingInput,
+} from "../../sessions/user-turn-transcript-processing.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
@@ -53,6 +68,7 @@ import { projectToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
@@ -208,12 +224,27 @@ export function enqueueSessionEventForHost(
     get changed() {
       return senderPolicyChanged || input.configPolicy.changed;
     },
-    canReadmit: (attempt: number) => input.configPolicy.canReadmit(attempt),
+    canReadmit: (attempt: number) => !staysOwed && input.configPolicy.canReadmit(attempt),
   };
   let readmittedReceipt: SessionEventReceipt | undefined;
   let operation: ReplyOperation | undefined;
   let inputRecorder: UserTurnTranscriptRecorder | undefined;
   let queuedInputSignal: AbortSignal | undefined;
+  let staysOwed = false;
+  const leaveOwed = async (recorder: UserTurnTranscriptRecorder | undefined) => {
+    staysOwed ||=
+      options.execResultStored === true &&
+      !recorder?.isPendingInputConsumed?.() &&
+      ((admissionPolicy.changed && !signal.aborted) ||
+        isQueueClearedWithoutStop(
+          (signal.aborted ? signal : (operation?.abortSignal ?? queuedInputSignal))?.reason,
+        ));
+    if (staysOwed) {
+      recorder?.relinquishPendingInput?.();
+      await recorder?.waitForPendingInputSettlement?.();
+    }
+    return staysOwed;
+  };
   let conversationResultCommitted: true | undefined;
   let previouslyCommitted: true | undefined;
   let deliverySuppressionReason: NormalizeReplySkipReason | undefined;
@@ -223,6 +254,8 @@ export function enqueueSessionEventForHost(
   let errorReason: SessionEventOutcome["errorReason"];
   let nextCheckMs: number | undefined;
   let sourceDeliveryOutcome: SourceDeliveryOutcome | undefined;
+  let sourceReplyDelivery: ReplyDeliveryState = "missing";
+  let answerOwed = false;
   let automationResult: SessionEventOutcome["automationResult"];
   let settlement: "settling" | "finished" | undefined;
   let settings = options.expectedTarget?.settings;
@@ -345,6 +378,7 @@ export function enqueueSessionEventForHost(
     assertCurrent();
   };
   let stopRestartTyping: (() => void) | undefined;
+  let waitProgress: ExecWakeProgress | undefined;
   const start = (runId?: string, source?: "cli") => {
     if (startedAtMs !== undefined) {
       return;
@@ -384,7 +418,7 @@ export function enqueueSessionEventForHost(
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
-          idempotencyKey: `restart-resume:${runId}`,
+          idempotencyKey: `main-session-restart-recovery:restart-resume:${runId}`,
         })
         .catch(() => log.warn("Could not deliver restart progress notice"));
       stopRestartTyping = progress.startTyping?.({ ...destination, agentId, runId });
@@ -421,6 +455,10 @@ export function enqueueSessionEventForHost(
     }
   };
   const onStarted = (runId: string) => {
+    answerOwed ||= hasUnansweredUserReplyExecRequestOwner(input.execRequestOwners);
+    if (options.source === "exec" && options.resumesRunId) {
+      waitProgress ??= joinExecWakeProgress(options.resumesRunId, runId);
+    }
     if (!beforeNoticeExposure) {
       start(runId);
     }
@@ -437,8 +475,12 @@ export function enqueueSessionEventForHost(
     const complete = async () => {
       let inputSettled = true;
       try {
+        const recorder = (await leaveOwed(inputRecorder)) ? undefined : inputRecorder;
+        const stopped = [signal, operation?.abortSignal ?? queuedInputSignal].find(
+          (candidate) => candidate?.aborted,
+        );
         await settleUserTurnPendingInput(
-          inputRecorder,
+          recorder,
           // A restart cancels waiting input before it has a turn; its saved row must stay queued.
           operation?.abortSignal ??
             (queuedInputSignal && isAgentRunRestartAbortReason(queuedInputSignal.reason)
@@ -448,6 +490,9 @@ export function enqueueSessionEventForHost(
           isDeletionBlocked?.(),
           "cancelled",
           accepted,
+          options.execResultStored === true && stopped
+            ? resolveStoppedResultEndCause(stopped.reason)
+            : undefined,
         );
       } catch (error) {
         inputSettled = false;
@@ -515,10 +560,25 @@ export function enqueueSessionEventForHost(
         );
       }
       if (readmittedReceipt) {
+        waitProgress?.leave();
         resolve(readmittedReceipt.settled);
         return;
       }
       const { status } = terminal;
+      if (answerOwed && delivery.answerConfirmed === false) {
+        setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, true);
+      }
+      const answered =
+        delivery.answerConfirmed ??
+        (sourceReplyDelivery === "delivered" ||
+          sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
+      const unconfirmed =
+        status === "completed" &&
+        !answered &&
+        (delivery.answerConfirmed === false || sourceReplyDelivery === "pending");
+      waitProgress?.leave(
+        status === "failed" || unconfirmed ? "failed" : answered ? "answered" : undefined,
+      );
       if (
         options.scheduledAutomation &&
         status === "failed" &&
@@ -553,16 +613,23 @@ export function enqueueSessionEventForHost(
         admissionDeferredReason:
           startedAtMs === undefined ? automationAdmission.admissionDeferredReason : undefined,
         admissionDeferred:
-          startedAtMs === undefined &&
-          (automationAdmission.admissionDeferred ||
-            (operation?.result?.kind === "aborted" &&
-              operation.result.code === "aborted_for_supersession")),
+          staysOwed ||
+          (startedAtMs === undefined &&
+            (automationAdmission.admissionDeferred ||
+              (operation?.result?.kind === "aborted" &&
+                operation.result.code === "aborted_for_supersession"))),
         summary: delivery.summary,
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
         ...(failure ? { error: String(failure) } : {}),
-        ...(failure instanceof SessionWorkStartError ? { retryable: failure.retryable } : {}),
+        ...(failure instanceof SessionWorkStartError
+          ? {
+              retryable:
+                failure.retryable ||
+                (options.execResultStored === true && failure.reason === "provider_review"),
+            }
+          : {}),
         ...(startedAtMs === undefined && !signal.aborted && isOperatorAuthorityUnavailable(failure)
           ? { retryable: true }
           : {}),
@@ -593,7 +660,16 @@ export function enqueueSessionEventForHost(
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const deliver = delivery.deliver;
+  const deliver: typeof delivery.deliver = async (payload, kind) => {
+    if (
+      getReplyPayloadMetadata(payload)?.continuationStatus &&
+      waitProgress?.carry() &&
+      !hasUnansweredSteeredUserInput(operation)
+    ) {
+      return;
+    }
+    await delivery.deliver(payload, kind);
+  };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
     await readAgentDeletionJournalStatusInWorker(agentId, { env }, signal);
@@ -707,6 +783,31 @@ export function enqueueSessionEventForHost(
         automationJob.createdActor,
       ),
     };
+    const { resolveCurrentSessionPrimaryConversation } =
+      await import("../../config/sessions/conversation-registry.js");
+    const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
+    const stored =
+      !(options.groupSpace || options.groupParentId || options.groupChannel) &&
+      resolveSessionKeyConversationScope(sessionKey) &&
+      (await resolveCurrentSessionPrimaryConversation(scope));
+    const sameChat =
+      stored &&
+      (!route?.channel ||
+        wakeRouteMatchesOrigin(
+          { ...route, threadId: undefined },
+          {
+            sessionKey,
+            messageProvider: stored.channel,
+            accountId: stored.accountId,
+            conversationId: stored.target,
+          },
+        ));
+    const facts = sameChat ? stored.routeContext : undefined;
+    const room = facts && {
+      groupSpace: facts.guildId ?? facts.teamId,
+      groupParentId: facts.parentPeerId,
+      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+    };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
       ...creator,
@@ -714,7 +815,7 @@ export function enqueueSessionEventForHost(
       agentId,
       sessionKey,
       text: promptText,
-      options,
+      options: { ...options, ...room },
       readmissionAttempt: retry.attempt,
       occurrenceId,
       deliveryContext: route,
@@ -817,10 +918,10 @@ export function enqueueSessionEventForHost(
         internalEventExecution: {
           ...interactionExecution,
           handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
-          execSourceRunId:
-            options.source === "exec" && options.execResultStored !== undefined
-              ? options.sourceRunId
-              : undefined,
+          ...(options.source === "exec" && options.execResultStored !== undefined
+            ? { execCompletion: true as const, execSourceRunId: options.sourceRunId }
+            : {}),
+          resumesRunId: options.source === "exec" ? options.resumesRunId : undefined,
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           producingRunModel: readSessionEventTargetProducingRunModel(target),
@@ -834,6 +935,7 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && operatorAuthority ? true : undefined,
           prepareInput: async (recorder, sourceSignal) => {
             let stagingSignal = sourceSignal;
+            queuedInputSignal = sourceSignal;
             const assertInputCurrent = () => {
               stagingSignal?.throwIfAborted();
               assertCurrent();
@@ -857,8 +959,10 @@ export function enqueueSessionEventForHost(
               );
               assertInputCurrent();
               inputRecorder = recorder;
-              queuedInputSignal = sourceSignal;
             } catch (error) {
+              if (await leaveOwed(recorder)) {
+                throw error;
+              }
               await settleUserTurnPendingInput(
                 recorder,
                 sourceSignal?.aborted ? sourceSignal : signal,
@@ -920,6 +1024,17 @@ export function enqueueSessionEventForHost(
                 : undefined;
           },
           onTerminal: async (runId, outcome, deliveryEvidence) => {
+            if (options.source === "exec" && options.resumesRunId) {
+              recordResumedAgentRunReply(runId, deliveryEvidence?.payloads ?? []);
+            }
+            if (
+              outcome === "completed" &&
+              deliveryEvidence &&
+              !deliveryEvidence.meta?.yielded &&
+              !deliveryEvidence.meta?.continuationPending
+            ) {
+              sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
+            }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,
               buildAgentRunTerminalOutcomeFromLifecycleEvent({

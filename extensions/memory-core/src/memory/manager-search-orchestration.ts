@@ -24,8 +24,10 @@ import {
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
+import { createMemoryScopeMatcher } from "./manager-memory-scope.js";
 import {
   canRepairIndexConfiguration,
+  isScopeOnlyMismatch,
   type MemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
@@ -170,6 +172,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       signal: opts?.signal,
       fuseRecallMetadata,
       excludedSessionPaths: new Array<string>(),
+      excludedMemoryPaths: new Array<string>(),
     };
     const excludedSources = new Map<string, MemorySourceFileStateRow>();
     const database = this.publishedDatabase;
@@ -393,7 +396,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         indexState.meta.providerKey &&
         indexState.meta.providerKey !== this.providerKey &&
         searchSyncEnabled;
-      if (shouldRepairIdentity || shouldUpgradeProviderKey) {
+      const repairInBackground =
+        this.purpose === "default" &&
+        this.sources.has("memory") &&
+        isScopeOnlyMismatch(indexIdentity);
+      if (repairInBackground) {
+        this.recordAutomaticRebuild();
+        this.requestIndexRecovery();
+      } else if (shouldRepairIdentity || shouldUpgradeProviderKey) {
         await releaseReadGeneration();
         if (shouldRepairIdentity) {
           this.recordAutomaticRebuild();
@@ -419,7 +429,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         (state.chunkingVersionOnly === true || state.lexicalCompatible === true) &&
         this.fts.enabled &&
         this.fts.available;
-      if (repairedIndexIdentity.status !== "valid") {
+      if (repairedIndexIdentity.status !== "valid" && !isScopeOnlyMismatch(repairedIndexIdentity)) {
         if (!formatUpgradePendingKeywordOnly(repairedIndexIdentity)) {
           return [];
         }
@@ -434,7 +444,11 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
         }
         const leasedIdentity = refreshSearchIdentity();
         effectiveIdentity = leasedIdentity;
-        if (leasedIdentity.status === "valid" || formatUpgradePendingKeywordOnly(leasedIdentity)) {
+        if (
+          leasedIdentity.status === "valid" ||
+          isScopeOnlyMismatch(leasedIdentity) ||
+          formatUpgradePendingKeywordOnly(leasedIdentity)
+        ) {
           break;
         }
         await releaseReadGeneration();
@@ -449,6 +463,22 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       }
       if (!sourceFilterAllowed || indexState.hasTriggers === false) {
         return [];
+      }
+      if (isScopeOnlyMismatch(effectiveIdentity)) {
+        const inScope = await createMemoryScopeMatcher({
+          workspaceDir: this.workspaceDir,
+          settings: this.settings,
+          files: this.memoryFiles,
+          signal: opts?.signal,
+        });
+        const rows = await database.readSourceState({ source: "memory" });
+        assertReadOwner();
+        keywordOptions.excludedMemoryPaths = rows
+          .filter((row) => !inScope(row.path, row.size))
+          .map((row) => row.path);
+        if (keywordOptions.excludedMemoryPaths.length > 0) {
+          preparedKeyword = undefined;
+        }
       }
       const finalizeKeywords = (results: KeywordSearchHit[]) =>
         this.finalizeKeywordOnlyResults({
@@ -585,7 +615,7 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
             vectorProviderIdentity,
             indexState,
             keywordResults.map((entry) => entry.id),
-            keywordOptions.excludedSessionPaths,
+            keywordOptions,
             opts?.signal,
           ).catch((error: unknown) => ({
             results: this.handleRetrievalError("vector", error, opts?.signal),

@@ -34,7 +34,7 @@ it("recreates a directory link outside the plugin as a junction", () => {
 
 it.runIf(process.platform !== "win32")(
   "admits only handoff copies whose bytes still match the recorded hash",
-  () => {
+  async () => {
     const root = fs.realpathSync(temp.make("plugin-recovery-copy-verify-"));
     const boundary = path.join(root, "plugin");
     fs.mkdirSync(boundary);
@@ -50,9 +50,13 @@ it.runIf(process.platform !== "win32")(
     );
     let step = steps.next();
     while (!step.done) {
-      fs.cpSync(...step.value);
-      // Same-size bytes written after the copy and before verification.
+      expect(step.value[2]?.preserveTimestamps).toBeFalsy();
+      await fs.promises.cp(...step.value);
+      // Both timestamps qualify. Only the content check can reject the same-size edit.
       fs.writeFileSync(path.join(destination, "replaced.js"), "replaced");
+      for (const name of facts.keys()) {
+        fs.utimesSync(path.join(destination, name), 1000, 1000);
+      }
       step = steps.next();
     }
     expect([...step.value.capturedIdentities.keys()]).toEqual(["kept.js"]);
@@ -61,5 +65,33 @@ it.runIf(process.platform !== "win32")(
     expect(step.value.capturedIdentities.get("kept.js")).toBe(
       pluginSourceStatIdentity(fs.lstatSync(path.join(destination, "kept.js"), { bigint: true })),
     );
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "leaves a multiply linked handoff to the receipt without touching its timestamps",
+  async () => {
+    const root = fs.realpathSync(temp.make("plugin-recovery-copy-links-"));
+    const boundary = path.join(root, "plugin");
+    fs.mkdirSync(boundary);
+    const source = path.join(boundary, "index.js");
+    fs.writeFileSync(source, "original");
+    const files = new Map([["index.js", hashPluginSourceFile(source, boundary)]]);
+    const destination = path.join(root, "copy");
+    const target = path.join(destination, "index.js");
+    const steps = copyPluginRecoveryFiles(
+      { rootDir: boundary, boundaryRoot: boundary, files, measureBytes: false },
+      destination,
+    );
+    let step = steps.next();
+    while (!step.done) {
+      await fs.promises.cp(...step.value);
+      fs.utimesSync(target, 1000, 1000);
+      fs.linkSync(target, path.join(root, "other.js"));
+      step = steps.next();
+    }
+    expect(step.value.capturedIdentities.size).toBe(0);
+    expect(step.value.hashReadBytes).toBe(0);
+    expect(fs.statSync(target).mtimeMs).toBe(1000000);
   },
 );

@@ -12,6 +12,7 @@ import {
   POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "./assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "./provider-refusal-notice.test-support.js";
 
 const apiError = (error: unknown, prefix: string) => `${prefix}${JSON.stringify({ error })}`;
 const attempt = (status: number, type: string, message: string) => ({
@@ -100,7 +101,9 @@ it.each([
     "misalignment",
     "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
   ],
-  ["bio", "The provider refused this request (category: bio). Revise the request and try again."],
+  ["bio", PROVIDER_REFUSAL_NOTICE],
+  [undefined, PROVIDER_REFUSAL_NOTICE],
+  ["bio\nprivate upstream detail", PROVIDER_REFUSAL_NOTICE],
 ])("formats %s refusal guidance", (category, expected) => {
   const diagnostics = [{ type: "provider_refusal", details: { category } }];
   expect(formatRefusal({ diagnostics })).toBe(expected);
@@ -124,12 +127,8 @@ it.each([
 });
 
 it("leaves paraphrased refusal reminders out of canonical notice copy", () => {
-  expect(isProviderRefusalNoticeText("The provider refused this request.")).toBe(false);
-  expect(
-    isProviderRefusalNoticeText(
-      "Note: The provider refused this request. Revise the request and try again.",
-    ),
-  ).toBe(false);
+  expect(isProviderRefusalNoticeText("The AI model declined to answer.")).toBe(false);
+  expect(isProviderRefusalNoticeText(`Note: ${PROVIDER_REFUSAL_NOTICE}`)).toBe(false);
   expect(
     isProviderRefusalNoticeText("The provider stopped this request as a safety precaution."),
   ).toBe(false);
@@ -178,10 +177,10 @@ it("keeps the last rejection with its own message even when the SDK displays the
   }
 });
 
-it("takes only the final proxy field from the envelope and SDK inner body", () => {
+it("takes only the final proxy field from the envelope and SDK inner body", async () => {
   const message = "Reasoning is required.";
   const field = fc.constantFrom("reasoning.effort", "reasoning.summary", "service_tier", undefined);
-  fc.assert(
+  await fc.assert(
     fc.property(
       field,
       fc.array(fc.tuple(field, fc.boolean()), { minLength: 1, maxLength: 4 }),

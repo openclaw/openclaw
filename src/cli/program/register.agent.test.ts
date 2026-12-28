@@ -23,7 +23,12 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: CLI parsing must not connect to a real Gateway or execute an agent.
 vi.mock("../../commands/agent-via-gateway.js", () => ({ agentCliCommand: mocks.agent }));
 // mock-isolation: CLI parsing must not execute local agent turns.
-vi.mock("../../commands/agent-exec.js", () => ({ agentExecCommand: mocks.exec }));
+vi.mock("../../commands/agent-exec.js", () => ({
+  prepareAgentExecCommand:
+    (...args: unknown[]) =>
+    () =>
+      mocks.exec(...args),
+}));
 // mock-isolation: CLI parsing must not create persisted agents.
 vi.mock("../../commands/agents.commands.add.js", () => ({ agentsAddCommand: mocks.add }));
 vi.mock("../../commands/agents.commands.bind.js", async (importOriginal) => ({
@@ -236,6 +241,8 @@ describe("backup registration", () => {
       "--limit must be a positive integer.",
     ],
     ["verify x --namespace n --json", handlers.verify, ExpectedCliError],
+    ["verify x --namespace= --json", handlers.verify, ExpectedCliError],
+    ["restore x --target t --namespace= --json", handlers.restore, ExpectedCliError],
   ] as const)(
     "rejects invalid backup options before dispatch: %s",
     async (args, command, error) => {
