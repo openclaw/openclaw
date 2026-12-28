@@ -110,7 +110,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/modal-dialog.tsx":
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
-      return "route-controls-runtime";
+      return "modal-dialog-runtime";
     case "ui/src/app/control-ui-environment-presentation.runtime.ts":
       return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
@@ -178,6 +178,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/text-direction.ts":
     case "ui/src/lib/reactive/application-native.ts":
+    case "ui/src/lib/reactive/document-root-attributes.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":

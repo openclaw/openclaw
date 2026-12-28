@@ -34,12 +34,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         return await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true
     }
 
-    func pullRequestChecks(url: String, sessionKey: String) async throws -> Data? {
+    func pullRequestChecks(url: String, sessionKey: String, refresh: Bool) async throws -> Data? {
         let scoped = URL(string: url)?.host?.lowercased() != "github.com"
         let method = scoped ? "github.sessionDetail" : "github.detail"
         guard let route = await self.currentSessionMutationRoute(),
               await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
         var params: [String: AnyCodable] = ["url": .init(url), "section": .init("checks")]
+        if refresh { params["refresh"] = .init(true) }
         if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
@@ -58,24 +59,23 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
             .chatGatewayAgentID { params["agentId"] = .init(agent) }
         if scoped { params["sessionKey"] = .init(sessionKey) }
-        let data = try await self.gateway.request(
+        return try await self.gateway.request(
             .init(method: method, params: params, timeoutMs: 12000),
             ifCurrentRoute: route)
-        // Some readers return the author image only from preview. Keep usable overview data if it isn't available.
-        guard var doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any], doc["url"] as? String == url,
-              doc["imageUrl"] as? String == nil, let author = doc["author"] as? String,
-              !Task.isCancelled else { return data }
-        let preview = scoped ? "github.sessionPreview" : "github.preview"
-        guard await self.gateway.supportsServerMethod(preview, ifCurrentRoute: route) == true else { return data }
-        params.removeValue(forKey: "section")
-        guard let bytes = try? await self.gateway.request(
-            .init(method: preview, params: params, timeoutMs: 8000),
-            ifCurrentRoute: route),
-            let profile = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-            profile["url"] as? String == url, profile["author"] as? String == author,
-            let image = profile["imageUrl"] as? String else { return data }
-        doc["imageUrl"] = image
-        return try JSONSerialization.data(withJSONObject: doc)
+    }
+
+    func pullRequestAuthorImage(url: String, sessionKey: String) async throws -> Data? {
+        let scoped = URL(string: url)?.host?.lowercased() != "github.com"
+        let method = scoped ? "github.sessionPreview" : "github.preview"
+        guard let route = await self.currentSessionMutationRoute(),
+              await self.gateway.supportsServerMethod(method, ifCurrentRoute: route) == true else { return nil }
+        var params: [String: AnyCodable] = ["url": .init(url)]
+        if let agent = OpenClawChatSessionKey.agentID(from: sessionKey) ?? self
+            .chatGatewayAgentID { params["agentId"] = .init(agent) }
+        if scoped { params["sessionKey"] = .init(sessionKey) }
+        return try await self.gateway.request(
+            .init(method: method, params: params, timeoutMs: 8000),
+            ifCurrentRoute: route)
     }
 
     func goalControls() async -> (update: Bool, clear: Bool) {
@@ -105,7 +105,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
     static let logger = Logger(subsystem: "ai.openclawfoundation.app", category: "ios.chat.transport")
 
     static let historyPageMaxBytes = 256 * 1024
-    private static let transcriptTimeoutMs = 60000
+    static let transcriptTimeoutMs = 60000
     let gateway: GatewayNodeSession
     private let subscriptions: IOSChatMessageSubscriptions
     private let viewers: IOSChatSessionViewers
@@ -160,12 +160,23 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
         await self.gateway.currentRoute() != nil
     }
 
+    func subscriptionCanReturnHistory(sessionKey: String) async -> Bool {
+        await self.subscriptions.needsAttach(self.sessionTarget(for: sessionKey), gateway: self.gateway)
+    }
+
     func subscribeWithOpeningPage(sessionKey: String) async throws -> OpenClawChatOpeningPage? {
+        try await self.subscribeWithOpeningPage(sessionKey: sessionKey, cursor: nil)
+    }
+
+    func subscribeWithOpeningPage(
+        sessionKey: String,
+        cursor: String?) async throws -> OpenClawChatOpeningPage?
+    {
         try await self.subscriptions.update(
             owner: self.subscriptionOwner,
             target: self.sessionTarget(for: sessionKey),
             gateway: self.gateway,
-            requestingOpeningPage: true)
+            openingPage: .init(cursor: cursor))
     }
 
     func setViewedSession(_ target: OpenClawChatSessionTarget?, owner: UUID) async {
@@ -174,6 +185,13 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
 
     func releaseActiveSessionSubscription() async {
         _ = try? await self.subscriptions.update(owner: self.subscriptionOwner, target: nil, gateway: self.gateway)
+    }
+
+    func gatewayChecksExpectedLeaf() async -> Bool? {
+        guard let outboxGatewayID,
+              let route = await gateway.currentRoute(ifGatewayID: outboxGatewayID)
+        else { return nil }
+        return await self.gateway.supportsServerCapability(.chatInputCustody, ifCurrentRoute: route)
     }
 
     func acquireOutboxRouteLease() async -> OpenClawChatTransportRouteLeaseResult {
@@ -227,6 +245,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     idempotencyKey: id,
                     attachments: attachments,
                     replyToId: target.replyToId,
+                    expectedLeafEntryID: target.expectedLeafEntryID,
                     ifCurrentRoute: route,
                     distinguishPreDispatchRouteChange: true)
             },
@@ -242,7 +261,17 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             supportsSessionSettingsCAS: supportsSettingsCAS,
             supportsInputCustody: supportsInputCustody,
             inlineLimit: limits.maxBytes,
-            prepareVideo: prepareVideo))
+            prepareVideo: prepareVideo,
+            withdrawPendingInput: { sessionKey, agentID, runID in
+                let request = OpenClawChatGatewayRequests.abortRun(
+                    sessionKey: sessionKey, agentID: agentID, runID: runID, discardPendingInput: true)
+                let data = try await self.gateway.request(
+                    method: request.method,
+                    params: request.params,
+                    timeoutMs: request.timeoutMs,
+                    ifCurrentRoute: route)
+                return try OpenClawChatGatewayRequests.pendingInputWasWithdrawn(data)
+            }))
     }
 
     func acquireSwarmRouteLease() async -> OpenClawChatSwarmRouteLease? {
@@ -663,7 +692,7 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             agentID: nil,
             cursor: cursor,
             inputRunIDs: inputRunIDs,
-            maxBytes: cursor == nil && !inputRunIDs.isEmpty ? nil : Self.historyPageMaxBytes,
+            maxBytes: cursor == nil && inputRunIDs.isEmpty ? Self.historyPageMaxBytes : nil,
             timeoutMs: Self.transcriptTimeoutMs,
             route: route)
         if let route, await self.gateway.currentRoute() != route { throw CancellationError() }

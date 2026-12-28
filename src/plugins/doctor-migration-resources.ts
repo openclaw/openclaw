@@ -12,6 +12,10 @@ import type {
   PluginDoctorMigrationBackupWarning,
   PluginDoctorStateMigration,
 } from "./doctor-contract-module.js";
+import {
+  isTrustedForDurableStores,
+  resolvePluginDoctorStateMigrationRecords,
+} from "./doctor-contract-registry.js";
 import { sqliteOnlyMigrationNotice } from "./doctor-migration-applicability.js";
 import type { PluginStateRetentionContract } from "./doctor-retired-state.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "./manifest-registry.types.js";
@@ -139,10 +143,13 @@ export async function preparePluginDoctorMigrationResources(
 }
 
 export async function assertPluginStateRetention(
-  records: readonly PluginManifestRecord[],
   params: { candidateRoot: string } & Parameters<
     PluginStateRetentionContract["stateMigrations"][number]["assertSupportedState"]
   >[0],
+  records: readonly PluginManifestRecord[] = resolvePluginDoctorStateMigrationRecords({
+    ...params,
+    artifactPreservingReadOnly: true,
+  }).filter(isTrustedForDurableStores),
 ): Promise<void> {
   for (const record of records) {
     const declared = record.doctorContract?.stateMigrations;

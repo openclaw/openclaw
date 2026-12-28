@@ -151,20 +151,18 @@ export async function resolveClaudeCliHistorySource(
   }
 }
 
-export async function visitClaudeCliSessionMessages(
+export async function visitClaudeCliSessionEntries(
   filePath: string,
-  params: ClaudeCliHistoryParams,
+  params: ClaudeCliHistoryParams & { abortSignal?: AbortSignal },
   visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
-  const messages: Message[] = [];
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
-  let previousResponseId: string | undefined;
   let finalSourceSendId: unknown;
   let sourceReplyDelivered = false;
   let turnExternalId: unknown;
-  const complete = await visitClaudeCliProjectEntries(
+  return visitClaudeCliProjectEntries(
     filePath,
     params.throughCheckpointId,
     (decoded, lineNumber, lineChars) => {
@@ -236,15 +234,36 @@ export async function visitClaudeCliSessionMessages(
         }
       } catch {}
       if (parsedMessage) {
-        appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
-        if (messages.length > 1) {
-          visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
-        }
-        previousResponseId =
+        visit(
+          parsedMessage,
           decoded.type === "assistant" && typeof decoded.message?.id === "string"
             ? decoded.message.id
-            : undefined;
+            : undefined,
+        );
       }
+    },
+    byteLength,
+    params.abortSignal,
+  );
+}
+
+export async function visitClaudeCliSessionMessages(
+  filePath: string,
+  params: ClaudeCliHistoryParams,
+  visit: (message: Message, responseId?: string) => void,
+  byteLength?: number,
+): Promise<boolean> {
+  const messages: Message[] = [];
+  let previousResponseId: string | undefined;
+  const complete = await visitClaudeCliSessionEntries(
+    filePath,
+    params,
+    (message, responseId) => {
+      appendCoalescedClaudeCliToolMessage(messages, message);
+      if (messages.length > 1) {
+        visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
+      }
+      previousResponseId = responseId;
     },
     byteLength,
   );

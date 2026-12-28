@@ -511,6 +511,7 @@ export async function upgradeStateDirectory(params: {
           {
             formatStartupMigrationFailure,
             logStateMigrationResult,
+            recordStartupMigrationWarnings,
             throwIfDoctorStateMigrationRefused,
           },
           { closeOpenClawStateDatabaseAsync },
@@ -692,6 +693,7 @@ export async function upgradeStateDirectory(params: {
                 if (legacy) {
                   logStateMigrationResult(legacy, log);
                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);
+                  recordStartupMigrationWarnings(legacy.warnings);
                 } else if (legacyState.agentDir.hasInspectionFailures) {
                   logStateMigrationResult({ ...legacyState, changes: [] }, log);
                   if (legacyState.warningDisposition !== "recoverable") {
@@ -791,6 +793,7 @@ export async function upgradeStateDirectory(params: {
                   plan: includeRepair,
                   jsonMode: true,
                 });
+                log.info(`Migrated config: ${includeRepair.changes.join("; ")}`);
                 upgraded ||= repaired.repaired;
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);

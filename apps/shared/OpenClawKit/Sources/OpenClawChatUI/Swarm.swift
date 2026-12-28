@@ -305,7 +305,8 @@ extension OpenClawChatViewModel {
 
     func refreshSwarmCapability(
         sessionSnapshot: SessionSnapshot? = nil,
-        retryAttempt: Int = 0) async
+        retryAttempt: Int = 0,
+        reusesAnswer: Bool = false) async
     {
         let session = sessionSnapshot ?? self.currentSessionSnapshot()
         guard self.isCurrentSession(session) else { return }
@@ -313,6 +314,7 @@ extension OpenClawChatViewModel {
         // must fence both, even when the Gateway route and session key are unchanged.
         self.swarmRefreshGeneration &+= 1
         let generation = self.swarmRefreshGeneration
+        let metadataGeneration = self.sessionMetadataGeneration
         let isCurrent = {
             self.swarmRefreshGeneration == generation && self.isCurrentSession(session)
         }
@@ -323,8 +325,16 @@ extension OpenClawChatViewModel {
             return
         }
         do {
-            let enabled = try await routeLease.isEnabled(session.key)
-            guard isCurrent() else { return }
+            let enabled: Bool
+            if reusesAnswer, let known = self.knownSwarmSupport, known.agentID == session.deliveryAgentID {
+                enabled = known.enabled
+            } else {
+                enabled = try await routeLease.isEnabled(session.key)
+                guard isCurrent() else { return }
+                if metadataGeneration == self.sessionMetadataGeneration {
+                    self.knownSwarmSupport = session.deliveryAgentID.map { ($0, enabled) }
+                }
+            }
             self.swarmEnabled = enabled
             guard enabled else {
                 self.resetSwarmProgress()
@@ -380,7 +390,7 @@ extension OpenClawChatViewModel {
         self.swarmRefreshTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
-            await self?.refreshSwarmCapability(sessionSnapshot: session)
+            await self?.refreshSwarmCapability(sessionSnapshot: session, reusesAnswer: true)
         }
     }
 

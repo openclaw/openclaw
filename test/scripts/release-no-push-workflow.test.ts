@@ -574,8 +574,7 @@ describe("release validation no-push transport", () => {
             expected ? "ubuntu-24.04" : "blacksmith-8vcpu-ubuntu-2404",
           );
           for (const runtime of ["node", "bun"]) {
-            const smaller =
-              pipeline === "validate_repo_e2e_gateway" && phase === "build" && runtime === "node";
+            const smaller = pipeline === "validate_repo_e2e_gateway" && runtime === "node";
             const labels = expected ? "ubuntu-24.04" : smaller ? "boat-large" : "boat-xlarge";
             expect(select("boat", runtime)).toBe(labels);
             expect(select("boat", runtime, "release")).toEqual({ group: "release", labels });
