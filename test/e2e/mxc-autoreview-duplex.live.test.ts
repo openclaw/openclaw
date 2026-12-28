@@ -416,15 +416,15 @@ it.runIf(enabled)(
           const token = spec.finalizeToken as { payloadDir: string; payloadFile: string };
           const expected = path.join(token.payloadDir, "payload.json");
           const flag = spec.argv.indexOf("--payload-file");
-          if (flag < 0 || spec.argv[flag + 1] !== token.payloadFile || token.payloadFile !== expected) {
+          if (
+            flag < 0 ||
+            spec.argv[flag + 1] !== token.payloadFile ||
+            token.payloadFile !== expected
+          ) {
             throw new Error("Unexpected MXC launch payload argument.");
           }
           const descriptor = await fs.lstat(expected);
-          if (
-            !descriptor.isFile() ||
-            descriptor.nlink !== 1 ||
-            descriptor.size > 2_000_000
-          ) {
+          if (!descriptor.isFile() || descriptor.nlink !== 1 || descriptor.size > 2_000_000) {
             throw new Error("Unexpected MXC launch payload.");
           }
           const payload = JSON.parse(await fs.readFile(expected, "utf8")) as {
@@ -669,18 +669,18 @@ it.runIf(enabled)(
       createHash("sha256")
         .update(await fs.readFile(file))
         .digest("hex");
-    const installed = path.join(prepared.sdkRoot, "bin", arch, "wxc-exec.exe");
-    expect((await fs.lstat(installed)).isFile()).toBe(true);
-    expect(path.relative(installed, await fs.realpath(installed))).toBe("");
+    const installedExecutor = path.join(prepared.sdkRoot, "bin", arch, "wxc-exec.exe");
+    expect((await fs.lstat(installedExecutor)).isFile()).toBe(true);
+    expect(path.relative(installedExecutor, await fs.realpath(installedExecutor))).toBe("");
     const physical = await fs.realpath(executor);
     const admittedPhysical =
-      path.relative(installed, physical) === "" ||
+      path.relative(installedExecutor, physical) === "" ||
       [...witnessedJournals].some((journal) => isPathInside(path.dirname(journal), physical));
     expect(
       admittedPhysical,
       "Resolved executor must belong to the installed SDK or a witnessed native generation",
     ).toBe(true);
-    expect(await artifactDigest(physical)).toBe(await artifactDigest(installed));
+    expect(await artifactDigest(physical)).toBe(await artifactDigest(installedExecutor));
     expect(executor.length).toBeLessThan(260);
     console.info(
       "[mxc-autoreview] launched managed SDK",
