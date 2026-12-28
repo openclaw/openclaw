@@ -69,6 +69,7 @@ function startImageTurn(args: readonly string[]) {
     lastRequest,
     ended: () => ended,
     submitted: () => submitted,
+    finishedCalls: () => finishedCalls,
   };
 }
 

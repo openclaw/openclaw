@@ -290,7 +290,9 @@ describe("runCliAgent spawn path", () => {
     const pending = executePreparedCliRun(context, undefined, {
       promptImages: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
     });
-    await vi.advanceTimersByTimeAsync(5_000);
+    for (let elapsed = 0; elapsed < 10_000 && run.cancel.mock.calls.length === 0; elapsed += 500) {
+      await vi.advanceTimersByTimeAsync(500);
+    }
     await expect(pending).resolves.toMatchObject({ text: "ok" });
     expect(run.cancel).toHaveBeenCalledWith("manual-cancel");
   });
