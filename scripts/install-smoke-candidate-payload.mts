@@ -1,9 +1,12 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { createGunzip } from "node:zlib";
 import { assembleStandaloneInstaller } from "./lib/standalone-installers.mjs";
 
 const MANIFEST_NAME = "install-smoke-candidate-payload.json";
@@ -126,90 +129,102 @@ async function readJson(filePath: string, label: string): Promise<unknown> {
   }
 }
 
-function runPythonTarReader(args: string[]): Buffer {
-  const script = String.raw`
-import json
-import pathlib
-import sys
-import tarfile
+type ArchiveEntry = {
+  path: string;
+  type: string;
+  size: number;
+  on(event: "data", listener: (chunk: Buffer) => void): void;
+};
 
-mode, archive_path, member_name = sys.argv[1:]
-with tarfile.open(archive_path, "r:gz") as archive:
-    members = archive.getmembers()
-    if mode == "package-metadata":
-        files = [member for member in members if member.isfile()]
-        print(json.dumps({
-            "entryCount": len(files),
-            "unpackedSize": sum(member.size for member in files),
-        }))
-        sys.exit(0)
-    if mode == "repo-file":
-        requested_name = member_name
-        roots = {
-            member.name.split("/", 1)[0]
-            for member in members
-            if (
-                member.name
-                and not member.name.startswith("/")
-                and not member.name.split("/", 1)[0].startswith("._")
-            )
+const MEMBER_LIMIT = 16 * 1024 * 1024;
+
+async function readCandidateArchive(archivePath: string, names: string[], repository = false) {
+  // The offline sealing container mounts a clean harness without node_modules.
+  // Use the tar reader bundled in its trusted npm, never dependencies from the candidate.
+  const { resolveNpmRunner } = await import("./npm-runner.mts");
+  const require = createRequire(import.meta.url);
+  const npmRequire = createRequire(
+    resolveNpmRunner().packageJsonPath ?? require.resolve("npm/package.json"),
+  );
+  const tar: {
+    list(options: { strict: boolean; onentry(entry: ArchiveEntry): void }): NodeJS.WritableStream;
+  } = npmRequire("tar");
+  const wanted = new Set(names);
+  const members = new Map<string, Buffer[] | Error>();
+  let repositoryRoot: string | undefined;
+  let multipleRoots = false;
+  let entryCount = 0;
+  let unpackedSize = 0;
+
+  await pipeline(
+    createReadStream(archivePath),
+    createGunzip(),
+    tar.list({
+      strict: true,
+      onentry(entry) {
+        const regular =
+          entry.type === "File" || entry.type === "OldFile" || entry.type === "ContiguousFile";
+        if (regular) {
+          entryCount++;
+          unpackedSize += entry.size;
         }
-        if len(roots) != 1:
-            raise RuntimeError("candidate archive must contain one repository root")
-        member_name = next(iter(roots)) + "/" + member_name
-    member = archive.getmember(member_name)
-    if not member.isfile():
-        label = requested_name if mode == "repo-file" else member_name
-        raise RuntimeError(label + " must be a regular file in the candidate archive")
-    extracted = archive.extractfile(member)
-    if extracted is None:
-        raise RuntimeError("failed to read " + member_name)
-    sys.stdout.buffer.write(extracted.read())
-`;
-  const result = spawnSync("python3", ["-c", script, ...args], {
-    encoding: "buffer",
-    maxBuffer: 16 * 1024 * 1024,
-  });
-  if (result.status !== 0) {
-    const stderr = result.stderr.toString("utf8").trim();
-    throw new Error(`candidate archive read failed: ${stderr || `exit ${result.status}`}`);
+        let name = entry.type === "Directory" ? entry.path.replace(/\/+$/u, "") : entry.path;
+        if (repository) {
+          const slash = name.indexOf("/");
+          const root = slash < 0 ? name : name.slice(0, slash);
+          if (!root || root.startsWith("._")) {
+            return;
+          }
+          repositoryRoot ??= root;
+          multipleRoots ||= root !== repositoryRoot;
+          name = slash < 0 ? "" : name.slice(slash + 1);
+        }
+        if (!wanted.has(name)) {
+          return;
+        }
+        // Tar lookups use the last entry of a given name, including its type.
+        if (!regular || entry.size > MEMBER_LIMIT) {
+          members.set(
+            name,
+            new Error(
+              !regular
+                ? `${name} must be a regular file in the candidate archive`
+                : `${name} exceeds the candidate archive member limit`,
+            ),
+          );
+          return;
+        }
+        const chunks: Buffer[] = [];
+        members.set(name, chunks);
+        entry.on("data", (chunk) => chunks.push(chunk));
+      },
+    }),
+  );
+  if (repository && (!repositoryRoot || multipleRoots)) {
+    throw new Error("candidate archive must contain one repository root");
   }
-  return result.stdout;
+  return {
+    entryCount,
+    unpackedSize,
+    read(name: string) {
+      const member = members.get(name);
+      if (!member || member instanceof Error) {
+        throw member ?? new Error(`candidate archive member not found: ${name}`);
+      }
+      return Buffer.concat(member).toString("utf8");
+    },
+  };
 }
 
-function readPackageJsonFromTarball(tarballPath: string): Record<string, unknown> {
-  const raw = runPythonTarReader(["member", tarballPath, "package/package.json"]);
+function readPackageJson(raw: string): Record<string, unknown> {
   try {
-    const value = JSON.parse(raw.toString("utf8")) as unknown;
+    const value = JSON.parse(raw) as unknown;
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error("package/package.json must be an object");
     }
     return value as Record<string, unknown>;
   } catch (error) {
     throw new Error("candidate package tarball has invalid package/package.json", { cause: error });
-  }
-}
-
-function readPackageTarballMetadata(tarballPath: string): {
-  entryCount: number;
-  unpackedSize: number;
-} {
-  const raw = runPythonTarReader(["package-metadata", tarballPath, ""]);
-  try {
-    const value = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
-    if (
-      typeof value.entryCount !== "number" ||
-      !Number.isSafeInteger(value.entryCount) ||
-      value.entryCount < 1 ||
-      typeof value.unpackedSize !== "number" ||
-      !Number.isSafeInteger(value.unpackedSize) ||
-      value.unpackedSize < 0
-    ) {
-      throw new Error("package metadata has invalid archive sizes");
-    }
-    return { entryCount: value.entryCount, unpackedSize: value.unpackedSize };
-  } catch (error) {
-    throw new Error("candidate package tarball metadata is invalid", { cause: error });
   }
 }
 
@@ -230,16 +245,31 @@ export async function sealInstallSmokeCandidatePayload(
 
   const sourceTarballPath = path.join(options.packageDir, "candidate.tgz");
   await assertRegularFile(sourceTarballPath, "candidate package tarball");
-  const packageJson = readPackageJsonFromTarball(sourceTarballPath);
+  const pkg = await readCandidateArchive(sourceTarballPath, ["package/package.json"]);
+  const packageJson = readPackageJson(pkg.read("package/package.json"));
   if (packageJson.name !== "openclaw") {
     throw new Error("candidate package tarball must contain the openclaw package");
   }
   const packageVersion = assertVersion(packageJson.version, "candidate package version");
-  const packageMetadata = readPackageTarballMetadata(sourceTarballPath);
+  if (
+    !Number.isSafeInteger(pkg.unpackedSize) ||
+    !Number.isSafeInteger(pkg.entryCount) ||
+    pkg.entryCount < 1
+  ) {
+    throw new Error("candidate package tarball metadata is invalid");
+  }
   const packageSize = (await fs.stat(sourceTarballPath)).size;
 
-  const readSource = (file: string) =>
-    runPythonTarReader(["repo-file", options.archivePath, file]).toString("utf8");
+  const { read: readSource } = await readCandidateArchive(
+    options.archivePath,
+    [
+      "scripts/install.sh",
+      "scripts/install-cli.sh",
+      "scripts/install-policy.sh",
+      "src/daemon/launchd-system-probe.mjs",
+    ],
+    true,
+  );
   const readInstaller = (name: string) =>
     assembleStandaloneInstaller(readSource(`scripts/${name}`), readSource);
   const installScript = readInstaller("install.sh");
@@ -250,11 +280,11 @@ export async function sealInstallSmokeCandidatePayload(
     `${JSON.stringify(
       [
         {
-          entryCount: packageMetadata.entryCount,
+          entryCount: pkg.entryCount,
           filename: "candidate.tgz",
           name: "openclaw",
           size: packageSize,
-          unpackedSize: packageMetadata.unpackedSize,
+          unpackedSize: pkg.unpackedSize,
           version: packageVersion,
         },
       ],
