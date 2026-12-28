@@ -96,6 +96,7 @@ type DeliverAgentCommandResultParams = {
   sessionEntry: SessionEntry | undefined;
   result: RunResult;
   payloads: ReplyPayload[] | undefined;
+  suppressionReason?: "cancelled";
   preparedPlugin?: ChannelPlugin;
   assertDeliveryCurrent?: SessionSourceAssertion;
   onDeliveryResult?: (result: AgentCommandDeliveryResult, payloads: ReplyPayload[]) => void;
@@ -132,18 +133,19 @@ export async function deliverAgentCommandResult(
     deliveryRequested && params.payloads
       ? selectSourceDeliverablePayloads(params.payloads, opts)
       : params.payloads;
-  const suppressAutomaticDelivery =
-    deliveryRequested &&
-    opts.sourceReplyDeliveryMode === "message_tool_only" &&
-    !sourcePayloads?.length;
-  const basePayloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
+  const automaticDeliverySuppression =
+    params.suppressionReason ??
+    (opts.sourceReplyDeliveryMode === "message_tool_only" && !sourcePayloads?.length
+      ? "message_tool_only"
+      : undefined);
+  const basePayloads = automaticDeliverySuppression ? params.payloads : sourcePayloads;
   const payloads =
     basePayloads &&
     attachMcpConnectChannelAction({
       payloads: basePayloads,
       action: result.latestMcpConnectAction,
     });
-  const deliver = deliveryRequested && !suppressAutomaticDelivery;
+  const deliver = deliveryRequested && !automaticDeliverySuppression;
   const bestEffortDeliver = opts.bestEffortDeliver === true;
   const turnSourceChannel = opts.runContext?.messageChannel ?? opts.messageChannel;
   const turnSourceTo = opts.runContext?.currentChannelId ?? opts.to;
@@ -607,12 +609,9 @@ export async function deliverAgentCommandResult(
     for (const payload of deliveryPayloads) {
       printPayload(payload);
     }
-    return deliveryRequested && suppressAutomaticDelivery
+    return deliveryRequested && automaticDeliverySuppression
       ? completeDelivery(
-          {
-            ...noVisiblePayloadStatus(),
-            reason: "message_tool_only",
-          },
+          { ...noVisiblePayloadStatus(), reason: automaticDeliverySuppression },
           true,
         )
       : completeDelivery();

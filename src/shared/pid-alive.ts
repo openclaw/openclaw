@@ -81,6 +81,21 @@ function hasLinuxProcfs(): boolean {
   return process.platform === "linux" || process.platform === "android";
 }
 
+function isOwnNamespaceStatus(status: string): boolean {
+  return status.match(/^NSpid:[ \t]+(\d+)[ \t]*$/m)?.[1] === String(process.pid);
+}
+
+function hasOwnNamespaceProcfs(): boolean {
+  if (!hasLinuxProcfs()) {
+    return false;
+  }
+  try {
+    return isOwnNamespaceStatus(fsSync.readFileSync("/proc/self/status", "utf8"));
+  } catch {
+    return false;
+  }
+}
+
 function exitedLinuxStatus(pid: number, status: string): boolean | undefined {
   const state = status.match(/^State:\s+(\S)/m)?.[1];
   const threads = status.match(/^Threads:[ \t]+(\d+)[ \t]*$/m)?.[1];
@@ -115,10 +130,16 @@ export async function isPidDefinitelyDeadAsync(pid: number): Promise<boolean> {
     return true;
   }
   const probe = probePid(pid);
-  if (probe !== "success") {
+  if (probe !== "success" && probe !== "EPERM") {
     return probe === "ESRCH";
   }
   try {
+    if (
+      probe === "EPERM" &&
+      !isOwnNamespaceStatus(await fsSync.promises.readFile("/proc/self/status", "utf8"))
+    ) {
+      return false;
+    }
     const exited = exitedLinuxStatus(
       pid,
       await fsSync.promises.readFile(`/proc/${pid}/status`, "utf8"),
@@ -146,7 +167,10 @@ export function isPidDefinitelyDead(pid: number): boolean {
     return true;
   }
   const probe = probePid(pid);
-  if (probe === "unknown" || (probe === "EPERM" && process.platform !== "win32")) {
+  if (
+    probe === "unknown" ||
+    (probe === "EPERM" && process.platform !== "win32" && !hasOwnNamespaceProcfs())
+  ) {
     return false;
   }
   const native = readNativeLiveness(pid, probe);

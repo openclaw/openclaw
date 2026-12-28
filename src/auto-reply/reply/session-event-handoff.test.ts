@@ -15,8 +15,10 @@ import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/reque
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
+  createCausedAbortError,
 } from "../../agents/run-termination.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import * as loadedChannels from "../../channels/plugins/registry-loaded.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -56,6 +58,7 @@ import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.pa
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -63,6 +66,11 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
+import {
+  captureExecExitDelivery,
+  checkExecReportRoute,
+  resolveExecExitDelivery,
+} from "./exec-exit-delivery.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
 import {
@@ -751,6 +759,9 @@ describe("session event target custody", () => {
       const target = await captureTarget("main", childKey, { env });
       expect(target.deliveryContext).toEqual(route);
       expect(target.deliver).toBe(deliver);
+      expect(captureExecExitDelivery(target, route, true, true)).toEqual(
+        deliver === false ? { visibility: "private" } : undefined,
+      );
     },
   );
 
@@ -848,6 +859,188 @@ describe("session event target custody", () => {
     },
   );
 
+  const capturePrivateParent = async (env: NodeJS.ProcessEnv) => ({
+    ...(await captureTarget("main", sessionKey, { env })),
+    deliver: false,
+    privateParentCompletion: true as const,
+  });
+
+  it("ignores the mark in a chat that already gets replies", async ({ state: { env } }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const execDelivery = captureExecExitDelivery(target, route, true, false);
+    expect(execDelivery).toBeUndefined();
+    expect(
+      resolveExecExitDelivery(
+        { ...eventScope, source: "exec", execResultStored: true, execDelivery },
+        target,
+        route,
+      ),
+    ).toMatchObject({ restricted: false, marked: false, report: false });
+  });
+
+  it("withholds a marked result when the default account changes", async ({ state: { env } }) => {
+    const plugin = createChannelTestPluginBase({ id: "telegram" });
+    let account = "first";
+    using loaded = vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue({
+      ...plugin,
+      config: {
+        ...plugin.config,
+        defaultAccountId: () => account,
+      },
+    });
+    const implicit = { ...route, accountId: undefined };
+    const target = {
+      ...(await capturePrivateParent(env)),
+      deliveryContext: implicit,
+    };
+    const execDelivery = captureExecExitDelivery(target, implicit, true, false);
+    const options = {
+      ...eventScope,
+      source: "exec" as const,
+      execResultStored: true,
+      execDelivery,
+    };
+    expect(resolveExecExitDelivery(options, target, implicit).report).toBe(true);
+    account = "second";
+    expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+    loaded.mockReturnValue(undefined);
+    expect(resolveExecExitDelivery(options, target, implicit).report).toBe(false);
+  });
+
+  it("withholds a private final after its named account disappears", async ({ state: { env } }) => {
+    const named = route.accountId;
+    const config = {
+      agents: { entries: { main: {} } },
+      bindings: [{ agentId: "main", match: { channel: "telegram", accountId: named } }],
+    };
+    setRuntimeConfigSnapshot({
+      ...config,
+      channels: { telegram: { accounts: { [named]: { enabled: true } } } },
+    });
+    const plugin = createChannelTestPluginBase({
+      id: "telegram",
+      config: { listAccountIds: () => [named] },
+    });
+    using loaded = vi
+      .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
+      .mockReturnValue(plugin);
+    const target = await capturePrivateParent(env);
+    const key = captureExecExitDelivery(target, route, true, false)?.reportRoute;
+    expect(key).toBeTruthy();
+    const allowed = () => checkExecReportRoute(target, key!, () => {});
+    expect(await allowed()).toBe(true);
+    setRuntimeConfigSnapshot({ ...config, channels: { telegram: { enabled: true } } });
+    expect(await allowed()).toBe(false);
+    expect(loaded).toHaveBeenCalledWith("telegram");
+  });
+
+  it("keeps private ancestry across recovered exits but never inherits the report request", async ({
+    state: { env },
+    onTestFinished,
+  }) => {
+    const resumed = await captureTarget("main", sessionKey, { env });
+    const runId = "private-chain";
+    registerAgentRunContext(runId, {
+      ...eventScope,
+      privateParentCompletion: true,
+      sessionEventDelivery: false,
+    });
+    onTestFinished(() => clearAgentRunContext(runId));
+    const capture = (disabled = false) =>
+      withGatewayToolCallerIdentity(
+        {
+          ...eventScope,
+          operationalRunInstance: createOperationalRunInstanceRef(runId),
+          sessionEventDelivery: disabled ? false : undefined,
+          receiptAuthority: () => true,
+        },
+        () => captureTarget("main", sessionKey, { env }),
+      );
+    const parent = await capture();
+    using verified = vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead");
+    verified.mockReturnValue(createChannelTestPluginBase({ id: "telegram" }));
+    const marked = captureExecExitDelivery(parent, route, true, false);
+    const options = {
+      ...eventScope,
+      source: "exec" as const,
+      execResultStored: true,
+      execDelivery: marked,
+    };
+    expect(resolveExecExitDelivery(options, resumed, route)).toMatchObject({
+      parent: true,
+      report: true,
+      restricted: true,
+    });
+    expect(
+      resolveExecExitDelivery({ ...options, execResultStored: false }, parent, route).report,
+    ).toBe(true);
+    for (const change of [
+      { execResultStored: undefined },
+      { deliver: false },
+      { mcpTask: true },
+    ] as const) {
+      expect(resolveExecExitDelivery({ ...options, ...change }, parent, route).report).toBe(false);
+    }
+    for (const execDelivery of [captureExecExitDelivery(parent, route, false, false), undefined]) {
+      expect(resolveExecExitDelivery({ ...options, execDelivery }, parent, route).report).toBe(
+        false,
+      );
+    }
+    expect(resolveExecExitDelivery(options, resumed, undefined).report).toBe(false);
+    expect(resolveExecExitDelivery(options, resumed, { ...route, accountId: "other" }).report).toBe(
+      false,
+    );
+    const disabled = await capture(true);
+    expect(captureExecExitDelivery(disabled, route, true, false)).toEqual({
+      visibility: "private",
+    });
+    const mixed = combineSessionEventTargetsForHost([parent, disabled]);
+    expect(resolveExecExitDelivery(options, mixed, route).report).toBe(false);
+    setRuntimeConfigSnapshot({
+      agents: { entries: { main: {} } },
+      messages: { visibleReplies: "message_tool" },
+    });
+    expect(captureExecExitDelivery(await capture(), route, true, false)).toEqual({
+      visibility: "private",
+    });
+  });
+
+  it.for(["subagent", "acp", "dashboard"])(
+    "keeps a spawned %s worker's exec wake internal even when it has children",
+    async (kind, { state: { env }, onTestFinished }) => {
+      const childKey = `agent:main:${kind}:worker`;
+      await replaceSessionEntry(
+        { agentId: "main", sessionKey: childKey, env },
+        {
+          sessionId: kind,
+          updatedAt: 1,
+          spawnDepth: 1,
+          spawnedBy: sessionKey,
+          ...(kind === "acp" ? {} : { subagentRole: "leaf" as const }),
+          delivery: normalizeSessionDeliveryState({ context: route }),
+        },
+      );
+      registerAgentRunContext(kind, {
+        agentId: "main",
+        sessionKey: childKey,
+        sessionEventDelivery: false,
+        privateParentCompletion: true,
+      });
+      onTestFinished(() => clearAgentRunContext(kind));
+      const target = await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: childKey,
+          operationalRunInstance: createOperationalRunInstanceRef(kind),
+          receiptAuthority: () => true,
+        },
+        () => captureTarget("main", childKey, { env }),
+      );
+      expect(target.deliver).toBe(false);
+      expect(target.privateParentCompletion).toBeUndefined();
+    },
+  );
+
   it("cancels pending occurrences when queues close", async ({ state: { env } }) => {
     const target = await captureTarget("main", sessionKey, { env });
     const suspension = gatewayWork.tryBeginGatewaySuspendAdmission(() => {});
@@ -918,11 +1111,17 @@ describe("session event target custody", () => {
 
   it.for([
     ["restart", "queued"],
-    ["read by the agent", "cancelled"],
-    ["stop", "cancelled"],
+    ["reset", "queued"],
+    ["provider-review", "queued"],
+    ["placement-move", "queued"],
+    ["interrupt", "queued"],
+    ["read by the agent", "cancelled", "user-stop"],
+    ["rpc", "cancelled", "user-stop"],
+    ["user-stop", "cancelled", "user-stop"],
+    ["authority-revoked", "cancelled", "revoked"],
   ] as const)(
     "a waiting result without a running turn ends its row after %s as %s",
-    async ([ending, state], { receiptState: { env, storePath } }) => {
+    async ([ending, state, endCause = null], { receiptState: { env, storePath } }) => {
       const target = await captureTarget("main", sessionKey, { env });
       const waiting = new AbortController();
       const queued = createDeferred<NonNullable<GetReplyOptions["turnAdoptionLifecycle"]>>();
@@ -951,29 +1150,53 @@ describe("session event target custody", () => {
       });
       const rows = () =>
         openOpenClawAgentDatabase({ agentId: "main", env })
-          .db.prepare("SELECT state FROM session_pending_inputs")
+          .db.prepare("SELECT state, end_cause FROM session_pending_inputs")
           .all();
       const receipt = enqueueCompletion(target, { execResultStored: true });
       const lifecycle = await queued.promise;
       await receipt.accepted;
-      expect(rows()).toEqual([{ state: "queued" }]);
+      expect(rows()).toEqual([{ state: "queued", end_cause: null }]);
       if (ending === "read by the agent") {
         receipt.cancel();
       } else {
         waiting.abort(
           ending === "restart"
             ? createAgentRunRestartAbortError()
-            : createAgentRunDirectAbortError("user-stop"),
+            : state === "cancelled"
+              ? createAgentRunDirectAbortError(ending)
+              : createCausedAbortError(ending),
         );
       }
       await lifecycle.onAbandoned?.();
       await lifecycle.onSettled?.();
-      await receipt.settled;
+      const outcome = await receipt.settled;
+      expect(outcome.admissionDeferred).toBe(state === "queued" && ending !== "restart");
       // The shutdown that follows must not bring a finished row back.
       waiting.abort(createAgentRunRestartAbortError());
-      expect(rows()).toEqual([{ state }]);
+      expect(rows()).toEqual([{ state, end_cause: endCause }]);
     },
   );
+
+  it("asks for another try when a reset arrives while the result is being claimed", async ({
+    receiptState: { env },
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      await replyOptions!.internalEventExecution!.prepareInput!(
+        createUserTurnTranscriptRecorder({
+          message: { role: "user", content: "Process completed", timestamp: 1 },
+          target: () => undefined,
+        }),
+        AbortSignal.abort(createAgentRunDirectAbortError("reset")),
+      );
+      throw new Error("an interrupted claim must not start a turn");
+    });
+    const receipt = enqueueCompletion(target, { execResultStored: true });
+    await expect(receipt.settled).resolves.toMatchObject({
+      executionStarted: false,
+      admissionDeferred: true,
+    });
+  });
 
   it.for(["reject", "cancel", "removed"] as const)(
     "preserves passive occurrences after %s settlement",

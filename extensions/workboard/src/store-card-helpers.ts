@@ -26,7 +26,9 @@ import {
 import type { WorkboardMutationScope } from "./store-inputs.js";
 import { capText, normalizeTimestamp, removeUndefinedMetadataFields } from "./store-normalizers.js";
 
-export function compareCards(left: WorkboardCard, right: WorkboardCard): number {
+type CardOrder = Pick<WorkboardCard, "status" | "position" | "createdAt">;
+
+export function compareCards(left: CardOrder, right: CardOrder): number {
   if (left.status !== right.status) {
     return WORKBOARD_STATUSES.indexOf(left.status) - WORKBOARD_STATUSES.indexOf(right.status);
   }

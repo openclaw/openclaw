@@ -7,6 +7,7 @@ import {
   WORKER_LAUNCH_V2_PROTOCOL_FEATURE,
   type WorkerAdmissionHandshake,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { requireGit } from "../../agents/worktrees/git.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
@@ -873,7 +874,13 @@ describe("worker placement restart recovery", () => {
           root: workspacePath,
           stagedResultRef: priorConflictRef,
         }),
-      ).toBe(reclaim);
+      ).toBe(true);
+      const replaced = await requireGit(workspacePath, [
+        "for-each-ref",
+        "--format=%(refname:lstrip=4)",
+        "refs/openclaw/worker-result-replaced/",
+      ]);
+      expect(replaced).toBe(reclaim ? "" : "prior-conflict");
       if (reclaim) {
         expect(recovered.reportWorkspaceResultConflict).not.toHaveBeenCalled();
       } else {

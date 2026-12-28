@@ -1,6 +1,7 @@
 import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { publishSessionTranscriptUpdateByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -199,7 +200,7 @@ describe("memory session delta publication", () => {
     expect(manager.status().dirty).toBe(false);
   });
 
-  it("settles ten queued turns incrementally with the same search results as a full reindex", async () => {
+  it("matches a full reindex for ten turns and skips queued work after opt-out", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     onTestFinished(() => {
       vi.useRealTimers();
@@ -215,7 +216,8 @@ describe("memory session delta publication", () => {
     const cfg = createConfig({ sources: ["sessions"], sessionMemory: true, cacheEnabled: false });
     const manager = await getFreshManager(cfg);
     onTestFinished(() => manager.close());
-    await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+    const idle = manager as unknown as { awaitManagerIdle(): Promise<void> };
+    await idle.awaitManagerIdle();
     await seedSessionTranscript({ sessionId, sessionKey, messages: [1, 2, 3, 4].map(turn) });
     await manager.sync({ reason: "initial", force: true });
     const database = Reflect.get(manager, "db") as DatabaseSync;
@@ -232,7 +234,7 @@ describe("memory session delta publication", () => {
     expect(readPublishedSessionIndex(database, sessionPath, "turnmarker14").search).toEqual([]);
     expect(fixture.provider.embeddedBatchTexts).toEqual([]);
     await vi.advanceTimersByTimeAsync(30_000);
-    await (manager as unknown as { awaitManagerIdle(): Promise<void> }).awaitManagerIdle();
+    await idle.awaitManagerIdle();
 
     const after = readPublishedSessionIndex(database, sessionPath, "turnmarker14");
     expect(after.search).not.toEqual([]);
@@ -263,5 +265,13 @@ describe("memory session delta publication", () => {
     expect(incrementalResults.length).toBeGreaterThan(0);
     await manager.sync({ reason: "full-comparison", force: true });
     expect(await search()).toEqual(incrementalResults);
+
+    fixture.provider.embeddedBatchTexts = [];
+    await seedSessionTranscript({ sessionId, sessionKey, messages: [turn(15)] });
+    await publishSessionTranscriptUpdateByIdentity({ agentId: "main", sessionId, sessionKey });
+    setRuntimeConfigSnapshot({ memory: { search: { rememberAcrossConversations: false } } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await idle.awaitManagerIdle();
+    expect(fixture.provider.embeddedBatchTexts).toEqual([]);
   });
 });

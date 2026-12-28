@@ -971,6 +971,43 @@ describe("memory index", () => {
     await expect(manager.search("alpha")).resolves.not.toHaveLength(0);
   });
 
+  it("keeps saved chats searchable on notes embedding failure", async () => {
+    const params = {
+      provider: "gemini",
+      rememberAcrossConversations: true,
+      fallback: "fallback-provider",
+    } as const;
+    await seedSession("chat", "Beta orchard trip.", { timestamp: Date.now(), role: "assistant" });
+    await indexAndClose(await getManager({ ...params, sources: ["memory", "sessions"] }));
+    await writeMemory("new.md", "Alpha memory entry.");
+    const manager = await getManager(params, "cli");
+    providerFixture.beforeEmbedBatch = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(providerFixture.createLocalWorkerExitError())
+      .mockResolvedValue(undefined);
+
+    await expect(manager.sync({ reason: "cli", force: true })).rejects.toThrow(/worker exited/);
+    const hits = await manager.search("orchard", { sources: ["sessions"], minScore: 0 });
+    expect(hits[0]?.snippet).toContain("orchard");
+  });
+
+  it("keeps saved chats searchable after disabled vector writes", async () => {
+    const params = { provider: "gemini", vectorEnabled: true, rememberAcrossConversations: true };
+    await indexAndClose(await getManager(params));
+    await seedSession("chat", "Beta orchard trip.", { timestamp: Date.now(), role: "assistant" });
+    const disabled = await getManager(
+      { ...params, vectorEnabled: false, sources: ["memory", "sessions"] },
+      "cli",
+    );
+    await disabled.sync({ reason: "cli" });
+    await disabled.close();
+
+    const manager = await getManager(params, "cli");
+    await manager.sync({ reason: "cli", force: true });
+    const hits = await manager.search("betabetabeta", { sources: ["sessions"], minScore: 0.1 });
+    expect(hits[0]?.snippet).toContain("orchard");
+  });
+
   it("forces a rebuild after incremental writes while vectors are disabled", async () => {
     const enabledCfg = createCfg({ provider: "gemini", vectorEnabled: true });
     await indexAndClose(await getFreshManager(enabledCfg));

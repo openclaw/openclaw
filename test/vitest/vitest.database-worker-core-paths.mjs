@@ -105,6 +105,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/embedded-agent-runner.compaction-thinking-prefix.test.ts",
   "src/agents/embedded-agent-runner.idle-compaction-prefix.integration.test.ts",
   "src/agents/embedded-agent-runner.memory-flush-prefix.test.ts",
+  "src/agents/embedded-agent-runner.google-retry.test.ts",
   "src/agents/embedded-agent-runner.responses-cold-prefix.test.ts",
   "src/agents/embedded-agent-runner.settled-recovery-prefix.test.ts",
   "src/agents/embedded-agent-runner.steer-during-compaction.test.ts",
@@ -707,6 +708,7 @@ export const databaseWorkerCoreTestFiles = [
   "test/slack-outbound-permanent-rejection-loopback.test.ts",
   "test/slack-queued-dm-thread.integration.test.ts",
   "test/whatsapp-queued-swipe-quote.integration.test.ts",
+  "test/line-outbound-markdown-delivery.test.ts",
   "test/telegram-outbound-permanent-rejection-loopback.test.ts",
   "src/agents/bash-tools.exec-cron-grant.test.ts",
   "src/agents/bash-tools.exec-host-gateway.test.ts",
@@ -1522,6 +1524,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/prepared-model-runtime.catalog-projection.test.ts",
   "src/agents/prepared-model-runtime.metadata-handoff.test.ts",
   "src/agents/prepared-model-runtime.descriptor-reuse.test.ts",
+  "src/agents/read-after-exec.agent-loop.test.ts",
 ];
 
 const databaseWorkerCoreTestFileSet = new Set(databaseWorkerCoreTestFiles);

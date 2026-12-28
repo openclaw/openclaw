@@ -56,7 +56,7 @@ import type { AgentMessage } from "../../../../packages/agent-core/src/types.js"
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
-import { dropStaleOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
+import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
 import {
@@ -757,7 +757,7 @@ function shortenSentReasoning(
       return [message];
     }
     tokens -= cost;
-    return dropStaleOpenAIReasoning([message], Number.POSITIVE_INFINITY);
+    return dropOpenAIReasoning([message]);
   });
 }
 
@@ -771,6 +771,7 @@ export function createColdCheckpointRequest(params: {
   options: SimpleStreamOptions;
   getDeferredToolNames?: () => ReadonlySet<string> | undefined;
   promptTokens: number;
+  largerReply?: { maxTokens: number; promptTokens: number };
   onResponse?: (response: AssistantMessage) => void;
   rejectedRequests?: ReadonlyMap<string, Error>;
 }): CheckpointRequest {
@@ -782,6 +783,7 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  let { largerReply } = params;
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   let refusedReasoning: ReadonlySet<unknown> | undefined;
   return async (instruction, signal, onProgress) => {
@@ -796,10 +798,17 @@ export function createColdCheckpointRequest(params: {
       params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
-    const { messages: fitted, dropped } = fitColdHistory(
-      paired,
-      Math.min(retryHistoryLimit, params.promptTokens - estimateMessageTokenPressure(request)),
-    );
+    const requestTokens = estimateMessageTokenPressure(request);
+    const fitBeside = (promptTokens: number) => {
+      const fit = fitColdHistory(paired, Math.min(retryHistoryLimit, promptTokens - requestTokens));
+      const kept = fit.messages.slice(-paired.length);
+      return { ...fit, complete: paired.every(({ message }, index) => kept[index] === message) };
+    };
+    const original = fitBeside(params.promptTokens);
+    const larger = largerReply && { ...largerReply, ...fitBeside(largerReply.promptTokens) };
+    const useLarger =
+      larger && (larger.complete || (!original.complete && larger.messages.length > 0));
+    const { messages: fitted, dropped } = useLarger ? larger : original;
     const shortened = isNative ? pairNativeToolResults(fitted, isNative) : fitted;
     const messages = refusedReasoning
       ? shortenSentReasoning(shortened, refusedReasoning)
@@ -811,6 +820,7 @@ export function createColdCheckpointRequest(params: {
     }
     const options = {
       ...params.options,
+      ...(useLarger ? { maxTokens: larger.maxTokens } : {}),
       signal,
       toolChoice: "none" as const,
       ...(deferred ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferred } : {}),
@@ -860,15 +870,17 @@ export function createColdCheckpointRequest(params: {
       !isRateLimitErrorMessage(response.errorMessage ?? "") &&
       (isContextOverflow(response) ||
         isContextOverflowErrorFromTables(response.errorMessage) ||
-        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large")) &&
-      extractObservedOverflowTokenCount(response.errorMessage) === undefined
+        matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
     ) {
-      const sentHistory = messages.reduce(
-        (sum, message) => sum + estimateMessageTokenPressure(message),
-        0,
-      );
-      retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
-      refusedReasoning = sentReasoning;
+      largerReply = undefined;
+      if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
+        const sentHistory = messages.reduce(
+          (sum, message) => sum + estimateMessageTokenPressure(message),
+          0,
+        );
+        retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+        refusedReasoning = sentReasoning;
+      }
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
     return requestKey && response.stopReason === "error" && response.api === requestApi
@@ -883,6 +895,11 @@ type CheckpointRequestFailure = ApiRejection & {
   requestKey?: string;
   errorBody?: string;
 };
+
+/** A finished checkpoint is too large for the request that needs it. */
+export class CheckpointFitError extends Error {
+  override name = "CheckpointFitError";
+}
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";

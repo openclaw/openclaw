@@ -69,6 +69,7 @@ export type SupplementalContextFacts = {
     senderAllowed?: boolean;
     isExternal?: boolean;
     isQuote?: boolean;
+    structuredContext?: ChannelStructuredContextEntry[];
   };
   forwarded?: {
     from?: string;
@@ -144,6 +145,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   ReplyToBody?: string;
   ReplyToQuoteText?: string;
   ReplyToSender?: string;
+  ReplyToStructuredContext?: ChannelStructuredContextEntry[];
   ExternalReply?: ExternalReplyReference;
   ReplyChain?: Array<{
     messageId?: string;
@@ -317,7 +319,9 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
   CommandTurn?: CommandTurnContext;
 };
 
-export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey>;
+export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
+  TypedInChatWindow?: true;
+};
 
 export type FinalizedRuntimeMsgContext = Omit<
   RuntimeMsgContext,

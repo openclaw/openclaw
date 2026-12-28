@@ -49,11 +49,16 @@ import {
   resolveDefaultFeishuAccountId,
   resolveFeishuAccount,
 } from "./accounts.js";
+import {
+  readFirstString,
+  resolveFeishuActionAnchor,
+  resolveFeishuActionTarget,
+  resolveFeishuMessageId,
+} from "./action-target.js";
 import { buildFeishuMessageToolHints } from "./agent-prompt.js";
 import { feishuApprovalAuth } from "./approval-auth.js";
 import { FEISHU_CARD_INTERACTION_VERSION } from "./card-interaction.js";
 import { normalizeFeishuChatType, resolveFeishuChatType } from "./chat-type.js";
-import { parseFeishuCommentTarget } from "./comment-target.js";
 import { FeishuChannelConfigSchema } from "./config-schema.js";
 import {
   buildFeishuConversationId,
@@ -79,7 +84,6 @@ import type { FeishuOutboundSendMedia } from "./outbound-types.js";
 import {
   FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
   normalizePossibleLocalImagePath,
-  resolveFeishuReplyMode,
 } from "./outbound.js";
 import { resolveFeishuGroupToolPolicy } from "./policy.js";
 import {
@@ -111,9 +115,7 @@ import { feishuSetupWizard, runFeishuLogin } from "./setup-surface.js";
 import { resolveFeishuStickerSet, searchFeishuStickerSet } from "./sticker-catalog.js";
 import { looksLikeFeishuId, normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { getFeishuThreadBindingManager } from "./thread-bindings.js";
-import { normalizeFeishuNativeMessageId } from "./threading-reply.js";
 import { feishuThreading } from "./threading.js";
-import { resolveFeishuTopicAutoThreadAnchor } from "./topic-anchors.js";
 import type { FeishuConfig, FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
 
 function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): string | undefined {
@@ -373,45 +375,6 @@ const feishuConfigAdapter = createHybridChannelConfigAdapter<
   formatAllowFrom: (allowFrom) => formatAllowFromLowercase({ allowFrom }),
 });
 
-type FeishuActionReplyAnchor = {
-  replyToMessageId: string | undefined;
-  replyInThread: boolean;
-};
-
-type FeishuSendActionContext = Pick<
-  ChannelMessageActionContext,
-  "action" | "params" | "sessionKey" | "toolContext" | "requesterAccountId" | "reply"
->;
-
-function buildFeishuSendReplyAnchor(
-  ctx: FeishuSendActionContext,
-  accountId: string,
-  target: string,
-): FeishuActionReplyAnchor {
-  if (ctx.action === "thread-reply") {
-    return {
-      replyToMessageId: resolveFeishuMessageId(ctx.params),
-      replyInThread: true,
-    };
-  }
-  const threadId =
-    readFirstString(ctx.params, ["threadId"]) ??
-    resolveFeishuTopicAutoThreadAnchor(ctx, accountId, target);
-  const replyToId = ctx.reply
-    ? ctx.reply.source === "implicit" && threadId
-      ? undefined
-      : ctx.reply.replyToId
-    : readFirstString(ctx.params, ["replyTo", "reply_to"]);
-  if (parseFeishuCommentTarget(target)) {
-    return resolveFeishuReplyMode({ replyToId, threadId });
-  }
-  const nativeReplyToId = normalizeFeishuNativeMessageId(replyToId);
-  if (replyToId?.trim() && !nativeReplyToId && !normalizeFeishuNativeMessageId(threadId)) {
-    throw new Error("Feishu replies require a native om_ message ID or topic root.");
-  }
-  return resolveFeishuReplyMode({ replyToId: nativeReplyToId, threadId });
-}
-
 function isSupportedFeishuDirectConversationId(conversationId: string): boolean {
   const trimmed = conversationId.trim();
   return (
@@ -439,20 +402,6 @@ function normalizeFeishuAcpConversationId(conversationId: string) {
         ? parsed.chatId
         : undefined,
   };
-}
-
-function readFirstString(
-  params: Record<string, unknown>,
-  keys: string[],
-  fallback?: string | null,
-): string | undefined {
-  for (const key of keys) {
-    const value = normalizeOptionalString(params[key]);
-    if (value) {
-      return value;
-    }
-  }
-  return normalizeOptionalString(fallback);
 }
 
 const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
@@ -491,13 +440,6 @@ function readOptionalPositiveInteger(
   return undefined;
 }
 
-function resolveFeishuActionTarget(ctx: {
-  params: Record<string, unknown>;
-  toolContext?: { currentChannelId?: string } | null;
-}): string | undefined {
-  return readFirstString(ctx.params, ["to", "target"], ctx.toolContext?.currentChannelId);
-}
-
 function resolveFeishuChatId(ctx: {
   params: Record<string, unknown>;
   toolContext?: { currentChannelId?: string } | null;
@@ -517,10 +459,6 @@ function resolveFeishuChatId(ctx: {
     return normalizeFeishuTarget(raw) ?? undefined;
   }
   return raw;
-}
-
-function resolveFeishuMessageId(params: Record<string, unknown>): string | undefined {
-  return readFirstString(params, ["messageId", "message_id", "replyTo", "reply_to"]);
 }
 
 function resolveFeishuMessageReadTarget(ctx: {
@@ -824,6 +762,11 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
         describeMessageTool: describeFeishuMessageTool,
         handleAction: async (ctx) => {
           const { assertDirectAdapterHandoff } = ctx;
+          const sendContext = {
+            signal: ctx.abortSignal,
+            assertDirectAdapterHandoff,
+            onPlatformSendDispatch: ctx.onPlatformSendDispatch,
+          };
           const account = resolveFeishuAccount({
             cfg: ctx.cfg,
             accountId: ctx.accountId,
@@ -862,28 +805,26 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                 "Feishu sticker requires fileId (or first stickerId): use the file_key of a sticker this bot previously received.",
               );
             }
-            const anchor = buildFeishuSendReplyAnchor(ctx, account.accountId, to);
+            const anchor = await resolveFeishuActionAnchor(ctx, account.accountId, to);
             const runtime = await loadFeishuChannelRuntime();
-            const result = await runtime.sendStickerFeishu({
-              cfg: ctx.cfg,
-              to,
-              fileKey,
-              accountId: ctx.accountId ?? undefined,
-              replyToMessageId: anchor.replyToMessageId,
-              replyInThread: anchor.replyInThread,
-            });
+            const result = await withFeishuSendContext(sendContext, () =>
+              runtime.sendStickerFeishu({
+                cfg: ctx.cfg,
+                to,
+                fileKey,
+                accountId: ctx.accountId ?? undefined,
+                replyToMessageId: anchor.replyToMessageId,
+                replyInThread: anchor.replyInThread,
+              }),
+            );
             return jsonActionResult({ ok: true, channel: "feishu", action: "sticker", ...result });
           }
           if (ctx.action === "send" || ctx.action === "thread-reply") {
-            const sendContext = {
-              assertDirectAdapterHandoff,
-              onPlatformSendDispatch: ctx.onPlatformSendDispatch,
-            };
             const to = resolveFeishuActionTarget(ctx);
             if (!to) {
               throw new Error(`Feishu ${ctx.action} requires a target (to).`);
             }
-            const { replyToMessageId, replyInThread } = buildFeishuSendReplyAnchor(
+            const { replyToMessageId, replyInThread } = await resolveFeishuActionAnchor(
               ctx,
               account.accountId,
               to,

@@ -57,6 +57,17 @@ export const RUNNER_OFFLINE_PRESENTATION = {
   recoveries: ["retry"],
 } satisfies RunFailurePresentation;
 
+export const HISTORY_SUMMARY_FAILED_PRESENTATION = {
+  title: "OpenClaw couldn't summarize this chat's older messages.",
+  description:
+    "It needs that summary before it can continue. Your chat history is saved. Send /compact, then try again.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
+  HISTORY_SUMMARY_FAILED_PRESENTATION,
+);
+
 export const STATE_CONTENTION_PRESENTATION = {
   title: "Your request was interrupted while the server was busy.",
   description: "Check its status before trying again.",

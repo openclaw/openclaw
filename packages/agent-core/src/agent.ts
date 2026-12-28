@@ -447,7 +447,7 @@ export class Agent {
           ...this.steeringQueue.drainContext(),
           ...this.followUpQueue.drainContext(),
         ],
-        reserve: (messages) => this.steeringQueue.reserve(messages),
+        reserve: (messages, claimed) => this.steeringQueue.reserve(messages, claimed),
         set onChange(callback: (() => void) | undefined) {
           steeringQueue.onChange = callback;
         },

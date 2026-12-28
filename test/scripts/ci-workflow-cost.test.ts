@@ -864,7 +864,7 @@ describe("workflow cost admission", () => {
       for (const path of [
         `.github/workflows/${name}.yml`,
         ".github/actions/setup-node-env/install-dependencies.sh",
-        ".github/actions/prepare-testbox-shell/preserve-command-cwd.py",
+        ".github/actions/prepare-testbox-shell/preserve-command-cwd.mjs",
         "scripts/postinstall-bundled-plugins.mjs",
         "scripts/lib/fs-safe-prebuild.mjs",
         "scripts/lib/pnpm-lockfile-documents.mjs",
