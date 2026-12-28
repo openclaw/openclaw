@@ -9,7 +9,7 @@ if (!marker || (mode !== "serve" && mode !== "funnel")) {
   process.exit(2);
 }
 
-if (JSON.stringify(args) === JSON.stringify(["status", "--json"])) {
+if (JSON.stringify(args) === JSON.stringify(["status", "--json", "--peers=false"])) {
   process.stdout.write(JSON.stringify({ Self: { DNSName: "fixture.tailnet.ts.net." } }));
   process.exit(0);
 }

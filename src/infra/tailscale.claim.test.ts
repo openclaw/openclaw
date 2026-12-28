@@ -449,7 +449,7 @@ describe("private Tailscale Serve claims", () => {
         stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
       expect(runExecMock.mock.calls.map((call) => call[1])).toEqual([
-        ["status", "--json"],
+        ["status", "--json", "--peers=false"],
         ["serve", "status", "--json"],
       ]);
       expect(claim.isActive()).toBe(true);

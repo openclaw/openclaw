@@ -135,6 +135,6 @@ it("reports a non-running backend before admitting Doctor maintenance", async ()
     "Gateway startup prerequisite",
   );
   expect(mocks.command.mock.calls.map(([argv]) => argv)).toEqual([
-    ["tailscale", "status", "--json"],
+    ["tailscale", "status", "--json", "--peers=false"],
   ]);
 });

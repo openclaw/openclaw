@@ -10,7 +10,7 @@ const config = JSON.parse(readFileSync(configPath, "utf8"));
 const args = process.argv.slice(2);
 if (args.join(" ") === "version") {
   process.stdout.write("browser-login-fixture\n");
-} else if (args.join(" ") === "status --json") {
+} else if (args.join(" ") === "status --json --peers=false") {
   process.stdout.write(JSON.stringify({ Self: { DNSName: `${config.hostname}.` } }));
 } else if (args.join(" ") === "serve status --json") {
   process.stdout.write("{}");
