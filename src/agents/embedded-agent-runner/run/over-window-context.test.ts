@@ -1,0 +1,72 @@
+import type { Context, Message } from "@openclaw/llm-core";
+import { describe, expect, it } from "vitest";
+import { estimateMessageTokenPressure } from "../../sessions/context-token-pressure.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { fitOverWindowContext } from "./over-window-context.js";
+
+const user = (content: string): Message => ({ role: "user", content, timestamp: 1 });
+const round = (id: string): Message[] => [
+  makeAgentAssistantMessage({
+    content: [
+      { type: "thinking", thinking: `plan ${id}`, thinkingSignature: `sealed-${id}` },
+      { type: "toolCall", id, name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse",
+    timestamp: 1,
+  }) as Message,
+  {
+    role: "toolResult",
+    toolCallId: id,
+    toolName: "read",
+    content: [{ type: "text", text: `${id} ${"row ".repeat(4_000)}` }],
+    isError: false,
+    timestamp: 1,
+  },
+];
+const size = (messages: readonly Message[]) =>
+  messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+const fit = (messages: Message[], inputTokenLimit: number, promptTokens = size(messages)) =>
+  fitOverWindowContext({
+    context: { systemPrompt: "stable", messages } satisfies Context,
+    promptTokens,
+    inputTokenLimit,
+    fixedTokens: 0,
+  });
+
+describe("fitOverWindowContext", () => {
+  it("shortens one long tool turn and keeps every request and the open call's reasoning", () => {
+    const messages = [
+      user("first ask"),
+      user("current ask"),
+      ...["a", "b", "c", "d"].flatMap(round),
+    ];
+    const before = structuredClone(messages);
+
+    const fitted = fit(messages, 8_000);
+
+    const text = JSON.stringify(fitted?.messages);
+    expect(size(fitted!.messages)).toBeLessThanOrEqual(8_000);
+    expect(fitted?.systemPrompt).toBe("stable");
+    expect(text).toContain("first ask");
+    expect(text).toContain("current ask");
+    expect(text).not.toContain("sealed-c");
+    expect(text).toContain("sealed-d");
+    expect(fitted?.messages.filter(({ role }) => role === "toolResult")).toHaveLength(4);
+    expect(messages).toEqual(before);
+  });
+
+  it("leaves more room when the provider counted more tokens than the estimate", () => {
+    const messages = [user("ask"), ...["a", "b", "c", "d"].flatMap(round)];
+    const estimated = size(messages);
+
+    const dense = fit(messages, 10_000, estimated * 3);
+
+    expect(size(dense!.messages) * 3).toBeLessThanOrEqual(10_000);
+  });
+
+  it("returns nothing when the current request is too large on its own", () => {
+    expect(fit([user("old"), user("word ".repeat(40_000))], 1_000)).toBeUndefined();
+    expect(fit([user("old"), user("word ".repeat(40_000))], 8_000)).toBeUndefined();
+    expect(fit([user("ask")], -1)).toBeUndefined();
+  });
+});

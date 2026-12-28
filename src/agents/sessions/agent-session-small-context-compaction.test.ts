@@ -421,7 +421,7 @@ describe("AgentSession small-context compaction", () => {
     );
   });
 
-  it("drops the oldest sent reasoning when a summary request is refused", async () => {
+  it("drops earlier reasoning when a summary request is refused", async () => {
     const model = { ...testModel, reasoning: true, contextWindow: 64_000, maxTokens: 1_024 };
     const sessionManager = SessionManager.inMemory();
     await sessionManager.appendMessageAsync(makeUserMessage("Count every shelf.", 1));
@@ -477,7 +477,7 @@ describe("AgentSession small-context compaction", () => {
     await session.compact();
 
     const eligible = ["sealed-2", "sealed-3", "sealed-4", "sealed-5", "sealed-6", "sealed-7"];
-    expect(sent).toEqual([eligible, eligible.slice(1)]);
+    expect(sent).toEqual([eligible, []]);
   });
 
   it("fits a manual checkpoint's quotes to the model window", async () => {
