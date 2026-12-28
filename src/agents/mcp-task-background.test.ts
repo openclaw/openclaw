@@ -46,6 +46,7 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "./run-termination.js";
+import { spillFolderName } from "./sessions/tools/private-temp-file.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 
@@ -185,10 +186,17 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
 it.each(["returned", "thrown"])("shortens the %s error of a background job", async (end) => {
   await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
     const sessionKey = "agent:main:mcp-job";
+    const spillOwner = { agentId: "main", sessionId: "mcp-job" };
     const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
     const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
     await followMcpTask(
-      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+      {
+        agentId: "main",
+        scopeKey: sessionKey,
+        sessionKey,
+        backgroundMs: 1,
+        spillOwner,
+      },
       {
         cancel: vi.fn(),
         settle: () => result.promise,
@@ -212,6 +220,7 @@ it.each(["returned", "thrown"])("shortens the %s error of a background job", asy
     expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(2_100);
     expect(getFinishedSession(job.id)?.aggregated).toMatch(/FIRST[\s\S]*LAST\n\[Shortened/u);
     const saved = /Full output: (.+)\]/u.exec(getFinishedSession(job.id)?.aggregated ?? "")?.[1];
+    expect(path.basename(path.dirname(saved ?? ""))).toBe(spillFolderName(spillOwner));
     expect(readFileSync(saved ?? "", "utf8")).toContain(long);
     rmSync(saved ?? "");
   });

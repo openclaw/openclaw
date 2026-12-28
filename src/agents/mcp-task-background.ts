@@ -185,6 +185,8 @@ export async function followMcpTask(
   ): Promise<ExecProcessOutcome> => {
     const message = await presentToolError({
       toolName: `${call.serverName}/${call.toolName}`,
+      sessionKey: notifySessionKey,
+      spill: defaults.spillOwner && { owner: defaults.spillOwner },
       text: reason,
     });
     appendOutput(session, "stderr", `${message}\n`);

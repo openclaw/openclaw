@@ -398,16 +398,19 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: async (result, spill) =>
-      boundToolResult(
-        await presentToolErrorResult(result, {
-          toolName: result.toolName ?? "tool",
-          toolCallId: result.toolCallId,
-          spill,
-        }),
-        contextWindowTokens,
+    bound: async (result, spill) => {
+      const bounded = await boundToolResult(result, contextWindowTokens, spill);
+      const presented = await presentToolErrorResult(result, {
+        toolName: result.toolName ?? "tool",
+        toolCallId: result.toolCallId,
+        sessionKey,
         spill,
-      ),
+        bounded,
+      });
+      return presented === result
+        ? bounded
+        : boundToolResult(presented, contextWindowTokens, spill);
+    },
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

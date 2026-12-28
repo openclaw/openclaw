@@ -154,10 +154,11 @@ export async function handleMcpJsonRpc(params: {
           );
         },
       });
-      const { agentId, sessionId } = params.hookContext ?? {};
+      const { agentId, sessionId, sessionKey } = params.hookContext ?? {};
       const errorSource = {
         toolName,
         toolCallId,
+        sessionKey,
         spill: agentId && sessionId ? { owner: { agentId, sessionId } } : undefined,
       };
       if ("message" in execution) {

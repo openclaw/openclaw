@@ -26,6 +26,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   unavailableToolMessage?: string;
   call: AgentHarnessToolCall;
   runId?: string;
+  sessionKey?: string;
   startedAt?: number;
   signal: AbortSignal;
   boundaries: ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>;
@@ -61,6 +62,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   const errorSource = {
     toolName: params.call.toolName,
     toolCallId: params.call.toolCallId,
+    sessionKey: params.sessionKey,
     spill: params.resultBound?.spill,
   };
   let rawResult: AgentToolResult<unknown> | undefined;
@@ -148,7 +150,10 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
         params.resultBound?.reservedChars?.(candidate.content),
       );
     const observed = await bound(middlewareResult);
-    const modelResult = await presentToolErrorResult(middlewareResult, errorSource);
+    const modelResult = await presentToolErrorResult(middlewareResult, {
+      ...errorSource,
+      bounded: observed,
+    });
     const result = modelResult === middlewareResult ? observed : await bound(modelResult);
     const presentation = resolveAgentHarnessToolResultPresentation({
       result: observed,
@@ -166,19 +171,25 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   } catch (error) {
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
     const fullText = formatToolExecutionErrorMessage(error, "Tool execution failed.");
-    const text = await presentToolError({ ...errorSource, text: fullText, error });
-    const boundText = async (candidate: string) => {
-      const { content } = await boundToolResult(
-        { content: [{ type: "text", text: candidate }] },
+    const bound = (candidate: string) =>
+      boundToolResult(
+        { content: [{ type: "text", text: candidate }], details: {} },
         params.resultBound?.contextWindowTokens,
         params.resultBound?.spill,
       );
-      return content.map((block) => block.text).join("\n");
-    };
-    const observerMessage = await boundText(fullText);
+    const joinText = ({ content }: Awaited<ReturnType<typeof bound>>) =>
+      content.map((block) => block.text).join("\n");
+    const observed = await bound(fullText);
+    const observerMessage = joinText(observed);
+    const text = await presentToolError({
+      ...errorSource,
+      bounded: observed,
+      text: fullText,
+      error,
+    });
     const response = params.onError({
       error,
-      message: text === fullText ? observerMessage : await boundText(text),
+      message: text === fullText ? observerMessage : joinText(await bound(text)),
       observerMessage,
       boundary,
       startedAt,

@@ -48,6 +48,7 @@ async function callLoopbackTool(tool: AnyAgentTool, options: LoopbackOptions = {
     },
     tools: [tool],
     toolSchema: buildMcpToolSchema([tool]),
+    hookContext: { agentId: "main", sessionId: "session" },
     ...options,
   });
   return response as {
@@ -85,7 +86,9 @@ describe("Gateway MCP network execution error boundary", () => {
     expect(logError).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/^\[tools\] network_probe failed \(call mcp-[\w-]+\): \d+ character/u),
     );
-    expect(save).toHaveBeenCalledWith("openclaw-tool-result", error.message, undefined);
+    expect(save).toHaveBeenCalledWith("openclaw-tool-result", error.message, {
+      owner: { agentId: "main", sessionId: "session" },
+    });
     expect(onToolCallResult).toHaveBeenCalledWith(expect.objectContaining({ result: error }));
   });
 

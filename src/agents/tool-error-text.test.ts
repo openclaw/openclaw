@@ -8,7 +8,10 @@ import { findExternalContentFrames, wrapExternalContent } from "../security/exte
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
-import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
+import {
+  boundSessionToolResult,
+  setSessionToolResultSpill,
+} from "./sessions/session-tool-result-preparation.js";
 import { presentToolError, presentToolErrorResult } from "./tool-error-text.js";
 import { jsonResult, textResult } from "./tools/tool-results.js";
 
@@ -28,7 +31,8 @@ beforeEach(() => {
 });
 
 const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
-const source = { toolName: "read", toolCallId: "call-7" };
+const spill = { owner: { agentId: "main", sessionId: "session" } };
+const source = { toolName: "read", toolCallId: "call-7", spill };
 const logLine = (chars: number) =>
   `[tools] read failed (call call-7): ${chars} character error shortened, saved to /saved/error.log`;
 
@@ -56,18 +60,35 @@ describe("presentToolError", () => {
     expect(await presentToolError({ ...source, text, error })).toBe(
       `SandboxError EPERM_LINK: Sandbox read failed (1):\n${reason}\n[Shortened from ${full.length} characters. Full output: /saved/error.log]`,
     );
-    expect(save).toHaveBeenCalledExactlyOnceWith("openclaw-tool-result", full, undefined);
+    expect(save).toHaveBeenCalledExactlyOnceWith("openclaw-tool-result", full, spill);
     expect(logError).toHaveBeenCalledExactlyOnceWith(logLine(full.length));
   });
 
-  it.each(["disabled", "failing"])("does not claim a file when saving is %s", async (state) => {
+  it.each([
+    { label: "disabled", options: { spill: false as const }, saves: 0 },
+    { label: "without an owner", options: { spill: {} }, saves: 0 },
+    {
+      label: "Incognito",
+      options: { sessionKey: "agent:main:dashboard:incognito-test" },
+      saves: 0,
+    },
+    { label: "failing", options: {}, saves: 1 },
+  ])("does not claim a file when saving is $label", async ({ options, saves }) => {
     save.mockRejectedValue(new Error("disk full"));
-    const spill = state === "disabled" ? false : undefined;
 
-    expect(await presentToolError({ ...source, text: long, spill })).toMatch(
+    expect(await presentToolError({ ...source, ...options, text: long })).toMatch(
       /^FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u,
     );
-    expect(save).toHaveBeenCalledTimes(state === "disabled" ? 0 : 1);
+    expect(save).toHaveBeenCalledTimes(saves);
+  });
+
+  it("reuses the file the general limit already saved", async () => {
+    const bounded = { details: { spill: { path: "/saved/first.log" } } };
+
+    expect(await presentToolError({ ...source, bounded, text: long })).toContain(
+      "Full output: /saved/first.log]",
+    );
+    expect(save).not.toHaveBeenCalled();
   });
 
   it("drops JavaScript stack frames and keeps the messages", async () => {
@@ -202,6 +223,7 @@ describe("embedded session delivery", () => {
     const manager = guardSessionManager(SessionManager.inMemory(), {
       contextWindowTokens: 1_000_000,
     });
+    setSessionToolResultSpill(manager, spill);
     const live = await boundSessionToolResult(manager, {
       role: "toolResult" as const,
       toolCallId: "call-7",

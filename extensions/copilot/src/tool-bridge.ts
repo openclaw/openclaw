@@ -435,6 +435,7 @@ function convertOpenClawToolToSdkTool(
       await presentAgentHarnessToolError({
         toolName: sourceTool.name,
         toolCallId: invocation.toolCallId,
+        sessionKey: input.attemptParams.sessionKey,
         spill: resolveCopilotSpill(input),
         text: message,
         error,
@@ -513,7 +514,9 @@ function convertOpenClawToolToSdkTool(
     const modelResult = await presentAgentHarnessToolErrorResult(rawResult, {
       toolName: sourceTool.name,
       toolCallId: invocation.toolCallId,
+      sessionKey: input.attemptParams.sessionKey,
       spill: resolveCopilotSpill(input),
+      bounded: result,
     });
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);

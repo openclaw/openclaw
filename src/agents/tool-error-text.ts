@@ -5,6 +5,8 @@ import { copyInternalToolResultState } from "../../packages/agent-core/src/inter
 import { formatErrorMessage } from "../infra/errors.js";
 import { logError } from "../logger.js";
 import { findExternalContentFrames } from "../security/external-content.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import {
   writePrivateTempFile,
   type PrivateTempFileOptions,
@@ -124,17 +126,26 @@ function shortenToolErrorText(
 type ToolErrorSource = {
   toolName: string;
   toolCallId?: string;
-  /** Where the full error is saved for the agent; `false` when the route cannot offer a file. */
+  sessionKey?: string;
+  /** Session-owned place for the full error. Without an owner or sandbox no reader could open it. */
   spill?: PrivateTempFileOptions | false;
+  /** The same failure after the general limit, whose saved file is reused. */
+  bounded?: object;
 };
 
 /** The shared log gets the size and location only: its readers may not have access to the chat. */
 async function saveFullError(source: ToolErrorSource, text: string): Promise<string | undefined> {
   const label = `[tools] ${source.toolName} failed${source.toolCallId ? ` (call ${source.toolCallId})` : ""}`;
-  let path: string | undefined;
-  if (source.spill !== false) {
+  const { spill } = source;
+  let path = source.bounded && getToolResultSpillDetails(source.bounded)?.path;
+  if (
+    !path &&
+    spill &&
+    (spill.owner || spill.sandbox) &&
+    !isIncognitoSessionKey(source.sessionKey)
+  ) {
     try {
-      path = await writePrivateTempFile("openclaw-tool-result", text, source.spill);
+      path = await writePrivateTempFile("openclaw-tool-result", text, spill);
     } catch (error) {
       logError(`${label}: could not save the full error: ${formatErrorMessage(error)}`);
     }
@@ -201,7 +212,6 @@ type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: 
 const isTextBlock = (block: unknown): block is { type: "text"; text: string } =>
   isRecord(block) && block.type === "text" && typeof block.text === "string";
 
-/** "text" when the whole content is the error, "payload" when only its JSON error fields are. */
 function resolveErrorShape(
   result: DeliverableToolResult,
   toolName: string,
