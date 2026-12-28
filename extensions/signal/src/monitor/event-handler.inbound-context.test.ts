@@ -1025,9 +1025,17 @@ describe("signal createSignalEventHandler inbound context", () => {
     it.each([
       [new Error("Signal RPC -32602: private daemon text +15550001111 g1"), "Signal RPC -32602"],
       [new Error("Signal REST 400: private daemon text +15550001111 g1"), "Signal REST 400"],
-      [new Error("Signal HTTP exceeded deadline after 10000ms"), "Signal HTTP exceeded deadline"],
+      [
+        new Error("Signal HTTP exceeded deadline after 10000ms"),
+        "Signal HTTP exceeded deadline after 10000ms",
+      ],
       [Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
       [new Error("Signal REST request timed out"), "Signal REST request timed out"],
+      [
+        new Error("Signal RPC returned malformed JSON (status 502)"),
+        "Signal RPC returned malformed JSON (status 502)",
+      ],
+      [new Error("Signal RPC private text +15550001111: g1"), "unknown error"],
       [
         new TypeError("fetch failed", {
           cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),

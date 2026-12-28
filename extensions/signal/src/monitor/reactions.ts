@@ -102,8 +102,7 @@ export function buildSignalReactionSystemEventText(params: {
   return params.groupLabel ? `${withTarget} in ${params.groupLabel}` : withTarget;
 }
 
-const SAFE_SIGNAL_FAILURE =
-  /^Signal (?:(?:RPC|REST) -?\d{1,5}(?=:)|(?:HTTP|UNIX RPC) exceeded deadline|REST request timed out|REST response body stalled)/;
+const SAFE_SIGNAL_FAILURE = /^Signal (?:HTTP|RPC|REST|UNIX RPC) (?:-?\d{1,5}(?=:)|[a-z][\w ()]*$)/;
 
 export function describeSignalReactionFailure(err: unknown): string {
   const error = err instanceof Error ? err : undefined;
