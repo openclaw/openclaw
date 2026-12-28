@@ -462,9 +462,12 @@ suite.define(() => {
     locale: "en-US",
   } as const;
 
-  async function openSessionAFromSessions(page: Page) {
+  async function openSessionAFromSessions(
+    page: Page,
+    sessions?: Parameters<typeof chatSessionListResponse>[0],
+  ) {
     await installMockGateway(page, {
-      methodResponses: { "sessions.list": chatSessionListResponse() },
+      methodResponses: { "sessions.list": chatSessionListResponse(sessions) },
     });
     await page.goto(suite.server.baseUrl + "sessions");
     const row = page.locator(
@@ -533,15 +536,27 @@ suite.define(() => {
         const errors: string[] = [];
         const onError = (error: Error) => errors.push(error.message);
         page.on("pageerror", onError);
-        await openSessionAFromSessions(page);
+        const destinationKey = "agent:main:8a4812e8-3423-4b57-9abd-7e6acfc26100";
+        const destinationPath = "/chat/main/canonical-target-8a4812e834234b579abd7e6acfc26100";
+        await openSessionAFromSessions(page, [
+          { key: "agent:main:session-a", kind: "direct", label: "Session A", updatedAt: 2 },
+          {
+            key: destinationKey,
+            sessionId: "8a4812e8-3423-4b57-9abd-7e6acfc26100",
+            kind: "direct",
+            label: "Canonical target",
+            displayName: "Canonical target",
+            updatedAt: 1,
+          },
+        ]);
         const target = page.locator(
-          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+          `.shell-nav .sidebar-recent-session[data-session-key="${destinationKey}"] a.sidebar-recent-session__link`,
         );
         if (destination === "previously visited") {
           await navigationDrawerToggle(page).tap();
           await expectDrawerState(page, true);
           await target.tap();
-          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: destinationPath });
           await page.goBack();
           await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
         }
@@ -550,10 +565,11 @@ suite.define(() => {
           await toggle.tap();
           await expectDrawerState(page, true);
           await expect(target).toHaveCount(1);
+          await expect(target).toHaveAttribute("href", destinationPath);
           await target.focus();
           await expect(target).toBeFocused();
           await page.keyboard.press("Enter");
-          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: destinationPath });
           await expectDrawerState(page, false);
           const content = page.locator("main#control-ui-main");
           await expect(content).toBeFocused();
@@ -956,6 +972,23 @@ suite.define(() => {
       frameDelay = 300;
       const beforeCancel = await historyOwners();
       await closeDrawerWithBrowserBack(page, 2);
+      expect(
+        await page.evaluate(() => {
+          const frame = document.querySelector<HTMLIFrameElement>("iframe[data-proof-frame]");
+          if (!frame?.contentWindow) throw new Error("Proof iframe must remain available");
+          return {
+            mainBinding: "openclawDrawerHistoryReceipt" in window,
+            mainObserver: "openclawStopDrawerHistoryObservation" in window,
+            childBinding: "openclawDrawerHistoryReceipt" in frame.contentWindow,
+            childObserver: "openclawStopDrawerHistoryObservation" in frame.contentWindow,
+          };
+        }),
+      ).toEqual({
+        mainBinding: false,
+        mainObserver: false,
+        childBinding: false,
+        childObserver: false,
+      });
       await expectDrawerState(page, false);
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
       expect(await historyOwners()).toEqual(beforeCancel);

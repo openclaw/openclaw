@@ -183,7 +183,10 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
       )) as HistorySnapshot;
       const previous = before.entries.find(({ index }) => index === before.index - 1);
       if (!previous) throw new Error("No preceding top-level history entry");
-      await browser.send("Runtime.addBinding", { name: "openclawDrawerHistoryReceipt" });
+      await browser.send("Runtime.addBinding", {
+        name: "openclawDrawerHistoryReceipt",
+        executionContextId: contextId(),
+      });
       binding = true;
       await evaluateWithoutGesture(
         browser,
