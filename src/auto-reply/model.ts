@@ -15,7 +15,7 @@ const UNQUOTED_MODEL_REF_PATTERN = String.raw`[A-Za-z0-9_.:@-]+(?:\/[A-Za-z0-9_.
 const ACCOUNT_REF_PATTERN = String.raw`@(?:${QUOTED_ATOM_PATTERN}|[A-Za-z0-9_.:@+-]+)(?=$|\s)`;
 const MODEL_REF_PATTERN = String.raw`(?:${ACCOUNT_REF_PATTERN}|(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})@${QUOTED_ATOM_PATTERN}|${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})`;
 const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
-const INCOMPLETE_RUNTIME_OPTION = /^\s+(?:--runtime\b|(?:runtime|harness)=)/i;
+const INCOMPLETE_RUNTIME_OPTION = /^\s+(?:--runtime(?=$|\s|=)|(?:runtime|harness)=)/i;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})`;
@@ -46,6 +46,10 @@ function decodeQuotedAtom(atom?: string): string | undefined {
   return atom && QUOTED_ATOM_RE.test(atom) ? normalizeOptionalString(JSON.parse(atom)) : undefined;
 }
 
+export function hasNumericProfileSuffix(reference?: string) {
+  return /@\d{8}$/.test(reference ?? "");
+}
+
 function profileSelectionKind(reference?: string) {
   if (!reference?.includes("@") || QUOTED_ATOM_RE.test(reference)) {
     return undefined;
@@ -56,7 +60,7 @@ function profileSelectionKind(reference?: string) {
   if (reference.includes('@"') || splitTrailingAuthProfile(reference).profile) {
     return "model-and-account";
   }
-  return /@\d{8}$/.test(reference) ? "numeric-suffix" : undefined;
+  return hasNumericProfileSuffix(reference) ? "numeric-suffix" : undefined;
 }
 
 function findDirective(
@@ -178,8 +182,11 @@ export function extractModelDirective(
         start: modelEnd,
         accept: (match) => Boolean(profileSelectionKind(match[1])),
       });
+  // Only defer to the profile store when the date is the sole possible account.
   const numericProfileConflict =
-    profileSelection === "numeric-suffix" && Boolean(competingSelection);
+    profileSelection === "numeric-suffix" &&
+    competingSelection &&
+    !profileSelectionKind(competingSelection[1]);
   if (invalidReference || (competingSelection && !numericProfileConflict)) {
     return {
       cleaned: body,

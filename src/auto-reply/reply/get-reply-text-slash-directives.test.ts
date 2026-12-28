@@ -150,6 +150,15 @@ it("applies a saved account with or without an inline task", async () => {
       reply: { text: expect.stringContaining("Auth profile set") },
     });
     expect(cold.read()).toMatchObject({ authProfileOverride: "google:work" });
+    const quantized = "sample@q4_K_M";
+    const changed = await resolveTextSlashDirective(`/model google/${quantized} -s`, {
+      selection: { ...options.selection, model: quantized },
+      saved: { authProfileOverride: "google:deleted", authProfileOverrideSource: "auto" },
+    });
+    expect
+      .soft(changed.result)
+      .toMatchObject({ kind: "reply", reply: { text: expect.stringContaining(quantized) } });
+    expect.soft(changed.read()?.authProfileOverride).toBeUndefined();
     await activateStandalonePreparedModelRuntime(
       { ...runtime, config: { plugins: { allow: ["google"] } } },
       { catalogMode: "static" },

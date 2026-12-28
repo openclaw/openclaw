@@ -29,6 +29,7 @@ import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
 import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
 import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
+import { hasNumericProfileSuffix } from "../model.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
   FinalizedRuntimeMsgContext,
@@ -582,7 +583,8 @@ export async function resolveReplyDirectives(params: {
         (!directives.rawModelProfile || Boolean(directives.rawModelDirective)),
       selectingProfile:
         directives.hasModelDirective &&
-        (directives.rawModelProfile !== undefined || directives.rawModelDirective?.includes("@")),
+        (directives.rawModelProfile !== undefined ||
+          hasNumericProfileSuffix(directives.rawModelDirective)),
       hasResolvedTurnModelOverride,
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,

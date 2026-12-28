@@ -56,6 +56,11 @@ describe("extractModelDirective", () => {
     });
     expect(extractModelDirective(`${command} /model known`, options).rawProfile).toBe("");
     expect(extractModelDirective(`${command} /model @google:key`, options).rawProfile).toBe("");
+    const task = "Explain what /model --runtime-config means";
+    expect(extractModelDirective(`/model @google:work ${task}`, options)).toMatchObject({
+      rawProfile: "google:work",
+      cleaned: task,
+    });
   });
 
   it("keeps indented examples after removing a sibling directive", () => {
@@ -75,6 +80,8 @@ describe("extractModelDirective", () => {
       rawProfile: undefined,
       cleaned: "Explain /model options",
     });
+    const conflict = `/model ${ref} /model @sample:work summarize this`;
+    expect(extractModelDirective(conflict)).toMatchObject({ rawProfile: "", cleaned: conflict });
   });
 
   it("allows whitespace before an explicit account selection", () => {
