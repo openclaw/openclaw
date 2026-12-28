@@ -8,7 +8,6 @@ function registryPath(graph, markers) {
   const parents = new Uint32Array(size).fill(graph.count);
   const parentEdges = new Uint32Array(size);
   const queue = new Uint32Array(size);
-  let hasRegistry = false;
   let write = 0;
   for (let edge = 0; edge < graph.edgeCount; edge++) {
     if (
@@ -17,14 +16,16 @@ function registryPath(graph, markers) {
     ) {
       continue;
     }
+    if (!markers) {
+      return [];
+    }
     const root = graph.target(edge);
-    hasRegistry = true;
-    if (markers && parents[root] === graph.count) {
+    if (parents[root] === graph.count) {
       parents[root] = root;
       queue[write++] = root;
     }
   }
-  if (!hasRegistry) {
+  if (!write) {
     throw new Error("No production dispatcher registry found in snapshot");
   }
   for (let read = 0; read < write; read++) {

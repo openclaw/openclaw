@@ -190,7 +190,11 @@ export async function readHeapSnapshot(file) {
   const starts = new Uint32Array(count + 1);
   const selfSize = (node) => nodes.unsignedAt(node * nodeWidth + nodeFields.self_size);
   let shallowBytes = 0;
+  // Reports may skip subgraphs or stop at the first marker. Validate every
+  // node and edge reference before a traversal can publish partial evidence.
   for (let node = 0; node < count; node++) {
+    kind(node);
+    name(node);
     const outgoing = nodes.unsignedAt(node * nodeWidth + nodeFields.edge_count);
     if (outgoing > edgeCount - starts[node]) {
       throw new Error("Invalid outgoing edge count");
@@ -200,6 +204,10 @@ export async function readHeapSnapshot(file) {
   }
   if (starts[count] !== edgeCount) {
     throw new Error("Heap snapshot edge count mismatch");
+  }
+  for (let edge = 0; edge < edgeCount; edge++) {
+    label(edge, edgeKind(edge));
+    target(edge);
   }
   return { count, edgeCount, starts, kind, name, edgeKind, target, label, selfSize, shallowBytes };
 }

@@ -247,6 +247,36 @@ it.each([
   },
 );
 
+it.each([false, true])(
+  "rejects a damaged outgoing reference even if traversal ends early (retained=%s)",
+  (retained) => {
+    const graph = JSON.parse(
+      snapshot([
+        [1, "root", 0, properties({ 1: "Symbol(openclaw.activeReplyDispatchers)" })],
+        [3, "Set", 0, retained ? properties({ 2: "entry" }) : internals(2)],
+        [
+          5,
+          retained ? "DispatcherRetentionProbeContext" : "Array",
+          0,
+          retained ? properties({ 3: "unrelated" }) : [],
+        ],
+        [7, "Object", 0],
+      ]),
+    ) as { edges: (number | null)[] };
+    graph.edges[graph.edges.length - 1] = null;
+    const file = path.join(tempDirs.make("dispatcher-retention-"), "damaged.heapsnapshot");
+    writeFileSync(file, JSON.stringify(graph));
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/dispatcher-retention-snapshot.mjs", file, retained ? "1" : "0"],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("FAILED (exit 1)");
+  },
+);
+
 it("shows how to invoke the dispatcher report when its snapshot path is missing", () => {
   const script = "scripts/perf/dispatcher-retention-snapshot.mjs";
   const result = spawnSync(process.execPath, [script], { encoding: "utf8" });
