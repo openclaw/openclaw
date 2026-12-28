@@ -284,7 +284,14 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         }
       }
       assertPlatformSendAuthorized();
-      await params.onPlatformSendDispatch?.();
+      try {
+        await params.onPlatformSendDispatch?.();
+      } catch (error) {
+        if (queueOwner && platformDispatchedPayloads.size === 0 && deliveredResults.length === 0) {
+          assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
+        }
+        throw error;
+      }
       throwIfAborted(params.abortSignal);
       generation?.assertCurrent();
       if (platformSendSourceIndex !== undefined) {
