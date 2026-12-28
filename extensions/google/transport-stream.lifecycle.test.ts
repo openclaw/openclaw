@@ -238,13 +238,14 @@ describe("Google stream lifecycle", () => {
       vi.stubEnv("OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS", "45000");
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          if (mode === "slow")
+          if (mode === "slow") {
             setTimeout(() => {
               controller.enqueue(
                 new TextEncoder().encode(encodeEvent(terminal) + encodeEvent("[DONE]")),
               );
               controller.close();
-            }, 50000);
+            }, 50_000);
+          }
         },
       });
       guardedFetch.mockResolvedValueOnce(
@@ -274,9 +275,9 @@ describe("Google stream lifecycle", () => {
       ).result();
       const completed = vi.fn();
       void pending.then(completed);
-      await vi.advanceTimersByTimeAsync(46000);
+      await vi.advanceTimersByTimeAsync(46_000);
       expect(completed).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(14000);
+      await vi.advanceTimersByTimeAsync(14_000);
       if (mode === "silent") {
         expect(completed).not.toHaveBeenCalled();
         controller.abort(new Error("LLM idle timeout"));
