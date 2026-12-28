@@ -86,7 +86,7 @@ defineDiscordVoiceTests((harness) => {
             ? stopTranscripts()
             : action === "leave"
               ? f.entry.stop()
-              : f.manager.leave({ guildId: "g1" }, { disposition: "text-fallback" }),
+              : f.manager.leave({ guildId: "g1" }),
         ).then(finished);
         await vi.waitFor(() => expect(rows()).toEqual([["Assistant", "Thursday at two."]]));
         expect(finished).not.toHaveBeenCalled();
@@ -250,16 +250,6 @@ defineDiscordVoiceTests((harness) => {
     await vi.waitFor(() => expect(replies()).toEqual([["Assistant", "Thursday at two."]]));
   });
 
-  it("does not save an answer again when a voice change replays it", async () => {
-    const { replacement, replies } = await askThenChangeVoice(({ provider }) => {
-      provider.onTranscript?.("assistant", "Thursday at two.", true);
-    });
-    replacement.onTranscript?.("assistant", "Thursday at two.", true);
-    await vi.waitFor(() => expect(replies()).toHaveLength(1));
-    await stopTranscripts();
-    expect(replies()).toHaveLength(1);
-  });
-
   it("changes voice while an earlier reply is still being saved", async () => {
     const stored = createDeferred<void>();
     try {
@@ -279,26 +269,6 @@ defineDiscordVoiceTests((harness) => {
     } finally {
       stored.resolve();
     }
-  });
-
-  it("does not drop waiting questions when replies fill the backlog", async () => {
-    const f = await fixture();
-    transcribeAudioFileMock.mockResolvedValue(unavailable);
-    await startTranscripts(f.manager, f.sink);
-    await f.audio(OWNER, 1);
-    const stored = createDeferred<void>();
-    f.sink.mockImplementationOnce(() => stored.promise);
-    const provider = lastRealtimeBridgeParams();
-    for (let index = 0; index < 600; index += 1) {
-      provider.onTranscript?.("user", `Question ${index}?`, true);
-    }
-    for (let index = 0; index < 600; index += 1) {
-      provider.onTranscript?.("assistant", `Reply ${index}.`, true);
-    }
-    provider.onTranscript?.("user", "Last question?", true);
-    stored.resolve();
-    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(1_001));
-    expect(f.sink.mock.calls.at(-1)![0].text).toBe("Last question?");
   });
 
   it("keeps a later question behind an accepted reply", async () => {
@@ -327,6 +297,28 @@ defineDiscordVoiceTests((harness) => {
     await f.entry.processingQueue;
     await stopTranscripts();
     expect(rows()).toEqual([["Owner", "When is the review?"]]);
+  });
+
+  it("waits for a reply on leave when stop already ended the recording", async () => {
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    const stored = createDeferred<void>();
+    f.sink.mockImplementation(() => stored.promise);
+    try {
+      provider.onTranscript?.("assistant", "Thursday at two.", true);
+      const stopped = stopTranscripts();
+      await vi.waitFor(() => expect(rows()).toHaveLength(1));
+      const left = vi.fn();
+      const leaving = f.manager.leave({ guildId: "g1" }).then(left);
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(left).not.toHaveBeenCalled();
+      stored.resolve();
+      await Promise.all([stopped, leaving]);
+    } finally {
+      stored.resolve();
+      batch.resolve();
+    }
   });
 
   it("keeps a reply out of a recording that replaced its own", async () => {

@@ -505,7 +505,7 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
       onStatus: request.onStatus,
       sessionId: request.session.sessionId,
       recordingDrains: new Set(),
-      onAcceptedReply: request.onUtterance,
+      onAcceptedUtterance: request.onUtterance,
       isCurrent: () => captures.get(key) === capture,
       onBatchUnavailable: () => {
         if (!capture.isCurrent() || capture.warning) {

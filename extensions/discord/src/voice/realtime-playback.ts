@@ -190,10 +190,12 @@ export class DiscordRealtimePlayback<TState> {
 
   transferPendingSpeechTo(
     target: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech">,
+    moving?: (speech: readonly string[]) => void,
   ): void {
     this.speechSuccessor = target;
     const pending = this.queuedExactSpeechMessages;
     this.queuedExactSpeechMessages = [];
+    moving?.(pending);
     for (const text of pending) {
       target.deliverRetainedSpeech(text);
     }

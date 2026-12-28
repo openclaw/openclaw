@@ -3,7 +3,7 @@ import type { TranscriptUtterance } from "openclaw/plugin-sdk/transcripts";
 export type DiscordVoiceTranscriptCapture = {
   sessionId: string;
   warning?: string;
-  onAcceptedReply: (utterance: TranscriptUtterance) => void | Promise<void>;
+  onAcceptedUtterance: (utterance: TranscriptUtterance) => void | Promise<void>;
   readonly recordingDrains: Set<() => Promise<void> | undefined>;
   isCurrent: () => boolean;
   onBatchUnavailable?: () => void;

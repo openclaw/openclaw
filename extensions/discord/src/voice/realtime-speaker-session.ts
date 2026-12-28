@@ -482,8 +482,9 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    replacement.recording.carryRepliesFrom(this.recording);
-    this.playback.transferPendingSpeechTo(replacement.playback);
+    this.playback.transferPendingSpeechTo(replacement.playback, (speech) =>
+      replacement.recording.carryRepliesFrom(this.recording, speech),
+    );
   }
 
   readVoiceSelection(): RealtimeVoiceSelectionInfo {
