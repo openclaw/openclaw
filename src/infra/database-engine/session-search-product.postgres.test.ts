@@ -341,10 +341,18 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
 
   it("reaches an older CJK refinement behind the recent window", async () => {
     const travel = scope("travel");
+    const filename = "경비정산.pdf".normalize("NFD");
     await upsertSessionEntryCore(travel, { sessionId: travel.sessionId, updatedAt: 1 });
     await appendSessionTranscriptMessagesByIdentity({
       ...travel,
       messages: [
+        {
+          eventId: "meeting-hit",
+          message: {
+            role: "user",
+            content: `明天开会议讨论 ${"경비정산 ".normalize("NFD").repeat(300)}ok ${filename}`,
+          },
+        },
         {
           eventId: "travel-hit",
           message: { role: "user", content: "京都駅 明日の切符を予約しました" },
@@ -363,6 +371,7 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
 
     expect(await search("予約", options)).toMatchObject({ hits: [], truncated: true });
     expect(await hitIds("京都駅 予約", options)).toEqual(["travel-hit"]);
+    expect(await hitIds(`会议 ${filename}`, options)).toEqual(["meeting-hit"]);
 
     const stations = Array.from({ length: 129 }, (_, i) => `駅${i}`);
     const query = [...stations, "京都駅から出発", "乗車予定時刻", "新幹線の座席指定"].join(" ");
@@ -384,7 +393,13 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(ranked.hits.map((hit) => hit.messageId)).toEqual(["phrase-hit", "scattered-hit"]);
     expect(ranked.hits[0]!.score).toBeGreaterThan(ranked.hits[1]!.score);
     expect((await search("cafe copp", { match: "prefix" })).hits).toHaveLength(2);
-    for (const query of ["cafe & copper", "cafe | copper", "cafe ! copper", "cafe ( copper )"]) {
+    for (const query of [
+      "cafe & copper",
+      "cafe | copper",
+      "cafe ! copper",
+      "cafe ( copper )",
+      "cafe\u0301 ! copper",
+    ]) {
       expect(await hitIds(query)).toEqual(["phrase-hit", "scattered-hit"]);
     }
     expect((await search("& | ! ()")).hits).toEqual([]);
@@ -443,6 +458,21 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     await append("apart", "apart-hit", `deploy ${"x ".repeat(16_380)}status still degraded`);
     expect(await hitIds("deploy status=degraded")).toEqual(["late-hit"]);
     expect(await hitIds("deploy status=degra", { match: "prefix" })).toEqual(["late-hit"]);
+
+    const report = "경비정산";
+    await append(
+      "late-report",
+      "late-report-hit",
+      `${report} ${"status=ok ".repeat(300)}STÁTUS\nDEGRADED`,
+    );
+    await append(
+      "apart-report",
+      "apart-report-hit",
+      `${report} ${"x ".repeat(16_380)}status still degraded`,
+    );
+    expect(await hitIds(`${report.normalize("NFD")} status=degraded`)).toEqual(["late-report-hit"]);
+    await append("resume", "resume-hit", `résumé ${"status=ok ".repeat(300)}status=degraded`);
+    expect(await hitIds("re\u0301sume\u0301 status=degraded")).toEqual(["resume-hit"]);
   });
 
   it("previews the source phrase after PostgreSQL runs out of word positions", async () => {
