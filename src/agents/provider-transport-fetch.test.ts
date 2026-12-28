@@ -18,6 +18,12 @@ import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagno
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import {
+  beginLearningCandidate,
+  learningProgress,
+  learningRetryEvidence,
+  type LearningProgress,
+} from "./knowledge-scribe-scope.js";
 import { createLocalServiceLease } from "./provider-local-service-diagnostics.js";
 import {
   buildGuardedModelFetch,
@@ -123,6 +129,33 @@ function observeResendFloor(apiKey: string, retryAfterMs: number) {
 
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+
+  it.each(["earlier server error", "daily limit mentioning RPM"])(
+    "rejects conflicting learning retries: %s",
+    async (kind) => {
+      const progress: LearningProgress = {};
+      await learningProgress.run(progress, async () => {
+        beginLearningCandidate();
+        if (kind === "earlier server error") {
+          mockResponse(new Response(null, { status: 503 }));
+          await request();
+          expect(learningRetryEvidence(progress)).toBeUndefined();
+        }
+        const message =
+          kind === "earlier server error"
+            ? "Requests per minute"
+            : "Requests per day limit reached. See RPM limits.";
+        mockResponse(
+          Response.json(
+            { error: { code: "rate_limit_exceeded", type: "requests", message } },
+            { status: 429 },
+          ),
+        );
+        await request();
+        expect(learningRetryEvidence(progress)).toBeNull();
+      });
+    },
+  );
 
   it.each([
     { stderrTail: "", callerTimeoutMs: undefined, source: "retry.provider.timeoutMs" },

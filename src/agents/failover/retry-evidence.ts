@@ -201,11 +201,13 @@ export function readErrorRetrySignal(message: string, error: unknown, rawMessage
   return { message: rawMessage, retryAfterMs: resolveRetryAfterMs(message, Date.now(), error) };
 }
 
+export function mentionsLongWindowRateLimit(message: string): boolean {
+  return LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message);
+}
+
 export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
-    message &&
-    (LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message)) &&
-    !SHORT_RATE_LIMIT_UNIT_RE.test(message),
+    message && mentionsLongWindowRateLimit(message) && !SHORT_RATE_LIMIT_UNIT_RE.test(message),
   );
 }
 

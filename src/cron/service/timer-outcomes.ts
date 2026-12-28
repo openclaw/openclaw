@@ -289,7 +289,11 @@ export function applyJobResult(
   }
   const computeNaturalNext = (
     restartInterval: boolean,
-    fromMs = Math.max(result.endedAt, retryFloorMs - 1),
+    fromMs = Math.max(
+      result.endedAt,
+      retryFloorMs - 1,
+      learning && result.hadPotentialSideEffects && result.status !== "ok" ? pending - 1 : 0,
+    ),
   ) => {
     try {
       return computeJobNextRunAtMs(job, fromMs, {

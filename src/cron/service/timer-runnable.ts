@@ -52,7 +52,11 @@ export function hasMissedCronSlotSinceLastRun(job: CronJob, nowMs: number): bool
   } catch {
     return false;
   }
-  if (previousRunAtMs === undefined || previousRunAtMs <= lastRunAtMs) {
+  if (
+    previousRunAtMs === undefined ||
+    previousRunAtMs <= lastRunAtMs ||
+    previousRunAtMs < (job.state.learningProviderRetryAtMs ?? 0)
+  ) {
     return false;
   }
   const activatedAtMs = job.state.scheduleActivatedAtMs;
@@ -119,7 +123,7 @@ export function isRunnableJob(params: {
     const followUp = pendingOneShotFollowUpAtMs(job, lastRunStatus);
     return followUp !== undefined && nowMs >= followUp;
   }
-  if (isErrorBackoffPending(job, nowMs, lastRunStatus)) {
+  if (isErrorBackoffPending(job, nowMs)) {
     return false;
   }
   if (hasScheduledNextRunAtMs(next) && nowMs >= next) {
@@ -150,12 +154,8 @@ export function isRunnableJob(params: {
   return hasMissedCronSlotSinceLastRun(job, nowMs);
 }
 
-function isErrorBackoffPending(
-  job: CronJob,
-  nowMs: number,
-  lastRunStatus: ReturnType<typeof resolveJobLastRunStatus>,
-): boolean {
-  if (job.schedule.kind === "at" || lastRunStatus !== "error") {
+function isErrorBackoffPending(job: CronJob, nowMs: number): boolean {
+  if (job.schedule.kind === "at") {
     return false;
   }
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);

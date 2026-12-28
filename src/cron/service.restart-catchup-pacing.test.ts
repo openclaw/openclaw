@@ -11,7 +11,13 @@ import {
   cronTestJob,
 } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
-import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
+import {
+  createCronServiceWithStateForTest,
+  setupCronServiceSuite,
+  writeCronStoreSnapshot,
+} from "./service.test-harness.js";
+import { waitForCronRunQueue } from "./service/run-queue.js";
+import { captureCronSchedulerWakeForTest } from "./service/scheduler-actor.test-support.js";
 import type { CronServiceDeps } from "./service/state.js";
 import { loadCronStore } from "./store.js";
 import type { CronJob, CronJobCreate } from "./types.js";
@@ -140,6 +146,89 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       restarted.stop();
     }
   });
+  it.each(["restart", "busy", "edit", "cancel after write"])(
+    "holds the automatic provider floor through %s",
+    async (kind) => {
+      const { storePath } = await makeStorePath();
+      let idle = true;
+      const run = vi
+        .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+        .mockImplementationOnce(async () => {
+          await throttle(undefined, { "retry-after": "660" });
+          return { status: "error", provider: "openai", error: "429 Too Many Requests" };
+        })
+        .mockImplementation(async () => {
+          if (kind === "cancel after write") {
+            return {
+              status: "error",
+              error: "cancelled",
+              hadPotentialSideEffects: true,
+              errorClassification: { kind: "aborted" },
+            };
+          }
+          const summary = "Scribe status: on — 1 learned, 0 skipped, 0 incomplete, 0 remaining";
+          Object.assign(learningProgress.getStore()!, {
+            report: summary,
+            advanced: true,
+            remaining: 0,
+            incomplete: 0,
+          });
+          return { status: "ok", summary };
+        });
+      const cron = restartService(storePath, {
+        isExecutionIdle: () => idle,
+        runIsolatedAgentJob: run,
+      });
+      const { cron: restarted, state } = createCronServiceWithStateForTest(
+        cronTestDeps({ storePath, log: logger, runIsolatedAgentJob: run }),
+      );
+      try {
+        await cron.start();
+        const job = await cron.add({ ...learning, idleOnly: true });
+        await cron.run(job.id, "if-enabled");
+        const deadline = FIRST_RUN_AT + 10 * MINUTE;
+        if (kind === "edit") {
+          await cron.update(job.id, {
+            enabled: true,
+            payload: {
+              kind: "agentTurn",
+              message:
+                learning.payload.kind === "agentTurn"
+                  ? learning.payload.message.replace("active and archived", "active only")
+                  : "",
+            },
+          });
+          expect(await cron.readJob(job.id)).toMatchObject({
+            state: { learningProviderRetryAtMs: deadline, consecutiveErrors: 1 },
+          });
+          return;
+        }
+        await cron.run(job.id, "if-enabled");
+        expect(run).toHaveBeenCalledTimes(2);
+        if (kind === "busy") {
+          idle = false;
+          await cron.run(job.id, "if-enabled");
+          expect((await cron.readJob(job.id))?.state.admissionDeferred?.retryAtMs).toBe(deadline);
+        }
+        cron.stop();
+        vi.setSystemTime(FIRST_RUN_AT + MINUTE);
+        const { wake } = await captureCronSchedulerWakeForTest(() => restarted.start());
+        vi.setSystemTime(deadline - 1);
+        await wake(state);
+        await waitForCronRunQueue(state);
+        expect(run).toHaveBeenCalledTimes(2);
+        const due = kind === "cancel after write" ? FIRST_RUN_AT + 24 * 60 * MINUTE : deadline;
+        expect((await restarted.readJob(job.id))?.state.nextRunAtMs).toBe(due);
+        vi.setSystemTime(deadline);
+        await wake(state);
+        await waitForCronRunQueue(state);
+        expect(run).toHaveBeenCalledTimes(kind === "cancel after write" ? 2 : 3);
+      } finally {
+        cron.stop();
+        restarted.stop();
+      }
+    },
+  );
   it("a checkpoint before throttling resets only the empty streak", async () => {
     const { storePath } = await makeStorePath();
     let runs = 0;

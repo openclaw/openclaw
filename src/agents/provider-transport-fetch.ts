@@ -34,7 +34,7 @@ import {
 } from "../proxy-capture/env.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
-  hasLongWindowRateLimitEvidence,
+  mentionsLongWindowRateLimit,
   isRetryableProviderHttpStatus,
 } from "./failover/retry-evidence.js";
 import { learningProgress } from "./knowledge-scribe-scope.js";
@@ -221,8 +221,11 @@ export async function observeLearningResponse(response: Response) {
     return;
   }
   if (response.status !== 429) {
-    if (!response.ok && (progress.priorRetryAt || progress.throughputRetryAt)) {
-      progress.throughputRetryAt = null;
+    if (!response.ok) {
+      if (progress.priorRetryAt || progress.throughputRetryAt) {
+        progress.throughputRetryAt = null;
+      }
+      progress.priorRetryAt = null;
     }
     return;
   }
@@ -256,7 +259,7 @@ export async function observeLearningResponse(response: Response) {
       (error.type === "tokens" || error.type === "requests") &&
       !(
         typeof error.message === "string" &&
-        (hasLongWindowRateLimitEvidence(error.message) ||
+        (mentionsLongWindowRateLimit(error.message) ||
           /too large|exceeds (?:the )?(?:maximum|limit)|quota|billing/i.test(error.message))
       )
     ) {

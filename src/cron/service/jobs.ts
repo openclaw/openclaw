@@ -380,6 +380,7 @@ export function applyJobPatch(
       delete job.displayName;
     }
   }
+  const preserveLearningRetry = job.enabled && job.state.learningProviderRetryAtMs !== undefined;
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
@@ -520,7 +521,7 @@ export function applyJobPatch(
     }
     job.state = { ...job.state, ...statePatch };
   }
-  if (patch.enabled === true) {
+  if (patch.enabled === true && !preserveLearningRetry) {
     resetJobFailureState(job);
   }
   if ("agentId" in patch) {

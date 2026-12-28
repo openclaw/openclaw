@@ -190,11 +190,11 @@ export function resolveJobErrorBackoffUntilMs(
     (isRecurringTimeSchedule(job.schedule) &&
       (job.state.lastRunAtMs ?? 0) < (job.state.scheduleActivatedAtMs ?? 0))
   ) {
-    return undefined;
+    return job.state.learningProviderRetryAtMs;
   }
   const lastEndedAtMs = resolveJobLastRunEndedAtMs(job);
   if (lastEndedAtMs === undefined) {
-    return undefined;
+    return job.state.learningProviderRetryAtMs;
   }
   const consecutiveErrors = normalizeConsecutiveErrors(
     job.state.learningEmptyThrottles ?? job.state.consecutiveErrors,
@@ -581,17 +581,10 @@ export function recomputeJobNextRunAtMs(params: {
   let changed = false;
   try {
     let newNext = computeJobNextRunAtMs(params.job, params.nowMs);
-    if (
-      params.job.schedule.kind !== "at" &&
-      resolveJobLastRunStatus(params.job) === "error" &&
-      isFiniteTimestamp(params.job.state.lastRunAtMs)
-    ) {
-      const backoffFloor = resolveJobErrorBackoffUntilMs(
-        params.job,
-        DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
-      );
-      if (newNext !== undefined) {
-        newNext = backoffFloor !== undefined ? Math.max(newNext, backoffFloor) : newNext;
+    if (params.job.schedule.kind !== "at" && newNext !== undefined) {
+      const floor = resolveJobErrorBackoffUntilMs(params.job);
+      if (floor !== undefined) {
+        newNext = Math.max(newNext, floor);
       }
     }
     if (params.job.state.nextRunAtMs !== newNext) {

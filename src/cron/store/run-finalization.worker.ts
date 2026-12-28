@@ -301,6 +301,7 @@ export function finalizeCronRunsInWorker(
                     deferred.retryAtMs = Math.max(
                       deferred.retryAtMs,
                       currentJob.state.pacedNextRunAtMs ?? 0,
+                      currentJob.state.learningProviderRetryAtMs ?? 0,
                     );
                     currentJob.state.pacedNextRunAtMs = currentJob.state.nextRunAtMs =
                       deferred.retryAtMs;
