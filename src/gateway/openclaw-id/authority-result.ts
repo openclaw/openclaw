@@ -13,6 +13,8 @@ export type AuthorityAccepted = {
 };
 
 export const UPGRADE_REQUIRES_HTTPS = "Use an HTTPS Discovery address to upgrade remote access.";
+export const UPGRADE_REQUIRES_GATEWAY_KEY =
+  "Restore the original Gateway key, then restart the Gateway to upgrade.";
 
 const setupFailures = {
   upgrade_account_mismatch:
@@ -34,13 +36,15 @@ const setupFailures = {
     "Check the local remote access status for background work to stop before upgrading.",
   upgrade_inventory_unavailable:
     "The automation inventory is unavailable or changed. Check Automations and try again.",
-  upgrade_gateway_key_unavailable:
-    "Restore the original Gateway key before upgrading remote access.",
+  upgrade_gateway_key_unavailable: UPGRADE_REQUIRES_GATEWAY_KEY,
 };
 
 export class OpenClawIdSetupError extends Error {
-  constructor(readonly code: keyof typeof setupFailures) {
-    super(setupFailures[code]);
+  constructor(
+    readonly code: keyof typeof setupFailures,
+    detail: string = setupFailures[code],
+  ) {
+    super(detail);
   }
 }
 

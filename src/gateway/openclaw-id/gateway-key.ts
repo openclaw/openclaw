@@ -31,11 +31,16 @@ export function gatewayKeyPath(stateDir: string): string {
 export async function loadGatewaySigner(
   stateDir: string,
   bound?: Ed25519PublicKey,
+  promote = true,
 ): Promise<{ signer: StatementSigner; pub: Ed25519PublicKey }> {
   const file = gatewayKeyPath(stateDir);
   let key: Buffer;
   if (bound) {
-    const loaded = await loadBoundKey(file, Buffer.from(rawPublicKey(bound)).toString("hex"));
+    const loaded = await loadBoundKey(
+      file,
+      Buffer.from(rawPublicKey(bound)).toString("hex"),
+      promote,
+    );
     if ("refused" in loaded) {
       throw new GatewayKeyRefusedError(loaded.refused);
     }

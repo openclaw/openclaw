@@ -822,6 +822,11 @@ export function showRemoteSetupDialog(options: Options) {
             credential,
           );
         } catch (error) {
+          if (openClawIdErrorCode(error) === "upgrade_gateway_key_unavailable") {
+            setMessage(error instanceof Error ? error.message : t("openclawId.remoteError"));
+            setStep("failed");
+            return;
+          }
           if (openClawIdErrorCode(error) !== "account_unconfirmed" || ownerAccountId) {
             throw error;
           }

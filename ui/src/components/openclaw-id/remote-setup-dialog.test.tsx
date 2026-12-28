@@ -1309,6 +1309,18 @@ it("returns to the first step when setup_key reports an insecure address", async
   expect(request.mock.calls).toEqual([["openclawId.authority", { action: "setup_key", hostname }]]);
 });
 
+it("shows the exact key problem when setup_key can't use the Gateway key", async () => {
+  const reason = "Let only the Gateway's user read it, then restart the Gateway.";
+  const { request } = open(upgrade("available"));
+  request.mockRejectedValueOnce(
+    Object.assign(new Error(reason), { details: { code: "upgrade_gateway_key_unavailable" } }),
+  );
+  await click("Sign in to continue");
+  await shows(reason);
+  expect(request).toHaveBeenCalledOnce();
+  expect(document.body.textContent).not.toContain("Restore the original Gateway key");
+});
+
 async function readyToSwitch(
   latest: OpenClawIdStatusResult,
   approve = mockPrepared(Date.now() + 60000),
