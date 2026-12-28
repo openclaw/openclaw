@@ -446,6 +446,7 @@ it("releases requester currentness guards immediately on already-adopted retries
 
     for (let i = 0; i < 3; i++) {
       expect(await maybeWakeRequesterAfterAllChildrenSettled(wakeParams())).toBe(false);
+      expect(wakeBudget("before-retirement-" + i)).toBe(previous?.capacity);
     }
     expect(activeRetained).toBe(retainedAfterInitial);
     expect(deliverSpy).toHaveBeenCalledOnce();

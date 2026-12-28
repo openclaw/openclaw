@@ -312,6 +312,10 @@ it("keeps task custody across native and root wake replacements, not new tasks i
   expect(prepareSubagentTaskWake([successor], "wrong", "agent:main:delivery")).toBeUndefined();
   using link = prepareSubagentTaskWake([successor], wake.runId, wake.sessionKey);
   expect(link).toBeDefined();
+  expect(prepareSubagentTaskWake([successor], wake.runId, wake.sessionKey)).toBeUndefined();
+  expect(() =>
+    prepareSubagentTaskWake([successor], wake.runId, wake.sessionKey, "other-session"),
+  ).toThrow("already owns");
   expect(execution(wake)).toBeUndefined();
   expect(execution(spawn(wake, "continued", 1))?.capacity).toBe(initial.capacity);
   const fresh = turn("later", root.sessionKey);

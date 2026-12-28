@@ -135,7 +135,14 @@ export function prepareSubagentTaskWake(
     }
   }
   const [parent] = parents;
-  return parent && parents.size === 1 ? stage(parent, runId, sessionId) : undefined;
+  if (!parent || parents.size !== 1) {
+    return undefined;
+  }
+  const pending = launching.get(runId);
+  if (pending?.member === parent && pending.sessionId === sessionId) {
+    return undefined;
+  }
+  return stage(parent, runId, sessionId);
 }
 
 export function resolveSubagentTaskExecution(
