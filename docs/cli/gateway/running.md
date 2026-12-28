@@ -100,7 +100,7 @@ openclaw gateway run   # equivalent, explicit form
 <a id="param-reset"></a>
 
 <ParamField path="--reset" type="boolean">
-  Reset dev config, credentials, sessions, and workspace. Requires `--dev`.
+  Reset dev config, credentials, sessions, and workspace. Requires `--dev`. Applies to that start only: when the Gateway restarts after an update, the dev state is kept.
 </ParamField>
 <a id="param-force"></a>
 

@@ -363,6 +363,28 @@ describe("respawnGatewayProcessForUpdate", () => {
     });
   });
 
+  it("does not pass a dev reset to the updated Gateway", () => {
+    setupUpdate("linux", 7272);
+    process.argv = [
+      "/usr/local/bin/node",
+      "/repo/openclaw.mjs",
+      "--dev",
+      "gateway",
+      "--reset",
+      "--password",
+      "--reset",
+      "--port",
+      "19001",
+    ];
+
+    expect(respawnGatewayProcessForUpdate()).toMatchObject({ mode: "spawned", pid: 7272 });
+    expect(spawnMock).toHaveBeenCalledWith(
+      process.execPath,
+      ["/repo/openclaw.mjs", "--dev", "gateway", "--password", "--reset", "--port", "19001"],
+      expect.anything(),
+    );
+  });
+
   it("registers a no-op detached child error listener before unref", () => {
     const child = setupUpdate("linux", 9191);
 
