@@ -25,10 +25,11 @@ defineDiscordVoiceTests((harness) => {
   } = harness;
   const fixture = createDiscordRecordingFixture(harness);
 
-  it.each(["guest", "100000000000000001"])(
+  it.each(["guest", "owner"])(
     "requires conversation admission for queued audio while stop drains (%s)",
-    async (userId) => {
+    async (role) => {
       const f = await fixture("stt-tts");
+      const userId = role === "guest" ? "guest" : f.states[0]!.user_id;
       await startTranscripts(f.manager, f.sink);
       const queued = createDeferred<void>();
       const write = createDeferred<void>();
@@ -44,7 +45,7 @@ defineDiscordVoiceTests((harness) => {
         queued.resolve();
         await f.entry.processingQueue;
         await Promise.all(f.conversations.mock.results.map((result) => result.value));
-        expect(transcribeAudioFileMock).toHaveBeenCalledTimes(userId === "guest" ? 0 : 1);
+        expect(transcribeAudioFileMock).toHaveBeenCalledTimes(role === "guest" ? 0 : 1);
         expect(f.sink).not.toHaveBeenCalled();
       } finally {
         queued.resolve();
