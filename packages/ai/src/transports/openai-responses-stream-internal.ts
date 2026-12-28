@@ -616,11 +616,11 @@ export async function processResponsesStream<TApi extends Api>(
         }
         if (delta !== undefined) {
           const buffered = event.type === "response.function_call_arguments.done";
-          if (options?.requestObservation && delta && !toolCall.argumentTiming) {
+          if (options?.requestObservation && delta) {
             if (buffered) {
               toolCall.bufferedTiming ??= {};
             } else {
-              toolCall.argumentTiming = {};
+              toolCall.argumentTiming ??= {};
             }
           }
           stream.push(
@@ -632,7 +632,7 @@ export async function processResponsesStream<TApi extends Api>(
               partial: output,
             },
             undefined,
-            toolCall.argumentTiming ?? toolCall.bufferedTiming,
+            buffered ? toolCall.bufferedTiming : toolCall.argumentTiming,
           );
         }
       } else if (event.type === "response.output_item.done") {

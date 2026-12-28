@@ -680,6 +680,7 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
       "preview retained",
       "preview replaced",
       "preview replaced only",
+      "preview replaced after whitespace",
       "preview revised",
       "preview incomplete",
       "preview after live",
@@ -775,12 +776,22 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           item: { ...tool, arguments: opening },
         };
         if (replay && toolCase.mode !== "preview after live") {
+          const whitespace = toolCase.mode === "preview replaced after whitespace";
+          if (whitespace) {
+            now = start + 30;
+            yield {
+              type: "response.function_call_arguments.delta",
+              output_index: 0,
+              item_id: "seed",
+              delta: " ",
+            };
+          }
           now = start + 40;
           yield {
             type: "response.function_call_arguments.done",
             output_index: 0,
             item_id: "seed",
-            arguments: preview,
+            arguments: whitespace ? " " + preview : preview,
           };
         }
         if (toolCase.mode === "revised" || toolCase.mode === "preview revised") {
@@ -955,7 +966,9 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           toolCase.mode === "structured" ||
           toolCase.mode === "preview after live" ||
           toolCase.mode === "preview incomplete" ||
-          (toolCase.mode === "preview replaced" && !keepsPreview)
+          ((toolCase.mode === "preview replaced" ||
+            toolCase.mode === "preview replaced after whitespace") &&
+            !keepsPreview)
           ? { first: 60, generation: 40, bound: undefined }
           : { first: undefined, generation: undefined, bound },
       );
@@ -991,6 +1004,7 @@ it.each(
     "live suffix return",
     "live suffix incomplete",
     "buffered incomplete",
+    "projected return",
   ].flatMap((ending) =>
     ["before preview", "preview only", "preview then live", "live then preview"].map((order) => ({
       ending,
@@ -1026,6 +1040,7 @@ it.each(
   const stream = await invoke(model, { messages: [] });
   const argumentDelta = ending.startsWith("live ");
   const readerReturn = ending.endsWith("return");
+  const projected = ending === "projected return";
   const rejected = ending.endsWith("incomplete") || ending.endsWith("rejected");
   const suffix = ending.includes("suffix") ? '"draft"}' : undefined;
   const preview = argumentDelta ? '{"q":' : '{"q":"draft"}';
@@ -1048,7 +1063,9 @@ it.each(
   const expected = inputs.flatMap((part) => (part === preview && suffix ? [part, suffix] : [part]));
   const read = async () => {
     for await (const event of stream) {
-      if (event.type === "toolcall_delta" || event.type === "text_delta") {
+      if (projected && event.type === "text_end") {
+        delivered.push(event.content);
+      } else if (event.type === "toolcall_delta" || event.type === "text_delta") {
         if (event.type === "toolcall_delta") {
           expect(Boolean(event.buffered)).toBe(!argumentDelta || event.delta === suffix);
         }
@@ -1088,6 +1105,19 @@ it.each(
           output_index: 1,
           item: { type: "message", id: "live", role: "assistant", content: [] },
         };
+        if (projected) {
+          yield {
+            type: "response.output_item.done",
+            output_index: 1,
+            item: {
+              type: "message",
+              id: "live",
+              role: "assistant",
+              content: [{ type: "output_text", text: "ready", annotations: [] }],
+            },
+          };
+          continue;
+        }
         yield {
           type: "response.output_text.delta",
           output_index: 1,
@@ -1130,6 +1160,7 @@ it.each(
   await expect(
     processResponsesStream(wire(), message, source, model, {
       requestObservation: providerRequestObservation.get(options),
+      projectSnapshotText: projected ? (text) => text : undefined,
     }),
   ).rejects.toThrow(rejected ? /tool call/i : "interrupted");
   const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
@@ -1140,8 +1171,14 @@ it.each(
   }
   expect(delivered).toEqual(expected);
   expect(await exportedTiming()).toEqual({
-    bound: !rejected && expected[0] === preview ? 40 : undefined,
-    first: expected[0] === "ready" ? 40 : rejected && expected.includes("ready") ? 60 : undefined,
+    bound:
+      (projected && expected.length) || (!rejected && expected[0] === preview) ? 40 : undefined,
+    first:
+      !projected && expected[0] === "ready"
+        ? 40
+        : rejected && expected.includes("ready")
+          ? 60
+          : undefined,
     generation: undefined,
   });
 });

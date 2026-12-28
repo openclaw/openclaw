@@ -549,7 +549,7 @@ export function createModelObserver(params: {
           continue;
         }
         if (!settled) {
-          interruptedOutput ??= candidate.elapsed;
+          interruptedOutput = Math.min(interruptedOutput ?? candidate.elapsed, candidate.elapsed);
         } else if (acceptance.confirmed) {
           snapshotsAtFirstLive = candidate.snapshotsSeen;
           timeToFirstTokenMs = candidate.buffered ? undefined : candidate.elapsed;
