@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
+import * as pluginFiles from "../../plugins/plugin-cache-files.js";
 import { skillCommandsToExplicitSelections } from "../discovery/chat-command-invocation.js";
 import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { prepareSkillBundle } from "../library/bundle.js";
@@ -21,6 +22,7 @@ import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import { recordSkillFileHost } from "../skill-file-host.js";
 import { closeSkillsWatchers } from "./refresh.js";
+import { captureSkillReadRoot } from "./resource-root.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
@@ -254,6 +256,12 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
       invalidBundle(/skill="reviewer".*hardlink/s),
     );
     await fs.unlink(alias);
+    const manualFile = instructionFile("skill.md");
+    await fs.link(manualFile, manualFile + ".hardlink");
+    await expect(prepare(snapshot, [{ name: "skill", path: manualFile }])).rejects.toThrow(
+      "Explicit skill no longer matches the prepared catalog",
+    );
+    await fs.unlink(manualFile + ".hardlink");
     await fs.rename(reviewer, reviewer + ".saved");
     await fs.symlink(path.join(declaredDir, "unselected.txt"), reviewer);
     for (const selectedCatalog of [catalog, unlistedCatalog]) {
@@ -266,9 +274,28 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   await expect(prepare(snapshot)).rejects.toMatchObject(
     invalidBundle(/skill="reviewer".*folder changed/s),
   );
+  await expect(prepare(snapshot, [{ name: "reviewer", path: reviewer }])).rejects.toMatchObject(
+    invalidBundle(/skill="reviewer".*folder changed/s),
+  );
   for (const selectedCatalog of [catalog, unlistedCatalog]) {
     await expect(readInstalledSkill(selectedCatalog, "reviewer")).rejects.toThrow();
   }
+  const replacement = directory + "-replacement";
+  await fs.rename(directory, replacement);
+  const failedRoot = captureSkillReadRoot(directory);
+  expect(failedRoot.identity).toHaveProperty("error");
+  await fs.rename(replacement, directory);
+  const failedSnapshot = {
+    ...snapshot,
+    resolvedSkills: snapshot.resolvedSkills!.map((skill) =>
+      skill.name === "reviewer"
+        ? Object.assign({}, skill, { resourceRootIdentity: failedRoot.identity })
+        : skill,
+    ),
+  };
+  await expect(
+    prepare(failedSnapshot, [{ name: "reviewer", path: reviewer }]),
+  ).rejects.toMatchObject(invalidBundle(/skill="reviewer".*unavailable/s));
 });
 
 it.each(["file", "parent"])(
@@ -787,6 +814,7 @@ it.runIf(process.platform !== "win32").each([
   ["bundled", "openclaw-bundled"],
   ["custodian", "openclaw-custodian"],
   ["bundled-plugin", "openclaw-extra"],
+  ["nix-plugin", "openclaw-extra"],
 ] as const)(
   "delivers hardlinked %s skill resources with exact bytes and permissions",
   async (kind, source) => {
@@ -799,8 +827,24 @@ it.runIf(process.platform !== "win32").each([
     await fs.link(path.join(packageDir, "instructions.md"), path.join(directory, "SKILL.md"));
     await fs.link(path.join(packageDir, "check.sh"), path.join(directory, "scripts/check.sh"));
     let baseDir = directory;
+    if (kind === "nix-plugin") {
+      vi.stubEnv("OPENCLAW_NIX_MODE", "1");
+      releases.push(() => {
+        vi.unstubAllEnvs();
+      });
+      const originalRealpath = pluginFiles.pluginCacheRealpathSync;
+      vi.spyOn(pluginFiles, "pluginCacheRealpathSync").mockImplementation((file) => {
+        const realPath = originalRealpath(file);
+        if (!realPath || (realPath !== packageDir && !realPath.startsWith(packageDir + path.sep))) {
+          return realPath;
+        }
+        return "/nix/store/skill-package" + realPath.slice(packageDir.length);
+      });
+    }
     if (kind === "bundled-plugin") {
       vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", packageDir);
+    }
+    if (kind === "bundled-plugin" || kind === "nix-plugin") {
       baseDir = path.join(workspace, "plugin-skills", "shipped");
       await fs.mkdir(path.dirname(baseDir), { recursive: true });
       await fs.symlink(directory, baseDir);
@@ -831,6 +875,48 @@ it.runIf(process.platform !== "win32").each([
     expect(flatDelivery!.skills[0]!.files.map((file) => file.path)).toEqual(["SKILL.md"]);
     const flatWorker = await materialize(flatDelivery!);
     await expectFile(flatWorker.snapshot.resolvedSkills[0]!.baseDir, "SKILL.md", markdown, 0o400);
+    if (kind === "bundled-plugin" || kind === "nix-plugin") {
+      const hiddenMarkdown = markdown.replace(
+        "---\n",
+        "---\nuser-invocable: true\ndisable-model-invocation: true\n",
+      );
+      const hiddenSource = path.join(packageDir, "manual-instructions.md");
+      const hiddenFile = path.join(baseDir, "manual-review.md");
+      await fs.writeFile(hiddenSource, hiddenMarkdown);
+      await fs.link(hiddenSource, hiddenFile);
+      const hiddenEntries = loadSkillRootRecords({
+        dir: hiddenFile,
+        source,
+        markdown: true,
+        ...(kind === "bundled-plugin" ? { rejectHardlinks: false } : {}),
+      });
+      expect(hiddenEntries).toHaveLength(1);
+      const hiddenSnapshot = await buildSkillSnapshot(workspace, { entries: hiddenEntries });
+      expect(hiddenSnapshot.resolvedSkills).toEqual([]);
+      expect(hiddenSnapshot.discoverySkills).toEqual([]);
+      const commands = buildWorkspaceSkillCommandSpecs(workspace, { entries: hiddenEntries });
+      expect(commands.map((command) => [command.name, command.skillName])).toEqual([
+        ["manual_review", "manual-review"],
+      ]);
+      const selections = skillCommandsToExplicitSelections(commands);
+      expect(selections).toEqual([{ name: "manual_review", path: await fs.realpath(hiddenFile) }]);
+      const beforeSnapshot = structuredClone(hiddenSnapshot);
+      const beforeSelections = structuredClone(selections);
+      const explicit = await prepare(hiddenSnapshot, selections);
+      expect(explicit?.skills.map((entry) => entry.name)).toEqual(["manual-review"]);
+      expect(explicit?.skills[0]?.files.map((file) => file.path)).toEqual(["SKILL.md"]);
+      const explicitWorker = await materialize(explicit!);
+      const delivered = explicitWorker.snapshot.resolvedSkills[0]!;
+      await expectFile(delivered.baseDir, "SKILL.md", hiddenMarkdown, 0o400);
+      expect((await fs.stat(delivered.filePath)).nlink).toBe(1);
+      await expect(read(path.join(delivered.baseDir, "scripts/check.sh"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(hiddenSnapshot).toEqual(beforeSnapshot);
+      expect(selections).toEqual(beforeSelections);
+      expect(await read(hiddenFile)).toBe(hiddenMarkdown);
+      expect((await fs.stat(hiddenFile)).nlink).toBe(2);
+    }
   },
 );
 

@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "./test-helpers/fast-coding-tools.js";
 import "./test-helpers/fast-openclaw-tools.js";
+import { loadSkillRootRecords } from "../skills/loading/skill-root-loader.js";
+import { buildSkillSnapshotProjection } from "../skills/loading/skill-snapshot-projection.js";
 import { captureSkillReadRoot } from "../skills/runtime/resource-root.js";
 import { prepareSkillReadIndex } from "../skills/runtime/skill-read-index.js";
 import { createCanonicalFixtureSkill } from "../skills/test-support/test-helpers.js";
@@ -63,37 +65,64 @@ async function putFile(filePath: string, content: string) {
 }
 
 async function skillWorkspace(
-  layout: "directory" | "standalone" = "directory",
+  layout: "directory" | "standalone" | "standalone-linked" = "directory",
   hardlinks: "single" | "trusted" | "untrusted" = "single",
 ) {
-  const skillDir = path.join(rootDir, "global-skills/demo");
-  const skillFile = path.join(skillDir, layout === "standalone" ? "reviewer.md" : "SKILL.md");
-  await putFile(skillFile, "# Demo skill\noriginal skill\n");
+  const pluginRoot = path.join(rootDir, "global-skills/demo");
+  const skillDir = layout === "standalone-linked" ? path.join(pluginRoot, "agents") : pluginRoot;
+  if (layout === "standalone-linked") {
+    const realDir = path.join(pluginRoot, "real-agents");
+    await fs.mkdir(realDir, { recursive: true });
+    await fs.symlink(realDir, skillDir, process.platform === "win32" ? "junction" : "dir");
+  }
+  const skillFile = path.join(skillDir, layout === "directory" ? "SKILL.md" : "reviewer.md");
+  const instructions = "# Demo skill\noriginal skill\n";
+  await putFile(
+    skillFile,
+    layout === "standalone-linked"
+      ? "---\nname: demo\ndescription: Demo skill\n---\n" + instructions
+      : instructions,
+  );
   if (hardlinks !== "single") {
     await fs.link(skillFile, path.join(rootDir, "instruction-link.md"));
   }
-  const skill = createCanonicalFixtureSkill({
-    name: "demo",
-    description: "Demo skill",
-    filePath: skillFile,
-    baseDir: skillDir,
-    source:
-      hardlinks === "trusted"
-        ? "openclaw-bundled"
-        : layout === "standalone"
-          ? "openclaw-extra"
-          : "test",
-  });
+  const entries =
+    layout === "standalone-linked"
+      ? loadSkillRootRecords({ dir: skillDir, source: "openclaw-extra", markdown: true })
+      : [];
+  if (layout === "standalone-linked") {
+    expect(entries).toHaveLength(1);
+    expect(entries[0]!.skill.filePath).toBe(skillFile);
+    expect(entries[0]!.skill.resourceScope).toBe("file");
+  }
+  const skill =
+    entries[0]?.skill ??
+    createCanonicalFixtureSkill({
+      name: "demo",
+      description: "Demo skill",
+      filePath: skillFile,
+      baseDir: skillDir,
+      source:
+        hardlinks === "trusted"
+          ? "openclaw-bundled"
+          : layout === "standalone"
+            ? "openclaw-extra"
+            : "test",
+    });
   skill.resourceRootIdentity = captureSkillReadRoot(skillDir).identity;
-  skill.resourceScope = layout === "standalone" ? "file" : undefined;
-  const tools = workspaceTools(workspaceDir, {
-    skillsSnapshot: {
-      prompt: "",
-      skills: [{ name: "demo" }],
-      resolvedSkills: [skill],
-    },
-  });
-  return { skillDir, skillFile, ...tools };
+  if (layout !== "standalone-linked") {
+    skill.resourceScope = layout === "standalone" ? "file" : undefined;
+  }
+  const skillsSnapshot = entries.length
+    ? buildSkillSnapshotProjection({ workspaceDir, eligible: entries })
+    : { prompt: "", skills: [{ name: "demo" }], resolvedSkills: [skill] };
+  const tools = workspaceTools(workspaceDir, { skillsSnapshot });
+  return {
+    skillDir,
+    skillFile,
+    canonicalSkillFile: layout === "standalone-linked" ? await fs.realpath(skillFile) : skillFile,
+    ...tools,
+  };
 }
 
 it("uses cwd for coding filesystem tools while workspaceDir remains the agent workspace", async () => {
@@ -218,15 +247,14 @@ it.runIf(process.platform !== "win32").each([
 it.each([
   { layout: "directory", hardlinks: "single" },
   { layout: "standalone", hardlinks: "single" },
+  { layout: "standalone-linked", hardlinks: "single" },
   { layout: "standalone", hardlinks: "trusted" },
   { layout: "standalone", hardlinks: "untrusted" },
 ] as const)(
   "keeps workspaceOnly $layout reads scoped with $hardlinks links",
   async ({ layout, hardlinks }) => {
-    const { skillDir, skillFile, tools, readTool, writeTool, editTool } = await skillWorkspace(
-      layout,
-      hardlinks,
-    );
+    const { skillDir, skillFile, canonicalSkillFile, tools, readTool, writeTool, editTool } =
+      await skillWorkspace(layout, hardlinks);
     const guideFile = path.join(skillDir, "guide.md");
     const siblingFile = path.join(rootDir, "global-skills/other/SKILL.md");
     const outsideFile = path.join(rootDir, "outside.txt");
@@ -238,30 +266,51 @@ it.each([
     if (hardlinks === "untrusted") {
       await rejectRead(readTool, skillFile, /hardlink/i);
     } else {
-      expect(await readText(readTool, "read-skill", skillFile)).toContain("original skill");
+      const lexicalRead = await readText(readTool, "read-skill", skillFile);
+      expect(lexicalRead).toContain("original skill");
+      if (layout === "standalone-linked") {
+        expect(canonicalSkillFile).not.toBe(skillFile);
+        const canonicalRead = await readText(readTool, "read-canonical-skill", canonicalSkillFile);
+        expect(canonicalRead).toBe(lexicalRead);
+        expect(await fs.readFile(canonicalSkillFile, "utf8")).toBe(
+          await fs.readFile(skillFile, "utf8"),
+        );
+      }
     }
     if (hardlinks !== "single") {
       await rejectRead(readTool, path.join(rootDir, "instruction-link.md"));
     }
-    if (layout === "standalone") {
-      await rejectRead(readTool, guideFile);
-      await rejectRead(readTool, skillDir);
+    if (layout !== "directory") {
+      for (const denied of new Set([
+        guideFile,
+        skillDir,
+        path.join(path.dirname(canonicalSkillFile), "guide.md"),
+        path.dirname(canonicalSkillFile),
+      ])) {
+        await rejectRead(readTool, denied);
+      }
     } else {
       expect(await readText(readTool, "read-skill-guide", guideFile)).toContain("skill guide");
     }
     await rejectRead(readTool, siblingFile);
     await rejectRead(readTool, outsideFile);
-    await expect(write(writeTool, skillFile, "overwritten")).rejects.toThrow(
-      /Path escapes sandbox root|outside-workspace/i,
-    );
-    await expect(edit(editTool, skillFile, "original", "edited")).rejects.toThrow(
-      /Path escapes sandbox root|outside-workspace/i,
-    );
-    expect(await fs.readFile(skillFile, "utf8")).toContain("original skill");
-    if (layout === "standalone") {
+    for (const target of new Set([skillFile, canonicalSkillFile])) {
+      await expect(write(writeTool, target, "overwritten")).rejects.toThrow(
+        /Path escapes sandbox root|outside-workspace/i,
+      );
+      await expect(edit(editTool, target, "original", "edited")).rejects.toThrow(
+        /Path escapes sandbox root|outside-workspace/i,
+      );
+      expect(await fs.readFile(target, "utf8")).toContain("original skill");
+    }
+    if (layout !== "directory") {
       await fs.rename(skillDir, `${skillDir}-replaced`);
       await putFile(skillFile, "replacement skill");
       await rejectRead(readTool, skillFile, /folder changed while it was in use/i);
+      if (layout === "standalone-linked") {
+        expect(await fs.readFile(canonicalSkillFile, "utf8")).toContain("original skill");
+        await rejectRead(readTool, canonicalSkillFile, /folder changed while it was in use/i);
+      }
     }
   },
 );

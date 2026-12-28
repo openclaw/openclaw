@@ -97,13 +97,15 @@ export async function resolveExplicitSkillResource(
   const skillDir = path.dirname(selection.path);
   const rootRealPath = await fs.realpath(skillDir);
   const fileName = path.basename(selection.path);
+  const source = "openclaw-resources";
   const skill = loadSingleSkillDirectory({
     skillDir,
     rootRealPath,
     fileName,
     fallbackName: selection.name,
-    source: "openclaw-resources",
+    source,
     maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+    rejectHardlinks: !allowsShippedSkillHardlinks({ source }, rootRealPath),
   })?.skill;
   return skill ? { ...skill, name: readSkillSourceInstall(skillDir)?.name ?? skill.name } : null;
 }

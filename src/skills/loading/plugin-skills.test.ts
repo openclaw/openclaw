@@ -418,39 +418,44 @@ describe("resolvePluginSkillRoots", () => {
       await expect(
         readPluginSkill(standalonePlugin, "SKILL", { path: "reference.txt" }),
       ).rejects.toThrow("Plugin skill file not found");
-      const directory = loaded.find(({ skill }) => skill.name === "custom-review")!;
-      const fileScoped = {
-        ...directory.skill,
-        filePath: path.join(f.p, "custom/review/SKILL.md"),
-        baseDir: path.join(f.p, "custom/review"),
-        resourceScope: "file" as const,
-      };
-      for (const incoming of [
-        { ...fileScoped, filePath: path.join(f.o, "SKILL.md"), baseDir: f.o },
-        { ...fileScoped, fileHost: "workspace" as const },
-        { ...fileScoped, source: "openclaw-workspace" },
-        { ...directory.skill, description: "Later directory record" },
-      ]) {
+      if (validRoot && !hardlinked && !symlinked) {
+        const directory = loaded.find(({ skill }) => skill.name === "custom-review")!;
+        const fileScoped = {
+          ...directory.skill,
+          filePath: path.join(f.p, "custom/review/SKILL.md"),
+          baseDir: path.join(f.p, "custom/review"),
+          resourceScope: "file" as const,
+        };
+        for (const incoming of [
+          { ...fileScoped, filePath: path.join(f.o, "SKILL.md"), baseDir: f.o },
+          { ...fileScoped, fileHost: "workspace" as const },
+          { ...fileScoped, source: "openclaw-workspace" },
+          { ...directory.skill, description: "Later directory record" },
+        ]) {
+          expect(
+            mergeSkillRecords(
+              [directory, { skill: incoming }],
+              "overlapping-plugin-roots",
+              false,
+            )[0]?.skill,
+          ).toBe(incoming);
+        }
+        const laterFile = { ...fileScoped, description: "Later file record" };
         expect(
-          mergeSkillRecords([directory, { skill: incoming }], "overlapping-plugin-roots", false)[0]
-            ?.skill,
-        ).toBe(incoming);
-      }
-      const laterFile = { ...fileScoped, description: "Later file record" };
-      expect(
-        mergeSkillRecords(
-          [{ skill: fileScoped }, { skill: laterFile }],
-          "overlapping-plugin-roots",
-          false,
-        )[0]?.skill,
-      ).toBe(laterFile);
-      for (const skill of [directory.skill, fileScoped]) {
-        const alias = { ...skill, name: "separate-name" };
-        expect(
-          mergeSkillRecords([{ skill }, { skill: alias }], "overlapping-plugin-roots", false).map(
-            (entry) => entry.skill.name,
-          ),
-        ).toEqual(["custom-review", "separate-name"]);
+          mergeSkillRecords(
+            [{ skill: fileScoped }, { skill: laterFile }],
+            "overlapping-plugin-roots",
+            false,
+          )[0]?.skill,
+        ).toBe(laterFile);
+        for (const skill of [directory.skill, fileScoped]) {
+          const alias = { ...skill, name: "separate-name" };
+          expect(
+            mergeSkillRecords([{ skill }, { skill: alias }], "overlapping-plugin-roots", false).map(
+              (entry) => entry.skill.name,
+            ),
+          ).toEqual(["custom-review", "separate-name"]);
+        }
       }
       if (!symlinked) {
         await expect(
@@ -465,6 +470,10 @@ describe("resolvePluginSkillRoots", () => {
       ["agents/large-only.md", "large-only", "Large only"],
       ["agents/large-wrapped/SKILL.md", "large-wrapped", "Large wrapped"],
       ["skills/large-directory/SKILL.md", "large-directory", "Large directory"],
+    ] as const;
+    const oversizedFiles = [
+      ["agents/oversized.md", "oversized-flat", "Oversized flat"],
+      ["skills/oversized/SKILL.md", "oversized-directory", "Oversized directory"],
     ] as const;
     const largeInputs = [
       ...largeFiles,
@@ -486,6 +495,7 @@ describe("resolvePluginSkillRoots", () => {
       ["other-agents/a.md", "other-helper", "Other helper"],
       ["other-agents/z.md", "audit-review", "Second audit"],
       ...largeInputs,
+      ...oversizedFiles,
       ["other-agents/large-reviewer.md", "large-reviewer", "Small fallback"],
     ] as const;
     for (const [file, name, description] of files) {
@@ -493,9 +503,11 @@ describe("resolvePluginSkillRoots", () => {
       const content = `---\nname: ${name}\ndescription: ${description}\n---\nInstructions for ${file}.\n`;
       await fs.writeFile(
         path.join(f.p, file),
-        largeInputs.some(([candidate]) => candidate === file)
-          ? content.padEnd(300_000, "x")
-          : content,
+        oversizedFiles.some(([candidate]) => candidate === file)
+          ? content.padEnd(1_100_000, "x")
+          : largeInputs.some(([candidate]) => candidate === file)
+            ? content.padEnd(300_000, "x")
+            : content,
       );
     }
     await fs.mkdir(path.join(f.p, "agents/00-empty"));
@@ -506,6 +518,7 @@ describe("resolvePluginSkillRoots", () => {
       "custom",
       "agents/large-wrapped",
       "skills/large-directory",
+      "skills/oversized",
     ]) {
       await fs.writeFile(path.join(f.p, dir, "reference.txt"), `Support for ${dir}`);
     }
@@ -615,6 +628,37 @@ describe("resolvePluginSkillRoots", () => {
               status: "ready",
               content: "Support for custom",
             });
+            const competitorRoot = path.join(f.w, "priority-plugin");
+            await write(
+              path.join(competitorRoot, "skills/competing"),
+              "---\nname: limited-reviewer\ndescription: Other package\n---\n",
+            );
+            const competitor = makePlugin(competitorRoot, { id: "priority" });
+            register(competitor, plugin);
+            const competingConfig = { ...config, ...enabled("helper", "priority") };
+            const competingRuntime = loadWorkspaceSkills(f.w, {
+              config: competingConfig,
+              bundledSkillsDir: f.o,
+              managedSkillsDir: f.o,
+            });
+            expect(
+              competingRuntime.find(({ skill }) => skill.name === "limited-reviewer")?.skill
+                .description,
+            ).toBe("Other package");
+            expect(
+              inspectSkills(plugin, competingConfig).skillDetails?.filter(
+                (entry) => entry.name === "limited-reviewer",
+              ),
+            ).toEqual([{ name: "limited-reviewer", description: "Configured directory" }]);
+            const packagePreview = await readPluginSkill(plugin, "limited-reviewer", {
+              config: competingConfig,
+              path: "reference.txt",
+            });
+            expect(packagePreview.rootPath).toBe("custom");
+            expect(
+              packagePreview.files.find((entry) => entry.path === "reference.txt"),
+            ).toMatchObject({ status: "ready", content: "Support for custom" });
+            register(plugin);
             const hidden = await readPluginSkill(plugin, "hidden-reviewer", { config });
             expect(hidden.rootPath).toBe("agents");
             expect(hidden.entryPath).toBe("a.md");
@@ -691,6 +735,41 @@ describe("resolvePluginSkillRoots", () => {
           const selected = largeRuntime.find(({ skill }) => skill.name === name)!.skill;
           expect(selected.description).toBe(description);
           expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
+        }
+        const oversizedConfig = {
+          ...f.config,
+          skills: { limits: { maxSkillFileBytes: 2 * 1024 * 1024 } },
+        };
+        const oversizedDetails = inspectSkills(plugin, oversizedConfig).skillDetails;
+        for (const [file, name, description] of oversizedFiles) {
+          expect(oversizedDetails?.filter((entry) => entry.name === name)).toEqual([
+            { name, description },
+          ]);
+          const preview = await readPluginSkill(plugin, name, { config: oversizedConfig });
+          expect(preview.rootPath).toBe(path.posix.dirname(file));
+          expect(preview.entryPath).toBe(path.basename(file));
+          expect(preview.files.find((entry) => entry.path === preview.entryPath)).toEqual({
+            path: path.basename(file),
+            sizeBytes: 1_100_000,
+            status: "too-large",
+          });
+          expect(preview.inventoryComplete).toBe(true);
+          if (file.endsWith("/SKILL.md")) {
+            const support = await readPluginSkill(plugin, name, {
+              config: oversizedConfig,
+              path: "reference.txt",
+            });
+            expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
+              status: "ready",
+              content: "Support for skills/oversized",
+            });
+          } else {
+            expect(preview.files).toHaveLength(1);
+            expect(preview.directories).toEqual([]);
+            await expect(
+              readPluginSkill(plugin, name, { config: oversizedConfig, path: "a.md" }),
+            ).rejects.toThrow("Plugin skill file not found");
+          }
         }
       },
     );
@@ -947,6 +1026,7 @@ describe("resolvePluginSkillRoots", () => {
         ]);
         const selected = entries.find(({ skill }) => skill.name === "reviewer")!.skill;
         expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
+        expect(await readPluginSkill(firstPlugin, "reviewer", { config })).toEqual(preview);
       },
     );
   });
@@ -1019,8 +1099,9 @@ describe("resolvePluginSkillRoots", () => {
     });
     register(plugin);
     const config = { ...f.config, skills: { limits: { maxSkillsLoadedPerSource: 1 } } };
-    for (const blocked of [false, true]) {
-      const stateDir = path.join(f.w, blocked ? "blocked-preview-state" : "empty-preview-state");
+    for (const state of ["empty", "blocked", "unavailable"] as const) {
+      const blocked = state === "blocked";
+      const stateDir = path.join(f.w, `${state}-preview-state`);
       const published = path.join(stateDir, "plugin-skills");
       await fs.mkdir(published, { recursive: true });
       await fs.writeFile(path.join(published, "keep.txt"), "Unrelated sentinel");
@@ -1031,35 +1112,61 @@ describe("resolvePluginSkillRoots", () => {
       await withPluginInstallRoots({ ...resolvePluginInstallRoots(), stateDir }, async () => {
         const selectedFile = blocked ? "agents/reviewer.md" : "agents/z/SKILL.md";
         const content = await fs.readFile(path.join(f.p, selectedFile), "utf8");
-        const preview = await readPluginSkill(plugin, "reviewer", { config });
-        expect(preview.rootPath).toBe(path.posix.dirname(selectedFile));
-        expect(preview.entryPath).toBe(path.basename(selectedFile));
-        expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
-          status: "ready",
-          content,
-        });
-        expect(
-          inspectSkills(plugin, config).skillDetails?.filter((entry) => entry.name === "reviewer"),
-        ).toEqual([{ name: "reviewer", description: blocked ? "Flat" : "Directory" }]);
-        if (blocked) {
-          await expect(
-            readPluginSkill(plugin, "reviewer", { config, path: "reference.txt" }),
-          ).rejects.toThrow("Plugin skill file not found");
-        } else {
-          const support = await readPluginSkill(plugin, "reviewer", {
-            config,
-            path: "reference.txt",
-          });
-          expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
+        const readDirectory = fsSync.readdirSync;
+        const publicationRead =
+          state === "unavailable"
+            ? vi.spyOn(fsSync, "readdirSync").mockImplementation((directory, options) => {
+                if (String(directory) === published) {
+                  throw Object.assign(new Error("Publication unavailable"), { code: "EACCES" });
+                }
+                return readDirectory(directory, {
+                  ...options,
+                  recursive: false,
+                });
+              })
+            : undefined;
+        try {
+          const preview = await readPluginSkill(plugin, "reviewer", { config });
+          expect(preview.rootPath).toBe(path.posix.dirname(selectedFile));
+          expect(preview.entryPath).toBe(path.basename(selectedFile));
+          expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
             status: "ready",
-            content: "Directory companion",
+            content,
           });
+          expect(
+            inspectSkills(plugin, config).skillDetails?.filter(
+              (entry) => entry.name === "reviewer",
+            ),
+          ).toEqual([{ name: "reviewer", description: blocked ? "Flat" : "Directory" }]);
+          if (blocked) {
+            await expect(
+              readPluginSkill(plugin, "reviewer", { config, path: "reference.txt" }),
+            ).rejects.toThrow("Plugin skill file not found");
+          } else {
+            const support = await readPluginSkill(plugin, "reviewer", {
+              config,
+              path: "reference.txt",
+            });
+            expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
+              status: "ready",
+              content: "Directory companion",
+            });
+          }
+          expect((await fs.readdir(published)).toSorted()).toEqual(before);
+          expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
+            "Unrelated sentinel",
+          );
+          await expect(fs.lstat(path.join(published, "a"))).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+          if (publicationRead) {
+            expect(
+              publicationRead.mock.calls.filter(([directory]) => String(directory) === published),
+            ).toEqual([]);
+          }
+        } finally {
+          publicationRead?.mockRestore();
         }
-        expect((await fs.readdir(published)).toSorted()).toEqual(before);
-        expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
-          "Unrelated sentinel",
-        );
-        await expect(fs.lstat(path.join(published, "a"))).rejects.toMatchObject({ code: "ENOENT" });
         const runtime = loadWorkspaceSkills(f.w, {
           config,
           bundledSkillsDir: f.o,

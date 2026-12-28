@@ -70,12 +70,21 @@ export async function readPluginSkillBundle(params: {
     if (selectedPath !== entryPath) {
       throw new Error("Plugin skill file not found.");
     }
-    const read = await owner.read(`${params.rootPath}/${entryPath}`, {
-      symlinks: "reject",
-      hardlinks: params.rejectHardlinks ? "reject" : "allow",
-      maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-    });
-    result.files.push(pluginSkillFileFromBytes(entryPath, read.buffer));
+    const relativePath = `${params.rootPath}/${entryPath}`;
+    try {
+      const read = await owner.read(relativePath, {
+        symlinks: "reject",
+        hardlinks: params.rejectHardlinks ? "reject" : "allow",
+        maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
+      });
+      result.files.push(pluginSkillFileFromBytes(entryPath, read.buffer));
+    } catch (error) {
+      if (!(error instanceof FsSafeError) || error.code !== "too-large") {
+        throw error;
+      }
+      const stat = await owner.stat(relativePath);
+      result.files.push({ path: entryPath, sizeBytes: stat.size, status: "too-large" });
+    }
     return result;
   }
   let entries = 0;

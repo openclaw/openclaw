@@ -39,7 +39,10 @@ export function resolveAdmittedSkillInstructionPath(
     : undefined;
 }
 
-export function allowsShippedSkillHardlinks(skill: Skill, rootRealPath: string): boolean {
+export function allowsShippedSkillHardlinks(
+  skill: Parameters<typeof resolveSkillTelemetrySource>[0],
+  rootRealPath: string,
+): boolean {
   if (resolveSkillTelemetrySource(skill) === "bundled") {
     return true;
   }

@@ -299,23 +299,19 @@ function resolveConfiguredPluginSkillRecords(
       const realPath = pluginCacheRealpathSync(root.dir);
       return realPath ? [realPath] : [];
     });
-    const selected = mergeSkillRecords(
-      loadWorkspaceSkillSourceEntries(
-        {
-          workspaceDir: record.rootDir,
-          managedSkillsDir: record.rootDir,
-          pluginSkillsDir,
-          pluginSkillRoots,
-          roots: sourceRoots,
-        },
-        config,
-        undefined,
-        projectPluginSkillPublication(pluginSkillRoots, pluginSkillsDir),
-      ),
-      record.rootDir,
-      false,
+    const selected = loadWorkspaceSkillSourceEntries(
+      {
+        workspaceDir: record.rootDir,
+        managedSkillsDir: record.rootDir,
+        pluginSkillsDir,
+        pluginSkillRoots,
+        roots: sourceRoots,
+      },
+      config,
+      undefined,
+      projectPluginSkillPublication(pluginSkillRoots, pluginSkillsDir),
     );
-    return selected.filter((entry) => {
+    const owned = selected.filter((entry) => {
       if (entry.sourceOrder === undefined || !ownedOrders.has(entry.sourceOrder)) {
         return false;
       }
@@ -326,6 +322,7 @@ function resolveConfiguredPluginSkillRecords(
       const filePath = path.join(baseDir, path.relative(entry.skill.baseDir, entry.skill.filePath));
       return ownRoots.some((root) => isPathInside(root, filePath));
     });
+    return mergeSkillRecords(owned, record.rootDir, false);
   });
 }
 
@@ -564,28 +561,17 @@ function projectPluginSkillPublication(
   skillRoots: readonly ResolvedPluginSkillRoot[],
   directory: string,
 ): PluginSkillPublication {
-  let entries: fs.Dirent[] = [];
-  try {
-    entries = fs.readdirSync(directory, { withFileTypes: true });
-  } catch (error) {
-    if (!isMissingPathError(error)) {
-      throw error;
-    }
-  }
-  const existing = new Map(entries.map((entry) => [entry.name, entry]));
   const publication = new Map<string, { directory: boolean; target?: string }>();
-  for (const entry of entries) {
-    if (!isGeneratedPluginSkillEntry(entry)) {
-      publication.set(entry.name, { directory: entry.isDirectory() });
-    }
-  }
   for (const root of skillRoots) {
     for (const target of root.linkTargets ?? []) {
       const name = path.basename(target);
-      const slot = existing.get(name);
-      if (!slot || isGeneratedPluginSkillEntry(slot)) {
-        publication.set(name, { directory: true, target });
-      }
+      const slot = pluginCacheLstatSync(path.join(directory, name));
+      publication.set(
+        name,
+        !slot || isGeneratedPluginSkillEntry(slot)
+          ? { directory: true, target }
+          : { directory: slot.isDirectory() },
+      );
     }
   }
   return publication;

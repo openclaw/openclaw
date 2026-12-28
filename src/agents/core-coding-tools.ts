@@ -6,6 +6,7 @@ import {
   createSkillReadPathResolver,
   isStandaloneSkill,
   prepareSkillReadRoot,
+  resolveAdmittedSkillInstructionPath,
   type SkillReadPath,
 } from "../skills/runtime/resource-root.js";
 import {
@@ -239,7 +240,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
       }
       const filePath = path.resolve(skill.filePath);
       const readRoot = prepareSkillReadRoot(path.dirname(filePath), skill.resourceRootIdentity);
-      standaloneSkillReads.set(filePath, {
+      const readPath: SkillReadPath = {
         ...readRoot,
         relativePath: path.basename(filePath),
         hardlinks:
@@ -247,7 +248,12 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
           allowsShippedSkillHardlinks(skill, readRoot.identity.realPath)
             ? "allow"
             : undefined,
-      });
+      };
+      standaloneSkillReads.set(filePath, readPath);
+      const admittedPath = resolveAdmittedSkillInstructionPath(skill);
+      if (admittedPath) {
+        standaloneSkillReads.set(path.resolve(admittedPath), readPath);
+      }
     }
   }
   const resolveDirectorySkillRead =
