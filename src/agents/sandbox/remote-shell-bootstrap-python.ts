@@ -164,18 +164,10 @@ export const RECOVER_REMOTE_SKILLS_UPLOAD = [
   "    remove_owned_stage(stage)",
   "except FileNotFoundError:",
   "    pass",
-  "if full and retired:",
+  "if full:",
   "    for name in retired:",
   "        remove_owned_stage(name)",
-  "    print('retired')",
-  "elif full:",
-  "    os.fchdir(live_root)",
-  "    for name in os.listdir('.'):",
-  "        if stat.S_ISDIR(os.lstat(name).st_mode):",
-  "            remove_owned_stage(name)",
-  "        else:",
-  "            os.unlink(name)",
-  "    print('live')",
+  "    print('reclaimed' if retired else 'full')",
 ].join("\n");
 
 const DESCRIBE_SKILLS = [

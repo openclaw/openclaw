@@ -699,17 +699,14 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       expect(await fs.readdir(fixture.live)).toEqual([".staging"]);
     });
 
-    it.each(["retired", "live"])(
-      "frees %s skills when a second copy does not fit",
-      async (kind) => {
+    it.each([true, false])(
+      "never removes live skills on a full disk (replaced copy to free: %s)",
+      async (replaced) => {
         const fixture = await createSkillsFixture();
-        await writeFile(path.join(fixture.skillsWorkspaceDir, "skills", "new", "SKILL.md"), "new");
         await fs.writeFile(fixture.skillFile, "second version");
-        if (kind === "retired") {
+        if (replaced) {
           await fs.mkdir(path.join(fixture.staging, "retired-recent"));
         }
-        const root = await fs.stat(fixture.live);
-        const available: string[][] = [];
         const fullDisk = path.join(fixture.root, "full-disk");
         await writeFile(
           path.join(fullDisk, "sitecustomize.py"),
@@ -722,25 +719,28 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         );
         const env = { ...process.env, PYTHONPATH: fullDisk };
         const fullSession = sessionFor(fixture.root, undefined, env);
+        const live: string[] = [];
         const full = await fixture.createBackend({
           runCommand: (params) => fullSession.runCommand(params),
           uploadDirectory: async (params) => {
-            available.push((await fs.readdir(fixture.live)).toSorted());
-            if (available.length === 1) {
+            live.push(await fs.readFile(fixture.liveSkillFile, "utf8"));
+            if (live.length === 1) {
               await fs.mkdir(params.remoteDir);
               throw new Error("upload failed");
             }
             await fixture.localSession.uploadDirectory(params);
           },
         });
-        await run(full);
-        await expectText(fixture.liveSkillFile, "second version");
-        expect(available).toEqual([
-          [".staging", "skills"],
-          kind === "retired" ? [".staging", "skills"] : [],
-        ]);
-        expect((await fs.stat(fixture.live)).ino).toBe(root.ino);
-        expect(await fs.readdir(fixture.staging)).not.toContain("retired-recent");
+        if (replaced) {
+          await run(full);
+          expect(live).toEqual(["first version", "first version"]);
+          await expectText(fixture.liveSkillFile, "second version");
+          expect(await fs.readdir(fixture.staging)).not.toContain("retired-recent");
+        } else {
+          await expect(run(full)).rejects.toThrow("no disk space to update changed skills");
+          await expectText(fixture.liveSkillFile, "first version");
+          expect(await fs.readdir(fixture.staging)).toEqual([]);
+        }
       },
     );
 

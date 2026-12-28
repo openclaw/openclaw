@@ -363,7 +363,6 @@ class RemoteShellSandboxBackendImpl {
         }
         checkCurrent();
         let staged = !hasSkills;
-        let clearedLive = false;
         while (!staged) {
           try {
             await session.uploadDirectory({
@@ -374,17 +373,21 @@ class RemoteShellSandboxBackendImpl {
             });
             staged = true;
           } catch (error) {
-            const reclaim = !signal?.aborted && !clearedLive;
-            const reclaimed = await this.cleanupRemoteStage(
+            const recovery = await this.cleanupRemoteStage(
               session,
               RECOVER_REMOTE_SKILLS_UPLOAD,
-              [...scriptArgs, reclaim ? "reclaim" : "stage"],
+              [...scriptArgs, signal?.aborted ? "stage" : "reclaim"],
               AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
             );
-            if (reclaimed !== "retired" && reclaimed !== "live") {
+            if (recovery === "full") {
+              throw new Error(
+                "The sandbox host has no disk space to update changed skills. The current skills were kept. Free some space on the sandbox host and try again.",
+                { cause: error },
+              );
+            }
+            if (recovery !== "reclaimed") {
               throw error;
             }
-            clearedLive = reclaimed === "live";
           }
           checkCurrent();
         }
