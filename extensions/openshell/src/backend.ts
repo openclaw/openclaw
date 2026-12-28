@@ -654,6 +654,7 @@ class OpenShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     const session = await createOpenShellSshSession({
       context: this.params.execContext,
+      signal: params.signal,
     }).catch((cause: unknown) => {
       params.signal?.throwIfAborted();
       if (isSshFailure(cause)) {

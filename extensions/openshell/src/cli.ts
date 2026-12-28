@@ -49,6 +49,7 @@ function applyGatewayEndpointToSshConfig(params: {
 export async function runOpenShellCli(params: {
   context: OpenShellExecContext;
   args: string[];
+  signal?: AbortSignal;
   cwd?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
@@ -66,6 +67,7 @@ export async function runOpenShellCli(params: {
   const result = await runPluginCommandWithTimeout({
     argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
     cwd: params.cwd,
+    signal: params.signal,
     timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
     env: params.env ?? process.env,
   });
@@ -94,11 +96,13 @@ export async function runOpenShellCli(params: {
 }
 
 export async function createOpenShellSshSession(params: {
+  signal?: AbortSignal;
   context: OpenShellExecContext;
 }): Promise<SshSandboxSession> {
   const result = await runOpenShellCli({
     context: params.context,
     args: ["sandbox", "ssh-config", params.context.sandboxName],
+    signal: params.signal,
   });
   if (result.code !== 0) {
     throw Object.assign(new Error(result.stderr.trim() || "openshell sandbox ssh-config failed"), {

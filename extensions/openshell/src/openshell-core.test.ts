@@ -1035,6 +1035,59 @@ describe("openshell backend manager", () => {
       ).rejects.toMatchObject({ code: "SANDBOX_OPENSHELL_TIMEOUT" });
     },
   );
+  it.skipIf(process.platform === "win32")(
+    "aborts a live ssh-config process and releases mirror preparation",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        mode: "mirror",
+      });
+      const params = { script: "true", diagnoseTransport: true, allowFailure: true };
+      await backend.runRemoteShellScript(params);
+      const marker = path.join(workspace.dir, "pid");
+      const command = path.join(workspace.dir, "fake-openshell");
+      await fs.writeFile(
+        command,
+        [
+          "#!/bin/sh",
+          'test "$2" = ssh-config || exit 2',
+          "echo $$ > " + shellEscape(marker),
+          "exec sleep 10",
+        ].join("\n"),
+        { mode: 0o700 },
+      );
+      cliMocks.createOpenShellSshSession.mockImplementationOnce(({ signal }) =>
+        createOpenShellSshSession({
+          signal,
+          context: {
+            sandboxName: "test",
+            config: resolveOpenShellPluginConfig({ command }),
+            timeoutMs: 12000,
+          },
+        }),
+      );
+      const controller = new AbortController();
+      const pending = backend
+        .runRemoteShellScript({ ...params, signal: controller.signal })
+        .catch((error: unknown) => error);
+      try {
+        await vi.waitFor(async () => expect(await fs.readFile(marker, "utf8")).toMatch(/^\d+/));
+        const pid = Number(await fs.readFile(marker, "utf8"));
+        controller.abort();
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow());
+        expect(await pending).toBe(controller.signal.reason);
+        await expect(backend.runRemoteShellScript(params)).resolves.toMatchObject({ code: 0 });
+      } finally {
+        controller.abort();
+      }
+    },
+  );
   it("classifies remote initial workspace publication before listing", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({
