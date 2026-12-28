@@ -77,6 +77,26 @@ function reasoningInput(payload: Record<string, unknown>) {
   ];
 }
 
+// Plain template data can include symbol annotations that JSON omits and
+// structuredClone rejects. Copy nested settings once per identity so edits
+// stay local even when two template fields share the same settings.
+function copyTemplate(template: Record<string, unknown>) {
+  const copy = { ...template };
+  const copies = new Map<object, object>([[template, copy]]);
+  for (const target of copies.values()) {
+    for (const key of Reflect.ownKeys(target)) {
+      const value: unknown = Reflect.get(target, key);
+      if (value && typeof value === "object") {
+        if (!copies.has(value)) {
+          copies.set(value, Array.isArray(value) ? [...value] : { ...value });
+        }
+        Reflect.set(target, key, copies.get(value));
+      }
+    }
+  }
+  return copy;
+}
+
 function trackEffortCopies() {
   const copies = new WeakMap<object, object>();
   const snapshots = new WeakMap<object, unknown[]>();
@@ -134,7 +154,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     const clearBody = extraBody?.reasoning_effort === null ? { ...extraBody } : undefined;
     const template = asOptionalRecord(clearBody?.chat_template_kwargs);
     if (clearBody && template && isPlainData(template)) {
-      clearBody.chat_template_kwargs = structuredClone(template);
+      clearBody.chat_template_kwargs = copyTemplate(template);
     }
     const applyConfig = (payload: Record<string, unknown>) => {
       if (configuredChatTemplateKwargs) {

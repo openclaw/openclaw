@@ -323,6 +323,10 @@ const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
 function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown>) {
+  return captureConfiguredTemplate(level, structuredClone(body));
+}
+
+function captureConfiguredTemplate(level: "off" | "high", body: Record<string, unknown>) {
   const model = makeProviderModelFixture<"openai-completions">({
     id: "qwen4-max",
     provider: "qwen",
@@ -331,7 +335,7 @@ function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown
     baseUrl: "https://example.invalid/v1",
     compat: binaryTemplate,
   });
-  const extraParams = { extra_body: structuredClone(body) };
+  const extraParams = { extra_body: body };
   const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
     provider: model.provider,
     modelId: model.id,
@@ -364,6 +368,32 @@ it.each([
   expect(expected).toMatchObject({ ...templateOn, ...clearEffort, ...retained });
   expect(await completion.sendCopies(stream)).toEqual(expected);
   expect(extraParams.extra_body).toEqual(body);
+});
+
+it("isolates annotated Qwen template settings across requests", async () => {
+  const settings = { language: "en" };
+  const note = Symbol("annotation");
+  const template = { note, settings, alias: settings };
+  const { completion, stream } = captureConfiguredTemplate("high", {
+    ...clearEffort,
+    chat_template_kwargs: template,
+  });
+  const edited = await completion.send(stream, (input) => {
+    assert(input && typeof input === "object");
+    const current: unknown = Reflect.get(input, "chat_template_kwargs");
+    assert(current && typeof current === "object");
+    expect(current).toHaveProperty("note", note);
+    const local: unknown = Reflect.get(current, "settings");
+    assert(local && typeof local === "object");
+    Object.assign(local, { language: "fr" });
+    return { ...input };
+  });
+  expect(edited).toHaveProperty("chat_template_kwargs.alias.language", "fr");
+  expect(settings.language).toBe("en");
+  const direct = await completion.send(stream);
+  expect(direct).toHaveProperty("reasoning_effort", null);
+  expect(direct).toHaveProperty("chat_template_kwargs.settings.language", "en");
+  expect(direct).not.toHaveProperty("chat_template_kwargs.note");
 });
 
 it.each([undefined, true, false, null])(
