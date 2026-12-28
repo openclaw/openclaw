@@ -257,6 +257,8 @@ function runPnpm(args: string[], env: NodeJS.ProcessEnv): void {
 
 export async function preparePrepackArtifacts(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   ensurePreparedArtifacts();
+  // The published skill must execute after its directory is copied away from node_modules.
+  run(process.execPath, ["scripts/prepare-skill-creator.mjs"]);
   run(process.execPath, ["--import", "tsx", "scripts/test-built-bundled-channel-entry-smoke.mts"]);
   await preparePackageDocsMap(process.cwd());
   try {

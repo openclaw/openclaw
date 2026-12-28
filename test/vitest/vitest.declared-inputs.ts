@@ -109,6 +109,8 @@ export const vitestDeclaredInputs = [
     "test/scripts/fixtures/ci-checkout-auth.py",
   ],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
+  ["test/scripts/skill-creator.test.ts", "scripts/skill-creator.mjs"],
+  ["test/scripts/skill-creator.test.ts", "scripts/prepare-skill-creator.mjs"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",

@@ -1,0 +1,258 @@
+import { createWriteStream } from "node:fs";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  readlink,
+  realpath,
+  rename,
+  rm,
+} from "node:fs/promises";
+import path from "node:path";
+import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
+import { ZipWriter } from "@zip.js/zip.js/lib/zip-core-writer.js";
+import { isMap, parseDocument } from "yaml";
+
+const allowedKeys = new Set([
+  "name",
+  "description",
+  "version",
+  "homepage",
+  "license",
+  "allowed-tools",
+  "user-invocable",
+  "disable-model-invocation",
+  "command-dispatch",
+  "command-tool",
+  "command-arg-mode",
+  "metadata",
+]);
+const excluded = new Set([".git", ".svn", ".hg", "__pycache__", "node_modules"]);
+
+// The shipped validator used PyYAML's SafeLoader. Its implicit scalar grammar
+// preserves single-letter names and exponent-only descriptions as strings.
+function skillYamlTags(tags) {
+  return tags.map((tag) => {
+    if (tag.tag === "tag:yaml.org,2002:bool") {
+      return {
+        ...tag,
+        test: tag.test.test("yes")
+          ? /^(?:yes|Yes|YES|true|True|TRUE|on|On|ON)$/
+          : /^(?:no|No|NO|false|False|FALSE|off|Off|OFF)$/,
+      };
+    }
+    if (tag.tag === "tag:yaml.org,2002:float") {
+      if (tag.format === "EXP")
+        return { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)[eE][-+]\d+$/ };
+      if (!tag.format && tag.test.test("1."))
+        return { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)$/ };
+    }
+    if (tag.tag === "tag:yaml.org,2002:int" && tag.format === "TIME") {
+      return { ...tag, test: /^[-+]?[1-9][\d_]*(?::[0-5]?\d)+$/ };
+    }
+    return tag;
+  });
+}
+
+async function validate(directory) {
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(
+      await readFile(path.join(directory, "SKILL.md")),
+    );
+  } catch (error) {
+    throw new Error(
+      error.code === "ENOENT" ? "SKILL.md not found" : "Could not read SKILL.md: " + error.message,
+    );
+  }
+  const lines = text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u);
+  const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === "---");
+  if (lines[0].trim() !== "---" || end === -1) throw new Error("Invalid frontmatter format");
+  const doc = parseDocument(lines.slice(1, end).join("\n"), {
+    schema: "yaml-1.1",
+    customTags: skillYamlTags,
+    uniqueKeys: false,
+  });
+  const problem =
+    doc.errors[0] ?? doc.warnings.find((warning) => warning.code === "TAG_RESOLVE_FAILED");
+  if (problem) throw new Error("Invalid YAML in frontmatter: " + problem.message);
+  if (!isMap(doc.contents)) throw new Error("Frontmatter must be a YAML dictionary");
+  const fields = doc.toJS({ mapAsMap: true });
+  const unknown = [...fields.keys()].filter((key) => !allowedKeys.has(key));
+  if (unknown.length) {
+    throw new Error(
+      "Unexpected key(s) in SKILL.md frontmatter: " +
+        unknown.map(String).sort().join(", ") +
+        ". Allowed properties are: " +
+        [...allowedKeys].sort().join(", "),
+    );
+  }
+  for (const [key, label] of [
+    ["name", "Name"],
+    ["description", "Description"],
+  ]) {
+    if (!fields.has(key)) throw new Error("Missing '" + key + "' in frontmatter");
+    if (typeof fields.get(key) !== "string") throw new Error(label + " must be a string");
+    if (!fields.get(key).trim()) throw new Error(label + " must not be empty");
+  }
+  const name = fields.get("name").trim();
+  if (!/^[a-z0-9-]+$/.test(name))
+    throw new Error(
+      "Name '" + name + "' should be hyphen-case (lowercase letters, digits, and hyphens only)",
+    );
+  if (name.startsWith("-") || name.endsWith("-") || name.includes("--"))
+    throw new Error(
+      "Name '" + name + "' cannot start/end with hyphen or contain consecutive hyphens",
+    );
+  if (name.length > 64)
+    throw new Error("Name is too long (" + name.length + " characters). Maximum is 64 characters.");
+  const description = fields.get("description").trim();
+  if (/[<>]/.test(description))
+    throw new Error("Description cannot contain angle brackets (< or >)");
+  const count = [...description].length;
+  if (count > 1024)
+    throw new Error(
+      "Description is too long (" + count + " characters). Maximum is 1024 characters.",
+    );
+}
+
+async function outputTarget(file) {
+  // Resolve a dangling output symlink too. Repacking replaces its destination,
+  // preserving an operator's link. realpath reports cycles and other failures.
+  try {
+    return await realpath(file);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const info = await lstat(file).catch((error) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (info?.isSymbolicLink())
+    return outputTarget(path.resolve(path.dirname(file), await readlink(file)));
+  return path.join(await realpath(path.dirname(file)), path.basename(file));
+}
+
+async function listFiles(root, staging, target) {
+  const pending = [root];
+  const files = [];
+  while (pending.length) {
+    const directory = pending.pop();
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (excluded.has(entry.name) || file === staging || file === target) continue;
+      if (entry.isSymbolicLink()) {
+        console.log("[WARN] Skipping symlink: " + file);
+      } else if (entry.isDirectory()) {
+        pending.push(file);
+      } else if (entry.isFile()) {
+        const name =
+          path.basename(root) + "/" + path.relative(root, file).split(path.sep).join("/");
+        files.push({ file, name, order: Buffer.from(name) });
+      }
+    }
+  }
+  return files.sort((a, b) => Buffer.compare(a.order, b.order));
+}
+
+function archiveDate(date) {
+  if (date.getFullYear() < 1980) return new Date(1980, 0, 1);
+  if (date.getFullYear() > 2107) return new Date(2107, 11, 31, 23, 59, 58);
+  return new Date(date.getTime() - date.getMilliseconds() - 1000 * (date.getSeconds() % 2));
+}
+
+async function writeArchive(root, staging, target, archive) {
+  const entries = await listFiles(root, staging, target);
+  const sink = createWriteStream(archive, { flags: "wx" });
+  const closed = finished(sink);
+  // An early output error can precede the first asynchronous file read.
+  closed.catch(() => {});
+  try {
+    const zip = new ZipWriter(Writable.toWeb(sink), {
+      useWebWorkers: false,
+      bufferedWrite: false,
+      dataDescriptor: true,
+      extendedTimestamp: false,
+      level: 6,
+    });
+    for (const entry of entries) {
+      const before = await lstat(entry.file);
+      if (before.isSymbolicLink()) {
+        console.log("[WARN] Skipping symlink: " + entry.file);
+        continue;
+      }
+      if (!before.isFile()) throw new Error("Skill file changed during packaging: " + entry.file);
+      const resolved = await realpath(entry.file);
+      const relative = path.relative(root, resolved);
+      if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+        throw new Error("File escapes skill root: " + entry.file);
+      }
+      const input = await open(resolved, "r");
+      try {
+        const info = await input.stat();
+        if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino)
+          throw new Error("Skill file changed during packaging: " + entry.file);
+        await zip.add(entry.name, input.readableWebStream(), {
+          uncompressedSize: info.size,
+          lastModDate: archiveDate(info.mtime),
+          externalFileAttributes: ((info.mode & 0xffff) << 16) >>> 0,
+          msDosCompatible: process.platform === "win32",
+        });
+      } finally {
+        await input.close();
+      }
+      console.log("  Added: " + entry.name);
+    }
+    await zip.close();
+    await closed;
+  } finally {
+    sink.destroy();
+    await closed.catch(() => {});
+  }
+}
+
+async function packageSkill(directory, destination) {
+  const root = await realpath(directory);
+  if ((await lstat(path.join(root, "SKILL.md"))).isSymbolicLink())
+    throw new Error("SKILL.md is a symlink; replace it with a regular file before packaging.");
+  await validate(root);
+  await mkdir(destination, { recursive: true });
+  const file = path.join(await realpath(destination), path.basename(root) + ".skill");
+  const target = await outputTarget(file);
+  const staging = await mkdtemp(path.join(path.dirname(target), ".skill-"));
+  try {
+    const archive = path.join(staging, path.basename(file));
+    await writeArchive(root, staging, target, archive);
+    const previous = await lstat(target).catch((error) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (previous) await chmod(archive, previous.mode & 0o7777);
+    await rename(archive, target);
+  } finally {
+    await rm(staging, { recursive: true, force: true });
+  }
+  console.log("[OK] Successfully packaged skill to: " + file);
+}
+
+const [action, directory, destination, ...extra] = process.argv.slice(2);
+try {
+  if (action === "validate" && directory && destination === undefined) {
+    await validate(directory);
+    console.log("Skill is valid!");
+  } else if (action === "package" && directory && extra.length === 0) {
+    await packageSkill(directory, destination ?? process.cwd());
+  } else {
+    throw new Error(
+      "Usage: skill-creator validate <skill-directory> | package <skill-directory> [output-directory]",
+    );
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
