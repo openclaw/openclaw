@@ -337,6 +337,37 @@ describe("Workboard gateway lifecycle sync", () => {
     ]);
   });
 
+  it("keeps a worker running between turns through the heartbeat grace period", async () => {
+    const sessionKey = "agent:worker:multi-turn";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const ts = claimed.updatedAt + 1;
+    const service = managedService(async () => lifecycleSnapshot());
+    await service.start(serviceContext());
+    await service.onRunSettled({
+      stream: "lifecycle",
+      runId: "run-agent",
+      sessionKey,
+      seq: 1,
+      ts,
+      data: { phase: "end", executionSettled: true },
+    });
+    await syncWorkboardSubagentEnded({
+      store,
+      requesterSessionKey: sessionKey,
+      event: { targetSessionKey: sessionKey, runId: "run-agent", endedAt: ts, outcome: "ok" },
+    });
+    const sessions = [lifecycleSession(sessionKey, "done", ts)];
+    await sweep(sessions, { now: ts + 60_000 });
+    expect(await read()).toMatchObject({
+      status: "running",
+      execution: { status: "running" },
+      metadata: { attempts: [{ status: "running" }] },
+    });
+    await sweep(sessions, { now: ts + 6 * 60_000 });
+    expect((await read())?.status).toBe("review");
+  });
+
   it("settles a running execution without reopening a manually completed card", async () => {
     const sessionKey = "agent:main:done";
     const { card, read, sweep } = await linked({

@@ -262,6 +262,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
     input: {
       targetStatus: WorkboardStatus | undefined;
       executionStatus: WorkboardExecutionStatus | undefined;
+      turnEnded?: boolean;
       sourceUpdatedAt: number | undefined;
       stale: WorkboardStaleState | undefined;
       now: number;
@@ -309,14 +310,25 @@ export class WorkboardStore extends WorkboardNotificationStore {
         if (!associationIsCurrent) {
           return undefined;
         }
+        let { targetStatus, executionStatus } = input;
+        if (
+          input.turnEnded &&
+          card.status === "running" &&
+          (association?.runId || (cardSessionKey(card) && launch?.phase !== "prepared")) &&
+          card.metadata?.claim &&
+          !isWorkboardClaimReclaimable(card.metadata.claim, input.now)
+        ) {
+          targetStatus = "running";
+          executionStatus = "running";
+        }
         if (
           input.sourceUpdatedAt !== undefined &&
-          shouldSyncWorkboardLifecycleStatus(card, input.targetStatus)
+          shouldSyncWorkboardLifecycleStatus(card, targetStatus)
         ) {
-          patch.status = input.targetStatus;
+          patch.status = targetStatus;
           metadata = {
             lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt,
-            ...(input.targetStatus === "blocked" ? { claim: null } : {}),
+            ...(targetStatus === "blocked" ? { claim: null } : {}),
           };
         }
         const acceptedLaunch = input.association
@@ -330,8 +342,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
             card.execution.sessionKey !== input.association.sessionKey ||
             (input.association.runId !== undefined &&
               card.execution.runId !== input.association.runId) ||
-            (input.executionStatus !== undefined &&
-              card.execution.status !== input.executionStatus) ||
+            (executionStatus !== undefined && card.execution.status !== executionStatus) ||
             Boolean(acceptedLaunch));
         if (input.association && associationNeedsUpdate) {
           const existing = card.execution;
@@ -340,7 +351,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
             id: existing?.id ?? `${card.id}:agent-session`,
             kind: "agent-session",
             mode: existing?.mode ?? "autonomous",
-            status: input.executionStatus ?? existing?.status ?? "running",
+            status: executionStatus ?? existing?.status ?? "running",
             ...(existing?.engine ? { engine: existing.engine } : {}),
             ...(existing?.model ? { model: existing.model } : {}),
             sessionKey: input.association.sessionKey,
@@ -360,12 +371,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
         } else if (
           !input.association &&
           card.execution &&
-          input.executionStatus &&
-          card.execution.status !== input.executionStatus
+          executionStatus &&
+          card.execution.status !== executionStatus
         ) {
           patch.execution = {
             ...card.execution,
-            status: input.executionStatus,
+            status: executionStatus,
             updatedAt: input.now,
           };
         }

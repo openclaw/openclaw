@@ -119,12 +119,13 @@ function needsWorkboardLifecycleReconciliation(card: WorkboardCard, now: number)
 const LIFECYCLE_TARGETS = {
   running: { targetStatus: "running", executionStatus: "running" },
   succeeded: { targetStatus: "review", executionStatus: "review" },
+  turnEnded: { targetStatus: "review", executionStatus: "review", turnEnded: true },
   failed: { targetStatus: "blocked", executionStatus: "blocked" },
   idle: { targetStatus: undefined, executionStatus: "idle" },
   stale: { targetStatus: "running", executionStatus: "running" },
 } as const satisfies Record<
   string,
-  Pick<WorkboardLifecycleSync, "targetStatus" | "executionStatus">
+  Pick<WorkboardLifecycleSync, "targetStatus" | "executionStatus" | "turnEnded">
 >;
 
 async function syncWorkboardLifecycleEvent(params: {
@@ -183,6 +184,7 @@ async function syncWorkboardLifecycleEvent(params: {
 
 export async function syncWorkboardSubagentEnded(params: {
   store: WorkboardStore;
+  requesterSessionKey?: string;
   runtime?: {
     worktrees: WorkboardWorktreeCleanupRuntime;
     subagent: Pick<OpenClawPluginApi["runtime"]["subagent"], "waitForRun">;
@@ -201,7 +203,12 @@ export async function syncWorkboardSubagentEnded(params: {
     store: params.store,
     source: { sessionKey: params.event.targetSessionKey, runId: params.event.runId },
     observation: {
-      state: params.event.outcome === "ok" ? "succeeded" : "failed",
+      state:
+        params.event.outcome !== "ok"
+          ? "failed"
+          : params.requesterSessionKey === params.event.targetSessionKey
+            ? "turnEnded"
+            : "succeeded",
       sourceUpdatedAt: params.event.endedAt ?? now,
     },
     now,
@@ -248,7 +255,7 @@ async function syncWorkboardRunSettled(params: {
       store: params.store,
       source: { sessionKey: event.sessionKey, runId: event.runId },
       observation: {
-        state: outcome.status === "ok" ? "succeeded" : "failed",
+        state: outcome.status === "ok" ? "turnEnded" : "failed",
         sourceUpdatedAt: event.ts,
       },
       now: event.ts,
@@ -291,7 +298,7 @@ function lifecycleFromSession(
     return { state: "failed", sourceUpdatedAt };
   }
   if (session.status === "done") {
-    return { state: "succeeded", sourceUpdatedAt };
+    return { state: "turnEnded", sourceUpdatedAt };
   }
   return { state: "idle", sourceUpdatedAt };
 }
@@ -572,7 +579,7 @@ export function createWorkboardLifecycleService(params: {
                       },
                     })
                   ) {
-                    if (observation.state === "succeeded" || observation.state === "failed") {
+                    if (observation.state === "turnEnded" || observation.state === "failed") {
                       await onMatched({ cards: [card], sessionKey: session.key });
                     }
                   }

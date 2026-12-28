@@ -350,6 +350,9 @@ While a card is active, its status follows the linked session, even with no brow
 | completed                             | `review`    |
 | failed, killed, timed out, or aborted | `blocked`   |
 
+A linked worker can take several turns. The card stays `running` between turns while the worker holds the claim,
+including during the heartbeat grace period. You can still move the card to `review` yourself.
+
 **Manual review states win.** Moving a card to `review`, `blocked`, or `done` stops auto-sync for that card until you move it back to `todo` or
 `running`.
 
