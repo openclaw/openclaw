@@ -244,7 +244,7 @@ internal fun OpenClawWearApp(
   val draft = drafts[target]
   val pending = state.pendingReply
   val retryAttempt = draft?.attempt?.takeIf { pending == null || (pending.retryable && pending.runId == it.idempotencyKey) }
-  val draftRunning = pending?.retryable == false && pending.runId == draft?.attempt?.idempotencyKey
+  val draftRunning = pending?.retryable == false && pending.runId == draft?.attempt?.idempotencyKey && !draft.editedAfterSend
 
   LaunchedEffect(state.draftNotice) {
     if (state.draftNotice == WearDraftNotice.Sent) onMessageSubmitted()

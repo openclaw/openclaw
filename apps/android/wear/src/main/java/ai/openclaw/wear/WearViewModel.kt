@@ -1586,6 +1586,7 @@ internal class WearViewModel(
             )
           loadJob = null
           pendingNotificationSession = null
+          val pendingRunId = mutableState.value.pendingReply?.runId
           mutableState.update {
             it
               .copy(
@@ -1616,6 +1617,9 @@ internal class WearViewModel(
                   } ?: transcript.activeText,
                 activeRunId = liveStream?.runId ?: transcript.activeRunId,
               ).reconcileReplyHistory(transcript)
+          }
+          if (pendingRunId != null && mutableState.value.pendingReply?.runId != pendingRunId) {
+            settleDraft(target, pendingRunId, accepted = true)
           }
           pendingEvents.forEach(::handleEvent)
           restartAgentPulsePolling()

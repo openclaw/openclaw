@@ -1338,6 +1338,30 @@ class WearChatEventFlowTest {
     }
 
   @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun anUnsentEditStaysVisibleWhileItsOriginalRuns() =
+    withFlow { flow ->
+      flow.observeApp()
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.send()
+      flow.vm.dismissDraftNotice()
+      flow.vm.editDraft(target, "Edited message")
+      flow.sendFails = false
+      assertTrue(flow.vm.sendReply(target, "Hello", flow.vm.drafts.value[target]))
+      flow.settleApp()
+      assertNotNull(flow.state.pendingReply)
+      assertEquals(
+        "Edited message",
+        flow
+          .editableDraft()
+          ?.config
+          ?.getOrNull(SemanticsProperties.EditableText)
+          ?.text,
+      )
+    }
+
+  @Test
   fun aLateAcknowledgmentCannotDiscardTheDraftOfAFailedMessage() =
     withFlow { flow ->
       val target = checkNotNull(flow.state.draftTarget)
@@ -1673,6 +1697,7 @@ class WearChatEventFlowTest {
           assertEquals("Uncertain delivery keeps the original retry identity", listOf(ownRun, ownRun), flow.sentRunIds)
         }
         assertNull(flow.state.pendingReply)
+        assertNull("The released input must not come back as a retry", flow.vm.drafts.value[checkNotNull(flow.state.draftTarget)])
         assertNull("The later reply does not establish the original outcome", flow.state.replyCompletion)
         assertEquals("Release the wait without speaking the later reply", listOf<WearChatMessage?>(null), flow.completedReplies)
         assertTrue(flow.vm.sendReply("Follow-up"))
