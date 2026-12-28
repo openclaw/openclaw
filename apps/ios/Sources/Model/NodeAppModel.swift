@@ -1430,11 +1430,27 @@ final class NodeAppModel {
             chat.isAttachmentOwnerPinned || !chat.preparingAttachments.isEmpty || !chat.outboxStatesByMessageID.isEmpty
     }
 
+    private func pendingChatRoute(
+        for gateway: GatewayStableIdentifier.Key,
+        profileID: String?,
+        binding: String?) -> PausedChatRoute?
+    {
+        guard let profileID, self.chatPresentation.ownerID == self.chatViewModelOwnerID,
+              let chat = self.chatPresentation.viewModel, !chat.isQuestionAuthorityRetired,
+              Self.hasPendingChatWork(chat) else { return nil }
+        let target = chat.currentSessionTarget
+        let agent = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
+        let home = self.focusedChatSessionKey == nil ? agent : self.activeAgentID
+        let key = self.focusedChatSessionKey ?? Self.mainSessionKey(
+            baseKey: self.mainSessionBaseKey, selectedAgentID: home, defaultAgentID: self.gatewayDefaultAgentId)
+        guard chat.sessionKey == key else { return nil }
+        return PausedChatRoute(gateway: gateway, profileID: profileID, binding: binding, home: home, saveFailed: false)
+    }
+
     private func restoreSelectableAgentRoster(previousProfile: String? = nil) {
         guard let gatewayID = self.chatTranscriptCacheGatewayID else { return }
-        let mounted = (key: self.chatSessionKey, home: self.activeAgentID)
-        self.offlineAgentAccess = .needsRoster
         let gatewayKey = GatewayStableIdentifier.Key(gatewayID)
+        self.offlineAgentAccess = .needsRoster
         guard self.canRestoreRoster(gatewayKey), let clientDatabases else { return }
         guard self.makeChatOfflineStore(for: gatewayID) != nil,
               let state = try? clientDatabases.loadSessionRoutingState(gatewayID: gatewayID)
@@ -1456,27 +1472,26 @@ final class NodeAppModel {
         let currentBinding = self.sidebarCredentialBinding
         let live = self.operatorConnected && self.admittedRosterBinding == currentBinding ? self.sidebarProfileID : nil
         let changedProfile = owner.profileID != nil && live != nil && owner.profileID != live
-        if let profile = owner.profileID, live == nil,
-           self.chatPresentation.ownerID == self.chatViewModelOwnerID,
-           let chat = self.chatPresentation.viewModel, chat.sessionKey == mounted.key,
-           owner.credentialBinding != currentBinding ||
-           (self.operatorConnected && Self.hasPendingChatWork(chat) &&
-               (roster.isConfirmed || previousProfile == profile || (currentBinding == nil && self.isHomeChat)))
-        {
-            self.pausedChatRoute = PausedChatRoute(
-                gateway: gatewayKey,
-                profileID: profile,
-                binding: owner.credentialBinding,
-                home: mounted.home,
-                saveFailed: false)
+        let changedBinding = owner.credentialBinding != currentBinding
+        let pending = self.pendingChatRoute(
+            for: gatewayKey,
+            profileID: owner.profileID,
+            binding: live == nil ? owner.credentialBinding : currentBinding)
+        let sameRoute = self.chatSessionRoutingGatewayKey == gatewayKey &&
+            state.identity?.contract == self.chatSessionRoutingContract
+        let keepFocus = sameRoute && !self.isHomeChat && self.explicitChatFocus?.ownerID == self.chatViewModelOwnerID
+        let coldRoute = self.lastKnownSelectableAgents == nil && !keepFocus
+        let knownOwner = roster.isConfirmed || previousProfile == owner.profileID || coldRoute
+        if let pending, live == nil, changedBinding || (self.operatorConnected && knownOwner) {
+            self.pausedChatRoute = pending
             self.clearLiveRoster(keepingRoute: false)
             return
         }
-        let sameRoute = self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID) &&
-            state.identity?.contract == self.chatSessionRoutingContract
         if self.rebindChatFocusForRenewal(
             gatewayKey, profileID: owner.profileID, from: owner.credentialBinding, to: currentBinding)
         {
+            self.discardAgentRoster(preservingRoute: true)
+            self.pausedChatRoute = pending
             do {
                 try clientDatabases.saveSessionRoutingState(
                     gatewayID: gatewayID,
@@ -1485,7 +1500,6 @@ final class NodeAppModel {
                         profileID: owner.profileID,
                         credentialBinding: currentBinding,
                         homeAgentID: nil))
-                self.discardAgentRoster(preservingRoute: true)
             } catch {
                 self.blockUnsavedRoster(gatewayID: gatewayID)
             }
@@ -1526,10 +1540,8 @@ final class NodeAppModel {
                 {
                     self.deferredRosterFocus = (key, focus)
                 }
-                let keepFocus = sameRoute && !self.isHomeChat &&
-                    self.explicitChatFocus?.ownerID == self.chatViewModelOwnerID
-                if keepFocus, self.operatorConnected, binding == nil, let savedProfile {
-                    self.explicitChatFocus?.pendingProfileID = savedProfile
+                if keepFocus, self.operatorConnected, live == nil, let pending {
+                    self.explicitChatFocus?.pendingProfileID = pending.profileID
                 }
                 self.discardAgentRoster(preservingRoute: binding != nil, preservingFocus: keepFocus)
             }

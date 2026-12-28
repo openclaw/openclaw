@@ -494,25 +494,59 @@ final class ChatSendHydrationTests: XCTestCase {
 
     func testTokenlessHomeSendWaitsForItsOwner() async throws {
         for bare in [true, false] {
-            try await self.checkTokenlessHome(parked: false, profile: "owner", bare: bare)
-            try await self.checkTokenlessHome(parked: false, profile: "replacement", bare: bare)
+            try await self.checkColdReply(parked: false, profile: "owner", bare: bare)
+            try await self.checkColdReply(parked: false, profile: "replacement", bare: bare)
         }
     }
 
     func testTokenlessHomeRetryWaitsForItsOwner() async throws {
         for bare in [true, false] {
-            try await self.checkTokenlessHome(parked: true, profile: "owner", bare: bare)
-            try await self.checkTokenlessHome(parked: true, profile: "replacement", bare: bare)
+            try await self.checkColdReply(parked: true, profile: "owner", bare: bare)
+            try await self.checkColdReply(parked: true, profile: "replacement", bare: bare)
         }
     }
 
     func testTokenlessHomeWithoutAnyProfileCanReplyAfterList() async throws {
-        try await self.checkTokenlessHome(parked: false, profile: nil, bare: false)
+        try await self.checkColdReply(parked: false, profile: nil, bare: false)
     }
 
-    private func checkTokenlessHome(parked: Bool, profile: String?, bare: Bool) async throws {
+    func testBoundHomeSendWaitsForItsOwner() async throws {
+        try await self.checkBoundReplies(parked: false)
+    }
+
+    func testBoundHomeRetryWaitsForItsOwner() async throws {
+        try await self.checkBoundReplies(parked: true)
+    }
+
+    func testBoundHomeWithoutAnyProfileCanReplyAfterList() async throws {
+        try await self.checkColdReply(parked: false, profile: nil, bare: false, bound: true)
+    }
+
+    private func checkBoundReplies(parked: Bool) async throws {
+        for bare in [true, false] {
+            for profile in ["owner", "replacement"] {
+                try await self.checkColdReply(parked: parked, profile: profile, bare: bare, bound: true)
+                try await self.checkColdReply(parked: parked, profile: profile, bare: bare, bound: true, reopened: true)
+            }
+        }
+    }
+
+    private func checkColdReply(
+        parked: Bool, profile: String?, bare: Bool, bound: Bool = false, reopened: Bool = false) async throws
+    {
         let app = NodeAppModel()
-        let gatewayID = "tokenless-home-" + UUID().uuidString
+        let gatewayID = "cold-reply-" + UUID().uuidString
+        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+        if bound {
+            DeviceAuthStore.storeToken(
+                deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        }
+        defer {
+            if bound { DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID) }
+        }
+        app.connectedGatewayID = gatewayID
+        let binding = app.sidebarCredentialBinding
+        XCTAssertEqual(binding != nil, bound)
         let prepared = await app.prepareClientDatabases()
         let databases = try XCTUnwrap(prepared)
         let owner = app.chatPresentation
@@ -522,21 +556,23 @@ final class ChatSendHydrationTests: XCTestCase {
             GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
             try? databases.removeGatewayData(gatewayID: gatewayID)
         }
-        let defaultID = bare ? "bravo" : "alpha"
-        let key = bare ? "main" : "agent:bravo:main"
+        let defaultID = bare && !reopened ? "bravo" : "alpha"
+        let base = reopened ? "reopened" : "main"
+        let deliveryKey = "agent:bravo:\(base)"
+        let key = bare ? base : deliveryKey
         let route = try XCTUnwrap(OpenClawChatSessionRoutingIdentity(
             scope: "per-sender", mainSessionKey: "main", defaultAgentID: defaultID))
         let savedProfile = profile == nil ? nil : "owner"
         try databases.saveSessionRoutingState(
             gatewayID: gatewayID,
             identity: route,
-            roster: .connectionLocal(profileID: savedProfile, credentialBinding: nil, homeAgentID: "bravo"))
+            roster: .connectionLocal(profileID: savedProfile, credentialBinding: binding, homeAgentID: "bravo"))
         let store = databases.store(gatewayID: gatewayID)
         if parked {
             let command = OpenClawChatOutboxCommand(
                 id: "refused",
                 sessionKey: key,
-                deliverySessionKey: "agent:bravo:main",
+                deliverySessionKey: deliveryKey,
                 routingContract: route.contract,
                 agentID: "bravo",
                 text: "First",
@@ -548,14 +584,17 @@ final class ChatSendHydrationTests: XCTestCase {
             let saved = await store.enqueueCommand(command)
             XCTAssertTrue(saved)
         }
-        app.connectedGatewayID = gatewayID
         await app.restoreChatSessionRoutingIdentityIfNeeded()
+        if reopened {
+            app.openChat(sessionKey: key, preview: .init(key: key, agentId: "bravo"))
+        }
         owner.sync(appModel: app)
         let chat = try XCTUnwrap(owner.viewModel)
         await chat.bootstrapTask?.value
         await chat.composerDraftSync.load?.value
         if parked { await chat.restoreOutboxMessages(session: chat.currentSessionSnapshot())?.value }
-        XCTAssertNil(app.sidebarCredentialBinding)
+        XCTAssertEqual(app.sidebarCredentialBinding, binding)
+        if !bound { XCTAssertNil(app.sidebarCredentialBinding) }
         XCTAssertNil(app.sidebarProfileID)
         XCTAssertEqual(chat.sessionKey, key)
         XCTAssertTrue(app.allowsChatSubmission(in: chat))
@@ -575,6 +614,50 @@ final class ChatSendHydrationTests: XCTestCase {
             fixture, approvals: false, outboxID: gatewayID, gateway: app.operatorSession, supportsProfile: true)
         app.apply(.connected(.init()), to: .operator, route: nil)
         XCTAssertFalse(app.allowsChatSubmission(in: chat))
+        XCTAssertNil(app.chatRetryAuthorization(in: chat))
+        func tryAgain(_ actions: ChatOutboxMessageActions, allowed: Bool) async {
+            let retry = actions.retryAction(allowing: app.chatRetryAuthorization)
+            XCTAssertEqual(retry != nil, allowed)
+            guard let retry else { return }
+            chat.errorText = nil
+            retry()
+            await ChatSendHydrationObservation.wait {
+                chat.outboxState(for: actions.messageID) != .failed(reason: "Refused") || chat.errorText != nil
+            }
+        }
+        func checkBlockedActions() async throws {
+            if parked {
+                let actions = try XCTUnwrap(actions)
+                offlineRetry?()
+                await tryAgain(actions, allowed: false)
+                XCTAssertTrue(chat.canEditOutboxMessage(actions.messageID))
+                XCTAssertEqual(chat.outboxState(for: actions.messageID), .failed(reason: "Refused"))
+                XCTAssertFalse(actions.state.preventsDeletion)
+            } else {
+                let enabled = app.allowsChatSubmission(in: chat)
+                let composer = OpenClawChatComposer(
+                    viewModel: chat,
+                    style: .standard,
+                    showsSessionSwitcher: false,
+                    userAccent: nil,
+                    composerChrome: .clean,
+                    isComposerEnabled: enabled,
+                    isAttachmentInputEnabled: enabled,
+                    messagePlaceholder: nil,
+                    talkControl: nil,
+                    dictationControl: nil,
+                    voiceNoteControl: nil,
+                    resolveInputModel: owner.composerModelResolver())
+                composer.sendDraftIfEnabled()
+                await chat.composerDraftSync.send?.value
+                XCTAssertEqual(chat.input, "Reply for Bravo")
+            }
+            let pending = await store.loadCommands()
+            let sent = await fixture.sentTexts()
+            XCTAssertEqual(pending, original)
+            XCTAssertTrue(sent.isEmpty)
+        }
+        if profile != nil { try await checkBlockedActions() }
         await app.refreshGatewayOverviewIfConnected()
         guard let profile else {
             owner.sync(appModel: app)
@@ -594,58 +677,20 @@ final class ChatSendHydrationTests: XCTestCase {
             XCTAssertEqual(reads, attempt)
             XCTAssertNil(app.sidebarProfileID)
             XCTAssertTrue(app.showsGatewayAgentRosterRetry)
+            XCTAssertEqual(app.canStartNewChat, reopened)
             XCTAssertTrue(owner.viewModel === chat)
             XCTAssertEqual(chat.sessionKey, key)
             XCTAssertEqual(app.chatDeliveryAgentId, "bravo")
             XCTAssertFalse(app.allowsChatSubmission(in: chat))
             XCTAssertNil(app.chatRetryAuthorization(in: chat))
+            try await checkBlockedActions()
         }
-        func tryAgain(_ actions: ChatOutboxMessageActions, allowed: Bool) async {
-            let retry = actions.retryAction(allowing: app.chatRetryAuthorization)
-            XCTAssertEqual(retry != nil, allowed)
-            guard let retry else { return }
-            chat.errorText = nil
-            retry()
-            await ChatSendHydrationObservation.wait {
-                chat.outboxState(for: actions.messageID) != .failed(reason: "Refused") || chat.errorText != nil
-            }
-        }
-        if parked {
-            let actions = try XCTUnwrap(actions)
-            offlineRetry?()
-            await tryAgain(actions, allowed: false)
-            XCTAssertTrue(chat.canEditOutboxMessage(actions.messageID))
-            XCTAssertEqual(chat.outboxState(for: actions.messageID), .failed(reason: "Refused"))
-            XCTAssertFalse(actions.state.preventsDeletion)
-        } else {
-            let enabled = app.allowsChatSubmission(in: chat)
-            let composer = OpenClawChatComposer(
-                viewModel: chat,
-                style: .standard,
-                showsSessionSwitcher: false,
-                userAccent: nil,
-                composerChrome: .clean,
-                isComposerEnabled: enabled,
-                isAttachmentInputEnabled: enabled,
-                messagePlaceholder: nil,
-                talkControl: nil,
-                dictationControl: nil,
-                voiceNoteControl: nil,
-                resolveInputModel: owner.composerModelResolver())
-            composer.sendDraftIfEnabled()
-            await chat.composerDraftSync.send?.value
-            XCTAssertEqual(chat.input, "Reply for Bravo")
-        }
-        let pending = await store.loadCommands()
-        let sent = await fixture.sentTexts()
-        XCTAssertEqual(pending, original)
-        XCTAssertTrue(sent.isEmpty)
         await fixture.setProfile(profile)
         await app.refreshSidebarAgentRoster()
         owner.sync(appModel: app)
         XCTAssertEqual(app.sidebarProfileID, profile)
         XCTAssertFalse(app.showsGatewayAgentRosterRetry)
-        XCTAssertEqual(app.chatSessionKey, key)
+        XCTAssertEqual(app.chatSessionKey, reopened && profile != "owner" ? "agent:bravo:main" : key)
         XCTAssertEqual(app.chatDeliveryAgentId, "bravo")
         let recovered = await store.loadCommands()
         XCTAssertEqual(recovered, original)
@@ -662,13 +707,24 @@ final class ChatSendHydrationTests: XCTestCase {
             let queued = await store.loadCommands()
             XCTAssertEqual(queued.map(\.status), [.queued])
             XCTAssertEqual(queued.map(\.text), [parked ? "First" : "Reply for Bravo"])
-            XCTAssertEqual(queued.map(\.deliverySessionKey), ["agent:bravo:main"])
+            XCTAssertEqual(queued.map(\.sessionKey), [key])
+            XCTAssertEqual(queued.map(\.agentID), ["bravo"])
+            XCTAssertEqual(queued.map(\.deliverySessionKey), [deliveryKey])
         } else {
             let replacement = try XCTUnwrap(owner.viewModel)
             XCTAssertTrue(replacement !== chat)
             XCTAssertFalse(app.allowsChatSubmission(in: chat))
             XCTAssertNil(app.chatRetryAuthorization(in: chat))
             XCTAssertTrue(app.allowsChatSubmission(in: replacement))
+            offlineRetry?()
+            let unchanged = await store.loadCommands()
+            XCTAssertEqual(unchanged, original)
+            if reopened {
+                await replacement.bootstrapTask?.value
+                await replacement.composerDraftSync.load?.value
+                XCTAssertTrue(replacement.input.isEmpty)
+                XCTAssertTrue(replacement.outboxStatesByMessageID.isEmpty)
+            }
         }
         await gateway.disconnect()
     }
