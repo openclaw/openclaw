@@ -489,9 +489,10 @@ async function start(args: string[]) {
 describe("full-suite timing metadata", () => {
   it.each([
     { extra: [], preset: "runtime" },
-    { extra: [modelTarget], preset: "full" },
+    { extra: [modelTarget], preset: "runtime" },
+    { extra: ["src/gateway/gateway-cli-backend.connect.test.ts"], preset: "full" },
   ])(
-    "prepares the $preset worker owner before lending selected test artifacts",
+    "prepares the $preset worker owner before lending test artifacts with $extra",
     async ({ extra, preset }) => {
       await start(["src/auto-reply/reply/dispatch-from-config.delivery.test.ts", ...extra]);
       await expectPassed();
@@ -717,6 +718,17 @@ describe("empty changed selection", () => {
   });
 });
 
+async function stubMemoryCapacity(gib: number) {
+  const memory = await import("../../scripts/lib/process-memory.mts");
+  vi.spyOn(memory, "readProcessMemoryCapacity").mockReturnValue({
+    limitBytes: null,
+    availableBytes: null,
+    capacityBytes: gib * 1024 ** 3,
+    unresolved: false,
+    usageKnown: false,
+  });
+}
+
 describe("automatic exact-target admission", () => {
   const outputArgs = ["--reporter=dot", "--coverage.enabled=false"];
   const files = [
@@ -736,6 +748,7 @@ describe("automatic exact-target admission", () => {
     });
     vi.spyOn(os, "availableParallelism").mockReturnValue(8);
     vi.spyOn(os, "totalmem").mockReturnValue(24 * 1024 ** 3);
+    await stubMemoryCapacity(24);
     const planner = await import("../../scripts/test-projects.test-support.mts");
     expect(planner.findUnmatchedExplicitTestTargets(files, process.cwd())).toEqual([]);
   });
@@ -745,7 +758,14 @@ describe("automatic exact-target admission", () => {
     { changed: true, expected: 2 },
     { changed: true, serial: "1", expected: 1 },
     { ci: "true", expected: 2 },
-    { args: [], expected: 1 },
+    { args: [], expected: 2 },
+    { args: [], serial: "1", expected: 1 },
+    { args: [], githubActions: "true", expected: 1 },
+    { args: [], extraFile: "ui/src/e2e/plugin-panel-icons.e2e.test.ts", expected: 1 },
+    { args: [], extraFile: "src/tui/tui-console-pty.e2e.test.ts", expected: 1 },
+    { args: ["--api.port=51204", "--api.strictPort"], expected: 1 },
+    { args: ["--inspect"], expected: 1 },
+    { args: ["--coverage.reporter=text"], expected: 1 },
     { args: ["--coverage"], expected: 1 },
     { args: ["--outputFile=report.json"], expected: 1 },
     { args: ["--reporter=html"], expected: 1 },
@@ -753,14 +773,33 @@ describe("automatic exact-target admission", () => {
     { args: ["--reporter=./custom-reporter.mjs"], expected: 1 },
     { ci: "", expected: 1 },
     { cpus: 4, expected: 1 },
+    { args: [], hostGiB: 251, expected: 2 },
+    { args: [], hostGiB: 251, containerGiB: 15, expected: 1 },
+    { githubActions: "true", hostGiB: 251, containerGiB: 15, expected: 2 },
     { parallel: "3", expected: 3 },
     { serial: "1", expected: 1 },
     { portable: true, expected: 1 },
     { callerLeaf: true, expected: 1 },
   ])(
     "preserves resolved specs and policy for %j",
-    async ({ ci, cpus, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
+    async ({
+      ci,
+      githubActions,
+      cpus,
+      parallel,
+      serial,
+      portable,
+      callerLeaf,
+      args,
+      extraFile,
+      hostGiB = 24,
+      containerGiB = hostGiB,
+      changed,
+      expected,
+    }) => {
+      const selected = extraFile ? [...files, extraFile] : files;
       vi.stubEnv("CI", ci ?? "1");
+      vi.stubEnv("GITHUB_ACTIONS", githubActions ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", parallel ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", serial ?? "");
       if (portable) {
@@ -772,7 +811,8 @@ describe("automatic exact-target admission", () => {
         vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", path.join(root, "leaf"));
       }
       vi.mocked(os.availableParallelism).mockReturnValue(cpus ?? 8);
-      vi.mocked(os.totalmem).mockReturnValue(24 * 1024 ** 3);
+      vi.mocked(os.totalmem).mockReturnValue(hostGiB * 1024 ** 3);
+      await stubMemoryCapacity(containerGiB);
       const planner = await import("../../scripts/test-projects.test-support.mts");
       const changedPaths = changed
         ? vi
@@ -785,6 +825,9 @@ describe("automatic exact-target admission", () => {
       let active = 0;
       let peak = 0;
       commands.reader.mockImplementation(({ env, pnpmArgs }) => {
+        if (pnpmArgs.includes("scripts/ensure-playwright-chromium.mts")) {
+          return completedReader(!portable);
+        }
         selections.push({
           config: pnpmArgs[pnpmArgs.indexOf("--config") + 1],
           include: env.OPENCLAW_VITEST_INCLUDE_FILE
@@ -802,7 +845,7 @@ describe("automatic exact-target admission", () => {
         );
       });
       await runTestProjects(noExit, [
-        ...(changed ? ["--changed", "origin/main"] : files),
+        ...(changed ? ["--changed", "origin/main"] : selected),
         ...(args ?? outputArgs),
       ]);
       const specs = produced.mock.results[0]!.value as ReturnType<
@@ -815,7 +858,9 @@ describe("automatic exact-target admission", () => {
       }
       expect(peak).toBe(expected);
       const actual = selections.map(({ config, include }) => ({ config, include }));
-      expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(files.toSorted());
+      expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(
+        selected.toSorted(),
+      );
       const planned = specs.map((spec) => ({ config: spec.config, include: spec.includePatterns }));
       expect(
         parallel ? actual.toSorted((a, b) => a.config.localeCompare(b.config)) : actual,
@@ -1242,6 +1287,15 @@ describe("test-projects build admission", () => {
   const avatarTarget = "ui/src/e2e/chat-agent-avatar.real-gateway.e2e.test.ts";
   const mockUiTarget = "ui/src/e2e/chat-code-block-fences.e2e.test.ts";
 
+  it("builds missing Control UI assets without rebuilding the prebuilt QA Gateway", async () => {
+    vi.stubEnv("OPENCLAW_E2E_USE_PREBUILT_DIST", "1");
+    commands.uiAssets.mockReturnValueOnce({ kind: "missing-index", indexPath: null });
+    await start(["ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts"]);
+    await expectPassed();
+    expect(preparationArgs()).toEqual([uiBuildArgs]);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(2);
+  });
+
   it("prepares Doctor UI assets without resolving the real-Gateway catalog", async () => {
     const inventory = vi.spyOn(uiPathInventory, "getUiE2eRealGatewayTestFiles");
     expect(
@@ -1459,7 +1513,9 @@ describe("test-projects build admission", () => {
         env: expect.objectContaining({ OPENCLAW_BUILD_PRIVATE_QA: "1" }),
       });
     }
-    expect(commands.uiAssets).toHaveBeenCalledTimes(build ? 1 : 0);
+    expect(commands.uiAssets).toHaveBeenCalledTimes(
+      build || flag === "OPENCLAW_E2E_USE_PREBUILT_DIST" ? 1 : 0,
+    );
     expect(
       commands.prepare.mock.calls.some(([command]) => command.args[0] === "scripts/ui.js"),
     ).toBe(false);
@@ -1547,6 +1603,81 @@ describe("test-projects build admission", () => {
           expect(fs.existsSync(readerInclude)).toBe(false);
         }
       }
+    },
+  );
+
+  it.each(["direct", "projects"])(
+    "honors cancellation after cache preparation before the %s reader starts",
+    async (route) => {
+      const existingListeners = new Set(process.listeners("SIGTERM"));
+      const cacheOwner = await import("../../scripts/lib/vitest-cache-slots.mts");
+      const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
+      const selection = await import("../../scripts/lib/vitest-runtime-selection.mts");
+      const runtime = await import("../../scripts/lib/vitest-test-runtime.mts");
+      vi.spyOn(prerequisites, "prepareVitestRuntime").mockResolvedValue(0);
+      vi.spyOn(selection, "shouldPrepareVitestCoreWorkers").mockReturnValue(false);
+      const launch = vi.spyOn(runtime, "resolveVitestTestCommand").mockImplementation(() => {
+        throw new Error("Cancelled reader reached process launch");
+      });
+      vi.spyOn(cacheOwner, "createVitestCacheSlots").mockImplementation(() => async (spec, run) => {
+        await Promise.resolve();
+        const listeners = process
+          .listeners("SIGTERM")
+          .filter((listener) => !existingListeners.has(listener));
+        expect(listeners).toHaveLength(1);
+        listeners[0]!.call(process, "SIGTERM");
+        const result = await run(spec);
+        expect(result.groupJoined).toBe(true);
+        return result;
+      });
+      const exitBySignal = vi.fn(async () => {});
+      if (route === "direct") {
+        const entry = await vi.importActual<typeof import("../../scripts/run-vitest.mts")>(
+          "../../scripts/run-vitest.mts",
+        );
+        await entry.runVitest(exitBySignal, runConfig("tooling"), process.env);
+      } else {
+        const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+        await runTestProjects(exitBySignal, [configPath("tooling")]);
+      }
+      expect(commands.reader).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(exitBySignal).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+      expect(process.listeners("SIGTERM")).toEqual([...existingListeners]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["related", "bench"])(
+    "keeps %s on native Vite cache with scheduled transforms",
+    async (command) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-subcommand-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", command]);
+      await expectPassed();
+      expect(commands.reader).toHaveBeenCalledOnce();
+      const env = commands.reader.mock.calls[0]![0].env;
+      expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();
+      expect(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH).toContain(`${path.sep}slots${path.sep}`);
+    },
+  );
+
+  it.for([[], ["--experimental.recordDependencies=true"]])(
+    "keeps native cache clearing outside scheduler capture state: %j",
+    async (recordingArgs) => {
+      vi.stubEnv("CI", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-cache-control-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", "--clearCache", ...recordingArgs]);
+      await terminal.promise;
+      expect(commands.reader).toHaveBeenCalledOnce();
+      expect(
+        commands.reader.mock.calls[0]![0].env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR,
+      ).toBeUndefined();
     },
   );
 

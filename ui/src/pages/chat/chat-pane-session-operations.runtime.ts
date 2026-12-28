@@ -19,7 +19,7 @@ type SessionOperation = {
   onSessionChange: (nextSessionKey: string) => boolean | void;
 };
 
-export type HarnessUpdateSessionTarget = {
+type HarnessUpdateSessionTarget = {
   agentId: string;
   sourceSessionKey: string;
   model: string | undefined;
@@ -63,6 +63,7 @@ export async function createCapturedChatSession({
   preservesBoard,
   createParams,
   harnessUpdateSummary,
+  newCommandText,
   readCreateAccess,
   confirmReset,
   signal,
@@ -72,6 +73,7 @@ export async function createCapturedChatSession({
   preservesBoard: boolean;
   createParams: Parameters<ApplicationContext["sessions"]["create"]>[0] & { agentId: string };
   harnessUpdateSummary?: string;
+  newCommandText?: string;
   readCreateAccess: () => SessionMethodAccess;
   confirmReset: () => Promise<boolean>;
   signal: AbortSignal;
@@ -125,7 +127,8 @@ export async function createCapturedChatSession({
   ) {
     return false;
   }
-  if (!canCreateChatSession(state)) {
+  const separateChatText = preservesBoard ? undefined : newCommandText;
+  if (!canCreateChatSession(state, separateChatText)) {
     setChatError(state, t("chat.sendErrors.newSessionBusy"));
     return false;
   }
@@ -138,7 +141,25 @@ export async function createCapturedChatSession({
   setChatError(state, null);
   if (clearChatHistory) {
     const resetResult = await clearChatHistory(state);
-    return resetResult !== "failed";
+    if (resetResult === "failed") {
+      return false;
+    }
+    if (!newCommandText) {
+      return true;
+    }
+    if (
+      signal.aborted ||
+      !isCurrent() ||
+      !areUiSessionKeysEquivalent(state.sessionKey, previousSessionKey)
+    ) {
+      return false;
+    }
+    state.handleChatDraftChange(newCommandText, []);
+    state.composerDraftChanged?.();
+    if (resetResult === "completed") {
+      await state.handleSendChat();
+    }
+    return true;
   }
   const nextSessionKey = await sessions.create(createParams, {
     signal,
@@ -146,7 +167,11 @@ export async function createCapturedChatSession({
   if (signal.aborted || !isCurrent()) {
     return false;
   }
-  if (!nextSessionKey || state.sessionKey !== previousSessionKey || !canCreateChatSession(state)) {
+  if (
+    !nextSessionKey ||
+    state.sessionKey !== previousSessionKey ||
+    !canCreateChatSession(state, separateChatText)
+  ) {
     if (!nextSessionKey) {
       setChatError(
         state,
@@ -163,12 +188,13 @@ export async function createCapturedChatSession({
   }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner(state.chatAttachments),
-    draft: state.chatMessage,
-    ...(state.chatMentions?.length
+    draft: newCommandText ?? state.chatMessage,
+    ...(!newCommandText && state.chatMentions?.length
       ? { mentions: state.chatMentions.map((mention) => ({ ...mention })) }
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
+    ...(newCommandText ? { send: true } : {}),
   });
   return true;
 }

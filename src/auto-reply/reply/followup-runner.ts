@@ -14,7 +14,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { CronDeliveryAuthorityError } from "../../cron/delivery-attempt-fence.js";
-import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { OperatorRefusalError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import type { SessionActivitySummaryCompletion } from "../../gateway/session-activity-summary-completion.js";
 import { clearAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
@@ -23,6 +23,10 @@ import {
   readErrorCauses,
 } from "../../infra/errors.js";
 import {
+  setExecRequestOwnersUnansweredUserReply,
+  type ExecRequestOwner,
+} from "../../infra/exec-request-context.js";
+import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
@@ -30,7 +34,10 @@ import { defaultRuntime } from "../../runtime.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
-import { deferSessionControllerClaimBeforeExecution } from "../../sessions/session-controller.mailbox-claim.js";
+import {
+  commitQueuedReplyTakeover,
+  deferSessionControllerClaimBeforeExecution,
+} from "../../sessions/session-controller.mailbox-claim.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import {
   sanitizeSessionRunError,
@@ -183,6 +190,7 @@ export function createFollowupRunner(
     let withheld = false;
     let withheldError: unknown;
     let refusal: OperatorRefusalError | undefined;
+    let refusalNotice: string | undefined;
     const hasSurvivingSources = () => {
       const claim = queued.controllerClaim ?? queued.controllerInput?.claim;
       return Boolean(
@@ -197,13 +205,28 @@ export function createFollowupRunner(
     let terminalReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
+    const followupExecRequestOwners = new Set<ExecRequestOwner>(
+      queued.run.internalEventExecution?.execRequestOwners ?? [],
+    );
+    const onExecRequestOwnersCaptured = (owners: readonly ExecRequestOwner[]) => {
+      for (const owner of owners) {
+        if (terminalReplySent) {
+          owner.unansweredUserReply = false;
+        } else {
+          followupExecRequestOwners.add(owner);
+        }
+      }
+    };
     const onObservedReplyDelivery = async (terminal = true) => {
+      const firstTerminal = terminal && !terminalReplySent;
       terminalReplySent ||= terminal;
-      if (visibleReplySent) {
-        return;
+      if (terminal) {
+        setExecRequestOwnersUnansweredUserReply([...followupExecRequestOwners], false);
       }
       visibleReplySent = true;
-      await defaults.opts?.onObservedReplyDelivery?.();
+      if (firstTerminal) {
+        await defaults.opts?.onObservedReplyDelivery?.();
+      }
     };
     const deliverProgress = async (
       turn: AdmittedFollowupTurn,
@@ -268,12 +291,14 @@ export function createFollowupRunner(
       }
       const admittedGoalBudget = captureSessionGoalBudget(turn.session.current()?.goal);
       executionEntered = true;
+      commitQueuedReplyTakeover(queued.controllerClaim ?? queued.controllerInput?.claim);
       const execution = await runWithReplyOperationLifecycleAdmission(turn.operation, () =>
         executeFollowupTurn({
           turn,
           defaults,
           onToolResult: (payload) => deliverProgress(turn, [payload], "tool"),
           onCompactionNoticePayload: (payload) => deliverProgress(turn, [payload], "block"),
+          onExecRequestOwnersCaptured,
         }),
       );
       disposition = { kind: "consumed" };
@@ -396,6 +421,11 @@ export function createFollowupRunner(
       refusal = admittedTurn
         ? undefined
         : causes.find((cause) => cause instanceof OperatorRefusalError);
+      // An automatic successor carries no user input; name the stopped continuation instead.
+      refusalNotice =
+        refusal && (queued.planFollowup || queued.goalContinuation)
+          ? operatorRefusalText(refusal.refusal, "continue this work automatically")
+          : refusal?.message;
       const authorityLost =
         queued.operatorAuthority?.signal?.aborted === true ||
         refusal !== undefined ||
@@ -426,7 +456,7 @@ export function createFollowupRunner(
           ...(authorityLost
             ? {
                 notice:
-                  refusal?.message ??
+                  refusalNotice ??
                   `withheld: ${truncateSessionRunError(sanitizeSessionRunError(error), 512)}`,
               }
             : {}),
@@ -505,6 +535,7 @@ export function createFollowupRunner(
                 runId,
                 error,
                 notice,
+                ...(refusalNotice ? { summaryAsTitle: true as const } : {}),
               }),
           });
         } else {
@@ -540,7 +571,7 @@ export function createFollowupRunner(
               completion,
             });
           } else if (
-            refusal &&
+            refusalNotice &&
             !sourceDisposition &&
             queued.run.sessionEventOrigin?.deliver !== false &&
             isRoutableChannel(origin) &&
@@ -564,7 +595,7 @@ export function createFollowupRunner(
             const result =
               sendPolicy === "allow"
                 ? await routeReply({
-                    payload: { text: refusal.message, isError: true },
+                    payload: { text: refusalNotice, isError: true },
                     channel: origin,
                     to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,
@@ -626,6 +657,9 @@ export function createFollowupRunner(
       if (disposition.kind === "consumed") {
         if (claim) {
           claim.retryBeforeExecution = false;
+          if (!claim.operation && completion.kind === "failed") {
+            claim.failedBeforeExecution = true;
+          }
         }
         completeFollowupRunLifecycle(queued);
       }

@@ -5,7 +5,11 @@ import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { readSessionTranscriptSourcePageFromProjection } from "./session-accessor.sqlite-history-source.js";
+import { appendTranscriptEvent } from "./session-accessor.js";
+import {
+  readActiveMessageCandidates,
+  readSessionTranscriptSourcePageFromProjection,
+} from "./session-accessor.sqlite-history-source.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import {
@@ -25,6 +29,76 @@ function messageEvent(id: string, parentId: string | null, text: string) {
     message: { role: "user", content: text },
   };
 }
+
+it("bounds headerless source lookups and preserves their snapshot after a header is appended", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "headerless-source",
+      sessionKey: "agent:main:headerless-source",
+      env: state.env,
+    };
+    const resolved = resolveSqliteTranscriptScope(scope);
+    const options = toDatabaseOptions(resolved);
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          for (let index = 0; index < 300; index++) {
+            append(
+              messageEvent(`msg-${index}`, index ? `msg-${index - 1}` : null, `message ${index}`),
+            );
+          }
+        },
+      },
+    ]);
+    const readPage = (
+      pageOptions: Parameters<typeof readSessionTranscriptSourcePageFromProjection>[1],
+    ) => {
+      const result = withOpenClawAgentDatabaseReadOnly((database) => {
+        const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+          const tracker = trackSqliteStatementExecutions(
+            requireNativeSqliteDatabase(database.db),
+            ["headerScan"],
+            (sql) =>
+              sql.slice(sql.indexOf(" where ")).includes('"navigation_last_type"')
+                ? "headerScan"
+                : null,
+          );
+          try {
+            return {
+              page: readSessionTranscriptSourcePageFromProjection(projection, pageOptions),
+              scans: tracker.counts.headerScan,
+            };
+          } finally {
+            tracker.restore();
+          }
+        });
+        assert(snapshot.kind === "value");
+        return snapshot.value;
+      }, options);
+      assert(result.found);
+      return result.value;
+    };
+    const lookup = readPage({ mode: "page", messageIds: ["msg-42"] });
+    expect(lookup.page.events.map(({ eventSeq }) => eventSeq)).toEqual([42]);
+    expect.soft(lookup.scans).toBe(0);
+    const first = readPage({ mode: "page" }).page;
+    assert(first.nextCursor);
+    await appendTranscriptEvent(scope, {
+      ...header,
+      id: scope.sessionId,
+      inheritedThrough: ["msg-299"],
+    });
+    const resumed = readPage({ mode: "page", cursor: first.nextCursor }).page;
+    expect(resumed.events.length).toBeGreaterThan(0);
+    expect(resumed.events.every(({ displayPosition }) => !displayPosition?.inherited)).toBe(true);
+    const current = readPage({ mode: "page", messageIds: ["msg-42"] }).page;
+    expect(current.events[0]?.displayPosition?.inherited).toBe(true);
+  });
+});
 
 it("uses indexed identity lookups for messageIds and falls back when identities are incomplete", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -66,7 +140,7 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
             requireNativeSqliteDatabase(database.db),
             ["coverageProbe", "fallbackScan", "activeLookup", "activeRangeProbe"],
             (sql) => {
-              if (sql.startsWith('select "event"."seq" from "transcript_events" as "event"')) {
+              if (sql.includes('as "event_count"') && sql.includes('as "identity_count"')) {
                 return "coverageProbe";
               }
               if (sql.includes('not exists (select "identity"."seq"')) {
@@ -108,6 +182,81 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       return result.value;
     };
 
+    const probe = (ids: string[], target = resolved) => {
+      const result = withOpenClawAgentDatabaseReadOnly((database) => {
+        const snapshot = readCurrentProjectionSnapshot(database, target, (projection) => {
+          const tracker = trackSqliteStatementExecutions(
+            requireNativeSqliteDatabase(database.db),
+            ["count", "payload", "resetWindow"],
+            (sql) => {
+              if (sql.includes('as "event_count"')) {
+                return "count";
+              }
+              if (sql.includes('"post_boundary_message_position"')) {
+                return "resetWindow";
+              }
+              return sql.includes('"event"."event_zstd"') ? "payload" : null;
+            },
+          );
+          try {
+            const events = readActiveMessageCandidates(projection, ids);
+            return {
+              ids: events.map(({ event }) => (event as { id?: string }).id),
+              counts: { ...tracker.counts },
+            };
+          } finally {
+            tracker.restore();
+          }
+        });
+        assert(snapshot.kind === "value");
+        return snapshot.value;
+      }, options);
+      assert(result.found);
+      return result.value;
+    };
+
+    expect(probe(["msg-42"])).toEqual({
+      ids: ["msg-42"],
+      counts: { count: 0, payload: 1, resetWindow: 0 },
+    });
+    for (const ids of [
+      ["msg-42", "absent-id"],
+      ["off-path-msg"],
+      Array.from({ length: 129 }, () => "msg-42"),
+    ]) {
+      expect(probe(ids)).toEqual({ ids: [], counts: { count: 0, payload: 0, resetWindow: 0 } });
+    }
+
+    const resetScope = {
+      ...scope,
+      sessionId: "source-reset",
+      sessionKey: "agent:main:source-reset",
+    };
+    await importSqliteSessionRowsBatch([
+      {
+        ...resetScope,
+        entry: { sessionId: resetScope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: resetScope.sessionId });
+          append(messageEvent("kept", null, "before reset"));
+          append({
+            type: "reset",
+            id: "reset",
+            parentId: "kept",
+            timestamp,
+            reason: "new",
+            firstKeptEntryId: "kept",
+          });
+          append(messageEvent("current", "reset", "after reset"));
+        },
+      },
+    ]);
+    expect(probe(["current"], resolveSqliteTranscriptScope(resetScope))).toEqual({
+      ids: [],
+      counts: { count: 0, payload: 0, resetWindow: 0 },
+    });
+
     const matched = readPage(["msg-42", "off-path-msg", "absent-id"]);
     expect(matched.ids).toEqual(["msg-42", "off-path-msg"]);
     expect(matched.counts.coverageProbe).toBe(1);
@@ -140,6 +289,7 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       ).run(scope.sessionId, "msg-15");
     }, options);
 
+    expect(probe(["msg-15"]).ids).toEqual([]);
     const withUnindexed = readPage(["msg-42"]);
     expect(withUnindexed.ids).toEqual(["msg-15", "msg-42"]);
     expect(withUnindexed.counts.coverageProbe).toBe(1);

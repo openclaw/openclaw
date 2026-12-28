@@ -67,9 +67,15 @@ manifest path and then declaration order.
   defaults. `decisionProtocol` is the declared adapter protocol. The catalog API
   alone cannot establish which transport a decision actually uses.
   `facts.reasoning` retains the model-level flag. Chat rows record the model's
-  declared `compat.defaultThinkingLevel`, `compat.thinkingLevels` and
-  `compat.supportedReasoningEfforts` directly under `facts`. Check
-  `facts.thinkingLevelMap` for wire mappings, including explicit nulls.
+  declared `compat` fields directly under `facts`. Compare `defaultThinkingLevel`,
+  `thinkingLevels`, `thinkingRequired`, `adaptiveThinking`, `thinkingFormat` and
+  `thinkingLevelLabels` with `supportsReasoningEffort`, `supportedReasoningEfforts`
+  and `requiresReasoningContentOnAssistantMessages`. An explicit `false` differs
+  from an omitted flag. `reasoningEffortMap` includes the standard levels plus
+  `none` and `adaptive`. The separate model-level `thinkingLevelMap` retains
+  explicit nulls. Labels and both maps include only recognized keys.
+  Check `codeMode`, `supportsPromptCacheKey` and `supportsLongCacheRetention`
+  separately from the behavioral defaults.
   These are catalog declarations. Verify the selected profile and effective
   effort separately at runtime.
   Only decision rows carry

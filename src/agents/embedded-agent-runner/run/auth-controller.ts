@@ -1,4 +1,3 @@
-import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import type { Model } from "../../../llm/types.js";
 import {
@@ -87,9 +86,7 @@ export function createEmbeddedAuthProfileAdmission(
   };
 }
 
-export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | undefined>(
-  params: EmbeddedRunAuthControllerParams<TThinking>,
-) {
+export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControllerParams) {
   const { state } = params;
   const {
     run: withAuthDeadline,
@@ -401,6 +398,7 @@ export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | u
           provider,
           modelId,
           profileIds: params.profileCandidates.filter((id): id is string => Boolean(id)),
+          authAliasLookupParams: { config: params.config, workspaceDir: params.workspaceDir },
         })
       : failoverParams.error instanceof Error
         ? failoverParams.error
@@ -509,7 +507,7 @@ export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | u
         authorization.assertCurrent();
       }
       applyPreparedRuntimeRequestOverrides(runtimeModel, preparedAuth);
-      if (preparedAuth?.apiKey) {
+      if (preparedAuth?.apiKey && preparedAuth.exchanged !== false) {
         clearRuntimeAuthRefreshTimer();
         params.authStorage.setRuntimeApiKey(runtimeModel.provider, preparedAuth.apiKey);
         state.runtimeAuthState = {
@@ -618,8 +616,8 @@ export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | u
     state.models.effective = attachProviderRequestAuth(state.models.effective, requestAuth);
   };
 
-  const advanceAuthProfile = async (): Promise<boolean> => {
-    const advanced = await advanceAuthProfileCandidate({
+  const advanceAuthProfile = () =>
+    advanceAuthProfileCandidate({
       candidates: params.profileCandidates,
       state,
       isAvailable: (candidate) =>
@@ -637,12 +635,6 @@ export function createEmbeddedRunAuthController<TThinking extends ThinkLevel | u
         }
       },
     });
-    if (advanced) {
-      state.thinkLevel = params.initialThinkLevel;
-      params.attemptedThinking.clear();
-    }
-    return advanced;
-  };
 
   const initializeAuthProfile = async () => {
     try {

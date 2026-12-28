@@ -4,8 +4,9 @@ import type { OpenClawPluginApi, OpenClawPluginService } from "openclaw/plugin-s
 import type { AnyAgentTool } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { Value } from "typebox/value";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
 import { buildMemoryPromptSection } from "./src/memory-tool-contract.js";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./src/memory/lifecycle.js";
@@ -14,6 +15,11 @@ import * as intents from "./src/standing-intents.js";
 
 const closeAllMemorySearchManagersMock = vi.hoisted(() => vi.fn(async () => {}));
 const getMemorySearchManagerMock = vi.hoisted(() => vi.fn(async () => ({ manager: null })));
+const readForWrite = vi.hoisted(() => vi.fn());
+vi.mock("openclaw/plugin-sdk/config-mutation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/config-mutation")>()),
+  readConfigFileSnapshotForWrite: readForWrite,
+}));
 const authorizeSearchHitsMock = vi.hoisted(() => vi.fn(async ({ hits }) => hits));
 const createMemoryRuntimeMock = vi.hoisted(() =>
   vi.fn((_host: MemoryCoreRuntimeHost = {}) => ({
@@ -32,6 +38,8 @@ vi.mock("./src/memory/manager-runtime-loader.js", () => ({
 }));
 
 import plugin from "./index.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const hostRuntime = {
   llm: { acquireLocalService: async () => undefined },
@@ -275,43 +283,37 @@ describe("memory-core plugin runtime registration", () => {
     const readOnly = workspacePromptBuilder({ availableTools: new Set(["read"]) }).join("\n");
     expect(readOnly).toContain("MEMORY.md only in direct chats");
     expect(readOnly).not.toContain("memory/YYYY-MM-DD.md");
+    const correction = "corrects or replaces a saved workspace fact";
+    expect(readOnly).not.toContain(correction);
+    for (const tool of ["write", "edit", "apply_patch"]) {
+      const writable = workspacePromptBuilder({ availableTools: new Set([tool]) }).join("\n");
+      expect(writable).toContain(correction);
+      expect(writable).toContain("update only the matching entry");
+      expect(writable).toContain("unless they ask you not to store the change");
+      expect(writable).toContain("after the write succeeds");
+      expect(writable).toContain("If you cannot save the change, say so");
+    }
     const prompt = workspacePromptBuilder({
       availableTools: new Set(["write", "memory_search"]),
     }).join("\n");
     expect(prompt).toContain("memory/YYYY-MM-DD.md");
     expect(prompt).toContain("MEMORY.md only in direct chats");
     expect(prompt).not.toContain("memory_search");
-    expect(current).not.toHaveBeenCalled();
-  });
-
-  it("registers the dreaming runtime slash command", () => {
-    const registerCommand = vi.fn<OpenClawPluginApi["registerCommand"]>();
-    captureCapability({ registerCommand });
-    expect(registerCommand.mock.calls[0]?.[0]).toMatchObject({
-      name: "dreaming",
-      acceptsArgs: true,
-      exposeSenderIsOwner: true,
-      description: expect.stringContaining("Enable or disable"),
-    });
-  });
-
-  it("scopes the dreaming reply hook to scheduled turns across three registrations", () => {
-    for (let cycle = 1; cycle <= 3; cycle += 1) {
-      const on = vi.fn();
-      const subagentRun = vi.fn();
-      captureCapability({
-        on,
-        runtime: { ...hostRuntime, subagent: { run: subagentRun } } as never,
-      });
-      expect(
-        on.mock.calls
-          .filter(([name]) => name === "before_agent_reply")
-          .map((call) => call[2]?.eligibleTriggers),
-        `cycle ${cycle}`,
-      ).toEqual([["heartbeat", "cron"]]);
-      expect(on).toHaveBeenCalledWith("before_prompt_build", expect.any(Function));
-      expect(subagentRun).not.toHaveBeenCalled();
+    expect(prompt).not.toContain("personal_instructions");
+    expect(prompt).toContain(
+      "On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note.",
+    );
+    expect(prompt).toContain("keep individual preferences out of them");
+    for (const availableTools of [
+      new Set(["personal_instructions"]),
+      new Set(["personal_instructions", "write"]),
+    ]) {
+      const personal = workspacePromptBuilder({ availableTools }).join("\n");
+      expect(personal).toContain("use personal_instructions");
+      expect(personal).toContain("set with the returned hash");
+      expect(personal.includes("memory/YYYY-MM-DD.md")).toBe(availableTools.has("write"));
     }
+    expect(current).not.toHaveBeenCalled();
   });
 
   it("matches intents against the native chat rather than a routed topic id", async () => {
@@ -362,8 +364,49 @@ describe("memory-core plugin runtime registration", () => {
     expect(ownerTool.parameters).toHaveProperty("properties.senderScope.default", "sender");
   });
 
-  it("leaves cold-start indexing demand-driven until a manager has run", async () => {
+  it("switches agents that search past chats using the saved config while a reload is pending", async () => {
+    const workspace = tempDirs.make("openclaw-knowledge-switch-");
+    const saved: OpenClawConfig = {
+      memory: {
+        search: { sources: ["memory", "sessions"], experimental: { sessionMemory: true } },
+      },
+    };
+    const mutateConfigFile = vi.fn(async ({ mutate }) => mutate(saved));
+    const runtime = createPluginRuntimeMock({
+      ...hostRuntime,
+      agent: { resolveAgentWorkspaceDir: () => workspace },
+      config: { mutateConfigFile },
+    });
+    const registerGatewayMethod = vi.fn();
+    captureCapability({ config: indexConfig("memory-core"), registerGatewayMethod, runtime });
+    const start = registerGatewayMethod.mock.calls.find(
+      ([name]) => name === "memory.knowledgeImport.start",
+    )?.[1];
+    readForWrite.mockResolvedValueOnce({
+      snapshot: { valid: true, hash: "saved", runtimeConfig: saved },
+    });
+    const respond = vi.fn();
+    await start({
+      context: {
+        getRuntimeConfig: () => ({ gateway: { reload: { mode: "off" } } }),
+        configRevisionProjector: { projectRawHash: (hash: string) => hash },
+      },
+      params: { baseHash: "saved" },
+      respond,
+    });
+    expect(respond).toHaveBeenCalledWith(true, { blocked: null });
+    expect(saved.plugins?.slots?.memory).toBe("knowledge");
+    expect(saved.memory?.search?.sources).toEqual(["memory", "sessions"]);
+  });
+
+  it("starts newly enabled chat indexes only on reload", async () => {
     const config = indexConfig("memory-core");
+    config.agents = {
+      entries: {
+        main: {},
+        research: { memory: { search: { rememberAcrossConversations: false } } },
+      },
+    };
     const {
       services: [service],
       backgroundTasks,
@@ -375,31 +418,70 @@ describe("memory-core plugin runtime registration", () => {
     expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
 
     markMemoryIndexingLive("main");
-    markMemoryIndexingLive("research");
     await service.stop?.(context);
-    await service.start(context);
+    const enabled = indexConfig("memory-core");
+    await service.start({ ...context, config: enabled });
     await Promise.all(backgroundTasks);
     expect(getMemorySearchManagerMock.mock.calls).toEqual([
-      [{ cfg: config, agentId: "main" }],
-      [{ cfg: config, agentId: "research" }],
+      [{ cfg: enabled, agentId: "main" }],
+      [{ cfg: enabled, agentId: "research" }],
     ]);
   });
 
-  it.each(["honcho", "none"])(
-    "leaves indexing and file guidance to the selected memory owner: %s",
-    async (owner) => {
-      markMemoryIndexingLive("main");
-      markMemoryIndexingLive("research");
-      const config = indexConfig(owner);
-      const { tools, services, backgroundTasks, context, workspacePromptBuilder } =
-        captureCapability({ config });
-      expect(workspacePromptBuilder).toBeUndefined();
-      for (const service of services) {
-        await service.start(context);
+  it.each(["full", "discovery", "memory-backend"] as const)(
+    "keeps Knowledge workspace features separate from a passive provider (%s)",
+    (registrationMode) => {
+      const registerMemoryCapability = vi.fn<OpenClawPluginApi["registerMemoryCapability"]>();
+      const registerGatewayMethod = vi.fn<OpenClawPluginApi["registerGatewayMethod"]>();
+      const registerCli = vi.fn();
+      const registerService = vi.fn<OpenClawPluginApi["registerService"]>();
+      plugin.register(
+        createTestPluginApi({
+          id: "memory-core",
+          runtime: hostRuntime,
+          config: indexConfig("knowledge"),
+          registerGatewayMethod,
+          registerCli,
+          registerService,
+          registrationMode,
+          registerMemoryCapability,
+        }),
+      );
+      if (registrationMode === "memory-backend") {
+        expect(registerMemoryCapability).toHaveBeenCalledOnce();
+        expect(registerMemoryCapability.mock.calls[0]?.[0].runtime).toBeDefined();
+        expect(registerMemoryCapability.mock.calls[0]?.[0].workspacePromptBuilder).toBeUndefined();
+        expect(registerGatewayMethod).not.toHaveBeenCalled();
+        expect(registerService).not.toHaveBeenCalled();
+        expect(registerCli).not.toHaveBeenCalled();
+        return;
       }
-      await Promise.all(backgroundTasks);
-      expect(getMemorySearchManagerMock).not.toHaveBeenCalled();
-      expect(tools.flatMap(([, options]) => options?.names ?? [])).toEqual(["intent"]);
+      if (registrationMode === "discovery") {
+        expect(registerMemoryCapability).not.toHaveBeenCalled();
+        expect(registerGatewayMethod).not.toHaveBeenCalled();
+        expect(registerService).not.toHaveBeenCalled();
+        expect(registerCli).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(registerGatewayMethod.mock.calls.map(([name]) => name).toSorted()).toEqual([
+        "memory.sessionBackfill.apply",
+        "memory.sessionBackfill.apply.markdown",
+        "memory.sessionBackfill.apply.markdown.owner",
+        "memory.sessionBackfill.apply.owner",
+        "memory.sessionBackfill.preview",
+        "memory.sessionBackfill.preview.markdown",
+        "memory.sessionBackfill.preview.markdown.owner",
+        "memory.sessionBackfill.preview.owner",
+        "memory.sessionBackfill.rollback",
+        "memory.sessionBackfill.rollback.markdown",
+        "memory.sessionBackfill.rollback.markdown.owner",
+        "memory.sessionBackfill.rollback.owner",
+      ]);
+      expect(registerService.mock.calls.map(([service]) => service.id)).toEqual([
+        "memory-core-standing-intents",
+      ]);
+      expect(registerCli).toHaveBeenCalledOnce();
+      expect(registerMemoryCapability).not.toHaveBeenCalled();
     },
   );
 

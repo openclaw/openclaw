@@ -6,7 +6,7 @@ import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client, Message } from "../internal/discord.js";
+import { Client, Message, MessageType } from "../internal/discord.js";
 import { setDiscordRuntime } from "../runtime.js";
 import { createDiscordHistoryEditWindow } from "./history-edits.js";
 import { DiscordMessageUpdateListener } from "./listeners.js";
@@ -188,12 +188,14 @@ describe("Discord native recent history through process context", () => {
           const row = finalized!.InboundHistory![0]!;
           expect(row.body).toContain("Friday");
           expect(row.media).toEqual([image]);
+          const pending = historyEdits.replyOptions(finalized!, 20, new Message(client, original));
+          expect(pending?.replyTarget?.entry).toBe(row);
+          expect(pending?.replyTarget?.readNewerCaption()?.body).toContain("Friday");
+          expect(pending?.replyTarget?.readNewerCaption()?.body).not.toContain("Thursday");
           return {
             payload: finalized,
             selected: row,
-            read: historyEdits
-              .replyOptions(finalized!, 20)
-              ?.retainQueuedRows?.(() => [row], retention.signal),
+            read: pending?.retainQueuedRows?.(() => [row], retention.signal),
           };
         } finally {
           stop();
@@ -233,6 +235,84 @@ describe("Discord native recent history through process context", () => {
       retention.abort();
     }
   });
+
+  it.each(["bounded", "empty", "disabled"] as const)(
+    "keeps the native reply target editable when ordinary history is %s",
+    async (kind) => {
+      const original = nativeMessage(899, "Thursday");
+      const client = new Client(
+        { clientId: "777", token: "fixture" },
+        { listeners: [new DiscordMessageUpdateListener()] },
+      );
+      const get = vi
+        .spyOn(client.rest, "get")
+        .mockResolvedValue(kind === "bounded" ? [nativeMessage(900)] : [original]);
+      const ctx = await recentContext({
+        client,
+        historyLimit: kind === "disabled" ? 0 : 1,
+        message: new Message(
+          client,
+          nativeMessage(1000, "Which day?", {
+            type: MessageType.Reply,
+            message_reference: { message_id: original.id, channel_id: "c1", guild_id: "g1" },
+            referenced_message: original,
+          }),
+        ),
+      });
+      if (kind === "empty") {
+        await writeSession(ctx, { sessionStartedAt: startedAt + 9_000 });
+      }
+      const historyEdits = createDiscordHistoryEditWindow(client, "c1");
+      const stop = historyEdits.subscribe();
+      const retention = new AbortController();
+      const edit = (content: string, edited_timestamp: string) =>
+        client.dispatchGatewayEvent(GatewayDispatchEvents.MessageUpdate, {
+          id: original.id,
+          channel_id: original.channel_id,
+          author: original.author,
+          content,
+          edited_timestamp,
+        });
+      try {
+        const target = await (async () => {
+          try {
+            const result = await buildProcessContext({
+              ctx,
+              text: "Which day?",
+              mediaList: [],
+              historyEdits,
+            });
+            const payload = result!.ctxPayload;
+            expect(payload).toMatchObject({ ReplyToId: original.id, ReplyToBody: "Thursday" });
+            expect(payload.InboundHistory?.map((entry) => entry.messageId)).toEqual(
+              kind === "disabled" ? undefined : kind === "bounded" ? ["900"] : [],
+            );
+            const pending = historyEdits.replyOptions(
+              payload,
+              ctx.historyLimit,
+              new Message(client, original),
+            );
+            const selected = pending?.replyTarget;
+            expect(selected?.entry.messageId).toBe(original.id);
+            pending?.retainQueuedRows?.(() => [selected!.entry], retention.signal);
+            return selected!;
+          } finally {
+            stop();
+          }
+        })();
+        await edit("Friday", "2026-01-01T00:00:09.500000Z");
+        expect(target.readNewerCaption()?.body).toBe("Friday");
+        retention.abort();
+        await edit("after settlement", "2026-01-01T00:00:09.600000Z");
+        expect(target.readNewerCaption()?.body).toBe("Friday");
+        if (kind === "disabled") {
+          expect(get).not.toHaveBeenCalled();
+        }
+      } finally {
+        retention.abort();
+      }
+    },
+  );
 
   it("keeps quiet ingress quiet, then excludes each debounced original without losing its current text", async () => {
     const base = await recentContext();

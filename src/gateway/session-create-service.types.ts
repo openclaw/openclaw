@@ -56,6 +56,7 @@ export type PreparedGatewaySessionLifecycle = {
   worktree?: NonNullable<InternalSessionEntry["worktree"]>;
   repositoryWorkspaceId?: string;
   pendingWorktree?: InternalSessionEntry["pendingWorktree"];
+  worktreeSetupSource?: string;
   withCommit?: <T>(
     run: (assertSourceCurrent: SessionSourceAssertion, signal?: AbortSignal) => Promise<T>,
   ) => Promise<T>;
@@ -159,6 +160,7 @@ export type CreateGatewaySessionParams = {
   toolOverrides?: SessionToolOverrides;
   communication?: SessionEntry["communication"];
   prepareLifecycle?: PrepareGatewaySessionLifecycle;
+  markEffects?: () => void;
   onLifecycleCleanupError?: (error: unknown) => void;
   execNode?: string;
   execCwd?: string;
@@ -174,6 +176,7 @@ export type CreateGatewaySessionParams = {
     assertCurrent?: () => void;
   };
   succeedsParent?: boolean;
+  sidebarRoot?: boolean;
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;

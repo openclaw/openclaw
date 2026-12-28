@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 
 // mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
 
@@ -194,20 +195,18 @@ describe("cron stream watchers", () => {
   it("joins a scheduled stability write while the source owner stops", async () => {
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(clock.clock);
-    const writing = createDeferred();
-    const releaseWrite = createDeferred();
+    const writeGate = createEnteredGate();
     const { watchers } = createCronStreamWatcherFixture({
       scheduler,
       updateState: vi.fn(async (_id: string, patch: Partial<CronJob["state"]>) => {
         if (patch.streamStatus === "running" && patch.streamConsecutiveFailures === 0) {
-          writing.resolve();
-          await releaseWrite.promise;
+          await writeGate.hold();
         }
       }),
     });
     await watchers.start(job({ state: { streamConsecutiveFailures: 4 } }));
     const wake = clock.advanceBy(60_000);
-    await writing.promise;
+    await writeGate.entered;
     let stopped = false;
     const stoppingScheduler = scheduler.stop().then(() => {
       stopped = true;
@@ -217,7 +216,7 @@ describe("cron stream watchers", () => {
       await settle();
       expect(stopped).toBe(false);
     } finally {
-      releaseWrite.resolve();
+      writeGate.release();
       await Promise.all([wake, stoppingSource, stoppingScheduler]);
     }
     expect(watchers.inspect("stream-job")?.state).toBe("stopped");

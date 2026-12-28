@@ -308,10 +308,8 @@ export function registerOpenResponsesHttpMediaInputTests({
   agentCommandMock,
   expectInvalidRequest,
   buildUrlInputMessage,
-}: OpenResponsesMediaSuite & {
-  mockAgentOnce: (payloads: Array<{ text: string }>) => void;
-  buildFileInputMessage: (text: string, filename: string, message?: string) => unknown;
-  ensureResponseConsumed: (res: Response) => Promise<void>;
+}: HttpMediaSuite & {
+  postResponses: PostRequest;
   expectInvalidRequest: (res: Response, pattern: RegExp) => Promise<unknown>;
   buildUrlInputMessage: (params: {
     kind: "input_file" | "input_image";

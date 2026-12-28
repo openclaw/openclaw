@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { CodexStdioChild } from "./stdio-worker.js";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
+  findCodexStdioBrokerParent,
   isDeadProcessState,
   ProcessInspectionError,
   readCodexAppServerProcessCommand,
@@ -34,7 +35,12 @@ const childIdentity = processIdentity.extend({
     .regex(/^[a-f0-9]{64}$/)
     .optional(),
 });
-const registrationSchema = z.object({ parent: processIdentity, child: childIdentity }).strict();
+const registrationSchema = z
+  .object({
+    parent: processIdentity.extend({ broker: processIdentity.optional() }),
+    child: childIdentity,
+  })
+  .strict();
 type ProcessRegistration = z.infer<typeof registrationSchema>;
 const registrationCleanup = new WeakMap<object, Promise<void>>();
 const processReaper = resolveGlobalSingleton(
@@ -79,12 +85,23 @@ async function sweepRegisteredCodexAppServerOrphans(
       throw new Error("Codex orphan cleanup exceeded its startup budget. Retry to finish cleanup.");
     }
     const registration = registrationSchema.parse(entry.value);
+    const owners = registration.parent.broker
+      ? [registration.parent, registration.parent.broker]
+      : [registration.parent];
     const snapshot = await readCodexAppServerProcessSnapshot(deadline, [
-      registration.parent.pid,
+      ...owners.map(({ pid }) => pid),
       registration.child.pid,
     ]);
-    const parent = snapshot.find((row) => row.pid === registration.parent.pid);
-    if (parent?.startedAt === registration.parent.startedAt && !isDeadProcessState(parent.state)) {
+    if (
+      owners.every((owner) =>
+        snapshot.some(
+          (row) =>
+            row.pid === owner.pid &&
+            row.startedAt === owner.startedAt &&
+            !isDeadProcessState(row.state),
+        ),
+      )
+    ) {
       continue;
     }
     const child = snapshot.find((row) => row.pid === registration.child.pid);
@@ -160,23 +177,32 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
       throw new ProcessInspectionError("unavailable");
     }
     const deadline = performance.now() + PROCESS_REGISTRATION_INSPECTION_MS;
-    const snapshot = await readCodexAppServerProcessSnapshot(deadline, [child.pid]);
+    const generation = child.brokerGeneration;
+    const snapshot = await readCodexAppServerProcessSnapshot(
+      deadline,
+      generation ? [child.pid, generation.pid] : [child.pid],
+    );
     const parent = snapshot.find((row) => row.pid === process.pid);
     const spawned = snapshot.find((row) => row.pid === child.pid);
-    if (!parent || !spawned || spawned.ppid !== process.pid) {
+    const broker =
+      spawned && generation && findCodexStdioBrokerParent(snapshot, spawned, generation);
+    if (!parent || !spawned || (spawned.ppid !== process.pid && !broker)) {
       throw new Error(
         "Cannot register the Codex child process: its direct-parent identity is unavailable. Retry.",
       );
     }
     const command = await readCodexAppServerProcessCommand(spawned, deadline, "startup");
-    if (child.exitCode !== null || child.signalCode !== null) {
+    if (child.closed || child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
         "Cannot register the Codex child process command: the child exited during inspection. Retry.",
       );
     }
     const key = randomUUID();
     const value = {
-      parent: processIdentity.parse(parent),
+      parent: {
+        ...processIdentity.parse(parent),
+        ...(broker ? { broker: processIdentity.parse(broker) } : {}),
+      },
       child: childIdentity.parse({
         ...spawned,
         commandFingerprint: fingerprintProcessCommand(command),
@@ -185,13 +211,26 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
     const { cleanup, settleRegistration } = runInDetachedAsyncContext(() => {
       const { promise: registrationSettled, resolve: settle } = createDeferred<void>();
       const retire = (async () => {
-        await new Promise<void>((resolve) => {
-          child.once("exit", () => resolve());
+        const exited = await new Promise<boolean>((resolve) => {
+          const onExit = () => {
+            child.off("close", onClose);
+            resolve(true);
+          };
+          const onClose = () => {
+            child.off("exit", onExit);
+            resolve(false);
+          };
+          child.once("exit", onExit);
+          if (generation) {
+            child.once("close", onClose);
+          }
         });
         await registrationSettled;
-        try {
-          await store.delete(key);
-        } catch {}
+        if (exited) {
+          try {
+            await store.delete(key);
+          } catch {}
+        }
       })();
       return { cleanup: retire, settleRegistration: settle };
     });
@@ -201,7 +240,7 @@ export async function prepareCodexAppServerProcessRegistration(): Promise<
     } finally {
       settleRegistration();
     }
-    if (child.exitCode !== null || child.signalCode !== null) {
+    if (child.closed || child.exitCode !== null || child.signalCode !== null) {
       await cleanup;
       throw new Error(
         "Cannot register the Codex child process: the child exited during registration. Retry.",

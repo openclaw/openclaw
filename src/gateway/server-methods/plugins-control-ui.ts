@@ -15,8 +15,13 @@ import {
 } from "../control-ui-plugin-assets.js";
 import { listControlUiPluginDescriptors } from "../control-ui-plugin-tabs.js";
 import { respondError } from "./response.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayClient, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
+
+function pluginAssetBasePath(client: GatewayClient | null) {
+  const authority = client?.internal?.openclawIdPrincipal?.authority;
+  return authority && "v" in authority ? "" : undefined;
+}
 
 export const pluginsControlUiHandlers: GatewayRequestHandlers = {
   "plugins.controlUi.report": defineValidatedGatewayHandler(
@@ -79,7 +84,7 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
     "plugins.controlUi.list",
     validatePluginsControlUiListParams,
     async ({ respond, client }) => {
-      const catalog = await listControlUiPluginCatalog();
+      const catalog = await listControlUiPluginCatalog(pluginAssetBasePath(client));
       const inlineViews = listControlUiPluginDescriptors(client?.connect.scopes ?? []).flatMap(
         (descriptor) => {
           if (descriptor.surface !== "inline") {
@@ -102,8 +107,11 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
   "plugins.controlUi.reload": defineValidatedGatewayHandler(
     "plugins.controlUi.reload",
     validatePluginsControlUiReloadParams,
-    async ({ params, respond, context }) => {
-      const catalog = await reloadControlUiPluginCatalog(params.pluginId);
+    async ({ params, respond, context, client }) => {
+      const catalog = await reloadControlUiPluginCatalog(
+        params.pluginId,
+        pluginAssetBasePath(client),
+      );
       context.broadcast("plugins.controlUi.changed", { revision: catalog.revision });
       respond(true, catalog);
     },

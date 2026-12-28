@@ -24,7 +24,7 @@ const GATEWAY_RUN_VALUE_KEYS = [
   "tailscale",
   "wsLog",
   "rawStreamPath",
-  "dangerouslyAllowSessionsAsUser",
+  "dangerouslyAllowWorkerMessagesAsUser",
 ] as const;
 
 const GATEWAY_RUN_BOOLEAN_KEYS = [

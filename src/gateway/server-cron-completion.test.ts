@@ -434,7 +434,12 @@ describe("completion announcement", () => {
                 ]),
               },
             });
-            expect(history?.delivery?.resolved).toBeUndefined();
+            expect(history?.delivery?.resolved).toMatchObject({
+              ok: true,
+              channel: "telegram",
+              to: "123",
+            });
+            expect(history?.delivery?.resolved?.accountId).toBeUndefined();
           }
         } finally {
           await cron.stopAndDrain!();
@@ -497,13 +502,17 @@ describe("completion announcement", () => {
   });
 
   it.each([
-    { kind: "script", failure: "none" },
-    { kind: "script", failure: "rejected" },
-    { kind: "script", failure: "uncertain" },
+    { kind: "script", failure: "none", accountId: undefined },
+    { kind: "script", failure: "rejected", accountId: undefined },
+    { kind: "script", failure: "uncertain", accountId: undefined },
+    { kind: "command", failure: "rejected", accountId: "work" },
   ] as const)(
     "adds the $kind result only after confirmed notification (failure=$failure)",
-    async ({ kind: payloadKind, failure }) => {
-      await withCompletionFixture("script", async (fixture) => {
+    async ({ kind: payloadKind, failure, accountId }) => {
+      await withCompletionFixture(payloadKind, async (fixture) => {
+        if (accountId) {
+          fixture.cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId } }];
+        }
         fixture.sendText.mockImplementation(async () => {
           expect(await fixture.messages(fixture.destination)).toEqual([]);
           if (failure === "uncertain") {
@@ -522,7 +531,7 @@ describe("completion announcement", () => {
           return { channel: "telegram", messageId: "notification-message" };
         });
 
-        const result = await fixture.finalize();
+        const result = await fixture.finalize({ traceResolvedFailure: payloadKind === "command" });
         if (failure === "none") {
           expect(await fixture.recordHistory(result)).toMatchObject({
             delivered: true,
@@ -541,7 +550,11 @@ describe("completion announcement", () => {
         expect(result).toMatchObject({
           deliveryAttempted: true,
           delivered: failure === "uncertain" ? undefined : failure === "none",
+          delivery: {
+            resolved: { ok: true, channel: "telegram", to: "123" },
+          },
         });
+        expect(result.delivery.resolved?.accountId).toBe(accountId);
         if (failure !== "none") {
           expect(result).toMatchObject({
             deliveryError: expect.stringContaining(

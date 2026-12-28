@@ -53,6 +53,7 @@ describe("Copilot caller-owned transcript", () => {
     const rows = transcriptMessages(manager.getEntries()).map(({ message }) => message);
     expect(rows.map((row) => row.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
     expect(rows.filter((row) => Reflect.get(row, "__openclaw")?.turnTainted === true)).toEqual([
+      rows[2],
       rows[3],
     ]);
     expect(rows[2]).not.toHaveProperty("__openclaw.resultContentSource");

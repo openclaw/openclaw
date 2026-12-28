@@ -9,7 +9,10 @@ import { toErrorObject } from "../../infra/errors.js";
 import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
 import { isPlainCommandExitFailure, spawnCommand } from "../../process/exec.js";
 import { runWithSpawnBroker } from "../../process/spawn-broker/context.js";
-import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
+import type {
+  SandboxBackendCommandResult,
+  SandboxBackendExecSpec,
+} from "./backend-handle.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./constants.js";
 import {
   buildRemoteCommand,
@@ -44,9 +47,12 @@ type RemoteShellExecParams = {
 export type RemoteShellSandboxSession = {
   runCommand(params: RemoteShellRunParams): Promise<SandboxBackendCommandResult>;
   uploadDirectory(params: RemoteShellUploadParams): Promise<void>;
-  prepareExec(
-    params: RemoteShellExecParams,
-  ): Promise<RemoteShellCommandSpec & { cleanup: () => Promise<void> }>;
+  prepareExec(params: RemoteShellExecParams): Promise<
+    RemoteShellCommandSpec & {
+      cleanup: () => Promise<void>;
+      launch?: SandboxBackendExecSpec["launch"];
+    }
+  >;
   dispose(): Promise<void>;
 };
 export type RemoteShellSessionOptions = {

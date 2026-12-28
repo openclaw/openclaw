@@ -40,10 +40,13 @@ import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
 import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
+import type { ProviderSystemPromptContribution } from "../system-prompt-contribution.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
+import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
+import { escapeCliFileReferences } from "./session-history.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
 const CLI_IMAGE_SWEEP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -52,6 +55,10 @@ const lastCliImageRootSweepMs = new Map<string, number>();
 
 export function isClaudeCliBackendId(providerId: string): boolean {
   return normalizeOptionalLowercaseString(providerId) === "claude-cli";
+}
+
+export function isBundledClaudeCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return backend.pluginId === "anthropic" && isClaudeCliBackendId(backend.id);
 }
 
 export function resolveCliRunQueueKey(params: {
@@ -88,9 +95,10 @@ export function resolveCliRunQueueKey(params: {
 }
 
 export async function buildCliAgentSystemPrompt(params: {
+  promptContribution?: ProviderSystemPromptContribution;
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
-  prepareSessionProjectGuidance?: () => Promise<string | undefined>;
+  prepareSessionProjectGuidance?: (canCreateSessions: boolean) => Promise<string | undefined>;
   workspaceDir: string;
   cwd?: string;
   config?: OpenClawConfig;
@@ -164,6 +172,7 @@ export async function buildCliAgentSystemPrompt(params: {
     },
   });
   return buildConfiguredAgentSystemPrompt({
+    promptContribution: params.promptContribution,
     config: params.config,
     prepareSessionProjectGuidance: params.prepareSessionProjectGuidance,
     preparedModelRuntime: params.preparedModelRuntime,
@@ -216,11 +225,8 @@ export function resolveSystemPromptUsage(params: {
   const when = params.backend.systemPromptWhen ?? "first";
   if (
     !systemPrompt ||
-    when === "never" ||
     (when === "first" && !params.isNewSession) ||
-    (!params.backend.systemPromptArg?.trim() &&
-      !params.backend.systemPromptFileArg?.trim() &&
-      !params.backend.systemPromptFileConfigKey?.trim())
+    !canTransportSystemPrompt(params.backend)
   ) {
     return null;
   }
@@ -420,13 +426,14 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
+    escapeFileReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
   images?: ImageContent[];
 }> {
-  let prompt = params.prompt;
+  let prompt = params.escapeFileReferences ? escapeCliFileReferences(params.prompt) : params.prompt;
   const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
   const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
   if (hydrated?.failureDescription) {
@@ -524,16 +531,17 @@ export function buildCliArgs(params: {
     }
     args.push(params.backend.resumeAtArg, params.resumeAt);
   }
-  if (params.promptArg !== undefined) {
+  const promptArg = params.promptArg ?? (args.includes("{prompt}") ? "" : undefined);
+  if (promptArg !== undefined) {
     let replacedPromptPlaceholder = false;
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === "{prompt}") {
-        args[i] = params.promptArg;
+        args[i] = promptArg;
         replacedPromptPlaceholder = true;
       }
     }
     if (!replacedPromptPlaceholder) {
-      args.push(params.promptArg);
+      args.push(promptArg);
     }
   }
   const imageArg = params.backend.imageArg;

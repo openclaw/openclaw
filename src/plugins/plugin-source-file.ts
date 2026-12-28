@@ -112,6 +112,42 @@ export const pluginSourceIdentityChangedOnlyByCtime = (
 ): boolean =>
   previous.slice(0, previous.lastIndexOf(":")) === current.slice(0, current.lastIndexOf(":"));
 
+// Linux can give two same-size writes in one clock tick identical timestamps. Only an
+// older mtime lets the next ordinary write invalidate this copy's recorded identity.
+export function pluginSourceCopyIdentity(stat: fs.BigIntStats): string | undefined {
+  return stat.nlink === 1n && (process.platform !== "linux" || stat.mtimeNs < stat.ctimeNs)
+    ? pluginSourceStatIdentity(stat)
+    : undefined;
+}
+
+function prepareCopyIdentity(fd: number) {
+  const stat = fs.fstatSync(fd, { bigint: true });
+  if (process.platform === "linux" && stat.nlink === 1n && stat.mtimeNs === stat.ctimeNs) {
+    // Only the new private copy is ours to timestamp. Separate the times before hashing
+    // so an edit in the same tick is visible without rereading every file on the host.
+    try {
+      fs.futimesSync(fd, stat.atime, (Number(stat.mtimeMs) - 1) / 1000);
+    } catch {
+      // The timestamp is optional. Keep the digest and require a full receipt read.
+      return undefined;
+    }
+    return pluginSourceCopyIdentity(fs.fstatSync(fd, { bigint: true }));
+  }
+  return pluginSourceCopyIdentity(stat);
+}
+
+function hashCopiedDescriptor(fd: number, sourceIdentity: string) {
+  const before = prepareCopyIdentity(fd);
+  const content = hashPluginSourceDescriptor(fd);
+  // A write during hashing must not pair a stale digest with the edited copy's identity.
+  const after = before && pluginSourceCopyIdentity(fs.fstatSync(fd, { bigint: true }));
+  return {
+    ...content,
+    sourceIdentity,
+    ...(after && before === after ? { capturedIdentity: after } : {}),
+  };
+}
+
 function withPluginSourceFile<T>(
   source: string,
   boundary: string,
@@ -240,10 +276,7 @@ export function copyPluginSourceFile(
             );
           }
           return hashCopiedContent
-            ? {
-                ...hashPluginSourceDescriptor(copied.fd),
-                sourceIdentity: pluginSourceStatIdentity(admitted),
-              }
+            ? hashCopiedDescriptor(copied.fd, pluginSourceStatIdentity(admitted))
             : undefined;
         }
         using copied = (options.copyFile ?? copyRootFileSync)({
@@ -259,10 +292,10 @@ export function copyPluginSourceFile(
           metrics.copiedBytes += copied.bytes;
         }
         return options.hashCopiedContent
-          ? {
-              ...hashPluginSourceDescriptor(copied.fd),
-              sourceIdentity: pluginSourceStatIdentity(admitted, copied.sourceIdentity),
-            }
+          ? hashCopiedDescriptor(
+              copied.fd,
+              pluginSourceStatIdentity(admitted, copied.sourceIdentity),
+            )
           : undefined;
       } catch (error) {
         if (

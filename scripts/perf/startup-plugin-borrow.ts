@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import type { PluginRegistry } from "../../src/plugins/registry-types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -129,8 +129,7 @@ async function measure(count: number, acquire: () => Promise<PluginRegistry>) {
     const after = process.memoryUsage();
     let sampledBytes: number | undefined;
     if (mode === "allocation") {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     }
     await nextTurn();
     await nextTurn();

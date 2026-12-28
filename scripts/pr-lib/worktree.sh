@@ -647,7 +647,7 @@ verify_pr_metadata_identity() {
 pr_meta_json() {
   local pr="$1"
   local revalidate="${2:-true}"
-  local metadata files expected_file_count actual_file_count head_before head_after_json
+  local metadata expected_file_count actual_file_count head_before head_after_json
   local repo_json repo_nwo repo_url identity_filter identity_before
   metadata=$(read_pr_view_json "$pr" "number,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,url,body,labels,assignees,changedFiles,additions,deletions,files") || return 1
   repo_json=$(printf '%s\n' "$metadata" | jq -c .baseRepository) || return 1
@@ -685,7 +685,6 @@ pr_meta_json() {
     echo "Invalid PR file metadata for #$pr: files must be an explicit array of unique valid entries consistent with changedFiles; null or missing files are unavailable." >&2
     return 1
   fi
-  files=$(printf '%s\n' "$metadata" | jq -c '.files') || return 1
 
   if [ "$revalidate" = true ]; then
     head_after_json=$(GH_REPO="$repo_url" read_pr_observation "$pr") || return 1
@@ -693,13 +692,9 @@ pr_meta_json() {
   fi
 
   if ! actual_file_count=$(
-    printf '%s\n' "$files" | jq -er '
-      def count: type == "number" and . >= 0 and . == floor;
-      if type == "array" and all(.[];
-          (.path | type == "string" and length > 0)
-          and (.additions | count) and (.deletions | count)
-          and (.changeType | type == "string" and length > 0))
-        and (map(.path) | length == (unique | length))
+    printf '%s\n' "$metadata" | jq -er '
+      .files
+      | if all(.[]; .changeType | type == "string" and length > 0)
       then length else error("invalid or duplicate file entries") end'
   ); then
     echo "Invalid paginated PR file metadata for #$pr: expected unique valid file entries." >&2
@@ -710,7 +705,7 @@ pr_meta_json() {
     return 1
   fi
 
-  printf '%s\n%s\n' "$metadata" "$files" | jq -cs '.[0] + {files: .[1]}'
+  printf '%s\n' "$metadata" | jq -c '.'
 }
 
 write_pr_meta_files() {
@@ -857,6 +852,51 @@ gc_finalized_task() (
       echo "removed worktree $selected; branches preserved"
     fi
   fi
+)
+
+# Explicit selections authorize these current refs, not a historical branch
+# incarnation inferred from its reserved name or retained ancestry.
+gc_orphan_pr_refs() (
+  local key
+  [ -z "${GIT_CONFIG+x}" ] || { echo "Orphan-ref recovery refuses inherited GIT_CONFIG." >&2; return 1; }
+  for key in GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_ATTR_SOURCE GIT_GRAFT_FILE; do
+    [ -z "${!key:-}" ] || { echo "Orphan-ref recovery refuses inherited $key." >&2; return 1; }
+  done
+  # Prove physical history without replacement refs or legacy graft files.
+  export GIT_NO_REPLACE_OBJECTS=1
+  local dry_run="$1" pr="$2" expected="$3"
+  shift 3
+  local root graft existing lock_ref="" lock_oid=""
+  local MERGE_OUTCOME_REF MERGE_OUTCOME_OID MERGE_OUTCOME_RECORD MERGE_REPO
+  local MERGE_REPO_URL MERGE_REPO_HOST MERGE_REPO_NAME MERGE_TRANSPORT MERGE_ENTRY_OBSERVATION
+  root=$(repo_root) || return 1
+  cd "$root" || return 1
+  graft=$(pr_git rev-parse --git-path info/grafts) || return 1
+  if [ -e "$graft" ] || [ -L "$graft" ]; then
+    echo "Orphan-ref recovery refuses legacy graft metadata." >&2
+    return 1
+  fi
+  if [ "$dry_run" = true ]; then
+    existing=$(pr_git for-each-ref --format='%(refname)' -- "refs/openclaw/pr-operation-locks/$pr" 2>&1) || return 1
+    [ -z "$existing" ] || { echo "Preserving orphan refs: native PR operation requires recovery or release." >&2; return 1; }
+  else
+    try_acquire_pr_operation_lock "$pr" || return 1
+    lock_ref="$PR_OPERATION_LOCK_REF"
+    lock_oid="$PR_OPERATION_LOCK_OWNER_OID"
+    trap release_pr_operation_lock EXIT
+  fi
+  merge_outcome_init "$pr" || return 1
+  [ "$MERGE_OUTCOME_OID" = "$expected" ] &&
+    printf '%s\n' "$MERGE_OUTCOME_RECORD" | jq -e '
+      .version == 1 and .accepted == true and (.phase | IN("merged","commented","complete"))
+    ' >/dev/null || { echo "Preserving orphan refs: select the exact accepted version-1 merged receipt." >&2; return 1; }
+  merge_outcome_read_remote "$pr" true || return 1
+  printf '%s\n%s\n' "$MERGE_OUTCOME_RECORD" "$MERGE_REMOTE_OBSERVATION" | jq -se '
+    .[0] as $record | .[1].pr |
+    .state == "MERGED" and .id == $record.prId and .baseRefName == $record.base and
+    .headRefOid == ($record.headDrift.mergedHead // $record.head) and .mergeCommit.oid == $record.landed
+  ' >/dev/null || { echo "Preserving orphan refs: live merged PR identity differs from the receipt." >&2; return 1; }
+  node "${BASH_SOURCE[0]%/*}/orphan-refs.mjs" "$root" "$pr" "$expected" "$dry_run" "$lock_ref" "$lock_oid" "$@"
 )
 
 gc_pr_worktrees() {

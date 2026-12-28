@@ -6,6 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createRebindableDirectoryAlias } from "../test-utils/symlink-rebind-race.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
+import { writeHostFile } from "./host-file-write.js";
 import { isHostRootEscapeError } from "./sandbox-paths.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
 import { createSandboxFsBridgeFromResolver } from "./test-helpers/host-sandbox-fs-bridge.js";
@@ -572,6 +573,41 @@ describe("applyPatch through directory aliases", () => {
 describe("apply_patch unrestricted host writes", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("publishes a new host file with its original mode and preserves it on an add collision", async () => {
+    const dir = makeDir();
+    const target = path.join(dir, "created.txt");
+    await writeHostFile(target, "original 世界\n");
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("original 世界\n");
+    if (process.platform !== "win32") {
+      expect((await fs.stat(target)).mode & 0o777).toBe(0o666 & ~process.umask());
+    }
+
+    await expect(
+      applyPatch(buildAddFilePatch(target, "replacement"), { cwd: dir, workspaceOnly: false }),
+    ).rejects.toThrow(/the file already exists/);
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("original 世界\n");
+    await expect(fs.readdir(dir)).resolves.toEqual(["created.txt"]);
+  });
+
+  it("leaves no file or staging artifact when host create authority is refused", async () => {
+    const dir = makeDir();
+    const refused = new Error("Host-create authority changed");
+    let prepared = 0;
+    await expect(
+      writeHostFile(path.join(dir, "refused.txt"), "unpublished", undefined, async () => {
+        if (++prepared === 1) {
+          return { assertCurrent: () => {} };
+        }
+        return {
+          assertCurrent() {
+            throw refused;
+          },
+        };
+      }),
+    ).rejects.toBe(refused);
+    await expect(fs.readdir(dir)).resolves.toEqual([]);
   });
 
   function failWrites(filePath: string, originalByteLength: number, phase: "prefix" | "extension") {

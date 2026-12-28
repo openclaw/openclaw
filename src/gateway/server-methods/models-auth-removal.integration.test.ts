@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { upsertAuthProfile } from "../../agents/auth-profiles.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerConfigCli } from "../../cli/config-cli.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import * as configLock from "../../config/write-lock.js";
@@ -117,8 +118,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
           apiKey: "synthetic-held-run-key",
           agentId: "main",
         });
-      const acquired = createDeferredCore();
-      const save = createDeferredCore();
+      const acquiredGate = createEnteredGate();
       const attempted = createDeferredCore();
       let performSave = false;
       let writer: Promise<void> | undefined;
@@ -130,8 +130,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
         });
         const withConfigWriteLock = configLock.withConfigWriteLock;
         writer = withConfigWriteLock(state.configPath, async () => {
-          acquired.resolve();
-          await save.promise;
+          await acquiredGate.hold();
           if (!performSave) {
             return;
           }
@@ -152,7 +151,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
             models: { providers: { [updatedProvider]: { apiKey: replacement } } },
           });
         });
-        await withTimeout(acquired.promise, 10_000, "fixture config lock");
+        await withTimeout(acquiredGate.entered, 10_000, "fixture config lock");
         const observation = vi
           .spyOn(configLock, "withConfigWriteLock")
           .mockImplementation(
@@ -167,7 +166,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
         await withTimeout(attempted.promise, 10_000, "pending removal config lock");
         observation.mockRestore();
         performSave = true;
-        save.resolve();
+        acquiredGate.release();
         await writer;
         const outcome = await logout;
         expect(outcome).toMatchObject(
@@ -359,7 +358,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
           }
         }
       } finally {
-        save.resolve();
+        acquiredGate.release();
         await writer?.catch(() => undefined);
         await logout?.catch(() => undefined);
         vi.restoreAllMocks();

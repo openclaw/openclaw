@@ -3,6 +3,7 @@ import json
 import runpy
 import subprocess
 import unittest
+import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -10,6 +11,44 @@ from unittest.mock import patch
 scan = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/ci-failure-clusters.py"))[
     "scan"
 ]
+assertions = scan.__globals__["assertions"]
+
+
+class DockerAssertionsTest(unittest.TestCase):
+    def test_both_docker_jobs_extract_the_same_failed_store_assertion(self):
+        report = {
+            "scope": "gateway",
+            "gate": {
+                "enforced": True,
+                "result": "failed",
+                "failures": [{"relativePath": "store.sqlite", "message": "schema changed"}],
+            },
+        }
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            archive.writestr(assertions.__globals__["MEMBER"], json.dumps(report))
+        artifacts = {
+            "artifacts": [{"id": 9, "expired": False, "size_in_bytes": len(data.getvalue())}]
+        }
+        for name in ("docker-seed-e2e", "docker-seed-e2e-shared"):
+            with self.subTest(name=name), patch.dict(
+                assertions.__globals__,
+                {"api": lambda route: artifacts, "get": lambda route: data.getvalue()},
+            ):
+                self.assertEqual(
+                    list(assertions({"id": 1, "run_attempt": 1}, {"name": name})),
+                    [("gateway", "store.sqlite", "schema changed")],
+                )
+
+    def test_retries_and_unrelated_jobs_do_not_read_docker_proof(self):
+        cases = [("docker-seed-e2e", 2), ("docker-seed-e2e-shared", 2), ("other-job", 1)]
+        for name, attempt in cases:
+            with self.subTest(name=name, attempt=attempt), patch.dict(
+                assertions.__globals__, {"api": lambda route: self.fail("unexpected proof read")}
+            ):
+                self.assertEqual(
+                    list(assertions({"id": 1, "run_attempt": attempt}, {"name": name})), []
+                )
 
 
 class PartialReportTest(unittest.TestCase):

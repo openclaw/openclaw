@@ -79,6 +79,30 @@ describe("edit tool", () => {
     );
   });
 
+  const notFound = /Could not find the exact text/;
+  it.each([
+    ["port = 8080\n", "port = 80 ", "port = 443", notFound],
+    ["server:\n  port = 8080\n", "server:\n  port = 80 ", "port = 443", notFound],
+    ["“foo” \n“foo” bar\n", '"foo" ', '"bar" ', /Found 2 occurrences/],
+    ["a\u00a0b\n", " ", "X", /trimmed-whitespace boundary/],
+  ])("rejects unsafe fuzzy edits in %j", async (original, oldText, newText, error) => {
+    const filePath = await createTempFile(original);
+    await expect(executeEdit(tool, filePath, [{ oldText, newText }])).rejects.toThrow(error);
+    expect(await fs.readFile(filePath)).toEqual(Buffer.from(original));
+  });
+
+  it.each([
+    ["label = “hello” world\n", 'label = "hello" ', 'label = "hi" ', 'label = "hi" world\n'],
+    ["alt_port = 8080\nport = 80\n", "port = 80 ", "port = 443", "alt_port = 8080\nport = 443\n"],
+    ["“Hello” \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi" \n“Hello”!\n'],
+    ["foo\u00a0\nfoobar\n", "foo ", "bar", "bar\nfoobar\n"],
+    ["“Hello”   \n“Hello”!\n", '"Hello" ', '"Hi" ', '"Hi"   \n“Hello”!\n'],
+    ["“Hello” ", '"Hello" ', '"Hi" ', '"Hi" '],
+    ["foo\t\n", "foo ", "bar", "bar\t\n"],
+  ])("respects fuzzy whitespace in %j", async (original, oldText, newText, expected) => {
+    await expectEdit(original, [{ oldText, newText }], expected);
+  });
+
   it("writes and reports only the requested fuzzy Unicode replacement", async () => {
     const original =
       "export const RETRY\u00A0MAX = 3; // \u518D\u8A66\u884C\uFF08\u6700\u5927\uFF13\u56DE\uFF09\uFF71\uFF72\uFF73 \u2014 \u8A2D\u5B9A\n";

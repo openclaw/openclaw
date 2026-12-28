@@ -9,7 +9,7 @@ import { LearnMoreLink } from "./settings-ui.tsx";
 
 registerRouteSubtitlesEnglish();
 
-export type HubPageHeaderTabs<T extends NavigationRouteId> = {
+type HubPageHeaderTabs<T extends NavigationRouteId> = {
   id: string;
   items: readonly { value: T; label: JSX.Element }[];
   ariaLabel: string;
@@ -18,7 +18,7 @@ export type HubPageHeaderTabs<T extends NavigationRouteId> = {
   onSelect: (tab: T) => void;
 };
 
-export type HubPageHeaderProps<T extends NavigationRouteId> = {
+type HubPageHeaderProps<T extends NavigationRouteId> = {
   active: T;
   title?: JSX.Element;
   subtitle?: JSX.Element;

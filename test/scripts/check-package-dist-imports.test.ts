@@ -100,6 +100,49 @@ describe("collectPackageDistImportErrors", () => {
 });
 
 describe("collectPackageDistImports", () => {
+  it("skips irrelevant statement trees while preserving syntax and generic callbacks", () => {
+    const literalCount = 1024;
+    const payload = `const payload = [${Array.from({ length: literalCount }, (_, index) => index).join(",")}];`;
+    const originalIsArray = Array.isArray;
+    let payloadWalks = 0;
+    const arrays = vi
+      .spyOn(Array, "isArray")
+      .mockImplementation((value: unknown): value is unknown[] => {
+        if (originalIsArray(value) && value.length === literalCount) {
+          payloadWalks++;
+        }
+        return originalIsArray(value);
+      });
+    try {
+      expect(parseImports(`${payload} require("./leaf.cjs");`, "dist/index.cjs")).toEqual([
+        { importerPath: "dist/index.cjs", importedPath: "dist/leaf.cjs", kind: "require" },
+      ]);
+      expect(payloadWalks).toBe(0);
+      expect(() => parseImports("const payload = [;", "dist/index.cjs")).toThrow(SyntaxError);
+      const calls: string[] = [];
+      collectPackageDistImports({
+        files: ["dist/index.cjs"],
+        readText: () => `${payload} load("./callback.cjs");`,
+        onLiteralCall: (specifier) => calls.push(specifier),
+      });
+      expect(calls).toEqual(["./callback.cjs"]);
+      expect(payloadWalks).toBe(1);
+    } finally {
+      arrays.mockRestore();
+    }
+  });
+
+  it("retains escaped require and URL identifiers without generic callbacks", () => {
+    expect(
+      parseImports(
+        String.raw`requ\u0069re("./leaf.cjs"); new U\u0052L("./worker.mjs", import.meta.url);`,
+      ),
+    ).toEqual([
+      { importerPath: "dist/index.js", importedPath: "dist/leaf.cjs", kind: "require" },
+      { importerPath: "dist/index.js", importedPath: "dist/worker.mjs" },
+    ]);
+  });
+
   it("retains occurrence provenance without changing packaging edges or legacy callbacks", () => {
     const statements = [
       'require("./same.mjs");',

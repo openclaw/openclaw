@@ -126,6 +126,7 @@ async function bootstrap(commandPath = ["node", "worker"]) {
       },
     },
   });
+  return error;
 }
 
 describe("private node worker bootstrap", () => {
@@ -240,4 +241,116 @@ describe("private node worker bootstrap", () => {
     writeJson(configPath, { ...config, nodeHost: { browserProxy: { enabled: "invalid" } } });
     await expect(bootstrap()).rejects.toThrow("nodeHost.browserProxy.enabled");
   });
+
+  const retiredConfig = (config: ReturnType<typeof fixture>["config"]) => ({
+    ...config,
+    gateway: { mode: "remote" },
+    agents: { defaults: { compaction: { mode: "safeguard" } } },
+    channels: { "fixture-channel": { enabled: true } },
+    plugins: {
+      ...config.plugins,
+      entries: {
+        "fixture-node": {
+          ...config.plugins.entries["fixture-node"],
+          hooks: { allowPromptInjection: false },
+        },
+      },
+    },
+  });
+
+  it.each(["worker", "run"])("saves a retired setting's repair for node %s", async (command) => {
+    const { configPath, config } = fixture();
+    writeJson(configPath, retiredConfig(config));
+    const before = readFiles(configPath);
+
+    await bootstrap(["node", command]);
+
+    const saved = readFiles(configPath);
+    const parsed = JSON.parse(saved.toString());
+    expect(parsed.plugins.entries["fixture-node"].hooks).toEqual({
+      allowPromptModification: false,
+    });
+    expect(parsed.agents?.defaults?.model).toBeUndefined();
+    expect(parsed.agents?.defaults?.compaction ?? {}).not.toHaveProperty("mode");
+    expect(getRuntimeConfig().gateway?.mode).toBe("remote");
+    expect(readFiles(`${configPath}.bak`)).toEqual(before);
+
+    resetConfigRuntimeState();
+    configGuardTestApi.resetConfigGuardStateForTests();
+    await bootstrap(["node", command]);
+    expect(readFiles(configPath)).toEqual(saved);
+  });
+
+  it.each(["worker", "run"])("reports a removed cap's warning for node %s", async (command) => {
+    const { configPath, config } = fixture();
+    writeJson(configPath, {
+      ...config,
+      gateway: { mode: "remote" },
+      channels: { "fixture-channel": { enabled: true } },
+      agents: { defaults: { contextTokens: 32000 } },
+    });
+
+    const error = await bootstrap(["node", command]);
+
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining("agents.defaults.contextTokens cannot be represented per model"),
+    );
+    const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    expect(saved.agents?.defaults).not.toHaveProperty("contextTokens");
+  });
+
+  it.each([
+    ["an unknown setting", { notASetting: true }, "notASetting"],
+    [
+      "a plugin-invalid channel setting",
+      { channels: { "fixture-channel": { enabled: true, futureOption: true } } },
+      "allowPromptInjection",
+    ],
+    [
+      "a newer version's file",
+      { meta: { lastTouchedVersion: "2099.1.1" } },
+      "allowPromptInjection",
+    ],
+    ["a Gateway's own config", { gateway: { mode: "local" } }, "allowPromptInjection"],
+    ["a read-only config", {}, "allowPromptInjection"],
+    ["a malformed file", null, "JSON5 parse failed"],
+  ])("leaves %s unchanged and reports it", async (name, change, problem) => {
+    const { configPath, config } = fixture();
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", name === "a read-only config" ? "1" : "");
+    if (change === null) {
+      fs.writeFileSync(configPath, "{ broken");
+    } else {
+      writeJson(configPath, { ...retiredConfig(config), ...change });
+    }
+    const before = readFiles(configPath);
+
+    for (const command of ["worker", "run"]) {
+      await expect(bootstrap(["node", command])).rejects.toThrow(problem);
+    }
+    expect(readFiles(configPath)).toEqual(before);
+    expect(fs.existsSync(`${configPath}.bak`)).toBe(false);
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "leaves a single-file mount and its backups unchanged",
+    async () => {
+      const { configPath, config } = fixture();
+      writeJson(configPath, retiredConfig(config));
+      fs.writeFileSync(`${configPath}.bak`, "prior-backup");
+      const before = readFiles(configPath, `${configPath}.bak`);
+      const read = fs.readFileSync;
+      vi.spyOn(fs, "readFileSync").mockImplementation(
+        (...args: Parameters<typeof fs.readFileSync>) =>
+          args[0] === "/proc/self/mountinfo"
+            ? `1 0 0:1 / ${configPath} rw - ext4 /dev/synthetic rw\n`
+            : read(...args),
+      );
+
+      for (const command of ["worker", "run"]) {
+        await expect(bootstrap(["node", command])).rejects.toThrow("allowPromptInjection");
+      }
+      expect(readFiles(configPath, `${configPath}.bak`)).toEqual(before);
+      expect(fs.existsSync(`${configPath}.bak.1`)).toBe(false);
+    },
+  );
 });

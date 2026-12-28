@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { finished } from "node:stream/promises";
 import { resolveStateDir } from "../../../config/state-dir.js";
+import { hasErrnoCode } from "../../../infra/errno.js";
+import { LOOSE_EXEC_OUTPUT, OUTPUT_FOLDER } from "../../../shared/saved-output-expiry.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.types.js";
 import { getSandboxInputStager } from "../../sandbox/input-staging.js";
 
@@ -12,13 +14,17 @@ export type SpillOwner = { agentId: string; sessionId: string };
 
 const durableLogRoot = () => join(resolveStateDir(), "processes");
 
-function resolveSpillDir(owner: SpillOwner, parent?: string): string {
-  const id = createHash("sha256")
+export const spillRootName = () =>
+  `openclaw-tool-output${typeof process.getuid === "function" ? `-${process.getuid()}` : ""}`;
+
+export const spillFolderName = (owner: SpillOwner) =>
+  createHash("sha256")
     .update(JSON.stringify([owner.agentId, owner.sessionId]))
     .digest("hex")
     .slice(0, 32);
-  const user = typeof process.getuid === "function" ? `-${process.getuid()}` : "";
-  return join(parent ?? join(tmpdir(), `openclaw-tool-output${user}`), id);
+
+function resolveSpillDir(owner: SpillOwner, parent?: string): string {
+  return join(parent ?? join(tmpdir(), spillRootName()), spillFolderName(owner));
 }
 
 async function assertPrivateDir(path: string): Promise<void> {
@@ -47,6 +53,34 @@ export async function ensureDurableLogDir(owner?: SpillOwner): Promise<string> {
   }
   await mkdir(root, { recursive: true, mode: 0o700 });
   return root;
+}
+
+export function savedOutputExpiredMessage(file: string): string | undefined {
+  const dir = dirname(file);
+  const name = basename(file);
+  const expires =
+    dir === tmpdir()
+      ? LOOSE_EXEC_OUTPUT.test(name)
+      : dirname(dir) === join(tmpdir(), spillRootName()) &&
+        OUTPUT_FOLDER.test(basename(dir)) &&
+        /^[a-z-]+-[0-9a-f]{16}\.log$/.test(name);
+  return expires
+    ? `Saved output expired or missing: ${file}. OpenClaw removes saved output after 30 days without activity in the chat, so it has most likely expired. If you still need it and the step that produced it is safe to repeat, run that step again.`
+    : undefined;
+}
+
+export async function readOwnSpillExpiry(
+  owner: SpillOwner,
+  filePath: string,
+): Promise<string | undefined> {
+  if (dirname(filePath) !== resolveSpillDir(owner)) {
+    return undefined;
+  }
+  return lstat(filePath).then(
+    () => undefined,
+    (error: unknown) =>
+      hasErrnoCode(error, "ENOENT") ? savedOutputExpiredMessage(filePath) : undefined,
+  );
 }
 
 export async function removeSpillFiles(owner: SpillOwner): Promise<void> {

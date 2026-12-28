@@ -117,25 +117,44 @@ describe("Doctor installation replacement diagnostics", () => {
     },
   );
 
-  it.each(["normal", "lint"])(
-    "reports unavailable history after cancellation without losing %s health results",
-    async (mode) => {
+  it.each([
+    { mode: "normal", profile: "work", cli: "openclaw --profile work" },
+    { mode: "lint", profile: "default", cli: "openclaw --profile default" },
+    { mode: "lint", profile: undefined, cli: "openclaw" },
+  ])(
+    "reports unavailable history with profile $profile without losing $mode health results",
+    async ({ mode, profile, cli }) => {
+      vi.stubEnv("OPENCLAW_PROFILE", mode === "normal" ? profile : "ambient");
+      const env = { ...process.env, OPENCLAW_PROFILE: profile };
+      const reported: HealthFinding[] = [];
       const scope = new AsyncWorkScope();
       const pending = scope.run(() =>
         mode === "lint"
-          ? collectGatewayHealthFindings({ cfg: {}, env: process.env })
-          : checkGatewayHealth({ cfg: {}, runtime }),
+          ? collectGatewayHealthFindings({ cfg: {}, env })
+          : checkGatewayHealth({
+              cfg: {},
+              runtime,
+              onFinding: (finding) => reported.push(finding),
+            }),
       );
       scope.beginClose(new Error("History inspection deadline"));
       try {
         const result = await pending;
+        expect(mode === "lint" ? result : reported).toContainEqual(
+          expect.objectContaining({
+            message: `${mode === "normal" ? "Gateway crashes: " : ""}Gateway crash history unavailable: History inspection deadline`,
+            fixHint: `Inspect \`${cli} gateway status --deep\` using the same profile and account.`,
+          }),
+        );
         const message =
           "Previous installation replacement unavailable: History inspection deadline";
         if (mode === "lint") {
           expect(result).toContainEqual(expect.objectContaining({ severity: "warning", message }));
         } else {
           expect(result).toMatchObject({ healthOk: true });
-          expect(mocks.note).toHaveBeenCalledWith(message, historyTitle);
+          expect(reported).toContainEqual(
+            expect.objectContaining({ message: `${historyTitle}: ${message}` }),
+          );
         }
       } finally {
         await scope.drain();

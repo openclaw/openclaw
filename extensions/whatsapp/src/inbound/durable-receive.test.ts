@@ -152,6 +152,44 @@ describe("WhatsApp durable receive", () => {
     }
     expect(dispatched).toEqual(ids);
   });
+  it("restores an edited quote without replaying ambient history", async () => {
+    const snapshot = {
+      entries: [],
+      replyTarget: { messageId: "note", senderIds: ["111@s.whatsapp.net"], body: "Friday" },
+    };
+    let abandon: (() => void | Promise<void>) | undefined;
+    const active = monitor(async (_inbound, lifecycle) => {
+      await lifecycle.groupHistory!.capture("group", snapshot);
+      abandon = lifecycle.onAbandoned;
+      return { kind: "deferred" };
+    });
+    await active.admit({
+      message: { ...message("ask"), key: { remoteJid: "123@g.us", id: "ask" } },
+      receivedAt: Date.now(),
+    });
+    await active.waitForIdle();
+    expect((await queue.listClaims())[0]?.metadata?.groupHistory?.group).toEqual(snapshot);
+    expect(abandon).toBeDefined();
+    await abandon!();
+    await active.stop();
+    currentTime = Date.now() + 10_000;
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(currentTime);
+    queue = createQueue();
+    const recovered: unknown[] = [];
+    const replay = monitor(async (_inbound, lifecycle) => {
+      recovered.push(lifecycle.groupHistory!.read("group"));
+      await lifecycle.onAdopted();
+      return { kind: "completed" };
+    });
+    try {
+      await replay.waitForIdle();
+      expect(recovered).toEqual([snapshot]);
+      expect(await queue.listClaims()).toEqual([]);
+    } finally {
+      await replay.stop();
+    }
+  });
   it("orders debounced messages before adopting claims and marking read", async () => {
     const bodies: string[] = [];
     const markRead = vi.fn(async () => {});

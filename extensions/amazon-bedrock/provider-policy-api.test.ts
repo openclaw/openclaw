@@ -79,6 +79,68 @@ describe("amazon-bedrock provider-policy-api", () => {
     expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
+  const ergo = "amazon.ergo-1.0";
+  const ergoClass = "openclaw:amazon-bedrock-ergo";
+  const route = {
+    provider: "amazon-bedrock",
+    modelId: `us.${ergo}`,
+    agentRuntime: "openclaw",
+    api: "bedrock-converse-stream",
+    modelProfileDefaultThinkingLevel: "high",
+    reasoning: true,
+  } as const;
+
+  it.each([
+    { modelId: ergo },
+    { modelId: `global.${ergo}` },
+    { modelId: route.modelId },
+    { modelId: `amazon-bedrock/us.${ergo}` },
+    { modelId: `arn:aws:bedrock:us-east-1::foundation-model/${ergo}` },
+    { modelId: "deployment", catalogCanonicalModelId: ergo },
+  ])("recognizes $modelId without replacing other classes", (identity) => {
+    const ctx = { ...cacheRoute, ...identity };
+    const classes = [...cacheRoute.classes, ergoClass];
+    expect(resolveModelProfileClasses(ctx)).toEqual(classes);
+    expect(resolveModelProfileClasses({ ...ctx, classes })).toEqual(classes);
+    const params =
+      "catalogCanonicalModelId" in identity
+        ? { canonicalModelId: identity.catalogCanonicalModelId }
+        : undefined;
+    expect(resolveThinkingProfile({ ...route, modelId: identity.modelId, params })).toMatchObject({
+      defaultLevel: "medium",
+      requestedDefaultLevel: "high",
+      preserveWhenCatalogReasoningFalse: true,
+    });
+  });
+
+  it.each([
+    { modelId: "eu.amazon.ergo-1.0" },
+    { modelId: "amazon.ergo-1.0-preview" },
+    { modelId: "deployment" },
+    { catalogCanonicalModelId: "amazon.nova-micro-v1:0" },
+    { catalogCanonicalModelId: "" },
+    { provider: "other" },
+    { runtime: "native" },
+    { classes: ["openclaw:gpt-5-prompt"] },
+  ])("does not attach Ergo to a conflicting route %j", (change) => {
+    expect(
+      resolveModelProfileClasses({ ...cacheRoute, modelId: route.modelId, ...change }),
+    ).toBeUndefined();
+  });
+
+  it.each([
+    { api: "openai-completions" },
+    { agentRuntime: "native" },
+    { params: { canonicalModelId: "amazon.nova-micro-v1:0" } },
+    { thinkingLevelMap: { high: null } },
+    { modelProfileDefaultThinkingLevel: "off" as const },
+    { modelProfileDefaultThinkingLevel: "minimal" as const },
+  ])("preserves native omission for an ineligible request %j", (change) => {
+    const policy = resolveThinkingProfile({ ...route, ...change });
+    expect(policy?.defaultLevel).toBe("medium");
+    expect(policy).not.toHaveProperty("requestedDefaultLevel");
+  });
+
   it("offers Bedrock Claude Sonnet 4.6 its native max effort", () => {
     const profile = resolveThinkingProfile({
       provider: "amazon-bedrock",

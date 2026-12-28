@@ -5,6 +5,7 @@ import {
 } from "./chrome-mcp.snapshot.js";
 import type { ChromeMcpSnapshotNode } from "./chrome-mcp.snapshot.js";
 import { finalizeRoleSnapshot } from "./pw-role-snapshot.js";
+import { SensitiveSnapshotValues } from "./sensitive-field-values.js";
 import { appendSnapshotUrls } from "./snapshot-urls.js";
 
 const snapshot = {
@@ -109,9 +110,11 @@ describe("chrome MCP snapshot conversion", () => {
   it("applies the final cap after URL expansion", () => {
     const built = buildAiSnapshotFromChromeMcpSnapshot({ root: snapshot });
     const result = finalizeRoleSnapshot({
-      snapshot: appendSnapshotUrls(built.snapshot, [
-        { text: "Docs", url: "https://docs.openclaw.ai/" },
-      ]),
+      snapshot: appendSnapshotUrls(
+        built.snapshot,
+        [{ text: "Docs", url: "https://docs.openclaw.ai/" }],
+        new SensitiveSnapshotValues(),
+      ),
       refs: built.refs,
       maxChars: built.snapshot.length,
     });

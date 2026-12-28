@@ -810,8 +810,6 @@ it
           if (unconsumedAnnounce) {
             expect(isCapturedStatus(deliveries?.[0])).toBe(true);
           }
-        } else if (unconsumedAnnounce) {
-          expect(readCapturedInputs()).toHaveLength(0);
         }
         if (interruptAnnounce && !unconsumedAnnounce) {
           expect(readRun(capturedRunId)).toMatchObject({

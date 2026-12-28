@@ -32,6 +32,7 @@ import type { ReplyTurnParticipants } from "../../sessions/session-controller.co
 import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AsyncContext } from "../../shared/async-context.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   getAdmittedRunDelegatedAuthority,
@@ -71,7 +72,7 @@ type GatewayToolCallerIdentity = {
   runtimePolicySessionKey?: string;
   userTurnEntryId?: string | (() => string | undefined);
   requesterOrigin?: RequesterOrigin;
-  sessionEventToolsAllow?: readonly string[];
+  sessionEventToolsAllow?: ToolGrant<readonly string[]>;
   sessionEventToolsAllowSessionScoped?: true;
   sessionEventToolsAllowHostPrepared?: true;
   sessionEventSteerEligible?: true | (() => boolean);

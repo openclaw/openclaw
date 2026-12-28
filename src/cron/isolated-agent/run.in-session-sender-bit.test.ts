@@ -5,6 +5,7 @@ import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { ToolAuthorizationError, ToolInputError } from "../../agents/tool-input-error.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -26,6 +27,7 @@ import {
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -242,19 +244,13 @@ async function observeRun(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       trigger: params.trigger,
       jobId: params.jobId,
       senderIsOwner: params.senderIsOwner,
       pluginExecutionAuthority: authority,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     const received = expectDefined(factoryCalls.at(-1), "tool factory call");
     const receivedAuthority = received.pluginExecutionAuthority as typeof authority;

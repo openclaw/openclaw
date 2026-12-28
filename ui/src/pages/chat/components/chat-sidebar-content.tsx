@@ -25,7 +25,7 @@ import { McpAppPanel } from "../../../components/solid/mcp-app-panel.tsx";
 import "../../../components/tooltip.ts";
 import { createTextOverflow } from "../../../components/solid/text-overflow.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import {
   resolveCanvasIframeUrl,
@@ -60,7 +60,7 @@ import { SessionDiffPanel } from "./session-diff-panel.tsx";
 
 registerEnglishCatalog(registerChatMediaEnglish);
 
-registerEnglishCatalog(registerFilePreviewEnglish);
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function buildRawContent(
   content: ChatDetailPanelContent | null | undefined,
@@ -403,7 +403,8 @@ export function SidebarPanel(props: SidebarPanelProps) {
                       !props.content.src &&
                       !props.content.resolveSource &&
                       (props.content.download ||
-                        !selectAssetPreview(props.content, "file-download")))) &&
+                        (props.content.attachmentKind !== "audio" &&
+                          !selectAssetPreview(props.content, "file-download"))))) &&
                   props.content.file
                     ? props.content.file
                     : undefined

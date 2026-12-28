@@ -25,11 +25,24 @@ final class MacNodeOpenClawIDSelectionStore {
               let hostname = fields["hostname"], !hostname.isEmpty,
               let rawID = fields["enrollmentID"], let enrollmentID = UUID(uuidString: rawID)
         else { throw LoadError.invalidSelection }
+        let clawID = fields["clawID"]
+        let origin = fields["discoveryOrigin"]
+        let discoveryOrigin: URL?
+        if clawID != nil || origin != nil {
+            guard let clawID, !clawID.isEmpty, let origin,
+                  let validated = try? OpenClawIDNodeEnrollmentLink.discoveryOrigin(origin)
+            else { throw LoadError.invalidSelection }
+            discoveryOrigin = validated
+        } else {
+            discoveryOrigin = nil
+        }
         return MacNodeOpenClawIDTarget(
             hostname: hostname,
             enrollmentID: enrollmentID,
             databaseURL: self.databaseURL,
-            identityStore: OpenClawIDNodeIdentityKeychainStore(enrollmentID: enrollmentID))
+            identityStore: OpenClawIDNodeIdentityKeychainStore(enrollmentID: enrollmentID),
+            clawID: clawID,
+            discoveryOrigin: discoveryOrigin)
     }
 
     func save(_ target: MacNodeOpenClawIDTarget?) {
@@ -37,9 +50,9 @@ final class MacNodeOpenClawIDSelectionStore {
             self.defaults.removeObject(forKey: self.key)
             return
         }
-        self.defaults.set([
-            "hostname": target.hostname,
-            "enrollmentID": target.enrollmentID.uuidString,
-        ], forKey: self.key)
+        var fields = ["hostname": target.hostname, "enrollmentID": target.enrollmentID.uuidString]
+        fields["clawID"] = target.clawID
+        fields["discoveryOrigin"] = target.discoveryOrigin?.absoluteString
+        self.defaults.set(fields, forKey: self.key)
     }
 }

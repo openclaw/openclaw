@@ -114,7 +114,7 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}settings/agents`);
       await page
         .getByRole("button", {
-          name: "Agent defaults Defaults every agent inherits unless overridden.",
+          name: "Agent defaults",
         })
         .click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/ai-agents");

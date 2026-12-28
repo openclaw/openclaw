@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { sql } from "kysely";
-import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
 import {
   encodeSessionArchiveContent,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
@@ -32,10 +31,7 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { removeCanonicalValidationFromHistoricalAgentFixture } from "../state/openclaw-agent-db.test-support.js";
 import { seedOpenClawAgentSchemaV21 } from "../state/openclaw-agent-schema-v21.test-support.js";
-import {
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "./node-sqlite.js";
 import { admitSqliteSchema } from "./sqlite-schema-facts.js";
@@ -260,10 +256,4 @@ export function writeArchive(filePath: string, events: FixtureEvent[], compresse
     throw new Error("test runtime does not support zstd");
   }
   fs.writeFileSync(filePath, encoded?.bytes ?? content);
-}
-
-export function cleanupMediaPersistenceFixtures(tempDirs: string[]): void {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
-  cleanupTempDirs(tempDirs);
 }

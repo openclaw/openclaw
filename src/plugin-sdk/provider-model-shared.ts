@@ -227,12 +227,12 @@ export {
 export {
   GPT5_BEHAVIOR_CONTRACT,
   GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
-  isGpt5ModelId,
   normalizeGpt5PromptOverlayMode,
   resolveGpt5PromptOverlayMode,
   resolveGpt5SystemPromptContribution,
   type Gpt5PromptOverlayMode,
 } from "../agents/gpt5-prompt-overlay.js";
+export { isGpt5ModelId } from "../agents/model-selection-profile-classes.js";
 export { resolveProviderEndpoint } from "../agents/provider-attribution.js";
 export {
   applyModelCompatPatch,

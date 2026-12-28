@@ -14,7 +14,7 @@ import type { RelayToExtensionMessage } from "./relay-protocol.js";
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 // mock-isolation: Observe relay warnings without changing process-wide log settings.
-vi.mock("openclaw/plugin-sdk/logging-core", () => ({
+vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
   createSubsystemLogger: () => ({ child: () => ({ warn, info: vi.fn(), debug: vi.fn() }) }),
 }));
 

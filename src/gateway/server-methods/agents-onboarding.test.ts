@@ -208,7 +208,7 @@ it("dispatches the four-role onboarding question without tools", async () => {
   expect(waitForAgentJob).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
 });
-it("starts one Template greeting without tools and waits for its settlement", async () => {
+it("waits for a fresh tool-free greeting on each import of the same Template agent", async () => {
   const release = vi.fn();
   const options = invocation();
   options.sessionMutationAuthorization = {
@@ -232,11 +232,16 @@ it("starts one Template greeting without tools and waits for its settlement", as
     deferWorkspaceBootstrap: true,
   });
   expect(waitForAgentJob).toHaveBeenCalledWith({
-    runId: "agents.create:scout:template-greeting",
+    runId: request.params.idempotencyKey,
     source: "chat",
     timeoutMs: 120_000,
   });
   expect(release).toHaveBeenCalledOnce();
+
+  await startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template");
+  expect(sendInternalChat.mock.calls[1]![0].params.idempotencyKey).not.toBe(
+    request.params.idempotencyKey,
+  );
 });
 
 it("runs a chat-based Template opening hidden, under the agent's own tool policy", async () => {

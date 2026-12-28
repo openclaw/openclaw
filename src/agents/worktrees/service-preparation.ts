@@ -6,6 +6,7 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { resolveIdentityPathViaExistingAncestor } from "../../infra/path-existence.js";
 import { ProjectCheckoutBusyError } from "../../projects/project-checkout.js";
+import { formatRunFailurePresentationText } from "../../shared/run-failure-notice.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createCrustaceanSlug } from "../session-slug.js";
 import {
@@ -24,13 +25,7 @@ import {
   WorktreeRepositoryError,
   WorktreeSlotLimitError,
 } from "./errors.js";
-import {
-  commandError,
-  readGitWorktreePathInventory,
-  worktreePathExists,
-  requireGit,
-  runGit,
-} from "./git.js";
+import { commandError, readGitWorktreePathInventory, worktreePathExists, runGit } from "./git.js";
 import { appendWorktreeIdSuffix, validateName } from "./name.js";
 import {
   admitWorktreeCreation,
@@ -53,6 +48,7 @@ import {
   readLiveRegistryWorktreeByOwner,
 } from "./registry-read.js";
 import { updateRegistryWorktree } from "./registry.js";
+import { WorktreeMetadataUnavailableError } from "./repository-errors.js";
 import {
   resolveRegisteredRepository,
   resolveRepository,
@@ -65,6 +61,7 @@ import {
   withWorktreeRunEnd,
 } from "./run-end-lifecycle.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
+import { worktreeSourceFailures } from "./source-inspection-failures.js";
 import { resolveManagedWorktreeRoot } from "./storage-root.js";
 import type {
   CreateManagedWorktreeParams,
@@ -94,13 +91,24 @@ export async function prepareWorktreeRepository(
 }
 
 export async function readWorktreeGitInventory(repoRoot: string, suppliedName?: string) {
-  const [branches, worktrees] = await Promise.all([
-    requireGit(repoRoot, ["for-each-ref", "--format=%(refname)", "refs/heads/openclaw/"]),
-    suppliedName === undefined ? readGitWorktreePathInventory(repoRoot) : undefined,
-  ]);
+  const checkedBranches = new Map<string, boolean>();
+  const paths =
+    suppliedName === undefined ? await readGitWorktreePathInventory(repoRoot) : undefined;
   return {
-    branches: new Set(branches.split("\n")),
-    paths: worktrees,
+    hasBranch: async (ref: string): Promise<boolean> => {
+      const cached = checkedBranches.get(ref);
+      if (cached !== undefined) {
+        return cached;
+      }
+      const result = await runGit(repoRoot, ["show-ref", "--verify", "--quiet", ref]);
+      if (result.code !== 0 && result.code !== 1) {
+        throw commandError("git show-ref", result);
+      }
+      const exists = result.code === 0;
+      checkedBranches.set(ref, exists);
+      return exists;
+    },
+    paths,
   };
 }
 
@@ -109,6 +117,7 @@ export async function prepareWorktreeDestination(params: {
   configuredRoot?: string;
   repository: ResolvedRepository;
   gitInventory: Awaited<ReturnType<typeof readWorktreeGitInventory>>;
+  pendingSlots?: Awaited<ReturnType<typeof readPendingWorktrees>>;
   suppliedName?: string;
   suggestedName: string;
   worktreeId: string;
@@ -127,6 +136,7 @@ export async function prepareWorktreeDestination(params: {
     params.suggestedName,
     params.worktreeId,
     params.suppliedName,
+    params.pendingSlots,
   );
   return { root, name, worktreePath: path.join(root, name), branch: `openclaw/${name}` };
 }
@@ -315,8 +325,8 @@ export async function withWorktreeSources<T>(
         { signal: params.signal, assertCurrent: params.commitGuard },
       );
       if (!source.complete) {
-        throw new Error(
-          "Managed worktree source Git storage cannot be inspected safely. Repair its Git metadata before retrying.",
+        throw new WorktreeMetadataUnavailableError(
+          formatRunFailurePresentationText(worktreeSourceFailures.unavailableMetadata),
         );
       }
       const ancestors = prepareWorktreeSourcePaths(context, source.ownedPaths);
@@ -453,9 +463,10 @@ async function resolveWorktreeName(
   suggestedName: string,
   worktreeId: string,
   suppliedName?: string,
+  pendingSlots?: Awaited<ReturnType<typeof readPendingWorktrees>>,
 ): Promise<string> {
   if (suppliedName !== undefined) {
-    if (gitInventory.branches.has(`refs/heads/openclaw/${suppliedName}`)) {
+    if (await gitInventory.hasBranch(`refs/heads/openclaw/${suppliedName}`)) {
       throw new Error(
         `branch already exists: openclaw/${suppliedName}. Choose an unused worktree name or omit the name to generate one.`,
       );
@@ -463,19 +474,33 @@ async function resolveWorktreeName(
     return suppliedName;
   }
   validateName(suggestedName);
+  const slots = pendingSlots ?? (await readPendingWorktrees(env));
+  const records = await readRegistryWorktrees(env);
+  const usedNames = new Set<string>();
+  for (const record of records) {
+    if (record.repoFingerprint === fingerprint) {
+      usedNames.add(record.name);
+    }
+  }
+  for (const { record } of slots) {
+    if (record.repoFingerprint === fingerprint) {
+      usedNames.add(record.name);
+    }
+  }
   for (let ordinal = 1; ordinal <= 1_000; ordinal += 1) {
     const candidate = appendWorktreeIdSuffix(suggestedName, worktreeId, ordinal);
+    if (usedNames.has(candidate)) {
+      continue;
+    }
     const worktreePath = path.join(root, candidate);
-    const registered = await findWorktreeByName(env, fingerprint, candidate);
-    if (
-      !registered &&
-      !(await readPendingWorktrees(env)).some(
-        ({ record }) => record.repoFingerprint === fingerprint && record.name === candidate,
-      ) &&
-      !(await worktreePathExists(worktreePath)) &&
-      !gitInventory.branches.has(`refs/heads/openclaw/${candidate}`) &&
-      !gitInventory.paths?.has(path.resolve(worktreePath))
-    ) {
+    if (gitInventory.paths?.has(path.resolve(worktreePath))) {
+      continue;
+    }
+    const [pathExists, branchExists] = await Promise.all([
+      worktreePathExists(worktreePath),
+      gitInventory.hasBranch(`refs/heads/openclaw/${candidate}`),
+    ]);
+    if (!pathExists && !branchExists) {
       return candidate;
     }
   }

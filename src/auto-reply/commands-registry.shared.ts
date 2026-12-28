@@ -1,3 +1,4 @@
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { formatFastModeAutoLabel, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
 import { COMMAND_ARG_FORMATTERS } from "./commands-args.js";
 import type {
@@ -27,7 +28,14 @@ const BROWSER_SAFE_THINKING_LEVELS: ThinkLevel[] = [
 export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   const args = rawArgs.trim();
   const normalized = args.toLowerCase();
-  return ["default", "list", "status"].includes(normalized) || /\s/u.test(args);
+  return (
+    ["default", "list", "status"].includes(normalized) ||
+    /\s/u.test(args) ||
+    args.startsWith("@") ||
+    args.endsWith("@") ||
+    args.includes('@"') ||
+    Boolean(splitTrailingAuthProfile(args).profile)
+  );
 }
 
 export function canRunWithoutModel(policy: ChatCommandDefinition["modelIndependent"], args = "") {
@@ -132,16 +140,17 @@ export function buildBuiltinChatCommands(
       activeRunSafe: true,
       modelIndependent: "always",
     }),
-    defineBuiltinCommand("commands", "List all slash commands.", "status", "power", {
+    defineBuiltinCommand("commands", "List or search all commands.", "status", "power", {
       activeRunSafe: true,
-      modelIndependent: "no-args",
+      modelIndependent: "always",
+      ...freeformArgs("search", "Words to search for", { required: false }),
     }),
     defineBuiltinCommand("tools", "List available runtime tools.", "status", "standard", {
       activeRunSafe: true,
       modelIndependent: "always",
       ...choiceMenu("mode", "compact or verbose", ["compact", "verbose"]),
     }),
-    defineBuiltinCommand("skill", "Run a skill by name.", "tools", "standard", {
+    defineBuiltinCommand("skill", "List or run skills.", "tools", "standard", {
       modelIndependent: "no-args",
       args: [
         defineCommandArgument("name", "Skill name", { required: true }),
@@ -544,13 +553,14 @@ export function buildBuiltinChatCommands(
       ...choiceMenu(
         "mode",
         "on, off, ultrafast, auto, default, or status",
-        ({ cfg, provider, model }) => [
+        ({ cfg, provider, model, fastAutoOnSeconds }) => [
           "on",
           "off",
           {
             value: "auto",
             label: formatFastModeAutoLabel({
-              fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
+              fastAutoOnSeconds:
+                fastAutoOnSeconds ?? resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
             }),
           },
           "default",

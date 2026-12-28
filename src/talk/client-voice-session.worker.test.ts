@@ -3,16 +3,12 @@ import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   observeSqliteReadSql,
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
-import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptMessageEvents } from "../config/sessions/session-accessor.sqlite-active-events.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -176,7 +172,7 @@ describe("client voice session worker contract", () => {
       let voiceSessionId = operation === "consult" ? await createVoice() : undefined;
       const sourceError = new Error("synthetic voice source release failure");
       const writerError = new Error("synthetic voice writer release failure");
-      const releaseEntered = createDeferred();
+      const releaseEntered = createTestCheckpoint();
       const releaseSource = createDeferred();
       const released: string[] = [];
       const sourceRequester = requester(async () => ({
@@ -227,14 +223,7 @@ describe("client voice session worker contract", () => {
         },
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            releaseEntered.promise,
-            work,
-            "Voice operation skipped its source cleanup",
-          ),
-          signal,
-        );
+        await releaseEntered.waitBefore(work, "Voice operation skipped its source cleanup", signal);
         expect(settled).toBe(false);
         releaseSource.resolve();
         expect(await outcome).toEqual({ ok: true });
@@ -352,9 +341,9 @@ describe("client voice session worker contract", () => {
   it("keeps a preparing resume ahead of later stale recovery", async ({ signal }) => {
     const voiceSessionId = await createVoice({ now: 1 });
     const now = 6 * 60 * 60_000 + 2;
-    const preparing = createDeferred();
+    const preparing = createTestCheckpoint();
     const release = createDeferred();
-    const closeQueued = createDeferred();
+    const closeQueued = createTestCheckpoint();
     // oxlint-disable-next-line typescript/unbound-method -- Called with the original registry receiver.
     const close = VoiceTranscriptOperationRegistry.prototype.close;
     const observer = vi
@@ -381,23 +370,9 @@ describe("client voice session worker contract", () => {
     );
     let recovery: Promise<number> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          preparing.promise,
-          resumed,
-          "Resume skipped authority preparation",
-        ),
-        signal,
-      );
+      await preparing.waitBefore(resumed, "Resume skipped authority preparation", signal);
       recovery = closeStaleClientVoiceSessions({ agentId: target.agentId, config: {}, now });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          closeQueued.promise,
-          recovery,
-          "Recovery skipped its stale close",
-        ),
-        signal,
-      );
+      await closeQueued.waitBefore(recovery, "Recovery skipped its stale close", signal);
       release.resolve();
       expect(await resumeResult).toEqual({ value: voiceSessionId });
       expect(await recovery).toBe(0);
@@ -421,7 +396,7 @@ describe("client voice session worker contract", () => {
     async ({ revoked, retained }) => {
       await seedSession("agent:main:main");
       const sdkTarget = { agentId: "cold-sdk", sessionKey: "agent:cold-sdk:main" };
-      const checked = createDeferred();
+      const checked = createTestCheckpoint();
       const { blocked, release } = await holdWorker(sdkTarget);
       let allowed = true;
       const writer = retained ? captureClientVoiceSessionWriter(sdkTarget) : undefined;
@@ -444,11 +419,7 @@ describe("client voice session worker contract", () => {
       try {
         allowed = !revoked;
         release();
-        await awaitGateBeforeSettlement(
-          checked.promise,
-          creating,
-          "Voice creation settled without checking SDK authority",
-        );
+        await checked.waitBefore(creating, "Voice creation settled without checking SDK authority");
         await blocked;
         await completed;
         expect(existsSync(resolveOpenClawAgentSqlitePath(sdkTarget))).toBe(!revoked);

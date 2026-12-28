@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpRuntimeError, type OpenClawPluginApi } from "../runtime-api.js";
 import { createAcpNativeSessionControls } from "./harness.js";
 import { createAcpxNativeSessionCommand, type AcpxSessionAgent } from "./native-session-command.js";
-import { createLazyAcpRuntimeProxy } from "./runtime-proxy.js";
 
 vi.mock("acpx/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("acpx/runtime")>()),
@@ -105,10 +104,6 @@ describe("/acpx agent sessions", () => {
   it("lists the bound agent's sessions with resume hints", async () => {
     const { controls, run } = await setup();
     const lastPage = await controls.list(chat, AbortSignal.timeout(1000));
-    const runtime = createLazyAcpRuntimeProxy(async () => {
-      throw new Error("Unexpected runtime operation");
-    });
-    vi.spyOn(runtime, "findSession").mockResolvedValue(undefined);
     const nativeControls = createAcpNativeSessionControls({
       agent: "antigravity",
       label: "Google Antigravity",
@@ -117,12 +112,15 @@ describe("/acpx agent sessions", () => {
         pluginConfig: { agents: { antigravity: { command: process.execPath } } },
         runtime: createPluginRuntimeMock(),
       }),
-      getRuntime: async () => runtime,
+      getRuntime: async () => {
+        throw new Error("Unexpected runtime operation");
+      },
     });
     controls.list.mockImplementation((...args) => nativeControls.list(...args));
     let deadline: AbortSignal | undefined;
     const cursors = [undefined, "older", "oldest"].values();
-    vi.mocked(listAgentSessions).mockImplementation(async ({ cursor, signal }) => {
+    vi.mocked(listAgentSessions).mockImplementation(async ({ cursor, signal, cwd }) => {
+      expect(cwd).toBe(chat.cwd);
       expect(cursor).toBe(cursors.next().value);
       expect(signal).toBeInstanceOf(AbortSignal);
       expect(signal).toBe(controls.list.mock.lastCall?.[1]);

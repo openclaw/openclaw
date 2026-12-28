@@ -33,7 +33,10 @@ import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
-import { prepareCronStreamMutationAdmission } from "./config-mutation.js";
+import {
+  createCronStandingGrantAdmission,
+  prepareCronStreamMutationAdmission,
+} from "./config-mutation.js";
 import { assertTimeScheduleSatisfiable } from "./jobs-validation.js";
 import { dispatchCronNotification } from "./notification-dispatch.js";
 import { wakeCronRunQueues } from "./run-queue-wake.js";
@@ -95,6 +98,12 @@ function isValidatedCronJob(
   value: Record<string, unknown>,
 ): value is CronJob & Record<string, unknown> {
   return getInvalidPersistedCronJobReason(value) === null;
+}
+
+export function hasCurrentCronStore(state: CronServiceState): boolean {
+  return (
+    loadedCronStoreRevisions.get(state)?.revision === getCronJobsStoreRevision(state.deps.storeKey)
+  );
 }
 
 export async function ensureLoaded(
@@ -433,7 +442,7 @@ export async function persistCronJobMutation(params: {
   expectedJob?: { id: string; configRevision: string };
   receiptMutation?: CronRuntimeMutationInputs["cron.mutateJobs"]["receiptMutation"];
   afterCommit?: () => void;
-  afterPublish?: () => void;
+  afterPublish?: (reauthorization?: CronJobMutationPlan["reauthorization"]) => void;
   suppressScheduledJobId?: string;
   jobMutation: CronJobMutation;
   jobMutationSnapshot: CronJobMutationSnapshot;
@@ -473,6 +482,12 @@ export async function persistCronJobMutation(params: {
         assertCurrent,
       })
     : undefined;
+  const baseAdmission =
+    jobMutation.kind === "suspend-openclaw-id"
+      ? createCronStandingGrantAdmission(source.context, assertCurrent)
+      : jobMutation.kind === "reauthorize-openclaw-id"
+        ? createSqliteWorkerWriteAdmission(assertCurrent, [source.context.admission.databasePath])
+        : streamAdmission?.createAdmission;
   let settlement: "committed" | "not-committed" | "unknown" = "not-committed";
   try {
     await runCronRuntimeMutation({
@@ -480,7 +495,7 @@ export async function persistCronJobMutation(params: {
       type: "cron.mutateJobs",
       createAdmission: params.receiptMutation?.deferredNotices
         ? withPluginStatePublication(
-            streamAdmission?.createAdmission ??
+            baseAdmission ??
               createSqliteWorkerWriteAdmission(assertCurrent, [
                 source.context.admission.databasePath,
               ]),
@@ -489,7 +504,7 @@ export async function persistCronJobMutation(params: {
             undefined,
             params.receiptMutation.deferredNotices,
           )
-        : streamAdmission?.createAdmission,
+        : baseAdmission,
       input: structuredClone({
         storeKey: source.storeKey,
         includeConfigRevisions: Boolean(state.deps.onDefinitionChange),
@@ -521,6 +536,7 @@ export async function persistCronJobMutation(params: {
         configRevisions,
         names,
         changed,
+        reauthorization,
         notifications: committedNotifications,
         logs,
       }) {
@@ -557,7 +573,7 @@ export async function persistCronJobMutation(params: {
               suppressScheduledJobId: params.suppressScheduledJobId,
             });
           } finally {
-            params.afterPublish?.();
+            params.afterPublish?.(reauthorization);
           }
         }
       },

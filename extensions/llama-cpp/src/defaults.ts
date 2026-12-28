@@ -7,6 +7,7 @@ import type {
 import { resolveManagedResourceStateDir } from "openclaw/plugin-sdk/state-paths";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
+export const LLAMA_CPP_HF_PREFIX = /^(?:hf|huggingface):(?:\/\/)?/iu;
 export const LLAMA_CPP_PROVIDER_ID = "llama-cpp";
 export const LLAMA_CPP_PROVIDER_LABEL = "llama.cpp";
 export const LLAMA_CPP_LOCAL_AUTH_MARKER = "llama-cpp-local";
@@ -76,9 +77,10 @@ export function resolveLlamaCppEmbeddingModel(
 ) {
   const source = normalizeOptionalString(local.modelPath) ?? DEFAULT_LLAMA_CPP_EMBEDDING_MODEL;
   const cacheDir = normalizeOptionalString(local.modelCacheDir) ?? resolveLlamaCppModelCacheDir();
-  const resolvedPath = /^(?:hf:|https?:\/\/)/iu.test(source)
-    ? undefined
-    : path.resolve(cacheDir, source);
+  const resolvedPath =
+    LLAMA_CPP_HF_PREFIX.test(source) || /^https?:\/\//iu.test(source)
+      ? undefined
+      : path.resolve(cacheDir, source);
   const recipe = [
     {
       source: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -132,7 +134,7 @@ export function resolveCachedLlamaCppModelPath(params: {
   if (source === DEFAULT_LLAMA_CPP_MODEL_URI) {
     return path.join(cacheDir, DEFAULT_LLAMA_CPP_MODEL_CACHE_FILE);
   }
-  if (/^(?:hf:|https?:\/\/)/iu.test(source)) {
+  if (LLAMA_CPP_HF_PREFIX.test(source) || /^https?:\/\//iu.test(source)) {
     return null;
   }
   return path.isAbsolute(source) ? source : path.resolve(cacheDir, source);

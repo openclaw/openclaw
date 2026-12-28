@@ -102,7 +102,13 @@ export async function createStreamCustodyFixture(
       sessionRuntime: {
         agentSession: { activeSession },
         sessionManager: manager,
-        contextGuards: { observeRequestPressure: async () => 0, recordCacheTouch: () => {} },
+        contextGuards: {
+          observeRequestPressure: async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          }),
+          recordCacheTouch: () => {},
+        },
         isOpenAIResponsesApi: !options.thinkingRecovery,
         state: { systemPromptText: "Synthetic system prompt" },
         transcriptPolicy: options.thinkingRecovery ? { preserveSignatures: true } : {},

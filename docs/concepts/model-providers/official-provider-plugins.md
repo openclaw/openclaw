@@ -9,28 +9,31 @@ title: "Official provider plugins"
 
 ## Official provider plugins
 
-Official provider plugins publish their own model catalog rows. These providers require **no** `models.providers` model entries; enable the provider plugin, set auth, and pick a model. Use `models.providers` only for explicit custom providers or narrow request settings such as timeouts.
+These providers have a plugin with its own model list. Enable the plugin, add your sign-in or key, and pick a model. You do not need `models.providers` entries, except to change request settings such as timeouts.
 
 ### OpenAI
 
-- Provider: `openai`
-- Auth: `OPENAI_API_KEY`
-- Optional rotation: `OPENAI_API_KEYS`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2`, plus `OPENCLAW_LIVE_OPENAI_KEY` (single override)
-- Fresh setup default: `openai/gpt-6-astra`.
-- Example models: `openai/gpt-6-astra`, `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`, `openai/gpt-5.5`; the bare direct-API `openai/gpt-5.6` alias remains supported.
-- Verify account/model availability with `openclaw models list --provider openai` if a specific install or API key behaves differently.
-- CLI: `openclaw onboard --auth-choice openai-api-key`
-- Direct OpenAI API-key Responses requests default to `"sse"`.
-- Override per model via `agents.defaults.models["openai/<model>"].params.transport` (`"sse"`, `"websocket"`, `"websocket-cached"`, or `"auto"`). Cached WebSockets reuse the session connection and send only new input with `previous_response_id` when history still matches.
-- The `"sse"` transport also supports HTTP continuation for a native `openai/openai-responses` model at the exact public `https://api.openai.com/v1` base URL (ChatGPT/Codex `openai-chatgpt-responses` routes are excluded and deliberately stay `store: false`): OpenClaw caches the request per session+credential and, when the next turn's history is a strict extension, sends only the new input plus `previous_response_id` instead of the full growing history. A rejected/expired `previous_response_id` (Zero Data Retention, TTL eviction) retries once, same turn, with the full request.
-  - That in-process cache evicts a session's baseline after 90 minutes without a turn; a gap longer than that resends full history once and starts a fresh baseline. This is a fixed default, not an operator-configurable setting.
-  - For a custom `openai-responses` model, set `models.providers.<provider>.models[].compat.supportsResponsesContinuation: true` after verifying that its endpoint supports stored responses and `previous_response_id`. This enables `store: true` for that model, allowing the backend to retain requests even when a turn cannot continue. Other custom models remain stateless. `compat.supportsStore: false` disables this opt-in. The `azure-openai-responses` and ChatGPT/Codex transports, plus the `azure-openai` and `azure-openai-responses` provider IDs, are excluded.
-- Set an explicit OpenAI API service tier with `params.serviceTier` or `params.service_tier`; Fast mode (formerly Priority processing) uses `service_tier=priority`.
-- On native public OpenAI and ChatGPT/Codex Responses requests, precedence is payload/transport `service_tier`, then a valid explicit model param, then the fast-mode default.
-- `/fast` and valid `params.fastMode` / `params.fast_mode` values are shared agent-runtime controls; on direct embedded `openai/*` Responses requests they supply `service_tier=priority` only when no higher-precedence tier exists.
-- Hidden OpenClaw attribution headers (`originator`, `version`, `User-Agent`) apply only on native OpenAI traffic to `api.openai.com`, not generic OpenAI-compatible proxies
-- Native OpenAI provider-managed storage, prompt-cache hints, and reasoning payload shaping are unchanged. Raw native transport calls retain `store: false` by default. The custom-model continuation opt-in enables storage only; it does not enable prompt-cache hints or server compaction.
-- `openai/gpt-5.3-codex-spark` is available only through ChatGPT/Codex OAuth; direct OpenAI API-key and Azure API-key routes reject it
+| Item          | Value                                                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Provider      | `openai`                                                                                                                     |
+| Auth          | `OPENAI_API_KEY`                                                                                                             |
+| Several keys  | `OPENAI_API_KEYS`, `OPENAI_API_KEY_1`, `OPENAI_API_KEY_2`, or `OPENCLAW_LIVE_OPENAI_KEY` to override them                    |
+| Default model | `openai/gpt-6-astra`                                                                                                         |
+| Other models  | `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, `openai/gpt-5.6-luna`, `openai/gpt-5.5`; the alias `openai/gpt-5.6` also works |
+| CLI           | `openclaw onboard --auth-choice openai-api-key`                                                                              |
+
+- To see which models your account has, run `openclaw models list --provider openai`.
+- `openai/gpt-5.3-codex-spark` works only with ChatGPT/Codex sign-in, not with an API key.
+
+Settings under `agents.defaults.models["openai/<model>"].params`:
+
+| Key                            | Meaning                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------- |
+| `transport`                    | `"sse"` (default for API keys), `"websocket"`, `"websocket-cached"`, or `"auto"` |
+| `serviceTier` / `service_tier` | OpenAI service tier. It wins over Fast mode                                      |
+| `fastMode` / `fast_mode`       | Fast mode, the same as `/fast`. Sends `service_tier=priority`                    |
+
+For a custom `openai-responses` model, you can set `models.providers.<provider>.models[].compat.supportsResponsesContinuation: true` to send only new input on each turn. Check first that the endpoint supports stored responses and `previous_response_id`. This sends `store: true`, so the server can keep your requests. `compat.supportsStore: false` turns it off. Azure and ChatGPT connections do not support it.
 
 ```json5
 {
@@ -38,27 +41,20 @@ Official provider plugins publish their own model catalog rows. These providers 
 }
 ```
 
-If the API organization does not expose GPT-5.6, set
-`openai/gpt-5.5` explicitly. Normal onboarding and reauthentication preserve an
-existing explicit primary model; `models auth login --set-default` and
-`models set` are the intentional replacement paths.
+If your API organization does not have GPT-5.6 or later, set `openai/gpt-5.5`. Onboarding and signing in again keep a primary model that you already set.
 
 ### Anthropic
 
-- Provider: `anthropic`
-- Auth: `ANTHROPIC_API_KEY`
-- Optional rotation: `ANTHROPIC_API_KEYS`, `ANTHROPIC_API_KEY_1`, `ANTHROPIC_API_KEY_2`, plus `OPENCLAW_LIVE_ANTHROPIC_KEY` (single override)
-- Example model: `anthropic/claude-opus-5-5`
-- CLI: `openclaw onboard --auth-choice apiKey`
-- Direct public Anthropic requests support the shared `/fast` toggle and `params.fastMode`, including API-key and OAuth-authenticated traffic sent to `api.anthropic.com`; OpenClaw maps that to Anthropic `service_tier` (`auto` vs `standard_only`)
-- Preferred Claude CLI config keeps the model ref in its standard form and selects the CLI
-  backend separately: `anthropic/claude-opus-5-5` with
-  model-scoped `agentRuntime.id: "claude-cli"`. Legacy
-  `claude-cli/claude-opus-4-7` refs still work for compatibility.
+| Item         | Value                                                                                                                 |
+| ------------ | --------------------------------------------------------------------------------------------------------------------- |
+| Provider     | `anthropic`                                                                                                           |
+| Auth         | `ANTHROPIC_API_KEY`                                                                                                   |
+| Several keys | `ANTHROPIC_API_KEYS`, `ANTHROPIC_API_KEY_1`, `ANTHROPIC_API_KEY_2`, or `OPENCLAW_LIVE_ANTHROPIC_KEY` to override them |
+| Model        | `anthropic/claude-opus-5-5`                                                                                           |
+| CLI          | `openclaw onboard --auth-choice apiKey`                                                                               |
 
-<Note>
-Claude CLI reuse (`claude -p`) is a sanctioned OpenClaw integration path. Anthropic setup-token auth remains supported, but OpenClaw prefers Claude CLI reuse when available.
-</Note>
+- `/fast` and `params.fastMode` work on direct Anthropic connections. They set `service_tier` to `auto` or `standard_only`.
+- To use your local Claude CLI login, keep the standard model ref and set `agentRuntime.id: "claude-cli"` on that model. Older `claude-cli/...` refs still work. Anthropic setup-tokens also work, but OpenClaw prefers the Claude CLI when it is available. See [Anthropic Claude CLI reuse](/concepts/oauth#anthropic-claude-cli-reuse).
 
 ```json5
 {
@@ -68,25 +64,20 @@ Claude CLI reuse (`claude -p`) is a sanctioned OpenClaw integration path. Anthro
 
 ### OpenAI ChatGPT/Codex OAuth
 
-- Provider: `openai`
-- Auth: OAuth (ChatGPT)
-- Fresh native Codex app-server harness ref: `openai/gpt-6-astra`
-- Native Codex app-server harness docs: [Codex harness](/plugins/codex-harness)
-- Astra (`openai/gpt-6-astra`) defaults to `medium` reasoning effort when the account supports it. The [OpenAI provider default](/providers/openai/models#gpt-6-astra) is shared by model controls and both runtimes; explicit thinking settings take precedence.
-- Legacy model refs: `codex/gpt-*`, `openai-codex/gpt-*`
-- Plugin boundary: `openai/*` loads the OpenAI plugin; explicit runtime policy or the provider-owned effective route decides whether the native Codex app-server plugin is selected.
-- CLI: `openclaw onboard --auth-choice openai` or `openclaw models auth login --provider openai`
-- OpenClaw's embedded ChatGPT Responses transport defaults to `auto` (WebSocket-first, SSE fallback).
-- `agents.defaults.models["openai/<model>"].params.transport` and `params.serviceTier` are authored embedded-provider request settings. They keep implicit runtime selection on OpenClaw; native Codex owns its app-server transport and service tier.
-- Valid model-scoped `params.fastMode` / `params.fast_mode` values and valid cutoff keys are portable typed agent-runtime controls. They do not count as authored provider request params and do not select a runtime. Pin `agentRuntime.id: "openclaw"` or `agentRuntime.id: "codex"` when a recipe depends on one runtime.
-- Hidden OpenClaw attribution headers (`originator`, `version`, `User-Agent`) are only attached on native Codex traffic to `chatgpt.com/backend-api`, not generic OpenAI-compatible proxies
-- The shared `/fast` toggle, configured defaults, and valid model-scoped Fast params resolve through one runtime-control policy. See [Thinking levels](/tools/thinking#fast-mode-%2Ffast) for precedence.
-- OpenAI API Fast mode is premium-priced and model-specific. GPT-5.6 Sol currently costs 2× Standard token pricing, and long-context multipliers stack. ChatGPT/Codex-credit Fast mode is separate: GPT-5.6 and GPT-5.5 currently consume 2.5× Standard credits, while API-key Codex runs use API token pricing. See [Fast mode](https://openai.com/api-priority-processing/), [API pricing](https://developers.openai.com/api/docs/pricing), and [Codex speed](https://learn.chatgpt.com/docs/agent-configuration/speed).
-- The native Codex catalog can expose exact `openai/gpt-5.6-sol`, `openai/gpt-5.6-terra`, and `openai/gpt-5.6-luna` refs according to account access. It does not apply the direct API's bare `gpt-5.6` alias client-side.
-- `openai/gpt-5.5` uses the Codex catalog native `contextWindow = 400000` and default runtime `contextTokens = 272000`; override the runtime cap with `models.providers.openai.models[].contextTokens`
-- Sign in with `openai` auth and use `openai/gpt-6-astra` for a fresh subscription-backed setup. Select `openai/gpt-5.5` explicitly if that Codex workspace does not expose Astra.
-- Use provider/model `agentRuntime.id: "openclaw"` to keep an otherwise eligible route on the built-in runtime. With runtime unset or `auto`, only an exact official HTTPS Responses/ChatGPT-compatible route with no authored provider request override may select Codex implicitly.
-- Legacy Codex GPT refs are legacy state, not a live provider route. Use standard `openai/*` refs for new agent config, and run `openclaw doctor --fix` to migrate `codex/*` and `openai-codex/*` refs while preserving their native Codex semantics with model-scoped `agentRuntime.id: "codex"`. Existing explicit `openai/gpt-5.5` selections are not upgraded.
+| Item          | Value                                                                                     |
+| ------------- | ----------------------------------------------------------------------------------------- |
+| Provider      | `openai`                                                                                  |
+| Auth          | ChatGPT sign-in (OAuth)                                                                   |
+| Default model | `openai/gpt-6-astra`, with `medium` reasoning when the account supports it                |
+| CLI           | `openclaw onboard --auth-choice openai` or `openclaw models auth login --provider openai` |
+
+- If your workspace does not have Astra, choose `openai/gpt-5.5`. The available GPT-5.6 models depend on your account, and the short `gpt-5.6` alias does not work here.
+- The [Codex harness](/plugins/codex-harness) can run these models. To choose the runtime yourself, set `agentRuntime.id` to `"openclaw"` or `"codex"` on the provider or model. Setting `params.transport` or `params.serviceTier` keeps the model on OpenClaw. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
+- On OpenClaw, the transport defaults to `auto`: WebSocket first, then SSE.
+- `openai/gpt-5.5` has a 400,000-token window, and OpenClaw uses 272,000 by default. Change this with `models.providers.openai.models[].contextTokens`.
+- Old `codex/gpt-*` and `openai-codex/gpt-*` refs are not used for new setups. `openclaw doctor --fix` changes them to `openai/*`.
+
+**Fast mode costs more.** With an API key, GPT-5.6 Sol Fast mode costs 2× the Standard token price, and long-context multipliers add to it. With ChatGPT sign-in, GPT-5.6 and GPT-5.5 use 2.5× the Standard credits. See [Fast mode](https://openai.com/api-priority-processing/), [API pricing](https://developers.openai.com/api/docs/pricing), and [Codex speed](https://learn.chatgpt.com/docs/agent-configuration/speed). For precedence, see [Thinking levels](/tools/thinking#fast-mode-%2Ffast).
 
 ```json5
 {
@@ -98,6 +89,8 @@ Claude CLI reuse (`claude -p`) is a sanctioned OpenClaw integration path. Anthro
   },
 }
 ```
+
+To change the token limit for one model:
 
 ```json5
 {
@@ -141,49 +134,32 @@ Claude CLI reuse (`claude -p`) is a sanctioned OpenClaw integration path. Anthro
 
 ### Google Gemini (API key)
 
-- Provider: `google`
-- Auth: `GEMINI_API_KEY`
-- Optional rotation: `GEMINI_API_KEYS`, `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, `GOOGLE_API_KEY` fallback, and `OPENCLAW_LIVE_GEMINI_KEY` (single override)
-- Default model: `google/gemini-4-argon`
-- Other bundled models include `google/gemini-3.8-flash` and `google/gemini-3.5-flash-lite`
-- Compatibility: legacy OpenClaw config using `google/gemini-3.1-flash-preview` is normalized to `google/gemini-3-flash-preview`
-- Alias: `google/gemini-3.1-pro` is accepted and normalized to Google's live Gemini API id, `google/gemini-3.1-pro-preview`
-- CLI: `openclaw onboard --auth-choice gemini-api-key`
-- Thinking: `/think adaptive` uses Google dynamic thinking. Gemini 3/3.1 omit a fixed `thinkingLevel`; Gemini 2.5 sends `thinkingBudget: -1`.
-- Direct Gemini runs also accept `agents.defaults.models["google/<model>"].params.cachedContent` (or legacy `cached_content`) to forward a provider-native `cachedContents/...` handle; Gemini cache hits surface as OpenClaw `cacheRead`
+| Item          | Value                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| Provider      | `google`                                                                                                  |
+| Auth          | `GEMINI_API_KEY`, or `GOOGLE_API_KEY` as a fallback                                                       |
+| Several keys  | `GEMINI_API_KEYS`, `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, or `OPENCLAW_LIVE_GEMINI_KEY` to override them |
+| Default model | `google/gemini-4-carbon`                                                                                  |
+| Other models  | `google/gemini-3.8-flash`, `google/gemini-3.5-flash-lite`                                                 |
+| CLI           | `openclaw onboard --auth-choice gemini-api-key`                                                           |
+
+- `google/gemini-3.1-pro` means `google/gemini-3.1-pro-preview`. The older `google/gemini-3.1-flash-preview` becomes `google/gemini-3-flash-preview`.
+- Gemini 2.5 supports `/think adaptive`. Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use fixed thinking levels.
+- To use a cache that you created at Google, set `agents.defaults.models["google/<model>"].params.cachedContent` to its `cachedContents/...` name.
 
 ### Google Vertex and Gemini CLI runtime
 
-- `google-vertex`: managed Google Cloud access through gcloud Application
-  Default Credentials. With a recognized ADC file plus
-  `GOOGLE_CLOUD_PROJECT` (or `GCLOUD_PROJECT`) and `GOOGLE_CLOUD_LOCATION` in the gateway service
-  environment, OpenClaw discovers the provider automatically and no
-  credential needs to be stored. For metadata-only credentials or an explicit
-  override, the ADC path is selected by storing the literal sentinel value
-  `gcp-vertex-credentials`. Other stored values are sent as an API key, not
-  as ADC credentials; do not paste an OAuth access token. See
-  [Google provider setup](/providers/google).
-- `google-gemini-cli`: optional local runtime for an explicitly configured
-  standard `google/*` model.
+- **`google-vertex`** uses Google Cloud through gcloud Application Default Credentials (ADC). Set `GOOGLE_CLOUD_PROJECT` (or `GCLOUD_PROJECT`) and `GOOGLE_CLOUD_LOCATION` in the Gateway's environment. With an ADC file, OpenClaw finds the provider automatically. With metadata-only credentials, save the exact text `gcp-vertex-credentials` as the key. Any other saved value is sent as an API key, so do not paste an OAuth access token.
+- **`google-gemini-cli`** is an optional local runtime for a standard `google/*` model. It can use your saved Google API key.
 
-OpenClaw does not create Gemini CLI OAuth or Antigravity OAuth profiles. Connect
-Google through a Gemini API key or Vertex AI. If you explicitly choose the
-Gemini CLI runtime, it can use the selected Google API-key profile. Existing
-valid Gemini CLI OAuth profiles remain runtime-compatible, but they are not a
-setup or recovery route.
-
-Gemini CLI uses `stream-json` by default. OpenClaw reads assistant stream
-messages and normalizes `stats.cached` into `cacheRead`; legacy
-`--output-format json` overrides still read reply text from `response`.
+New Gemini CLI and Antigravity sign-ins are not supported. Existing valid Gemini CLI sign-ins still work. See [Google provider setup](/providers/google).
 
 ### Z.AI (GLM)
 
 - Provider: `zai`
 - Auth: `ZAI_API_KEY`
 - Example model: `zai/glm-5.2`
-- CLI: `openclaw onboard --auth-choice zai-api-key`
-  - Model refs use the standard `zai/*` provider ID.
-  - `zai-api-key` auto-detects the matching Z.AI endpoint; `zai-coding-global`, `zai-coding-cn`, `zai-global`, and `zai-cn` force a specific surface
+- CLI: `openclaw onboard --auth-choice zai-api-key` finds the right endpoint for your key. To choose one yourself, use `zai-coding-global`, `zai-coding-cn`, `zai-global`, or `zai-cn`.
 
 ### Vercel AI Gateway
 
@@ -216,6 +192,7 @@ messages and normalizes `stats.cached` into `cacheRead`; legacy
 | NVIDIA                                  | `nvidia`                         | `NVIDIA_API_KEY`                               | `nvidia/nvidia/nemotron-3-ultra-550b-a55b`                 |
 | NovitaAI                                | `novita`                         | `NOVITA_API_KEY`                               | `novita/deepseek/deepseek-v3-0324`                         |
 | [Ollama Cloud](/providers/ollama-cloud) | `ollama-cloud`                   | `OLLAMA_API_KEY`                               | `ollama-cloud/kimi-k2.6`                                   |
+| [omp pass](/providers/stencil)          | `stencil`                        | `STENCIL_API_KEY`                              | `stencil/deepseek/deepseek-v4.1-flash`                     |
 | OpenRouter                              | `openrouter`                     | OpenRouter OAuth or `OPENROUTER_API_KEY`       | `openrouter/auto`                                          |
 | Qianfan                                 | `qianfan`                        | `QIANFAN_API_KEY`                              | `qianfan/deepseek-v3.2`                                    |
 | [Requesty](/providers/requesty)         | `requesty`                       | `REQUESTY_API_KEY`                             | `requesty/requesty-free`                                   |
@@ -229,20 +206,19 @@ messages and normalizes `stats.cached` into `cacheRead`; legacy
 
 #### Quirks worth knowing
 
-<AccordionGroup>
-  <Accordion title="OpenRouter">
-    Applies its app-attribution headers and Anthropic `cache_control` markers only on verified `openrouter.ai` routes. DeepSeek, Moonshot, and ZAI refs are cache-TTL eligible for OpenRouter-managed prompt caching but do not receive Anthropic cache markers. As a proxy-style OpenAI-compatible path, it skips native-OpenAI-only shaping (`serviceTier`, Responses `store`, prompt-cache hints, OpenAI reasoning-compat). Gemini-backed refs keep proxy-Gemini thought-signature sanitation only.
-  </Accordion>
-  <Accordion title="Kilo Gateway">
-    Gemini-backed refs follow the same proxy-Gemini sanitation path; `kilocode/kilo-auto/balanced` and other proxy-reasoning-unsupported refs skip proxy reasoning injection.
-  </Accordion>
-  <Accordion title="MiniMax">
-    API-key onboarding writes an explicit M3 chat model definition; image understanding stays on the plugin-owned `MiniMax-VL-01` media provider.
-  </Accordion>
-  <Accordion title="NVIDIA">
-    Model ids use a `nvidia/<vendor>/<model>` namespace (for example `nvidia/nvidia/nemotron-...`); pickers preserve the literal `<provider>/<model-id>` composition while the normalized key sent to the API stays single-prefixed.
-  </Accordion>
-  <Accordion title="xAI">
-    Uses the xAI Responses path. The recommended path is SuperGrok/X Premium OAuth; OAuth and API-key setup use the curated `xai/grok-4.7` default. Existing primary models stay pinned. Run `openclaw doctor --fix` to repair retired `xai/auto` selections on the native API and subscription routes. API keys still work via `XAI_API_KEY` or plugin config. Grok `web_search` reuses the same auth profile before API-key fallback. Older `/fast` and `params.fastMode: true` configurations still resolve through xAI's Grok 4.3 compatibility redirects, but new configurations should select a current model directly. `tool_stream` defaults on; disable via `agents.defaults.models["xai/<model>"].params.tool_stream=false`.
-  </Accordion>
-</AccordionGroup>
+<a id="openrouter" />
+<a id="kilo-gateway" />
+<a id="minimax" />
+<a id="nvidia" />
+<a id="xai" />
+
+- **OpenRouter:** Anthropic cache markers and app attribution are sent only to `openrouter.ai`. OpenAI-only options such as `serviceTier` are not sent.
+- **Kilo Gateway:** some models, such as `kilocode/kilo-auto/balanced`, do not get reasoning settings.
+- **NVIDIA:** model IDs include the vendor, so a full ref looks like `nvidia/nvidia/nemotron-...`.
+- **xAI:** SuperGrok or X Premium sign-in is recommended. An API key in `XAI_API_KEY` or plugin config also works, and `web_search` uses the same account. Run `openclaw doctor --fix` to repair old `xai/auto` choices. To turn off tool streaming, set `agents.defaults.models["xai/<model>"].params.tool_stream=false`.
+
+## Related
+
+- [Custom providers and local runtimes](/concepts/model-providers/custom-providers)
+- [Provider setup guides](/providers)
+- [Model failover](/concepts/model-failover)

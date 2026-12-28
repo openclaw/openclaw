@@ -3,11 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { initializeGatewayExecCgroup } from "./linux-exec-cgroup-startup.js";
 import {
@@ -26,6 +23,7 @@ const fixture = vi.hoisted(() => ({
   files: {} as Record<string, string>,
   memoryBytes: 1800 * 1024 ** 2,
   devices: ["9:127", "8:0"],
+  deviceError: "",
   denied: "",
   writable: true,
   mkdir: vi.fn(),
@@ -107,7 +105,12 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 vi.mock("./linux-exec-cgroup-device.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./linux-exec-cgroup-device.js")>()),
-  resolveExecIoDevices: () => fixture.devices,
+  resolveExecIoDevices: () => {
+    if (fixture.deviceError) {
+      throw new Error(fixture.deviceError);
+    }
+    return fixture.devices;
+  },
 }));
 vi.mock("./child-memory.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./child-memory.js")>()),
@@ -160,6 +163,7 @@ beforeEach(() => {
   vi.spyOn(process.memoryUsage, "rss").mockReturnValue(0);
   fixture.memoryBytes = 1800 * MiB;
   fixture.devices = ["9:127", "8:0"];
+  fixture.deviceError = "";
   fixture.denied = "";
   fixture.writable = true;
   fixture.files = {
@@ -264,6 +268,90 @@ it("retires a leaf that is populated at command close and becomes idle later", a
       "source=watcher reclaimed=1 removed=1 skippedPopulated=0 errors=0 watching=0",
     ),
   );
+});
+
+function markIdle(directory: string): void {
+  fixture.files[`${directory}/cgroup.events`] = "populated 0\n";
+  fixture.files[`${directory}/cgroup.procs`] = "";
+  fixture.files[`${directory}/memory.current`] = "0";
+}
+
+function watcherFor(directory: string): CgroupWatcher {
+  return expectDefined(watchers.get(`${directory}/cgroup.events`), "session watcher");
+}
+
+async function watchPopulatedLeaf(scope: string): Promise<string> {
+  const directory = getAgentExecCgroup(scope)!;
+  fixture.files[`${directory}/cgroup.events`] = "populated 1\n";
+  fixture.files[`${directory}/memory.current`] = "0";
+  await reclaimAgentExecCgroup(directory);
+  return directory;
+}
+
+it("keeps a recreated cgroup and retires the other idle leaf in the same watcher batch", async () => {
+  vi.useFakeTimers();
+  await initializeGatewayExecCgroup("/state");
+  const retired = getAgentExecCgroup("retiring")!;
+  const live = await watchPopulatedLeaf("other");
+  markIdle(retired);
+  vi.spyOn(fs.promises, "rmdir").mockImplementationOnce(async () => {
+    // Queue both events behind the completion that is removing the first leaf.
+    markIdle(live);
+    for (const directory of [retired, live]) {
+      watcherFor(directory).emit("change", "change", "cgroup.events");
+    }
+    await vi.runAllTimersAsync();
+    fixture.remove(retired);
+    // The next exec prepared a new leaf and has not joined it yet.
+    markIdle(retired);
+  });
+  await reclaimAgentExecCgroup(retired);
+  await vi.runAllTimersAsync();
+
+  expect(fixture.remove.mock.calls).toEqual([[retired], [live]]);
+  expect(fixture.files[`${retired}/cgroup.events`]).toBe("populated 0\n");
+});
+
+it("skips a watcher retired while an earlier leaf in its batch is being removed", async () => {
+  vi.useFakeTimers();
+  await initializeGatewayExecCgroup("/state");
+  const first = await watchPopulatedLeaf("first");
+  const retired = await watchPopulatedLeaf("retiring");
+  vi.spyOn(fs.promises, "rmdir").mockImplementationOnce(async () => {
+    fixture.remove(first);
+    watcherFor(retired).emit("error", Object.assign(new Error("removed"), { code: "ENOENT" }));
+  });
+  for (const directory of [first, retired]) {
+    markIdle(directory);
+    watcherFor(directory).emit("change", "change", "cgroup.events");
+  }
+  await vi.runAllTimersAsync();
+
+  expect(fixture.remove.mock.calls).toEqual([[first]]);
+  expect(watcherFor(retired).close).toHaveBeenCalledOnce();
+});
+
+it("leaves the cgroup alone when its watcher retires during the idle check", async () => {
+  vi.useFakeTimers();
+  await initializeGatewayExecCgroup("/state");
+  const directory = await watchPopulatedLeaf("retiring");
+  markIdle(directory);
+  fixture.files[`${directory}/memory.current`] = String(2 * MiB);
+  fixture.write.mockClear();
+  const watcher = watcherFor(directory);
+  Object.defineProperty(fixture.files, `${directory}/cgroup.procs`, {
+    configurable: true,
+    get() {
+      watcher.emit("error", Object.assign(new Error("removed"), { code: "ENOENT" }));
+      return "";
+    },
+  });
+  watcher.emit("change", "change", "cgroup.events");
+  await vi.runAllTimersAsync();
+
+  expect(watcher.close).toHaveBeenCalledOnce();
+  expect(fixture.write).not.toHaveBeenCalled();
+  expect(fixture.remove).not.toHaveBeenCalled();
 });
 
 it("sweeps orphaned session leaves without touching live or shared cgroups", async () => {
@@ -408,6 +496,84 @@ it.each(["process", "descendant", "busy race", "missing reclaim", "partial recla
   },
 );
 
+it.each(["process", "descendant"])(
+  "pauses reclaim when a %s joins during teardown and resumes on idle",
+  async (kind) => {
+    vi.useFakeTimers();
+    await initializeGatewayExecCgroup("/state");
+    const directory = getAgentExecCgroup("rejoin")!;
+    const events = `${directory}/cgroup.events`;
+    const procs = `${directory}/cgroup.procs`;
+    const current = `${directory}/memory.current`;
+    fixture.files[events] = "populated 0\n";
+    fixture.files[procs] = "";
+    fixture.files[current] = String(2 * MiB);
+    fixture.write.mockClear();
+    fixture.write.mockImplementation(() => {
+      if (kind === "process") {
+        fixture.files[procs] = "123\n";
+        throw Object.assign(new Error("partial reclaim"), { code: "EAGAIN" });
+      }
+      fixture.files[events] = "populated 1\n";
+    });
+    const cleanup = reclaimAgentExecCgroup(directory);
+    await vi.runAllTimersAsync();
+    await cleanup;
+    expect(fixture.write).toHaveBeenCalledExactlyOnceWith(
+      `${directory}/memory.reclaim`,
+      String(2 * MiB),
+    );
+    expect(fixture.remove).not.toHaveBeenCalled();
+    expect(cleanupLog.info).toHaveBeenLastCalledWith(
+      expect.stringContaining("removed=0 skippedPopulated=1 errors=0 watching=1"),
+    );
+
+    fixture.files[events] = "populated 0\n";
+    fixture.files[procs] = "";
+    fixture.files[current] = "0";
+    watchers.get(events)?.emit("change", "change", "cgroup.events");
+    await vi.runAllTimersAsync();
+    expect(fixture.remove).toHaveBeenCalledExactlyOnceWith(directory);
+    expect(watchers.get(events)?.close).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["process", "descendant", "deadline"] as const)(
+  "rechecks %s before reclaim after reading memory.current",
+  async (change) => {
+    vi.useFakeTimers();
+    await initializeGatewayExecCgroup("/state");
+    const directory = getAgentExecCgroup("recheck")!;
+    const events = `${directory}/cgroup.events`;
+    const procs = `${directory}/cgroup.procs`;
+    fixture.files[events] = "populated 0\n";
+    fixture.files[procs] = "";
+    let reads = 0;
+    Object.defineProperty(fixture.files, `${directory}/memory.current`, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        reads++;
+        if (change === "process") {
+          fixture.files[procs] = "123\n";
+        } else if (change === "descendant") {
+          fixture.files[events] = "populated 1\n";
+        } else {
+          vi.advanceTimersByTime(250);
+        }
+        return String(32 * MiB);
+      },
+    });
+    fixture.write.mockClear();
+    const cleanup = reclaimAgentExecCgroup(directory);
+    await vi.runAllTimersAsync();
+    await cleanup;
+    expect(reads).toBe(1);
+    expect(fixture.write).not.toHaveBeenCalled();
+    expect(fixture.remove).toHaveBeenCalledTimes(change === "deadline" ? 1 : 0);
+  },
+);
+
 it("serializes reclamation across completed sessions", async () => {
   vi.useFakeTimers();
   await initializeGatewayExecCgroup("/state");
@@ -539,7 +705,7 @@ it.for(["cancellation", "authority revocation"])(
     };
     const active = await supervisor.spawn(input);
     fixture.memoryBytes += MiB;
-    const entered = createDeferred();
+    const entered = createTestCheckpoint();
     const release = createDeferred();
     vi.spyOn(fs.promises, "writeFile").mockImplementationOnce(async (file, value) => {
       if (typeof file !== "string" || typeof value !== "string") {
@@ -562,10 +728,7 @@ it.for(["cancellation", "authority revocation"])(
       },
     });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(entered.promise, pending, "cache write was not awaited"),
-        signal,
-      );
+      await entered.waitBefore(pending, "cache write was not awaited", signal);
       expect(fixture.spawn).toHaveBeenCalledOnce();
       expect(survivor.killMock).not.toHaveBeenCalled();
       if (event === "cancellation") {
@@ -696,6 +859,24 @@ it("preserves working IO and helper placement when state-device resolution is un
   fixture.devices = [];
   expect(await initializeGatewayExecCgroup("/state")).toContain("isolation active");
   expect(getAgentExecCgroup()).toBe(unscoped);
+});
+
+it("keeps CPU weight and memory protection when the state filesystem has no block device", async () => {
+  fixture.deviceError = "State filesystem zfs has no block device for IO throttling";
+  fixture.files[`${exec}/io.max`] = "";
+  const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => undefined);
+  const diagnostic = await initializeGatewayExecCgroup("/state");
+  expect(warning).toHaveBeenCalledWith(expect.stringContaining("IO ceiling skipped"));
+  expect(diagnostic).toContain("isolation active: cpu.weight=10");
+  expect(diagnostic).toContain(
+    "IO ceiling skipped: Error: State filesystem zfs has no block device",
+  );
+  expect(fixture.files[`${exec}/cpu.weight`]).toBe("10");
+  expect(fixture.write.mock.calls.filter(([file]) => file.endsWith("/io.max"))).toEqual([]);
+  const session = getAgentExecCgroup("agent:main:zfs");
+  expect(session).toMatch(new RegExp(`^${exec}/session-[a-f0-9]{32}$`));
+  await applyAgentExecMemoryBudget();
+  expect(fixture.files[`${exec}/memory.high`]).toBe(String(fixture.memoryBytes));
 });
 
 it("discovers helper placement once and refreshes only through startup", async () => {

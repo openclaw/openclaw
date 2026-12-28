@@ -23,12 +23,14 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
+  archivePrefix?: string;
   undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   maxSeq: number;
   eventCount: number;
   size: number;
@@ -67,7 +69,9 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
 export type UsageCostRollupFacts = Pick<
   UsageCostRollupEnvelope,
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
->;
+> & {
+  lastUserTimestamp?: number | null;
+};
 
 export const USAGE_COST_ROLLUP_FACTS_PREFIXES = [
   `{"version":${USAGE_COST_ROLLUP_VERSION},"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
@@ -83,6 +87,7 @@ export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedA
     checkpoint: entry.checkpoint,
     scannedAt: entry.scannedAt,
     ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
+    lastUserTimestamp: entry.rollup.lastUserTimestamp ?? null,
   });
 }
 
@@ -143,7 +148,10 @@ function parseUsageCostRollupFacts(
       !isRecord(record.checkpoint) ||
       (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
       typeof record.scannedAt !== "number" ||
-      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true)
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true) ||
+      (record.lastUserTimestamp !== undefined &&
+        record.lastUserTimestamp !== null &&
+        typeof record.lastUserTimestamp !== "number")
     ) {
       return undefined;
     }
@@ -190,7 +198,9 @@ export type UsageCostFreshnessCheckpoint =
     >
   | Pick<UsageCostSqliteCheckpoint, "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs">;
 
-export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope):
+export function readUsageCostDeferredMetadata(
+  envelope: Pick<UsageCostRollupEnvelope, "checkpoint" | "scannedAt">,
+):
   | {
       checkpoint: UsageCostFreshnessCheckpoint;
       scannedAt: number;

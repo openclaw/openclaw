@@ -21,6 +21,7 @@ INPUT_FILES = (
     "apps/shared/OpenClawKit/Package.swift", "apps/swabble/Package.swift",
     "apps/shared/OpenClawMLXTTSProtocol/Package.swift",
     "apps/shared/OpenClawKit/Tests/OpenClawKitTests/GatewayTLSStoreFixture.swift",
+    "apps/shared/OpenClawKit/Tests/OpenClawKitTests/NativeGatewayWebSocketFixture.swift",
 )
 CACHE_DIRECTORY = "apps/macos/.build"
 IOS_INPUT_TREES = (

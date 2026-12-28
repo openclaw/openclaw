@@ -227,18 +227,92 @@ it("removes cancelled queued work and serves interactive work before background 
   expect(cancelledWork).not.toHaveBeenCalled();
 });
 
+it("keeps a dispatched standing index read available to current callers after timeout", async () => {
+  const base = dirs.make("knowledge-index-expiry-");
+  const { config, root } = await createVault(base, { writesEnabled: false });
+  const api = apiFor(base, config, { policy: { operatorRead: false } });
+  const stores = new Stores(api, parsePolicy(api.pluginConfig), () => {});
+  afterTest(() => stores.stop());
+  const opened = await stores.open(() => plainAccess(), { provision: false });
+  if (opened.kind !== "ready") {
+    throw new Error(opened.message);
+  }
+  const { runtime, access } = opened;
+  await runtime.enqueue(access.assertCurrent, () => runtime.client.call("catalog", access));
+  await writeFile(
+    path.join(root, "private", "index.md"),
+    `---\n${JSON.stringify({
+      format: "knowledge-record-v1",
+      id: "synthetic_index",
+      title: "Synthetic index entry",
+      kind: "page",
+      type: "note",
+      revision: 1,
+      scope: { visibility: "private" },
+      lifecycle: "active",
+      recorded_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    })}\n---\n\nSynthetic body.\n`,
+  );
+
+  const worker = workerOf(runtime.client)!;
+  const sent = vi.spyOn(worker, "postMessage");
+  afterTest(() => sent.mockRestore());
+  const budget = new AbortController();
+  const read = (caller = access) =>
+    stores.recallRead(runtime.vaultId, "memoryIndex", caller, {
+      asOf: Date.parse("2026-01-02T00:00:00Z"),
+    });
+  worker.once("message", () => budget.abort(new Error("prompt budget expired")));
+  await expect(read({ ...access, signal: budget.signal })).rejects.toThrow("prompt budget expired");
+
+  let revoked = false;
+  const denied = read({
+    ...access,
+    assertCurrent() {
+      access.assertCurrent();
+      if (revoked) {
+        throw new Error("access revoked");
+      }
+    },
+  });
+  const current = read();
+  revoked = true;
+  await expect(denied).rejects.toThrow("access revoked");
+  await expect(current).resolves.toEqual({
+    text: expect.stringContaining("Synthetic index entry"),
+  });
+  expect(sent).toHaveBeenCalledOnce();
+});
+
 it("preserves the published result for an identical read queued after a write", async () => {
   const { config } = await createVault(dirs.make("knowledge-lane-publication-"));
   const runtime = new StoreRuntime(config);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  afterTest(() => release.resolve());
   afterTest(() => runtime.retire());
   const { assertCurrent } = plainAccess();
   let value = "original";
-  const read = () => runtime.read("private:catalog", assertCurrent, async () => value);
+  const read = () =>
+    runtime.read(
+      "private:memoryIndex",
+      assertCurrent,
+      async () => {
+        const snapshot = value;
+        entered.resolve();
+        await release.promise;
+        return snapshot;
+      },
+      { finishInFlight: true },
+    );
   const before = read();
+  await entered.promise;
   const write = runtime.enqueue(assertCurrent, async () => {
     value = "published";
   });
   const after = read();
+  release.resolve();
   await expect(Promise.all([before, write, after])).resolves.toEqual([
     "original",
     undefined,

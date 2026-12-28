@@ -91,7 +91,7 @@ it("keeps a pasted-text card in /steer arguments instead of uploading it", async
 it("consumes a pasted-text card when a command retains the composer's files", async () => {
   const pasted = "Background note.\n".repeat(80).trimEnd();
   const file = createStagedAttachment("btw-file");
-  const openSessionCompanion = vi.fn();
+  const openSessionCompanion = vi.fn(() => true);
   const host = makeChatHost({
     requestHandlers: {},
     chatMessage: "/btw explain this",
@@ -103,6 +103,24 @@ it("consumes a pasted-text card when a command retains the composer's files", as
 
   expect(openSessionCompanion).toHaveBeenCalledWith(`explain this\n\n${pasted}`);
   expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([file.id]);
+});
+
+it("forks with the typed title and keeps a pasted-text card staged", async () => {
+  const card = pasteCard("Incident log line.\n".repeat(80));
+  const file = createStagedAttachment("fork-file");
+  const forkChatSession = vi.fn(async () => "completed" as const);
+  const host = makeChatHost({
+    requestHandlers: {},
+    chatMessage: "/fork Release plan",
+    chatAttachments: [card, file],
+    forkChatSession,
+  });
+
+  await handleSendChat(host);
+
+  expect(forkChatSession).toHaveBeenCalledWith("Release plan");
+  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id, file.id]);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(card.dataUrl);
 });
 
 it("creates a pasted-text card even when upload limits would reject it as a file", () => {

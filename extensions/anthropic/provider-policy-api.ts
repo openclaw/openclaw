@@ -13,13 +13,14 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-types";
 import { CLAUDE_CLI_OFF_THINKING_PROFILE, CLAUDE_CLI_PROFILE_ID } from "./cli-constants.js";
 import { normalizeAnthropicProviderConfigForProvider } from "./config-defaults.js";
-import { matchesClaudeOpusSonnet5Profile } from "./model-profile-policy.js";
+import { resolveClaudeReleaseProfileName } from "./model-profile-policy.js";
 export { applyAnthropicConfigDefaults as applyConfigDefaults } from "./config-defaults.js";
 export { resolveAnthropicProactiveCadenceMs as resolveProactiveCadenceMs } from "./config-defaults.js";
 
 export const normalizeConfig = normalizeAnthropicProviderConfigForProvider<ModelProviderConfig>;
 
 export { resolveFastModeSupport } from "./fast-mode-policy.js";
+export { resolveNativeWebSearch } from "./native-web-search-policy.js";
 export { resolveModelProfileClasses } from "./model-profile-policy.js";
 
 export function isResponseModelEquivalent({
@@ -30,6 +31,14 @@ export function isResponseModelEquivalent({
 }
 
 export const deprecatedProfileIds = [CLAUDE_CLI_PROFILE_ID] as const;
+
+function matchesReleaseProfile(
+  ref: Parameters<typeof resolveClaudeReleaseProfileName>[0],
+  profileId: string | undefined,
+) {
+  const name = resolveClaudeReleaseProfileName(ref);
+  return name !== undefined && profileId === `openclaw/${name}`;
+}
 
 export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyContext) {
   const modelRef = { id: params.modelId, params: params.params };
@@ -51,8 +60,7 @@ export function resolveThinkingProfile(params: ProviderDefaultThinkingPolicyCont
         (resolveClaudeOpus55ModelIdentity(modelRef) !== undefined ||
           resolveClaudeSonnet55ModelIdentity(modelRef) !== undefined ||
           resolveClaudeHaiku55ModelIdentity(modelRef) !== undefined ||
-          (params.modelProfileId === "openclaw/anthropic-opus-sonnet-5" &&
-            matchesClaudeOpusSonnet5Profile(modelRef)))
+          matchesReleaseProfile(modelRef, params.modelProfileId))
         ? { ...profile, requestedDefaultLevel: defaultLevel }
         : profile;
     }
