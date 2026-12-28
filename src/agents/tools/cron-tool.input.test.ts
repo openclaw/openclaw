@@ -143,6 +143,50 @@ it("asks for a missing payload while keeping an isolated session target", async 
   expect(callGatewayMock).not.toHaveBeenCalled();
 });
 
+it("distinguishes a timezone alone from a usable flat time alias", async () => {
+  const tool = createTestCronTool();
+  const flat = {
+    action: "add",
+    name: "Parcel",
+    schedule: "tomorrow at 9 am",
+    tz: "UTC",
+    text: "Pick up the parcel",
+  };
+  expect(tool.prepareArguments?.(flat)).toMatchObject({ job: { schedule: flat.schedule } });
+  await expect(tool.execute("invalid", { ...flat })).rejects.toThrow(/top-level schedule/);
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  await tool.execute("alias", { ...flat, at: "2026-12-05T09:00" });
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: {
+      name: flat.name,
+      schedule: { kind: "at", at: "2026-12-05T09:00:00.000Z" },
+      payload: { text: flat.text },
+    },
+  });
+});
+
+it.each(["data", "job"])("shows how to retry the schedule inside job.%s", async (key) => {
+  const tool = createTestCronTool();
+  const inner = {
+    name: "Parcel",
+    schedule: "tomorrow",
+    payload: { kind: "systemEvent", text: "Pick up the parcel" },
+  };
+  await expect(tool.execute("invalid", { action: "add", job: { [key]: inner } })).rejects.toThrow(
+    `Move the entire job.${key} object into job before replacing job.schedule`,
+  );
+  expect(callGatewayMock).not.toHaveBeenCalled();
+  await tool.execute("retry", {
+    action: "add",
+    job: { ...inner, schedule: { kind: "every", everyMs: 60000 } },
+  });
+  expect(readGatewayCall()).toMatchObject({
+    method: "cron.add",
+    params: { name: inner.name, payload: inner.payload },
+  });
+});
+
 it("keeps valid nested wrappers authoritative and rejects unusable recovery", () => {
   const tool = createTestCronTool();
   const nested = { schedule: { everyMs: 60_000 }, payload: { text: "Nested" } };

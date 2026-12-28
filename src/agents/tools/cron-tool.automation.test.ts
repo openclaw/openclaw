@@ -89,10 +89,47 @@ describe("automation invocation tools", () => {
         args: { action: "add", position: 1, job: "remind", schedule: "tomorrow", text: "Parcel" },
       }),
     ).rejects.toThrow(/job: expected object.*tool_describe.*top-level schedule and omit job/);
+    const schedule = { kind: "every", everyMs: 60_000 };
+    await expect(
+      dispatch.execute("broken", {
+        id: tool.name,
+        args: { action: "add", position: 1, job: "remind", schedule, text: "Parcel" },
+      }),
+    ).rejects.toThrow(/tool_describe.*Omit the invalid job wrapper.*flat fields.*position/);
     await expect(
       dispatch.execute("update", { id: tool.name, args: { action: "update", jobId, job } }),
     ).rejects.toThrow(/job\.schedule.*tool_describe/);
     expect(callGatewayMock).not.toHaveBeenCalled();
+  });
+
+  it("preserves a serialized job over conflicting flat fields during dispatch", async () => {
+    const tool = createTestCronTool();
+    const job = {
+      name: "Parcel",
+      schedule: { kind: "every", everyMs: 60_000 },
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "Check parcel status" },
+      delivery: { mode: "none" },
+    };
+    const args = {
+      action: "add",
+      job: JSON.stringify(job),
+      schedule: "tomorrow",
+      text: "Wrong reminder",
+    };
+    expect(tool.prepareArguments?.(args)).toMatchObject({ job });
+    callGatewayMock.mockResolvedValueOnce({
+      ...job,
+      id: jobId,
+      enabled: true,
+      createdAtMs: 1_800_000_000_000,
+      updatedAtMs: 1_800_000_000_000,
+      wakeMode: "now",
+      state: {},
+    });
+    await createDispatch(tool).execute("serialized", { id: tool.name, args });
+    expect(callGatewayMock).toHaveBeenCalledOnce();
+    expect(readGatewayCall()).toMatchObject({ method: "cron.add", params: job });
   });
 
   it.each(["inactive", "active", "paced"] as const)(

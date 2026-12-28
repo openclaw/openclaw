@@ -13,7 +13,7 @@ import { ToolInputError } from "./tool-input-error.js";
 import { compactToolInputHint } from "./tool-schema-hints.js";
 import type { UnknownToolErrorOptions } from "./tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
-import { cronAddHint } from "./tools/cron-tool-add-hint.js";
+import { cronAddHint, cronAddWrapperHint } from "./tools/cron-tool-add-hint.js";
 
 function tokenizeLookupValue(input: string): Set<string> {
   return new Set(normalizeStringEntries(input.toLowerCase().split(/[^a-z0-9]+/u)));
@@ -210,9 +210,8 @@ export function createCatalogInputError(
     isRecord(value) &&
     value.action === "add" &&
     !isRecord(supplied) &&
-    (location === "job.schedule" ||
-      (location === "job" && value.schedule !== undefined && !isRecord(value.schedule)))
-      ? ` ${cronAddHint(location === "job" ? value : value.job)}`
+    (location === "job.schedule" || location === "job")
+      ? ` ${location === "job" ? cronAddWrapperHint(value) : cronAddHint(value.job)}`
       : "";
   const choiceGuidance =
     issue?.allowedValues &&
