@@ -418,6 +418,7 @@ describe("channel-auth", () => {
       `No whatsapp account "客服" is configured, so no saved auth was cleared. Run \`${accounts}\` to see account IDs.`,
     );
     expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("No saved auth"));
+    expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("will clear auth"));
   });
 
   it("does not report completion or clear local auth when remote logout fails", async () => {
