@@ -1,38 +1,23 @@
 import { createHash } from "node:crypto";
-import type { VideoToolClip } from "@openclaw/ai/provider-types";
 import { Type } from "typebox";
 import type { ImageContent, TextContent } from "../../llm/types.js";
-import type { AgentMessage } from "../runtime/index.js";
+import { sealReadAudio } from "../read-audio.js";
+import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
 
 // Loaders run during a later tool call, after the model request that offered them has closed.
 type VideoLoader = (signal: AbortSignal) => Promise<Buffer>;
-// Sound belongs only to the result the tool returned: same array, same blocks, same field values.
-type VideoSound = VideoToolClip & {
-  seal: string;
-  content: (TextContent | ImageContent)[];
-  blocks: (TextContent | ImageContent)[];
-};
-const sealContent = (content: (TextContent | ImageContent)[]) =>
-  createHash("sha256").update(JSON.stringify(content)).digest("hex");
-type VideoTurn = {
-  sources: Map<string, VideoLoader>;
-  audio: Map<string, VideoSound>;
-  acceptsAudio: boolean;
-};
+type VideoTurn = { sources: Map<string, VideoLoader>; acceptsAudio: boolean };
 const turns = new WeakMap<AbortSignal, VideoTurn>();
+const soundNote =
+  "Sound is available in the current turn only. Read again for later audio questions; if no source_ref is offered, ask the user to attach the video again.";
 
 export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
-  const turn = turns.get(owner) ?? {
-    sources: new Map<string, VideoLoader>(),
-    audio: new Map<string, VideoSound>(),
-    acceptsAudio,
-  };
+  const turn = turns.get(owner) ?? { sources: new Map<string, VideoLoader>(), acceptsAudio };
   turn.sources.clear();
   turn.acceptsAudio = acceptsAudio;
   turns.set(owner, turn);
   return {
-    audio: turn.audio,
     offer(identity: string, load: VideoLoader): TextContent {
       const ref = createHash("sha256").update(identity).digest("hex").slice(0, 24);
       turn.sources.set(ref, load);
@@ -44,47 +29,10 @@ export function prepareVideoView(owner: AbortSignal, acceptsAudio: boolean) {
   };
 }
 
-/** Releases sound only for unchanged results, newest first, within the request audio budget. */
-export function admitVideoSound(
-  messages: readonly AgentMessage[],
-  sounds: ReadonlyMap<string, VideoSound>,
-  budget: { remaining: number },
-) {
-  const audio = new Map<string, VideoToolClip>();
-  const withheld: { index: number; text: string }[] = [];
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (message?.role !== "toolResult" || message.toolName !== "video_view") {
-      continue;
-    }
-    const sound = sounds.get(message.toolCallId);
-    if (!sound) {
-      continue;
-    }
-    const unchanged =
-      !message.isError &&
-      message.content === sound.content &&
-      sound.content.length === sound.blocks.length &&
-      sound.blocks.every((block, at) => sound.content[at] === block) &&
-      sealContent(sound.content) === sound.seal;
-    const bytes = Buffer.byteLength(sound.data, "base64");
-    if (unchanged && bytes <= budget.remaining) {
-      budget.remaining -= bytes;
-      audio.set(message.toolCallId, sound);
-    } else {
-      const reason = unchanged
-        ? "audio input limit reached. Read a shorter range"
-        : "the result changed after decoding";
-      withheld.unshift({
-        index,
-        text: `Video sound from tool result ${message.toolCallId} was not sent: ${reason}.`,
-      });
-    }
-  }
-  return { audio, withheld };
-}
-
-export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
+export function createVideoViewTool(
+  owner: AbortSignal,
+  onReadAudio?: ReadToolOptions["onReadAudio"],
+): AnyAgentTool {
   return {
     name: "video_view",
     catalogMode: "direct-only",
@@ -105,7 +53,7 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
       },
       { additionalProperties: false },
     ),
-    async execute(callId, args, signal) {
+    async execute(_callId, args, signal) {
       const turn = turns.get(owner);
       const ref =
         args && typeof args === "object" && "source_ref" in args ? args.source_ref : undefined;
@@ -117,8 +65,11 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
       }
       const active = signal ? AbortSignal.any([owner, signal]) : owner;
       active.throwIfAborted();
+      // The host's recording receiver, as for `read`: it exists only with Audio recordings on.
+      const receive =
+        turn.acceptsAudio && onReadAudio?.available?.() !== false ? onReadAudio : undefined;
       const { readVideoPage } = await import("../../media/video-view.js");
-      const page = await readVideoPage(await load(active), args, turn.acceptsAudio, active);
+      const page = await readVideoPage(await load(active), args, Boolean(receive), active);
       active.throwIfAborted();
       const content: (TextContent | ImageContent)[] = [
         { type: "text", text: JSON.stringify(page.metadata) },
@@ -129,27 +80,10 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
           { type: "image", mimeType: "image/png", data: frame.data },
         );
       }
-      if (page.audio) {
-        if (turn.audio.size >= 16) {
-          content.push({
-            type: "text",
-            text: "Audio omitted: video audio limit reached for this turn.",
-          });
-        } else {
-          const marker: TextContent = {
-            type: "text",
-            text: "Sound is available in the current turn only. Read again for later audio questions; if no source_ref is offered, ask the user to attach the video again.",
-          };
-          content.push(marker);
-          turn.audio.set(callId, {
-            marker,
-            text: marker.text,
-            data: page.audio.toString("base64"),
-            content,
-            blocks: [...content],
-            seal: sealContent(content),
-          });
-        }
+      if (page.audio && receive) {
+        const marker = receive({ data: page.audio, mimeType: "audio/wav", note: soundNote });
+        content.push(marker);
+        sealReadAudio(marker, content, "Video sound");
       }
       return { content, details: page.metadata };
     },

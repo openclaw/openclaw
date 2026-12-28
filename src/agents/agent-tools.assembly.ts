@@ -442,7 +442,7 @@ export function* assembleOpenClawCodingTools(
       : coreTools;
   const videoTools =
     !skipOrdinaryToolConstruction && includeOpenClawTools && options?.videoViewOwner
-      ? [createVideoViewTool(options.videoViewOwner)]
+      ? [createVideoViewTool(options.videoViewOwner, options.onReadAudio)]
       : [];
   const channelTools =
     !skipOrdinaryToolConstruction && includeChannelTools

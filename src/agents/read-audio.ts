@@ -1,10 +1,11 @@
+import { createHash } from "node:crypto";
 import {
   providerAudioOmissions,
   type AudioContent,
   type ProviderContext,
   type ProviderMessage,
 } from "@openclaw/ai/provider-types";
-import type { TextContent } from "@openclaw/llm-core";
+import type { ImageContent, TextContent } from "@openclaw/llm-core";
 import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import type { MediaFact } from "../media/media-facts.js";
 import { applyPluginTextReplacements } from "./plugin-text-transforms.js";
@@ -23,11 +24,14 @@ type Marker = {
   projected?: boolean;
   reservation: Allowance;
   bytes: number;
+  sealed?: { subject: string; unchanged: (content: unknown) => boolean };
 };
+const historyLimit = "Audio omitted: recording history limit reached. Read a shorter clip.";
 const attempts = new WeakMap<
   AbortSignal,
   {
-    clips: WeakMap<Marker, StoredClip | null>;
+    // A string is the note that stays in place of a clip once it is omitted.
+    clips: WeakMap<Marker, StoredClip | string>;
     reservation: Allowance;
     active: boolean;
   }
@@ -68,6 +72,34 @@ export function settleReadAudioMarker(source: TextContent, target?: TextContent)
   }
 }
 
+const digest = (content: unknown) =>
+  createHash("sha256").update(JSON.stringify(content)).digest("hex");
+
+/**
+ * Binds a captured clip to the whole result that carried it: same array, same blocks, same field
+ * values. A policy that replaces or rewrites any part of that result also withholds its sound.
+ */
+export function sealReadAudio(
+  block: TextContent,
+  content: (TextContent | ImageContent)[],
+  subject: string,
+) {
+  const marker = markers.get(block);
+  if (!marker) {
+    return;
+  }
+  const blocks = [...content];
+  const seal = digest(content);
+  marker.sealed = {
+    subject,
+    unchanged: (current) =>
+      current === content &&
+      content.length === blocks.length &&
+      blocks.every((item, at) => content[at] === item) &&
+      digest(content) === seal,
+  };
+}
+
 export function createReadAudioReceiver(
   owner: AbortSignal,
   enabled: boolean | undefined,
@@ -77,7 +109,7 @@ export function createReadAudioReceiver(
     return undefined;
   }
   const attempt = attempts.get(owner) ?? {
-    clips: new WeakMap<Marker, StoredClip | null>(),
+    clips: new WeakMap<Marker, StoredClip | string>(),
     reservation: { limit: MAX_AUDIO_BYTES, used: 0 },
     active: supportsAudio === true,
   };
@@ -93,7 +125,7 @@ export function createReadAudioReceiver(
     attempt.reservation.used += clip.data.length;
     const block: TextContent = {
       type: "text",
-      text: `Read ${clip.mimeType} recording. Sound is available only in this turn.`,
+      text: clip.note ?? `Read ${clip.mimeType} recording. Sound is available only in this turn.`,
     };
     const marker = { text: block.text, reservation: attempt.reservation, bytes: clip.data.length };
     markers.set(block, marker);
@@ -142,22 +174,29 @@ export function projectReadAudio(
           continue;
         }
         owner.throwIfAborted();
-        if (message.isError || marker.text !== block.text) {
-          if (clip && !marker.projected) {
+        const { sealed } = marker;
+        const rejected = message.isError || marker.text !== block.text;
+        if (rejected && !sealed) {
+          if (typeof clip !== "string" && !marker.projected) {
             attempt.clips.delete(marker);
             settleReadAudioMarker(block);
           }
           continue;
         }
-        if (!clip || marker.bytes > budget.remaining) {
-          if (clip && !marker.projected) {
+        if (typeof clip === "string") {
+          content.push({ type: "text", text: clip });
+          continue;
+        }
+        const changed = sealed && (rejected || !sealed.unchanged(message.content));
+        if (changed || marker.bytes > budget.remaining) {
+          if (!marker.projected) {
             attempt.reservation.used -= marker.bytes;
           }
-          attempt.clips.set(marker, null);
-          content.push({
-            type: "text",
-            text: "Audio omitted: recording history limit reached. Read a shorter clip.",
-          });
+          const text = sealed
+            ? `${sealed.subject} from tool result ${message.toolCallId} was not sent: ${changed ? "the result changed after decoding" : "audio input limit reached. Read a shorter range"}.`
+            : historyLimit;
+          attempt.clips.set(marker, text);
+          content.push({ type: "text", text });
           continue;
         }
         const bytes = marker.bytes;
@@ -173,8 +212,8 @@ export function projectReadAudio(
           data: clip.data,
         };
         providerAudioOmissions.set(audio, () => {
-          if (attempt.clips.get(marker)) {
-            attempt.clips.set(marker, null);
+          if (typeof attempt.clips.get(marker) === "object") {
+            attempt.clips.set(marker, historyLimit);
             if (first) {
               attempt.reservation.used -= bytes;
             }

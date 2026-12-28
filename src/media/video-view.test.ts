@@ -262,6 +262,31 @@ const hostFailure = () =>
     code: "ENOSPC",
   });
 
+// One-sample audio packets make a full packet listing larger than the probe buffer.
+it.skipIf(!ffmpeg || !ffprobe)(
+  "reads a short interval of a packet-dense Matroska that starts late",
+  async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "video-dense-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "dense.mkv");
+    const args = [
+      "-f lavfi -i color=c=red:s=64x64:r=10:d=40",
+      "-f lavfi -i sine=frequency=440:sample_rate=8000:duration=40",
+      "-af asetnsamples=n=1 -c:v libx264 -g 10 -c:a pcm_u8 -output_ts_offset 10",
+    ].flatMap((part) => part.split(" "));
+    await promisify(execFile)(ffmpeg!, ["-v", "error", ...args, file], { timeout: 20000 });
+    const page = await readVideoPage(
+      await readFile(file),
+      { source_ref, start: 38, modalities: ["frames"] },
+      false,
+      signal,
+    );
+    expect(page.metadata).toMatchObject({ duration: 40, end: 40, cursor: undefined });
+    expect(page.frames.map((frame) => frame.time)).toEqual([38, 39]);
+  },
+  30000,
+);
+
 it("reports a temporary file failure without host paths", async () => {
   vi.mocked(writeFile).mockRejectedValueOnce(hostFailure());
   await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(

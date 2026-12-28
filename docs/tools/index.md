@@ -133,7 +133,8 @@ video. One read covers at most 10 seconds. It needs:
   video input receives the video itself instead.
 - An MP4, MOV, MKV, or WebM attachment of 16 MiB or less. Reattach a Chat upload to inspect
   it in a later turn.
-- For sound, **Settings → Labs → Audio recordings** and a model with **Audio input**.
+- For sound, **Settings → Labs → Audio recordings** and a model with **Audio input**. Without
+  both, a read returns pictures only and does not decode the soundtrack.
 
 **Permissions.** The `coding` and `full` profiles include `video_view`, as does an unset profile,
 so existing setups get it when they upgrade. It is in `group:media` and `group:openclaw`.
@@ -143,7 +144,8 @@ attachments that OpenClaw offers, not paths or URLs. It runs FFmpeg on the Gatew
 denying `exec` does not disable it.
 
 **What the provider receives.** A read sends video details, PNG frames, and, when sound is
-available, the soundtrack of that range to the selected model's provider. Frames stay in the
+available, the soundtrack of that range to the selected model's provider. Video sound shares
+the recording limit of `read`. Frames stay in the
 session history like other image tool results, so later requests can send them again, also to
 another provider if you switch models. The soundtrack is not saved in the history.
 

@@ -1,5 +1,4 @@
 import path from "node:path";
-import { VIDEO_TOOL_AUDIO } from "@openclaw/ai/provider-types";
 import { assertNoWindowsNetworkPath, safeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import {
   MAX_AUDIO_BYTES,
@@ -55,7 +54,7 @@ import {
   MAX_IMAGE_INPUT_BYTES,
   sanitizeImageBlocks,
 } from "../../tool-images.js";
-import { admitVideoSound, prepareVideoView } from "../../tools/video-view-tool.js";
+import { prepareVideoView } from "../../tools/video-view-tool.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
@@ -933,15 +932,13 @@ export async function materializeProviderContext(
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
+  const owner = params.supportsNativeAudio && params.readAudioOwner;
   const videoView =
     params.videoViewOwner &&
     params.supportsNativeVideo !== true &&
     params.context.tools?.some((tool) => tool.name === "video_view")
-      ? prepareVideoView(params.videoViewOwner, params.supportsNativeAudio === true)
+      ? prepareVideoView(params.videoViewOwner, Boolean(owner))
       : undefined;
-  const owner = params.supportsNativeAudio && params.readAudioOwner;
-  const videoSounds = params.supportsNativeAudio ? videoView?.audio : undefined;
-  let video: ReturnType<typeof admitVideoSound> | undefined;
   let insertions: ReturnType<typeof projectReadAudio>;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
@@ -951,57 +948,23 @@ export async function materializeProviderContext(
       model: { input: ["text", "image"] },
       provider: true,
     },
-    owner || videoSounds?.size
+    owner
       ? (budget) => {
-          if (owner) {
-            insertions = projectReadAudio(
-              params.context,
-              owner,
-              budget,
-              params.inputTransforms,
-              params.preserveAudioHistory,
-            );
-          }
-          if (videoSounds?.size) {
-            video = admitVideoSound(params.context.messages as AgentMessage[], videoSounds, budget);
-          }
+          insertions = projectReadAudio(
+            params.context,
+            owner,
+            budget,
+            params.inputTransforms,
+            params.preserveAudioHistory,
+          );
         }
       : undefined,
   );
   params.signal?.throwIfAborted();
-  for (const { index, text } of video?.withheld ?? []) {
-    // Keep the whole tool result batch adjacent, then explain the omission.
-    let end = index;
-    while (params.context.messages[end + 1]?.role === "toolResult") {
-      end++;
-    }
-    insertions ??= new Map();
-    const note = { type: "text" as const, text };
-    const carrier = insertions.get(end);
-    if (carrier?.role === "user" && Array.isArray(carrier.content)) {
-      carrier.content.push(note);
-    } else {
-      insertions.set(end, {
-        role: "user",
-        synthetic: true,
-        content: [note],
-        timestamp: params.context.messages[end]!.timestamp,
-      });
-    }
-  }
-  // Only this request's admission may carry sound, never a map inherited with the input.
-  const input: ProviderContext = (params.context as ProviderContext)[VIDEO_TOOL_AUDIO]
-    ? { ...(params.context as ProviderContext), [VIDEO_TOOL_AUDIO]: undefined }
-    : (params.context as ProviderContext);
-  const context: ProviderContext = video?.audio.size
-    ? {
-        ...input,
-        messages: messages as ProviderContext["messages"],
-        [VIDEO_TOOL_AUDIO]: video.audio,
-      }
-    : messages === params.context.messages
-      ? input
-      : ({ ...input, messages } as ProviderContext);
+  const context: ProviderContext =
+    messages === params.context.messages
+      ? params.context
+      : ({ ...params.context, messages } as ProviderContext);
   if (!insertions) {
     return context;
   }

@@ -1,5 +1,8 @@
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { expect, it, vi } from "vitest";
+import { createReadAudioReceiver, isReadAudioBlock } from "../read-audio.js";
 import { createVideoViewTool, prepareVideoView } from "./video-view-tool.js";
+const audio = vi.hoisted(() => ({ bytes: Buffer.from("audio") }));
 // mock-isolation: this test owns result assembly and the sound budget; FFmpeg must not run.
 vi.mock("../../media/video-view.js", () => ({
   readVideoPage: async () => ({
@@ -8,12 +11,12 @@ vi.mock("../../media/video-view.js", () => ({
       { time: 0, data: "AQ==" },
       { time: 2.0004, data: "AQ==" },
     ],
-    audio: Buffer.from("audio"),
+    audio: audio.bytes,
   }),
 }));
 it("reports transient audio and keeps frames when the sound budget runs out", async () => {
   const owner = new AbortController().signal;
-  const tool = createVideoViewTool(owner);
+  const tool = createVideoViewTool(owner, createReadAudioReceiver(owner, true, true));
   const turn = prepareVideoView(owner, true);
   const source_ref = turn
     .offer("movie", async () => Buffer.alloc(1))
@@ -26,11 +29,10 @@ it("reports transient audio and keeps frames when the sound budget runs out", as
   await expect(tool.execute("stale", { source_ref: "gone" })).rejects.toThrow(
     "ask the user to attach the video again",
   );
-  for (let i = 1; i < 16; i++) {
-    turn.audio.set(String(i), turn.audio.get("first")!);
-  }
+  audio.bytes = Buffer.alloc(MAX_AUDIO_BYTES);
   const next = await tool.execute("next", { source_ref });
   expect(next.content.some((item) => item.type === "image")).toBe(true);
   expect(JSON.stringify(next.content)).toContain("Audio omitted");
-  expect(turn.audio.has("next")).toBe(false);
+  expect(next.content.some((item) => item.type === "text" && isReadAudioBlock(item))).toBe(false);
+  expect(first.content.some((item) => item.type === "text" && isReadAudioBlock(item))).toBe(true);
 });

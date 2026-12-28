@@ -237,6 +237,8 @@ export interface ReadToolOptions {
     data: Buffer;
     mimeType: "audio/wav" | "audio/mpeg";
     path?: string;
+    /** Replaces the default tool-result note for this clip. */
+    note?: string;
   }) => TextContent) & { available?: () => boolean; remainingBytes?: () => number };
 }
 

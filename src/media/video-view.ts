@@ -78,7 +78,9 @@ export async function readVideoPage(
     throw new Error("Invalid video time range");
   }
   if (modes.includes("audio") && !audioEnabled) {
-    throw new Error("The current model does not accept audio");
+    throw new Error(
+      "Video sound is unavailable: Audio recordings is off or the current model does not accept audio. Request frames only.",
+    );
   }
   signal.throwIfAborted();
   // Subprocess errors name host paths; replace them with something the reader can act on.
@@ -129,8 +131,18 @@ export async function readVideoPage(
     let duration = format.duration;
     if (base > 0 && format.format_name.startsWith("matroska")) {
       // FFmpeg stores the last end timestamp as Matroska duration; other writers store a length.
+      // Only the tail decides which, so seek past both readings instead of listing every packet.
       const packets = await runFfprobe(
-        [...input, "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", file],
+        [
+          ...input,
+          "-read_intervals",
+          `${base + duration}%`,
+          "-show_entries",
+          "packet=pts_time,duration_time",
+          "-of",
+          "csv=p=0",
+          file,
+        ],
         { timeoutMs: 5000, maxBufferBytes: 4 * 1024 * 1024, signal },
       ).catch(explain("Could not read this video. Attach an MP4, MOV, MKV, or WebM export."));
       const lastEnd = packets.split("\n").reduce((max, line) => {

@@ -25,7 +25,6 @@ import {
   supportsResponsesAudioInput,
 } from "../provider-transcript-transform.js";
 import {
-  VIDEO_TOOL_AUDIO,
   PROVIDER_CONTEXT_HANDOFF,
   resolveProviderContext,
   PROVIDER_MODEL_INPUT,
@@ -661,8 +660,7 @@ function convertResponsesMessagesWithStyle(
     instructionRole,
     model.input.includes("image"),
   ]);
-  const videoSound: ModelInputContent[] = [];
-  for (const [replayIndex, msg] of replayMessages.entries()) {
+  for (const msg of replayMessages) {
     if (
       msg.role === "assistant" &&
       replayPlan.anchor &&
@@ -698,23 +696,6 @@ function convertResponsesMessagesWithStyle(
         publishResponsesProjection(msg, key, output, immutable);
       }
     }
-    if (
-      supportsAudio &&
-      msg.role === "toolResult" &&
-      msg.toolName === "video_view" &&
-      !msg.isError
-    ) {
-      const sound = (context as ProviderContext)[VIDEO_TOOL_AUDIO]?.get(msg.toolCallId);
-      if (
-        sound &&
-        msg.content.some((block) => block === sound.marker && block.text === sound.text)
-      ) {
-        videoSound.push(
-          { type: "text", text: `Sound from tool result ${msg.toolCallId}:` },
-          { type: "audio", mimeType: "audio/wav", data: sound.data },
-        );
-      }
-    }
     if (reusable && options?.mutableInput) {
       output = output.map((item) => {
         const copy = cloneResponsesInputForPayloadHook(item);
@@ -740,12 +721,6 @@ function convertResponsesMessagesWithStyle(
       appendAssistant(messages, output, msg);
     } else {
       messages.push(...output);
-    }
-    // Function outputs cannot carry audio; send it like other recordings, after the batch.
-    if (videoSound.length && replayMessages[replayIndex + 1]?.role !== "toolResult") {
-      const content: (ResponseInputContent | ResponseInputAudio)[] = [];
-      appendResponsesUserContent(content, videoSound.splice(0), false, true);
-      messages.push(buildResponsesInputMessage("user", content as ResponseInputMessageContentList));
     }
     if (output.length > 0 || !providerStyle) {
       msgIndex += 1;
