@@ -243,9 +243,19 @@
 }
 
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .shell--merged-chat-chrome[data-update-strip] {
-    --app-toast-shell-top: var(--update-strip-top);
+  .shell--mobile-nav[data-update-strip] {
+    --app-toast-shell-top: calc(
+      max(var(--shell-content-top, 0px), var(--safe-area-top) + var(--shell-topbar-height)) + 8px
+    );
     --update-strip-space: calc(var(--update-strip-height, 0px) + 16px);
+
+    &.shell--merged-chat-chrome {
+      --app-toast-shell-top: calc(var(--shell-content-top, var(--safe-area-top)) + 62px);
+    }
+
+    &:not(.shell--merged-chat-chrome) .new-session-page {
+      margin-top: var(--update-strip-space);
+    }
 
     .agent-chat__header--mobile {
       flex-wrap: wrap;

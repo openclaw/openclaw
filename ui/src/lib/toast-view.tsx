@@ -1,4 +1,4 @@
-import { createMemo, For, onSettled } from "solid-js";
+import { createMemo, For, onSettled, Show } from "solid-js";
 import { ToastNotice } from "./toast-notice.tsx";
 import { TOAST_LANES, type toastOwnerFor, type ToastEntry, type ToastPlacement } from "./toast.ts";
 
@@ -10,30 +10,32 @@ export function ToastView(props: {
   owner: ToastController;
 }) {
   let lanes!: HTMLDivElement;
-  onSettled(() => {
-    const shell = lanes.closest<HTMLElement>(".shell");
-    const main = shell?.querySelector("main");
-    if (!shell || !main || !props.toasts.some((entry) => entry.active && entry.options.updateRun)) {
-      return undefined;
-    }
-    shell.dataset.updateStrip = "";
-    const observer = new ResizeObserver(() => {
-      shell.style.setProperty("--update-strip-top", `${main.getBoundingClientRect().top + 62}px`);
-      shell.style.setProperty("--update-strip-height", `${lanes.offsetHeight}px`);
+  function UpdateStrip() {
+    onSettled(() => {
+      const shell = lanes.closest<HTMLElement>(".shell");
+      if (!shell) {
+        return undefined;
+      }
+      shell.dataset.updateStrip = "";
+      const observer = new ResizeObserver(() => {
+        shell.style.setProperty("--update-strip-height", `${lanes.offsetHeight}px`);
+      });
+      observer.observe(lanes);
+      return () => {
+        observer.disconnect();
+        delete shell.dataset.updateStrip;
+        shell.style.removeProperty("--update-strip-height");
+      };
     });
-    observer.observe(lanes);
-    observer.observe(main);
-    return () => {
-      observer.disconnect();
-      delete shell.dataset.updateStrip;
-      shell.style.removeProperty("--update-strip-height");
-      shell.style.removeProperty("--update-strip-top");
-    };
-  });
+    return null;
+  }
   const anchored = createMemo(() => props.toasts.filter((entry) => entry.lane === "anchored"));
   return (
     <>
       <div ref={(element) => (lanes = element)} class="app-toast-lanes">
+        <Show when={props.toasts.some((entry) => entry.active && entry.options.updateRun)}>
+          <UpdateStrip />
+        </Show>
         <For each={TOAST_LANES}>
           {(lane) => (
             <ToastStack

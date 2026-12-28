@@ -108,6 +108,10 @@ export function ApplicationShell(props: {
         const size = entries.at(-1)?.borderBoxSize[0];
         if (size) {
           props.host.fitNavigationToContent(size.inlineSize);
+          props.host.shellElement?.style.setProperty(
+            "--shell-content-top",
+            `${content.getBoundingClientRect().top}px`,
+          );
         }
       },
       { box: "border-box" },

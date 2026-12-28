@@ -205,7 +205,10 @@ export class TranscriptLayoutOwner {
 
   private geometryTarget: HTMLElement | undefined;
 
-  constructor(private readonly onLayoutChange: (before: number, after: number) => void) {}
+  constructor(
+    private readonly onLayoutChange: (before: number, after: number) => void,
+    private readonly touchActive?: () => boolean,
+  ) {}
 
   get viewportResizePending(): boolean {
     const viewport = this.viewport;
@@ -336,7 +339,7 @@ export class TranscriptLayoutOwner {
     viewport.style.paddingTop = paddingTop;
     viewport.style.paddingBottom = paddingBottom;
     if (before !== null) {
-      if (before > 0 && shift) {
+      if (before > 0 && shift && !this.touchActive?.()) {
         viewport.scrollTop = before + shift;
       }
       this.publishResize(before);
