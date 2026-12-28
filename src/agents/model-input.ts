@@ -66,6 +66,7 @@ function providerInputResolver(cfg: OpenClawConfig | undefined, provider: string
       api,
       baseUrl: normalized?.baseUrl ?? baseUrl,
       modalities: model?.input,
+      ogg: model?.mediaInput?.audio?.ogg,
       authoredInput: model?.input !== undefined && !hasDefaultedInput(model),
     };
   };
@@ -108,6 +109,14 @@ export function hasAuthoredInputWithoutAudio(params: {
     modelTransportRoutesPhysicallyMatch(params.route, endpoint) &&
     endpoint.modalities?.includes("audio") !== true
   );
+}
+
+export function configuredOggMode(params: ConfiguredModelRef) {
+  const configured = configuredInput(params);
+  return (params.api ?? configured.api) === "openai-responses" &&
+    configured.modalities?.includes("audio")
+    ? configured.ogg
+    : undefined;
 }
 
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {

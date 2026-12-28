@@ -33,10 +33,16 @@ type UploadContext = {
   assertCurrent: () => void;
 };
 
-export async function transcribeAudioUploads(uploads: readonly MediaFact[], scope: UploadContext) {
+export async function transcribeAudioUploads(media: readonly MediaFact[], scope: UploadContext) {
+  const uploads = media.filter((fact) => !fact.transcribed);
   const { config: cfg, signal, assertCurrent } = scope;
   const audio = cfg?.tools?.media?.audio;
-  if (!cfg || audio?.enabled === false || (scope.modelSelectionLocked && !audio)) {
+  if (
+    !uploads.length ||
+    !cfg ||
+    audio?.enabled === false ||
+    (scope.modelSelectionLocked && !audio)
+  ) {
     return undefined;
   }
   const turn = scope.userTurnTranscriptRecorder;

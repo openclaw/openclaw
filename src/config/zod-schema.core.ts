@@ -222,6 +222,7 @@ const ModelImageInputSchema = z.strictObject({
 });
 
 const ModelMediaInputSchema = z.strictObject({
+  audio: z.strictObject({ ogg: z.enum(["original", "with-transcript"]).optional() }).optional(),
   image: ModelImageInputSchema.optional(),
 });
 

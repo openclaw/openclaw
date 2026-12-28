@@ -7,6 +7,7 @@ import {
   PROVIDER_STATE_SOURCE,
 } from "@openclaw/ai/provider-types";
 import { isAnthropicServerToolClearingEnabled } from "@openclaw/ai/transports";
+import { normalizeMimeType } from "@openclaw/media-core/mime";
 import type { ModelCompatConfig } from "../../../config/zod-schema.model-compat.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
@@ -569,8 +570,15 @@ export async function prepareEmbeddedAttemptTransport(input: {
     profileId,
     privateOutcomes,
   );
-  const supportsNativeAudio = providerInput?.includes("audio") ?? false;
-  const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
+  const supportsOgg =
+    attempt.model.api === "openai-responses" && attempt.model.mediaInput?.audio?.ogg !== undefined;
+  const uploads = promptAudioInput(attempt);
+  const supportsNativeAudio =
+    providerInput?.includes("audio") === true &&
+    (supportsOgg ||
+      !Array.isArray(uploads) ||
+      !uploads.some((fact) => normalizeMimeType(fact.contentType) === "audio/ogg"));
+  const audio = supportsNativeAudio ? undefined : uploads;
   if (audio === "recording") {
     const message = "Choose a model that accepts audio input to send this recording.";
     throw new AgentHarnessPreflightError(message, { userMessage: message });
@@ -624,6 +632,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
             ? input.abortSignal
             : undefined,
         supportsNativeAudio,
+        supportsOgg,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,

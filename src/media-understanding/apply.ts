@@ -1,3 +1,5 @@
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
+import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
@@ -14,12 +16,16 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
+import { configuredOggMode } from "../agents/model-input.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
+import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
+import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
 import { normalizeMediaFacts } from "../media/media-facts.js";
+import { readMediaBuffer } from "../media/store.js";
 import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { selectAttachments } from "./attachments.select.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
@@ -28,7 +34,7 @@ import { extractFileContext } from "./file-context.js";
 import { resolveFileExtractionLimits } from "./file-extraction-limits.js";
 import { assertMediaExecutionCurrent, type MediaExecutionContext } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveConcurrency } from "./resolve.js";
+import { resolveConcurrency, resolveScopeDecision } from "./resolve.js";
 import { createScopedMediaAttachmentCache } from "./runner.attachments.js";
 import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from "./runner.js";
 
@@ -46,6 +52,30 @@ const EMPTY_VOICE_NOTE_PLACEHOLDER =
   "[Voice note could not be transcribed because the audio attachment was too small]";
 
 const SELF_SERVE_CONTEXT_FIELDS = ["Body", "BodyForAgent", "agentText"] as const;
+
+async function withOriginalOgg(media: MsgContext["media"]) {
+  return await Promise.all(
+    normalizeMediaFacts(media).map(async (fact) => {
+      const url = fact.url?.startsWith("media://inbound/")
+        ? fact.url
+        : buildInboundMediaUriFromPath(fact.path ?? "");
+      const id = url && parseInboundMediaUri(url)?.id;
+      if (
+        !id ||
+        fact.nativeAudio ||
+        fact.source ||
+        fact.hydrationSuppressed ||
+        normalizeMimeType(fact.contentType) !== "audio/ogg"
+      ) {
+        return fact;
+      }
+      const saved = await readMediaBuffer(id, "inbound", MAX_AUDIO_BYTES).catch(() => undefined);
+      return normalizeMimeType(await detectMime({ buffer: saved?.buffer })) === "audio/ogg"
+        ? Object.assign({}, fact, { url, nativeAudio: true as const, audioUpload: true as const })
+        : fact;
+    }),
+  );
+}
 
 export async function applyMediaUnderstanding(params: {
   ctx: MsgContext;
@@ -71,8 +101,6 @@ export async function applyMediaUnderstanding(params: {
       ? normalizeOptionalString(ctx.Body)
       : undefined);
 
-  const media = normalizeMediaFacts(ctx.media);
-  const attachments = normalizeMediaAttachments(ctx);
   let builtProviderRegistry: ReturnType<typeof buildProviderRegistry> | undefined;
   let providerRegistryError: { error: unknown } | undefined;
   const providerRegistry = (): ReturnType<typeof buildProviderRegistry> => {
@@ -86,6 +114,24 @@ export async function applyMediaUnderstanding(params: {
       throw error;
     }
   };
+  const active = params.activeModel;
+  const oggMode =
+    active?.model &&
+    params.processingMode !== "files-only" &&
+    params.processingMode !== "audio-only" &&
+    resolveScopeDecision({ scope: cfg.tools?.media?.audio?.scope, ctx }) === "allow"
+      ? configuredOggMode({
+          cfg,
+          provider: active.provider,
+          modelId: active.model,
+          api: active.api,
+        })
+      : undefined;
+  if (oggMode === "original") {
+    ctx.media = await withOriginalOgg(ctx.media);
+  }
+  const media = normalizeMediaFacts(ctx.media);
+  const attachments = normalizeMediaAttachments(ctx);
   const cache = createScopedMediaAttachmentCache(attachments, params);
 
   try {
@@ -332,6 +378,10 @@ export async function applyMediaUnderstanding(params: {
       ctx.agentText = enrich(agentBody);
       ctx.Body = enrich(ctx.Body);
       finalizeInboundContext(ctx, { forceBodyForCommands: true });
+    }
+
+    if (oggMode === "with-transcript") {
+      ctx.media = await withOriginalOgg(ctx.media);
     }
 
     return {

@@ -15,6 +15,41 @@ When audio understanding is on, OpenClaw transcribes the first audio attachment.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
+## Send the original Ogg voice note
+
+A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, let the reply model hear voice notes. Include `audio` in that model's `input` and set `mediaInput.audio.ogg`:
+
+```json5
+{
+  models: {
+    providers: {
+      myprovider: {
+        baseUrl: "https://api.example.com/v1",
+        api: "openai-responses",
+        models: [
+          {
+            id: "my-model",
+            name: "My model",
+            input: ["text", "audio"],
+            mediaInput: { audio: { ogg: "original" } },
+          },
+        ],
+      },
+    },
+  },
+}
+```
+
+| `mediaInput.audio.ogg` | The reply model gets                |
+| ---------------------- | ----------------------------------- |
+| not set (default)      | The transcript                      |
+| `"original"`           | The recording, without a transcript |
+| `"with-transcript"`    | The recording and the transcript    |
+
+- With `"original"`, spoken commands and transcript echo do not work, because nothing is transcribed first. If the turn falls back to a model without this setting, OpenClaw transcribes the note then.
+- Recordings stay in the conversation. Later requests to a model with this setting can include them again. Models without it never receive them.
+- Quoted voice notes are not sent. A `tools.media.audio.scope` that denies the chat also applies here.
+
 ## Auto-detection (default)
 
 If you have not configured models and `tools.media.audio.enabled` is not `false`, OpenClaw uses the first option that works:

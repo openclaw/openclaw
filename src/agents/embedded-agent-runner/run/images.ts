@@ -589,6 +589,7 @@ type PromptMediaOptions = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
   supportsNativeAudio?: boolean;
+  supportsOgg?: boolean;
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   signal?: AbortSignal;
@@ -651,7 +652,7 @@ async function materializeAudioFact(
   if (
     loaded?.kind !== "audio" ||
     loaded.buffer.length > budget.remaining ||
-    !isNativeAudioMime(mimeType)
+    !(isNativeAudioMime(mimeType) || (options.supportsOgg && mimeType === "audio/ogg"))
   ) {
     if (current) {
       throw new Error(
