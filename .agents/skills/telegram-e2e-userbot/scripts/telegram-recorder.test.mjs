@@ -77,6 +77,152 @@ const success = (oldId, finalId) => ({
   message: message(finalId, ""),
 });
 
+test("dispatches a templated text action once and records the exact submitted text", async (t) => {
+  const options = fixture(t);
+  const action = { type: "send", atMs: 0, text: "🦊 /help@{sut} @{sut} {run}" };
+  const expected = "🦊 /help@FixtureBot @FixtureBot USER-E2E-1234567890";
+  const getChat = options.client.invoke;
+  const requests = [];
+  let now = 1_234_567_890_999;
+  options.client.invoke = async (request) => {
+    if (request._ === "getChat") return getChat(request);
+    requests.push(request);
+    now += 2; // The receipt arrives in the next second.
+    options.client.emit("update", success(99, baseId + 1));
+    options.client.emit("update", success(15, baseId));
+    return pending(15);
+  };
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [action],
+    sutUsername: "@FixtureBot",
+    clock: () => now,
+  });
+  assert.deepEqual(requests, [
+    {
+      _: "sendMessage",
+      chat_id: chatId,
+      topic_id: null,
+      reply_to: null,
+      reply_markup: null,
+      options: {
+        _: "messageSendOptions",
+        disable_notification: true,
+        from_background: false,
+        scheduling_state: null,
+      },
+      input_message_content: {
+        _: "inputMessageText",
+        disable_web_page_preview: false,
+        clear_draft: true,
+        text: {
+          _: "formattedText",
+          text: expected,
+          entities: [
+            { _: "textEntity", offset: 3, length: 16, type: { _: "textEntityTypeBotCommand" } },
+            { _: "textEntity", offset: 20, length: 11, type: { _: "textEntityTypeMention" } },
+          ],
+        },
+      },
+    },
+  ]);
+  assert.deepEqual(result.sentMessageIds, [baseId]);
+  const row = JSON.parse(readFileSync(options.recordPath, "utf8"));
+  assert.equal(row.status, "completed");
+  assert.equal(row.messageId, baseId);
+  assert.equal(row.text, requests[0].input_message_content.text.text);
+  assert.equal(action.text, "🦊 /help@{sut} @{sut} {run}");
+});
+
+test("a native pending send that times out leaves an unknown outcome and never resends", async (t) => {
+  const options = fixture(t);
+  const getChat = options.client.invoke;
+  const requests = [];
+  options.client.invoke = async (request) => {
+    if (request._ === "getChat") return getChat(request);
+    requests.push(request);
+    return pending(15);
+  };
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [
+      { type: "send", text: "first", atMs: 0 },
+      { type: "send", text: "second", atMs: 0 },
+    ],
+  });
+  options.client.emit("update", success(15, baseId));
+  assert.equal(result.actionError, "Timed out waiting for Telegram message send confirmation");
+  assert.deepEqual(result.sentMessageIds, []);
+  assert.deepEqual(
+    requests.map((r) => r.input_message_content.text),
+    [{ _: "formattedText", text: "first", entities: [] }],
+  );
+  assert.equal(json(join(options.root, "action-failure.json")).sendOutcome, "unknown");
+  assert.equal(options.client.listenerCount("update"), 0);
+});
+
+test("native text replies select the previous confirmed ID and the requested forum topic", async (t) => {
+  const options = fixture(t);
+  const getChat = options.client.invoke;
+  const requests = [];
+  options.client.invoke = async (request) => {
+    if (request._ === "getChat") return getChat(request);
+    requests.push(request);
+    return message(baseId + requests.length, "", { topic_id: request.topic_id });
+  };
+  const result = await recordSelectedChat({
+    ...options,
+    actions: [
+      { type: "send", text: "\u0085/İLGİ@FİXTUREBOT", atMs: 0, forumTopicId: 7 },
+      {
+        type: "send",
+        text: "é/file@fixTUREbot @FixtureBotα",
+        atMs: 0,
+        forumTopicId: 7,
+        replyToPrevious: true,
+      },
+    ],
+    sutUsername: "FixtureBot",
+  });
+  assert.deepEqual(result.sentMessageIds, [baseId + 1, baseId + 2]);
+  assert.deepEqual(
+    requests.map((r) => r.input_message_content.text.entities),
+    [
+      [{ _: "textEntity", offset: 1, length: 16, type: { _: "textEntityTypeBotCommand" } }],
+      [{ _: "textEntity", offset: 6, length: 11, type: { _: "textEntityTypeMention" } }],
+    ],
+  );
+  assert.deepEqual(requests[1].topic_id, { _: "messageTopicForum", forum_topic_id: 7 });
+  assert.deepEqual(requests[1].reply_to, {
+    _: "inputMessageReplyToMessage",
+    message_id: baseId + 1,
+    quote: null,
+    checklist_task_id: 0,
+    poll_option_id: "",
+  });
+});
+
+test("unqualified media and SUT quote actions cannot dispatch as native text", async (t) => {
+  const options = fixture(t);
+  for (const fields of [
+    { photo: "image.png" },
+    { photos: ["image.png"] },
+    { replyToSut: { text: "pick" } },
+  ]) {
+    await assert.rejects(
+      recordSelectedChat({
+        ...options,
+        actions: [
+          { type: "send", text: "first", atMs: 0 },
+          { type: "send", text: "second", atMs: 0, ...fields },
+        ],
+      }),
+      /qualified action owner/u,
+    );
+  }
+  assert.equal(existsSync(options.readyPath), false);
+});
+
 test("drains pre-deadline updates if send confirmation expires and excludes later updates", async (t) => {
   const options = fixture(t);
   let now = startedAt;

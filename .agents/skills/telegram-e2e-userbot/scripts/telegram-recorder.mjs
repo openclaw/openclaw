@@ -118,6 +118,62 @@ async function untilAborted(promise, signal) {
   }
 }
 
+function sendText(client, chatId, username, action, replyTo) {
+  const { text, forumTopicId } = action;
+  const entities = [];
+  if (username) {
+    // The released matcher also folds Turkish dotted and dotless I, and
+    // recognizes Unicode whitespace plus the four ASCII information separators.
+    const name = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/[iİı]/giu, "[iİı]");
+    // TDLib measures entity positions in UTF-16 units, as do JS match indexes.
+    // Matching the whole targeted command keeps its mention out of the entity list.
+    const pattern = new RegExp(
+      "(?:(?<![^\\p{White_Space}\\u001c-\\u001f])/[A-Za-z0-9_İı]+)?@" +
+        name +
+        "(?![\\p{L}\\p{N}_])",
+      "giu",
+    );
+    for (const match of text.matchAll(pattern)) {
+      entities.push({
+        _: "textEntity",
+        offset: match.index,
+        length: match[0].length,
+        type: {
+          _: match[0].startsWith("/") ? "textEntityTypeBotCommand" : "textEntityTypeMention",
+        },
+      });
+    }
+  }
+  return client.invoke({
+    _: "sendMessage",
+    chat_id: chatId,
+    topic_id:
+      forumTopicId == null ? null : { _: "messageTopicForum", forum_topic_id: forumTopicId },
+    reply_to: replyTo
+      ? {
+          _: "inputMessageReplyToMessage",
+          message_id: replyTo,
+          quote: null,
+          checklist_task_id: 0,
+          poll_option_id: "",
+        }
+      : null,
+    options: {
+      _: "messageSendOptions",
+      disable_notification: true,
+      from_background: false,
+      scheduling_state: null,
+    },
+    reply_markup: null,
+    input_message_content: {
+      _: "inputMessageText",
+      text: { _: "formattedText", text, entities },
+      disable_web_page_preview: false,
+      clear_draft: true,
+    },
+  });
+}
+
 class ScenarioError extends Error {}
 
 async function confirmedMessages({ client, chatId, count, send, clock, deadline, signal }) {
@@ -136,7 +192,7 @@ async function confirmedMessages({ client, chatId, count, send, clock, deadline,
     timer = setTimeout(() => timeout.abort(expired), remaining);
   }
   try {
-    arm(deadline);
+    arm(Math.min(deadline, clock() + 30_000));
     const response = await untilAborted(send(stop), stop);
     const messages = response?._ === "messages" ? response.messages : [response];
     if (
@@ -394,8 +450,8 @@ class TelegramRecorder {
     }
   }
 
-  // Only the trusted driver issues the request. Action and barrier artifacts
-  // must identify its confirmed messages, never its temporary pending IDs.
+  // Action and barrier artifacts bind to confirmed messages. TDLib can replace
+  // the temporary ID from a request before its submission promise resolves.
   async observeSend({ index, action, send, replyTo, barrierDir, deadline, signal, previousIds }) {
     const prior = new Set([...this.#known.keys(), ...previousIds]);
     let messages;
@@ -403,7 +459,7 @@ class TelegramRecorder {
       messages = await confirmedMessages({
         client: this.#client,
         chatId: this.#chatId,
-        count: action.photos?.length ?? 1,
+        count: action.photos?.length || 1,
         send,
         clock: this.#clock,
         deadline,
@@ -571,6 +627,7 @@ export async function recordSelectedChat({
   client,
   chatId,
   sutUserId,
+  sutUsername = "",
   recordPath,
   outputPath,
   seconds,
@@ -587,6 +644,24 @@ export async function recordSelectedChat({
   if (actions?.some((action) => action.type !== "send")) {
     throw new Error("This recorder requires a qualified action owner for the selected scenario");
   }
+  if (
+    !send &&
+    actions?.some(
+      (a) =>
+        typeof a.text !== "string" ||
+        a.photo ||
+        a.photos?.length ||
+        a.replyToSut ||
+        (a.forumTopicId != null && (!Number.isSafeInteger(a.forumTopicId) || a.forumTopicId < 1)),
+    )
+  ) {
+    throw new Error(
+      "Native text sends require text and a valid target. Media and SUT replies require a qualified action owner.",
+    );
+  }
+  const username = sutUsername.replace(/^@+/u, "");
+  const dispatch =
+    send ?? ((action, replyTo) => sendText(client, chatId, username, action, replyTo));
   const recorder = new TelegramRecorder({ client, chatId, sutUserId, recordPath, signal, clock });
   const sentIds = [];
   let actionError;
@@ -613,18 +688,22 @@ export async function recordSelectedChat({
     admitted = true;
     // Artifact indexes refer to the original scenario even when due times differ.
     const scheduled = Array.from((actions ?? []).entries()).sort(([, a], [, b]) => a.atMs - b.atMs);
-    for (const [index, action] of scheduled) {
-      const due = Math.min(deadline, recorder.startedAt + action.atMs);
+    for (const [index, scheduledAction] of scheduled) {
+      const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
       signal?.throwIfAborted();
       if (clock() >= deadline)
         throw new Error("Scenario ended before the next send and visible reply");
+      const text = scheduledAction.text
+        ?.replaceAll("{run}", "USER-E2E-" + Math.trunc(clock() / 1000))
+        .replaceAll("{sut}", () => username);
+      const action = text === scheduledAction.text ? scheduledAction : { ...scheduledAction, text };
       const replyTo = action.replyToPrevious ? sentIds.at(-1) : undefined;
       try {
         await recorder.observeSend({
           index,
           action,
-          send: (sendSignal) => send(action, replyTo, { signal: sendSignal, deadline }),
+          send: (sendSignal) => dispatch(action, replyTo, { signal: sendSignal, deadline }),
           replyTo,
           barrierDir,
           deadline,
