@@ -38,7 +38,6 @@ export async function transcribeAudioUploads(
   requested: readonly MediaFact[],
   scope: UploadContext,
 ) {
-  // Reply preparation already applied the transcription settings to converted and channel recordings.
   const uploads = requested.filter(
     (file) => !file.transcribed && !file.audioTurnOnly && !file.audioSelectionComplete,
   );
@@ -174,7 +173,6 @@ export function overlayTurnRecordings(
     return messages;
   }
   if (saved.filter(isAudio).length !== recordings.length) {
-    // Do not replay prepared recordings when admission cannot match the slots.
     if (saved.some((fact) => fact.audioTurnOnly)) {
       const result = messages.slice();
       result[index] = attachRuntimePromptMediaFacts(

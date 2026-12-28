@@ -59,10 +59,32 @@ export function fingerprintJsonObject(value: JsonObject): string {
   return JSON.stringify(stabilizeJsonValue(value));
 }
 
-// A shared DM session can span channels with opposite admission decisions.
-// Bind retained recordings to the originating route, not just the rule set.
-// Legacy (policy-only) bindings deliberately fail the first comparison.
-export function fingerprintNativeAudioPolicy(params: AgentHarnessSessionRuntimeParamsV1): string {
+type NativeAudioPolicyContext = Pick<
+  AgentHarnessSessionRuntimeParamsV1,
+  | "config"
+  | "sessionKey"
+  | "messageChannel"
+  | "messageProvider"
+  | "chatType"
+  | "agentAccountId"
+  | "currentChannelId"
+  | "chatId"
+  | "messageThreadId"
+  | "senderId"
+>;
+
+export function canReuseNativeAudioHistory(
+  fingerprint: string | undefined,
+  params: NativeAudioPolicyContext,
+): boolean {
+  return (
+    fingerprint === undefined ||
+    (Boolean(params.messageChannel || params.messageProvider) &&
+      fingerprint === fingerprintNativeAudioPolicy(params))
+  );
+}
+
+export function fingerprintNativeAudioPolicy(params: NativeAudioPolicyContext): string {
   const audio = params.config?.tools?.media?.audio;
   return crypto
     .createHash("sha256")

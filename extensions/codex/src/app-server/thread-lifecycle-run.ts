@@ -33,7 +33,7 @@ import {
   areCodexDynamicToolFingerprintsCompatible,
   areUserMcpServersFingerprintsCompatible,
   fingerprintJsonObject,
-  fingerprintNativeAudioPolicy,
+  canReuseNativeAudioHistory,
   shouldStartTransientNoToolThread,
 } from "./thread-fingerprints.js";
 import {
@@ -347,11 +347,7 @@ export async function startOrResumeThread(
           matchCodexRemoteResumeRuntimeFingerprint(params, binding) ??
           params.appServerRuntimeFingerprint;
       }
-      if (
-        binding.nativeAudioPolicyFingerprint !== undefined &&
-        ((!params.params.messageChannel && !params.params.messageProvider) ||
-          binding.nativeAudioPolicyFingerprint !== fingerprintNativeAudioPolicy(params.params))
-      ) {
+      if (!canReuseNativeAudioHistory(binding.nativeAudioPolicyFingerprint, params.params)) {
         embeddedAgentLog.debug(
           "codex app-server native audio policy changed; starting a new thread",
           { threadId: binding.threadId },

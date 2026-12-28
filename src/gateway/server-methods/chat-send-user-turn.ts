@@ -175,7 +175,6 @@ async function prepareChatUiAudio(params: {
     })
     .catch(() => undefined);
   params.assertCurrent();
-  // Even an empty preflight can finish attachment selection. Do not retry it in the reply.
   if (keepUploadTranscript && echoOrdinary && transcriptCtx.MediaUnderstandingDecisions) {
     params.ctx.MediaUnderstandingDecisions = transcriptCtx.MediaUnderstandingDecisions;
     if (
@@ -203,7 +202,6 @@ async function prepareChatUiAudio(params: {
         fact.transcribed = true;
       }
     }
-    // Reply preparation reads these results, so it does not transcribe the recordings again.
     const { media: _media, ...transcribedCtx } = transcriptCtx;
     Object.assign(params.ctx, transcribedCtx);
     for (const fact of sources) {

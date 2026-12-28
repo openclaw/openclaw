@@ -51,7 +51,6 @@ export async function attachNativeAudio(params: {
     return;
   }
   const cache = createScopedMediaAttachmentCache(attachments, params);
-  // Recordings the Gateway already attached use the same limit.
   let remaining = MAX_CONVERTED_AUDIO_BYTES;
   for (const fact of facts) {
     if (fact.nativeAudio) {
@@ -65,7 +64,6 @@ export async function attachNativeAudio(params: {
   const clipLimit = maxMb === undefined ? MAX_AUDIO_BYTES : Math.floor(maxMb * 1024 * 1024);
   const clips = new Map<number, { buffer: Buffer; contentType: string }>();
   try {
-    // Convert everything before attaching anything, so a failed conversion attaches none of them.
     for (const { index } of attachments) {
       signal?.throwIfAborted();
       const source = await cache.getBuffer({

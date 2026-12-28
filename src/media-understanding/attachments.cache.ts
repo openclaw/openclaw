@@ -174,8 +174,6 @@ export class MediaAttachmentCache {
       return entry.bufferResult;
     }
 
-    // Closing a FileHandle waits for pending reads. Let the read owner settle
-    // and close it once, without making a cancelled caller wait for disk I/O.
     const local = await this.withLocalFile(entry, () =>
       racePromiseWithAbortSignal(
         () => this.readEntryLocalBuffer(entry, params),

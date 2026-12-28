@@ -3,8 +3,6 @@ import { resolveScopeDecision } from "../../media-understanding/resolve.js";
 import { asOrdinaryAudioUpload, type MediaFact } from "../../media/media-facts.js";
 import type { MsgContext } from "../templating.js";
 
-// Preparation can precede admission by an entire queued turn. Never promote
-// ordinary uploads here, or remove slots referenced by the image layout.
 export function admitNativeAudio(media: MediaFact[], cfg: OpenClawConfig, ctx: MsgContext) {
   const audio = cfg.tools?.media?.audio;
   const mode = audio?.native;

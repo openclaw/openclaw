@@ -59,6 +59,9 @@ export async function forkCodexUpstreamSession(
       const sourceBinding = await options.bindingStore.readAsync(
         sessionBindingIdentity({ ...params.source, config: options.resolveConfig?.() }),
       );
+      if (sourceBinding?.nativeAudioPolicyFingerprint !== undefined) {
+        return unavailable("Codex cannot copy retained audio history into another session.");
+      }
       const supervised = sourceBinding?.connectionScope === "supervision";
       const sourceThreadId = params.upstream.threadId;
       let initializerOwnsFork = false;

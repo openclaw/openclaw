@@ -68,7 +68,6 @@ it("sends a chat-app recording until its turn is answered", async () => {
     expect(await sends(failed, user)).toBe(false);
     currentTurnKey = "voice";
     expect(await sends(...tool, user)).toBe(true);
-    // The voice turn was interrupted after a tool call; this run answers the later text.
     currentTurnKey = "text";
     expect(await sends(...tool, user)).toBe(false);
   });

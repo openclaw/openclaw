@@ -14,7 +14,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { cloneTranscriptEnvelope } from "../shared/transcript-payload-ownership.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-// Keep the pre-conversion attachment across object spreads, never in JSON.
 export const ORIGINAL_AUDIO_FACT = Symbol.for("openclaw.originalAudioFact");
 
 export type MediaFact = {

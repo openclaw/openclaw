@@ -339,6 +339,22 @@ describe("runCodexAppServerSideQuestion cache-parity fork", () => {
     }
   });
 
+  it.each(["initial", "during admission"])("rejects foreign audio history: %s", async (when) => {
+    using fixture = await createDeniedSideQuestion();
+    const { client, start } = fixture;
+    recordThreadSettings(client, "parent-thread", { model: "gpt-5.5" });
+    recordCodexTurnForkSettings(client, { threadId: "parent-thread", input: [] });
+    const binding = { ...readCodexAppServerBindingMock(), clientId: client.getInstanceId() };
+    const marked = { ...binding, nativeAudioPolicyFingerprint: "another-source" };
+    readCodexAppServerBindingMock.mockReturnValue(when === "initial" ? marked : binding);
+    getSharedCodexAppServerClientMock.mockImplementation(async () => {
+      readCodexAppServerBindingMock.mockReturnValue(marked);
+      return client;
+    });
+    await expect(start()).rejects.toThrow("cannot reuse audio history");
+    expect(client.request.mock.calls.some(([method]) => method === "thread/fork")).toBe(false);
+  });
+
   it.each(["settled", "thread-replaced", "client-replaced"])(
     "checks physical parent ownership after admission: %s",
     async (change) => {

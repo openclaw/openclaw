@@ -247,7 +247,6 @@ export async function buildTelegramInboundContextPayload(
     : undefined;
   const inheritedReplyChain =
     replyChain.length > 0 ? replyChain : visibleReplyTargetEntry ? [visibleReplyTargetEntry] : [];
-  // The merged message inherits only the first member's reply metadata.
   const directReplyIds = new Set<string>();
   if (visibleReplyTarget?.id) {
     directReplyIds.add(visibleReplyTarget.id);
