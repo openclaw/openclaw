@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
 import * as terminalTable from "../../../packages/terminal-core/src/table.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import {
@@ -555,6 +556,17 @@ describe("modelsStatusCommand auth overview", () => {
     });
   });
 
+  it("shows the sole agent's override alongside the global default", async () => {
+    configureAgents({ model: { primary: "stuba/ok-1" } }, { main: { model: "stubb/ok-2" } });
+
+    const text = stripAnsi((await textStatus()).text);
+    expect(text).toMatch(/Default\s*:\s*stuba\/ok-1/);
+    expect(text).toContain("Agent override: main uses stubb/ok-2 (agents.entries.main.model)");
+    const { text: scoped } = await textStatus({ agent: "main" });
+    expect(stripAnsi(scoped)).toContain("Default (agent): stubb/ok-2");
+    expect(scoped).not.toContain("Agent override");
+  });
+
   it("uses agent overrides and reports sources", async () => {
     configureAgents(
       {},
@@ -603,9 +615,10 @@ describe("modelsStatusCommand auth overview", () => {
       resolvedDefault: "anthropic/claude-sonnet-4-6",
       aliases: { shared: "anthropic/claude-sonnet-4-6" },
     });
+    expect((await textStatus()).text).toContain("jeremiah uses anthropic/claude-sonnet-4-6");
   });
 
-  it("uses system-agent storage without changing unscoped model output", async () => {
+  it("shows the system agent's override while keeping global defaults in JSON", async () => {
     configureAgents(
       {
         model: { primary: "anthropic/claude-opus-4-6", fallbacks: [] },
@@ -624,8 +637,10 @@ describe("modelsStatusCommand auth overview", () => {
     );
     expect(payload).toMatchObject({
       defaultModel: "anthropic/claude-opus-4-6",
+      resolvedDefault: "anthropic/claude-opus-4-6",
       fallbacks: [],
     });
+    expect((await textStatus()).text).toContain("jeremiah uses openai/gpt-5.6-luna");
   });
 
   it("rejects API-key auth for subscription-only Codex Spark", async () => {
@@ -1014,6 +1029,7 @@ describe("modelsStatusCommand auth overview", () => {
       },
     );
 
+    expect((await textStatus()).text).not.toContain("Agent override");
     const { text: output } = await textStatus({ agent: "main" });
 
     const { payload } = await jsonStatus({

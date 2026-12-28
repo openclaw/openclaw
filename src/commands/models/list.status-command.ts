@@ -113,6 +113,7 @@ import { loadModelsConfig } from "./load-config.js";
 import {
   DEFAULT_PROVIDER,
   ensureFlagCompatibility,
+  formatAgentModelOverride,
   formatMs,
   resolveModelsTargetAgent,
 } from "./shared.js";
@@ -1151,6 +1152,10 @@ async function runModelsStatusCommand(
       logField("Config", shortenHomePath(configPath), theme.info);
       logField("Agent dir", shortenHomePath(agentDir), theme.info);
       logField("Default", displayDefault, theme.success, modelConfig?.defaultSource);
+      const override = !agentId && formatAgentModelOverride(cfg, workspaceAgentId);
+      if (override) {
+        logField("Agent override", override, theme.info);
+      }
       logList("Fallbacks", fallbacks, theme.warn, modelConfig?.fallbacksSource);
       logField(
         "Utility model",

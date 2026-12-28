@@ -1,7 +1,15 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
-import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
+import {
+  sanitizeTerminalText,
+  terminalText,
+} from "../../../packages/terminal-core/src/safe-text.js";
+import {
+  resolveAgentNativeModelPrimary,
+  resolveAmbientOwnerAgentId,
+  tryResolveAmbientOwnerAgentId,
+} from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
@@ -9,6 +17,7 @@ import {
   inferUniqueProviderFromConfiguredModels,
   legacyModelKey,
   modelKey,
+  resolveDefaultModelForAgent,
   resolveModelRefFromString,
   type ModelRef,
 } from "../../agents/model-selection.js";
@@ -259,6 +268,21 @@ export function resolveModelsTargetAgent(
   const agentDirOverride = mode.kind === "read" ? mode.agentDirOverride : undefined;
   const agentDir = resolveAgentDir(cfg, agentId);
   return { agentId, agentDir: agentDirOverride ?? agentDir };
+}
+
+export function formatAgentModelOverride(
+  cfg: OpenClawConfig,
+  agentId = tryResolveAmbientOwnerAgentId(cfg),
+): string | undefined {
+  if (!agentId || !resolveAgentNativeModelPrimary(cfg, agentId)) {
+    return undefined;
+  }
+  const resolved = resolveDefaultModelForAgent({ cfg, agentId, allowPluginNormalization: false });
+  if (!resolved) {
+    return undefined;
+  }
+  const model = buildModelCatalogRef(resolved.provider, resolved.model);
+  return terminalText`${agentId} uses ${model} (agents.entries.${agentId}.model)`;
 }
 
 type PrimaryFallbackConfig = NonNullable<ReturnType<typeof toAgentModelListLike>>;

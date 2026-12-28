@@ -31,17 +31,25 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
   </Accordion>
 
   <Accordion title="How do I switch models without wiping my config?">
-    Change only the model fields:
+    In chat, choose which sessions should use the model.
 
-    - `/model <model> -s` in chat: current session only
-    - `/model <model> -a` (owner/admin): current session and agent default
-    - `/model <model> -g` (owner/admin): current session and global default
-    - `openclaw models set ...`
-    - `openclaw configure --section model`
-    - edit `agents.defaults.model` in `~/.openclaw/openclaw.json`
+    - `/model <model> -s` changes only the current session.
+    - `/model <model> -a` changes the current session and this agent's primary model.
+    - `/model <model> -g` changes the current session and the global default.
 
+    Only owners and admins can use `-a` and `-g`.
     Without a flag, `/model <model>` changes only the current session, unless you set a
     [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
+
+    To change the global default from the CLI, run `openclaw models set <model>` or
+    `openclaw configure --section model`. You can also edit `agents.defaults.model` in
+    `~/.openclaw/openclaw.json`.
+
+    **An agent's primary model takes precedence over the global default.**
+    `-a` sets `agents.entries.<agent>.model`. Both `-g` and `openclaw models set` update
+    `agents.defaults.model.primary`, so new sessions for that agent still use its own model.
+    Run `openclaw models status --agent main` to check the `main` agent.
+    To change its primary model, use `/model <model> -a` again in that agent's chat.
 
     For RPC edits, use `config.patch`, not `config.apply` with a partial object. If you did
     overwrite your config, see [how to recover](/help/faq/config-basics#config-apply-wiped-my-config-how-do-i-recover-and-avoid-this).
