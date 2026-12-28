@@ -59,8 +59,6 @@ function cleanDiagnostic(json: string, depth: number): string {
   }
 }
 
-// Only complete values named by a validator or followed by its list of
-// alternatives are input. Leave ambiguous diagnostics and service errors intact.
 export function withoutRejectedInput(raw: string, depth = 0): string {
   if (
     depth > 4 ||
@@ -69,18 +67,27 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   ) {
     return raw;
   }
-  // A quoted scalar can itself contain a JSON object. Consume the complete
-  // scalar first so its braces cannot split the validator label from its value.
-  const text = raw.replace(QUOTED_INPUT, (match: string, label: string, index: number) =>
-    namesRejectedField(label) || OFFER.test(raw.slice(index + match.length))
+  let fragments = extractBalancedJsonFragments(raw, { skipQuotedOpeners: true });
+  let next = 0;
+  const text = raw.replace(QUOTED_INPUT, (match: string, label: string, index: number) => {
+    let fragment = fragments[next];
+    while (fragment && fragment.endIndex < index) {
+      next += 1;
+      fragment = fragments[next];
+    }
+    if (fragment && fragment.startIndex <= index) {
+      return match;
+    }
+    return namesRejectedField(label) || OFFER.test(raw.slice(index + match.length))
       ? label + "(omitted)"
-      : match,
-  );
+      : match;
+  });
+  if (text !== raw) {
+    fragments = extractBalancedJsonFragments(text, { skipQuotedOpeners: true });
+  }
   let filtered = "";
   let offset = 0;
-  for (const { json, startIndex, endIndex } of extractBalancedJsonFragments(text, {
-    skipQuotedOpeners: true,
-  })) {
+  for (const { json, startIndex, endIndex } of fragments) {
     if (!json.includes('"')) {
       continue;
     }
@@ -90,8 +97,6 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
     let value = json;
     if (label && (named || OFFER.test(text.slice(endIndex + 1)))) {
       const data = safeParseJson(json);
-      // An explicit field can hold arbitrary metadata, including error and
-      // attempts. With only an offer, keep possible upstream failure envelopes.
       if (
         Array.isArray(data)
           ? named || !data.some(isFailureEnvelope)
@@ -108,8 +113,6 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   return filtered + text.slice(offset);
 }
 
-// Scope the filtered text to classification. Preserve the original signal
-// for display, effort negotiation and retry timing.
 export function classificationSignal(input: FailoverSignal): FailoverSignal {
   const message = input.message && withoutRejectedInput(input.message);
   const details = input.details?.map((detail) => withoutRejectedInput(detail));

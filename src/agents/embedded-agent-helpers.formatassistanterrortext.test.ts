@@ -587,6 +587,10 @@ describe("formatAssistantErrorText", () => {
     'Invalid choice {"broken":"too many requests"',
     '{"error":"Upstream response","received":"too many requests"}',
     '{"error":"validation failed","received":"bad","message":"too many requests"}',
+    JSON.stringify({
+      message: "Invalid value for mode: 'unfinished",
+      detail: "Upstream reports too many requests for 'west'.",
+    }),
   ])("preserves ambiguous or incomplete failure evidence %s", (errorMessage) => {
     const assistant = makeAssistantMessageFixture({ stopReason: "error", errorMessage });
     expect(isRateLimitAssistantError(assistant)).toBe(true);
@@ -601,6 +605,7 @@ describe("formatAssistantErrorText", () => {
     'Invalid value for metadata: {"error":"too many requests"}',
     'Invalid value for metadata: {"attempts":[{"status":429,"message":"too many requests"}]}',
     JSON.stringify({ detail: 'Invalid value for mode: "too many requests"' }),
+    JSON.stringify({ message: "Invalid value for mode: 'can\\'t, too many requests'" }),
   ])("keeps the rejected input out of provider classification for %s", (message) => {
     const classify = ({ errorMessage }: { errorMessage: string }) =>
       errorMessage.includes("too many requests") ? ("rate_limit" as const) : null;
