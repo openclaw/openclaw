@@ -355,22 +355,117 @@ it.each([
   },
 );
 
-it("preserves a similar-looking package directory outside the configured capture parent", async () => {
-  await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
+it("checks cold source and native walks between token acquisition and payload creation", async () => {
+  await withOpenClawTestState({ label: "capture-before-payload" }, async (fixture) => {
     await using resources = new AsyncDisposableStack();
     const root = fixture.path("package");
-    const ordinary = path.join(root, "37c7ca9f-1e39-4a14-ab73-9c354bc4fd4a");
-    fs.mkdirSync(path.join(ordinary, "captures"), { recursive: true });
+    const vendor = path.join(root, "data");
+    const earlierState = fixture.path("earlier-state");
+    fs.mkdirSync(vendor, { recursive: true });
+    for (const stateDir of [fixture.stateDir, earlierState]) {
+      fs.mkdirSync(path.join(stateDir, "tmp"), { recursive: true });
+      fs.symlinkSync(vendor, path.join(stateDir, "tmp", "plugin-captures"), "junction");
+    }
+    const index = path.join(root, "index.js");
+    const addon = path.join(root, "addon.node");
+    const notice = path.join(vendor, "notice.txt");
     fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
-    fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
-    const member = path.join(ordinary, "owner.sqlite");
-    fs.writeFileSync(member, "operator fixture data");
-    const cache = resources.use(createPluginCache());
-    const artifact = withPluginSourceCaptureStorage(
-      { stateDir: fixture.stateDir, placement: "state" },
-      () => withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
-    );
-    resources.defer(() => artifact.disposeAsync());
-    expect(fs.readFileSync(artifact.resolve(member), "utf8")).toBe("operator fixture data");
+    fs.writeFileSync(index, "export default {};\n");
+    fs.writeFileSync(addon, "synthetic native member");
+    fs.writeFileSync(notice, "operator companion");
+    const target = fixture.path("materialized");
+    fs.mkdirSync(target);
+    const earlier = retainPluginSourceCaptureInstance(earlierState, "state");
+    resources.defer(() => earlier.releaseAsync());
+    const physical = fs.realpathSync.native(vendor);
+    let observed = false;
+    let observationFailure: unknown;
+    const original = fs.mkdirSync;
+    const observe = vi.spyOn(fs, "mkdirSync").mockImplementation((...args) => {
+      const [payload] = args;
+      if (
+        typeof payload === "string" &&
+        path.dirname(path.dirname(payload)) === physical &&
+        path.basename(payload) === "captures" &&
+        !observed
+      ) {
+        observed = true;
+        try {
+          const generation = path.dirname(payload);
+          const token = path.join(generation, "owner.sqlite");
+          expect(fs.lstatSync(token).isFile()).toBe(true);
+          expect(fs.existsSync(payload)).toBe(false);
+          expect(fs.existsSync(path.join(generation, "native"))).toBe(false);
+          const cold = <T>(read: () => T) =>
+            withPluginSourceCaptureStorage(
+              { stateDir: fixture.stateDir, placement: "temporary" },
+              () => withPluginCache(resources.use(createPluginCache()), read),
+            );
+          const sibling = cold(() => createPluginGenerationArtifact(root, index));
+          resources.defer(() => sibling.disposeAsync());
+          expect(fs.readFileSync(sibling.resolve(index), "utf8")).toContain("export default");
+          const recovery = "Reinstall the plugin from a clean source directory";
+          expect(() => cold(() => createPluginGenerationArtifact(root, token))).toThrow(recovery);
+          expect(() => cold(() => capturePluginSourceSnapshot(root))).toThrow(recovery);
+          expect(() =>
+            cold(() =>
+              createPluginNativeAdmission(root, target).materialize(
+                addon,
+                root,
+                path.join(target, "addon.node"),
+                fs.statSync(addon, { bigint: true }),
+              ),
+            ),
+          ).toThrow(recovery);
+          expect(fs.readFileSync(notice, "utf8")).toBe("operator companion");
+          expect(fs.lstatSync(token).isFile()).toBe(true);
+        } catch (error) {
+          observationFailure = error;
+        }
+      }
+      return Reflect.apply(original, fs, args);
+    });
+    try {
+      earlier.createDirectory("first-");
+    } finally {
+      observe.mockRestore();
+    }
+    if (observationFailure) {
+      throw observationFailure;
+    }
+    expect(observed).toBe(true);
   });
 });
+
+it.each(["outside", "inside"])(
+  "preserves a similar-looking operator directory %s storage",
+  async (location) => {
+    await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
+      await using resources = new AsyncDisposableStack();
+      const root = fixture.path("package");
+      const parent = path.join(root, "data");
+      const ordinary = path.join(parent, "37c7ca9f-1e39-4a14-ab73-9c354bc4fd4a");
+      fs.mkdirSync(ordinary, { recursive: true });
+      if (location === "inside") {
+        fs.mkdirSync(path.join(fixture.stateDir, "tmp"), { recursive: true });
+        fs.symlinkSync(parent, path.join(fixture.stateDir, "tmp", "plugin-captures"), "junction");
+      } else {
+        fs.mkdirSync(path.join(ordinary, "captures"));
+      }
+      const note = path.join(ordinary, "notice.txt");
+      fs.writeFileSync(note, "durable companion");
+      fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
+      fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
+      const member = path.join(ordinary, "owner.sqlite");
+      fs.writeFileSync(member, "operator fixture data");
+      const cache = resources.use(createPluginCache());
+      const artifact = withPluginSourceCaptureStorage(
+        { stateDir: fixture.stateDir, placement: "temporary" },
+        () => withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
+      );
+      resources.defer(() => artifact.disposeAsync());
+      expect(fs.readFileSync(artifact.resolve(member), "utf8")).toBe("operator fixture data");
+      expect(fs.readFileSync(artifact.resolve(note), "utf8")).toBe("durable companion");
+    });
+  },
+);

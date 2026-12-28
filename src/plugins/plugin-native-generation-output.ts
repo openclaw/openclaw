@@ -14,6 +14,21 @@ const relocation =
   "OpenClaw could not verify earlier capture storage inside this plugin. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
 
 const generationId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
+const stagingFiles = new Set<string>(SQLITE_STAGING_TOKEN_FILES);
+
+function containsOnlyStagingFiles(root: string): boolean {
+  const directory = fs.opendirSync(root);
+  try {
+    for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
+      if (!entry.isFile() || !stagingFiles.has(entry.name)) {
+        return false;
+      }
+    }
+    return true;
+  } finally {
+    directory.closeSync();
+  }
+}
 
 export function retainedPluginGenerationOutputs(
   receipts: readonly PluginSourceAdmissionReceipt[],
@@ -21,8 +36,6 @@ export function retainedPluginGenerationOutputs(
   boundary: string,
   entries?: readonly string[],
 ) {
-  // Never query state storage for unrelated packages. The installation owner's
-  // records identify candidates, but only the live directory and token can exclude one.
   const candidates = new Map<string, PluginNativeNamespaceFact>();
   for (const receipt of receipts) {
     for (const fact of Object.values(receipt.nativeNamespaces)) {
@@ -38,8 +51,6 @@ export function retainedPluginGenerationOutputs(
   const recorded = [...candidates];
   const configured = resolvePluginSourceCapturesDirectory(stateDir);
   return (file: string) => {
-    // A selective entry may never visit its sibling's recorded native output.
-    // Verify storage only at the resource actually reached by either walker.
     const match = recorded.find(([root]) => isPathInside(root, file));
     if (match) {
       const [root, fact] = match;
@@ -57,8 +68,6 @@ export function retainedPluginGenerationOutputs(
       assertGeneration(root, fact, physicalParent, entries);
       return true;
     }
-    // Interrupted state capture may predate publication and today's allocator
-    // may use TEMP. Shape prompts a parent check, never an output exemption.
     const relative = path.relative(boundary, file);
     if (relativePathEscapesRoot(relative)) {
       return false;
@@ -73,10 +82,7 @@ export function retainedPluginGenerationOutputs(
         !fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory() ||
         !fs
           .lstatSync(path.join(root, SQLITE_STAGING_TOKEN_FILES[0]), { throwIfNoEntry: false })
-          ?.isFile() ||
-        !["native", "captures"].some((name) =>
-          fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
-        )
+          ?.isFile()
       ) {
         continue;
       }
@@ -90,7 +96,12 @@ export function retainedPluginGenerationOutputs(
         throw new Error(relocation, { cause });
       }
       if (!path.relative(physical, path.dirname(root))) {
-        throw new Error(relocation);
+        const hasPayload = ["native", "captures"].some((name) =>
+          fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
+        );
+        if (hasPayload || containsOnlyStagingFiles(root)) {
+          throw new Error(relocation);
+        }
       }
     }
     return false;
