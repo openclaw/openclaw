@@ -47,15 +47,23 @@ exec "$FIXTURE_NODE" "$@"
     probe,
     `#!/bin/sh
 set -e
-fetch=false
-target=
-for arg do
-  case "$arg" in
-    fetch) fetch=true ;;
-    +refs/heads/main:refs/openclaw/pr-workflow-qualification/42/?*) target="\${arg#*:}" ;;
-  esac
-done
-if [ "$fetch" != true ] || [ -z "$target" ] || [ -f "$0.fetched" ]; then
+qualification_fetch() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C|-c) [ "$#" -ge 2 ] || return 1; shift 2 ;;
+      --git-dir=*|--config-env=*|--no-lazy-fetch) shift ;;
+      *) break ;;
+    esac
+  done
+  [ "$1" = fetch ] || return 1
+  for arg do
+    case "$arg" in
+      +refs/heads/main:refs/openclaw/pr-workflow-qualification/42/?*) target="\${arg#*:}"; return 0 ;;
+    esac
+  done
+  return 1
+}
+if [ -f "$0.fetched" ] || ! qualification_fetch "$@"; then
   exec "$FIXTURE_GIT" "$@"
 fi
 if [ "${phase}" = qualification ]; then
