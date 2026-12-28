@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -7,6 +7,7 @@ import { pipeline } from "node:stream/promises";
 const contentTypes = {
   ".css": "text/css; charset=utf-8",
   ".gif": "image/gif",
+  ".htm": "text/html; charset=utf-8",
   ".html": "text/html; charset=utf-8",
   ".ico": "image/x-icon",
   ".jpeg": "image/jpeg",
@@ -26,6 +27,34 @@ const contentTypes = {
   ".xml": "application/xml",
 };
 
+async function previewEntry(root, candidate) {
+  try {
+    const file = await realpath(candidate);
+    const relative = path.relative(root, file);
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      return undefined;
+    }
+    return { file, info: await stat(file) };
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "EACCES"].includes(error.code)) return undefined;
+    throw error;
+  }
+}
+
+async function directoryListing(directory) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
+  const links = entries.map((entry) => {
+    const suffix = entry.isDirectory() ? "/" : "";
+    const label = entry.name
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;");
+    return `<li><a href="${encodeURIComponent(entry.name)}${suffix}">${label}${suffix}</a></li>`;
+  });
+  return `<!doctype html><meta charset="utf-8"><title>Directory listing</title><ul>${links.join("\n")}</ul>`;
+}
+
 export async function createDocsPreviewServer(directory) {
   const root = await realpath(directory);
   return createServer(async (request, response) => {
@@ -36,24 +65,34 @@ export async function createDocsPreviewServer(directory) {
     try {
       const url = new URL(request.url.replace(/^\/+/, "/"), "http://127.0.0.1");
       const pathname = decodeURIComponent(url.pathname);
-      const file = await realpath(
-        path.join(root, pathname, pathname.endsWith("/") ? "index.html" : ""),
-      );
-      const relative = path.relative(root, file);
-      if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      let entry = await previewEntry(root, path.join(root, pathname));
+      if (entry?.info.isDirectory()) {
+        if (!url.pathname.endsWith("/")) {
+          // Relative links resolve against the browser's encoded URL.
+          response.writeHead(301, { Location: `${url.pathname}/${url.search}` }).end();
+          return;
+        }
+        const directory = entry.file;
+        for (const index of ["index.html", "index.htm"]) {
+          entry = await previewEntry(root, path.join(directory, index));
+          if (entry?.info.isFile()) break;
+        }
+        if (!entry?.info.isFile()) {
+          const html = await directoryListing(directory);
+          response
+            .writeHead(200, {
+              "Content-Type": "text/html; charset=utf-8",
+              "Content-Length": Buffer.byteLength(html),
+            })
+            .end(request.method === "HEAD" ? undefined : html);
+          return;
+        }
+      }
+      if (!entry?.info.isFile()) {
         response.writeHead(404).end();
         return;
       }
-      const info = await stat(file);
-      if (info.isDirectory() && !url.pathname.endsWith("/")) {
-        // Browsers resolve relative assets against the trailing slash of a published route.
-        response.writeHead(301, { Location: `${url.pathname}/${url.search}` }).end();
-        return;
-      }
-      if (!info.isFile()) {
-        response.writeHead(404).end();
-        return;
-      }
+      const { file, info } = entry;
       response.writeHead(200, {
         "Content-Type":
           contentTypes[path.extname(file).toLowerCase()] ?? "application/octet-stream",

@@ -58,8 +58,10 @@ it("serves the publisher's routes and assets over loopback", async () => {
   const { write } = files(site);
   write("index.html", "<p>Home</p>");
   write("a page/index.html", "<p>Published page</p>");
+  write("other/index.htm", "<p>Other page</p>");
   write("assets/site.mjs", "export default 1;");
   write("assets/guide.pdf", "%PDF-1.7");
+  write("assets/Guide & Notes.txt", "notes");
   const server = await createDocsPreviewServer(site);
   try {
     server.listen(0, "127.0.0.1");
@@ -74,6 +76,13 @@ it("serves the publisher's routes and assets over loopback", async () => {
     const rendered = await fetch(`${base}/a%20page/`);
     expect(rendered.headers.get("content-type")).toMatch(/^text\/html/);
     expect(await rendered.text()).toBe("<p>Published page</p>");
+    const encoded = await fetch(`${base}/a%20page%2F?view=local`, { redirect: "manual" });
+    expect(encoded.status).toBe(301);
+    expect(encoded.headers.get("Location")).toBe("/a%20page%2F/?view=local");
+    expect(await (await fetch(`${base}/other/`)).text()).toBe("<p>Other page</p>");
+    const listing = await fetch(`${base}/assets/`);
+    expect(listing.status).toBe(200);
+    expect(await listing.text()).toContain('href="Guide%20%26%20Notes.txt">Guide &amp; Notes.txt');
     expect(await (await fetch(`${base}//a%20page/`)).text()).toBe("<p>Published page</p>");
     expect((await fetch(`${base}/assets/guide.pdf`)).headers.get("content-type")).toBe(
       "application/pdf",
