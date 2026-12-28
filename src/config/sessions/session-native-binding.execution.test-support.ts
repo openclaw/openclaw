@@ -54,7 +54,7 @@ export function observeNativeCommit(module: typeof admission, observe = () => {}
   return committed;
 }
 
-export function captureCommandWorker(type: string, failure?: Error) {
+export function captureCommandWorker(type: string) {
   let terminate: (() => Promise<number>) | undefined;
   const workerPrototype: {
     postMessage: (
@@ -63,31 +63,20 @@ export function captureCommandWorker(type: string, failure?: Error) {
     ) => ReturnType<Worker["postMessage"]>;
   } = Worker.prototype;
   const posted = workerPrototype.postMessage;
-  const spy = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
-    this: Worker,
-    ...args
-  ) {
+  vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (this: Worker, ...args) {
     const message: unknown = args[0];
     if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
       const command: unknown = deserialize(message.input);
       if (isRecord(command) && command.type === type) {
-        terminate = () => {
-          if (failure) {
-            this.emit("error", failure);
-          }
-          return this.terminate();
-        };
+        terminate = () => this.terminate();
       }
     }
     return posted.apply(this, args);
   });
-  return Object.assign(
-    () => {
-      assert(terminate, "the requested command must dispatch before its commit grant");
-      return terminate();
-    },
-    { [Symbol.dispose]: () => spy.mockRestore() },
-  );
+  return () => {
+    assert(terminate, "the requested command must dispatch before its commit grant");
+    return terminate();
+  };
 }
 
 export const bindingWrites = (queries: readonly string[]) =>

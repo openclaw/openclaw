@@ -11,12 +11,3 @@ export class ConversationOperationConflictError extends ConversationInputError {
     this.name = "ConversationOperationConflictError";
   }
 }
-
-export class UnconfirmedQueuedStopError extends Error {
-  constructor(cause: unknown) {
-    super(
-      "OpenClaw couldn't confirm that the queued message was stopped. It may still run. Check its status before resending or restarting OpenClaw.",
-      { cause },
-    );
-  }
-}

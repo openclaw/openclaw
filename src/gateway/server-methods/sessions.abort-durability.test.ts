@@ -37,9 +37,7 @@ import {
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as abortLifecycle from "../chat-abort-lifecycle-internal.js";
-import { createChatAbortOps } from "../chat-abort-ops.js";
 import { registerChatAbortController } from "../chat-abort.js";
-import { errorShapeFromError } from "../error-shape.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
@@ -52,7 +50,6 @@ import {
 import * as lifecycleState from "../session-lifecycle-state.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
 import * as sessionPlan from "./chat-abort-session-plan.js";
-import { cancelUnclaimedChatInput } from "./chat-send-work-admission.js";
 import { stopSession } from "./sessions.abort-lifecycle.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
@@ -69,13 +66,12 @@ function registerRun(
   controllerTarget: ReturnType<typeof captureSessionTarget>,
   runId: string,
   ownerConnId?: string,
-  kind: "agent" | "chat-send" = "agent",
 ) {
   return registerChatAbortController({
     ...identity,
     target: controllerTarget,
     runId,
-    kind,
+    kind: "agent",
     timeoutMs: 60_000,
     ownerConnId,
   });
@@ -475,115 +471,6 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
     }
   });
 });
-
-it.each(["late", "competing", "timed-out", "unclassified"] as const)(
-  "joins a queued cancellation during session Stop with a %s source",
-  async (mode) => {
-    await withAbortSession(async ({ context, controllerTarget }) => {
-      await using resources = new AsyncDisposableStack();
-      const register = (runId: string) => {
-        const registration = registerRun(controllerTarget, runId, undefined, "chat-send");
-        resources.defer(registration.cleanup);
-        if (!registration.entry) {
-          throw new Error("Expected a registered Stop source");
-        }
-        return registration.entry;
-      };
-      const prepare = () =>
-        sessionPlan.prepareChatSessionAbort(
-          {
-            ...identity,
-            context,
-            ops: createChatAbortOps(context),
-            controllerTargets: [controllerTarget],
-            requester: { isAdmin: true },
-            diagnosticReason: "user-stop",
-            stopReason: "rpc",
-            stopSource: "client-session",
-            hookContext: { ...identity, commandSource: "gateway:sessions.abort" },
-          },
-          undefined,
-        );
-      const early = mode === "late" ? prepare() : undefined;
-      if (mode === "unclassified") {
-        const first = register("first");
-        first.input.abortSignal.addEventListener("abort", () => {
-          cancelUnclaimedChatInput(first, () => Promise.reject(new Error("ownership changed")));
-        });
-      } else if (mode !== "late") {
-        const active = register("active");
-        const release = await claimRpcSourceForTest(active);
-        resources.defer(release);
-        active.input.abortSignal.addEventListener("abort", release, { once: true });
-        const projection = createDeferred();
-        active.adapter.projectSessionTerminalPersistence = projection.promise;
-        resources.defer(projection.resolve);
-        if (mode === "competing") {
-          active.input.abortSignal.addEventListener("abort", () => {
-            projection.reject(
-              Object.assign(new Error("session read failed"), { code: "SQLITE_IOERR" }),
-            );
-          });
-        }
-      }
-      const queued = register("queued");
-      const cancellation = createDeferred();
-      queued.input.abortSignal.addEventListener("abort", () => {
-        cancelUnclaimedChatInput(queued, () => cancellation.promise);
-      });
-      const plan = early ?? prepare();
-      expect(plan.abort().runIds).toContain("queued");
-      expect(queued.adapter.pendingInputCancellation).toBe(cancellation.promise);
-      if (mode === "timed-out") {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-        resources.defer(() => {
-          vi.useRealTimers();
-        });
-      }
-      let settled = false;
-      const result = plan
-        .finish()
-        .catch((error: unknown) => error)
-        .finally(() => {
-          settled = true;
-        });
-      await setImmediate();
-      const earlyReply = settled;
-      const queuedEvents = () =>
-        vi
-          .mocked(context.broadcast)
-          .mock.calls.filter(
-            ([event, payload]) =>
-              event === "chat" &&
-              typeof payload === "object" &&
-              payload !== null &&
-              "runId" in payload &&
-              payload.runId === "queued",
-          );
-      const beforeSave = queuedEvents().length;
-      if (mode === "late") {
-        cancellation.resolve();
-        await expect(result).resolves.toBeUndefined();
-      } else {
-        cancellation.reject(Object.assign(new Error("write failed"), { code: "SQLITE_FULL" }));
-        if (mode === "timed-out") {
-          await vi.advanceTimersByTimeAsync(14_999);
-          expect(settled).toBe(false);
-          await vi.advanceTimersByTimeAsync(1);
-          expect(settled).toBe(true);
-        }
-        const response = errorShapeFromError("UNAVAILABLE", await result);
-        expect(response.message).toMatch(/disk is full.*may still run/i);
-        expect(response.retryable).toBe(false);
-      }
-      expect(earlyReply).toBe(false);
-      expect(beforeSave).toBe(0);
-      expect(queuedEvents().map(([, payload]) => payload)).toMatchObject([
-        { state: mode === "late" ? "aborted" : "error" },
-      ]);
-    });
-  },
-);
 
 it("clearQueued Stop waits for the claimed writer after the injecting input settles", async ({
   signal,

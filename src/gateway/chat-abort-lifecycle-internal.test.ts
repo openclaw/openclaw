@@ -7,9 +7,6 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
-import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
-import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
-import { SqliteWorkerError, wrapSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -25,12 +22,10 @@ import {
   bindChatAbortTerminalDispatch,
   captureChatAbortRegistrationGuard,
   markChatAbortTerminalPersistenceError,
-  waitForChatAbortAcknowledgment,
   waitForChatAbortControllerRemoval,
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
-import { errorShapeFromError } from "./error-shape.js";
 import { createChatRunState } from "./server-chat-state.js";
 import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
 
@@ -70,17 +65,14 @@ function registeredRun(
       targets: [{ runId, entry }],
       timeoutMs: 1_000,
     });
-  const abort = (
-    broadcast: ChatAbortOps["broadcast"] = () => {},
-    nodeSendToSession: ChatAbortOps["nodeSendToSession"] = () => {},
-  ) =>
+  const abort = (broadcast: ChatAbortOps["broadcast"] = () => {}) =>
     abortChatRunById(
       {
         chatRunState: createChatRunState(),
         removeChatRun: () => undefined,
         agentRunSeq: new Map(),
         broadcast,
-        nodeSendToSession,
+        nodeSendToSession: () => {},
       },
       { diagnosticReason: "rpc", runId },
     );
@@ -145,88 +137,6 @@ it("releases the reserved terminal owner when no lifecycle subscriber adopts it"
   expect(rpcSourceTesting.has(runId)).toBe(false);
 });
 
-it.each(["saved", "refused", "replaced"] as const)(
-  "publishes a queued Stop only after its cancellation is %s",
-  async (outcome) => {
-    const { runId, entry, abort } = registeredRun();
-    const write = createDeferred();
-    entry.input.abortSignal.addEventListener("abort", () => {
-      entry.adapter.pendingInputCancellation = write.promise;
-    });
-    const broadcast = vi.fn();
-    const node = vi.fn();
-    expect(abort(broadcast, node)).toEqual({ aborted: true });
-    expect(entry.input.abortSignal.aborted).toBe(true);
-    const early = broadcast.mock.calls.length + node.mock.calls.length;
-    if (outcome === "replaced") {
-      rpcSourceTesting.deleteExpected(runId, entry);
-      registeredRun({ runId, sessionKey: "agent:main:replacement" });
-    }
-    if (outcome === "refused") {
-      write.reject(new Error("PRIVATE_WRITE"));
-    } else {
-      write.resolve();
-    }
-    await Promise.allSettled([write.promise]);
-    expect(early).toBe(0);
-    if (outcome === "replaced") {
-      expect(broadcast).not.toHaveBeenCalled();
-      expect(node).not.toHaveBeenCalled();
-      return;
-    }
-    const frame =
-      outcome === "saved"
-        ? { state: "aborted" }
-        : {
-            state: "error",
-            errorMessage: expect.stringMatching(
-              /may still run.*check.*before resending or restarting/i,
-            ),
-          };
-    expect(broadcast).toHaveBeenCalledExactlyOnceWith(
-      "chat",
-      expect.objectContaining({ runId, ...frame }),
-      expect.anything(),
-    );
-    expect(node).toHaveBeenCalledExactlyOnceWith(
-      "agent:main:terminal",
-      "chat",
-      broadcast.mock.calls[0]?.[1],
-    );
-    expect(JSON.stringify(broadcast.mock.calls[0]?.[1])).not.toContain("PRIVATE_WRITE");
-  },
-);
-
-it.each(["cancellation", "projection"] as const)(
-  "distinguishes a pending %s at the Stop deadline",
-  async (pending) => {
-    const { entry } = registeredRun();
-    const hold = createDeferred();
-    entry.adapter.pendingInputCancellation =
-      pending === "cancellation" ? hold.promise : Promise.resolve();
-    entry.adapter.projectSessionTerminalPersistence =
-      pending === "projection" ? hold.promise : Promise.resolve();
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const result = waitForChatAbortAcknowledgment(waitForChatAbortTerminalPersistence(entry), [
-        entry,
-      ]).catch((error: unknown) => error);
-      await vi.advanceTimersByTimeAsync(15_000);
-      const response = errorShapeFromError("UNAVAILABLE", await result);
-      if (pending === "cancellation") {
-        expect(response.message).toMatch(/may still run.*check.*before resending or restarting/i);
-        expect(response.retryable).toBe(false);
-      } else {
-        expect(response.message).toContain("cleanup is still pending");
-        expect(response.message).not.toContain("may still run");
-      }
-    } finally {
-      hold.resolve();
-      vi.useRealTimers();
-    }
-  },
-);
-
 it("marks captured cancellation without publishing over a replacement", () => {
   const { runId, entry, abort } = registeredRun();
   let replacement: ReturnType<typeof registeredRun> | undefined;
@@ -283,228 +193,6 @@ it("retires promise-only source work while preserving its persistence rejection"
   await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toBe(failure);
   expect(rpcSourceTesting.has(runId)).toBe(false);
   expect(onRemoved).toHaveBeenCalledOnce();
-});
-
-const memoryPressure = Object.assign(new Error("PRIVATE_MEMORY"), {
-  code: "ERR_WORKER_OUT_OF_MEMORY",
-});
-function storageError(code: string) {
-  return Object.assign(new Error("PRIVATE_STORAGE"), { code });
-}
-const fullDisk = storageError("SQLITE_FULL");
-const cancelledQuery = decodePostgresError({
-  name: "error",
-  code: "57014",
-  message: "PRIVATE_QUERY",
-});
-
-it.each([
-  [
-    "storage worker memory pressure",
-    wrapSqliteWorkerError("PRIVATE_STORAGE", "unavailable", memoryPressure),
-    undefined,
-    /storage worker ran out of memory.*operator/i,
-  ],
-  [
-    "storage worker memory pressure and lost reply",
-    wrapSqliteWorkerError("PRIVATE_STORAGE", "outcome-unknown", memoryPressure),
-    "session_actor_reconciliation",
-    /storage worker ran out of memory.*operator/i,
-  ],
-  ["read-only database", storageError("SQLITE_READONLY"), undefined, /check folder permissions/i],
-  ["I/O failure", storageError("SQLITE_IOERR"), undefined, /check the storage/i],
-  [
-    "changed writer",
-    storageError("transcript_writer_fenced"),
-    undefined,
-    /check its latest messages/i,
-  ],
-  [
-    "I/O failure and lost reply",
-    wrapSqliteWorkerError("PRIVATE_OUTCOME", "outcome-unknown", storageError("SQLITE_IOERR")),
-    "session_actor_reconciliation",
-    /check the storage/i,
-  ],
-  ["full disk", fullDisk, "SQLITE_FULL", /disk is full.*free up space/i],
-  ["cancelled statement", cancelledQuery, "57014", /PostgreSQL.*cancel/i],
-  [
-    "full disk and lost reply",
-    wrapSqliteWorkerError(
-      "PRIVATE_OUTCOME",
-      "outcome-unknown",
-      new Error("PRIVATE_REPLY"),
-      new Error("PRIVATE_WRITE", { cause: fullDisk }),
-    ),
-    "session_actor_reconciliation",
-    /disk is full.*free up space/i,
-  ],
-  [
-    "cancelled statement and lost reply",
-    wrapSqliteWorkerError("PRIVATE_OUTCOME", "outcome-unknown", cancelledQuery),
-    "session_actor_reconciliation",
-    /PostgreSQL.*cancel/i,
-  ],
-] as const)(
-  "keeps the storage diagnosis for an unconfirmed queued Stop: %s",
-  async (_scenario, failure, code, diagnosis) => {
-    const { entry } = registeredRun();
-    entry.adapter.pendingInputCancellation = Promise.reject(failure);
-    await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
-      const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
-      expect(result.retryable).toBe(false);
-      if (code) {
-        expect(result.details).toMatchObject({ code });
-      } else {
-        expect(result.details).toBeUndefined();
-      }
-      if (code === "session_actor_reconciliation") {
-        expect(result.message).not.toMatch(/couldn't save|nothing from it was saved/i);
-      }
-      expect(result.message).toMatch(diagnosis);
-      expect(result.message).toMatch(/may still run.*check.*before resending or restarting/i);
-      expect(result.message).not.toMatch(/PRIVATE_|please retry|if it still fails, restart/i);
-      return error instanceof Error && error.cause === failure;
-    });
-  },
-);
-
-it.each([
-  ["cancelled statement", cancelledQuery, fullDisk, /PostgreSQL.*cancel/i, /disk is full/i],
-  [
-    "disk full",
-    fullDisk,
-    wrapSqliteWorkerError("PRIVATE_CLEANUP", "unavailable", memoryPressure),
-    /disk is full/i,
-    /out of memory/i,
-  ],
-] as const)(
-  "keeps the primary Stop diagnosis despite a separate cleanup failure: %s",
-  async (_scenario, reason, cleanup, expected, unrelated) => {
-    const { entry } = registeredRun();
-    const primary = wrapSqliteWorkerError("PRIVATE_OUTCOME", "outcome-unknown", reason);
-    const failure = createSqliteLifecycleAggregateError(
-      [primary, cleanup],
-      "PRIVATE_RELEASE",
-      primary,
-    );
-    entry.adapter.pendingInputCancellation = Promise.reject(failure);
-    await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
-      const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
-      expect(result).toMatchObject({
-        details: { code: "session_actor_reconciliation" },
-        retryable: false,
-      });
-      expect(result.message).toMatch(expected);
-      expect(result.message).not.toMatch(unrelated);
-      expect(result.message).toMatch(/may still run/i);
-      expect(result.message).not.toContain("PRIVATE_");
-      return error instanceof Error && error.cause === failure;
-    });
-  },
-);
-
-it.each([
-  ["SQLITE_BUSY", storageError("SQLITE_BUSY")],
-  ["SQLITE_LOCKED", storageError("SQLITE_LOCKED")],
-  ["native busy", Object.assign(storageError("ERR_SQLITE_ERROR"), { errcode: 5 })],
-] as const)("keeps the status check for a queued Stop with %s", async (_scenario, failure) => {
-  const { entry } = registeredRun();
-  entry.adapter.pendingInputCancellation = Promise.reject(failure);
-  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
-    const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
-    expect(result).toMatchObject({ details: { errorKind: "state_contention" }, retryable: false });
-    expect(result.message).toBe(
-      "The server is busy. The queued message may still run.\n\nCheck its status before resending or restarting OpenClaw.",
-    );
-    expect(result.message).not.toContain("PRIVATE_");
-    return error instanceof Error && error.cause === failure;
-  });
-});
-
-it("does not attribute a separate cleanup worker failure to storage", async () => {
-  const { entry } = registeredRun();
-  const failure = new AggregateError(
-    [new SqliteWorkerError("PRIVATE_ROLLBACK", "unavailable"), memoryPressure],
-    "PRIVATE_CLEANUP",
-  );
-  entry.adapter.pendingInputCancellation = Promise.reject(failure);
-  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
-    const result = errorShapeFromError("UNAVAILABLE", error);
-    expect(result.message).not.toMatch(/out of memory|PRIVATE_/i);
-    expect(result.message).toMatch(/may still run/i);
-    return result.retryable === false;
-  });
-});
-
-it("warns before resending when a queued Stop rolls back with a cleanup failure", async () => {
-  const { entry } = registeredRun();
-  const rollback = new SqliteWorkerError("worker stopped", "unavailable");
-  const failure = createSqliteLifecycleAggregateError(
-    [rollback, new Error("cleanup failed")],
-    "Pending input settlement failed",
-    rollback,
-  );
-  entry.adapter.pendingInputCancellation = Promise.reject(failure);
-  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
-    expect(errorShapeFromError("UNAVAILABLE", error, { retryable: true })).toMatchObject({
-      message: expect.stringMatching(/may still run.*check.*before resending or restarting/i),
-      details: { code: "unavailable" },
-      retryable: false,
-    });
-    return error instanceof Error && error.cause === failure;
-  });
-});
-
-it.each([
-  ["projection", "saved"],
-  ["projection", "refused"],
-  ["cancellation", "saved"],
-  ["cancellation", "refused"],
-] as const)("settles %s first when queued Stop is %s", async (first, outcome) => {
-  const { runId, entry } = registeredRun();
-  const failure = new Error("terminal projection failed");
-  const projection = createDeferred();
-  const cancellation = createDeferred();
-  const tracking = createGatewayTerminalTracking({ getScopedRpcSource: rpcSourceTesting.get });
-  tracking.trackTrackedRunTerminalPersistence({
-    runId,
-    clientRunId: runId,
-    persistence: projection.promise,
-  });
-  entry.adapter.pendingInputCancellation = cancellation.promise;
-  void cancellation.promise.catch(() => {});
-  const observed = vi.fn();
-  const waiter = waitForChatAbortTerminalPersistence(entry).then(
-    () => observed(undefined),
-    (error: unknown) => observed(error),
-  );
-  const finish = () =>
-    outcome === "saved" ? cancellation.resolve() : cancellation.reject(fullDisk);
-  if (first === "projection") {
-    projection.reject(failure);
-  } else {
-    finish();
-  }
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  const replied = observed.mock.calls.length > 0;
-  if (first === "projection") {
-    finish();
-  } else {
-    projection.reject(failure);
-  }
-  await waiter;
-  expect(observed).toHaveBeenCalledOnce();
-  const error: unknown = observed.mock.calls[0]?.[0];
-  if (outcome === "saved") {
-    expect(error).toBe(failure);
-  } else {
-    const response = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
-    expect(response.retryable).toBe(false);
-    expect(response.message).toMatch(/disk is full.*may still run/i);
-  }
-  expect(replied).toBe(first === "cancellation" && outcome === "refused");
 });
 
 it("joins accepted dispatch before reporting an already-rejected prepared write", async ({

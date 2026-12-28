@@ -6,6 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import type { FileLockOptions } from "../../infra/file-lock.js";
 import { snapshotFiles } from "../../infra/state-migrations.caller-mode.test-helpers.js";
 
@@ -38,13 +39,19 @@ let tempAgentDir: string;
 const binaryName = (tool = "rg") => tool + (process.platform === "win32" ? ".exe" : "");
 const binPath = (name = binaryName(), dir = tempAgentDir) => join(dir, "bin", name);
 const binFiles = () => fs.readdirSync(join(tempAgentDir, "bin"));
+const stagedFileSizes = () =>
+  listDirectoryTreeStrictSync(join(tempAgentDir, "bin"))
+    .filter(({ dirent, relativePath }) => dirent.isFile() && relativePath.includes("install_tmp_"))
+    .map(({ relativePath }) => fs.statSync(join(tempAgentDir, "bin", relativePath)).size);
 const ensureTool = async (tool: "fd" | "rg", signal?: AbortSignal) =>
   (await import("./tools-manager.js")).ensureTool(tool, signal);
-async function useRealFileLock() {
+async function useRealFileLock(onLockCheck?: () => void) {
   const { withFileLock } = await vi.importActual<typeof import("../../infra/file-lock.js")>(
     "../../infra/file-lock.js",
   );
-  withFileLockMock.mockImplementation(withFileLock);
+  withFileLockMock.mockImplementation((path, options, fn) =>
+    withFileLock(path, { ...options, assertResourceUnborrowed: onLockCheck }, fn),
+  );
 }
 
 function stubHome(home: string, stateDir = home) {
@@ -279,6 +286,9 @@ it.each(["release", "download"] as const)(
     });
     const install = ensureTool("fd", abort.signal);
     await stalled.promise;
+    if (phase === "download") {
+      await vi.waitFor(() => expect(stagedFileSizes()).toEqual([64]));
+    }
     abort.abort();
     await expect(install).resolves.toBeUndefined();
     expect(release).toHaveBeenCalledTimes(phase === "download" ? 1 : 0);
@@ -297,17 +307,19 @@ it.each(["release", "download"] as const)(
 );
 
 it("stops waiting for another process's install without touching its lock", async () => {
-  await useRealFileLock();
+  const onLockCheck = vi.fn();
+  await useRealFileLock(onLockCheck);
   const lockPath = `${binPath(binaryName("fd"))}.lock`;
   const lock = JSON.stringify({ pid: process.ppid, createdAt: new Date().toISOString() });
   writeBinary(lockPath, lock);
   const abort = new AbortController();
   const settled = vi.fn();
   const install = ensureTool("fd", abort.signal).finally(settled);
-  await vi.waitFor(() => expect(withFileLockMock).toHaveBeenCalledOnce());
-  await new Promise((resolve) => {
-    setTimeout(resolve, 200);
-  });
+  const entryCheck = 1;
+  const attempts = 2;
+  await vi.waitFor(() =>
+    expect(onLockCheck.mock.calls.length).toBeGreaterThanOrEqual(entryCheck + attempts),
+  );
   expect(settled).not.toHaveBeenCalled();
   abort.abort();
   await expect(install).resolves.toBeUndefined();

@@ -1,5 +1,4 @@
 import { performance } from "node:perf_hooks";
-import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -21,7 +20,6 @@ import {
   emitDiagnosticsTimelineEvent,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
-import { GatewayDispatchUnavailableError } from "../../infra/restart-recovery-errors.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
@@ -70,10 +68,7 @@ import { assertAdoptedChatSendSessionSettings } from "./chat-send-session-settin
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
-import {
-  cancelUnclaimedChatInput,
-  createChatSendPendingInputAdmission,
-} from "./chat-send-work-admission.js";
+import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
 import { createGatewayChatUserTurnController } from "./chat-user-turn-recorder.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
@@ -335,49 +330,38 @@ export async function handleChatSendWithStorage(
       admission.sourceRef.adapter.foregroundInput = true;
     }
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
-    const { adapter } = admission.sourceRef;
-    const signal = activeRunAbort.controller.signal;
-    const finishInput = async (recoveryStop?: "user-stop") => {
-      const pending =
-        userTurnRecorder.getPendingInputMessage?.() && !userTurnRecorder.isPendingInputConsumed?.();
-      const reason = signal.aborted ? resolveChatAbortDiagnosticReason(signal, adapter) : undefined;
-      const abortMarker = signal.aborted
-        ? context.chatRunState.runs.get(clientRunId)?.abortMarker
-        : undefined;
-      await settleUserTurnPendingInput(
-        userTurnRecorder,
-        signal,
-        setupFailure ?? signal.reason,
-        reason === "delete",
-        "cancelled",
-        inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
-        recoveryStop ?? chatAbortPendingInputEndCause(abortMarker, session),
-      );
-      if (pending && reason) {
-        context.logGateway.info(`chat pending input aborted: ${reason} (cancelled)`, {
-          runId: clientRunId,
-          sessionKey,
-          sessionId: admittedSessionId,
-          agentId: selectedAgent.agentId,
-          disposition: "cancelled",
-          reason,
-        });
-      }
-    };
-    const cancelQueuedInput = () =>
-      cancelUnclaimedChatInput(
-        admission.sourceRef,
-        () => finishInput(queuedInputAdmission ? "user-stop" : undefined),
-        queuedInputAdmission?.onCancellation,
-      );
     admission.setPendingInputCleanup(async () => {
-      signal.removeEventListener("abort", cancelQueuedInput);
       try {
-        if (adapter.pendingInputCancellation && queuedInputAdmission?.cancelBeforeAdoption) {
-          userTurnRecorder.relinquishPendingInput?.();
-          await userTurnRecorder.waitForPendingInputSettlement?.();
+        const pending =
+          userTurnRecorder.getPendingInputMessage?.() &&
+          !userTurnRecorder.isPendingInputConsumed?.();
+        const disposition = "cancelled";
+        const signal = activeRunAbort.controller.signal;
+        const reason = signal.aborted
+          ? resolveChatAbortDiagnosticReason(signal, activeRunAbort.entry?.adapter)
+          : undefined;
+        const abortMarker = signal.aborted
+          ? context.chatRunState.runs.get(clientRunId)?.abortMarker
+          : undefined;
+        await settleUserTurnPendingInput(
+          userTurnRecorder,
+          signal,
+          setupFailure ?? signal.reason,
+          reason === "delete",
+          disposition,
+          inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
+          chatAbortPendingInputEndCause(abortMarker, session),
+        );
+        if (pending && reason) {
+          context.logGateway.info(`chat pending input aborted: ${reason} (${disposition})`, {
+            runId: clientRunId,
+            sessionKey,
+            sessionId: admittedSessionId,
+            agentId: selectedAgent.agentId,
+            disposition,
+            reason,
+          });
         }
-        await (adapter.pendingInputCancellation ?? finishInput());
       } finally {
         dashboardAuthority?.release();
         releaseSessionAuthorization?.();
@@ -455,10 +439,6 @@ export async function handleChatSendWithStorage(
       assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
       admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
       approvedInput = userTurnRecorder.getPendingInputMessage?.();
-      if (queuedInputAdmission && !adapter.pendingInputCancellation) {
-        queuedInputAdmission.cancelBeforeAdoption = undefined;
-      }
-      signal.addEventListener("abort", cancelQueuedInput, { once: true });
       emitSessionsChanged(
         context,
         { sessionKey, agentId: selectedAgent.agentId, reason: "send" },
@@ -633,30 +613,6 @@ export async function handleChatSendWithStorage(
         respond,
       });
       return;
-    }
-    let pendingStop = queuedInputAdmission?.pendingStop?.();
-    while (pendingStop) {
-      const settled = await pendingStop;
-      if (settleInterruptedPreparation()) {
-        releaseBeforeDispatch?.();
-        return;
-      }
-      if (!settled) {
-        setupFailure = new GatewayDispatchUnavailableError("chat.send", true);
-        releaseBeforeDispatch?.();
-        clearAgentRunContext(clientRunId, lifecycleGeneration);
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.UNAVAILABLE,
-            "Waiting for the earlier message cancellation to settle.",
-            { retryable: true },
-          ),
-        );
-        return;
-      }
-      pendingStop = queuedInputAdmission?.pendingStop?.();
     }
     context.addChatRun(clientRunId, {
       chatSend: true,

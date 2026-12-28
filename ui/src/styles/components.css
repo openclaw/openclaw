@@ -3292,18 +3292,9 @@ openclaw-tooltip:last-child > .refresh-button,
 .btn__spinner::before,
 .session-row__spinner::before,
 .session-run-spinner::before,
-.session-glyph__ring::before,
-.activity-pill__spinner::before,
 .chat-processes__spinner::before,
 .subagents-desktop__spinner::before,
-.chat-details-processes__spinner::before,
-.chat-details-subagents__spinner::before,
-.approval-page__spinner::before,
-.custodian__history-spinner::before,
-.device-pair-setup__spinner::before,
-.desktop-spinner::before,
-.wizard-sign-in__ring::before,
-.wizard-step__spinner::before {
+.spinner-art::before {
   content: "";
   display: block;
   width: 100%;
@@ -3357,20 +3348,11 @@ openclaw-tooltip:last-child > .refresh-button,
 
 @media (forced-colors: active) {
   .session-run-spinner,
-  .session-glyph__ring,
   .btn__spinner,
-  .activity-pill__spinner,
-  .chat-details-processes__spinner,
-  .chat-details-subagents__spinner,
   .chat-processes__spinner::before,
   .subagents-desktop__spinner::before,
-  .approval-page__spinner,
   .config-loading__spinner,
-  .custodian__history-spinner,
-  .device-pair-setup__spinner,
-  .desktop-spinner,
-  .wizard-sign-in__ring,
-  .wizard-step__spinner {
+  .spinner-art {
     forced-color-adjust: none;
     color: CanvasText !important;
   }
@@ -3397,10 +3379,8 @@ openclaw-tooltip:last-child > .refresh-button,
 @media (prefers-reduced-motion: reduce) {
   .chat-processes__spinner,
   .subagents-desktop__spinner,
-  .chat-details-processes__spinner,
-  .chat-details-subagents__spinner,
   .session-run-spinner,
-  .session-glyph__ring {
+  .spinner-art.spinner-art {
     animation: none;
   }
 

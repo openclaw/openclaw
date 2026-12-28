@@ -2,22 +2,16 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
+import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
-import { readSessionEntryByIdReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
-import {
-  readSessionPendingInput,
-  readSessionQueuedInputPage,
-} from "../config/sessions/session-pending-input-history.js";
+import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
-import {
-  preparePendingInputStore,
-  PendingStopReconciliationError,
-} from "../config/sessions/session-pending-input-store.js";
+import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
   isOwedExecOutputForRetirement,
   isMissingOwedExecRequester,
@@ -30,11 +24,12 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
-import { waitForAbortSignal } from "../infra/abort-signal.js";
-import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -45,8 +40,6 @@ import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
-import { createDeferredCore } from "../shared/deferred.js";
-import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -147,6 +140,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
+  onTransaction?: () => void,
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable") {
@@ -169,6 +163,28 @@ async function failQueuedInput(
   }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
+    let lifecycleGeneration = row.lifecycle_generation;
+    if (onTransaction) {
+      const snapshot = await store.read({
+        kind: "source",
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        idempotencyKey: row.idempotency_key,
+        pendingOnly: true,
+      });
+      const pending = snapshot.kind === "source" && snapshot.current ? snapshot.pending : undefined;
+      if (
+        !pending ||
+        pending.input_id !== row.input_id ||
+        pending.run_id !== row.run_id ||
+        pending.request_hash !== row.request_hash ||
+        pending.state !== "queued" ||
+        pending.consumed_event_id != null
+      ) {
+        return false;
+      }
+      lifecycleGeneration = pending.lifecycle_generation;
+    }
     const receipt = await store.mutate(
       {
         kind: "finish",
@@ -177,14 +193,17 @@ async function failQueuedInput(
         idempotencyKey: row.idempotency_key,
         runId: row.run_id,
         requestHash: row.request_hash,
-        lifecycleGeneration: row.lifecycle_generation,
+        lifecycleGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
-      assertCurrent,
+      () => {
+        onTransaction?.();
+        assertCurrent();
+      },
     );
-    return receipt.withdrawnInputId;
+    return receipt.withdrawnInputId === row.input_id;
   } finally {
     await store.release();
   }
@@ -192,7 +211,6 @@ async function failQueuedInput(
 
 type QueuedInputReplayFailure = { error: unknown; retryScriptWake: boolean };
 type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
-  readonly retryInBackground: boolean;
   resume: () => Promise<void>;
   shouldRetry: (error: unknown) => boolean;
 };
@@ -273,7 +291,6 @@ async function recoverScriptWake(
   text: string,
   signal: AbortSignal,
   assertCurrent: () => void,
-  pendingStop: () => Promise<boolean> | undefined,
 ): Promise<QueuedInputReplayFailure | undefined> {
   const lookup = await readScriptWakeJob(context, origin.jobId);
   assertCurrent();
@@ -336,16 +353,13 @@ async function recoverScriptWake(
   }
   const { enqueueSessionEventForHost } =
     await import("../auto-reply/reply/session-event-handoff.js");
-  for (let pending = pendingStop(); pending; pending = pendingStop()) {
-    await pending;
-  }
   const receipt = enqueueSessionEventForHost(text, {
     agentId: target.agentId,
     sessionKey: target.sessionKey,
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin, pendingStop },
+    recoverScriptWake: { row, origin },
     assertCurrent,
     abortSignal: signal,
   });
@@ -376,110 +390,6 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
-  let replayActive = false;
-  let settlingStops = 0;
-  type Stop = { id: string; error: unknown };
-  const cancellations = new Map<
-    string,
-    {
-      settlement: Promise<void>;
-      release: () => void;
-      failed?: Stop;
-    }
-  >();
-  const cancelInput = async (row: SessionPendingInputRow) => {
-    const withdrawn = await failQueuedInput(context, target, row, assertCurrent, "user-stop");
-    if (withdrawn !== row.input_id) {
-      throw new Error("Could not confirm cancellation of the recovering message.");
-    }
-  };
-  const settleCancellations = async (preparing?: string, retry = false) => {
-    let failure: { error: unknown } | undefined;
-    for (const [id, cancellation] of cancellations) {
-      if (id === preparing) {
-        continue;
-      }
-      try {
-        await cancellation.settlement;
-      } catch (error) {
-        cancellation.failed ??= { id, error };
-        if (!retry) {
-          failure ??= { error };
-          continue;
-        }
-        try {
-          await reconcileStop(cancellation.failed);
-        } catch (retryError) {
-          failure ??= { error: retryError };
-          continue;
-        }
-      }
-      cancellations.delete(id);
-      cancellation.release();
-      assertCurrent();
-    }
-    if (failure && !preparing) {
-      throw failure.error;
-    }
-    return !failure;
-  };
-  const pendingStop = (preparing?: string) =>
-    cancellations.size > 0 && !(preparing && cancellations.has(preparing))
-      ? settleCancellations(preparing)
-      : undefined;
-  const reconcileStop = async (stop: Stop) => {
-    const { id } = stop;
-    if (stop.error instanceof PendingStopReconciliationError) {
-      return stop.error.reconcile(assertCurrent, options.ownsInput);
-    }
-    const outcomeUnknown = hasSqliteWorkerOutcomeUnknown(stop.error);
-    const row = outcomeUnknown
-      ? undefined
-      : (await readSessionQueuedInputPage(target, { id })).rows[0];
-    assertCurrent();
-    if (row && !options.ownsInput?.(row)) {
-      try {
-        await cancelInput(row);
-      } catch (error) {
-        stop.error = error;
-        throw error;
-      }
-    } else if (!row) {
-      const input = await readSessionPendingInput(target, id);
-      assertCurrent();
-      if (outcomeUnknown && !input) {
-        const current = await readSessionEntryByIdReadOnlyInWorker({
-          agentId: target.agentId,
-          storePath: target.storePath,
-          sessionId: target.sessionId,
-        });
-        assertCurrent();
-        if (!current) {
-          return;
-        }
-      }
-      if (outcomeUnknown ? input?.state !== "cancelled" : input?.state === "queued") {
-        throw new Error("Waiting for the earlier message cancellation to settle.");
-      }
-    }
-  };
-  const recoverLateStop = async (id: string, settlement: Promise<void>) => {
-    try {
-      await settlement;
-    } catch (error) {
-      const stop = { id, error };
-      let delay = 250;
-      while (!options.signal.aborted) {
-        try {
-          await sleepWithAbort(delay, options.signal, { ref: false });
-          await run(() => reconcileStop(stop));
-          return;
-        } catch {
-          delay = Math.min(delay * 2, 8_000);
-        }
-      }
-    }
-  };
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -527,6 +437,7 @@ export async function continueSessionQueuedInputs(
             text: owedText,
             originFacts: {
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+              execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
             },
           },
@@ -560,16 +471,7 @@ export async function continueSessionQueuedInputs(
           }) || MEDIA_ONLY_USER_TEXT;
         recoveringScriptWake = true;
         return await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
-          recoverScriptWake(
-            context,
-            target,
-            row,
-            scriptWake,
-            text,
-            options.signal,
-            assertCurrent,
-            pendingStop,
-          ),
+          recoverScriptWake(context, target, row, scriptWake, text, options.signal, assertCurrent),
         );
       }
       if (
@@ -591,9 +493,6 @@ export async function continueSessionQueuedInputs(
         source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
         assertCurrent,
       });
-      while (cancellations.size > 0) {
-        await settleCancellations();
-      }
       const { authority } = admitted;
       if (authority.profileId !== sender.id) {
         throw new Error("Queued input operator source does not match its sender.");
@@ -617,20 +516,30 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
-            cancelBeforeAdoption: () => cancelInput(row),
-            pendingStop: () => pendingStop(row.input_id),
-            onCancellation: (settlement) => {
-              if (!replayActive) {
-                settlingStops++;
-                return runInDetachedAsyncContext(() =>
-                  recoverLateStop(row.input_id, settlement),
-                ).finally(() => {
-                  settlingStops--;
-                });
+            stopQueuedInput: async (assertStopCurrent) => {
+              let entered = false;
+              const withdraw = () =>
+                failQueuedInput(
+                  context,
+                  target,
+                  row,
+                  () => {
+                    assertCurrent();
+                    assertStopCurrent();
+                  },
+                  "user-stop",
+                  () => {
+                    entered = true;
+                  },
+                );
+              try {
+                return await withdraw();
+              } catch (error) {
+                if (entered || hasSqliteWorkerOutcomeUnknown(error) || !isSqliteLockError(error)) {
+                  throw error;
+                }
+                return withdraw();
               }
-              const hold = createDeferredCore();
-              cancellations.set(row.input_id, { settlement, release: hold.resolve });
-              return waitForAbortSignal(options.signal, hold.promise);
             },
             onAdmitted: () => {
               awaitingAdmission = false;
@@ -691,15 +600,6 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
-      if (
-        cancellations.size > 0 &&
-        [...cancellations.values()].some((cancellation) => cancellation.failed)
-      ) {
-        throw error;
-      }
-      if (cancellations.has(row.input_id)) {
-        return undefined;
-      }
       const endCause = resolvePendingInputEndCause(
         undefined,
         error,
@@ -771,9 +671,6 @@ export async function continueSessionQueuedInputs(
       if (row.seq <= through) {
         continue;
       }
-      while (cancellations.size > 0) {
-        await settleCancellations();
-      }
       const deferred = await admit(row);
       if (deferred) {
         return includeBlockedScriptWake(deferred, rows.slice(index + 1));
@@ -801,22 +698,10 @@ export async function continueSessionQueuedInputs(
       options.signal,
     );
   const advance = async () => {
-    replayActive = true;
-    let failure: QueuedInputReplayFailure | undefined;
-    try {
-      if (cancellations.size > 0) {
-        await settleCancellations(undefined, true);
-      }
-      failure = await continuePage();
-      while (cancellations.size > 0) {
-        await settleCancellations();
-      }
-    } catch (error) {
+    const failure = await continuePage().catch((error: unknown): QueuedInputReplayFailure => {
       assertCurrent();
-      failure = { error, retryScriptWake: false };
-    } finally {
-      replayActive = false;
-    }
+      return { error, retryScriptWake: false };
+    });
     for (const result of owedResults.splice(0)) {
       wakeForOwed(result);
     }
@@ -830,16 +715,9 @@ export async function continueSessionQueuedInputs(
       get retryScriptWake() {
         return failure.retryScriptWake;
       },
-      get retryInBackground() {
-        return cancellations.size > 0 || failure.retryScriptWake;
-      },
-      shouldRetry: (error) =>
-        (cancellations.size > 0 || failure.retryScriptWake) && failure.error === error,
+      shouldRetry: (error) => failure.retryScriptWake && failure.error === error,
       resume() {
         flight ??= run(async () => {
-          if (settlingStops > 0) {
-            throw failure.error;
-          }
           const remaining = await advance();
           if (remaining) {
             failure = remaining;

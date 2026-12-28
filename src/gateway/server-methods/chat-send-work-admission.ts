@@ -1,9 +1,6 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  isAgentRunResetAbortReason,
-  readAgentRunAbortCause,
-} from "../../agents/run-termination.js";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { hasPendingFollowupQueueWork } from "../../auto-reply/reply/queue/state.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
@@ -27,7 +24,6 @@ import {
   captureSessionTarget,
   type SessionEffectRef,
 } from "../../sessions/session-controller.lifecycle.js";
-import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import { bindSessionEffectTransition } from "../../sessions/session-controller.owner-context.js";
 import {
   getRpcSourceIdentity,
@@ -62,29 +58,6 @@ import type {
   GatewayRequestHandlerOptions,
   SessionMutationAuthorization,
 } from "./types.js";
-
-export function cancelUnclaimedChatInput(
-  { input, adapter }: RpcSourceRef,
-  finish: () => Promise<void> | undefined,
-  onCancellation?: (settlement: Promise<void>) => Promise<void> | undefined,
-) {
-  if (input.claim || input.injection || adapter.pendingInputCancellation) {
-    return;
-  }
-  const cause = readAgentRunAbortCause(input.abortSignal.reason);
-  if (cause !== "rpc" && cause !== "user-stop" && cause !== "stop") {
-    return;
-  }
-  const cancellation = finish();
-  if (cancellation) {
-    adapter.pendingInputCancellation = cancellation;
-    void cancellation.catch(() => {});
-    const recovery = onCancellation?.(cancellation);
-    if (recovery) {
-      trackSessionControllerSourceWork(input, recovery);
-    }
-  }
-}
 
 export function assertChatSendWorkAdmissionCurrent(params: {
   retainedWork: Pick<ReturnType<typeof createChatSendWorkAdmission>, "isActive">;

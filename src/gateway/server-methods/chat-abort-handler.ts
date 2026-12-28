@@ -695,7 +695,6 @@ export async function handleChatAbortRequestWithLifecycle(
         waitForChatAbortTerminalPersistence(active).catch((error: unknown) => {
           errors.push(error);
         }),
-        [active],
       );
     } catch (error) {
       errors.push(error);

@@ -89,7 +89,6 @@ import { prepareChatSendSessionEntry } from "./chat-send-session.js";
 import { captureChatSendReplyTargets, prepareActiveSteerInput } from "./chat-send-steer-target.js";
 import {
   admitChatSendUploads,
-  cancelUnclaimedChatInput,
   assertChatSendExclusiveAdmission,
   assertChatSendWorkAdmissionCurrent,
   createChatSendWorkAdmission,
@@ -258,19 +257,9 @@ export async function admitChatSend(
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
     lifecycleGeneration,
   });
-  const recovery = readQueuedChatInputAdmission(clientRunId);
-  if (admittedRunAbort.registered && recovery?.cancelBeforeAdoption) {
-    const source = admittedRunAbort.entry;
-    source.input.abortSignal.addEventListener(
-      "abort",
-      () =>
-        cancelUnclaimedChatInput(
-          source,
-          () => recovery.cancelBeforeAdoption?.(),
-          recovery.onCancellation,
-        ),
-      { once: true },
-    );
+  if (admittedRunAbort.registered) {
+    admittedRunAbort.entry.adapter.stopQueuedInput =
+      readQueuedChatInputAdmission(clientRunId)?.stopQueuedInput;
   }
   const reservedInput = admittedRunAbort.entry?.input;
   if (reservedInput && progressRefresh) {

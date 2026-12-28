@@ -398,6 +398,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
           provider,
           modelId,
           profileIds: params.profileCandidates.filter((id): id is string => Boolean(id)),
+          authAliasLookupParams: { config: params.config, workspaceDir: params.workspaceDir },
         })
       : failoverParams.error instanceof Error
         ? failoverParams.error

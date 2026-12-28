@@ -10,7 +10,6 @@ import {
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { settlesWithin } from "../shared/settle-within.js";
-import { UnconfirmedQueuedStopError } from "./conversation-errors.js";
 
 export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
   if (entry) {
@@ -101,48 +100,16 @@ export function notifyChatAbortControllerRemoved(entry: object): void {
   }
 }
 
-export async function waitForChatAbortAcknowledgment<T>(
-  settlement: Promise<T>,
-  sources: Iterable<RpcSourceRef> = [],
-): Promise<T> {
-  let pending = 0;
-  const settled = () => {
-    pending--;
-  };
-  for (const { adapter } of sources) {
-    if (adapter.pendingInputCancellation) {
-      pending++;
-      void adapter.pendingInputCancellation.then(settled, settled);
-    }
-  }
+export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>): Promise<T> {
   if (!(await settlesWithin(settlement, SESSION_CONTROLLER_DRAIN_TIMEOUT_MS))) {
-    const timeout = new Error(
+    throw new Error(
       "Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.",
     );
-    throw pending ? new UnconfirmedQueuedStopError(timeout) : timeout;
   }
   return await settlement;
 }
 
 export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): Promise<void> {
-  const projection = waitForChatAbortProjection(entry);
-  const cancellation = entry.adapter.pendingInputCancellation;
-  if (!cancellation) {
-    return projection;
-  }
-  const projected = projection.catch((error: unknown) => ({ error }));
-  try {
-    await cancellation;
-  } catch (cause) {
-    throw new UnconfirmedQueuedStopError(cause);
-  }
-  const failure = await projected;
-  if (failure) {
-    throw failure.error;
-  }
-}
-
-async function waitForChatAbortProjection(entry: RpcSourceRef): Promise<void> {
   const dispatch = terminalDispatchByEntry.get(entry);
   const preparedPersistence = entry.adapter.projectSessionTerminalPersistence;
   if (dispatch) {

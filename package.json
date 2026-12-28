@@ -2594,6 +2594,7 @@
     "@types/ws": "8.18.2",
     "@vitest/browser-playwright": "5.1.2",
     "@vitest/coverage-v8": "5.1.2",
+    "@zip.js/zip.js": "2.28.0",
     "acpx": "0.27.2",
     "ajv": "8.20.0",
     "apache-arrow": "21.2.0",

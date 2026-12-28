@@ -352,7 +352,6 @@
 
     & .topnav-shell {
       position: relative;
-      display: grid;
       --floating-header-pill-button: clamp(30px, calc((100vw - 139px) / 6), 39px);
       grid-template-columns:
         minmax(max-content, 1fr) minmax(0, auto)
@@ -361,7 +360,9 @@
       min-height: var(--floating-header-control);
     }
 
-    & .topnav-shell__content {
+    & .topnav-shell__content,
+    & .topnav-shell__page-actions,
+    & .topnav-shell__actions .oc-menu-item__label:not(.oc-menu *) {
       display: contents;
     }
 
@@ -384,6 +385,7 @@
 
     & .topbar-nav-toggle,
     & .topnav-shell__actions {
+      height: var(--floating-header-control);
       border: 0;
       border-radius: var(--floating-header-radius);
       background: var(--bg-hover);
@@ -395,7 +397,6 @@
     & .topbar-nav-toggle {
       flex: none;
       width: var(--floating-header-control);
-      height: var(--floating-header-control);
     }
 
     & .topnav-shell__actions {
@@ -403,49 +404,38 @@
       justify-self: end;
       gap: 0;
       width: max-content;
-      height: var(--floating-header-control);
       padding: 0 3px;
-    }
 
-    & .topnav-shell__page-actions {
-      display: contents;
+      & :is(a, button):not(.oc-menu *) {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        width: var(--floating-header-pill-button);
+        min-width: var(--floating-header-pill-button);
+        height: 39px;
+        min-height: 39px;
+        padding: 0;
+        border: 0;
+        border-radius: var(--floating-header-radius);
+        background: transparent;
+        color: inherit;
+
+        &:hover:not(:disabled, [aria-disabled="true"]) {
+          border: 0;
+          background: transparent;
+          color: inherit;
+        }
+
+        &:focus-visible {
+          outline: 2px solid var(--text);
+          outline-offset: -4px;
+        }
+      }
     }
 
     &.shell--nav-drawer-open .header-new-session {
       visibility: hidden;
-    }
-
-    & .topnav-shell__actions :is(a, button):not(.oc-menu *) {
-      display: inline-flex;
-      flex: none;
-      align-items: center;
-      justify-content: center;
-      width: var(--floating-header-pill-button, 39px);
-      min-width: var(--floating-header-pill-button, 39px);
-      height: 39px;
-      min-height: 39px;
-      padding: 0;
-      border: 0;
-      border-radius: var(--floating-header-radius);
-      background: transparent;
-      color: inherit;
-    }
-
-    &
-      .topnav-shell__actions
-      :is(a, button):not(.oc-menu *):hover:not(:disabled, [aria-disabled="true"]) {
-      border: 0;
-      background: transparent;
-      color: inherit;
-    }
-
-    & .topnav-shell__actions :is(a, button):not(.oc-menu *):focus-visible {
-      outline: 2px solid var(--text);
-      outline-offset: -4px;
-    }
-
-    & .topnav-shell__actions .oc-menu-item__label:not(.oc-menu *) {
-      display: contents;
     }
 
     & :is(.topbar-nav-toggle, .topnav-shell__actions) svg:not(.oc-menu *) {

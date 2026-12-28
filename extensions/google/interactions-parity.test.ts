@@ -40,6 +40,24 @@ afterEach(() => {
 });
 
 describe("Google Interactions provider parity", () => {
+  it("keeps the header timeout code when a request fails before streaming", async () => {
+    const message = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
+    const timeout = Object.assign(new Error(message), {
+      code: Symbol.for("openclaw.provider_headers_timeout"),
+    });
+    const fetchMock = vi.fn().mockRejectedValue(timeout);
+    vi.stubGlobal("fetch", fetchMock);
+    const selected = select(model);
+    assert(selected, "Google must own the Interactions stream");
+    const result = await (await selected(model, context, { apiKey: "synthetic-key" })).result();
+    expect(result).toMatchObject({
+      stopReason: "error",
+      errorCode: "openclaw.provider_headers_timeout",
+      errorMessage: message,
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("keeps runtime context append-only through a tool loop", async () => {
     const id = "gemini-4-neon";
     const requestModel = { ...model, id };

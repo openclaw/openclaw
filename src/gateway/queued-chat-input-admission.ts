@@ -19,9 +19,7 @@ type QueuedChatInputAdmission = {
   target: QueuedChatInputTarget;
   requestFingerprint: string;
   onAdmitted?: () => void;
-  onCancellation?: (settlement: Promise<void>) => Promise<void> | undefined;
-  pendingStop?: () => Promise<boolean> | undefined;
-  cancelBeforeAdoption?: () => Promise<void>;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
