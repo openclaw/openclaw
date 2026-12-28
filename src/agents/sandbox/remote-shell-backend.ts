@@ -362,6 +362,22 @@ class RemoteShellSandboxBackendImpl {
           signal,
         });
       },
+    }).catch((cause: unknown) => {
+      if (
+        !signal?.aborted &&
+        cause instanceof Error &&
+        cause.message.includes("unsafe remote directory symlink") &&
+        !("code" in cause && typeof cause.code === "string")
+      ) {
+        throw Object.assign(
+          new Error(
+            "Sandbox workspace preparation failed: unsafe remote directory symlink. Check the workspace mounts.",
+            { cause },
+          ),
+          { code: "SANDBOX_WORKSPACE_SYMLINK" },
+        );
+      }
+      throw cause;
     });
   }
 

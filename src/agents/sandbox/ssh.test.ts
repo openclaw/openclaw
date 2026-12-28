@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../test/helpers/temp-dir.js";
 import { ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT } from "./remote-shell-command.js";
+import * as transport from "./remote-shell-transport.js";
 import {
   buildExecRemoteCommand,
   buildRemoteWorkdirValidationCommand,
@@ -100,11 +101,22 @@ it.each([
     "Sandbox SSH destination unreachable. Check network connectivity and routing.",
   ],
 ])("preserves operator guidance and a shared RPC category for %s", async (reason, message) => {
-  const command = path.join(makeTempDir(tempDirs, "ssh-listing-"), "ssh");
-  await fs.writeFile(command, "#!/bin/sh\necho 'private.example: " + reason + "' >&2\nexit 255\n", {
-    mode: 0o700,
-  });
-  const session = await createSession({ command });
+  const create = transport.createRemoteShellSandboxSession;
+  vi.spyOn(transport, "createRemoteShellSandboxSession").mockImplementation((options) =>
+    create({
+      ...options,
+      buildCommand: (input) => ({
+        ...options.buildCommand(input),
+        argv: [
+          process.execPath,
+          "-e",
+          "process.stderr.write(process.argv[1]); process.exitCode = 255",
+          "private.example: " + reason,
+        ],
+      }),
+    }),
+  );
+  const session = await createSession({});
   const params = { session, remoteCommand: "true" };
   await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
     message,
