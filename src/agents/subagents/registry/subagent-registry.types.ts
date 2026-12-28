@@ -28,6 +28,7 @@ type SubagentRecoveryCurrent = {
   prepare(): Promise<boolean>;
   isHostCurrent(): boolean;
   onPublished?(entry: SubagentRunRecord): void;
+  retryUncommitted?(stillRunning: () => boolean): void;
 };
 
 export type SubagentCompletionRequest = {

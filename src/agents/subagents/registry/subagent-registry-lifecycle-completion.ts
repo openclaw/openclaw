@@ -178,6 +178,24 @@ export async function completeSubagentRunAttempt(
           {
             runs: params.runs,
             context: stateContext,
+            onReconciled: (rows) => {
+              const restored = rows.get(selected.runId);
+              if (
+                restored?.execution.status !== "running" ||
+                !isSameSubagentRunOwner(restored, selected)
+              ) {
+                return;
+              }
+              completeParams.recoveryCurrent?.retryUncommitted?.(() => {
+                const current = getCurrentSubagentRunOwner(params.runs, selected);
+                return (
+                  isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+                  current?.execution.status === "running" &&
+                  !current.killIntent &&
+                  !context.newerGenerationOwnsSession(current)
+                );
+              });
+            },
             onPublished: (postimages, planned) => {
               if (planned) {
                 const published = postimages.get(planned.entry.runId) ?? planned.entry;

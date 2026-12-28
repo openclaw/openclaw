@@ -199,6 +199,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
   resumeRun: (runId: string) => void;
 }) {
   const { runs, resumed, retryTimers, completeSubagentRun, resumeRun } = config;
+  const readbackRetries = new WeakSet<object>();
 
   const currentEntry = (params: Pick<SubagentCompletionRequest, "runId" | "expectedEntry">) =>
     params.expectedEntry
@@ -289,11 +290,25 @@ export function createSubagentRegistryCompletionRuntime(config: {
     params: SubagentCompletionRequest,
     source: string,
     expectedEntry: SubagentRunRecord,
+    afterReadback?: () => boolean,
   ) {
+    const key = getSubagentRunRuntimeKey(expectedEntry);
+    if (afterReadback) {
+      if (readbackRetries.has(key)) {
+        return;
+      }
+      readbackRetries.add(key);
+    }
     const expectedGeneration = expectedEntry.generation;
     const ownedParams = { ...params, expectedEntry };
     const timer = setTimeout(() => {
       retryTimers.delete(timer);
+      if (afterReadback) {
+        readbackRetries.delete(key);
+        if (!afterReadback()) {
+          return;
+        }
+      }
       const current = getCurrentSubagentRunOwner(runs, expectedEntry);
       if (!current || current.generation !== expectedGeneration) {
         return;
@@ -349,6 +364,14 @@ export function createSubagentRegistryCompletionRuntime(config: {
       recoveryCurrent: {
         prepare: isCurrent,
         isHostCurrent,
+        retryUncommitted: (stillRunning) => {
+          scheduleSubagentCompletionRetry(
+            params,
+            source,
+            entry,
+            () => isHostCurrent() && stillRunning(),
+          );
+        },
         onPublished: (published: SubagentRunRecord) => {
           if (ownedParams.settleYielded) {
             if (entry.waitForMessage) {
