@@ -10,11 +10,7 @@ const messageRequest = {
   path: "/channels/c1/messages",
   priority: "standard",
 } as const;
-function recordLimit(
-  scheduler: RestScheduler<unknown>,
-  retry_after: number,
-  headers?: HeadersInit,
-) {
+function recordLimit<T>(scheduler: RestScheduler<T>, retry_after: number, headers?: HeadersInit) {
   const body = { retry_after, global: headers === undefined };
   scheduler.recordResponse(
     "POST /channels/c1/messages",
@@ -160,13 +156,13 @@ describe("RestScheduler", () => {
   ] as const)("keeps enqueue order across shared-bucket 429 retries (%s)", async (_, order) => {
     vi.useFakeTimers({ now: 1_000 });
     const delivered: string[] = [];
-    const gates = [createDeferred<void>(), createDeferred<void>()];
+    const gates = [createDeferred<void>(), createDeferred<void>()] as const;
     const retried = new Set<string>();
     const scheduler = new RestScheduler<string>(async (req) => {
       const id = req.data ?? "";
-      if ((id === "m1" || id === "m2") && !retried.has(id)) {
+      if ((id === "m1" || id === "m3") && !retried.has(id)) {
         retried.add(id);
-        await gates[id === "m1" ? 0 : 1].promise;
+        await (id === "m1" ? gates[0] : gates[1]).promise;
         const body = { message: "Rate limited", retry_after: 0.2, global: false };
         const res = createJsonResponse(body, {
           status: 429,
@@ -185,12 +181,12 @@ describe("RestScheduler", () => {
         path: `/channels/c1/messages/${m}`,
         data,
       });
-    const reqs = [patch("1", "m1"), patch("2", "m2"), patch("1", "m3")];
+    const reqs = [patch("1", "m1"), patch("1", "m2"), patch("2", "m3"), patch("1", "m4")];
     gates[order[0]].resolve();
     await Promise.resolve();
     gates[order[1]].resolve();
     await vi.advanceTimersByTimeAsync(200);
-    await expect(Promise.all(reqs)).resolves.toEqual(["m1", "m2", "m3"]);
-    expect(delivered).toEqual(["m1", "m2", "m3"]);
+    await expect(Promise.all(reqs)).resolves.toEqual(["m1", "m2", "m3", "m4"]);
+    expect(delivered).toEqual(["m1", "m2", "m3", "m4"]);
   });
 });
