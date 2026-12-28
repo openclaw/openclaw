@@ -39,6 +39,8 @@ For a requested distributable archive, run `node "{baseDir}/scripts/skill-creato
 
 ## Frontmatter
 
-Required: `name`, `description`.
+Required: `name`, `description`. Both must be YAML strings. Quote values such as `yes`, `on` or `123` when they are text.
+
+If an older validator accepted an unquoted description containing `: `, quote the whole value (for example, `description: "Summarize reports: include key changes"`) or use a `|` block scalar. Validation now uses the same typed YAML rules on every machine, without the old dependency-dependent fallback.
 
 OpenClaw also supports `metadata`, `homepage`, `license`, `allowed-tools`, `user-invocable`, `disable-model-invocation`, `command-dispatch`, `command-tool`, and `command-arg-mode`. Add optional fields only when they change runtime behavior or discovery.

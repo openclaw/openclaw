@@ -19,6 +19,8 @@ const requiredPreparedPathGroups = [
   ["dist/index.js", "dist/index.mjs"],
   ["dist/control-ui/index.html"],
   ["dist/control-ui/assets/gzip.list"],
+  ["skills/skill-creator/SKILL.md"],
+  ["skills/skill-creator/scripts/skill-creator.mjs"],
 ];
 const requiredControlUiAssetPrefix = "dist/control-ui/assets/";
 const requiredControlUiCompressionSuffixes = [".br", ".gz"] as const;
@@ -257,8 +259,6 @@ function runPnpm(args: string[], env: NodeJS.ProcessEnv): void {
 
 export async function preparePrepackArtifacts(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   ensurePreparedArtifacts();
-  // The published skill must execute after its directory is copied away from node_modules.
-  run(process.execPath, ["scripts/prepare-skill-creator.mjs"]);
   run(process.execPath, ["--import", "tsx", "scripts/test-built-bundled-channel-entry-smoke.mts"]);
   await preparePackageDocsMap(process.cwd());
   try {

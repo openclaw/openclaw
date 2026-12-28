@@ -42,6 +42,8 @@ describe("detached skill-creator CLI", () => {
     ["name: valid\ndescription: 1.3e+2", false, "Description must be a string"],
     ["name: old--name\nname: valid\ndescription: >-\n  a descriptive\n  sentence", true, "valid"],
     ["name: valid\ndescription: !unknown text", false, "Invalid YAML"],
+    ["name: valid\ndescription: Use anime style IMPORTANT: Must be kawaii", false, "Invalid YAML"],
+    ['name: valid\ndescription: "Use anime style IMPORTANT: Must be kawaii"', true, "valid"],
     ["name: valid\ndescription: []", false, "Description must be a string"],
     ["name: valid\ndescription: " + "🦊".repeat(1024), true, "valid"],
     ["name: valid\ndescription: " + "🦊".repeat(1025), false, "1025 characters"],
@@ -71,6 +73,12 @@ describe("detached skill-creator CLI", () => {
     const result = run("validate");
     expect(result.status, result.stderr).toBe(valid ? 0 : 1);
     expect(result.stdout + result.stderr).toContain(message);
+  });
+
+  it("accepts legacy file, group and record line separators", () => {
+    const { manifest, run } = fixture();
+    fs.writeFileSync(manifest, "---\x1cname: sample\x1ddescription: Sample skill.\x1e---\n");
+    expect(run("validate").status).toBe(0);
   });
 
   it("rejects invalid file encoding and a missing closing fence", () => {

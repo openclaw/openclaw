@@ -33,7 +33,7 @@ async function standaloneCli() {
     ),
   );
   // The ZIP distribution also credits bundled codec authors in its module headers.
-  for (const source of Object.keys(result.metafile.inputs).sort()) {
+  for (const source of Object.keys(result.metafile.inputs).toSorted()) {
     const relative = path.relative(zipRoot, path.resolve(root, source));
     if (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
       continue;

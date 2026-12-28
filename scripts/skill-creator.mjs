@@ -70,11 +70,14 @@ async function validate(directory) {
   } catch (error) {
     throw new Error(
       error.code === "ENOENT" ? "SKILL.md not found" : "Could not read SKILL.md: " + error.message,
+      { cause: error },
     );
   }
   // Match the legacy splitlines() boundaries, including file, group and record separators.
-  // oxlint-disable-next-line no-control-regex
-  const lines = text.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/u);
+  for (const separator of ["\x1c", "\x1d", "\x1e"]) {
+    text = text.replaceAll(separator, "\n");
+  }
+  const lines = text.split(/\r\n|[\n\r\v\f\x85\u2028\u2029]/u);
   const end = lines.findIndex((line, index) => index > 0 && line.trimEnd() === "---");
   if (lines[0].trim() !== "---" || end === -1) {
     throw new Error("Invalid frontmatter format");
@@ -97,9 +100,9 @@ async function validate(directory) {
   if (unknown.length) {
     throw new Error(
       "Unexpected key(s) in SKILL.md frontmatter: " +
-        unknown.map(String).sort().join(", ") +
+        unknown.map(String).toSorted().join(", ") +
         ". Allowed properties are: " +
-        [...allowedKeys].sort().join(", "),
+        [...allowedKeys].toSorted().join(", "),
     );
   }
   for (const [key, label] of [
@@ -191,7 +194,7 @@ async function listFiles(root, staging, target) {
       }
     }
   }
-  return files.sort((a, b) => Buffer.compare(a.order, b.order));
+  return files.toSorted((a, b) => Buffer.compare(a.order, b.order));
 }
 
 function archiveDate(date) {

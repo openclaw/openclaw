@@ -312,6 +312,10 @@ describe("resolveBuildAllSteps", () => {
         profile,
       ).toContain("skills:creator:gen");
     }
+    const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    expect(manifest.scripts["build:docker"].split(" && ")).toContain(
+      "node scripts/prepare-skill-creator.mjs",
+    );
   });
 
   it("plans protocol validators and native models before compilation", () => {
