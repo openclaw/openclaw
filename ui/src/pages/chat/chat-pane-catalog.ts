@@ -1,6 +1,7 @@
 import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
+  SessionCatalogProfileRelation,
   SessionCatalogTranscriptItem,
   SessionCatalogRouteMethods,
   SessionsCatalogReadResult,
@@ -57,6 +58,14 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     }
   }
 
+  private clearCatalogHistory(): void {
+    this.history.catalogMessages = [];
+    this.clearCatalogAttachments();
+    this.history.catalogCursor = undefined;
+    this.history.catalogSession = null;
+    this.history.catalogHost = null;
+  }
+
   protected retireCatalogRead(resume = false): void {
     const read = this.catalogRead;
     if (!read) {
@@ -90,11 +99,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       if (key) {
         this.retireCatalogRead();
         this.catalogAccess.route = undefined;
-        this.history.catalogMessages = [];
-        this.clearCatalogAttachments();
-        this.history.catalogHost = null;
-        this.history.catalogSession = null;
-        this.history.catalogCursor = undefined;
+        this.clearCatalogHistory();
         this.catalogReadPending = true;
         this.catalogReadRefreshPending = false;
         if (this.secondarySessionReadsReady()) {
@@ -118,11 +123,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
   protected openCatalogSession(key: CatalogSessionKey, state: ChatPageHost) {
     this.catalogLoadGeneration += 1;
     this.catalogRequestedSessionKey = this.sessionKey;
-    this.history.catalogMessages = [];
-    this.clearCatalogAttachments();
-    this.history.catalogCursor = undefined;
-    this.history.catalogSession = null;
-    this.history.catalogHost = null;
+    this.clearCatalogHistory();
     this.catalogAccess.route = undefined;
     releaseChatAttachmentPayloads(state.chatAttachments);
     this.chatState.attachmentInputProps(state).onAttachmentsChange([]);
@@ -186,6 +187,22 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     return this.loadCatalogSession(key, false, false, true);
   }
 
+  private catalogReadTarget(
+    { catalogId, hostId, threadId }: CatalogSessionKey,
+    agentId: string,
+    profileRelation: SessionCatalogProfileRelation | undefined,
+  ) {
+    const sourceHomeId = this.history.catalogSession?.sourceHomeId;
+    return {
+      agentId,
+      catalogId,
+      hostId,
+      threadId,
+      ...(profileRelation ? { profileRelation } : {}),
+      ...(sourceHomeId ? { sourceHomeId } : {}),
+    };
+  }
+
   protected async downloadCatalogAttachment(
     file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
     decode: (payload: SessionsCatalogReadResult["downloadedAttachment"]) => Blob,
@@ -215,14 +232,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       this.history.catalogAttachments?.some((item) => item.digest === file.digest);
     try {
       const page = await scope.client.request<SessionsCatalogReadResult>(route.methods.read, {
-        agentId,
-        catalogId: key.catalogId,
-        hostId: key.hostId,
-        threadId: key.threadId,
-        ...(relation ? { profileRelation: relation } : {}),
-        ...(this.history.catalogSession?.sourceHomeId
-          ? { sourceHomeId: this.history.catalogSession.sourceHomeId }
-          : {}),
+        ...this.catalogReadTarget(key, agentId, relation),
         limit: 1,
         downloadAttachmentDigest: file.digest,
       });
@@ -256,6 +266,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     }
     this.retireCatalogRead();
     const read = { controller: new AbortController(), older, refresh };
+    const { signal } = read.controller;
     this.catalogRead = read;
     this.catalogReadPending = false;
     const agentId = resolveChatAgentId(state);
@@ -263,7 +274,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
     const relationKey = JSON.stringify(profileRelation);
     const requestedSessionKey = this.sessionKey;
     const isCurrent = () =>
-      !read.controller.signal.aborted &&
+      !signal.aborted &&
       this.catalogRead === read &&
       JSON.stringify(this.catalogProfileRelation) === relationKey &&
       this.isConnectionScopeCurrent(scope) &&
@@ -284,12 +295,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         previous.hello === snapshot.hello &&
         previous.generation === scope.generation
           ? previous
-          : await readCatalogRoute(
-              client,
-              snapshot,
-              { catalogId: key.catalogId },
-              read.controller.signal,
-            );
+          : await readCatalogRoute(client, snapshot, { catalogId: key.catalogId }, signal);
       if (!isCurrent()) {
         return false;
       }
@@ -316,7 +322,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
           key,
           profileRelation,
           isCurrent,
-          signal: read.controller.signal,
+          signal,
           listMethod: route.methods.list,
         });
         if (!lookup || !isCurrent()) {
@@ -348,19 +354,12 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       const page = await client.request<SessionsCatalogReadResult>(
         route.methods.read,
         {
-          agentId,
-          catalogId: key.catalogId,
-          hostId: key.hostId,
-          threadId: key.threadId,
-          ...(profileRelation ? { profileRelation } : {}),
-          ...(this.history.catalogSession?.sourceHomeId
-            ? { sourceHomeId: this.history.catalogSession.sourceHomeId }
-            : {}),
+          ...this.catalogReadTarget(key, agentId, profileRelation),
           ...(wantImage ? { includePreviewImage: true } : {}),
           limit: 50,
-          ...(older && this.history.catalogCursor ? { cursor: this.history.catalogCursor } : {}),
+          ...(requestedOlderCursor ? { cursor: requestedOlderCursor } : {}),
         },
-        { signal: read.controller.signal },
+        { signal },
       );
       if (!isCurrent()) {
         return false;
