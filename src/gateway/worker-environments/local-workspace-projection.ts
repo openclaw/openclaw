@@ -442,11 +442,20 @@ const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceO
 
 async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: string) {
   const kind = async (directory: string, relative: string) => {
-    const stat = await lstatIfExists(path.join(directory, relative));
-    if (stat && !stat.isFile() && !stat.isDirectory()) {
-      throw new Error(`Workspace setup input is a link: ${relative}`);
+    let current = directory;
+    let found: "file" | "directory" = "directory";
+    for (const part of relative.split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      const stat = await lstatIfExists(current);
+      if (!stat) {
+        return undefined;
+      }
+      if (!stat.isFile() && !stat.isDirectory()) {
+        throw new Error(`Workspace setup input is a link: ${relative}`);
+      }
+      found = stat.isFile() ? "file" : "directory";
     }
-    return stat && (stat.isFile() ? "file" : "directory");
+    return found;
   };
   const lockfile = async (directory: string) => {
     const filePath = path.join(directory, "pnpm-lock.yaml");

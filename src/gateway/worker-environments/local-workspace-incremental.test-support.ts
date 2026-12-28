@@ -658,7 +658,14 @@ export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner
   await expectEarly(false);
   for (const root of [source, copy]) {
     await fs.rm(root("docs", "docs.json"));
+    await fs.writeFile(root("docs", "docs.json"), "{}\n");
   }
+  await expectEarly(true);
+  await fs.rename(source("docs"), source("manual"));
+  await fs.symlink("manual", source("docs"));
+  await expectEarly(false);
+  await fs.rm(source("docs"));
+  await fs.rename(source("manual"), source("docs"));
   await expectEarly(true);
 
   await fs.rm(copy("skills"), { recursive: true, force: true });
