@@ -17,26 +17,39 @@ import * as syncInventory from "./workspace-sync-inventory.js";
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
 
-it("refreshes independent checkouts without replacing unchanged files or dependencies", async ({
-  signal,
-}) => {
-  const root = dirs.make("local-checkout-refresh-");
+async function createCheckoutSource(prefix: string, files: Record<string, string>) {
+  const root = dirs.make(prefix);
   const source = path.join(root, "source");
   const destination = path.join(root, "workspace");
-  await fs.mkdir(source);
+  await worktreeGit.requireGit(root, ["init", "--quiet", "--template=", "-b", "main", source]);
   const git = (...args: string[]) => worktreeGit.requireGit(source, args);
-  await git("init", "--quiet", "--template=", "-b", "main");
-  await git("config", "user.name", "Checkout Test");
-  await git("config", "user.email", "checkout@example.invalid");
-  for (const name of ["unchanged", "removed", "changed"]) {
-    await fs.writeFile(path.join(source, name), `${name}\n`);
+  await fs.appendFile(
+    path.join(source, ".git", "config"),
+    "[user]\n\tname = Checkout Test\n\temail = checkout@example.invalid\n",
+  );
+  for (const [name, content] of Object.entries(files)) {
+    await fs.writeFile(path.join(source, name), content);
   }
-  const shared = "shared source line\n".repeat(2_000);
-  await fs.writeFile(path.join(source, "versioned"), `${shared}original\n`);
-  await fs.writeFile(path.join(source, ".gitignore"), "node_modules/\n");
   await git("add", ".");
   await git("commit", "--quiet", "-m", "base");
   const baseCommit = await git("rev-parse", "HEAD");
+  return { root, source, destination, git, baseCommit };
+}
+
+it("refreshes independent checkouts without replacing unchanged files or dependencies", async ({
+  signal,
+}) => {
+  const shared = "shared source line\n".repeat(2_000);
+  const { root, source, destination, git, baseCommit } = await createCheckoutSource(
+    "local-checkout-refresh-",
+    {
+      unchanged: "unchanged\n",
+      removed: "removed\n",
+      changed: "changed\n",
+      versioned: `${shared}original\n`,
+      ".gitignore": "node_modules/\n",
+    },
+  );
   const deletedBlob = await git("rev-parse", "HEAD:removed");
   const priorBlob = await git("rev-parse", "HEAD:versioned");
   const checkout = {
@@ -402,18 +415,10 @@ it("installs a pre-indexed pack directly without running git index-pack on fresh
   if (process.platform === "win32") {
     skip();
   }
-  const root = dirs.make("local-checkout-direct-pack-");
-  const source = path.join(root, "source");
-  const destination = path.join(root, "workspace");
-  await fs.mkdir(source);
-  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
-  await git("init", "--quiet", "--template=", "-b", "main");
-  await git("config", "user.name", "Checkout Test");
-  await git("config", "user.email", "checkout@example.invalid");
-  await fs.writeFile(path.join(source, "file.txt"), "hello direct pack\n");
-  await git("add", ".");
-  await git("commit", "--quiet", "-m", "base");
-  const baseCommit = await git("rev-parse", "HEAD");
+  const { root, source, destination, baseCommit } = await createCheckoutSource(
+    "local-checkout-direct-pack-",
+    { "file.txt": "hello direct pack\n" },
+  );
   const runCommandSpy = vi.spyOn(execution, "runCommandWithTimeout");
   const gitSpy = vi.spyOn(worktreeGit, "requireGit");
   await prepareLocalWorkspaceCheckout({
@@ -443,18 +448,10 @@ it("cleans partial direct pack output and falls back to bounded stdout packing o
   if (process.platform === "win32") {
     skip();
   }
-  const root = dirs.make("local-checkout-bind-mount-");
-  const source = path.join(root, "source");
-  const destination = path.join(root, "workspace");
-  await fs.mkdir(source);
-  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
-  await git("init", "--quiet", "--template=", "-b", "main");
-  await git("config", "user.name", "Checkout Test");
-  await git("config", "user.email", "checkout@example.invalid");
-  await fs.writeFile(path.join(source, "file.txt"), "hello direct fallback\n");
-  await git("add", ".");
-  await git("commit", "--quiet", "-m", "base");
-  const baseCommit = await git("rev-parse", "HEAD");
+  const { root, source, destination, baseCommit } = await createCheckoutSource(
+    "local-checkout-bind-mount-",
+    { "file.txt": "hello direct fallback\n" },
+  );
   const realInventory = syncInventory.runWorkspaceInventoryCommandToFile;
   let capturedObjectDir: string | undefined;
   let capturedAlternates: string | undefined;
@@ -507,18 +504,10 @@ it("falls back to bounded stdout packing when the object-size pre-check fails", 
   if (process.platform === "win32") {
     skip();
   }
-  const root = dirs.make("local-checkout-size-probe-");
-  const source = path.join(root, "source");
-  const destination = path.join(root, "workspace");
-  await fs.mkdir(source);
-  const git = (...args: string[]) => worktreeGit.requireGit(source, args);
-  await git("init", "--quiet", "--template=", "-b", "main");
-  await git("config", "user.name", "Checkout Test");
-  await git("config", "user.email", "checkout@example.invalid");
-  await fs.writeFile(path.join(source, "file.txt"), "hello size probe fallback\n");
-  await git("add", ".");
-  await git("commit", "--quiet", "-m", "base");
-  const baseCommit = await git("rev-parse", "HEAD");
+  const { root, source, destination, baseCommit } = await createCheckoutSource(
+    "local-checkout-size-probe-",
+    { "file.txt": "hello size probe fallback\n" },
+  );
   const realInventory = syncInventory.runWorkspaceInventoryCommandToFile;
   vi.spyOn(syncInventory, "runWorkspaceInventoryCommandToFile").mockImplementation(
     async (params) => {
