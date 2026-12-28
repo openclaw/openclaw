@@ -3,7 +3,9 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { ChannelThreadingContext } from "../../channels/plugins/types.core.js";
+import { isObservedInboundConversation } from "../../config/sessions/conversation-record-policy.js";
 import * as conversationRegistry from "../../config/sessions/conversation-registry.js";
+import type { ConversationRecord } from "../../config/sessions/conversation-registry.types.js";
 import {
   loadExactSessionEntry,
   updateSessionLastRoute,
@@ -155,16 +157,16 @@ function createChatHistory(storePath: string) {
           ChatType: chatType,
         },
       }),
-    olderReport: (to: string) =>
+    olderReport: (to: string, chatType: "direct" | "group" = "direct") =>
       upsertSessionEntryCore(
         { storePath, sessionKey: SESSION_KEY },
         {
           sessionId: "older-session",
           updatedAt: 1,
-          chatType: "direct",
+          chatType,
           delivery: normalizeSessionDeliveryState({
             context: delivery(to),
-            origin: { provider: "telegram", from: to, to, accountId: "work", chatType: "direct" },
+            origin: { provider: "telegram", from: to, to, accountId: "work", chatType },
           }),
         },
       ),
@@ -218,6 +220,22 @@ it.each<{
       await chat.inbound("1003", { body: "/new", pinnedToOwner: true });
     },
     source: "telegram:1001",
+  },
+  {
+    name: "ignores a kept group report route when another person writes to the pinned main session",
+    arrange: async (chat) => {
+      await chat.inbound("1001");
+      await chat.report("-1002", "group");
+      await chat.inbound("1003", { body: "/new", pinnedToOwner: true });
+    },
+    source: "telegram:1001",
+  },
+  {
+    name: "uses none when a kept group report route is the only marked chat",
+    arrange: async (chat) => {
+      await chat.olderReport("-1002", "group");
+      await chat.inbound("1003", { body: "/new", pinnedToOwner: true });
+    },
   },
   {
     name: "uses none for an older session that only knows its last report",
@@ -332,4 +350,15 @@ it.each<{
   } finally {
     await execution.close();
   }
+});
+
+it.each([
+  { target: "telegram:-1001", peerId: "-1001:topic:5", own: true },
+  { target: "chat:oc_1", peerId: "oc_1:sender:ou_1", own: true },
+  { target: "chat_id:5", peerId: "5", own: true },
+  { target: "team:T1:channel:C1", peerId: "team:T1:C1", own: true },
+  { target: "chat:oc_1", peerId: "ou_1", own: false },
+])("counts $target written by $peerId as its own chat: $own", ({ target, peerId, own }) => {
+  const record = { target, peerId, kind: "group", routeContextObserved: true };
+  expect(isObservedInboundConversation(record as ConversationRecord)).toBe(own);
 });
