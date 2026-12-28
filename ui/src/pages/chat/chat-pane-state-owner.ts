@@ -338,7 +338,7 @@ export abstract class ChatPaneStateOwner {
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
   get transcriptSettled(): boolean {
     return this.transcript.messageElements?.elements.size
-      ? this.transcript.isPositionSettled
+      ? this.transcript.isFramePlaced
       : this.transcriptReady &&
           !this.state?.chatMessages.length &&
           !this.state?.chatStream &&

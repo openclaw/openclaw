@@ -92,6 +92,9 @@ export function createChatTranscript(
     get isPositionSettled(): boolean {
       return sessionVirtualizer?.isPositionSettled ?? false;
     },
+    get isFramePlaced(): boolean {
+      return sessionVirtualizer?.isFramePlaced ?? false;
+    },
     scrollToEnd(options: ChatScrollToEndOptions = {}): boolean {
       return sessionVirtualizer?.scrollToEnd(options) ?? false;
     },
