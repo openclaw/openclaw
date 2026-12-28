@@ -55,9 +55,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<NonNullable<SandboxFsBridge["resolveDirectoryReadPolicyPath"]>>[0],
   ): Promise<string | null> {
     const target = this.resolveTarget(params);
-    const result = await this.backend
-      .runRemoteShellScript({
-        script: `set -eu
+    const result = await this.backend.runRemoteShellScript({
+      script: `set -eu
 if [ -L "$1" ]; then
   printf symlink
 else
@@ -73,24 +72,10 @@ else
   if [ ! -r "$1" ] || [ ! -x "$1" ]; then exit 45; fi
   readlink -n -f -- "$1"
 fi`,
-        args: [path.posix.resolve(target.containerPath)],
-        signal: params.signal,
-        allowFailure: true,
-      })
-      .catch((cause: unknown) => {
-        params.signal?.throwIfAborted();
-        // Older backends may still report the setup phase without a code.
-        if (
-          !(cause instanceof Error) ||
-          "code" in cause ||
-          !cause.message.startsWith("sandbox ssh-config:")
-        ) {
-          throw cause;
-        }
-        throw Object.assign(new Error("Sandbox backend setup failed", { cause }), {
-          code: "SANDBOX_BACKEND_SETUP",
-        });
-      });
+      args: [path.posix.resolve(target.containerPath)],
+      signal: params.signal,
+      allowFailure: true,
+    });
     if (result.code === 255) {
       throw new Error("Sandbox connection failed");
     }

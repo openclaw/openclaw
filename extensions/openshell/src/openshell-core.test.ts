@@ -210,11 +210,9 @@ describe("openshell backend manager", () => {
       cfg: createOpenShellBackendSandboxConfig(),
     });
 
-    await expect(
-      backend.runShellCommand({
-        script: "true",
-      }),
-    ).rejects.toThrow(
+    const unavailable = backend.runShellCommand({ script: "true" });
+    await expect(unavailable).rejects.toMatchObject({ code: "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE" });
+    await expect(unavailable).rejects.toThrow(
       `Run \`openclaw sandbox recreate --session ${shellEscape(scopeKey)}\` to migrate this scope`,
     );
     expect(cliMocks.runOpenShellCli).toHaveBeenCalledTimes(1);
@@ -369,6 +367,63 @@ describe("openshell backend manager", () => {
       await expect(fs.readdir(outsideDir)).resolves.toEqual([]);
     },
   );
+
+  it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "mirror",
+    });
+    const sandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir: workspace.dir,
+        agentWorkspaceDir: workspace.dir,
+        containerWorkdir: "/sandbox",
+      },
+    });
+    const bridge = backend.createFsBridge!({ sandbox });
+    cliMocks.createOpenShellSshSession.mockRejectedValueOnce(
+      new Error("sandbox ssh-config: private.example /secret"),
+    );
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" }),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_BACKEND_SETUP",
+      message: "Sandbox backend setup failed",
+    });
+  });
+
+  it("classifies remote initial workspace publication before listing", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    cliMocks.runOpenShellCli.mockResolvedValueOnce({
+      code: 1,
+      stdout: "",
+      stderr: "sandbox not found",
+    });
+    sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(new Error("private.example /secret"));
+    await expect(
+      backend.runRemoteShellScript!({ script: "true", allowFailure: true }),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_WORKSPACE_PREPARATION",
+      message:
+        "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
+    });
+  });
 
   it.each(["config", "command", "publication"] as const)(
     "retains the mirror %s failure phase",

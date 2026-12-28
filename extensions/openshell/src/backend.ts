@@ -502,21 +502,7 @@ class OpenShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     await this.ensureSandboxExists();
     if (this.params.execContext.config.mode === "mirror") {
-      try {
-        await this.maybeSeedRemoteWorkspace();
-      } catch (cause) {
-        params.signal?.throwIfAborted();
-        if (isSshSetupFailure(cause)) {
-          throw cause;
-        }
-        throw Object.assign(
-          new Error(
-            "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
-            { cause },
-          ),
-          { code: "SANDBOX_WORKSPACE_PREPARATION" },
-        );
-      }
+      await this.prepareRemoteWorkspace(params.signal);
     }
     try {
       return await this.runRemoteShellScriptInternal(params);
@@ -727,17 +713,33 @@ class OpenShellSandboxBackendImpl {
     throw new Error(`Remote path escapes OpenShell managed roots: ${remotePath}`);
   }
 
+  private async prepareRemoteWorkspace(signal?: AbortSignal): Promise<void> {
+    try {
+      const seeded = await this.maybeSeedRemoteWorkspace();
+      if (!seeded && this.params.execContext.config.mode === "remote") {
+        await this.syncSkillsWorkspaceToRemote();
+      }
+    } catch (cause) {
+      signal?.throwIfAborted();
+      if (isSshSetupFailure(cause)) {
+        throw cause;
+      }
+      const reason =
+        cause instanceof Error && cause.message.includes("unsafe remote directory symlink")
+          ? "Sandbox workspace preparation failed: unsafe remote directory symlink. Check the workspace mounts."
+          : "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.";
+      throw Object.assign(new Error(reason, { cause }), { code: "SANDBOX_WORKSPACE_PREPARATION" });
+    }
+  }
+
   private async ensureSandboxExists(): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
     const initialize = async () => {
       await this.ensureSandboxExistsInner();
-      if (
-        this.params.execContext.config.mode === "remote" &&
-        !(await this.maybeSeedRemoteWorkspace())
-      ) {
-        await this.syncSkillsWorkspaceToRemote();
+      if (this.params.execContext.config.mode === "remote") {
+        await this.prepareRemoteWorkspace();
       }
     };
     this.ensurePromise =
@@ -868,14 +870,17 @@ class OpenShellSandboxBackendImpl {
 
   private buildLegacyRuntimeUnavailableError(detail: string): Error {
     const recreateCommand = `openclaw sandbox recreate --session ${shellEscape(this.params.createParams.scopeKey)}`;
-    return new Error(
-      [
-        `Registered legacy OpenShell sandbox "${this.params.execContext.sandboxName}" is not usable.`,
-        detail,
-        `OpenClaw will not recreate this retired runtime name. Run \`${recreateCommand}\` to migrate this scope to the current naming format.`,
-      ]
-        .filter(Boolean)
-        .join(" "),
+    return Object.assign(
+      new Error(
+        [
+          `Registered legacy OpenShell sandbox "${this.params.execContext.sandboxName}" is not usable.`,
+          detail,
+          `OpenClaw will not recreate this retired runtime name. Run \`${recreateCommand}\` to migrate this scope to the current naming format.`,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      ),
+      { code: "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE" },
     );
   }
 

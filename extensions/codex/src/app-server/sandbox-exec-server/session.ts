@@ -148,6 +148,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
           { cause: error },
         );
+      case "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE":
+        return new Error(
+          "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
+          { cause: error },
+        );
       case "SANDBOX_WORKSPACE_PREPARATION":
         return new Error(
           "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",

@@ -302,6 +302,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
     ],
     [
+      "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE",
+      "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
+    ],
+    [
       "SANDBOX_WORKSPACE_PREPARATION",
       "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.",
     ],

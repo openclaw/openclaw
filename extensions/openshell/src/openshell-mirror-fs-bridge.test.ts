@@ -335,13 +335,10 @@ it.each(["SANDBOX_GUEST_COMMAND", "SANDBOX_WORKSPACE_PREPARATION", "SANDBOX_SSH_
   },
 );
 
-it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
-  backend.runRemoteShellScript.mockRejectedValueOnce(
-    new Error("sandbox ssh-config: private.example /secret"),
-  );
-  await expect(bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" })).rejects.toMatchObject(
-    { code: "SANDBOX_BACKEND_SETUP", message: "Sandbox backend setup failed" },
-  );
+it("does not infer an SSH phase from an untyped diagnostic", async () => {
+  const failure = new Error("sandbox ssh-config: private.example /secret");
+  backend.runRemoteShellScript.mockRejectedValueOnce(failure);
+  await expect(bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" })).rejects.toBe(failure);
 });
 
 function resolveGuestPolicyPath(stdout: string | Buffer, code = 0) {
