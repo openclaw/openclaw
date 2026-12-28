@@ -230,6 +230,9 @@ Private archived threads are not listed. If you know a thread's id, read it with
 | `kick`                    | `--guild-id`, `--user-id`                    | `--reason`                                                                                    |
 | `ban`                     | `--guild-id`, `--user-id`                    | `--delete-days`, `--reason`                                                                   |
 
+If both `--duration-min` and `--until` are set for `timeout`, `--until` takes precedence
+and a warning is printed on stderr. Pass only one of them to avoid the warning.
+
 ### Broadcast
 
 ```bash
