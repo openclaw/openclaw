@@ -100,6 +100,12 @@ function directoryFailure(message: string, filePath: string): Error {
       "File tools cannot access an OpenClaw ID identity key. Choose a different path.",
     );
   }
+  if (message === "Sandbox connection failed") {
+    return new Error("Sandbox connection failed. Retry or ask the operator to check connectivity.");
+  }
+  if (message === "File name too long") {
+    return new Error("File name too long. Shorten the requested directory path.");
+  }
   if (message === "Cannot verify directory identity") {
     return new Error(
       `Cannot verify directory identity: ${filePath}. Choose another directory or ask the operator to check the mounts.`,

@@ -351,6 +351,8 @@ it.each([
   [45, "Permission denied"],
   [46, "Not a directory"],
   [47, "Too many levels of symbolic links"],
+  [48, "File name too long"],
+  [255, "Sandbox connection failed"],
 ] as const)("reports guest status %i", async (code, message) => {
   await expect(resolveGuestPolicyPath("", code)).rejects.toThrow(message);
 });

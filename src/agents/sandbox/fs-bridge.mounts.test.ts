@@ -537,6 +537,7 @@ describe("sandbox effective filesystem mounts", () => {
         await promisify(execFile)("mkfifo", [path.join(workspace, "pipe")]);
         await expect(resolve("pipe")).resolves.toBeNull();
         await fs.writeFile(path.join(workspace, "notes"), "file");
+        await expect(resolve("x".repeat(300))).rejects.toThrow(/^File name too long$/);
         await fs.symlink("cycle", path.join(workspace, "cycle"));
         await expect(resolve("cycle/weekly")).rejects.toThrow(
           /^Too many levels of symbolic links$/,

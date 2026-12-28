@@ -81,7 +81,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       "export LC_ALL=C",
       'if [ -L "$1" ]; then printf link; exit 0; fi',
       'if [ ! -e "$1" ]; then',
-      '  diagnostic=$(LC_ALL=C command -p ls -Ld "$1" 2>&1 >/dev/null) || case "$diagnostic" in *"Too many levels of symbolic links"|*"Too many symbolic links encountered") printf loop; exit 0 ;; esac',
+      '  diagnostic=$(LC_ALL=C command -p ls -Ld "$1" 2>&1 >/dev/null) || case "$diagnostic" in *"Too many levels of symbolic links"|*"Too many symbolic links encountered") printf loop; exit 0 ;; *"File name too long"|*"Filename too long") printf toolong; exit 0 ;; esac',
       "  parent=${1%/*}",
       '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
       '  if [ ! -d "${parent:-/}" ]; then printf notdir; exit 0; fi',
@@ -128,6 +128,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     signal: params.signal,
     allowFailure: true,
   });
+  if (result.code === 255) {
+    throw new Error("Sandbox connection failed");
+  }
   if (!isUtf8(result.stdout)) {
     throw new Error("Invalid UTF-8 directory identity");
   }
@@ -137,6 +140,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   }
   if (result.code === 0 && output === "notdir") {
     throw new Error("Not a directory");
+  }
+  if (result.code === 0 && output === "toolong") {
+    throw new Error("File name too long");
   }
   if (result.code === 0 && output === "loop") {
     throw new Error("Too many levels of symbolic links");

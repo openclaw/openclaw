@@ -297,6 +297,18 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     );
   });
 
+  it("distinguishes SSH failure without forwarding diagnostics", async () => {
+    const { runtime, bridge } = await createFixture(true);
+    runtime.runRemoteShellScript = async () => ({
+      code: 255,
+      stdout: Buffer.from([255]),
+      stderr: Buffer.from("ssh: private.example: Connection refused"),
+    });
+    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "reports" })).rejects.toThrow(
+      /^Sandbox connection failed$/,
+    );
+  });
+
   it("does not include physical paths in remote permission failures", async () => {
     const { runtime, bridge, remoteDir } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({
@@ -311,6 +323,9 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
 
   it("rejects a final symlink with trailing slashes and redacts missing paths", async () => {
     const { bridge, at } = await createFixture(true);
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: "x".repeat(300) }),
+    ).rejects.toThrow(/^File name too long$/);
     await fs.symlink("cycle", at("cycle"));
     await expect(
       bridge.resolveDirectoryReadPolicyPath!({ filePath: "cycle/weekly" }),

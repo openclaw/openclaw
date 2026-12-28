@@ -268,6 +268,26 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   });
 
   it.each([
+    [
+      "Sandbox connection failed",
+      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+    ],
+    ["File name too long", "File name too long. Shorten the requested directory path."],
+  ])("gives safe guidance for %s", async (reason, message) => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw new Error(reason);
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message,
+    });
+    socket.close();
+  });
+
+  it.each([
     "No such file or directory",
     "Permission denied",
     "Not a directory",
