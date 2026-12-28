@@ -21,7 +21,6 @@ import {
 import { stop } from "../service/ops-lifecycle.js";
 import { list } from "../service/ops-read.js";
 import { enqueueRun } from "../service/ops-run.js";
-import type { CronServiceDeps } from "../service/state.js";
 import { onTimer } from "../service/timer.test-support.js";
 import { loadCronStore, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
@@ -61,7 +60,7 @@ type AccountCase = [
   accountId: string | undefined,
   toolsAllow: string[] | undefined,
   fails: boolean,
-  options?: { manual?: boolean; channel?: string | null },
+  options?: { manual?: boolean; channel?: string },
 ];
 it.each<AccountCase>([
   ["removed named account", "removed", ["read"], true],
@@ -76,20 +75,11 @@ it.each<AccountCase>([
   ["legacy capless job", undefined, undefined, false],
   ["intentional no-tool job", "work", [], false],
   ["configured DM account without delivery", "work", ["read"], false, { channel: "whatsapp" }],
-  ["DM account with no recorded creator origin", "work", ["read"], true, { channel: null }],
   ["DM account with malformed creator origin", "work", ["read"], true, { channel: "" }],
-  [
-    "manually started DM job missing creator channel",
-    "work",
-    ["read"],
-    true,
-    { channel: "", manual: true },
-  ],
   ["DM no-tool job with malformed creator origin", "work", [], true, { channel: "" }],
 ])(
   "records %s through scheduler and history",
   async (name, accountId, toolsAllow, fails, options = {}) => {
-    const missingChannel = options.channel === null || options.channel === "";
     const ownerSessionKey = `agent:main:whatsapp:${options.channel !== undefined ? "direct:sender" : "group:team"}`;
     const { storePath } = fixtures.makeStorePath();
     const sessionRoot = join(dirname(storePath), basename(storePath, ".jobs.json"));
@@ -106,12 +96,6 @@ it.each<AccountCase>([
         nowMs: Date.now(),
         nextRunAtMs: Date.now(),
       }),
-      ...(missingChannel
-        ? {
-            delivery: { mode: "announce" as const, channel: "whatsapp", to: "recipient" },
-            failureAlert: { after: 1 },
-          }
-        : {}),
       agentId: "main",
       owner: {
         agentId: "main",
@@ -126,7 +110,7 @@ it.each<AccountCase>([
         ownerAccountId: accountId ?? "removed",
       },
       toolsAllowProvenance:
-        options.channel === undefined || options.channel === null
+        options.channel === undefined
           ? undefined
           : {
               version: 1,
@@ -137,11 +121,7 @@ it.each<AccountCase>([
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const events: CronEvent[] = [];
     const continuePayload = createDeferredCore();
-    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
-      async () => undefined,
-    );
     const state = createCronRegressionState({
-      sendCronFailureAlert,
       storePath,
       defaultAgentId: "main",
       onEvent: (event) => events.push(structuredClone(event)),
@@ -198,19 +178,6 @@ it.each<AccountCase>([
         expect(history.entries[0]?.diagnostics?.summary).toContain(reason);
         expect(persisted?.state.lastDiagnosticSummary).toContain(reason);
         expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
-        if (missingChannel) {
-          expect(history.entries[0]).toMatchObject({
-            delivered: false,
-            deliveryStatus: "not-delivered",
-          });
-          expect(persisted?.state.lastDeliveryStatus).toBe("not-delivered");
-          const text = sendCronFailureAlert.mock.calls[0]?.[0].payload.text;
-          expect(text).toContain("creator’s channel");
-          expect(text).toContain("original chat");
-          expect(text).not.toMatch(
-            /couldn't confirm|Scheduled account|registry|Check automation history/,
-          );
-        }
       } else {
         expect(persisted?.state.lastError).toBeUndefined();
         expect(runEmbeddedAgentMock.mock.calls[0]?.[0].toolsAllow).toEqual(toolsAllow);

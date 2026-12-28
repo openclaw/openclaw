@@ -4,8 +4,6 @@ import { normalizeOptionalAccountId } from "../routing/account-id.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { snapshotOwnCronRecord } from "./own-record.js";
 
-export class CronCreatorChannelMissingError extends Error {}
-
 export type CronScheduledToolCallerOrigin =
   | { kind: "external"; channel: string }
   | { kind: "local" }

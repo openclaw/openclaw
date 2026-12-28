@@ -481,11 +481,7 @@ it("flags reauthorization exactly when script preparation reaches the missing-ch
             : runtime.executePayload(params));
           expect(result, JSON.stringify(result)).toMatchObject(
             blocked
-              ? {
-                  kind: "error",
-                  code: "creator_channel_missing",
-                  error: expect.stringContaining("no recorded creator channel"),
-                }
+              ? { kind: "error", error: expect.stringContaining("no recorded creator channel") }
               : { kind: entry === "trigger" ? "evaluated" : "completed" },
           );
         } finally {

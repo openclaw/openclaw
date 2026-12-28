@@ -281,14 +281,7 @@ export async function enqueueCronNotification(
   options?: { failedTransport: true },
 ): Promise<void> {
   const { job, kind } = notification;
-  const ownerFallback =
-    kind === "failure-alert" && typeof notification.plainFallback === "object"
-      ? notification.plainFallback.owner
-      : undefined;
-  const text =
-    kind === "failure-alert"
-      ? ((ownerFallback ?? notification.payload).text ?? "")
-      : notification.text;
+  const text = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
   const failureRoute = kind === "failure-alert" ? notification.route : undefined;
   const owner = resolveCronNotificationQueueOwner(job, kind);
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
@@ -296,19 +289,14 @@ export async function enqueueCronNotification(
     throw new CronAgentSelectionRequiredError();
   }
   const alertSession =
-    failureRoute &&
-    resolveCronFailureAlertSessionRoute(job, agentId, ownerFallback ? undefined : failureRoute);
-  if (ownerFallback && !alertSession?.conversationKey) {
-    return;
-  }
+    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
   const privateFallback =
-    Boolean(ownerFallback) ||
-    (options?.failedTransport &&
-      failureRoute &&
-      (Boolean(alertSession?.conversationKey) ||
-        failureRoute.target === "owner" ||
-        failureRoute.directPolicy === "block"));
+    options?.failedTransport &&
+    failureRoute &&
+    (Boolean(alertSession?.conversationKey) ||
+      failureRoute.target === "owner" ||
+      failureRoute.directPolicy === "block");
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)

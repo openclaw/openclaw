@@ -61,7 +61,6 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
-import { CronCreatorChannelMissingError } from "../scheduled-tool-policy.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -633,22 +632,14 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
-              const missingCreatorChannel =
-                err instanceof CronCreatorChannelMissingError &&
-                !executionStarted &&
-                !hadPotentialSideEffects &&
-                !isCronLaneTimeout &&
-                !interruptedByRestart;
               const errorClassification: CronRunErrorClassification | undefined =
-                missingCreatorChannel
-                  ? { kind: "permanent", recovery: "schedule" }
-                  : err instanceof CronOperatorSourceError
-                    ? { kind: "permanent" }
-                    : err instanceof CronSessionLifecycleClaimError
-                      ? { kind: "session-conflict" }
-                      : interruptedByRestart || lifecycleAbortController.signal.aborted
-                        ? { kind: "aborted" }
-                        : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
+                err instanceof CronOperatorSourceError
+                  ? { kind: "permanent" }
+                  : err instanceof CronSessionLifecycleClaimError
+                    ? { kind: "session-conflict" }
+                    : interruptedByRestart || lifecycleAbortController.signal.aborted
+                      ? { kind: "aborted" }
+                      : resolveCronAgentErrorClassification(terminalOutcome, failover?.reason);
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||
@@ -664,12 +655,9 @@ async function runCronIsolatedAgentTurnInTrace(
               return prepared.context.withRunSession({
                 status: "error",
                 error,
-                failureNotificationDetail: missingCreatorChannel
-                  ? { kind: "creator-channel-missing" }
-                  : interruptedByRestart
-                    ? undefined
-                    : resolveCronRecoveryFailureDetail(recoveryClassification),
-                ...(missingCreatorChannel ? { delivered: false, deliveryAttempted: false } : {}),
+                failureNotificationDetail: interruptedByRestart
+                  ? undefined
+                  : resolveCronRecoveryFailureDetail(recoveryClassification),
                 agentTerminal:
                   !isCronLaneTimeout &&
                   !interruptedByRestart &&

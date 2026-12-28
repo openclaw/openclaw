@@ -9,7 +9,6 @@ import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
-import { CronCreatorChannelMissingError } from "../cron/scheduled-tool-policy.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
@@ -459,7 +458,7 @@ export function resolveGroupToolPolicy(params: {
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
     if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
-      throw new CronCreatorChannelMissingError(
+      throw new Error(
         `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel, so its scheduled authority cannot be resolved. Re-save the job's tool cap from the creator's authenticated turn to record it, or recreate the automation from the intended account.`,
       );
     }

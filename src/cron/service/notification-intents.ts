@@ -88,7 +88,7 @@ export type CronFailureAlertRoute = {
 export function resolveCronFailureAlertSessionRoute(
   job: CronNotificationJob,
   agentId: string,
-  route?: Pick<
+  route: Pick<
     CronFailureAlertRoute,
     "mode" | "target" | "channel" | "to" | "accountId" | "threadId"
   >,
@@ -97,7 +97,7 @@ export function resolveCronFailureAlertSessionRoute(
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
   });
-  if (route && (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route))) {
+  if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
     return { sessionKey };
   }
   const source = job.sourceConversation;
@@ -109,9 +109,6 @@ export function resolveCronFailureAlertSessionRoute(
     ownerKey &&
     (!owner?.agentId || owner.agentId === agentId) &&
     parseAgentSessionKey(ownerKey)?.agentId === agentId;
-  if (!route && sameAgentOwner) {
-    return { sessionKey: ownerKey, conversationKey: ownerKey };
-  }
   if (sourceKey && sourceAgent !== agentId) {
     return { sessionKey };
   }
@@ -142,7 +139,7 @@ type CronFailureAlertNotification = {
   kind: "failure-alert";
   skipRepairAfterPost?: true;
   plainOnly?: true;
-  plainFallback?: "route" | { owner: ReplyPayload };
+  hadPotentialSideEffects?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

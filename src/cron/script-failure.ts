@@ -37,15 +37,6 @@ export function cronScriptFailureMetadata(
   source: CronScriptFailureSource,
   code: CronTriggerFailureCode,
 ) {
-  if (code === "creator_channel_missing") {
-    return {
-      executionStarted: false,
-      delivered: false,
-      deliveryAttempted: false,
-      errorClassification: { kind: "permanent", recovery: "schedule" } as const,
-      failureNotificationDetail: { kind: "creator-channel-missing" as const, source },
-    };
-  }
   const errorClassification = classifyCronScriptFailure(code);
   return {
     ...(errorClassification ? { errorClassification } : {}),

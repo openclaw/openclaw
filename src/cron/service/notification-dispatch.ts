@@ -204,9 +204,8 @@ async function transportFailureAlert(
   const lifecycleGeneration = state.lifecycleGeneration;
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
-  const allowFallback = !params.plainOnly || params.plainFallback !== undefined;
   if (!state.deps.sendCronFailureAlert) {
-    if (!allowFallback) {
+    if (params.plainOnly && !params.hadPotentialSideEffects) {
       return;
     }
     await enqueueCronNotification(state, params, routing);
@@ -232,7 +231,11 @@ async function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (allowFallback && recordResult !== "stale" && outcome.status === "not-delivered") {
+        if (
+          (!params.plainOnly || params.hadPotentialSideEffects) &&
+          recordResult !== "stale" &&
+          outcome.status === "not-delivered"
+        ) {
           await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },

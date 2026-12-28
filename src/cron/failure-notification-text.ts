@@ -1,5 +1,5 @@
 import type { FailoverReason } from "../agents/failover/signal.js";
-import type { CronFailureNotificationDetail } from "./types.js";
+import type { CronFailureNotificationDetail, CronTriggerFailureCode } from "./types.js";
 
 const GENERIC_FAILURE_DETAIL = "Check automation history for details.";
 const CHECK_WHERE_RUN_STOPPED = "Check automation history to see where it stopped.";
@@ -80,8 +80,6 @@ const AGENT_STALL_GENERIC_GUIDANCE = [
   "Check the automation history for details, then rerun if appropriate.",
 ];
 
-type ScriptFailure = Extract<CronFailureNotificationDetail, { kind: "script-failure" }>;
-
 const SCRIPT_FAILURE_COPY = {
   aborted: "was aborted",
   invalid_input: "received invalid input",
@@ -91,7 +89,7 @@ const SCRIPT_FAILURE_COPY = {
   snapshot_limit_exceeded: "exceeded its state limit",
   internal_error: "failed internally",
   tool_budget_exceeded: "exceeded its tool budget",
-} satisfies Record<Exclude<ScriptFailure["code"], "plugin_reload_failed">, string>;
+} satisfies Record<Exclude<CronTriggerFailureCode, "plugin_reload_failed">, string>;
 
 export function cronFailureDetailLines(
   errorReason: FailoverReason | undefined,
@@ -101,7 +99,6 @@ export function cronFailureDetailLines(
     modelTarget?: "automation" | "conversation";
     nextRunShown?: boolean;
     legacySetupTimeout?: boolean;
-    oneTimeRunEnded?: boolean;
   } = {},
 ): readonly string[] {
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
@@ -146,16 +143,6 @@ export function cronFailureDetailLines(
   }
   if (!failureNotificationDetail) {
     return [GENERIC_FAILURE_DETAIL];
-  }
-  if (failureNotificationDetail.kind === "creator-channel-missing") {
-    return [
-      "OpenClaw couldn’t start this automation because the creator’s channel wasn’t recorded.",
-      'Ask the creator to save the same tool list in the original chat with toolsAllowMode: "exact".',
-      "If that fails, pause the job and recreate it from the intended account.",
-      ...(options.oneTimeRunEnded
-        ? ["This one-time run has ended. After restoring access, use Run Now or reschedule it."]
-        : []),
-    ];
   }
   if (failureNotificationDetail.kind === "human-owner-unavailable") {
     return failureNotificationDetail.catalogUnavailable
