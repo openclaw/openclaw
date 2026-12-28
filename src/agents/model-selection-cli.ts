@@ -77,6 +77,7 @@ export function isAgentHarnessProvider(
   cfg?: OpenClawConfig,
   metadataSnapshot?: PluginMetadataSnapshot,
   env: NodeJS.ProcessEnv = process.env,
+  match: "activation" | "provider-id" = "activation",
 ): boolean {
   if (findNormalizedProviderValue(cfg?.models?.providers, provider)) {
     return false;
@@ -91,7 +92,10 @@ export function isAgentHarnessProvider(
   return resolveManifestActivationPluginIds({
     trigger: { kind: "agentHarness", runtime: provider },
     config: cfg,
-    manifestRecords: snapshot.plugins,
+    manifestRecords:
+      match === "provider-id"
+        ? snapshot.plugins.filter((plugin) => plugin.activation?.agentHarnessesUseProviderId)
+        : snapshot.plugins,
     requireExplicitManifestOwnerTrust: true,
   }).some((pluginId) => isInstalledPluginEnabled(snapshot.index, pluginId, cfg, env));
 }
