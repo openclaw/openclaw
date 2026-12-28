@@ -39,7 +39,8 @@ async function withFormer(agentId: string, run: (fixture: Fixture) => Promise<vo
       env: state.env,
       former,
       root: state.statePath("agents", "former"),
-      archive: (version) => state.statePath("archive", "agents", "former", String(version)),
+      archive: (version) =>
+        state.statePath("agents", "former", "database-archive", String(version)),
     });
   });
 }

@@ -72,8 +72,8 @@ OpenClaw or restore a compatible backup. See
 A database registered to a configured agent can remain in another agent's default
 folder, for example after the agent was renamed or moved. `openclaw doctor --fix`,
 including the Doctor run during an update, moves that folder's `agent/` and
-`sessions/` directories to `archive/agents/<folder>/<number>/` in the state
-directory and removes the database from the agent database registry. **The chats
+`sessions/` directories to `database-archive/<number>/` inside that same folder
+and removes the database from the agent database registry. **The chats
 in it are no longer shown.** Other files in the folder stay where they are.
 
 After an update that archived such a folder, those chats are missing from the chat
@@ -87,9 +87,9 @@ list. If the list or a transcript is still in `sessions/` after the import,
 Doctor leaves the folder in place and names the cause; fix it and run
 `openclaw doctor --fix` again.
 
-Doctor reads the whole database before moving it, and copies the files when the
-archive is on another volume. A large history therefore makes this step, and an
-update that runs it, take longer. This is expected.
+The folders are renamed inside the same agent folder, so nothing is copied to
+another disk. If `agent/` or `sessions/` is itself a mount point, Doctor leaves
+the folder in place.
 
 Nothing is deleted, and an existing archive is never overwritten. With a
 PostgreSQL session engine the history stays in PostgreSQL and the archive holds the
@@ -103,7 +103,8 @@ Doctor leaves the folder in place, and reports why, when a setting,
 `OPENCLAW_AGENT_DIR`, or `PI_CODING_AGENT_DIR` points into `agent/` or
 `sessions/`, when another agent registered the same file or another database
 there is registered, when the file is hard linked, when the folder or either
-directory or the database file is a symbolic link, when memory search indexes a
+directory or the database file is a symbolic link, when one of those directories
+is on another filesystem, when memory search indexes a
 folder that contains them, when an agent workspace inside `agents/` contains
 the folder, when the database records a different owner or cannot be read, when
 an interrupted move does not match the database recorded in `archive.json`
