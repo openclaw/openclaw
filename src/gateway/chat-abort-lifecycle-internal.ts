@@ -1,4 +1,8 @@
 import {
+  hasSqliteWorkerOutcomeUnknown,
+  isSqliteWorkerError,
+} from "../infra/sqlite-worker-error.js";
+import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
@@ -10,6 +14,7 @@ import {
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { settlesWithin } from "../shared/settle-within.js";
+import { UnconfirmedQueuedStopError } from "./conversation-errors.js";
 
 export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
   if (entry) {
@@ -120,7 +125,14 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     await persistence;
   }
   if (entry.adapter.pendingInputCancellation) {
-    await entry.adapter.pendingInputCancellation;
+    try {
+      await entry.adapter.pendingInputCancellation;
+    } catch (cause) {
+      if (hasSqliteWorkerOutcomeUnknown(cause) || isSqliteWorkerError(cause, "unavailable")) {
+        throw new UnconfirmedQueuedStopError(cause);
+      }
+      throw cause;
+    }
   }
   if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {
     throw terminalPersistenceErrorByEntry.get(entry);
