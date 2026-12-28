@@ -1,6 +1,6 @@
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { buildWidgetDocument } from "../../../src/canvas/wrap.js";
 import type { GatewayServer } from "../../../src/gateway/server-public.ts";
@@ -47,6 +47,14 @@ function screenshot(page: Page, name: string) {
   return process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR
     ? page.screenshot({ path: path.join(suite.artifactDir, `${name}.png`) })
     : undefined;
+}
+
+async function submitNewChat(page: Page, send: Locator) {
+  const from = new URL(page.url()).pathname;
+  await Promise.all([
+    page.waitForURL((url) => url.pathname !== from, { timeout: 30_000 }),
+    send.click(),
+  ]);
 }
 
 function lastUserInput(body: string) {
@@ -112,22 +120,6 @@ suite.define(() => {
             await waitForControlUiGatewayReady(page);
             const { pane, composer, send } = chatControls(page);
             const bubble = (text: string) => pane.locator(".chat-bubble").getByText(text).last();
-            const pathname = () => new URL(page.url()).pathname;
-            const submitNewChat = async (text: string) => {
-              const from = pathname();
-              await composer.fill(text);
-              await expect
-                .poll(
-                  async () => {
-                    if (pathname() === from && (await send.isEnabled())) {
-                      await send.click();
-                    }
-                    return pathname();
-                  },
-                  { timeout: 30_000, interval: 1_000 },
-                )
-                .not.toBe(from);
-            };
 
             await composer.fill("Hello");
             await send.click();
@@ -135,7 +127,7 @@ suite.define(() => {
 
             await composer.fill(`/new ${firstMessage}`);
             await screenshot(page, "chat-1-typed-new-with-text");
-            await submitNewChat(`/new ${firstMessage}`);
+            await submitNewChat(page, send);
             await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
             await bubble(firstMessage).waitFor();
             expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
@@ -325,20 +317,9 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
           const { pane, composer, send } = chatControls(page);
           const bubble = (text: string) => pane.locator(".chat-bubble").getByText(text).last();
-          const from = new URL(page.url()).pathname;
           const promptsBefore = checklistPrompts().length;
           await composer.fill(`/new ${firstMessage}`);
-          await expect
-            .poll(
-              async () => {
-                if (new URL(page.url()).pathname === from && (await send.isEnabled())) {
-                  await send.click();
-                }
-                return new URL(page.url()).pathname;
-              },
-              { timeout: 30_000, interval: 1_000 },
-            )
-            .not.toBe(from);
+          await submitNewChat(page, send);
           await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
           await bubble(firstMessage).waitFor();
           expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);

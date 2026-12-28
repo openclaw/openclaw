@@ -432,6 +432,7 @@
       "cliDescription": "Anthropic API key"
     }
   ],
+  "providerUsageProfileTypes": { "anthropic": ["oauth"] },
   "contracts": {
     "mediaUnderstandingProviders": ["anthropic"],
     "usageProviders": ["anthropic"]

@@ -933,6 +933,7 @@ src/config/shell-env-expected-keys.ts
 src/config/skill-library-tool-split-migration.ts
 src/config/skill-workshop-plugin-migration.ts
 src/config/source-value-projection.ts
+src/config/ssh-machine-credentials.ts
 src/config/state-dir.ts
 src/config/talk.ts
 src/config/types.models.ts
@@ -1145,6 +1146,7 @@ src/infra/diagnostic-plugin-usage-provenance.ts
 src/infra/diagnostic-semantic-run-progress-provenance.ts
 src/infra/diagnostic-tool-execution-liveness.ts
 src/infra/diagnostic-trace-context.ts
+src/infra/diagnostic-trace-origin.ts
 src/infra/diagnostic-trace-propagation.ts
 src/infra/diagnostic-value-snapshot.ts
 src/infra/diagnostics-timeline.ts
@@ -2399,6 +2401,7 @@ src/state/openclaw-agent-trajectory-storage-migration.ts
 src/state/openclaw-agent-transcript-fts-schema-source.ts
 src/state/openclaw-agent-transcript-fts-schema.ts
 src/state/openclaw-agent-transcript-payload-migration.ts
+src/state/openclaw-agent-transcript-report-runs-schema.ts
 src/state/openclaw-agent-write-layout-migration.ts
 src/state/openclaw-agent-index-retirement-migration.ts
 src/state/openclaw-agent-vector-decoder-migration.ts

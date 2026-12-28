@@ -195,7 +195,10 @@ describe("update process state", () => {
   });
 
   it("keeps registry timeout status byte-identical, including file logs", async () => {
-    const { root } = await createStateFixture("openclaw-status-timeout-");
+    const { root } = await createStateFixture(
+      "openclaw-status-timeout-",
+      JSON.stringify({ update: { channel: "stable" } }),
+    );
     let requests = 0;
     await using registry = http.createServer(() => {
       requests += 1;
@@ -206,6 +209,9 @@ describe("update process state", () => {
     const args = ["update", "status", "--timeout", "8", "--json"];
     const before = await snapshotTree(root, true);
     const status = await runUpdateProcess(root, args, {
+      // Stable also checks release tags in a Git checkout. Keep this timeout test on loopback.
+      GIT_ALLOW_PROTOCOL: "",
+      GIT_NO_LAZY_FETCH: "1",
       npm_config_registry: `http://127.0.0.1:${port}/`,
     });
     registry.closeAllConnections();

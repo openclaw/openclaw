@@ -292,6 +292,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     state.pendingToolMediaTrustByUrl.clear();
     state.toolAutoDeliveryMediaUrls.clear();
     state.pendingToolAudioAsVoice = false;
+    state.pendingToolVoiceUrls?.clear();
     state.pendingToolMediaDeliveryFailed = false;
     state.visibleBlockReplyCount = 0;
     state.deferBlockReplyDelivery =
@@ -370,6 +371,10 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
     sourceReplyCapableToolNames: params.sourceReplyCapableToolNames,
     idempotencyScope: params.runId,
     onSourceReplies: (payloads) => {
+      const sends = state.answerSegments.at(-1)?.followingInputSends;
+      if (sends) {
+        sends.sourceReplies += payloads.length;
+      }
       state.messagingToolSourceReplyPayloads.push(...payloads);
     },
   });

@@ -309,6 +309,23 @@ it("keeps an earlier failure reason out of ordinary lossless removal output", as
   expect(text).toHaveBeenCalledWith("Retained worktree-id: failed.");
 });
 
+it("reports this attempt's kept reason in ordinary lossless removal output", async () => {
+  const stored = { outcome: "retained-busy" as const, at: 3 };
+  vi.spyOn(owner, "removeIfLossless").mockImplementation(async function (
+    this: ManagedWorktreeService,
+    _id,
+    options,
+  ) {
+    const record = makeWorktreeRecord("/repo", "worktree-id", { runEndCleanup: stored });
+    vi.spyOn(this, "listRegistryRecords").mockResolvedValue([record]);
+    options?.onCleanup?.({ ...stored, reason: "Workspace integration is pending" });
+    return false;
+  });
+  const text = muteOutput(false);
+  await run(["remove", "worktree-id", "--if-lossless"]);
+  expect(text).toHaveBeenCalledWith("Retained worktree-id: Workspace integration is pending.");
+});
+
 it("passes conditional owner cleanup and reports this attempt's retention", async () => {
   const cleanup = { outcome: "retained-busy" as const, at: 2, reason: "owner resumed" };
   const remove = vi.spyOn(owner, "removeIfLossless").mockImplementation(async (_id, options) => {

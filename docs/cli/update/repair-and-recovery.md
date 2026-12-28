@@ -380,7 +380,7 @@ openclaw database verify-preservation /path/to/original/manifest.json /path/to/c
   --candidate-sha256 <candidate-manifest-sha256> --json
 ```
 
-Use the digest recorded before the migration, and do not move the captures. `preserved-with-warnings` lists known gaps. Changed or unreadable data exits nonzero.
+Use the digest recorded before the migration, and do not move the captures. `preserved-with-warnings` lists known gaps, including unreadable vector indexes; their data tables are still compared. Other unreadable or changed data exits nonzero.
 
 ## `update repair`
 

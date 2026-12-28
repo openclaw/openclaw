@@ -143,9 +143,11 @@ async function stopOperatorWork(
       matchesGateway(entry.input) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
-  const runs = owned.filter(([, entry]) => !isEnqueuedRpcSource(entry));
+  const canWait = (entry: RpcSourceRef) =>
+    isEnqueuedRpcSource(entry) || entry.input.injection !== undefined;
+  const runs = owned.filter(([, entry]) => !canWait(entry));
   for (const [, entry] of owned) {
-    if (isEnqueuedRpcSource(entry)) {
+    if (canWait(entry)) {
       if (entry.input.injection) {
         entry.input.injection.withdrawal.abort();
       } else {

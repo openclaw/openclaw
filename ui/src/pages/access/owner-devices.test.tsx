@@ -142,8 +142,8 @@ it.each([false, true])(
   "explains a misused recovery kit whenever the account has one (member: %s)",
   async (member) => {
     const advice = member
-      ? "replace or clear it first. Then remove the device"
-      : "reset remote access on the computer that runs this claw";
+      ? "Get a new recovery kit first, or turn yours off, so the old one stops working. Then remove the device"
+      : "Reset remote access on the computer that runs this claw";
     const show = (hasKit: boolean) => {
       const view = setup(member);
       const device = { ...view.inventory.ownerDevices[2]!, approval: "owner" };
@@ -167,7 +167,10 @@ it.each([false, true])(
     };
     const withKit = show(true);
     await waitForSolid(() => expect(withKit.textContent).toContain(advice));
-    expect(withKit.textContent).toContain("Replacing keys stops replies in progress");
+    const details = withKit.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")!.textContent).toBe("What to do");
+    expect(details.parentElement!.textContent).toContain("removing the device isn’t enough");
     if (member) {
       const withoutKit = show(false);
       await waitForSolid(() => expect(withoutKit.textContent).toContain("Old browser"));
