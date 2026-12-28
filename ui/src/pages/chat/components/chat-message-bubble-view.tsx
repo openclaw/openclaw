@@ -91,6 +91,15 @@ const PluginInlineView = lazy(() => import("../../../plugins/control-ui-inline-v
   export: "PluginInlineView",
 });
 
+function showMessageContext(message: unknown, hidePageContext = false) {
+  const context = readMessageWorkContext(message);
+  if (!context || !hidePageContext) {
+    return Boolean(context);
+  }
+  const detail = context.snapshot.detail;
+  return Boolean(detail?.cardId?.trim() || detail?.cardIds?.trim() || detail?.questionId?.trim());
+}
+
 export function GroupedMessage(props: {
   preparation: ChatMessageRenderPreparation;
   messageKey: string;
@@ -232,9 +241,7 @@ export function GroupedMessage(props: {
                     </span>
                   </Show>
                   <Show
-                    when={
-                      !props.options.hideAttachedContext && readMessageWorkContext(state().message)
-                    }
+                    when={showMessageContext(state().message, props.options.hideAttachedContext)}
                   >
                     <MessageWorkContext message={state().message} />
                   </Show>
