@@ -459,14 +459,34 @@ export function resolveMemorySearchConfigForProvider(
   }
   return {
     ...inheritedModel,
-    model: normalizeInheritedEmbeddingModel(inheritedModel.model, inheritedModel.provider),
+    model: normalizeInheritedEmbeddingModel(
+      inheritedModel.model,
+      inheritedModel.provider,
+      requested,
+    ),
   };
 }
 
-function normalizeInheritedEmbeddingModel(model: string, provider: string): string {
+function normalizeInheritedEmbeddingModel(
+  model: string,
+  provider: string,
+  requestedProvider: string,
+): string {
   const trimmed = model.trim();
   const savedProvider = provider.trim();
   if (!trimmed || !savedProvider) {
+    return trimmed;
+  }
+  const adapterPrefixes = new Set(
+    [
+      requestedProvider.trim(),
+      normalizeProviderId(requestedProvider),
+      OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
+    ]
+      .filter((prefix): prefix is string => Boolean(prefix))
+      .map((prefix) => `${prefix}/`),
+  );
+  if ([...adapterPrefixes].some((prefix) => trimmed.startsWith(prefix))) {
     return trimmed;
   }
   const prefixes = new Set(

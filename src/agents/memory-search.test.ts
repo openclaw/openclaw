@@ -878,6 +878,33 @@ describe("memory search config", () => {
     });
   });
 
+  it("leaves a nested saved-provider prefix for the adapter to remove once", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "box",
+          model: "box/box/embed",
+          outputDimensionality: 4,
+        },
+      },
+      models: {
+        providers: {
+          box: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "box")).toMatchObject({
+      provider: "box",
+      model: "box/box/embed",
+      outputDimensionality: 4,
+    });
+  });
+
   it("does not borrow memory settings for an explicit auto provider when OpenAI is configured as generic", () => {
     clearEmbeddingProviders();
     const cfg = asConfig({

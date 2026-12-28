@@ -71,15 +71,10 @@ function normalizeBaseUrl(value: string | undefined): string {
       "openai-compatible embeddings: missing remote.baseUrl. Set it to your OpenAI-compatible embeddings server, for example http://127.0.0.1:11434/v1.",
     );
   }
-  try {
-    const url = new URL(baseUrl);
-    if (url.pathname !== "/") {
-      url.pathname = url.pathname.replace(/\/+$/u, "");
-    }
-    return url.toString();
-  } catch {
-    return baseUrl.replace(/\/+$/u, "");
+  if (baseUrl.includes("?") || baseUrl.includes("#")) {
+    return baseUrl;
   }
+  return baseUrl.replace(/\/+$/u, "");
 }
 
 function normalizeModel(value: string | undefined, providerId: string | undefined): string {

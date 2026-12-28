@@ -298,6 +298,21 @@ it.each([
   expect(runtime?.inlineIndexConcurrency).toBe(expected);
 });
 
+it("keeps the historical root base URL in the runtime cache identity", async () => {
+  const { runtime } = await providerAt("http://127.0.0.1:9934");
+  expect(runtime?.cacheKeyData).toMatchObject({ baseUrl: "http://127.0.0.1:9934" });
+  const uppercase = await providerAt("HTTP://127.0.0.1:9934");
+  expect(uppercase.runtime?.cacheKeyData).toMatchObject({ baseUrl: "HTTP://127.0.0.1:9934" });
+});
+
+it("strips one routing prefix from a nested qualified model", async () => {
+  const { runtime } = await providerAt("http://127.0.0.1:9934/v1", {
+    provider: "box",
+    model: "box/box/embed",
+  });
+  expect(runtime?.cacheKeyData).toMatchObject({ model: "box/embed" });
+});
+
 it("adds non-secret routing headers to runtime cache identity", async () => {
   const result = await createProvider({
     model: "tenant-embedder",
