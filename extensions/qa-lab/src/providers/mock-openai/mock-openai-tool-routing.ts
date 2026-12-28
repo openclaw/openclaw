@@ -403,14 +403,9 @@ function conflictsWithToolPlan(
         if (prior.completed && receipt.status === "waiting") {
           return true;
         }
-        // A completed guest exec or poll can render the tool's own status
-        // instead of a control envelope. Only waiting keeps the cell open.
-        if (
-          receipt.status !== "waiting" &&
-          !hasReceiptError(call) &&
-          !hasReceiptError(receipt) &&
-          !hasToolErrorOutput(receipt, "")
-        ) {
+        // A failed exec or poll still settled that call ID. Reopening it
+        // on a later pending reply would issue a second wait after the error.
+        if (receipt.status !== "waiting") {
           completedYields.add(key);
         }
       }
