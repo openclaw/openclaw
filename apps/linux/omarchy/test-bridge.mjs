@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -276,6 +276,39 @@ function globalSessions(snapshot) {
   assert.equal(new Set(snapshot.sessions.map((s) => s.id)).size, 6);
 }
 
+test("CLI fixture rejects malformed Gateway params before recording or replying", (t) => {
+  const b = new Bridge(t);
+  const call = (params) =>
+    spawnSync(
+      b.path("openclaw"),
+      [
+        "gateway",
+        "call",
+        "agents.list",
+        "--expect-url",
+        "ws://127.0.0.1:18789",
+        "--params",
+        params,
+      ],
+      { cwd: b.workspace, env: b.env, encoding: "utf8" },
+    );
+  for (const raw of ["not-json", "{},{}"]) {
+    const result = call(raw);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--params must be valid JSON/);
+    assert.equal(result.stdout, "");
+  }
+  assert.deepEqual(b.calls("cli"), []);
+  for (const raw of ["{}", "null"]) {
+    const result = call(raw);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).defaultId, "research");
+  }
+  assert.deepEqual(
+    b.calls("cli").map((row) => row.params),
+    [{}, null],
+  );
+});
 test("CLI snapshot preserves selection and attention and deduplicates pages", async (t) => {
   const b = new Bridge(t);
   assert.equal((await b.start()).desktop, false);

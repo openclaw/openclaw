@@ -82,7 +82,14 @@ int cli(const QStringList &args) {
             record("guard", method, Object{{"expected", expected}, {"actual", url}});
             return 1;
         }
-        const auto params = QJsonDocument::fromJson(args.value(args.indexOf("--params") + 1).toUtf8()).object();
+        const auto raw = args.value(args.indexOf("--params") + 1).toUtf8();
+        // Qt 6.8 parses document roots. The CLI accepts a single JSON value.
+        const auto values = QJsonDocument::fromJson('[' + raw + ']').array();
+        if (values.size() != 1) {
+            std::fputs("--params must be valid JSON.\n", stderr);
+            return 1;
+        }
+        const auto params = values.first();
         record("cli", method, params);
         if (qEnvironmentVariableIsSet("FIXTURE_SLOW") && method == "agents.list") {
             QSaveFile entered(filePath("snapshot-entered"));
@@ -98,7 +105,7 @@ int cli(const QStringList &args) {
             std::fputs("private connection detail must not reach UI\n", stderr);
             return 1;
         }
-        reply = response(method, params);
+        reply = response(method, params.toObject());
     }
     std::puts(json(reply).constData());
     return 0;
