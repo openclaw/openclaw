@@ -192,8 +192,8 @@ it.runIf(process.platform === "linux")(
         ...resolveRuntimeWorkerArgv(owner, execPath).slice(0, -1),
         "--input-type=module",
         "-e",
-        `const { createOwnedStdioProcess } = await import(${JSON.stringify(owner.href)});
-         const child = await createOwnedStdioProcess({
+        `const { createCoreOwnedStdioProcess } = await import(${JSON.stringify(owner.href)});
+         const child = await createCoreOwnedStdioProcess({
            argv: ["/bin/sh", "-c", "trap '' TERM; sleep 1000 & echo $$ $!; wait"],
            allowProcessGroupFallback: true,
            terminateOnHostLoss: true,

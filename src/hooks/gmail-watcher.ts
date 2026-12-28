@@ -9,7 +9,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import { signalProcessTree } from "../process/kill-tree.js";
 import {
   closeOwnedStdioProcess,
-  createOwnedStdioProcess,
+  createCoreOwnedStdioProcess,
   OwnedStdioCleanupError,
   type OwnedStdioProcess,
 } from "../process/owned-stdio.js";
@@ -73,8 +73,10 @@ function launchGogServe(
   signal: AbortSignal,
 ): Promise<OwnedStdioProcess> {
   log.info(`starting gog ${buildGogWatchServeLogArgs(cfg, transport).join(" ")}`);
-  return createOwnedStdioProcess({
-    argv: [executable, ...buildGogWatchServeArgs(cfg, transport)],
+  const invocation = resolveGogServeInvocation(buildGogWatchServeArgs(cfg, transport), executable);
+  return createCoreOwnedStdioProcess({
+    argv: [invocation.command, ...invocation.args],
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
     env: {
       ...process.env,
       ...(transport === "env"
@@ -91,7 +93,7 @@ function launchGogServe(
   });
 }
 
-async function runGogServe(child: OwnedStdioProcess, signal: AbortSignal) {
+async function runGogServe(child: OwnedStdioProcess, port: number, signal: AbortSignal) {
   let addressInUse = false;
   let stderrTail = "";
   child.onStdout((chunk) => {
@@ -142,10 +144,21 @@ async function runGogServe(child: OwnedStdioProcess, signal: AbortSignal) {
     Promise.allSettled([exited, child.waitForExtinction?.()]),
     GMAIL_STOP_GRACE_MS,
   );
+  let unconfirmed: string | undefined;
   try {
     await closeOwnedStdioProcess(child, { force: true });
+    const cleanup = await child.waitForExtinction?.();
+    if (cleanup?.status === "uncertain") {
+      unconfirmed = cleanup.reason;
+    }
   } catch (err) {
-    log.warn(`gog process cleanup could not be confirmed: ${formatErrorMessage(err)}`);
+    unconfirmed = formatErrorMessage(err);
+  }
+  if (unconfirmed !== undefined) {
+    log.warn(
+      `gog process cleanup could not be confirmed: ${unconfirmed}. ` +
+        `If port ${port} stays in use, stop the leftover gog process and restart the Gmail watcher.`,
+    );
   }
   return { addressInUse, exit: await exited };
 }
@@ -153,12 +166,13 @@ async function runGogServe(child: OwnedStdioProcess, signal: AbortSignal) {
 async function superviseGogServe(
   firstChild: OwnedStdioProcess,
   relaunch: () => Promise<OwnedStdioProcess>,
+  port: number,
   signal: AbortSignal,
 ): Promise<void> {
   let child = firstChild;
   let bindRetries = 0;
   for (;;) {
-    const { addressInUse, exit } = await runGogServe(child, signal);
+    const { addressInUse, exit } = await runGogServe(child, port, signal);
     if (signal.aborted) {
       return;
     }
@@ -196,11 +210,13 @@ function startGogServe(
   const launched = launch(startupSignal ? AbortSignal.any([signal, startupSignal]) : signal);
   const done = launched.then(
     (child) =>
-      superviseGogServe(child, () => launch(signal), signal).catch((err: unknown) => {
-        if (!signal.aborted || err instanceof OwnedStdioCleanupError) {
-          log.error(`gog process error: ${String(err)}`);
-        }
-      }),
+      superviseGogServe(child, () => launch(signal), cfg.serve.port, signal).catch(
+        (err: unknown) => {
+          if (!signal.aborted || err instanceof OwnedStdioCleanupError) {
+            log.error(`gog process error: ${String(err)}`);
+          }
+        },
+      ),
     () => {},
   );
   return {

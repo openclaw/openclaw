@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   upgradeGog: vi.fn(),
   confirm: vi.fn(),
   spawn: vi.fn(),
+  signalProcessTree: vi.fn(),
   log: { debug: vi.fn(), trace: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
   defaultRuntime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
 }));
@@ -26,7 +27,13 @@ vi.mock("../logging/subsystem.js", () => ({ createSubsystemLogger: () => mocks.l
 
 vi.mock("../process/owned-stdio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/owned-stdio.js")>()),
-  createOwnedStdioProcess: mocks.spawn,
+  createCoreOwnedStdioProcess: mocks.spawn,
+}));
+
+// mock-isolation: taskkill must never reach a host process that reuses a synthetic PID.
+vi.mock("../process/kill-tree.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/kill-tree.js")>()),
+  signalProcessTree: mocks.signalProcessTree,
 }));
 
 // mock-isolation: all command completion and cancellation is controlled by this fixture.
@@ -129,6 +136,11 @@ beforeEach(() => {
   mocks.readRuntimeConfig.mockResolvedValue(createGmailConfig(undefined, 1, { mode: "off" }));
   mocks.runCommandWithTimeout.mockReset().mockResolvedValue(commandSuccess);
   mocks.runUtf8CommandWithTimeout.mockReset().mockResolvedValue(gogSchemaSuccess);
+  mocks.signalProcessTree
+    .mockReset()
+    .mockImplementation((pid: number, signal: NodeJS.Signals) =>
+      children.find((child) => child.pid === pid)?.kill(signal),
+    );
   mocks.spawn.mockReset().mockImplementation(async () => {
     const child = new WatcherChild(9000 + children.length);
     children.push(child);

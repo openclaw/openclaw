@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { OwnedStdioProcess } from "../process/owned-stdio.js";
+import type { ProcessExtinctionResult } from "../process/supervisor/types.js";
 
 export const commandSuccess = {
   code: 0,
@@ -68,7 +69,7 @@ export class WatcherChild implements OwnedStdioProcess {
   readonly supportsRawOutput = true;
   private readonly events = new EventEmitter();
   private readonly root = createDeferred<Awaited<ReturnType<OwnedStdioProcess["wait"]>>>();
-  private readonly tree = createDeferred();
+  private readonly tree = createDeferred<ProcessExtinctionResult>();
   readonly wait = () => this.root.promise;
   readonly waitForExtinction = () => this.tree.promise;
   readonly dispose = vi.fn();
@@ -88,10 +89,14 @@ export class WatcherChild implements OwnedStdioProcess {
     this.alive = false;
     this.events.emit("exit", code, signal);
   }
-  exit(code: number | null = 1, signal: NodeJS.Signals | null = null) {
+  exit(
+    code: number | null = 1,
+    signal: NodeJS.Signals | null = null,
+    cleanup?: ProcessExtinctionResult,
+  ) {
     this.exitRoot(code, signal);
     this.root.resolve({ code, signal });
-    this.tree.resolve();
+    this.tree.resolve(cleanup);
   }
   loseCleanup(error: Error) {
     this.root.reject(error);

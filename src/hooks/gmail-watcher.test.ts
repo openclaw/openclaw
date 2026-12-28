@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../process/owned-stdio.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/owned-stdio.js")>()),
-  createOwnedStdioProcess: mocks.spawn,
+  createCoreOwnedStdioProcess: mocks.spawn,
 }));
 
 // mock-isolation: taskkill must never reach a host process that reuses a synthetic PID.
@@ -97,8 +97,13 @@ beforeEach(async () => {
   mocks.runCommandWithTimeout.mockReset();
   mocks.runUtf8CommandWithTimeout.mockReset().mockResolvedValue(gogSchemaSuccess);
   Object.values(mocks.log).forEach((fn) => fn.mockClear());
+  mocks.resolveExecutable.mockReset().mockImplementation((name: string) => name);
   mocks.spawn.mockReset().mockImplementation(createMockWatcherChild);
-  mocks.signalProcessTree.mockReset();
+  mocks.signalProcessTree
+    .mockReset()
+    .mockImplementation((pid: number, signal: NodeJS.Signals) =>
+      allChildren.find((child) => child.pid === pid)?.kill(signal),
+    );
 });
 
 afterEach(async () => {
@@ -251,6 +256,7 @@ it.each(["stop", "unexpected exit"])(
 it("asks a running Windows watcher to close before its Job is terminated", async () => {
   await withMockedWindowsPlatform(async () => {
     const child = childAt(await startMockWatcher());
+    mocks.signalProcessTree.mockImplementation(() => {});
 
     const stopping = stopGmailWatcher();
     await vi.advanceTimersByTimeAsync(2_999);
@@ -261,6 +267,44 @@ it("asks a running Windows watcher to close before its Job is terminated", async
     expect(child.alive).toBe(false);
   });
 });
+
+it("runs a Windows batch shim itself instead of the program it wraps", async () => {
+  await withMockedWindowsPlatform(async () => {
+    const shim = "C:\\Program Files\\gog\\gog.cmd";
+    mocks.resolveExecutable.mockReturnValue(shim);
+    const child = childAt(await startMockWatcher());
+    expect(mocks.spawn.mock.calls[0]?.[0]).toMatchObject({
+      argv: [
+        expect.stringMatching(/\\cmd\.exe$/i),
+        "/d",
+        "/s",
+        "/c",
+        expect.stringContaining(`""${shim}" "gmail" "watch" "serve"`),
+      ],
+      windowsVerbatimArguments: true,
+    });
+    child.exit();
+  });
+});
+
+it.each(["stop", "unexpected exit"])(
+  "warns on %s when Windows cannot confirm that the watcher tree ended",
+  async (cause) => {
+    const child = childAt(await startMockWatcher());
+    const cleanup = { status: "uncertain", reason: "job-unavailable" } as const;
+    child.kill.mockImplementation((signal) => child.exit(null, signal, cleanup));
+    if (cause === "stop") {
+      await stopGmailWatcher();
+    } else {
+      child.exitRoot();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(mocks.log.warn).toHaveBeenCalledWith(
+      "gog process cleanup could not be confirmed: job-unavailable. " +
+        "If port 8788 stays in use, stop the leftover gog process and restart the Gmail watcher.",
+    );
+  },
+);
 
 it("never signals the PID of a Windows watcher that already exited", async () => {
   await withMockedWindowsPlatform(async () => {

@@ -28,8 +28,12 @@ export type OwnedStdioProcessOptions = {
   assertCurrent?: () => void;
   prepareTargetSpawn?: () => void | Promise<void>;
   terminateOnHostLoss?: true;
-  allowProcessGroupFallback?: true;
   stdoutConsumption?: "awaited";
+};
+
+type CoreOwnedStdioProcessOptions = OwnedStdioProcessOptions & {
+  allowProcessGroupFallback?: true;
+  windowsVerbatimArguments?: boolean;
 };
 
 export function createOwnedStdioProcess(
@@ -38,8 +42,14 @@ export function createOwnedStdioProcess(
 export function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess>;
-export async function createOwnedStdioProcess(
+export function createOwnedStdioProcess(
   params: OwnedStdioProcessOptions,
+): Promise<OwnedStdioProcess> {
+  return createCoreOwnedStdioProcess(params);
+}
+
+export async function createCoreOwnedStdioProcess(
+  params: CoreOwnedStdioProcessOptions,
 ): Promise<OwnedStdioProcess> {
   recordUnobservedProcessExecution();
   let startupCleanup: Promise<{ failure?: unknown }> | undefined;
