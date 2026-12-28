@@ -190,7 +190,15 @@ it.runIf(process.platform === "linux")(
   },
 );
 
-it.runIf(process.platform === "linux").each<[string, () => void]>([
+const failClose = (code: string) => {
+  const close = fs.closeSync;
+  vi.spyOn(fs, "closeSync").mockImplementationOnce((fd) => {
+    close(fd);
+    fail(code)();
+  });
+};
+
+it.runIf(process.platform === "linux").each<[string, () => void, boolean?]>([
   [
     "given its mode",
     () => {
@@ -200,19 +208,22 @@ it.runIf(process.platform === "linux").each<[string, () => void]>([
     },
   ],
   ["written", () => vi.spyOn(fs, "writeFileSync").mockImplementationOnce(fail("ENOSPC"))],
+  ["closed", () => failClose("ENOSPC")],
   [
-    "closed",
+    "written, closed or removed",
     () => {
-      const close = fs.closeSync;
-      vi.spyOn(fs, "closeSync").mockImplementationOnce((fd) => {
-        close(fd);
-        fail("ENOSPC")();
-      });
+      vi.spyOn(fs, "writeFileSync").mockImplementationOnce(fail("ENOSPC"));
+      failClose("EIO");
+      vi.spyOn(fs, "unlinkSync").mockImplementationOnce(fail("EACCES"));
     },
+    true,
   ],
-])("reports the first error with both paths when a target cannot be %s", (_name, prepare) => {
+])("reports the first error with both paths when a target cannot be %s", (...row) => {
+  const [, prepare, remains = false] = row;
   const { source, target, copy } = prepareSmallFile();
   prepare();
+  const open = vi.spyOn(fs, "openSync");
+  const close = vi.spyOn(fs, "closeSync");
 
   expect(copy).toThrow(
     expect.objectContaining({
@@ -220,6 +231,8 @@ it.runIf(process.platform === "linux").each<[string, () => void]>([
       message: `ENOSPC, copy '${source}' -> '${target}'`,
     }),
   );
+  expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
+  expect(fs.existsSync(target)).toBe(remains);
 });
 
 it.runIf(process.platform === "linux").each(["uid", "gid"] as const)(

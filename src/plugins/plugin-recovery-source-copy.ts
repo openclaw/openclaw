@@ -54,7 +54,14 @@ function lacksServerCopy(directory: string): boolean {
 }
 
 function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer): boolean {
-  let created = false;
+  const errors: unknown[] = [];
+  const attempt = (step: () => void) => {
+    try {
+      step();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
   try {
     const source = fs.openSync(from, "r");
     try {
@@ -62,8 +69,7 @@ function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer)
         return false;
       }
       const target = fs.openSync(to, "wx", entry.mode & 0o777);
-      created = true;
-      try {
+      attempt(() => {
         const stat = fs.fstatSync(target);
         if (stat.uid !== entry.uid || stat.gid !== entry.gid) {
           try {
@@ -76,24 +82,25 @@ function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer)
           fs.fchmodSync(target, entry.mode);
         }
         fs.writeFileSync(target, buffer.subarray(0, entry.size));
-        return true;
-      } finally {
-        fs.closeSync(target);
-      }
+      });
+      attempt(() => fs.closeSync(target));
     } finally {
-      fs.closeSync(source);
+      attempt(() => fs.closeSync(source));
     }
-  } catch (error) {
-    if (!created) {
-      return false;
-    }
-    throw Object.assign(
-      new Error(`${formatErrorMessage(error)}, copy '${from}' -> '${to}'`, { cause: error }),
-      {
-        code: extractErrorCode(error),
-      },
-    );
+  } catch {
+    return false;
   }
+  if (errors.length === 0) {
+    return true;
+  }
+  attempt(() => fs.unlinkSync(to));
+  const [error] = errors;
+  throw Object.assign(
+    new Error(`${formatErrorMessage(error)}, copy '${from}' -> '${to}'`, { cause: error }),
+    {
+      code: extractErrorCode(error),
+    },
+  );
 }
 
 export function* copyPluginRecoveryFiles(
