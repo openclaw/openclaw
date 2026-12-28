@@ -146,7 +146,7 @@ export async function runSessionsSendA2AFlow(params: {
         }
         const requesterOrigin = params.requester?.requesterOrigin;
         const split = splitMediaFromOutput(reply.trim(), {
-          preserveRelativeMediaBoundaries: !requesterOrigin,
+          relativeMedia: requesterOrigin ? "prepare" : "preserve-list",
         });
         const { audioAsVoice } = split;
         let { text: message, mediaUrls } = split;

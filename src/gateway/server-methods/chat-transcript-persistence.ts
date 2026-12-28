@@ -123,13 +123,14 @@ export function splitAssistantMediaText(
     );
   };
   const kept: string[] = [];
-  const parsed = splitMediaFromOutput(text, { knownMediaUrls });
+  const parsed = splitMediaFromOutput(text, { knownMediaUrls, relativeMedia: "prepare" });
   if (
     !parsed.segments?.some((segment) => segment.type === "media" && isUnsupportedFile(segment.url))
   ) {
     return { parsed, segments: parsed.segments, kept };
   }
   const { segments } = splitMediaFromOutput(text, {
+    relativeMedia: "prepare",
     knownMediaUrls,
     keepFileLink: (destination) => {
       const keep = isUnsupportedFile(destination);
@@ -207,7 +208,8 @@ export function buildAssistantDisplayRewrite(params: {
     const caption =
       authoredText &&
       sanitizeAssistantDisplayText(
-        splitMediaFromOutput(authoredText, { preserveTrailingWhitespace }).text,
+        splitMediaFromOutput(authoredText, { preserveTrailingWhitespace, relativeMedia: "prepare" })
+          .text,
       );
     return caption
       ? findAssistantCaptionBlocks({
@@ -302,7 +304,7 @@ export function buildAssistantDisplayRewrite(params: {
     ) {
       continue;
     }
-    const splitText = splitMediaFromOutput(block.text).text;
+    const splitText = splitMediaFromOutput(block.text, { relativeMedia: "prepare" }).text;
     if (splitText === block.text && /\bMEDIA:/iu.test(block.text)) {
       continue;
     }
@@ -415,7 +417,7 @@ function findAssistantTranscriptMessageByTurnIndexAndMediaInEvents(
   if (!found || !text) {
     return null;
   }
-  const parsed = splitMediaFromOutput(text);
+  const parsed = splitMediaFromOutput(text, { relativeMedia: "prepare" });
   const actualMedia = mediaReferenceSet(parsed.mediaUrls ?? []);
   const exactMediaMatch =
     actualMedia.size === expectedMedia.size &&

@@ -80,7 +80,7 @@ export function createAssistantCommentaryMediaCustody(
     if (!preparingTranscript || !params.isCurrent() || params.abortSignal?.aborted || !sourceText) {
       return message;
     }
-    const authored = splitMediaFromOutput(sourceText);
+    const authored = splitMediaFromOutput(sourceText, { relativeMedia: "prepare" });
     const urls = authored.mediaUrls ?? [];
     if (
       authored.relativeMediaSplits &&
@@ -161,7 +161,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       if (typeof block?.text !== "string") {
         continue;
       }
-      const parsed = splitMediaFromOutput(block.text);
+      const parsed = splitMediaFromOutput(block.text, { relativeMedia: "prepare" });
       for (const url of parsed.mediaUrls ?? []) {
         const parts = parsed.relativeMediaSplits?.get(url);
         if (!authoredMedia.has(url)) {

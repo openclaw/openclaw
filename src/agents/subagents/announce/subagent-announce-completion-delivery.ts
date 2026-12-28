@@ -233,6 +233,7 @@ function collectDirectCompletionContent(params: {
         ...(normalized.mediaUrls ?? []),
       ];
       const parsed = splitMediaFromOutput(sanitizePendingFinalDeliveryText(normalized.text ?? ""), {
+        relativeMedia: "prepare",
         knownMediaUrls: new Set([...declared, ...eventMediaUrls]),
       });
       if (parsed.audioAsVoice === true || record.audioAsVoice === true) {

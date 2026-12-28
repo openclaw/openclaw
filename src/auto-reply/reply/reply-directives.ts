@@ -30,7 +30,7 @@ export function parseReplyDirectives(
 ): ReplyDirectiveParseResult {
   const known = options.knownMedia;
   const split = splitMediaFromOutput(raw, {
-    preserveRelativeMediaBoundaries: options.preserveRelativeMediaBoundaries,
+    relativeMedia: options.preserveRelativeMediaBoundaries ? "preserve-list" : "prepare",
     knownMediaUrls:
       known?.mediaUrls?.length || known?.mediaUrl
         ? new Set([...(known.mediaUrls ?? []), ...(known.mediaUrl ? [known.mediaUrl] : [])])

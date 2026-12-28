@@ -1,3 +1,4 @@
+import { mimeTypeFromFilePath } from "@openclaw/media-core/mime";
 import { expectDefined } from "@openclaw/normalization-core";
 import { findMarkdownImageSpans } from "../../packages/markdown-core/src/image-spans.js";
 import { findMarkdownFileLinkSpans } from "../../packages/markdown-core/src/link-spans.js";
@@ -59,7 +60,7 @@ export function splitMediaFromOutput(
     markdownImageAllowlist?: readonly string[];
     keepFileLink?: (destination: string) => boolean;
     knownMediaUrls?: ReadonlySet<string>;
-    preserveRelativeMediaBoundaries?: boolean;
+    relativeMedia?: "prepare" | "preserve-list";
     onAudioDirective?: () => void;
   } = {},
 ): ReturnType<typeof splitMediaOutput> & { relativeMediaSplits?: ReadonlyMap<string, string[]> } {
@@ -71,6 +72,7 @@ export function splitMediaFromOutput(
     raw,
     {
       ...options,
+      isMediaFile: (source) => Boolean(mimeTypeFromFilePath(source)),
       onRelativeMediaGroup: (source, parts) => {
         (relativeMediaSplits ??= new Map()).set(source, parts);
       },

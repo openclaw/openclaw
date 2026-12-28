@@ -145,20 +145,44 @@ function stageReply(payload: ReplyPayload) {
   return createTestReplyMediaNormalizer()(parsed.payload);
 }
 
-it.each(["reports/Quarterly reports/summary.pdf", "reports/v1.2 Draft/summary.pdf"])(
-  "stages the complete workspace path before considering fragments of %s",
-  async (source) => {
-    const result = await stageReply({ text: `Ready\nMEDIA:${source}` });
-    expect(result.text).toBe("Ready");
-    expectMedia(result, path.join("/tmp/outbound-media", "summary.pdf"));
-    expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", source));
-    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
-  },
-);
+it.each([
+  "reports/Quarterly reports/summary.pdf",
+  "reports/v1.2 Draft/summary.pdf",
+  "reports/Q4.final Draft/summary.pdf",
+])("stages the complete workspace path before considering fragments of %s", async (source) => {
+  const result = await stageReply({ text: `Ready\nMEDIA:${source}` });
+  expect(result.text).toBe("Ready");
+  expectMedia(result, path.join("/tmp/outbound-media", "summary.pdf"));
+  expectOutboundAttachmentCall(0, path.join("/tmp/agent-workspace", source));
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(1);
+});
 
 const ambiguousSource = "art/cover other/detail.png";
 const missingSource = new LocalMediaAccessError("not-found", "missing test fixture");
 const blockedSource = new HostReadMediaTypeError("blocked test fixture");
+
+it.each(["other/detail.png", "other/First Album/detail.png"])(
+  "keeps a file before %s separate",
+  async (second) => {
+    const result = await stageReply({ text: `Ready\nMEDIA:art/cover.png ${second}` });
+    expect(result.text).toBe("Ready");
+    expect(result.mediaUrls).toEqual([
+      path.join("/tmp/outbound-media", "cover.png"),
+      path.join("/tmp/outbound-media", "detail.png"),
+    ]);
+    expectOutboundAttachmentCall(1, path.join("/tmp/agent-workspace", second));
+    expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("does not replace two missing ordinary files with an unrelated joined path", async () => {
+  resolveOutboundAttachmentFromUrl
+    .mockRejectedValueOnce(missingSource)
+    .mockRejectedValueOnce(missingSource);
+  const result = await stageReply({ text: "Ready\nMEDIA:art/cover.png other/detail.png" });
+  expectNoMedia(result);
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(2);
+});
 
 it("keeps an explicit source intact when another reply in the batch can split it", async () => {
   const explicit = { mediaUrls: [ambiguousSource] };

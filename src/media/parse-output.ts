@@ -215,7 +215,6 @@ const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
 const MEDIA_SOURCE_ROOT_RE = /^(?:[a-z]:[\\/]|[/~]|\.{1,2}[\\/]|\\\\)/i;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const HAS_FILE_EXT = /\.\w{1,10}$/;
-const VERSION_END_RE = /(?:\.\d+|[/\\]v\d+(?:\.\d+)*\.(?:alpha|beta|canary|dev|preview|rc)\d*)$/i;
 
 const TRAVERSAL_SEGMENT_RE = /(?:^|[/\\])\.\.(?:[/\\]|$)/;
 
@@ -408,7 +407,8 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
 
 type RelativeMediaOptions = {
   knownMediaUrls?: ReadonlySet<string>;
-  preserveRelativeMediaBoundaries?: boolean;
+  relativeMedia?: "prepare" | "preserve-list";
+  isMediaFile?: (source: string) => boolean;
   onRelativeMediaGroup?: (source: string, parts: string[]) => void;
 };
 
@@ -426,11 +426,14 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
     const fragments = parts.slice(index, limit).filter((part) => isValidMedia(part));
     const known = options?.knownMediaUrls;
     const preserveList =
-      options?.preserveRelativeMediaBoundaries && fragments.length === limit - index;
+      fragments.length === limit - index &&
+      (options?.relativeMedia === "preserve-list" ||
+        (HAS_FILE_EXT.test(fragments[0] ?? "") && !options?.isMediaFile?.(source)));
     if (
       fragments.length < 2 ||
       !isValidMedia(source, { allowSpaces: true }) ||
-      (!known?.has(source) && (preserveList || fragments.some((part) => known?.has(part))))
+      (!known?.has(source) &&
+        (!options?.relativeMedia || preserveList || fragments.some((part) => known?.has(part))))
     ) {
       return;
     }
@@ -451,6 +454,8 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       (!HAS_FILE_EXT.test(previousCandidate) || !isValidMedia(candidate))
     ) {
       parts[parts.length - 1] = `${previous}${payload.slice(previousEnd, match.index)}${match[0]}`;
+    } else if (!options?.relativeMedia && !options?.knownMediaUrls?.size) {
+      parts.push(match[0]);
     } else {
       const boundary =
         candidate !== match[0] ||
@@ -462,12 +467,13 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       }
       parts.push(match[0]);
       if (!boundary) {
-        if (HAS_FILE_EXT.test(candidate) && !VERSION_END_RE.test(candidate)) {
-          if (pending) {
-            pending.end = end;
-            pending.limit = parts.length;
-          }
-        } else if (local) {
+        if (pending && HAS_FILE_EXT.test(candidate)) {
+          pending.end = end;
+          pending.limit = parts.length;
+        } else if (
+          local &&
+          (!options.isMediaFile?.(candidate) || options.knownMediaUrls?.has(payload))
+        ) {
           pending ??= { start: match.index, index: parts.length - 1 };
         }
       }
