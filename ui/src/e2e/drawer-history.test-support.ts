@@ -70,6 +70,14 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
           if (!navigation) {
             throw new Error("Navigation API disappeared before traversal");
           }
+          const send = (
+            window as Window & {
+              __openclawDrawerHistoryReceipt?: (value: NavigationObservation) => Promise<void>;
+            }
+          ).__openclawDrawerHistoryReceipt;
+          if (typeof send !== "function") {
+            throw new Error("Drawer history receipt binding is unavailable");
+          }
           const result: NavigationObservation = {
             attempts: [],
             navigationErrors: [],
@@ -79,11 +87,7 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
             cancellation: null,
           };
           const report = () => {
-            void (
-              window as Window & {
-                __openclawDrawerHistoryReceipt(value: NavigationObservation): Promise<void>;
-              }
-            ).__openclawDrawerHistoryReceipt(result);
+            void send.call(window, result);
           };
           const describe = (event: NavigateEvent): NavigationAttempt => ({
             key: event.destination.key,
