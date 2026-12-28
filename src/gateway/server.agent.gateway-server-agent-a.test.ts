@@ -230,6 +230,55 @@ describe("gateway server agent", () => {
     expect(await reserve("still-not-admitted")).toEqual(untracked);
   });
 
+  test("allows the first launch on a resumed direct turn after ordinary history pruning", async () => {
+    const { prepareLaunchTurn, reserveTaskLaunch } =
+      await import("../agents/subagents/spawn/subagent-launch-budget.js");
+    const { clearRuntimeConfigSnapshot } = await import("../config/io.js");
+    const key = "agent:main:dashboard:direct-resume";
+    const target = sessionTarget("resumed-parent", key);
+    testState.agentConfig = { subagents: { maxLaunchesPerTask: 1 } };
+    clearRuntimeConfigSnapshot();
+    await setTestSessionStore({
+      [key]: {
+        ...sessionEntry(target.sessionId),
+        subagentLaunchHistoryPruned: true,
+        subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
+      },
+    });
+    await prepareGatewayReplyRuntimeForTest({ force: true });
+    const read = async () => (await loadSessionEntryAsync(key, { agentId: target.agentId })).entry;
+    const launch = async (turnId: string, requestId = "call") =>
+      reserveTaskLaunch({ ...target, turnId, requestId, entry: await read(), limit: 1 });
+    const runId = "direct-before-yield";
+    const admitted = await acceptedAgent(runId, { sessionKey: key, deliver: false });
+    expect(admitted).toMatchObject({ runId, sessionId: target.sessionId, sessionKey: key });
+    const before = (await read())?.subagentTaskLaunches?.find((row) => row.taskId === runId);
+    expect(before?.requests.length ?? 0).toBe(0);
+    await prepareLaunchTurn({ ...target, runId: "wake" }, runId);
+    const first = await launch("wake");
+    expect(first).toMatchObject({ origin: { taskId: runId } });
+    if ("error" in first) {
+      throw new Error(first.error);
+    }
+    first.dispatch();
+    expect(before?.requests).toEqual([]);
+    expect(await launch("wake")).toEqual({ error: expect.stringContaining("already reserved") });
+    await prepareLaunchTurn({ ...target, runId: "next-wake" }, "wake");
+    expect(await launch("next-wake")).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    await prepareLaunchTurn({ ...target, runId: "orphan-wake" }, "unknown");
+    expect(await launch("orphan-wake")).toEqual({
+      error: expect.stringContaining("could not verify"),
+    });
+    expect(
+      (await read())?.subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+    ).toEqual([
+      ["earlier", 1],
+      [runId, 1],
+    ]);
+  });
+
   test("leaves a fresh direct launch budget untouched when the limit is unset", async () => {
     const key = "agent:main:dashboard:limit-unset";
     const spent = [{ taskId: "original", updatedAt: Date.now(), requests: ["spent"] }];

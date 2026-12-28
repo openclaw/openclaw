@@ -447,6 +447,117 @@ describe("sessions_spawn visible work receipts", () => {
     },
   );
 
+  async function prepareWorkerSource(parent: string) {
+    const entry = await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parent },
+      { sessionId: "parent", updatedAt: 1 },
+    );
+    if (!entry) {
+      throw new Error("missing worker parent");
+    }
+    return {
+      agentId: "main",
+      sessionKey: parent,
+      sessionId: entry.sessionId,
+      entry,
+      turnClaim: {
+        sessionId: entry.sessionId,
+        runId: "admitted-turn",
+        claimId: "test-claim",
+        placementGeneration: 1,
+        owner: { kind: "worker" as const, environmentId: "fixture", ownerEpoch: 1 },
+      },
+    };
+  }
+
+  it.each([0, 1])(
+    "keeps pinned worker sends caller-owned with no launch limit (wait=%s)",
+    async (timeoutSeconds) => {
+      const { executeWorkerSessionSend } =
+        await import("../../gateway/worker-environments/worker-session-tool-send.js");
+      const { resolveWorkerSessionToolTarget } =
+        await import("../../gateway/worker-environments/worker-session-tool-topology.js");
+      const sender = await import("./sessions-send-tool.js");
+      const custody = await import("./sessions-send-followup-custody.js");
+      const { loadSessionEntry } = await import("../../config/sessions/session-accessor.js");
+      await withOpenClawTestState({ prefix: "pinned-send-" }, async () => {
+        setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
+        const source = await prepareWorkerSource("agent:main:dashboard:parent");
+        const child = "agent:main:dashboard:child";
+        await upsertSessionEntryCore(
+          { agentId: source.agentId, sessionKey: child },
+          {
+            sessionId: "child",
+            updatedAt: 1,
+            parentSessionKey: source.sessionKey,
+            parentSessionId: source.sessionId,
+            spawnedBy: source.sessionKey,
+            spawnDepth: 1,
+          },
+        );
+        const target = await resolveWorkerSessionToolTarget({ source, requestedSessionKey: child });
+        const create = sender.createSessionsSendTool;
+        using factory = vi.spyOn(sender, "createSessionsSendTool");
+        using prepare = vi.spyOn(custody, "prepareSessionsSendFollowup");
+        hoisted.registerSubagentRunMock.mockClear();
+        const send = async () => {
+          const callGateway = vi
+            .fn()
+            .mockResolvedValueOnce({ key: child, agentId: source.agentId })
+            .mockResolvedValueOnce({ status: "accepted", runId: "followup" })
+            .mockResolvedValue({
+              status: "ok",
+              runId: "followup",
+              terminalReply: { disposition: "visible", text: "Done" },
+            });
+          const response = await executeWorkerSessionSend({
+            source,
+            target,
+            request: { toolCallId: "send", sessionKey: child, message: "next", timeoutSeconds },
+            idempotencyKey: "followup",
+            assertSource: () => {},
+            callGateway,
+          });
+          return {
+            details: response.details,
+            methods: callGateway.mock.calls.map(([request]) => request.method),
+            agentParams: callGateway.mock.calls.find(([request]) => request.method === "agent")?.[0]
+              .params,
+          };
+        };
+        factory.mockImplementationOnce((options) =>
+          create({ ...options, requesterTurnRunId: undefined }),
+        );
+        const original = await send();
+        const forwarded = await send();
+        expect(factory.mock.calls[1]?.[0]).toMatchObject({
+          expectedTargetSessionId: target.sessionId,
+          completionOwner: "caller",
+          requesterTurnRunId: source.turnClaim.runId,
+        });
+        expect(forwarded).toEqual(original);
+        expect(forwarded.methods).toEqual(
+          timeoutSeconds === 0
+            ? ["sessions.resolve", "agent"]
+            : ["sessions.resolve", "agent", "agent.wait"],
+        );
+        expect(forwarded.agentParams).toMatchObject({
+          sessionKey: child,
+          idempotencyKey: "followup",
+        });
+        expect(forwarded.details).toMatchObject(
+          timeoutSeconds === 0
+            ? { status: "accepted", delivery: { status: "skipped" } }
+            : { status: "ok", reply: "Done", delivery: { status: "skipped" } },
+        );
+        expect(prepare).not.toHaveBeenCalled();
+        expect(hoisted.registerSubagentRunMock).not.toHaveBeenCalled();
+        expect(loadSessionEntry(source)?.subagentTaskLaunches).toBeUndefined();
+        expect(loadSessionEntry(target)?.subagentLaunchTurns).toBeUndefined();
+      });
+    },
+  );
+
   it("keeps the worker parent's spent task through sessions_send to its idle child", async () => {
     const { executeWorkerSessionSend } =
       await import("../../gateway/worker-environments/worker-session-tool-send.js");
@@ -462,26 +573,8 @@ describe("sessions_spawn visible work receipts", () => {
       setRuntimeConfigSnapshot(config);
       const parent = "agent:main:dashboard:parent";
       const child = "agent:main:dashboard:child";
-      const entry = await upsertSessionEntryCore(
-        { agentId: "main", sessionKey: parent },
-        { sessionId: "parent", updatedAt: 1 },
-      );
-      if (!entry) {
-        throw new Error("missing worker parent");
-      }
-      const source = {
-        agentId: "main",
-        sessionKey: parent,
-        sessionId: entry.sessionId,
-        entry,
-        turnClaim: {
-          sessionId: entry.sessionId,
-          runId: "admitted-turn",
-          claimId: "test-claim",
-          placementGeneration: 1,
-          owner: { kind: "worker" as const, environmentId: "fixture", ownerEpoch: 1 },
-        },
-      };
+      const source = await prepareWorkerSource(parent);
+      const { entry } = source;
       hoisted.inProcessCreationMock.mockImplementation(
         async (_method, _params, creation: TrustedSessionCreation) => {
           await upsertSessionEntryCore(

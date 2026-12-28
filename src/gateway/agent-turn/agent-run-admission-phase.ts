@@ -710,7 +710,7 @@ export async function prepareAgentRunDispatch(
     }
     if (
       params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
-      params.sessionEntry?.subagentLaunchHistoryPruned === "untracked-turn" &&
+      params.sessionEntry?.subagentLaunchHistoryPruned &&
       params.resolvedSessionKey &&
       activeRunAbort.registered &&
       !admittedRunContext?.replyOwnedByPeerSession &&
