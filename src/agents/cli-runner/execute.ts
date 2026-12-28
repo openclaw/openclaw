@@ -364,7 +364,11 @@ export async function executePreparedCliRun(
     imagePayload = await prepareCliPromptImagePayload({
       ...imagePayloadInput,
       prompt,
-      preparedImages: [...inputImages],
+      preparedImages: inputImages.map((image) => ({
+        type: "image" as const,
+        data: image.data,
+        mimeType: image.mimeType,
+      })),
       structuredImages: false,
     });
     prompt = imagePayload.prompt;
