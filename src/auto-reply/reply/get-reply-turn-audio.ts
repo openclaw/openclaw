@@ -11,7 +11,10 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deferTurnTranscription, selectTurnAudio } from "../../media-understanding/turn-audio.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
+import {
+  getSessionControllerEntryForOperation,
+  getSessionControllerOperation,
+} from "../../sessions/session-controller.state.js";
 import { resolveTranscriptMediaPath } from "../../sessions/user-turn-transcript.message.js";
 import type { MsgContext } from "../templating.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
@@ -60,10 +63,12 @@ export async function deferTranscriptionForOriginalAudio(params: {
   if (permitted?.mode !== "original" || !permitted.complete) {
     return false;
   }
-  // A busy session steers text into the running turn, which cannot take the recording.
+  // Background maintenance owns the controller but cannot accept a steered reply.
   const running = getSessionControllerOperation(sessionKey);
   if (
-    (running && running !== opts?.replyOperation) ||
+    (running &&
+      running !== opts?.replyOperation &&
+      getSessionControllerEntryForOperation(running).attachment?.projectSessionActive !== false) ||
     (sessionEntry?.sessionId && isEmbeddedAgentRunHandleActive(sessionEntry.sessionId))
   ) {
     return false;
