@@ -189,7 +189,10 @@ export function resolveYieldWaitingChild(
     if (
       resolveRecordedRequester(child) !== agentId ||
       child.requesterSettleWake?.requesterYieldBatch !== true ||
-      (child.requesterSettleWake.requesterRunId && !hasRequesterWakeForRun(child, runId))
+      (child.requesterSettleWake.requesterRunId &&
+        !hasRequesterWakeForRun(child, runId) &&
+        subagentRuns.getRequesterCompletion(child)?.runId !== runId &&
+        child.requesterSettleWake.requesterRunId !== subagentRuns.get(runId)?.taskRunId)
     ) {
       continue;
     }
