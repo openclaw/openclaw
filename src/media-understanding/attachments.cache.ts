@@ -13,7 +13,7 @@ import {
 import { MediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import { resolveStateDir } from "../config/paths.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
-import { isAbortError } from "../infra/abort-signal.js";
+import { isAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { FsSafeError, openLocalFileSafely, type OpenResult } from "../infra/fs-safe.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
@@ -174,7 +174,15 @@ export class MediaAttachmentCache {
       return entry.bufferResult;
     }
 
-    const local = await this.withLocalFile(entry, () => this.readEntryLocalBuffer(entry, params));
+    // Closing a FileHandle waits for pending reads. Let the read owner settle
+    // and close it once, without making a cancelled caller wait for disk I/O.
+    const local = await this.withLocalFile(entry, () =>
+      racePromiseWithAbortSignal(
+        () => this.readEntryLocalBuffer(entry, params),
+        params.signal,
+        (signal) => signal.reason,
+      ),
+    );
     params.signal?.throwIfAborted();
     if (local) {
       return local;
@@ -235,7 +243,6 @@ export class MediaAttachmentCache {
   ): Promise<MediaBufferResult | undefined> {
     let opened = await this.prepareLocalFile(entry);
     let buffer: Buffer;
-    const stopReading = () => void opened?.handle.close().catch(() => {});
     try {
       if (!entry.resolvedPath) {
         return undefined;
@@ -255,7 +262,6 @@ export class MediaAttachmentCache {
         );
       }
       params.signal?.throwIfAborted();
-      params.signal?.addEventListener("abort", stopReading, { once: true });
       buffer = await readFileHandleBounded(opened.handle, params.maxBytes);
       params.signal?.throwIfAborted();
     } catch (err) {
@@ -268,7 +274,6 @@ export class MediaAttachmentCache {
       }
       throw err;
     } finally {
-      params.signal?.removeEventListener("abort", stopReading);
       await opened?.handle.close().catch(() => {});
     }
     const filePath = opened.realPath;
@@ -278,6 +283,7 @@ export class MediaAttachmentCache {
       name: filePath,
       declaredMime: concreteMime(entry.attachment.mime),
     });
+    params.signal?.throwIfAborted();
     entry.bufferResult = {
       buffer,
       classification,

@@ -247,6 +247,11 @@ export async function buildTelegramInboundContextPayload(
     : undefined;
   const inheritedReplyChain =
     replyChain.length > 0 ? replyChain : visibleReplyTargetEntry ? [visibleReplyTargetEntry] : [];
+  // The merged message inherits only the first member's reply metadata.
+  const directReplyIds = new Set<string>();
+  if (visibleReplyTarget?.id) {
+    directReplyIds.add(visibleReplyTarget.id);
+  }
   const seenReplyMessageIds = new Set<string>();
   const rawReplyChain: TelegramReplyChainEntry[] = [];
   const appendReplyChainEntry = (entry: TelegramReplyChainEntry | undefined) => {
@@ -272,6 +277,9 @@ export async function buildTelegramInboundContextPayload(
       continue;
     }
     const visible = resolveVisibleReplyTarget(describeReplyTarget(bufferedMessage));
+    if (visible?.id) {
+      directReplyIds.add(visible.id);
+    }
     const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
     if (entry && visible && resolveBufferedReplyMedia) {
       const media = await resolveBufferedReplyMedia(bufferedMessage);
@@ -455,7 +463,7 @@ export async function buildTelegramInboundContextPayload(
       ? {
           ...(entry.mediaPath ? { path: entry.mediaPath, url: entry.mediaPath } : {}),
           ...resolveReplyChainMediaType(entry),
-          replyTarget: entry.messageId !== undefined && entry.messageId === replyTarget?.id,
+          replyTarget: entry.messageId !== undefined && directReplyIds.has(entry.messageId),
         }
       : undefined;
   const seenReplyMediaPaths = new Set<string>();

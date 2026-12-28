@@ -223,3 +223,50 @@ it("marks only the recording of the message directly replied to", async () => {
   ]);
   expect(await targets([voice("9")])).toEqual([["/tmp/voice-9.ogg", false]]);
 });
+
+it("keeps a buffered member's direct voice reply distinct from older chain audio", async () => {
+  const first = {
+    chat: { ...directChat, type: "private" as const },
+    from: sender,
+    date: 1700000000,
+    message_id: 11,
+    text: "hello",
+  };
+  const ctx = await build({
+    message: { ...first, text: "hello\nlisten" },
+    options: {
+      bufferedMessages: [
+        first,
+        {
+          ...first,
+          message_id: 12,
+          text: "listen",
+          reply_to_message: {
+            ...first,
+            message_id: 10,
+            reply_to_message: undefined,
+            voice: { ...file, duration: 2 },
+          },
+        },
+      ],
+    },
+    resolveBufferedReplyMedia: async () => ({
+      kind: "audio",
+      path: "/tmp/direct.ogg",
+      contentType: "audio/ogg",
+    }),
+    replyChain: [
+      {
+        messageId: "9",
+        sender: "Pat",
+        mediaKind: "audio",
+        mediaType: "audio/ogg",
+        mediaPath: "/tmp/older.ogg",
+      },
+    ],
+  });
+  expect(ctx?.media?.map((fact) => [fact.path, fact.replyTarget])).toEqual([
+    ["/tmp/direct.ogg", true],
+    ["/tmp/older.ogg", false],
+  ]);
+});
