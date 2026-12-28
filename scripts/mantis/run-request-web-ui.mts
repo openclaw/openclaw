@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { exportUiBundle } from "./export-ui-bundle.mts";
+import { prepareUiBundleReader } from "./export-ui-bundle.mts";
 import { assertPodmanProofStorage } from "./telegram-proof-storage.mts";
 
 const [candidate, outputArg, image = "localhost/mantis-request-proof"] = process.argv.slice(2);
@@ -69,7 +69,10 @@ function container(args: string[], options: { input?: Buffer; timeout?: number }
     ...options,
   });
 }
+const ownedContainers: string[] = [];
 try {
+  const exportUiBundle = prepareUiBundleReader(scratch);
+  ownedContainers.push(observer, name);
   container([
     "create",
     "--name",
@@ -132,7 +135,7 @@ try {
   );
   JSON.parse(readFileSync(path.join(output, "observer.json"), "utf8"));
 } finally {
-  for (const owned of [observer, name]) {
+  for (const owned of ownedContainers) {
     try {
       container(["rm", "--force", owned]);
     } catch {

@@ -2,24 +2,32 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export function exportUiBundle(archive: string, destination: string) {
-  // Compile only the trusted harness source, offline. Run the reader directly so
-  // the extraction timeout terminates the process that owns the output files.
+export function prepareUiBundleReader(scratch: string) {
   const source = fileURLToPath(new URL("./read-ui-bundle.go", import.meta.url));
   const reader = path.join(
-    path.dirname(destination),
+    scratch,
     process.platform === "win32" ? "read-ui-bundle.exe" : "read-ui-bundle",
   );
-  execFileSync("go", ["build", "-o", reader, source], {
-    env: {
-      ...process.env,
-      CGO_ENABLED: "0",
-      GO111MODULE: "off",
-      GOENV: "off",
-      GOFLAGS: "",
-      GOTOOLCHAIN: "local",
-    },
-    timeout: 60_000,
-  });
-  execFileSync(reader, [archive, destination], { timeout: 60_000 });
+  try {
+    execFileSync("go", ["build", "-o", reader, source], {
+      env: {
+        ...process.env,
+        CGO_ENABLED: "0",
+        GO111MODULE: "off",
+        GOENV: "off",
+        GOFLAGS: "",
+        GOOS: "",
+        GOARCH: "",
+        GOTOOLCHAIN: "local",
+      },
+      timeout: 60_000,
+    });
+  } catch (cause) {
+    throw new Error("Preparing the Mantis UI bundle reader requires Go 1.20 or later on PATH.", {
+      cause,
+    });
+  }
+  return (archive: string, destination: string) => {
+    execFileSync(reader, [archive, destination], { timeout: 60_000 });
+  };
 }
