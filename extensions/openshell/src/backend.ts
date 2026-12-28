@@ -745,6 +745,15 @@ class OpenShellSandboxBackendImpl {
       if (isSshFailure(cause)) {
         throw cause;
       }
+      if (cause instanceof Error && cause.message.includes("unsafe remote directory component:")) {
+        throw Object.assign(
+          new Error(
+            "Sandbox workspace preparation failed: unsafe remote directory component. Check the skills mount.",
+            { cause },
+          ),
+          { code: "SANDBOX_WORKSPACE_COMPONENT" },
+        );
+      }
       const symlink =
         cause instanceof Error && cause.message.includes("unsafe remote directory symlink");
       const reason = symlink

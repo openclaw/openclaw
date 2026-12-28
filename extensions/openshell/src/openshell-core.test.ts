@@ -447,6 +447,37 @@ describe("openshell backend manager", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "preserves the blocking file and reports the skills mount without its private path",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      await using skills = await createOpenShellTestWorkspace("skills");
+      await using remote = await createOpenShellTestWorkspace("remote");
+      await using agent = await createOpenShellTestWorkspace("agent-remote");
+      sandboxMocks.remoteRoot = remote.dir;
+      sandboxMocks.remoteAgentRoot = agent.dir;
+      const file = path.join(remote.dir, ".openclaw", "sandbox-skills");
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, "unchanged");
+      await fs.writeFile(path.join(skills.dir, "SKILL.md"), "# Skill");
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        skillsWorkspaceDir: skills.dir,
+        mode: "remote",
+      });
+      await expect(backend.runRemoteShellScript!({ script: "true" })).rejects.toMatchObject({
+        code: "SANDBOX_WORKSPACE_COMPONENT",
+        message:
+          "Sandbox workspace preparation failed: unsafe remote directory component. Check the skills mount.",
+      });
+      expect(await fs.readFile(file, "utf8")).toBe("unchanged");
+    },
+  );
   it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

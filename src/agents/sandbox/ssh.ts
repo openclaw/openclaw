@@ -238,9 +238,8 @@ export async function runSshSandboxCommand(
           SANDBOX_SSH_IDENTITY: SSH_IDENTITY_REMEDY,
           SANDBOX_SSH_AUTH:
             "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-          SANDBOX_SSH_CONNECTION: reason
-            ? connectionGuidance[reason]
-            : "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+          // Exit 255 may come from the guest application, not SSH itself.
+          SANDBOX_SSH_CONNECTION: reason ? connectionGuidance[reason] : cause.message,
         };
         throw Object.assign(new Error(messages[code], { cause }), {
           code: cause.code,

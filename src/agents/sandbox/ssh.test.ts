@@ -104,21 +104,7 @@ it.each([
     "Sandbox SSH destination unreachable. Check network connectivity and routing.",
   ],
 ])("preserves operator guidance and a shared RPC category for %s", async (reason, message) => {
-  const create = transport.createRemoteShellSandboxSession;
-  vi.spyOn(transport, "createRemoteShellSandboxSession").mockImplementation((options) =>
-    create({
-      ...options,
-      buildCommand: (input) => ({
-        ...options.buildCommand(input),
-        argv: [
-          process.execPath,
-          "-e",
-          "process.stderr.write(process.argv[1]); process.exitCode = 255",
-          "private.example: " + reason,
-        ],
-      }),
-    }),
-  );
+  useFailingSshCommand(reason);
   const session = await createSession({});
   const params = { session, remoteCommand: "true" };
   await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
@@ -135,6 +121,34 @@ it.each([
   });
 });
 
+function useFailingSshCommand(reason: string) {
+  const create = transport.createRemoteShellSandboxSession;
+  vi.spyOn(transport, "createRemoteShellSandboxSession").mockImplementation((options) =>
+    create({
+      ...options,
+      buildCommand: (input) => ({
+        ...options.buildCommand(input),
+        argv: [
+          process.execPath,
+          "-e",
+          "process.stderr.write(process.argv[1]); process.exitCode = 255",
+          "private.example: " + reason,
+        ],
+      }),
+    }),
+  );
+}
+it("preserves the guest application diagnostic separately from the RPC category", async () => {
+  useFailingSshCommand("application rejected input");
+  const session = await createSession({});
+  await expect(runSshSandboxCommand({ session, remoteCommand: "true" })).rejects.toMatchObject({
+    code: 255,
+    message: "private.example: application rejected input",
+    sshFailure: "SANDBOX_SSH_CONNECTION",
+    sshConnectionReason: undefined,
+    stderr: Buffer.from("private.example: application rejected input"),
+  });
+});
 async function createSession(settings: Partial<SshSandboxSettings>) {
   const session = await createSshSandboxSessionFromSettings({
     command: "ssh",
