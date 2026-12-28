@@ -201,7 +201,7 @@ Every new turn retries each fallback, including ones that recently failed with `
 OPENCLAW_FALLBACK_SKIP_TTL_MS=60000
 ```
 
-`0` or unset turns this off. Positive values are limited to between 1 second and 10 minutes. The primary model is never skipped, so you still see its auth error. The cache clears on Gateway restart.
+`0` or unset turns it off. Values are clamped to 1 second–10 minutes. The primary is never skipped, nor is a fallback whose chosen login is unavailable: the next turn rechecks it. Restarts clear it.
 
 ## Billing disables
 
