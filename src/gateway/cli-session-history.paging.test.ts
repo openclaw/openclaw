@@ -330,6 +330,48 @@ it("keeps unrelated local bodies out of the Claude index without losing shared t
   }
 });
 
+it("releases stopped-reply comparison text before the history index is cached", () => {
+  using open = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
+  const index = new CliSessionHistoryIndex();
+  try {
+    const database = expectDefined(open.mock.results[0]?.value, "temporary history database");
+    index.appendLocal([
+      { seq: 1, message: { role: "user", content: "Which customer ordered most?", timestamp: 1 } },
+      {
+        seq: 2,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Checking orders.\n\n    echo rea" }],
+          openclawDisplayContent: [{ type: "text", text: "Checking orders.\n\n    echo rea" }],
+          openclawAbort: { aborted: true, origin: "rpc", runId: "run-1" },
+          idempotencyKey: "run-1:assistant",
+          timestamp: 2,
+        },
+      },
+    ]);
+    index.appendImported({
+      role: "user",
+      content: "Which customer ordered most?",
+      timestamp: 1,
+      __openclaw: { importedFrom: "claude-cli" },
+    });
+    index.appendImported({
+      role: "assistant",
+      content: "Checking orders.",
+      timestamp: 2,
+      __openclaw: { importedFrom: "claude-cli" },
+    });
+    index.finish();
+    expect(index.uncoveredText(1)).toBe("    echo rea");
+    const retained = database
+      .prepare("SELECT stopped_text FROM coverage_aggregates WHERE stopped_text IS NOT NULL")
+      .all();
+    expect(retained).toEqual([]);
+  } finally {
+    index.close();
+  }
+});
+
 it("builds the CLI history index once per change to its own transcript, even for overlapping reads", async () => {
   await withPagingHistory("cli-rewrite-cost", async (fixture) => {
     const { scope, entry, readers } = fixture;
@@ -685,6 +727,12 @@ describe.each([
       "Checking orders.\n\nChecking status.\n\nExample Noo",
       ["Checking orders.", "Checking status."],
       ["Example Noo"],
+    ],
+    [
+      "all but the unfinished indented line",
+      "Checking orders.\n\n    echo rea",
+      ["Checking orders."],
+      ["    echo rea"],
     ],
     [
       "only a partly matching word",

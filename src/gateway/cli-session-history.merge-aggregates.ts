@@ -290,7 +290,15 @@ export function uncoveredStoppedText(
       next += expected.length;
     }
   }
-  return next > 0 ? text.slice(words[next]?.index ?? text.length).trimEnd() : undefined;
+  if (next === 0) {
+    return undefined;
+  }
+  const matched = words[next - 1];
+  const rest = text.slice(matched ? matched.index + matched[0].length : text.length);
+  const separator = /^\s*/u.exec(rest)?.[0] ?? "";
+  const lastNewline = separator.lastIndexOf("\n");
+  const cut = lastNewline >= 0 ? lastNewline + 1 : separator.length;
+  return rest.slice(cut).trimEnd();
 }
 
 export function createCliAssistantCoverage(): {

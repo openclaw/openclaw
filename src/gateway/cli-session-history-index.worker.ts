@@ -42,7 +42,7 @@ type HistoryDatabase = {
   messages: HistoryRow;
   imports: HistoryRow;
   floors: { role: string; text: string; minimum_order: number };
-  coverage_aggregates: { message_id: number };
+  coverage_aggregates: { message_id: number; stopped_text: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -67,7 +67,6 @@ export class CliSessionHistoryIndex {
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
-  private readonly stoppedTexts = new Map<number, string>();
   private uncoveredTexts: ReadonlyMap<number, string> = new Map();
   count = 0;
 
@@ -91,19 +90,23 @@ export class CliSessionHistoryIndex {
       CREATE INDEX message_identity ON messages(message_id);
       CREATE INDEX local_sequence ON messages(local_seq);
       CREATE UNIQUE INDEX history_ordinal ON messages(ordinal);
-      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY);
+      CREATE TABLE coverage_aggregates (message_id INTEGER PRIMARY KEY, stopped_text TEXT);
       CREATE TABLE coverage_segments (import_id INTEGER PRIMARY KEY, turn INTEGER NOT NULL);
       CREATE INDEX coverage_segment_turn ON coverage_segments(turn, import_id);`);
     enableNodeSqliteKyselyStatementCache(this.database);
     this.insertMessage = this.createInserter("messages");
     this.insertImport = this.createInserter("imports");
-    this.insertCoverageAggregate = prepareSqliteQuerySync<{ messageId: number }>(
+    this.insertCoverageAggregate = prepareSqliteQuerySync<{
+      messageId: number;
+      stoppedText: string | null;
+    }>(
       this.database,
       (parameter) =>
         this.db
           .insertInto("coverage_aggregates")
           .values({
             message_id: parameter((row) => row.messageId),
+            stopped_text: parameter((row) => row.stoppedText),
           })
           .onConflict((conflict) => conflict.column("message_id").doNothing()),
     );
@@ -205,7 +208,7 @@ export class CliSessionHistoryIndex {
 
   appendLocal(messages: readonly { message: unknown; seq: number }[]): void {
     for (let offset = 0; offset < messages.length; offset += INDEX_INSERT_BATCH_ROWS) {
-      let aggregateIds: number[] | undefined;
+      let aggregates: Array<{ id: number; stoppedText: string | null }> | undefined;
       const rows = messages
         .slice(offset, offset + INDEX_INSERT_BATCH_ROWS)
         .map(({ message, seq }) => {
@@ -219,10 +222,10 @@ export class CliSessionHistoryIndex {
               isCliAssistantAggregateMessage(message, row.role ?? undefined)) &&
             !cliAssistantAggregateOwnsCanonicalAttachments(message)
           ) {
-            if (stoppedText !== undefined) {
-              this.stoppedTexts.set(id, stoppedText);
-            }
-            (aggregateIds ??= []).push(id);
+            (aggregates ??= []).push({
+              id,
+              stoppedText: stoppedText === undefined ? null : JSON.stringify(stoppedText),
+            });
           } else if (
             row.text !== null &&
             this.nextImport > 0 &&
@@ -236,9 +239,12 @@ export class CliSessionHistoryIndex {
         for (const row of rows) {
           this.insertMessage(row);
         }
-        if (aggregateIds) {
-          for (const id of aggregateIds) {
-            this.insertCoverageAggregate({ messageId: id });
+        if (aggregates) {
+          for (const aggregate of aggregates) {
+            this.insertCoverageAggregate({
+              messageId: aggregate.id,
+              stoppedText: aggregate.stoppedText,
+            });
           }
           this.hasAggregates = true;
         }
@@ -492,8 +498,15 @@ export class CliSessionHistoryIndex {
       this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
-      const { dropped, uncovered } = readCliAggregateCoverage(this.database, this.stoppedTexts);
+      const { dropped, uncovered } = readCliAggregateCoverage(this.database);
       this.uncoveredTexts = uncovered;
+      executeSqliteQuerySync(
+        this.database,
+        this.db
+          .updateTable("coverage_aggregates")
+          .set({ stopped_text: null })
+          .where("stopped_text", "is not", null),
+      );
       if (dropped.size > 0) {
         selected = selected.filter((row) => !dropped.has(row.id));
       }

@@ -212,10 +212,17 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         userIds: localUsers.map((row) => row.id),
         aggregateIds: [...this.stoppedTexts.keys()],
         segments: this.coverageSegments,
-        stoppedTexts: this.stoppedTexts,
+        readStoppedTexts: (ids) =>
+          new Map(
+            ids.flatMap((id) => {
+              const text = this.stoppedTexts.get(id);
+              return text === undefined ? [] : [[id, text] as const];
+            }),
+          ),
         readAggregateTexts: readTexts((id) => this.messages.get(id)),
         readSegmentTexts: readTexts((id) => this.imports[id]),
       }).uncovered;
+      this.stoppedTexts.clear();
     }
     if (expanded) {
       this.order = orderCliHistoryRows(this.order);
@@ -266,6 +273,7 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
 
   close(): void {
     this.coverage.release();
+    this.stoppedTexts.clear();
     this.messages.clear();
     this.imports.length = 0;
     this.order.length = 0;

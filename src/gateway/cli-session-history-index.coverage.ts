@@ -26,7 +26,7 @@ type CoverageTextRow = {
 type CoverageDatabase = {
   messages: CoverageTextRow;
   imports: { id: number; text: string | null };
-  coverage_aggregates: { message_id: number };
+  coverage_aggregates: { message_id: number; stopped_text: string | null };
   coverage_segments: { import_id: number; turn: number };
 };
 
@@ -143,10 +143,7 @@ export function readCliHistoryCoverageUsers(database: DatabaseSync): LocalCovera
 
 type CliAggregateCoverage = { dropped: Set<number>; uncovered: Map<number, string> };
 
-export function readCliAggregateCoverage(
-  database: DatabaseSync,
-  stoppedTexts: ReadonlyMap<number, string>,
-): CliAggregateCoverage {
+export function readCliAggregateCoverage(database: DatabaseSync): CliAggregateCoverage {
   const db = getNodeSqliteKysely<CoverageDatabase>(database);
   const userIds = executeSqliteQuerySync(
     database,
@@ -169,7 +166,30 @@ export function readCliAggregateCoverage(
     userIds,
     aggregateIds,
     segments,
-    stoppedTexts,
+    readStoppedTexts: (ids) => {
+      const texts = new Map<number, string>();
+      for (let offset = 0; offset < ids.length; offset += INDEX_TEXT_BATCH_ROWS) {
+        const slice = ids.slice(offset, offset + INDEX_TEXT_BATCH_ROWS);
+        if (slice.length === 0) {
+          continue;
+        }
+        const rows = executeSqliteQuerySync(
+          database,
+          db
+            .selectFrom("coverage_aggregates")
+            .select(["message_id", "stopped_text"])
+            .where("message_id", "in", slice)
+            .where("stopped_text", "is not", null),
+        ).rows;
+        for (const row of rows) {
+          const text = decodeIndexedHistoryText(row.stopped_text);
+          if (text !== null) {
+            texts.set(row.message_id, text);
+          }
+        }
+      }
+      return texts;
+    },
     readAggregateTexts: (ids) => readIndexedTexts(database, "messages", ids),
     readSegmentTexts: (ids) => readIndexedTexts(database, "imports", ids),
   });
@@ -179,11 +199,11 @@ export function selectCliAggregateCoverage(params: {
   userIds: readonly number[];
   aggregateIds: readonly number[];
   segments: ReadonlyArray<{ import_id: number; turn: number }>;
-  stoppedTexts: ReadonlyMap<number, string>;
+  readStoppedTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
   readAggregateTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
   readSegmentTexts: (ids: readonly number[]) => ReadonlyMap<number, string>;
 }): CliAggregateCoverage {
-  const { userIds, aggregateIds, segments: segmentRows, stoppedTexts } = params;
+  const { userIds, aggregateIds, segments: segmentRows } = params;
   const dropped = new Set<number>();
   const uncovered = new Map<number, string>();
   if (aggregateIds.length === 0 || segmentRows.length === 0) {
@@ -216,6 +236,7 @@ export function selectCliAggregateCoverage(params: {
     const batch = turns.slice(offset, offset + COVERAGE_TURN_BATCH);
     const aggregateSlice = batch.flatMap((turn) => aggregatesByTurn.get(turn) ?? []);
     const segmentSlice = batch.flatMap((turn) => segmentsByTurn.get(turn) ?? []);
+    const stoppedTexts = params.readStoppedTexts(aggregateSlice);
     const aggregateTexts = params.readAggregateTexts(aggregateSlice);
     const segmentTexts = params.readSegmentTexts(segmentSlice);
     for (const turn of batch) {
