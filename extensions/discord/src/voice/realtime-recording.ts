@@ -69,13 +69,11 @@ export class DiscordRealtimeRecordingInput {
       });
   }
 
-  /** Leaves out this speech. Its reply can still be saved, for example after a failed transcription. */
   exclude(): void {
     this.eligible = false;
     this.onChange?.();
   }
 
-  /** Leaves out this speech and any reply to it. */
   reject(): void {
     this.replyCapture = undefined;
     this.exclude();
@@ -234,7 +232,7 @@ export class DiscordRealtimeRecording {
       capture,
       speaker: { id: "assistant", label: "Assistant" },
       reply: true,
-      ready: this.draining,
+      ready: this.unsettled.size === 0,
       saved: createDeferred(),
       replayOf: speech?.saved,
       input,
@@ -301,9 +299,6 @@ export class DiscordRealtimeRecording {
   private readonly drain = (): Promise<void> | undefined => {
     this.draining = true;
     this.settleRows();
-    for (const row of this.rows) {
-      row.ready ||= row.reply;
-    }
     this.close();
     if (!this.rows.length && !this.publishing) {
       return undefined;
@@ -345,7 +340,7 @@ export class DiscordRealtimeRecording {
       if (!row) {
         break;
       }
-      if (!row.ready) {
+      if (!row.ready && !(this.draining && row.reply)) {
         return;
       }
       this.rows.shift();

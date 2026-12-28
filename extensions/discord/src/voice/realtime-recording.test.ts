@@ -135,6 +135,20 @@ it("keeps questions within the shared limit by giving up the newest replies", as
   expect(saved.at(-1)).toBe("Last question?");
 });
 
+it("does not treat unfinished speech as settled when Stop precedes a provider reset", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const recording = session();
+  speak(recording);
+  recording.transcript("Saved");
+  await Promise.resolve();
+  speak(recording, false);
+  recording.reply("Pending");
+  const done = stop();
+  recording.resetContinuity();
+  await done;
+  expect(saved).toEqual(["Saved"]);
+});
+
 it("drops a waiting reply when a provider reset interrupts its speech", async () => {
   const { saved, session, speak, stop } = meeting();
   const recording = session();
