@@ -41,7 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
-import { presentToolError, presentToolErrorResult } from "./tool-error-text.js";
+import { presentToolErrorResult, presentToolErrors } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -199,10 +199,10 @@ export async function followMcpTask(
   };
   let finalStatus: string | undefined;
   const describeFailure = (reason: string) =>
-    presentToolError({
-      toolName: `${call.serverName}/${call.toolName}`,
-      text: finalStatus ? `${finalStatus}\n${reason}` : reason,
-    });
+    presentToolErrors(
+      { toolName: `${call.serverName}/${call.toolName}` },
+      finalStatus ? [finalStatus, reason] : [reason],
+    );
   const settled = createDeferredCore<McpTaskResult>();
   void settled.promise.catch(() => undefined);
   await prepareExecExitNotification(

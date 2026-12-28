@@ -3,7 +3,10 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { logError } from "../logger.js";
-import { findExternalContentFrames } from "../security/external-content.js";
+import {
+  findExternalContentFrames,
+  sanitizeExternalContentText,
+} from "../security/external-content.js";
 import { TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
@@ -143,6 +146,23 @@ export function presentToolError(
 
 type ErrorJson = { prefix: string; body: string; suffix: string; value: object };
 
+export function presentToolErrors(source: ToolErrorSource, reasons: string[]): string {
+  const text = reasons.join("\n");
+  if (!isOversizedToolErrorText(text)) {
+    return text;
+  }
+  logShortenedToolError(source, text.length);
+  const separators = encodedLength("\n") * (reasons.length - 1);
+  const maxChars = Math.floor((MAX_TOOL_ERROR_TEXT_CHARS - separators) / reasons.length);
+  return reasons
+    .map((reason) =>
+      isOversizedToolErrorText(reason, maxChars)
+        ? shortenToolErrorText(reason, "", maxChars)
+        : reason,
+    )
+    .join("\n");
+}
+
 function parseErrorJson(text: string): ErrorJson | undefined {
   const [frame, ...others] = findExternalContentFrames(text);
   const framed = frame && others.length === 0 && frame.start === 0 && frame.end === text.length;
@@ -194,9 +214,11 @@ function shortenErrorJson(
   options: { whole: boolean; note: string; maxChars: number },
 ): string {
   const { note, maxChars } = options;
+  const rebuild = (shown: string) =>
+    `${prefix}${suffix ? sanitizeExternalContentText(shown) : shown}${suffix}`;
   if (options.whole) {
     return isOversizedToolErrorText(text, maxChars)
-      ? `${prefix}${shortenJsonText(body, note, maxChars - encodedLength(prefix + suffix))}${suffix}`
+      ? rebuild(shortenJsonText(body, note, maxChars - encodedLength(prefix + suffix)))
       : text;
   }
   const encoded = JSON.stringify(readErrorFields(value));
@@ -209,7 +231,7 @@ function shortenErrorJson(
     shown = JSON.stringify({ error: reason });
   }
   const { error: _error, message: _message, ...rest } = isRecord(value) ? value : {};
-  return `${prefix}${JSON.stringify({ ...rest, ...JSON.parse(shown) })}${suffix}`;
+  return rebuild(JSON.stringify({ ...rest, ...JSON.parse(shown) }));
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };
