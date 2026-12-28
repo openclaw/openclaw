@@ -18,6 +18,7 @@ import {
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
 import { runMemoryStatus } from "./manager-cpu-worker-runtime.js";
 import { captureMemoryDatabaseWriteOptions } from "./manager-database-admission.js";
@@ -52,26 +53,6 @@ import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
 
 const log = createSubsystemLogger("memory");
 const MEMORY_WATCHER_READY_TIMEOUT_MS = 5_000;
-
-async function waitForMemoryWatcherReady(
-  ready: Promise<void>,
-  timeoutMs: number,
-): Promise<boolean> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      ready.then(() => true),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
-    }
-  }
-}
 
 export class MemoryIndexManager extends MemorySearchOrchestration implements MemorySearchManager {
   private readonly managerRegistry: MemoryManagerRegistry<MemoryIndexManager>;
@@ -204,12 +185,13 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                if (
-                  !(await waitForMemoryWatcherReady(
-                    manager.memoryWatcherReady,
-                    MEMORY_WATCHER_READY_TIMEOUT_MS,
-                  ))
-                ) {
+                const watcherReady = await raceWithTimeout(
+                  manager.memoryWatcherReady,
+                  MEMORY_WATCHER_READY_TIMEOUT_MS,
+                  () => "timeout" as const,
+                  { ref: false },
+                );
+                if (watcherReady === "timeout") {
                   manager.markMemoryWatcherStartupDelayed(MEMORY_WATCHER_READY_TIMEOUT_MS);
                 }
                 params.signal?.throwIfAborted();
