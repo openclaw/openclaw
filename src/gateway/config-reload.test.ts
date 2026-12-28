@@ -2215,14 +2215,21 @@ describe("startGatewayConfigReloader", () => {
     const first: OpenClawConfig = {
       gateway: { nodes: { ssh: { Lab: { ...destination, password: "fixture-value" } } } },
     };
+    const initialConfig: OpenClawConfig = {
+      gateway: {
+        nodes: {
+          ssh: { Lab: { ...destination, host: "previous.example", password: "fixture-value" } },
+        },
+      },
+    };
     const next: OpenClawConfig = { ...first, logging: { level: "debug" } };
     const harness = createReloaderHarness(async () => snapshotOf(next, "second"), {
-      initialConfig: {},
+      initialConfig,
     });
     try {
       await harness.reloader.ready;
       const application = createRuntimeConfigWriteApplication();
-      application.recordConfigChange({}, first);
+      application.recordConfigChange(initialConfig, first);
       harness.emitWrite(
         attachRuntimeConfigWriteApplication(
           {

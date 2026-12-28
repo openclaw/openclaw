@@ -135,6 +135,18 @@ export function candidateApplications(candidate: GatewayConfigReloadCandidate | 
   );
 }
 
+export function candidateVerifiedSshDestinations(
+  candidate: GatewayConfigReloadCandidate | null,
+): VerifiedSshDestinations {
+  const direct =
+    candidate?.origin === "write" ? candidate.runtimeRefresh?.verifiedSshDestinations : undefined;
+  return new Map(
+    [direct, ...(candidate?.carriedSshWrites ?? [])]
+      .toReversed()
+      .flatMap((write) => (write ? Array.from(write) : [])),
+  );
+}
+
 export function runWithCandidateWaitingRoots<T>(
   run: () => Promise<T>,
   candidate?: GatewayConfigReloadCandidate | null,

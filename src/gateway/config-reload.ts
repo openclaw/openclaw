@@ -42,6 +42,7 @@ import { diffConfigPaths } from "./config-diff.js";
 import {
   GatewayConfigImmediateUpdateError,
   candidateApplications,
+  candidateVerifiedSshDestinations,
   createObservedCandidate,
   formatConfigReloadFailure,
   isConfigReloadSuperseded,
@@ -320,10 +321,7 @@ export function startGatewayConfigReloader(
           : sourceSnapshot.sourceConfig,
         effective: sourceSnapshot.sourceConfig,
         external: true,
-        verified:
-          candidate?.origin === "write"
-            ? candidate.runtimeRefresh?.verifiedSshDestinations
-            : undefined,
+        verified: candidateVerifiedSshDestinations(candidate),
       });
       if (moved !== undefined) {
         throw new Error(movedSshCredentialMessage(moved));
