@@ -1,6 +1,26 @@
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
+import { copyReplyPayloadMetadata, getReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+
+export function reconcileReplyVoiceMedia(payload: ReplyPayload): ReplyPayload {
+  if (payload.audioAsVoice !== true) {
+    return payload;
+  }
+  const metadata = getReplyPayloadMetadata(payload);
+  const voiceUrls = metadata?.toolVoiceMediaUrls;
+  const hasVoice = (url: string) =>
+    !voiceUrls?.length ||
+    voiceUrls.includes(url) ||
+    metadata?.replyMediaSourceUrls
+      ?.get(normalizeMediaReferenceForComparison(url))
+      ?.some((source) => voiceUrls.includes(source));
+  if ((payload.mediaUrl && hasVoice(payload.mediaUrl)) || payload.mediaUrls?.some(hasVoice)) {
+    return payload;
+  }
+  return copyReplyPayloadMetadata(payload, { ...payload, audioAsVoice: undefined });
+}
 
 export async function normalizeSentMediaUrlsForDedupe(params: {
   sentMediaUrls: string[];

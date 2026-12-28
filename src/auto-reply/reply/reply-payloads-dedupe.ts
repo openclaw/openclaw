@@ -36,6 +36,7 @@ import {
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { normalizeReplyPayload } from "./normalize-reply.js";
+import { reconcileReplyVoiceMedia } from "./reply-media-dedupe.js";
 
 type MessagingToolDedupeRouteParams = {
   config?: OpenClawConfig;
@@ -120,8 +121,7 @@ export function filterMessagingToolMediaDuplicates(params: {
     }
     const mediaUrl = payload.mediaUrl;
     const mediaUrls = payload.mediaUrls;
-    const metadata = getReplyPayloadMetadata(payload);
-    const sources = metadata?.replyMediaSourceUrls;
+    const sources = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
     const wasSent = (url: string): boolean => {
       const reference = normalizeMediaReferenceForComparison(url);
       return (
@@ -146,17 +146,6 @@ export function filterMessagingToolMediaDuplicates(params: {
           ...new Set([...(nextMediaUrls ?? []), ...(nextMediaUrl ? [nextMediaUrl] : [])]),
         ]).map(({ attachment }) => attachment)
       : undefined;
-    // Tool-derived voice delivery belongs to the surviving files. An
-    // assistant's own voice directive has no tool URL restriction.
-    const voiceUrls = metadata?.toolVoiceMediaUrls;
-    const hasVoice = (url: string) =>
-      voiceUrls?.includes(url) ||
-      sources
-        ?.get(normalizeMediaReferenceForComparison(url))
-        ?.some((source) => voiceUrls?.includes(source));
-    const keepVoice = voiceUrls?.length
-      ? (nextMediaUrl && hasVoice(nextMediaUrl)) || nextMediaUrls?.some(hasVoice)
-      : nextMediaUrl || nextMediaUrls?.length;
     const nextPayload = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrl: nextMediaUrl,
@@ -168,10 +157,9 @@ export function filterMessagingToolMediaDuplicates(params: {
               : undefined,
           }
         : {}),
-      ...(payload.audioAsVoice === true && !keepVoice ? { audioAsVoice: undefined } : {}),
     });
     nextPayloads ??= payloads.slice(0, index);
-    nextPayloads.push(nextPayload);
+    nextPayloads.push(reconcileReplyVoiceMedia(nextPayload));
   }
 
   return nextPayloads ?? payloads;
