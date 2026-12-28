@@ -142,7 +142,12 @@ async function run() {
   }
 }
 
-run().catch((error) => {
+try {
+  await run();
+} catch (error) {
   console.error(error);
   process.exitCode ||= 1;
-});
+}
+if (process.exitCode) {
+  console.error(`[dispatcher-retention-gateway] FAILED (exit ${process.exitCode})`);
+}
