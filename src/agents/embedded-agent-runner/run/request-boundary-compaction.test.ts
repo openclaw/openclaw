@@ -798,6 +798,7 @@ describe("history guard compaction at the request boundary", () => {
       const f = await run(history);
       for (let turn = 0; turn < 20; turn++) {
         await appendTurn(history, index++);
+        f.session.agent.state.messages = history.buildSessionContext().messages;
         try {
           await f.prepareRequest(100);
         } catch (error) {
@@ -809,7 +810,9 @@ describe("history guard compaction at the request boundary", () => {
       expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
       expect(requests).toHaveLength(slice + 1);
       for (let marker = firstMarker; marker < index; marker++) {
-        expect(JSON.stringify(requests[slice])).toContain(`rolling history marker ${marker}`);
+        expect(JSON.stringify(requests[slice]!.messages.slice(0, -1))).toContain(
+          `"rolling history marker ${marker}"`,
+        );
       }
       history = await open(scope);
       expect(
