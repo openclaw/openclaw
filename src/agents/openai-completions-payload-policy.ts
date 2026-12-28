@@ -129,6 +129,13 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
+    // A configured clear may require provider defaults before the hook runs.
+    // Keep its template local to this request, including on a replacement.
+    const clearBody = extraBody?.reasoning_effort === null ? { ...extraBody } : undefined;
+    const template = asOptionalRecord(clearBody?.chat_template_kwargs);
+    if (clearBody && template && isPlainData(template)) {
+      clearBody.chat_template_kwargs = structuredClone(template);
+    }
     const applyConfig = (payload: Record<string, unknown>) => {
       if (configuredChatTemplateKwargs) {
         const existing = payload.chat_template_kwargs;
@@ -146,7 +153,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
             `extra_body overrides framework-managed request keys: ${clobberedManagedKeys.join(", ")}`,
           );
         }
-        Object.assign(payload, extraBody);
+        Object.assign(payload, clearBody ?? extraBody);
         if (
           Object.hasOwn(extraBody, "tool_choice") &&
           (!payload.tools || (Array.isArray(payload.tools) && payload.tools.length === 0))
@@ -165,8 +172,8 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       options,
       applyConfig,
       undefined,
-      extraBody?.reasoning_effort === null
-        ? { [observePayloadCopies]: trackEffortCopies }
+      clearBody
+        ? { [observePayloadCopies]: { body: clearBody, track: trackEffortCopies } }
         : undefined,
     );
   };

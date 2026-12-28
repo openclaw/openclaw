@@ -319,6 +319,64 @@ const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
 it.each([
+  ["off", clearEffort, false],
+  ["high", clearEffort, true],
+  ["off", templateWithClear, false],
+  ["high", templateWithClear, true],
+  ["high", { ...templateOff, ...clearEffort }, false],
+] as const)(
+  "keeps an in-place Qwen switch deletion at %s with %j",
+  async (level, body, expected) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id: "qwen4-max",
+      provider: "qwen",
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: binaryTemplate,
+    });
+    const extraParams = { extra_body: structuredClone(body) };
+    const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      extraParams,
+      streamFn: createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const completion = captureCompletion(model, level);
+    const removed = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+      const template = input.chat_template_kwargs;
+      assert(template && typeof template === "object");
+      expect(template).toHaveProperty("enable_thinking", expected);
+      Reflect.deleteProperty(template, "enable_thinking");
+      return input;
+    });
+    expect(removed).toHaveProperty("reasoning_effort", null);
+    expect(removed).not.toHaveProperty("chat_template_kwargs.enable_thinking");
+    if (body === templateWithClear) {
+      const edited = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const template = input.chat_template_kwargs;
+        assert(template && typeof template === "object");
+        Object.assign(template, { language: "fr" });
+        return { ...input, chat_template_kwargs: {} };
+      });
+      expect(edited).toHaveProperty("chat_template_kwargs.language", "fr");
+      expect(await completion.send(stream)).toHaveProperty("chat_template_kwargs.language", "en");
+    }
+    expect(extraParams.extra_body).toEqual(body);
+    expect(await completion.send(stream)).toHaveProperty(
+      "chat_template_kwargs.enable_thinking",
+      expected,
+    );
+  },
+);
+
+it.each([
   ["deepseek", "deepseek-v4-pro", "high", undefined, "enabled"],
   ["deepseek", "deepseek-v4-pro", "off", undefined, "disabled"],
   ["deepseek", "deepseek-v4-pro", "off", "enabled", "disabled"],

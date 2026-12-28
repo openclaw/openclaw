@@ -29,16 +29,25 @@ export const observePayloadCopies = Symbol("observePayloadCopies");
 
 type CopyPolicy = {
   preserveCopiedClear?: boolean;
+  onConfiguredClear?: (payload: Record<string, unknown>) => void;
   normalizeReplay?: (payload: Record<string, unknown>) => void;
-  [observePayloadCopies]?: () => {
-    copies: WeakMap<object, object>;
-    issued(input: Record<string, unknown>): void;
-    replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
+  [observePayloadCopies]?: {
+    body: Record<string, unknown>;
+    track: () => {
+      copies: WeakMap<object, object>;
+      issued(input: Record<string, unknown>): void;
+      replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
+    };
   };
 };
 
+type ConfiguredClear = {
+  copies?: WeakMap<object, object>;
+  body: Record<string, unknown>;
+};
+
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [copiedEffortClears]?: WeakMap<object, object>;
+  [copiedEffortClears]?: ConfiguredClear;
 };
 
 export function streamWithPayloadPatch(
@@ -53,10 +62,17 @@ export function streamWithPayloadPatch(
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
   const observe = copyPolicy?.[observePayloadCopies];
-  const observer = observe && hasMutableModelPayloadHook(originalOnPayload) ? observe() : undefined;
+  const observer =
+    observe && hasMutableModelPayloadHook(originalOnPayload) ? observe.track() : undefined;
+  const incoming = patchOptions?.[copiedEffortClears];
+  // The inner provider prepares the request-local body once. Reapplying the
+  // configuration to a replacement must reuse edits made on the original.
+  if (incoming) {
+    copyPolicy?.onConfiguredClear?.(incoming.body);
+  }
   return underlying(model, context, {
     ...options,
-    ...(observer && { [copiedEffortClears]: observer.copies }),
+    ...(observe && { [copiedEffortClears]: { body: observe.body, copies: observer?.copies } }),
     onPayload: markModelPayloadObserver(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
@@ -70,7 +86,7 @@ export function streamWithPayloadPatch(
             if (
               copyPolicy?.preserveCopiedClear &&
               edited &&
-              patchOptions?.[copiedEffortClears]?.get(edited) === replacement
+              incoming?.copies?.get(edited) === replacement
             ) {
               copyPolicy.normalizeReplay?.(replacement);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
