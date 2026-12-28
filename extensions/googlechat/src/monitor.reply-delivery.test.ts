@@ -219,8 +219,8 @@ describe("Google Chat reply delivery", () => {
   });
 
   it.each([
-    { mediaUrl: "/tmp/reply.png" },
-    { text: "<div></div>" },
+    { mediaUrl: "/tmp/reply.png", replyToId: ROOT },
+    { text: "<div></div>", replyToId: ROOT },
   ])("defers durable admission for undeliverable threaded replies: %j", async (payload) => {
     await harness.process(
       { account: noTypingAccount, runtime: createRuntimeSpies(), core, config: {} },

@@ -14,6 +14,7 @@ import {
   googlechatSecurityAdapter,
   googlechatThreadingAdapter,
 } from "./channel.adapters.js";
+import { googlechatPlugin } from "./channel.js";
 import { normalizeGoogleChatTarget } from "./targets.js";
 
 const sendGoogleChatMessageMock = vi.hoisted(() => vi.fn());
@@ -175,13 +176,16 @@ describe("googlechatPlugin outbound", () => {
       replyToId: "spaces/AAA/threads/requested",
     });
     expect(replyResult).toMatchObject({ meta: { adoptedThreadId: "spaces/AAA/threads/fallback" } });
+    const adoptTargetFromDelivery = googlechatPlugin.outbound?.adoptTargetFromDelivery;
+    expect(adoptTargetFromDelivery).toBeDefined();
     expect(
-      googlechatOutboundAdapter.adoptTargetFromDelivery({
+      adoptTargetFromDelivery?.({
+        cfg,
         target: { channel: "googlechat", to: "spaces/AAA" },
         result: {
           channel: "googlechat",
-          messageId: "spaces/AAA/messages/msg-1",
-          meta: { adoptedThreadId: "spaces/AAA/threads/fallback" },
+          messageId: replyResult.messageId,
+          meta: replyResult.meta,
         },
       }),
     ).toEqual({ threadId: "spaces/AAA/threads/fallback" });
@@ -194,11 +198,13 @@ describe("googlechatPlugin outbound", () => {
     });
     expect(topLevelResult).not.toHaveProperty("meta.adoptedThreadId");
     expect(
-      googlechatOutboundAdapter.adoptTargetFromDelivery({
+      adoptTargetFromDelivery?.({
+        cfg,
         target: { channel: "googlechat", to: "spaces/AAA" },
         result: {
           channel: "googlechat",
-          messageId: "spaces/AAA/messages/msg-1",
+          messageId: topLevelResult.messageId,
+          meta: topLevelResult.meta,
         },
       }),
     ).toBeNull();

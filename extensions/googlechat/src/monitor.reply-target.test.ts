@@ -244,7 +244,7 @@ describe("Google Chat automatic reply target reconciliation", () => {
         const payload = Object.freeze({ text: "reply", replyToId: SOURCE });
         expect(delivery.durable(payload, { kind: "final" })).toEqual(
           thread
-            ? { to: SPACE, replyToId: thread, threadId: thread }
+            ? { to: SPACE, replyToId: thread, threadId: undefined }
             : { to: SPACE, replyToId: null },
         );
         await delivery.deliver(payload);

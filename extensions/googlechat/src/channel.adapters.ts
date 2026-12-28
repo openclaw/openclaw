@@ -176,11 +176,11 @@ export const googlechatPairingTextAdapter = {
 };
 
 export const googlechatOutboundAdapter = {
-  adoptTargetFromDelivery: ({ result }: { result: { meta?: Record<string, unknown> } }) => {
-    const adopted = normalizeOptionalStringifiedId(result.meta?.adoptedThreadId);
-    return adopted ? { threadId: adopted } : null;
-  },
   base: {
+    adoptTargetFromDelivery: ({ result }: { result: { meta?: Record<string, unknown> } }) => {
+      const adopted = normalizeOptionalStringifiedId(result.meta?.adoptedThreadId);
+      return adopted ? { threadId: adopted } : null;
+    },
     deliveryMode: "direct" as const,
     chunker: formatGoogleChatTextChunks,
     chunkerMode: "markdown" as const,
