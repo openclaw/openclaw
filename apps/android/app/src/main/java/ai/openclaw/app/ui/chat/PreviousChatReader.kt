@@ -8,22 +8,31 @@ internal class PreviousChatReader private constructor(
   val state: ChatReaderState,
   private val openResults: Int,
 ) {
+  fun matches(owner: ChatComposerOwner): Boolean =
+    owner.gatewayStableId != null && owner.routingVerified && '|' !in owner.agentId && '|' !in owner.sessionKey &&
+      listOf(owner.gatewayStableId, owner.agentId, owner.sessionKey).joinToString("|") == state.ownerSessionKey
+
   fun forOwner(owner: ChatComposerOwner): PreviousChatReader? {
-    val gateway = owner.gatewayStableId ?: return null
-    if (!owner.routingVerified || '|' in owner.agentId || '|' in owner.sessionKey) return null
-    val parts = listOf(gateway, owner.agentId, owner.sessionKey)
-    if (parts.joinToString("|") != state.ownerSessionKey) return null
+    if (!matches(owner)) return null
+    val parts = listOf(checkNotNull(owner.gatewayStableId), owner.agentId, owner.sessionKey)
     return PreviousChatReader(state.copy(ownerSessionKey = chatReaderOwnerKey(parts)), openResults)
+  }
+
+  fun pendingResults(
+    group: ChatTimelineItem.ToolActivity,
+    limit: Int,
+  ): List<ChatTimelineTool> {
+    if (openResults == 0 || chatTimelineItemKey(group) != state.readingItemKey) return emptyList()
+    val visible = group.tools.take(limit).filter { completedToolKind(it.activity.name) != CompletedToolKind.Progress }
+    return visible.takeIf { it.size == openResults && it.all { entry -> completedToolResultPresentation(entry.activity).expandable } }.orEmpty()
   }
 
   fun restoreResults(
     group: ChatTimelineItem.ToolActivity,
     disclosure: ChatToolDisclosure,
   ) {
-    if (openResults == 0 || disclosure.openResults.isNotEmpty() || chatTimelineItemKey(group) != state.readingItemKey) return
-    val visible = group.tools.take(disclosure.limit).filter { completedToolKind(it.activity.name) != CompletedToolKind.Progress }
-    if (openResults != visible.size || visible.any { !completedToolResultPresentation(it.activity).expandable }) return
-    for (entry in visible) disclosure.toggle(group.resultKey(entry))
+    if (disclosure.openResults.isNotEmpty()) return
+    for (entry in pendingResults(group, disclosure.limit)) disclosure.toggle(group.resultKey(entry))
   }
 
   companion object {

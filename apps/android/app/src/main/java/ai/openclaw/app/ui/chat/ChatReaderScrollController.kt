@@ -362,8 +362,12 @@ internal fun rememberChatReaderScrollController(
   val readingIndex = if (restoring) remember(timeline, readerState, olderComplete) { timeline.readingIndex(readerState, olderComplete) } else -1
   val reopenTools =
     (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
-      val limit = group.restoredToolLimit(readerState.readingToolLimit, readerState.readingToolBoundary)
-      if (limit > 0 && expandedTools[group] == null) group to limit else null
+      val disclosure = expandedTools[group]
+      val limit = disclosure?.limit ?: group.restoredToolLimit(readerState.readingToolLimit, readerState.readingToolBoundary)
+      val pending =
+        previousReader != null && readerState === previousReader.state && disclosure?.openResults?.isEmpty() == true &&
+          previousReader.pendingResults(group, limit).isNotEmpty()
+      if (limit > 0 && (disclosure == null || pending)) group to limit else null
     }
   LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, canLoadOlder, olderComplete, olderRestoreFailed, reopenTools) {
     if (historyFromCache) {
@@ -385,7 +389,7 @@ internal fun rememberChatReaderScrollController(
     if (timeline.items.isEmpty() && onRestoreOlderHistory == null) return@LaunchedEffect
     if (reopenTools != null) {
       val (group, limit) = reopenTools
-      expandedTools[group] = limit
+      if (expandedTools[group] == null) expandedTools[group] = limit
       if (previousReader != null && readerState === previousReader.state) previousReader.restoreResults(group, checkNotNull(expandedTools[group]))
       return@LaunchedEffect
     }

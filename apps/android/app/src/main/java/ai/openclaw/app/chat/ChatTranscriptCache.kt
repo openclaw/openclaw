@@ -78,6 +78,8 @@ interface ChatTranscriptCache {
     agentId: String,
   ): List<ChatSessionEntry>
 
+  suspend fun loadSessionOwners(gatewayId: String): List<ChatSessionEntry> = emptyList()
+
   suspend fun loadTranscript(
     gatewayId: String,
     agentId: String,
@@ -148,6 +150,11 @@ internal data class CachedGatewayOwnerEntity(
   val agentId: String,
 )
 
+internal data class CachedSessionOwner(
+  val agentId: String,
+  val sessionKey: String,
+)
+
 @Dao
 internal interface ChatCacheDao {
   @Query("SELECT agentId FROM cached_gateway_owners WHERE gatewayId = :gatewayId")
@@ -158,6 +165,9 @@ internal interface ChatCacheDao {
 
   @Query("DELETE FROM cached_gateway_owners WHERE gatewayId = :gatewayId")
   suspend fun deleteGatewayOwner(gatewayId: String)
+
+  @Query("SELECT agentId, sessionKey FROM cached_sessions WHERE gatewayId = :gatewayId")
+  suspend fun sessionOwners(gatewayId: String): List<CachedSessionOwner>
 
   @Query("SELECT * FROM cached_sessions WHERE gatewayId = :gatewayId AND agentId = :agentId ORDER BY rowOrder ASC")
   suspend fun sessions(
@@ -299,6 +309,13 @@ class RoomChatTranscriptCache internal constructor(
     val gateway = scopedCacheId(gatewayId) ?: return
     val agent = scopedCacheId(agentId) ?: return
     database.dao().upsertGatewayOwner(CachedGatewayOwnerEntity(gatewayId = gateway, agentId = agent))
+  }
+
+  override suspend fun loadSessionOwners(gatewayId: String): List<ChatSessionEntry> {
+    val gateway = scopedCacheId(gatewayId) ?: return emptyList()
+    return openDatabase().dao().sessionOwners(gateway).map { row ->
+      ChatSessionEntry(key = row.sessionKey, updatedAtMs = null, ownerAgentId = row.agentId)
+    }
   }
 
   override suspend fun loadSessions(

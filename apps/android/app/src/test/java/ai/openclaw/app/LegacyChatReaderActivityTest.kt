@@ -56,31 +56,87 @@ class LegacyChatReaderActivityTest {
   private val session = "gateway|scout|agent:scout:reading"
   private lateinit var reader: ChatReaderScrollController
 
+  private fun oldToolGroup(vararg open: Boolean): PreviousChatReader {
+    val fields = listOf(true, session, true, "", true, false, "", false, "", false, "", "tools:reports", 23)
+    val flags =
+      buildMap {
+        put("group", listOf(mutableStateOf(true), mutableStateOf(false)))
+        open.forEachIndexed { i, value -> put("result-$i", listOf(mutableStateOf(value))) }
+      }
+    val saved =
+      mapOf(
+        "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
+        "reader" to listOf(mutableStateOf(fields)),
+        "visible" to listOf(mapOf("tools:reports" to flags)),
+      )
+    return checkNotNull(PreviousChatReader.read(SaveableStateRegistry(saved) { true }))
+  }
+
+  @Test
+  fun previousResultsReopenWhenLiveHistoryCompletesTheCachedGroup() {
+    val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
+    val previous = checkNotNull(oldToolGroup(true, true).forOwner(owner))
+    val tools =
+      listOf("first", "second").map { id ->
+        ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(id, "read", "report", "done", false))
+      }
+
+    fun history(count: Int) =
+      prepareChatHistory(
+        listOf(
+          ChatMessage(id = "prompt", role = "user", content = listOf(ChatMessageContent(text = "Read reports")), timestampMs = 4L, idempotencyKey = "reports"),
+          ChatMessage(id = "source", role = "assistant", content = tools.take(count), timestampMs = 5L),
+        ),
+        owner.sessionKey,
+        "main",
+      ).buildTimeline(0, emptyList(), null)
+    var cached by mutableStateOf(true)
+    val partial = history(1)
+    val full = history(2)
+    val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      activity.get().setContent {
+        val timeline = if (cached) partial else full
+        reader =
+          rememberChatReaderScrollController(
+            session,
+            timeline,
+            historyLoading = false,
+            historyFromCache = cached,
+            ownerKey = checkNotNull(previous.state.ownerSessionKey),
+            previousReader = previous,
+          )
+        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+          items(timeline.items, key = ::chatTimelineItemKey) { item ->
+            BasicText(chatTimelineItemKey(item), modifier = Modifier.height(450.dp))
+          }
+        }
+      }
+      advanceFrames()
+      val first = partial.items.first() as ChatTimelineItem.ToolActivity
+      assertEquals(previous.state.readingItemKey, chatTimelineItemKey(first))
+      assertEquals(emptySet<Pair<String, String?>>(), checkNotNull(reader.expandedTools[first]).openResults)
+      cached = false
+      advanceFrames()
+      val both = full.items.first() as ChatTimelineItem.ToolActivity
+      assertEquals(previous.state.readingItemKey, chatTimelineItemKey(both))
+      assertEquals(setOf("first" to "first", "second" to "second"), checkNotNull(reader.expandedTools[both]).openResults)
+      assertEquals(23, reader.listState.firstVisibleItemScrollOffset)
+    } finally {
+      activity.pause().stop().destroy()
+    }
+  }
+
   @Test
   fun anOldGroupReopensOnlyTheResultsItCanIdentify() {
-    fun read(vararg open: Boolean): PreviousChatReader {
-      val fields = listOf(true, session, true, "", true, false, "", false, "", false, "", "tools:reports", 23)
-      val flags =
-        buildMap {
-          put("group", listOf(mutableStateOf(true), mutableStateOf(false)))
-          open.forEachIndexed { i, value -> put("result-$i", listOf(mutableStateOf(value))) }
-        }
-      val saved =
-        mapOf(
-          "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
-          "reader" to listOf(mutableStateOf(fields)),
-          "visible" to listOf(mapOf("tools:reports" to flags)),
-        )
-      return checkNotNull(PreviousChatReader.read(SaveableStateRegistry(saved) { true }))
-    }
     val calls = listOf("first", "second").map { ChatTimelineTool(it, ChatToolActivity(it, "read", "report", "done", false)) }
     val group = ChatTimelineItem.ToolActivity("reports", calls)
     val disclosure = ChatToolDisclosure(null, null, 20, null)
-    val partial = read(true, false)
+    val partial = oldToolGroup(true, false)
     assertEquals(20, partial.state.readingToolLimit)
     partial.restoreResults(group, disclosure)
     assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)
-    val open = read(true)
+    val open = oldToolGroup(true)
     open.restoreResults(group, disclosure)
     open.restoreResults(group.copy(key = "other", disclosureKey = "other", tools = calls.take(1)), disclosure)
     assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)

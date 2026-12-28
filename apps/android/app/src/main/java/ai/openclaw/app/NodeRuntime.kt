@@ -5897,6 +5897,17 @@ class NodeRuntime internal constructor(
     }
   }
 
+  internal suspend fun cachedChatOwners(gateway: String): List<ChatComposerOwner> {
+    val scope = chatCacheScope()?.takeIf { it.gatewayId == gateway } ?: return emptyList()
+    val sessions = chatTranscriptCache.loadSessionOwners(gateway)
+    if (scope != chatCacheScope()) return emptyList()
+    return sessions.mapNotNull { session ->
+      val agent = session.ownerAgentId ?: return@mapNotNull null
+      if (resolveAgentIdFromMainSessionKey(session.key)?.let { it != agent } == true) return@mapNotNull null
+      ChatComposerOwner(gateway, agent, session.key)
+    }
+  }
+
   fun restoreChatSession(
     gatewayStableId: String,
     sessionKey: String,

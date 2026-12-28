@@ -1,6 +1,8 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.chat.PreviousChatReader
@@ -17,6 +19,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
@@ -195,13 +198,7 @@ class MainActivityLifecycleTest {
     val runtime = app.ensureRuntime()
     val session = runtime.mainSessionKey.value
     val owner = ChatComposerOwner(gateway, "main", session)
-    val previous = listOf(true, "$gateway|main|$session", true, "", true, false, "", false, "", false, "", "message:row-20", 23)
-    val values =
-      mapOf(
-        "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
-        "reader" to listOf(mutableStateOf(previous)),
-      )
-    val saved = checkNotNull(PreviousChatReader.read(SaveableStateRegistry(values) { true }))
+    val saved = previousReader("$gateway|main|$session")
     val model = MainViewModel(app, app.prefs, SavedStateHandle())
     val models = ViewModelStore().apply { put("previous", model) }
     try {
@@ -228,6 +225,90 @@ class MainActivityLifecycleTest {
       closeNodeRuntimeTestFixture(runtime)
       bindNodeRuntimeTestFixture(app, null)
     }
+  }
+
+  @Test
+  @Config(shadows = [StartupApplication::class])
+  fun previousReaderUsesTheCachedConversationAndItsAgentInsteadOfMain() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val gateway = "manual|harbor.example.test|443"
+    val session = "agent:scout:dashboard:reef"
+    val owner = ChatComposerOwner(gateway, "scout", session)
+    app.prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway, GatewayRegistryEntryKind.MANUAL, "Harbor"))
+    app.prefs.gatewayRegistry.setActive(gateway)
+    app.prefs.gatewayRegistry.setConnectionEnabled(gateway, false)
+    app.prefs.setOnboardingCompleted(true)
+    AndroidClientDatabases.inMemory(app).use { databases ->
+      val cache = databases.transcriptCache()
+      runBlocking {
+        cache.saveLastDefaultAgentId(gateway, "main")
+        cache.saveSessions(gateway, "main", listOf(ChatSessionEntry("agent:main:dashboard:reef", 100L)))
+        cache.saveSessions(gateway, "scout", listOf(ChatSessionEntry(session, 50L)))
+      }
+      val runtime = NodeRuntime(app, app.prefs, cache)
+      bindNodeRuntimeTestFixture(app, runtime)
+      val model = MainViewModel(app, app.prefs, SavedStateHandle())
+      val models = ViewModelStore().apply { put("cached", model) }
+      try {
+        val saved = previousReader("$gateway|scout|$session")
+        val restored = model.viewModelScope.launch { model.restorePreviousChatReader(saved) }
+        assertTrue(waitUntil { restored.isCompleted })
+        assertEquals(session, model.chatSessionKey.value)
+        assertEquals("scout", model.chatSessionOwnerAgentId.value)
+        assertEquals(HomeDestination.Chat, model.requestedHomeDestination.value)
+        assertEquals(23, checkNotNull(model.previousChatReaderFor(owner)).state.readingOffset)
+      } finally {
+        models.clear()
+        closeNodeRuntimeTestFixture(runtime)
+        bindNodeRuntimeTestFixture(app, null)
+      }
+    }
+  }
+
+  @Test
+  @Config(shadows = [StartupApplication::class])
+  fun notificationTakesPriorityBeforeLegacyReaderActivation() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val gateway = "retained-gateway"
+    app.prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway, GatewayRegistryEntryKind.DISCOVERED, "Harbor"))
+    app.prefs.gatewayRegistry.setActive(gateway)
+    app.prefs.setOnboardingCompleted(true)
+    val runtime = app.ensureRuntime()
+    val session = runtime.mainSessionKey.value
+    val model = MainViewModel(app, app.prefs, SavedStateHandle())
+    val models = ViewModelStore().apply { put("notification", model) }
+    try {
+      val router = MainActivityPendingIntentRouter()
+      val store = ConversationNotificationLaunchStore()
+      val target = ConversationNotificationTarget(gateway, "scout", "agent:scout:dashboard:harbor", "arrival")
+      router.setInitialIntent(Intent(Intent.ACTION_MAIN))
+      assertFalse(router.hasExplicitDestination)
+      router.onNewIntent(conversationNotificationMainIntent(app, store.put(target))) { error("not active") }
+      assertTrue(router.hasExplicitDestination)
+      val saved = previousReader("$gateway|main|$session")
+      val attempt = model.viewModelScope.launch { model.restorePreviousChatReader(saved) { router.hasExplicitDestination } }
+      assertTrue(waitUntil { attempt.isCompleted })
+      assertNull(model.requestedHomeDestination.value)
+      assertNull(model.previousChatReaderFor(ChatComposerOwner(gateway, "main", session)))
+      val routed = mutableListOf<ConversationNotificationTarget?>()
+      assertTrue(router.activate { routed.add(parseConversationNotificationLaunchIntent(it, store::take)) })
+      assertEquals(listOf(target), routed)
+      assertFalse(router.hasExplicitDestination)
+    } finally {
+      models.clear()
+      closeNodeRuntimeTestFixture(runtime)
+      bindNodeRuntimeTestFixture(app, null)
+    }
+  }
+
+  private fun previousReader(owner: String): PreviousChatReader {
+    val previous = listOf(true, owner, true, "", true, false, "", false, "", false, "", "message:row-20", 23)
+    val values =
+      mapOf(
+        "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
+        "reader" to listOf(mutableStateOf(previous)),
+      )
+    return checkNotNull(PreviousChatReader.read(SaveableStateRegistry(values) { true }))
   }
 
   @Implements(NodeApp::class, isInAndroidSdk = false)

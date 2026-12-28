@@ -88,7 +88,7 @@ class MainActivity : AppCompatActivity() {
         } else if (recreated && restoredSessionKey == null && registry != null) {
           PreviousChatReader.read(registry)?.let { previous ->
             restoringChat = true
-            readyViewModel.restorePreviousChatReader(previous)
+            readyViewModel.restorePreviousChatReader(previous) { pendingIntentRouter.hasExplicitDestination }
             restoringChat = false
           }
         }
@@ -281,6 +281,12 @@ internal class MainActivityPendingIntentRouter {
   private val pendingShareIntents = ArrayDeque<PendingLaunchIntent>()
   private var pendingNonShareIntent: PendingLaunchIntent? = null
   private var shareOverflowCount = 0
+
+  val hasExplicitDestination: Boolean
+    get() {
+      val intent = pendingNonShareIntent?.intent ?: return false
+      return intent.action == actionConsumeConversationNotification || parseHomeDestinationIntent(intent) != null || parseAssistantLaunchIntent(intent) != null
+    }
 
   fun setInitialIntent(intent: Intent?) {
     if (!activated && intent != null) store(intent = intent, initial = true)
