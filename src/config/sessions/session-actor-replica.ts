@@ -697,6 +697,16 @@ export function createSessionActorReplica(params: {
             : undefined,
         accountingSeed:
           previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
+        stalePostimage(state: SessionActorHotState): SessionActorHotState {
+          return previous?.version.postgresWriter !== undefined &&
+            previous.version.postgresWriter !== state.version.postgresWriter &&
+            previous.writeToken === state.writeToken &&
+            owned.snapshot === previous &&
+            accepts(previous, previousGeneration) &&
+            accepts(state, expectedGeneration)
+            ? previous
+            : state;
+        },
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {
           if (outcome.kind === "rolled-back") {
             const restored = previous !== undefined && install(previous, previousGeneration);
@@ -710,7 +720,9 @@ export function createSessionActorReplica(params: {
             return false;
           }
           if (outcome.kind === "stale-version") {
-            return install(outcome.postimage, expectedGeneration);
+            return outcome.postimage === previous
+              ? owned.snapshot === previous && accepts(previous, previousGeneration)
+              : install(outcome.postimage, expectedGeneration);
           }
           const installed = install(outcome.receipt.postimage, expectedGeneration);
           if (installed) {

@@ -437,11 +437,11 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const reducers = [{ kind: "activity" as const, updatedAt: Date.now() + 1 }];
     const expected = mode === "explicit" ? version : undefined;
     const patch = () => actor.patch({ ...cmd, reducers, expected }, authority);
+    const messageJson = JSON.stringify({ role: "user", content: "handoff", timestamp: 1 });
+    const input = { scope: a.scope, cwd: "/synthetic", messageJson };
+    const append = { kind: "message" as const, input };
     const write = async () => {
       using busy = await reserve(chat(), version.postgresWriter);
-      const messageJson = JSON.stringify({ role: "user", content: "handoff", timestamp: 1 });
-      const input = { scope: a.scope, cwd: "/synthetic", messageJson };
-      const append = { kind: "message" as const, input };
       const result = await inTime(actor.appendTranscriptEvent({ ...cmd, append }, authority));
       expect(result).toMatchObject({ kind: "committed" });
       const after = actor.snapshot(authority)!.version;
@@ -453,7 +453,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const result = mode === "append" ? await write() : await patch();
     expect(result).toMatchObject({ kind: "committed", receipt: { beforeVersion: version } });
     const retry = { ...cmd, commandId: randomUUID(), reducers, expected: version };
-    expect((await actor.patch(retry, authority)).kind).toBe("stale-version");
+    const committed = actor.snapshot(authority)!.version;
+    const stale = await actor.patch(retry, authority);
+    const snapshot = actor.snapshot(authority)!.version;
+    const next = await actor.appendTranscriptEvent(
+      { ...cmd, commandId: randomUUID(), append },
+      authority,
+    );
+    expect({ stale, snapshot, next }).toMatchObject({
+      stale: { kind: "stale-version", postimage: { version: committed } },
+      snapshot: committed,
+      next: { kind: "committed", receipt: { beforeVersion: committed } },
+    });
   });
   it("replies to Stop and saves C as killed while A and B are blocked", async () => {
     const runId = randomUUID();

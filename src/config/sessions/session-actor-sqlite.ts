@@ -491,6 +491,7 @@ export function createSqliteSessionActorExecutor(
             if (result.kind === "stale-version") {
               try {
                 authority.assertCurrent();
+                result = { ...result, postimage: pending.stalePostimage(result.postimage) };
                 authority.authorize("commit", result.postimage);
                 authority.assertCurrent();
                 params.assertAccepted();
