@@ -284,7 +284,7 @@ export function createChannelNotificationDestination(params: {
           await facts.publication(intent.recipient?.prepare)?.();
           const cfg = getRuntimeConfig();
           const snapshot = { cfg, sessions: facts.read(cfg) };
-          const path = resolveNotificationPath(intent, cfg);
+          const path = resolveNotificationPath(intent, cfg, snapshot);
           if (path === undefined) {
             return undefined;
           }

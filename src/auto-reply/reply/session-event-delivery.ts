@@ -181,11 +181,12 @@ export function createSessionEventReplyDelivery(params: {
       });
       state.delivered ||= result.delivered;
       if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
+        const deliveredRoute = result.deliveredRoute ?? route;
         state.deliveredRoutes.push({
-          channel: route.channel,
-          ...(route.to ? { to: route.to } : {}),
-          ...(route.accountId ? { accountId: route.accountId } : {}),
-          ...(route.threadId !== undefined ? { threadId: route.threadId } : {}),
+          channel: deliveredRoute.channel,
+          ...(deliveredRoute.to ? { to: deliveredRoute.to } : {}),
+          ...(deliveredRoute.accountId ? { accountId: deliveredRoute.accountId } : {}),
+          ...(deliveredRoute.threadId !== undefined ? { threadId: deliveredRoute.threadId } : {}),
         });
         params.onDelivered?.();
       }

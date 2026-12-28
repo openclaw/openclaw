@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import { setCanonicalUserPreferences } from "../../state/user-preferences.js";
+import {
+  getCanonicalUserPreferences,
+  setCanonicalUserPreferences,
+} from "../../state/user-preferences.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { pushHandlers } from "./push.js";
 import { pushSubscription } from "./push.test-support.js";
@@ -542,6 +545,86 @@ describe("bound Web Push handlers", () => {
       { userProfileId: "profile-owner" },
     );
     expectSuccess(deviceRespond, { scope: "device", preferences: devicePreferences });
+  });
+
+  it("preserves a saved scheduledTaskFinished opt-in when an older client updates account preferences", async () => {
+    vi.mocked(findBoundWebPushSubscriptionByEndpoint).mockResolvedValue(
+      boundSubscription("profile-owner"),
+    );
+    vi.mocked(getCanonicalUserPreferences).mockResolvedValueOnce({
+      profileId: "profile-owner",
+      entries: {
+        "notifications.web.v1": {
+          categories: {
+            approvalRequested: true,
+            agentFinished: false,
+            agentQuestion: false,
+            humanMentioned: false,
+            scheduledTaskFinished: true,
+            scheduledTaskFailed: false,
+            accountSecurity: true,
+          },
+          detailLevel: "private",
+          sessionScope: "involving-me",
+          quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+          agentIds: [],
+        },
+      },
+    });
+    const olderWrite = {
+      categories: {
+        approvalRequested: true,
+        agentFinished: true,
+        agentQuestion: false,
+        scheduledTaskFailed: false,
+      },
+      detailLevel: "identified",
+      quietHours: { enabled: false, startMinute: 1320, endMinute: 420, timeZone: "UTC" },
+      agentIds: [],
+    };
+    const preservedRespond = await boundRequest(
+      "push.web.preferences.set",
+      { scope: "user", preferences: olderWrite },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(preservedRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: true,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
+
+    const disableRespond = await boundRequest(
+      "push.web.preferences.set",
+      {
+        scope: "user",
+        preferences: {
+          ...olderWrite,
+          categories: { ...olderWrite.categories, scheduledTaskFinished: false },
+        },
+      },
+      { userProfileId: "profile-owner" },
+    );
+    expectSuccess(disableRespond, {
+      scope: "user",
+      preferences: {
+        ...olderWrite,
+        categories: {
+          ...olderWrite.categories,
+          humanMentioned: false,
+          scheduledTaskFinished: false,
+          accountSecurity: true,
+        },
+        sessionScope: "involving-me",
+      },
+    });
   });
 
   it("fails closed when the subscription binding changes during the update", async () => {

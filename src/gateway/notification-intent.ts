@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
@@ -25,11 +26,16 @@ import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
 import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
-import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import {
+  isNamedOperatorRoleEnforcementEnabled,
+  isOperatorRoleEnforcedFor,
+  operatorRoleSubject,
+} from "./operator-role-enforcement.js";
 import {
   authorizeCurrentOperatorRoleScopes,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRoleAgents,
+  resolveOperatorRolePolicy,
 } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
@@ -74,6 +80,10 @@ export type NotificationIntent = {
   labelsSession?: boolean;
   tag: string;
   path?: string;
+  resolvePath?: (
+    cfg: OpenClawConfig,
+    snapshot?: { sessions: ReadonlyMap<string, { target: SessionSharingTarget | null }> },
+  ) => string | undefined;
   agentId?: string;
   accountWide?: true;
   sessionKeys: readonly string[];
@@ -244,6 +254,61 @@ function sessionEventVisibility(params: {
   };
 }
 
+function canReceiveSessionlessCronCompletion(params: {
+  cfg: OpenClawConfig;
+  client: GatewayClient;
+  sessionAccess: NotificationRecipientAccess["sessionAccess"];
+  jobAgentId?: string;
+}): boolean {
+  const { cfg, client, sessionAccess, jobAgentId } = params;
+  const operatorActor = resolveGatewayOperatorRoleActor(client);
+  if (operatorActor?.kind === "operator" && authorizeCurrentOperatorRoleScopes(client, cfg)) {
+    return false;
+  }
+  if (
+    isGatewayAdmin(client) ||
+    client.internal?.openclawIdPrincipal?.kind === "owner" ||
+    client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID
+  ) {
+    return true;
+  }
+  const subject = operatorRoleSubject(client.preparedSessionProfile);
+  const roleEnforced =
+    isOperatorRoleEnforcedFor(cfg, subject) ||
+    subject.openclawIdMember ||
+    client.internal?.openclawIdPrincipal?.kind === "member";
+  const sharing = sessionAccess().sharing;
+  if (sharing.sessionCap === "none" || sharing.sessionCap === "invited") {
+    return false;
+  }
+  const rolePolicy = sharing.policy ?? resolveOperatorRolePolicy(client, cfg);
+  if (!roleEnforced && !rolePolicy && sharing.sessionCap === undefined) {
+    return true;
+  }
+  const identity = sharingIdentity(client, operatorActor);
+  if (!identity) {
+    return isSessionSharingOwnerEquivalent(client, operatorActor);
+  }
+  const effectiveSessionCap = sharing.sessionCap ?? rolePolicy?.sessions.others;
+  if (
+    effectiveSessionCap !== "view" &&
+    effectiveSessionCap !== "suggest" &&
+    effectiveSessionCap !== "write"
+  ) {
+    return false;
+  }
+  const allowedAgents =
+    rolePolicy && rolePolicy.agents !== "*"
+      ? rolePolicy.agents
+      : resolveOperatorRoleAgents(client, cfg);
+  if (!allowedAgents) {
+    return true;
+  }
+  const effectiveJobAgentId =
+    normalizeOptionalString(jobAgentId) ?? tryResolveAmbientOwnerAgentId(cfg);
+  return Boolean(effectiveJobAgentId && allowedAgents.includes(effectiveJobAgentId));
+}
+
 function cronRunCompletionVisibility(params: {
   event: string;
   payload?: unknown;
@@ -254,6 +319,7 @@ function cronRunCompletionVisibility(params: {
   jobId?: string;
   runSessionId?: string;
   retainedBaseSessionKey?: string;
+  jobDeleted?: boolean;
 }): NotificationIntent["canReceive"] {
   const {
     event,
@@ -265,45 +331,26 @@ function cronRunCompletionVisibility(params: {
     jobId,
     runSessionId,
     retainedBaseSessionKey,
+    jobDeleted,
   } = params;
   const owningSessionKeys = runSessionKey
     ? jobSessionKeys.filter((key) => key !== runSessionKey)
     : jobSessionKeys;
   return ({ cfg, client, sessionAccess }) => {
-    if (owningSessionKeys.length === 0 && !runSessionKey) {
-      if (!isNamedOperatorRoleEnforcementEnabled(cfg)) {
-        return true;
-      }
-      const operatorActor = resolveGatewayOperatorRoleActor(client);
-      if (operatorActor?.kind === "operator" && authorizeCurrentOperatorRoleScopes(client, cfg)) {
-        return false;
-      }
+    if ((owningSessionKeys.length === 0 || jobDeleted) && !runSessionKey) {
       if (
-        isGatewayAdmin(client) ||
-        client.internal?.openclawIdPrincipal?.kind === "owner" ||
-        client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID
-      ) {
-        return true;
-      }
-      const identity = sharingIdentity(client, operatorActor);
-      if (!identity) {
-        return isSessionSharingOwnerEquivalent(client, operatorActor);
-      }
-      const sharing = sessionAccess().sharing;
-      if (
-        sharing.sessionCap !== "view" &&
-        sharing.sessionCap !== "suggest" &&
-        sharing.sessionCap !== "write"
+        !canReceiveSessionlessCronCompletion({
+          cfg,
+          client,
+          sessionAccess,
+          jobAgentId,
+        })
       ) {
         return false;
       }
-      const allowedAgents = resolveOperatorRoleAgents(client, cfg);
-      if (!allowedAgents) {
+      if (owningSessionKeys.length === 0) {
         return true;
       }
-      const effectiveJobAgentId =
-        normalizeOptionalString(jobAgentId) ?? tryResolveAmbientOwnerAgentId(cfg);
-      return Boolean(effectiveJobAgentId && allowedAgents.includes(effectiveJobAgentId));
     }
     const prepared = sessionAccess();
     if (
@@ -482,6 +529,7 @@ export function resolveEventNotificationIntent(
     if (!hasDeliveredOutput) {
       return null;
     }
+    const jobDeleted = opts?.cronNotification?.jobDeleted === true;
     const meta = buildCronAutomationIntentBase({
       event,
       payload,
@@ -489,7 +537,7 @@ export function resolveEventNotificationIntent(
       outcome: "finished",
       agentId,
       sessionKeys,
-      jobDeleted: opts?.cronNotification?.jobDeleted === true,
+      jobDeleted,
     });
     const runTag = normalizeWebPushDisplayLabel(meta.runId);
     const runSessionKey = normalizeOptionalString(value.sessionKey);
@@ -511,13 +559,46 @@ export function resolveEventNotificationIntent(
       ),
     ];
     const replyOrigins = opts?.cronNotification?.replyOrigins;
+    const resolveDeletedRunPath =
+      jobDeleted && runSessionKey
+        ? (
+            cfg: OpenClawConfig,
+            snapshot?: { sessions: ReadonlyMap<string, { target: SessionSharingTarget | null }> },
+          ): string => {
+            let targetSessionKey = runSessionKey;
+            if (
+              snapshot &&
+              !snapshot.sessions.get(runSessionKey)?.target &&
+              retainedBaseSessionKey &&
+              meta.jobId &&
+              runSessionId
+            ) {
+              const base = snapshot.sessions.get(retainedBaseSessionKey)?.target;
+              if (
+                holdsRetainedCronRun(base?.entry, { jobId: meta.jobId, sessionId: runSessionId })
+              ) {
+                targetSessionKey = retainedBaseSessionKey;
+              }
+            }
+            const sessionPath = buildControlUiSessionPath({
+              namespace: "chat",
+              sessionKey: targetSessionKey,
+              fallbackAgentId: runAgentId,
+              mainKey: cfg.session?.mainKey,
+              exactKey: true,
+            });
+            return sessionPath ? sessionPath.slice(1) : "automations?activity";
+          }
+        : undefined;
+    const { path: basePath, ...baseWithoutPath } = meta.base;
     return {
       category: "scheduled-task-finished",
       tag: runTag
         ? `openclaw-cron-finished-${meta.jobTag}-${runTag}`
         : `openclaw-cron-finished-${meta.jobTag}`,
       urgency: "normal",
-      ...meta.base,
+      ...baseWithoutPath,
+      ...(resolveDeletedRunPath ? { resolvePath: resolveDeletedRunPath } : { path: basePath }),
       sessionKeys: preparedSessionKeys,
       canReceive: cronRunCompletionVisibility({
         event,
@@ -529,6 +610,7 @@ export function resolveEventNotificationIntent(
         jobId: meta.jobId,
         runSessionId,
         retainedBaseSessionKey,
+        jobDeleted,
       }),
       ...(replyOrigins?.length ? { replyOrigins } : {}),
     };

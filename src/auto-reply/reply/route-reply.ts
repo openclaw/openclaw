@@ -29,6 +29,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import type { SilentReplyConversationType } from "../../shared/silent-reply-policy.js";
+import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import {
@@ -96,6 +97,7 @@ type RouteReplyResult = {
   suppressed?: boolean;
   reason?: "channel_transform";
   messageId?: string;
+  deliveredRoute?: DeliveryContext;
   error?: string;
   cause?: unknown;
 };
@@ -450,7 +452,28 @@ async function routeReplyOperation(
     }
     const results = send.status === "sent" ? send.results : [];
     const delivery = summarizeVisibleRouteReplyDelivery(results);
-    return { ok: true, ...delivery };
+    const deliveredRoute: DeliveryContext | undefined =
+      send.status === "sent" && delivery.delivered
+        ? (() => {
+            const actualChannel =
+              send.deliveryIntent?.channel ??
+              results.find((entry) => entry.outcome !== "not_sent" && entry.channel)?.channel ??
+              channelId;
+            const actualTo = send.deliveryIntent?.to ?? to;
+            const actualAccountId = send.deliveryIntent?.accountId ?? accountId;
+            const receiptThreadId =
+              send.receipt?.threadId ??
+              send.receipt?.parts.toReversed().find((part) => part.threadId)?.threadId ??
+              (resolvedThreadId != null ? String(resolvedThreadId) : undefined);
+            return {
+              channel: actualChannel,
+              ...(actualTo ? { to: actualTo } : {}),
+              ...(actualAccountId ? { accountId: actualAccountId } : {}),
+              ...(receiptThreadId ? { threadId: receiptThreadId } : {}),
+            };
+          })()
+        : undefined;
+    return { ok: true, ...delivery, ...(deliveredRoute ? { deliveredRoute } : {}) };
   } catch (err) {
     const message = formatErrorMessage(err);
     return {

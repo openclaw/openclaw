@@ -21,6 +21,7 @@ import {
   type NotificationIntent,
 } from "./notification-intent.js";
 import { captureNotificationRunFacts } from "./notification-run-facts.js";
+import { setOpenClawIdMemberAccountLookup } from "./openclaw-id/tunnel-principal.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
 const mocks = vi.hoisted(() => ({
@@ -168,6 +169,42 @@ describe("notification intents", () => {
         cronNotification: { hasOutput: true, jobDeleted: true },
       },
     )!;
+    const deletedConversationRun = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "oneshot-conv",
+        runId: "run-conv",
+        sessionId: "sess-conv",
+        sessionKey: "agent:ops:shared-thread",
+        job: { name: "Shared One-Shot", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:shared-thread"],
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
+    const deletedIsolatedRun = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "briefing",
+        runId: "run-del-iso",
+        sessionId: "sess-del-1",
+        sessionKey: "agent:ops:cron:briefing:run:sess-del-1",
+        job: { name: "One-Shot Briefing", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:shared-thread"],
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
     const deletedFailure = resolveEventNotificationIntent(
       "cron",
       {
@@ -233,6 +270,25 @@ describe("notification intents", () => {
     expect(second.tag).toBe("openclaw-cron-finished-briefing-cron:briefing:1700000000000");
     expect(second.tag).not.toBe(first.tag);
     expect(second.path).toBe("automations?activity");
+    expect(resolveNotificationPath(deletedConversationRun, {})).toBe("chat/ops/shared-thread");
+    expect(resolveNotificationPath(deletedIsolatedRun, {})).toBe(
+      "chat/ops/cron/briefing/run/sess-del-1",
+    );
+    expect(
+      resolveNotificationPath(
+        deletedIsolatedRun,
+        {},
+        {
+          cfg: {},
+          sessions: new Map([
+            [
+              "agent:ops:cron:briefing",
+              { target: { entry: { sessionId: "sess-del-1" } } as never, membership: new Set() },
+            ],
+          ]),
+        },
+      ),
+    ).toBe("chat/ops/cron/briefing");
     expect(deletedFailure.path).toBe("automations?activity");
 
     expect(renderNotificationCopy(first, "private")).toEqual({
@@ -463,6 +519,93 @@ describe("notification intents", () => {
     expect(
       check(makeRoleClient("reader-1", "reader"), "view", defaultAgentIntent, ambiguousCfg),
     ).toBe(true);
+    const openclawIdOnlyCfg = {
+      agents: roleCfg.agents,
+      gateway: {
+        roles: {
+          definitions: roleCfg.gateway!.roles!.definitions,
+        },
+      },
+    } as OpenClawConfig;
+    const openclawIdNoRolesCfg = {
+      agents: roleCfg.agents,
+      gateway: { openclawId: { enabled: true } },
+    } as OpenClawConfig;
+    const makeOpenClawIdMemberClient = (profileId: string, role: string) =>
+      ({
+        connect: { scopes: ["operator.read"] },
+        authenticatedUserProfile: { profileId, displayName: null, hasAvatar: false, updatedAt: 0 },
+        preparedSessionProfile: {
+          profileId,
+          role,
+          aliases: new Set([profileId]),
+          openclawIdAccountIds: [`oid-${profileId}`],
+        },
+      }) as unknown as GatewayClient;
+    const deletedOwnedCommand = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "oneshot-cmd",
+        runId: "run-oneshot-cmd",
+        job: { name: "One-Shot Command", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:shared-thread"],
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
+
+    setOpenClawIdMemberAccountLookup((accountId) => accountId.startsWith("oid-"));
+    try {
+      expect(
+        check(
+          makeOpenClawIdMemberClient("oid-viewer", "viewer"),
+          "invited",
+          intent,
+          openclawIdOnlyCfg,
+        ),
+      ).toBe(false);
+      expect(
+        check(
+          makeOpenClawIdMemberClient("oid-viewer", "viewer"),
+          undefined,
+          intent,
+          openclawIdOnlyCfg,
+        ),
+      ).toBe(false);
+      expect(
+        check(
+          makeOpenClawIdMemberClient("oid-viewer", "viewer"),
+          undefined,
+          intent,
+          openclawIdNoRolesCfg,
+        ),
+      ).toBe(false);
+      expect(
+        check(
+          makeOpenClawIdMemberClient("oid-res", "researchOnly"),
+          "view",
+          intent,
+          openclawIdOnlyCfg,
+        ),
+      ).toBe(false);
+      expect(
+        check(
+          makeOpenClawIdMemberClient("oid-reader", "reader"),
+          "view",
+          intent,
+          openclawIdOnlyCfg,
+        ),
+      ).toBe(true);
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+    }
+    expect(check(makeRoleClient("viewer-1", "viewer"), "invited", deletedOwnedCommand)).toBe(false);
+    expect(check(makeRoleClient("reader-1", "reader"), "view", deletedOwnedCommand)).toBe(true);
   });
 
   it.each([

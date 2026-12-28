@@ -144,6 +144,14 @@ describe("prepared reply routing", () => {
         "final",
       );
       expect(delivery.delivered).toBe(true);
+      expect(delivery.deliveredRoutes).toEqual([
+        {
+          channel: destination.channel,
+          to: route.to,
+          accountId: route.accountId,
+          threadId: route.threadId,
+        },
+      ]);
       expect(sendText).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           to: route.to,
@@ -153,6 +161,77 @@ describe("prepared reply routing", () => {
           replyToId: "original-message",
         }),
       );
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
+  it("records the actual outbound delivery thread instead of the unthreaded input route", async () => {
+    const route = {
+      channel: destination.channel,
+      to: destination.to,
+      accountId: "work",
+    };
+    const scope = { agentId: "main", sessionKey: "agent:main:dm-thread" };
+    const sendText = vi.fn<NonNullable<ChannelOutboundAdapter["sendText"]>>(async () => ({
+      channel: "matrix",
+      messageId: "sent-in-thread",
+      receipt: {
+        primaryPlatformMessageId: "sent-in-thread",
+        platformMessageIds: ["sent-in-thread"],
+        parts: [
+          {
+            platformMessageId: "sent-in-thread",
+            kind: "text",
+            index: 0,
+            threadId: "1712345678.123456",
+          },
+        ],
+        threadId: "1712345678.123456",
+        sentAt: 1,
+      },
+    }));
+    fixtures.register(
+      { deliveryMode: "direct", sendText },
+      {
+        threading: {
+          resolveReplyTransport: ({ replyToId }) => ({
+            replyToId: replyToId ?? "1712345678.123456",
+            threadId: null,
+          }),
+        },
+      },
+    );
+    setRuntimeConfigSnapshot({});
+    try {
+      const delivery = createSessionEventReplyDelivery({
+        ...scope,
+        options: {
+          ...scope,
+          source: "cron",
+          deliveryContext: route,
+        },
+        signal: new AbortController().signal,
+        target: () => undefined,
+        route: () => route,
+        prepareCurrent: async () => {},
+        assertCurrent: () => {},
+        assertEffectCurrent: () => {},
+        sourceReplyDelivered: () => false,
+      });
+      await delivery.deliver(
+        { text: "Threaded DM reply", replyToId: "1712345678.123456" },
+        "final",
+      );
+      expect(delivery.delivered).toBe(true);
+      expect(delivery.deliveredRoutes).toEqual([
+        {
+          channel: destination.channel,
+          to: route.to,
+          accountId: "work",
+          threadId: "1712345678.123456",
+        },
+      ]);
     } finally {
       clearRuntimeConfigSnapshot();
     }

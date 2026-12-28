@@ -110,13 +110,22 @@ function normalizeCategories(source: Record<string, unknown> | undefined) {
 
 export function normalizeWebPushNotificationPreferences(
   value: unknown,
+  existing?: unknown,
 ): WebPushNotificationPreferences {
   const source = isRecord(value) ? value : {};
   const categorySource = isRecord(source.categories) ? source.categories : {};
+  const existingSource = isRecord(existing) ? existing : undefined;
+  const existingCategories = isRecord(existingSource?.categories)
+    ? normalizeCategories(existingSource.categories)
+    : undefined;
+  const incomingCategories = normalizeCategories(categorySource);
   return {
     categories: {
       ...DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.categories,
-      ...normalizeCategories(categorySource),
+      ...(existingCategories?.scheduledTaskFinished !== undefined
+        ? { scheduledTaskFinished: existingCategories.scheduledTaskFinished }
+        : {}),
+      ...incomingCategories,
     },
     detailLevel:
       detailLevel(source.detailLevel) ?? DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES.detailLevel,

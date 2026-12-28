@@ -402,7 +402,18 @@ export const pushHandlers = {
             );
             return undefined;
           }
-          const preferences = normalizeWebPushNotificationPreferences(params.preferences);
+          const storedUser =
+            params.preferences.categories.scheduledTaskFinished === undefined
+              ? await getCanonicalUserPreferences(currentProfileId, [WEB_PUSH_USER_PREFERENCES_KEY])
+              : undefined;
+          authorized.assertCurrent();
+          if (storedUser && storedUser.profileId !== currentProfileId) {
+            throw new Error("Web Push requester profile changed");
+          }
+          const preferences = normalizeWebPushNotificationPreferences(
+            params.preferences,
+            storedUser?.entries[WEB_PUSH_USER_PREFERENCES_KEY],
+          );
           const recipients = await prepareUserProfileCatalog();
           try {
             authorized.assertCurrent();

@@ -26,6 +26,37 @@ describe("Web Push notification preferences", () => {
     });
     expect(normalizedLegacy.categories.accountSecurity).toBe(true);
     expect(normalizedLegacy.categories.scheduledTaskFinished).toBe(false);
+
+    const savedOptIn = normalizeWebPushNotificationPreferences({
+      categories: { scheduledTaskFinished: true },
+    });
+    const preservedOnOlderWrite = normalizeWebPushNotificationPreferences(
+      {
+        categories: {
+          approvalRequested: true,
+          agentFinished: false,
+          agentQuestion: false,
+          scheduledTaskFailed: false,
+        },
+        detailLevel: "identified",
+      },
+      savedOptIn,
+    );
+    expect(preservedOnOlderWrite.categories.scheduledTaskFinished).toBe(true);
+    expect(preservedOnOlderWrite.detailLevel).toBe("identified");
+    const explicitDisable = normalizeWebPushNotificationPreferences(
+      {
+        categories: {
+          approvalRequested: true,
+          agentFinished: false,
+          agentQuestion: false,
+          scheduledTaskFinished: false,
+          scheduledTaskFailed: false,
+        },
+      },
+      savedOptIn,
+    );
+    expect(explicitDisable.categories.scheduledTaskFinished).toBe(false);
   });
 
   it("applies per-device overrides without changing user defaults", () => {
