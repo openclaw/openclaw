@@ -1759,6 +1759,7 @@
         var bootSettled = false;
         // Set once the app import fails, with the file's address if the page doesn't name it.
         var failedImport;
+        var refreshFailed;
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
@@ -1826,7 +1827,7 @@
 
         // Safari remembers a failed import across reloads until the file is fetched past its cache.
         // The names carry their build, so fresh copies never mix two builds.
-        function reloadFresh(manual) {
+        function reloadFresh(last) {
           var files = new Set(failedImport);
           // An app that is only slow keeps the connection for its own download.
           (failedImport
@@ -1845,14 +1846,13 @@
             if (recoveryController !== controller || controller.signal.aborted) return;
             window.clearTimeout(recoveryTimer);
             controller.abort();
-            if (manual) window.location.reload();
-            else window.location.replace(recoveryUrl());
+            window.location.replace(recoveryUrl());
           }
           // Files of a replaced build never arrive, so a new page is still due if OpenClaw answers.
           recoveryTimer = window.setTimeout(function () {
-            if (manual) return navigate();
+            if (last) return navigate();
             cancelRecovery();
-            failedImport = null;
+            refreshFailed = true;
             retryCurrentDocument();
           }, delay);
           Promise.all(
@@ -1861,7 +1861,7 @@
                 response.ok ? response.arrayBuffer() : Promise.reject(),
               ),
             ),
-          ).then(navigate, manual ? navigate : () => {});
+          ).then(navigate, last ? navigate : () => {});
         }
 
         function retryCurrentDocument() {
@@ -1891,7 +1891,7 @@
             })
             .then(function (response) {
               if (!response.ok) throw new Error("gateway unavailable");
-              if (!bootSettled && recoveryController === controller) reloadFresh();
+              if (!bootSettled && recoveryController === controller) reloadFresh(refreshFailed);
             })
             .catch(function () {
               if (recoveryController !== controller) return;
@@ -1993,6 +1993,7 @@
 
         retry.addEventListener("click", function () {
           cancelRecovery();
+          recoveryNavigation = 0;
           reloadFresh(true);
         });
       })();

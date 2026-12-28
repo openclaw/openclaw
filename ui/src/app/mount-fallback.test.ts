@@ -52,11 +52,7 @@ function installShell(window: TestWindow, marker = "openclaw-mount-fallback"): v
   }
   // A test window can't navigate, so tests that need it count the calls.
   const counted = "(window.testNavigations ??= []).push(";
-  window.eval(
-    script.textContent
-      .replace("window.location.replace(", counted)
-      .replace("window.location.reload(", `${counted}"reload"`),
-  );
+  window.eval(script.textContent.replace("window.location.replace(", counted));
 }
 
 const navigations = (win: TestWindow) =>
@@ -402,6 +398,9 @@ describe("Control UI mount fallback", () => {
     expect(navigations(win)).toEqual([]);
     const before = fetch.mock.calls.length;
     if (outcome === "stall") {
+      // Once more after checking that OpenClaw answers, then it reloads regardless.
+      await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+      expect(navigations(win)).toEqual([]);
       await vi.advanceTimersByTimeAsync(mountTimeoutMs);
       expect(navigations(win)).toHaveLength(1);
     }
@@ -411,8 +410,9 @@ describe("Control UI mount fallback", () => {
     // A slow navigation isn't started again.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(navigations(win)).toHaveLength(1);
-    // After a stall it checks again that OpenClaw answers.
-    expect(fetch.mock.calls.length).toBe(outcome === "stall" ? before + 1 : before);
+    if (outcome === "arrive") {
+      expect(fetch.mock.calls.length).toBe(before);
+    }
   });
 
   it.each(["arrive", "fail"])(
@@ -438,16 +438,18 @@ describe("Control UI mount fallback", () => {
       expect(fetch.mock.calls.map(([url]) => url)).toContain("/a.js");
       expect(fetch.mock.calls.every(([, init]) => init!.cache === "reload")).toBe(true);
       // A failure still leaves the page, so the browser can show a proxy's sign-in.
-      expect(navigations(win)).toEqual(["reload"]);
+      expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(navigations(win)).toEqual(["reload"]);
+      expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
     },
   );
 
   it("stays while the connection is gone after a failed refresh, and reloads once it's back", async () => {
     let online = true;
+    let back = false;
     const fetch = vi.fn((url: string, _init?: RequestInit) => {
-      const answers = online && url.includes("openclaw_mount_recovery=");
+      // The connection drops right after the page's own check.
+      const answers = online && (back || url.includes("openclaw_mount_recovery="));
       return answers ? Promise.resolve(new Response("ok")) : Promise.reject(new Error("offline"));
     });
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
@@ -459,8 +461,11 @@ describe("Control UI mount fallback", () => {
     await vi.advanceTimersByTimeAsync(mountTimeoutMs + 20_000);
     expect(navigations(win)).toEqual([]);
     expect(fallbackElement(win).textContent).toContain("Trying again automatically.");
-    online = true;
+    online = back = true;
+    fetch.mockClear();
     await vi.advanceTimersByTimeAsync(15_000);
+    // The failed file is fetched first, or Safari would fail again on the next page.
+    expect(fetch.mock.calls.map(([url]) => url)).toContain("/a.js");
     expect(navigations(win)).toHaveLength(1);
   });
 
