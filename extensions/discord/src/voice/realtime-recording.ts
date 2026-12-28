@@ -130,7 +130,6 @@ export class DiscordRealtimeRecording {
           return;
         }
         this.capture = input.capture;
-        this.capture?.replyDrains.add(this.drainReplies);
         this.speaker ??= speaker;
         this.inputCount += 1;
         this.firstStartedAt ??= input.startedAt;
@@ -199,9 +198,11 @@ export class DiscordRealtimeRecording {
       .finally(() => {
         if (this.replies === replies) {
           this.replies = undefined;
+          capture.replyDrains.delete(this.drainReplies);
         }
       });
     this.replies = replies;
+    capture.replyDrains.add(this.drainReplies);
   }
 
   private readonly drainReplies = (): Promise<void> | undefined => {
@@ -211,7 +212,6 @@ export class DiscordRealtimeRecording {
 
   finish(): void | Promise<void> {
     const replies = this.drainReplies();
-    this.capture?.replyDrains.delete(this.drainReplies);
     const participants = this.finishParticipants();
     return replies ? Promise.all([participants, replies]).then(() => undefined) : participants;
   }

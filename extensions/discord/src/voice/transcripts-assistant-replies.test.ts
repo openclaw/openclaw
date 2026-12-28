@@ -83,6 +83,27 @@ defineDiscordVoiceTests((harness) => {
     },
   );
 
+  it("waits for a reply that leaving is still saving when recording stops", async () => {
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    const stored = createDeferred<void>();
+    f.sink.mockImplementation(() => stored.promise);
+    try {
+      provider.onTranscript?.("assistant", "Thursday at two.", true);
+      provider.onTranscript?.("assistant", "In the main room.", true);
+      const left = f.entry.stop();
+      const stopped = stopTranscripts();
+      stored.resolve();
+      await Promise.all([left, stopped]);
+      expect(rows()).toEqual([
+        ["Assistant", "Thursday at two."],
+        ["Assistant", "In the main room."],
+      ]);
+    } finally {
+      stored.resolve();
+      batch.resolve();
+    }
+  });
+
   it("keeps a reply out of a recording that replaced its own", async () => {
     const { f, batch, provider } = await askWithPendingBatch();
     provider.onTranscript?.("assistant", "Earlier recording.", true);
