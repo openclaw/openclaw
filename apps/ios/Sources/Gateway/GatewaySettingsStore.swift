@@ -900,45 +900,9 @@ extension GatewaySettingsStore {
     private static let selectedAgentDefaultsPrefix = "gateway.selectedAgentId."
     private static let focusedChatSessionDefaultsPrefix = "gateway.focusedChatSessionKey."
 
-    private static let selectableAgentsPrefix = "gateway.selectableAgents."
-
-    enum SelectableAgentRoster: Codable {
-        case confirmed(profileID: String, credentialBinding: String, ids: [String])
-        case connectionLocal(profileID: String?, credentialBinding: String?)
-        case retired
-
-        var owner: (profileID: String?, credentialBinding: String?)? {
-            switch self {
-            case let .confirmed(profileID, binding, _): (profileID, binding)
-            case let .connectionLocal(profileID, binding): (profileID, binding)
-            case .retired: nil
-            }
-        }
-    }
-
-    static func loadSelectableAgentRoster(stableID: String) -> SelectableAgentRoster? {
-        guard let id = GatewayStableIdentifier.exact(stableID) else { return nil }
-        let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
-        guard let value = UserDefaults.standard.object(forKey: key) else { return nil }
-        guard let data = value as? Data,
-              let roster = try? JSONDecoder().decode(SelectableAgentRoster.self, from: data)
-        else {
-            self.retireSelectableAgentRoster(stableID: id)
-            return .retired
-        }
-        return roster
-    }
-
-    static func saveSelectableAgentRoster(_ roster: SelectableAgentRoster?, stableID: String) {
-        guard let id = GatewayStableIdentifier.exact(stableID) else { return }
-        let key = self.gatewayDefaultsKey(prefix: self.selectableAgentsPrefix, stableID: id)
-        UserDefaults.standard.set(roster.flatMap { try? JSONEncoder().encode($0) }, forKey: key)
-    }
-
-    static func retireSelectableAgentRoster(stableID: String, removingOfflineData: Bool = false) {
+    static func clearGatewayChatSelection(stableID: String) {
         self.saveGatewaySelectedAgentId(stableID: stableID, agentId: nil)
         self.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
-        self.saveSelectableAgentRoster(removingOfflineData ? nil : .retired, stableID: stableID)
     }
 
     static func loadGatewaySelectedAgentId(stableID: String) -> String? {

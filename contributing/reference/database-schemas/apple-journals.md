@@ -133,3 +133,34 @@ transaction. The `composer_drafts_forget` trigger deletes them when an older
 app build runs Forget, since that build does not know these tables. Older
 builds otherwise ignore the tables. The Share extension and the Watch do not
 use composer drafts.
+
+## iOS offline Home and agent selection
+
+The Gateway decides which agents an operator can use. The iOS app caches
+its last decision alongside the route, not in a separate preference. The
+GRDB migration `client-state-selectable-agent-roster-v15` adds a nullable
+`selectable_agent_roster_json` column to `gateway_routing_identity` in
+`client-state.sqlite`. There is one versioned value per Gateway. No
+transcript or outbox rewrite, index or roster backfill is needed.
+
+- **Confirmed:** selectable IDs belong to the operator profile and pairing.
+  An empty list means no agent is eligible, not “use the default”.
+- **Connection-local:** without both identifiers the list stays in memory.
+  The row records the available pairing context and the Home destination
+  (or no Home). On a cold offline start the same pairing can reply on that
+  established route, but cannot use it to start a new chat.
+- **Retired:** changing accounts invalidates the previous decision. Neither
+  Home nor a failed Home message can submit through that route. The user can
+  still edit or discard a failed message.
+
+The app writes a fresh decision and its route in one transaction. Forget
+removes both with the route. The cache contains no credentials. An unknown
+or invalid payload does not grant access. A release row with no payload
+keeps the previous routing behavior until a refresh or retirement.
+
+An older build does not enforce these restrictions. Its route update
+invalidates an existing decision even when the route fields are unchanged.
+On returning to the newer app, connect to refresh the list. A Watch-only
+generation update leaves the decision intact. Prefer a forward fix to
+deleting or rolling back the database: it also contains drafts and queued
+messages. Preserve the whole client database in any backup.
