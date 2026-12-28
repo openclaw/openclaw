@@ -15,6 +15,7 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
+import { projectedPrompts } from "./chat-history-stream.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -99,6 +100,7 @@ export function settleQueuedChatSendFailure(
     return "failed";
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
+    const saved = host.chatQueue[0] && projectedPrompts.get(host.chatQueue[0]);
     finishSending();
     if (!readQueuedMessageById(host, id)) {
       return "pending";
@@ -106,6 +108,9 @@ export function settleQueuedChatSendFailure(
     const retained = setState("waiting-reconnect");
     if (!retained) {
       return storageFailed();
+    }
+    if (err.requestSent && saved?.item.id === id) {
+      chatOutboxOwner(host).savedInputs.set(id, saved);
     }
     scheduleRetry(CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";

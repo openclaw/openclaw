@@ -19,7 +19,7 @@ import {
   getChatHistoryLoadState,
   invalidateChatInputHistory,
 } from "./chat-history-state.ts";
-import { projectedPrompts, receivedTails } from "./chat-history-stream.ts";
+import { projectedPrompts, receivedTails, submittedChatLeaves } from "./chat-history-stream.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   dispatchChatLiveEvent,
@@ -32,7 +32,6 @@ import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import { submittedChatLeaves } from "./chat-send-request.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
 import { refreshCurrentChatSessionList } from "./chat-session.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -209,8 +208,9 @@ function reconcileProjectedInput(
   if (state.chatDisplayedLeafEntryId === input.id) {
     return true;
   }
-  const submitted = item && submittedChatLeaves.get(item) === accepted.activeLeafEntryId;
-  const saved = submitted ? readSessionMessageIdentity(receivedTails.get(accepted)) : null;
+  const leaf = item && submittedChatLeaves.get(item)?.();
+  const prior = leaf && leaf === accepted.activeLeafEntryId && receivedTails.get(accepted);
+  const saved = readSessionMessageIdentity(prior);
   const adjacent = saved?.sequence === input.sequence - 1 && previous?.sequence === saved.sequence;
   const anchor = adjacent && sameTranscriptIdentity(saved, previous);
   return Boolean(
@@ -315,15 +315,15 @@ function handleSessionMessageEvent(
     return true;
   }
   if (matchesChat) {
-    const item = state.chatQueue[0];
-    const queuedPrompt = load && item && message?.role === "user";
-    if (queuedPrompt && reconcileProjectedInput(state, event, message, previous)) {
+    const item = message?.role === "user" && state.chatQueue[0];
+    if (item && load && reconcileProjectedInput(state, event, message, previous)) {
       const prompt = state.chatMessages.at(-1);
       const current = () =>
         state.chatMessages.at(-1) === prompt &&
         state.chatDisplayedLeafEntryId === message.id &&
         getAcceptedChatHistorySession(state)?.sessionId === item.sessionId;
-      projectedPrompts.set(load, { item, current });
+      const saved = { item: { ...item, sendState: "waiting-reconnect" as const }, current };
+      projectedPrompts.set(load, saved).set(item, saved);
       state.pendingSessionMessageReloadSessionKey = event.key;
       return true;
     }
@@ -428,17 +428,16 @@ function handleSessionsChangedEvent(
     refreshChatEventHistory(state, presented, true);
     return true;
   }
-  const waiting = matchesChat && source?.reason === "agent.input.settled";
-  const load = waiting && pendingHistoryReads.has(state) && getChatHistoryLoadState(state);
+  const load = matchesChat && pendingHistoryReads.has(state) && getChatHistoryLoadState(state);
   const id = load && load.phase === "in-flight" && load.refresh?.completedRun?.();
   const idle = id && event?.hasActiveRun === false && !event.activeRunIds?.length;
   const own = idle && event.status === "done" && event.sessionId === state.currentSessionId;
-  const same = own && (event.runId ?? id) === id && (event.clientRunId ?? id) === id;
+  const same = own && (event.clientRunId ?? event.runId) === id && (event.runId ?? id) === id;
   const settled = same && asNullableRecord(source?.session)?.lastRunId === id;
   if (
     matchesChat &&
-    !settled &&
     typeof source?.reason === "string" &&
+    !(source.reason === "agent.input.settled" && settled) &&
     PENDING_INPUT_REASONS.has(source.reason) &&
     !(source.reason === "agent.run.started" && event && reconcileProjectedInput(state, event))
   ) {

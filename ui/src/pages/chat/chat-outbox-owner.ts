@@ -122,6 +122,7 @@ function samePayloadInput(
 
 class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
+  readonly savedInputs = new Map<string, { item: ChatQueueItem; current?: () => boolean }>();
   attentionRevision = 0;
   private readonly hosts = new Map<Host, HostProjection>();
   private readonly panes = new Set<Host>();
@@ -798,6 +799,7 @@ class ChatOutboxGatewayOwner {
       if (!durable && options?.discard && located.item.sendState === "failed") {
         retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
       }
+      this.savedInputs.delete(id);
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);
@@ -1004,6 +1006,7 @@ class ChatOutboxGatewayOwner {
     const empty = () =>
       !this.unsubscribe &&
       !this.pendingSends.size &&
+      !this.savedInputs.size &&
       !this.live.size &&
       !this.hosts.size &&
       !this.volatile.size &&

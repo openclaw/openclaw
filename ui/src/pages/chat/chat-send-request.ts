@@ -23,6 +23,7 @@ import {
   isInitialChatHistoryUnavailable,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
+import { submittedChatLeaves } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
@@ -30,8 +31,6 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
 import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-
-export const submittedChatLeaves = new WeakMap<ChatHost["chatQueue"][number], string>();
 
 export function prepareChatSendSettings(
   state: ChatHost,
@@ -116,8 +115,6 @@ export async function requestChatSend(
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
-  const head = canReuseCurrentSessionId && state.chatQueue[0];
-  const item = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
   try {
     if (!params.settingsPrepared && row) {
       const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
@@ -177,8 +174,9 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
-    if (item && expectedLeafEntryId) {
-      submittedChatLeaves.set(item, expectedLeafEntryId);
+    const head = canReuseCurrentSessionId && state.chatQueue[0];
+    if (head && head.sendRunId === params.runId && head.sessionId === sessionId) {
+      submittedChatLeaves.set(head, () => expectedLeafEntryId);
     }
     payload = await client.request(
       "chat.send",
@@ -221,9 +219,7 @@ export async function requestChatSend(
       },
     );
   } finally {
-    if (item) {
-      submittedChatLeaves.delete(item);
-    }
+    expectedLeafEntryId = undefined;
     request.release();
   }
   if (controlUiReconnectResume) {

@@ -82,10 +82,10 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
   ).runs;
 }
 
+type PromptReceipt = { item: ChatState["chatQueue"][number]; current?: () => boolean };
 export const receivedTails = new WeakMap<object, unknown>();
-type PromptReceipt = { item: ChatState["chatQueue"][number]; current: () => boolean };
 export const projectedPrompts = new WeakMap<object, PromptReceipt>();
-
+export const submittedChatLeaves = new WeakMap<object, () => string | null | undefined>();
 export function applyHistoryRun(
   state: ChatHistoryHost,
   {
@@ -104,10 +104,6 @@ export function applyHistoryRun(
   applyStream?: ReturnType<typeof prepareHistoryStream>,
   observedRunActivity?: boolean,
 ): void {
-  if (sessionInfo) {
-    const tail = messages?.at(-1);
-    receivedTails.set(sessionInfo, kind === "delta" ? asOptionalRecord(tail)?.message : tail);
-  }
   const hasOtherSendingRun = (runId: string) =>
     state.chatQueue.some(
       (item) => item.sendState === "sending" && item.sendRunId && item.sendRunId !== runId,
@@ -126,6 +122,8 @@ export function applyHistoryRun(
     ) {
       return;
     }
+    const tail = messages?.at(-1);
+    receivedTails.set(sessionInfo, kind === "delta" ? asOptionalRecord(tail)?.message : tail);
     const localRunId = state.chatRunId?.trim();
     if (
       localRunId &&

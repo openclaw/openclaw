@@ -32,7 +32,6 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
-import { projectedPrompts } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
@@ -147,22 +146,7 @@ export function scheduleStoredChatOutboxRetry(
     host,
     key,
     delayMs,
-    (owner) => {
-      const saved = projectedPrompts.get(getChatHistoryLoadState(owner));
-      const item = guard?.matchesSession?.(owner.sessionKey) && saved?.current() && saved.item;
-      if (item && visibleDeliverySessionMatches(owner, scope, item.routingSessionKey)) {
-        const row = readQueuedMessageById(owner, item.id);
-        if (row && sameQueuedDeliveryVersion(row, { ...item, sendState: "waiting-reconnect" })) {
-          const attempt = { item: row, removed: false };
-          reconcilePendingInputPage(owner, undefined, undefined, undefined, attempt);
-          if (!attempt.removed) {
-            const error = chatQueueCleanupError();
-            return surfaceChatDeliveryFailure(owner, scope.sessionKey, scope.agentId, error, row);
-          }
-        }
-      }
-      void scheduleStoredChatOutboxDrain(owner, scope, dependencies);
-    },
+    (owner) => void scheduleStoredChatOutboxDrain(owner, scope, dependencies),
     guard,
   );
 }
@@ -442,11 +426,15 @@ async function drainStoredChatOutbox(
       blockRoute();
       continue;
     }
+    const holds = chatOutboxOwner(host).savedInputs;
+    const proof = holds.get(item.id);
+    const saved = proof?.item.sendRunId === item.sendRunId && proof;
     if (item.sendState === "failed" && !freshItem) {
       blockRoute();
       continue;
     }
     if (
+      (saved && (!visible || !sameQueuedDeliveryVersion(item, saved.item))) ||
       (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
       (item.sendState === "held" &&
         !(
@@ -460,6 +448,17 @@ async function drainStoredChatOutbox(
     ) {
       chatOutboxOwner(host).syncHost(host);
       blockRoute();
+      continue;
+    }
+    if (saved && saved.current?.() === false) {
+      holds.delete(item.id);
+    } else if (saved) {
+      delete saved.current;
+      reconcilePendingInputPage(host, undefined, undefined, undefined, [item]);
+      if (holds.has(item.id)) {
+        surfaceChatDeliveryFailure(host, route, outbox.agentId, chatQueueCleanupError(), item);
+        return stop();
+      }
       continue;
     }
     if (item.localCommandName) {

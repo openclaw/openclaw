@@ -2,7 +2,6 @@ import { sleepWithAbort } from "@openclaw/retry";
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
-import { listen } from "../../lib/reactive/listener.ts";
 import {
   isUiSelectedGlobalSessionKey,
   normalizeAgentId,
@@ -126,10 +125,8 @@ export async function loadChatHistory(
   const savedRun = opts.supersedeInFlight && projectedPrompts.get(previous)?.item.sendRunId;
   const defer = savedRun && !requests.historyRead && opts.completedRun?.() === savedRun;
   if (defer) {
-    requests.historyRead = new AbortController();
-    const { signal } = requests.historyRead;
-    listen(signal, "abort", () => pendingHistoryReads.delete(state), { once: true });
-    const done = () => undefined;
+    const { signal } = (requests.historyRead = new AbortController());
+    const done = (): undefined => void pendingHistoryReads.delete(state);
     const request = sleepWithAbort(64, signal).then(done, done);
     const key = requestKey;
     previous = { ...connection, phase: "in-flight", key, startup, request, promise: request };
@@ -208,8 +205,7 @@ export async function loadChatHistory(
     if (defer) {
       pendingHistoryReads.set(state, () => (started ??= admit()));
       state.chatLoading = true;
-      inFlight.promise = refresh.promise;
-      setChatHistoryLoad(state, inFlight);
+      setChatHistoryLoad(state, Object.assign(inFlight, { promise: refresh.promise }));
     }
     return refresh.promise;
   }

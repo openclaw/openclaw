@@ -45,7 +45,6 @@ import type {
 } from "./tool-stream-contract.ts";
 
 export const pendingHistoryReads = new WeakMap<object, () => Promise<unknown> | undefined>();
-
 const chatSessionProjections = new WeakMap<
   object,
   {
@@ -481,13 +480,12 @@ export function advanceProjectedInputLeaf(
   ) {
     return false;
   }
-  const leaf = owner.chatDisplayedLeafEntryId;
   const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
-  const base = previous?.isImported ? leaf : (priorId ?? leaf);
+  const leaf = (!previous?.isImported && priorId) || owner.chatDisplayedLeafEntryId;
   const followsLeaf =
     leaf === null
       ? input.identity.sequence === 1
-      : leaf && previous?.id === base && previous?.sequence === input.identity.sequence - 1;
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
   if (!followsLeaf) {
     return false;
   }
