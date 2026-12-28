@@ -142,6 +142,26 @@ describe("config cli integration", () => {
     });
   });
 
+  it("keeps a file-selected state directory under an inherited named profile", async () => {
+    const mcp = { servers: { docs: { command: "echo", disabled: true } } };
+    await withConfig("{}", async ({ configPath, tempDir }) => {
+      const env = { vars: { OPENCLAW_STATE_DIR: path.join(tempDir, "custom-state") } };
+      fs.writeFileSync(configPath, JSON.stringify({ mcp, env }));
+      vi.stubEnv("OPENCLAW_PROFILE", "work");
+      vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      try {
+        await reject(run("validate", "--json"));
+        const failure = JSON.parse(logs[0] ?? "");
+        expect(failure.path).toBe(configPath);
+        expect(failure.issues[0].message).toContain('"openclaw doctor --fix"');
+        expect(failure.repairHint).toContain("openclaw doctor --fix");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it.each([{ gateway: { port: 19442 } }, { env: { vars: { OPENCLAW_GATEWAY_PORT: "19442" } } }])(
     "preserves the saved Gateway port for inherited dev repairs (%j)",
     async (settings) => {
