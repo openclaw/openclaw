@@ -1338,9 +1338,15 @@ async function send(openDashboard) {
     // A passive chip refresh does not confirm a new recipient for an existing draft.
     const displayedAgentId = activeIdentity?.id;
     const recipientChanged = draftAgentId !== undefined && draftAgentId !== displayedAgentId;
+    if (recipientChanged) {
+      draftAgentId = displayedAgentId;
+      updateSendButton();
+      elements.input.focus();
+      return;
+    }
     const result = await invoke("quickchat_send", {
       message,
-      displayedAgentId: recipientChanged ? undefined : displayedAgentId,
+      displayedAgentId,
       expectedReply,
     });
     if (!result || typeof result.sessionKey !== "string") {
