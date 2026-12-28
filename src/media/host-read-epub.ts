@@ -16,6 +16,8 @@ const CENTRAL_DIRECTORY_HEADER_BYTES = 46;
 const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
 const LOCAL_FILE_HEADER_BYTES = 30;
 const ZIP64_EXTRA_FIELD_ID = 0x0001;
+const DIGITAL_SIGNATURE_SIGNATURE = 0x05054b50;
+const DIGITAL_SIGNATURE_HEADER_BYTES = 6;
 
 function readSafeUInt64LE(buffer: Buffer, offset: number): number | undefined {
   const value = buffer.readBigUInt64LE(offset);
@@ -205,7 +207,20 @@ function hasAllowedEpubContainer(buffer: Buffer): boolean {
     }
     cursor = nextCursor;
   }
-  return hasContainer && cursor === centralDirectoryEnd;
+  if (!hasContainer) {
+    return false;
+  }
+  if (cursor === centralDirectoryEnd) {
+    return true;
+  }
+  if (
+    cursor + DIGITAL_SIGNATURE_HEADER_BYTES > centralDirectoryEnd ||
+    buffer.readUInt32LE(cursor) !== DIGITAL_SIGNATURE_SIGNATURE
+  ) {
+    return false;
+  }
+  const signatureLength = buffer.readUInt16LE(cursor + 4);
+  return cursor + DIGITAL_SIGNATURE_HEADER_BYTES + signatureLength === centralDirectoryEnd;
 }
 
 export async function isAllowedHostReadEpub(buffer?: Buffer): Promise<boolean> {

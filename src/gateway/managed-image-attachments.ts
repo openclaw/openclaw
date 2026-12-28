@@ -27,7 +27,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
 import { isAllowedHostReadEpub } from "../media/host-read-epub.js";
 import type { OutboundMediaAccess } from "../media/load-options.js";
-import { readLocalMediaFile } from "../media/local-media-access.js";
+import { HostReadMediaTypeError, readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
 import { createImageProcessor, getImageMetadata } from "../media/media-services.js";
 import { confirmPatchMime, isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
@@ -1180,7 +1180,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
         }
-        if (normalizedContentType === "application/epub+zip") {
+        if (normalizedContentType === "application/epub+zip" && allowLocalEpub) {
           const epubBytes = await readLocalMediaFile(
             savedOriginal.path,
             [path.dirname(savedOriginal.path)],
@@ -1189,7 +1189,10 @@ export async function createManagedOutgoingMediaBlocks(params: {
           if (!(await isAllowedHostReadEpub(epubBytes))) {
             failureCode = "unsupported-format";
             failureReason = "epub-invalid";
-            throw new Error("Managed EPUB attachment failed archive validation");
+            throw new HostReadMediaTypeError(
+              "EPUB attachment rejected. Re-export the book or attach another copy.",
+              "epub-invalid",
+            );
           }
         }
         const mediaKind = resolveManagedMediaKind(savedOriginalContentType, {

@@ -1,3 +1,4 @@
+import { HostReadMediaTypeError } from "../media/local-media-access.js";
 import type { ManagedMediaKind } from "./managed-image-attachments.media-kind.js";
 
 export class ManagedMediaTooLargeError extends Error {
@@ -22,6 +23,9 @@ export function getSanitizedManagedImageAttachmentError(
   label: string,
   kind: ManagedMediaKind | "media",
 ): Error {
+  if (error instanceof HostReadMediaTypeError) {
+    return error;
+  }
   if (
     error instanceof Error &&
     (error.name === "ManagedImageAttachmentError" ||
