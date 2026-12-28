@@ -33,12 +33,60 @@ describe("cron job creator reauthorization detection", () => {
     ).toBe(false);
   });
 
-  it("does not flag a job with a recorded local creator origin", () => {
+  it("uses the local agent turn's chat route only after its condition has run", () => {
     const localOriginJob = {
       ...base,
       toolsAllowProvenance: { callerOrigin: { kind: "local" as const } },
     };
     expect(cronJobNeedsCreatorReauthorization({ job: localOriginJob })).toBe(false);
+    expect(
+      cronJobNeedsCreatorReauthorization({
+        job: { ...localOriginJob, delivery: { mode: "webhook", to: "https://example.org/result" } },
+      }),
+    ).toBe(true);
+    const job = {
+      ...localOriginJob,
+      delivery: { mode: "announce" as const, channel: "telegram", to: "alex" },
+      trigger: { script: "return { fire: true };" },
+    };
+    expect(cronJobNeedsCreatorReauthorization({ job })).toBe(true);
+    expect(
+      cronJobNeedsCreatorReauthorization({
+        job,
+        confirmedChannels: { scriptOwnerKey: job.owner.sessionKey },
+      }),
+    ).toBe(false);
+    expect(
+      cronJobNeedsCreatorReauthorization({
+        job: { ...job, payload: { ...job.payload, toolsAllow: [] } },
+      }),
+    ).toBe(false);
+  });
+
+  it("checks a local condition and its quiet target conversation independently", () => {
+    const job = {
+      ...base,
+      toolsAllowProvenance: { callerOrigin: { kind: "local" as const } },
+      agentId: "main",
+      sessionTarget: "session:agent:main:daily" as const,
+      delivery: { mode: "none" as const },
+      trigger: { script: "return {fire:true}" },
+    };
+    const scriptOwnerKey = job.owner.sessionKey;
+    const turnTarget = { agentId: "main", sessionKey: "agent:main:daily" };
+    for (const confirmedChannels of [
+      { scriptOwnerKey },
+      { turnTarget },
+      { scriptOwnerKey, turnTarget: { ...turnTarget, sessionKey: "agent:main:other" } },
+    ]) {
+      expect(cronJobNeedsCreatorReauthorization({ job, confirmedChannels })).toBe(true);
+    }
+    expect(
+      cronJobNeedsCreatorReauthorization({
+        job,
+        confirmedChannels: { scriptOwnerKey, turnTarget },
+      }),
+    ).toBe(false);
   });
 
   it("does not flag a group-key owner (the key resolves a channel)", () => {

@@ -53,15 +53,17 @@ export function isSessionControllerSourceQueued(input: SessionControllerInput): 
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
 }
 
-export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+export function hasEarlierWaitingInput(input: SessionControllerInput, fromPerson = false): boolean {
   return input.mailbox.entries.some(
     (earlier) =>
       earlier.sequence < input.sequence &&
       isSessionControllerSourceQueued(earlier) &&
       !earlier.claim &&
+      !earlier.injection?.submitted &&
       !earlier.injection?.accepted &&
       !earlier.retirementRequested &&
-      !earlier.abortSignal.aborted,
+      !earlier.abortSignal.aborted &&
+      (!fromPerson || (earlier.fromPerson ?? earlier.phase !== "waiting")),
   );
 }
 
@@ -307,6 +309,7 @@ export function beginSessionControllerSourceInjection(
     },
     submitted() {
       if (started && !finished && input.injection === pending) {
+        pending.submitted = true;
         input.injectionOrder.submit();
       }
     },
@@ -336,12 +339,7 @@ export function updateSessionControllerSourcePolicy(
   requestedPolicy: QueueSettings,
 ): void {
   const assertConfigurable = () => {
-    if (
-      input.phase === "consumed" ||
-      input.retirementRequested ||
-      input.injection ||
-      input.withdrawalHolds
-    ) {
+    if (input.phase === "consumed" || input.retirementRequested || input.injection) {
       throw new Error("Source policy is no longer configurable");
     }
     input.abortSignal.throwIfAborted();

@@ -9,6 +9,7 @@ import type {
   ControlUiPanel,
   ControlUiReplacement,
   ControlUiSurface,
+  ControlUiView,
   ControlUiWidget,
 } from "../../../src/plugin-sdk/control-ui.js";
 
@@ -32,6 +33,11 @@ export type ControlUiContributions = {
   widgets: ControlUiWidget;
   inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
   noticeViews: Parameters<ControlUiHost["ui"]["registerNoticeView"]>[0];
+  filePreviewRenderers: {
+    id: string;
+    extensions: readonly string[];
+    mount: ControlUiView<{ name: string; bytes: Uint8Array }>;
+  };
   replacements: ControlUiReplacement;
 };
 

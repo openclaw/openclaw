@@ -119,6 +119,24 @@ export async function closeDefaultRetainedNativeWorkerSource(): Promise<void> {
   await lifetime.defaultSource?.close();
 }
 
+export async function checkExistingDefaultBrokerResource(
+  moduleUrl: URL,
+  input: unknown,
+): Promise<void> {
+  const broker = lifetime.defaultBroker;
+  await broker.closing;
+  if (broker !== lifetime.defaultBroker || broker.host?.nativeResourceAdmissionClosed) {
+    throw new Error("Native resource broker changed during cleanup.");
+  }
+  if (broker.host) {
+    // Admit the check to this live broker. A fresh process cannot attest to its custody.
+    const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+    const check = await source.captureIndependentResource(moduleUrl, input);
+    await check.close();
+    source.scheduleIdleBrokerRetirement();
+  }
+}
+
 function forgetNativeSource(source: NativeSource): void {
   if (source.runtimeGeneration) {
     if (lifetime.sources.get(source.runtimeGeneration) === source) {
@@ -419,7 +437,9 @@ export function captureRetainedNativeWorkerSource(options?: {
       }
     },
     async captureIndependentResource(moduleUrl, input) {
-      await source.broker.closing;
+      if (source.broker.closing) {
+        await source.broker.closing;
+      }
       if (source.closing) {
         throw new Error("Native worker source is closing");
       }

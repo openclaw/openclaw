@@ -387,11 +387,15 @@ esac
       expect(repaired.stdout).toBe(`${join(binDir, "openclaw")}\n2026.11.5\n`);
       const files = pathLines[6]?.match(/~\/\.\w+/g) ?? [];
       expect(files, result.stdout).toHaveLength(2);
+      const verifyCli = "command -v openclaw && openclaw --version";
       for (const file of files) {
-        writeFileSync(join(f.root, file.slice(2)), `${repair}\n`, { flag: "a" });
-      }
-      for (const mode of ["-ic", "-lic"]) {
-        const fresh = spawnSync("/bin/bash", [mode, "command -v openclaw && openclaw --version"], {
+        const startupFile = join(f.root, file.slice(2));
+        writeFileSync(startupFile, `${repair}\n`, { flag: "a" });
+        const shellArgs =
+          file === "~/.bashrc"
+            ? ["-ic", verifyCli]
+            : ["--noprofile", "--norc", "-lic", `source "$1" && ${verifyCli}`, "bash", startupFile];
+        const fresh = spawnSync("/bin/bash", shellArgs, {
           cwd: f.root,
           env: { HOME: f.root, PATH: "/usr/bin:/bin", TERM: "dumb" },
           encoding: "utf8",
@@ -1735,6 +1739,12 @@ esac
       "parse_args --prefix --no-onboard",
       "Missing value for --prefix",
       "unbound variable",
+    ],
+    [
+      "missing required binary",
+      "PATH=/nonexistent require_bin tar",
+      "Missing required binary: tar. Install it with your system package manager, then rerun the installer.",
+      "",
     ],
     [
       "npm source target",

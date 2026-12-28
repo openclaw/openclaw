@@ -1315,6 +1315,79 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun anAcknowledgedMessageThatFailsStaysAvailableToResend() {
+    for (failureSeen in listOf("live", "history", "another chat", "beside a newer draft")) {
+      withFlow { flow ->
+        flow.observeApp()
+        val target = checkNotNull(flow.state.draftTarget)
+        val chat = checkNotNull(flow.state.selectedSession)
+        flow.submitFromApp("Check my list")
+        assertNotNull(flow.state.pendingReply)
+        assertNull("A running message is not a draft", flow.editableDraft())
+        when (failureSeen) {
+          "live" -> {
+            flow.emit("error")
+          }
+
+          "history" -> {
+            flow.historyMessages = """[{"role":"user","content":"Check my list","idempotencyKey":"${flow.runId}:user"}]"""
+            flow.dropTerminal("failedRunId")
+            flow.vm.refresh()
+            flow.idle()
+          }
+
+          "another chat" -> {
+            flow.vm.openSession(chat.copy(key = "agent:main:other"))
+            flow.idle()
+            flow.emit("error", sessionKey = chat.key)
+            flow.vm.openSession(chat)
+            flow.idle()
+          }
+
+          else -> {
+            flow.vm.editDraft(target, "Meet at five")
+            flow.emit("error")
+          }
+        }
+        flow.settleApp()
+        val restored = if (failureSeen == "beside a newer draft") "Meet at five\n\nCheck my list" else "Check my list"
+        assertEquals(
+          "Keep the failed message without retyping",
+          restored,
+          flow.vm.drafts.value[target]
+            ?.text,
+        )
+        flow.clickAppAction("Send")
+        flow.idle()
+        assertEquals(listOf("Check my list", restored), flow.sentMessages)
+        assertEquals("A confirmed failure must start a fresh attempt", 2, flow.sentRunIds.distinct().size)
+      }
+    }
+  }
+
+  @Test
+  fun anExactStopAfterReopeningKeepsTheStoppedMessageAway() =
+    withFlow { flow ->
+      val target = checkNotNull(flow.state.draftTarget)
+      val chat = checkNotNull(flow.state.selectedSession)
+      flow.send()
+      flow.vm.openSession(chat.copy(key = "agent:main:other"))
+      flow.idle()
+      flow.vm.openSession(chat)
+      flow.idle()
+      assertNull(flow.state.pendingReply)
+      flow.emit("delta", text = "Working")
+      flow.abortGate = CompletableDeferred()
+      flow.vm.abort()
+      flow.idle()
+      flow.emit("error")
+      flow.abortGate?.complete(Unit)
+      flow.idle()
+      assertNull("A message the wearer stopped must not come back", flow.vm.drafts.value[target])
+    }
+
+  @Test
   fun aLateAcknowledgmentCannotDiscardTheDraftOfAFailedMessage() =
     withFlow { flow ->
       val target = checkNotNull(flow.state.draftTarget)
