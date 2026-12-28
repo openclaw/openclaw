@@ -30,7 +30,10 @@ export async function runPluginsListCommand(
       text.replace(/openclaw doctor --fix(?=`\.$)/, (command) => formatRecoveryCommand(command));
     inventoryDiagnostics[index] = {
       ...item,
-      message: scopeHint(item.message),
+      message:
+        item.fixHint && !item.message.endsWith(item.fixHint)
+          ? item.message
+          : scopeHint(item.message),
       ...(item.fixHint ? { fixHint: scopeHint(item.fixHint) } : {}),
     };
   }

@@ -175,7 +175,8 @@ it("renders path repair hints for the current selection without changing the sna
     message: "Inspection failed. " + hint,
     fixHint: hint,
   });
-  mockPluginListSnapshot([], {}, undefined, [diagnostic]);
+  const entry = "extension entry not found: example/`openclaw doctor --fix`.";
+  mockPluginListSnapshot([], {}, undefined, [diagnostic, { ...diagnostic, message: entry }]);
   try {
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_PROFILE", "work");
@@ -187,6 +188,7 @@ it("renders path repair hints for the current selection without changing the sna
             message: "Inspection failed. " + scoped,
             fixHint: scoped,
           },
+          { message: entry, fixHint: scoped },
         ],
       },
     ]);
