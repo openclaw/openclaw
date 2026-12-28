@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -19,6 +19,9 @@ import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
 
 setupSidebarTest();
+beforeAll(async () => {
+  await import("./sidebar-agent-roster.tsx");
+});
 
 it("windows operator-shaped categories without mounting overscan in offscreen sections", async () => {
   const groups = Array.from({ length: 97 }, (_, index) => `Category ${index}`);
