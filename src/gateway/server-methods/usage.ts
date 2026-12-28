@@ -436,7 +436,9 @@ export const usageHandlers: GatewayRequestHandlers = {
               ? await loadUsageOverviewSummaries({
                   ...summaryParams,
                   publicationDeadline: summed ? undefined : publicationDeadline,
-                  appliedUsage: summed ? "summed" : "filtered",
+                  summedAdmissions:
+                    summedAgents &&
+                    new Map(summedAgents.map(({ agentId, admitted }) => [agentId, admitted])),
                 })
               : undefined;
           const loadedSummaries =

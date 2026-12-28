@@ -4,7 +4,6 @@ import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { UsageOverviewLoad } from "../../infra/session-cost-usage-overview-load.js";
 import { createSessionCostSummaryAccumulator } from "../../infra/session-cost-usage-rollup.js";
-import type { UsageOverviewAppliedRows } from "../../infra/session-cost-usage-worker.types.js";
 import {
   discoverAllSessions,
   loadSessionCostSummariesFromCache,
@@ -212,7 +211,7 @@ export async function loadUsageSessionSummaries(params: {
 
 export async function loadUsageOverviewSummaries(params: {
   publicationDeadline?: number;
-  appliedUsage: UsageOverviewAppliedRows;
+  summedAdmissions?: ReadonlyMap<string, ReadonlySet<string>>;
   entries: Array<UsageSessionSummaryTarget & { key: string }>;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
   config: OpenClawConfig;
@@ -239,13 +238,15 @@ export async function loadUsageOverviewSummaries(params: {
   await runUsageAgentTasks(
     Array.from(byAgent, ([agentId, indexes]) => async () => {
       const families = indexes.map((index) => params.entries[index]!.instances);
+      const summedAdmissions = params.summedAdmissions?.get(agentId);
       const count = families.reduce((sum, family) => sum + family.length, 0);
       const loaded = await params.read(
         () =>
           loadSessionUsageOverviewFromCache({
             families,
             publicationDeadline: params.publicationDeadline,
-            appliedUsage: params.appliedUsage,
+            useAppliedUsage: true,
+            summedAdmissions,
             config: params.config,
             agentId,
             startMs: params.startMs,
@@ -288,7 +289,10 @@ export async function loadUsageOverviewSummaries(params: {
             : null;
           present = Boolean(row);
         }
-        computing[index] = loaded.computing[position] === true || !present;
+        computing[index] =
+          (loaded.computing[position] === true || !present) &&
+          (!summedAdmissions ||
+            entry.instances.some(({ sessionFile }) => summedAdmissions.has(sessionFile)));
       }
     }),
   );

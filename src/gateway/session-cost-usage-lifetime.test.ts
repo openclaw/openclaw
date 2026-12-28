@@ -693,61 +693,67 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
       if (failure === "memory") {
         await writeUsage(healthy, state.workspaceDir, 200, timestamp, 0);
       }
+      const expectHeldRow = (result: SessionsUsageResult) => {
+        const row = result.sessions.find((item) => item.sessionId === held.sessionId);
+        expect.soft(row?.computing).not.toBe(true);
+        expect.soft(row?.usage).toMatchObject({
+          totalTokens: 100,
+          totalCost: 1,
+          staleSince: expect.any(Number),
+          refreshing: false,
+        });
+      };
       publishPrice(state.agentDir(), 30_000);
       if (failure === "unreadable" || failure === "filtered deadline") {
         using deadline = vi
           .spyOn(cacheRuntime, "createUsageCostPublicationDeadline")
           .mockReturnValueOnce(0);
         const work = new AsyncWorkScope();
-        const active = await work.track(() =>
-          readUsageReport(
-            held,
-            config,
-            {
-              projection: "overview",
-              ...(failure === "filtered deadline" ? { query: "price" } : {}),
-              startDate: "2026-09-18",
-              endDate: "2026-09-18",
-            },
-            [held, healthy],
-          ),
-        );
+        const release = createDeferred();
+        refresh.mockImplementationOnce(async (params) => {
+          await release.promise;
+          return refreshAgent(params);
+        });
+        const active = await work
+          .track(() =>
+            readUsageReport(
+              held,
+              config,
+              {
+                projection: "overview",
+                ...(failure === "filtered deadline" ? { query: "price" } : {}),
+                startDate: "2026-09-18",
+                endDate: "2026-09-18",
+              },
+              [held, healthy],
+            ),
+          )
+          .finally(() => release.resolve());
         await work.runWhenIdle(() => {});
         await work.drain();
         expect(deadline).toHaveBeenCalledOnce();
         expect.soft(active.cacheStatus).toMatchObject({ status: "refreshing", pendingFiles: 1 });
-        if (failure === "filtered deadline") {
-          expect(
-            active.sessions.find((row) => row.sessionId === held.sessionId)?.usage,
-          ).toMatchObject({
-            totalTokens: 100,
-            totalCost: 1,
-            staleSince: expect.any(Number),
-            refreshing: false,
-          });
-          expect(
-            active.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
-          ).toMatchObject({
+        expectHeldRow(active);
+        expect
+          .soft(active.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage)
+          .toMatchObject({
             totalTokens: 200,
             totalCost: 4,
             staleSince: expect.any(Number),
             refreshing: true,
           });
-        }
       }
       expect.soft(await overview()).toMatchObject({
         queued: 0,
         report: { pricingFiles: [], pricingFailed: true, tableTotals: { cost: 7 } },
       });
-      expect
-        .soft(
-          await readUsageReport(held, config, {
-            projection: "overview",
-            startDate: "2026-09-18",
-            endDate: "2026-09-18",
-          }),
-        )
-        .toMatchObject({ cacheStatus: { status: "partial", pendingFiles: 0 } });
+      const settled = await readUsageReport(held, config, {
+        projection: "overview",
+        startDate: "2026-09-18",
+        endDate: "2026-09-18",
+      });
+      expect.soft(settled.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
+      expectHeldRow(settled);
       await appendUsage(held, timestamp + 1, 10, "assistant", "file-only");
       expect(await overview(true)).toMatchObject({
         queued: 0,
@@ -760,6 +766,66 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
     });
   },
 );
+
+it("reports stale detail as refreshing only while whole-store repair is active", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = { ...mainConfig(), plugins: { enabled: false } };
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("full-repair");
+    const current = seedUsage("already-current");
+    const read = () =>
+      readUsageReport(target, config, { startDate: "2026-09-18", endDate: "2026-09-18" }, [
+        target,
+        current,
+      ]);
+    publishPrice(state.agentDir(), 5_000);
+    await writeUsage(target, state.workspaceDir, 100, timestamp, 0);
+    await writeUsage(current, state.workspaceDir, 20, timestamp, 0.2);
+    const refresh = aggregation.refreshCostUsageCacheForAgent;
+    await refresh({ config, agentId: target.agentId });
+    publishPrice(state.agentDir(), 10_000);
+    const started = createDeferred();
+    const release = createDeferred();
+    vi.spyOn(aggregation, "refreshCostUsageCacheForAgent").mockImplementationOnce(
+      async (params) => {
+        started.resolve();
+        await release.promise;
+        return refresh(params);
+      },
+    );
+    const work = new AsyncWorkScope();
+    work.run(() =>
+      cacheRuntime.requestCostUsageCacheRefresh({
+        config,
+        agentId: target.agentId,
+        storePath: resolveSessionStorePathForScope(target, config),
+      }),
+    );
+    try {
+      await withinTest(started.promise, signal);
+      const active = await read();
+      expect.soft(active.cacheStatus).toMatchObject({ status: "refreshing", pendingFiles: 1 });
+      expect
+        .soft(active.sessions.find((row) => row.sessionId === current.sessionId)?.usage?.refreshing)
+        .not.toBe(true);
+      expect
+        .soft(active.sessions.find((row) => row.sessionId === target.sessionId)?.usage)
+        .toMatchObject({
+          totalTokens: 100,
+          totalCost: 0.5,
+          staleSince: expect.any(Number),
+          refreshing: true,
+        });
+    } finally {
+      release.resolve();
+      await work.runWhenIdle(() => {});
+      await work.drain();
+    }
+    expectFreshRow(await read(), target.sessionId, 100);
+  });
+});
 
 it("reads a newly applied SQLite detail without replay when the batch has no wait left", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

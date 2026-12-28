@@ -1291,6 +1291,31 @@ test.for(["targeted", "full", "selection"] as const)(
   },
 );
 
+test("does not retry a joined reader's held transcript after full refresh", async ({
+  usage: {
+    files: [held, next],
+    request,
+    read,
+    refresh,
+    hold,
+  },
+}) => {
+  const first = hold("refreshed");
+  refresh.mockResolvedValue("refreshed").mockImplementationOnce(async (params) => {
+    await first.promise;
+    params.onUnreadableTranscripts?.([held]);
+    params.onRemaining?.([{ sessionFile: next, rollupId: next }]);
+    return "refreshed";
+  });
+  request();
+  await tick(0, 1);
+  const reading = read(held);
+  first.resolve("refreshed");
+  await tick(1, 2);
+  expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([next]);
+  expect((await reading).cacheStatus.status).toBe("partial");
+});
+
 test("keeps deferred files when a full refresh loses a transcript", async ({
   usage: {
     files: [gone, next],

@@ -60,8 +60,6 @@ export type UsageCostWorkerSession = {
   sessionFile: string;
 };
 
-export type UsageOverviewAppliedRows = "summed" | "filtered";
-
 export type UsageCostOverviewInstance = UsageCostWorkerSession | [store: number, sessionId: string];
 
 export type UsageDetailOperation = {
@@ -96,7 +94,7 @@ export type UsageCostWorkerOperation =
     }
   | ({
       kind: "overview";
-      appliedUsage?: UsageOverviewAppliedRows;
+      useAppliedUsage?: boolean;
       pricingFingerprint: string;
       families: Array<UsageCostOverviewInstance[]>;
       stores: Array<{ agentId: string; storePath: string }>;

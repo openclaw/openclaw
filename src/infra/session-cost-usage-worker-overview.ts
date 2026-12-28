@@ -713,7 +713,7 @@ export async function projectUsageCostQuartersInWorker(params: {
       let index = 0;
       let loaded = new Map<string, SessionUsageSourceRowsEntry>();
       let windowDeferred = new Set<string>();
-      const pendingPricing = operation.appliedUsage ? new Set<string>() : undefined;
+      const pendingPricing = operation.useAppliedUsage ? new Set<string>() : undefined;
       let through = 0;
       for (const family of families) {
         params.throwIfCancelled();
@@ -770,11 +770,7 @@ export async function projectUsageCostQuartersInWorker(params: {
                 };
           const sourceEntry = key === undefined ? undefined : loaded.get(key);
           index++;
-          if (
-            key !== undefined &&
-            (windowDeferred.has(key) ||
-              (operation.appliedUsage === "summed" && pendingPricing?.has(key)))
-          ) {
+          if (key !== undefined && windowDeferred.has(key)) {
             incomplete = true;
             counts.deferred += 1;
             continue;

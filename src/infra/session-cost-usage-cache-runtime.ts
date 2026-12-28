@@ -45,7 +45,6 @@ import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
   UsageCostWorkerSession,
-  UsageOverviewAppliedRows,
 } from "./session-cost-usage-worker.types.js";
 import type {
   CostUsageSummary,
@@ -72,7 +71,7 @@ type UsageCostRefreshState = {
   queueKey: string;
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
-  fullRefreshRequested: boolean;
+  fullRefreshRequested: false | "repair" | "discovery";
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<(files: string[]) => void>;
@@ -177,6 +176,27 @@ function collectMissingTranscripts() {
   return { missing, handleMissing, record };
 }
 
+function usageCostFileAdmission(
+  databasePath: string,
+  params: Pick<UsageCostRefreshRequest, "agentId" | "storePath">,
+  now: number,
+) {
+  const scopeKey = memoryFailureKey(databasePath, params);
+  const unreadable = readUnreadableUsageSources(scopeKey, now);
+  const ready = (file: string) =>
+    !unreadable.has(file) &&
+    (usageCostMemoryFailures.peek(memoryFailureKey(databasePath, params, file)) ?? 0) <= now;
+  return { scopeKey, unreadable, ready };
+}
+
+function hasUsageCostRepair(state: UsageCostRefreshState, file: string): boolean {
+  return (
+    state.fullRefreshRequested === "repair" ||
+    state.runningSessionFiles === "all" ||
+    state.requestedSessionFiles.has(file)
+  );
+}
+
 async function flushPendingUsageCostRefresh(
   prepared: PreparedUsageCostWorker,
   record: (files: string[]) => void,
@@ -202,7 +222,11 @@ async function flushPendingUsageCostRefresh(
       continue;
     }
     const before = pending.length;
+    const { ready } = usageCostFileAdmission(key, state, monotonicNow());
     for (const file of sessionFiles ?? state.dirtySessionFiles) {
+      if (!ready(file)) {
+        continue;
+      }
       if (
         !state.fullRefreshRequested &&
         state.runningSessionFiles !== "all" &&
@@ -241,7 +265,7 @@ async function flushPendingUsageCostRefresh(
           if (!state.readingSessionFiles.has(file)) {
             continue;
           }
-          if (state.requestedSessionFiles.has(file)) {
+          if (hasUsageCostRepair(state, file)) {
             outstanding.add(file);
           } else {
             publishing?.add(file);
@@ -475,6 +499,14 @@ async function readUsageProjection(
   { losses, admitted, requestRefresh }: UsageProjectionRefresh,
 ) {
   const result = await runUsageCostWorker(prepared, operation);
+  if (result.kind === "sessions" && admitted.size) {
+    const stale = new Set(result.staleSessionFiles);
+    for (const file of admitted) {
+      if (!stale.has(file)) {
+        admitted.delete(file);
+      }
+    }
+  }
   if (
     deadline === undefined ||
     prepared.memory ||
@@ -704,7 +736,8 @@ export async function loadCapturedSessionCostSummariesFromCache(
 export async function loadSessionUsageOverviewFromCache(params: {
   families: UsageCostWorkerSession[][];
   publicationDeadline?: number;
-  appliedUsage?: UsageOverviewAppliedRows;
+  useAppliedUsage?: boolean;
+  summedAdmissions?: ReadonlySet<string>;
   config?: OpenClawConfig;
   agentId: string;
   startMs: number;
@@ -744,7 +777,7 @@ export async function loadSessionUsageOverviewFromCache(params: {
     params.publicationDeadline,
     {
       kind: "overview",
-      appliedUsage: params.appliedUsage,
+      useAppliedUsage: params.useAppliedUsage,
       pricingFingerprint,
       ...families,
       startMs: params.startMs,
@@ -757,12 +790,15 @@ export async function loadSessionUsageOverviewFromCache(params: {
   if (result.kind !== "overview") {
     throw new Error("Usage worker returned an invalid overview");
   }
-  finishUsageProjection(prepared, result, refresh);
+  if (!params.summedAdmissions) {
+    finishUsageProjection(prepared, result, refresh);
+  }
   const { batch, ...status } = result;
+  const admitted = params.summedAdmissions ?? refresh.admitted;
   const refreshing =
-    refresh.admitted.size > 0 &&
+    admitted.size > 0 &&
     Uint8Array.from(params.families, (family) =>
-      Number(family.some(({ sessionFile }) => refresh.admitted.has(sessionFile))),
+      Number(family.some(({ sessionFile }) => admitted.has(sessionFile))),
     );
   return { ...status, usage: { kind: "packed", batch, refreshing } };
 }
@@ -771,6 +807,7 @@ export type UsageOverviewSqlLoad =
   | Extract<UsageCostWorkerResult, { kind: "overview-sql"; refusal: unknown }>
   | (Extract<UsageCostWorkerResult, { kind: "overview-sql"; report: unknown }> & {
       queued: number;
+      admitted: ReadonlySet<string>;
     });
 
 export async function loadUsageOverviewSqlFromCache(params: {
@@ -841,7 +878,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
     }
   }
   report.pricingFiles = report.pricingFiles.filter((file) => admitted.has(file));
-  return { ...result, queued: admitted.size };
+  return { ...result, queued: admitted.size, admitted };
 }
 
 export async function loadUsageLatencyFromCache(params: {
@@ -883,17 +920,13 @@ function enqueueUsageCostCacheRefresh(
   }
   const databasePath = resolveUsageCostRefreshDatabasePath(params);
   const now = monotonicNow();
-  const scopeKey = memoryFailureKey(databasePath, params);
+  const { scopeKey, unreadable, ready } = usageCostFileAdmission(databasePath, params, now);
   if (
     (usageCostMemoryFailures.peek(scopeKey) ?? 0) > now ||
     (!params.sessionFiles && (usageCostMemoryFailures.peek(`${scopeKey}:discovery`) ?? 0) > now)
   ) {
     return undefined;
   }
-  const unreadable = readUnreadableUsageSources(scopeKey, now);
-  const ready = (file: string) =>
-    !unreadable.has(file) &&
-    (usageCostMemoryFailures.peek(memoryFailureKey(databasePath, params, file)) ?? 0) <= now;
   const sessionFiles = params.sessionFiles?.filter(ready);
   const rebuildRows = params.rebuildRows?.filter(({ key }) => ready(key));
   if (
@@ -903,17 +936,12 @@ function enqueueUsageCostCacheRefresh(
   ) {
     return undefined;
   }
-  if (admitted) {
-    for (const file of sessionFiles ?? []) {
-      admitted.add(file);
-    }
-  }
   const request = { ...params, sessionFiles, rebuildRows };
   const queueKey = databasePath;
   const refreshes = usageCostRefreshes.get(scopeSignal) ?? new Map<string, UsageCostRefreshState>();
   const existing = refreshes.get(queueKey);
   if (existing) {
-    mergeUsageCostRefreshRequest(existing, request);
+    mergeUsageCostRefreshRequest(existing, request, admitted);
     existing.resume?.();
     return existing;
   }
@@ -938,7 +966,7 @@ function enqueueUsageCostCacheRefresh(
     agentBusy: false,
     idleAt: monotonicNow(),
   };
-  mergeUsageCostRefreshRequest(state, request);
+  mergeUsageCostRefreshRequest(state, request, admitted);
   usageCostRefreshes.set(scopeSignal, refreshes);
   refreshes.set(queueKey, state);
   state.completion = trackAsyncWork(() => runQueuedUsageCostRefresh(state, refreshes, scopeSignal));
@@ -948,6 +976,7 @@ function enqueueUsageCostCacheRefresh(
 function mergeUsageCostRefreshRequest(
   state: UsageCostRefreshState,
   params: UsageCostRefreshRequest,
+  admitted?: Set<string>,
 ): void {
   state.config = params.config ?? state.config;
   state.agentId = params.agentId;
@@ -958,7 +987,7 @@ function mergeUsageCostRefreshRequest(
     state.pendingSessionFiles.set(row.key, null);
   }
   if (!params.sessionFiles) {
-    state.fullRefreshRequested = true;
+    state.fullRefreshRequested = "repair";
     state.publishRequested ||= params.publish === true;
     return;
   }
@@ -977,6 +1006,9 @@ function mergeUsageCostRefreshRequest(
       (params.coalesce === true && parseSqliteSessionFileMarker(sessionFile))
     ) {
       state.requestedSessionFiles.add(sessionFile);
+    }
+    if (admitted && hasUsageCostRepair(state, sessionFile)) {
+      admitted.add(sessionFile);
     }
     state.pendingSessionFiles.set(
       sessionFile,
@@ -1059,6 +1091,14 @@ async function runQueuedUsageCostRefresh(
     state.pendingSessionFiles.size > 0 ||
     state.readingSessionFiles.size > 0;
   const hasReader = () => state.readingSessionFiles.size > 0 && state.lossReaders.size > 0;
+  const holdFile = (file: string) => {
+    state.pendingSessionFiles.delete(file);
+    state.pendingRebuildRows.delete(file);
+    state.requestedSessionFiles.delete(file);
+    state.dirtySessionFiles.delete(file);
+    state.readingSessionFiles.get(file)?.resolve();
+    state.readingSessionFiles.delete(file);
+  };
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -1136,7 +1176,7 @@ async function runQueuedUsageCostRefresh(
         }
         if (usageCostRefreshDelay(state, monotonicNow()) === 0) {
           const priorityFiles = [...state.readingSessionFiles.keys()];
-          const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
+          const fullRefreshRequested = priorityFiles.length === 0 && state.fullRefreshRequested;
           partialBatch = !fullRefreshRequested;
           if (fullRefreshRequested) {
             for (const file of state.pendingSessionFiles.keys()) {
@@ -1176,14 +1216,16 @@ async function runQueuedUsageCostRefresh(
             maxFiles: USAGE_COST_REFRESH_BATCH_SIZE,
             onMissingTranscripts: (files) => {
               missing.push(...files.filter((file) => !state.pendingSessionFiles.has(file)));
-              state.fullRefreshRequested = true;
+              state.fullRefreshRequested ||= "discovery";
             },
             onUnreadableTranscripts: (files) => {
               rememberUnreadableUsageSources(state, files);
               missing.push(...files);
+              files.forEach(holdFile);
             },
             onRemaining: (files) => {
               for (const { sessionFile, rollupId } of files) {
+                state.requestedSessionFiles.add(sessionFile);
                 state.pendingSessionFiles.set(sessionFile, null);
                 if (state.pendingRebuildRows.has(rollupId)) {
                   state.pendingSessionFiles.set(rollupId, null);
@@ -1203,7 +1245,7 @@ async function runQueuedUsageCostRefresh(
               throw error;
             }
             if (partialBatch) {
-              state.fullRefreshRequested = true;
+              state.fullRefreshRequested ||= "discovery";
             }
             for (const file of error.sessionFiles) {
               if (state.pendingSessionFiles.has(file)) {
@@ -1224,9 +1266,10 @@ async function runQueuedUsageCostRefresh(
               record(missing);
             }
           }
+          state.runningSessionFiles = new Set();
           if (result === "busy") {
             if (fullRefreshRequested) {
-              state.fullRefreshRequested = true;
+              state.fullRefreshRequested ||= fullRefreshRequested;
               state.publishRequested ||= publish;
             } else {
               for (const file of sessionFiles) {
@@ -1265,7 +1308,6 @@ async function runQueuedUsageCostRefresh(
               state.readingSessionFiles.delete(file);
             }
           }
-          state.runningSessionFiles = new Set();
           busyRetryDelayMs = USAGE_COST_REFRESH_RETRY_MIN_MS;
         }
       } catch (error) {
@@ -1301,12 +1343,7 @@ async function runQueuedUsageCostRefresh(
               memoryFailureKey(state.databasePath, state, file),
               retryAfter,
             );
-            state.pendingSessionFiles.delete(file);
-            state.pendingRebuildRows.delete(file);
-            state.requestedSessionFiles.delete(file);
-            state.dirtySessionFiles.delete(file);
-            state.readingSessionFiles.get(file)?.resolve();
-            state.readingSessionFiles.delete(file);
+            holdFile(file);
           }
           state.runningSessionFiles = new Set();
           continue;
@@ -1316,7 +1353,7 @@ async function runQueuedUsageCostRefresh(
           return { error };
         }
         recoveredPartialFailure = true;
-        state.fullRefreshRequested = true;
+        state.fullRefreshRequested = "repair";
         for (const file of state.readingSessionFiles.keys()) {
           state.pendingSessionFiles.set(file, null);
         }
