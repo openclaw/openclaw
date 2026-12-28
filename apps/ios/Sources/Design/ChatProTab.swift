@@ -799,8 +799,10 @@ struct ChatProTab: View {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
             let allowsComposer = (self.gatewayConnected || self.canQueueOffline) &&
-                !self.appModel.awaitingHomeRoster &&
                 viewModel.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
+            // Keep the keyboard and unsent text while the first Home owner resolves.
+            // A cached route after account retirement is not an editable destination.
+            let allowsSubmission = allowsComposer && !self.appModel.awaitingHomeRoster
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -826,8 +828,8 @@ struct ChatProTab: View {
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
-                isComposerEnabled: allowsComposer,
-                isAttachmentInputEnabled: allowsComposer,
+                isComposerEnabled: allowsSubmission || (allowsComposer && self.appModel.chatDeliveryAgentId == nil),
+                isAttachmentInputEnabled: allowsSubmission,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false,
@@ -857,6 +859,7 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
+                .environment(\.openClawChatAllowsSubmission, allowsSubmission)
                 .environment(\.openClawChatIsSelectableDraft, self.appModel.isSelectableChatDraft)
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))

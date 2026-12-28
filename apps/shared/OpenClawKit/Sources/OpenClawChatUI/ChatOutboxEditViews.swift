@@ -1,6 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    @Entry public var openClawChatAllowsSubmission: Bool = true
     @Entry public var openClawChatIsSelectableDraft: (@MainActor (String) -> Bool)?
 }
 
