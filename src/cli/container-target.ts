@@ -2,9 +2,8 @@ import { spawnSync } from "node:child_process";
 import { isIP } from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { parseCliContainerArgs } from "../infra/cli-root-options.js";
 import { getPrimaryCommand, rewriteUpdateFlagArgv } from "./argv.js";
-import { scanCliRootOptions } from "./root-option-scan.js";
-import { takeCliRootOptionValue } from "./root-option-value.js";
 import { resolveSubprocessExitCode } from "./subprocess-exit-code.js";
 
 const CONTAINER_RUNTIMES = ["podman", "docker"] as const;
@@ -12,26 +11,7 @@ const CONTAINER_RUNTIMES = ["podman", "docker"] as const;
 const CONTAINER_ALLOW_LOOPBACK_PROXY_URL_ENV = "OPENCLAW_CONTAINER_ALLOW_LOOPBACK_PROXY_URL";
 const CONTAINER_RUNTIME_PROBE_TIMEOUT_MS = 10_000;
 
-export function parseCliContainerArgs(
-  argv: string[],
-): { ok: true; container: string | null; argv: string[] } | { ok: false; error: string } {
-  let container: string | null = null;
-
-  const scanned = scanCliRootOptions(argv, ({ arg, args, index }) => {
-    if (arg === "--container" || arg.startsWith("--container=")) {
-      const next = args[index + 1];
-      const { value, consumedNext } = takeCliRootOptionValue(arg, next);
-      if (!value) {
-        return { kind: "error", error: "--container requires a value" };
-      }
-      container = value;
-      return { kind: "handled", consumedNext };
-    }
-    return { kind: "pass" };
-  });
-
-  return scanned.ok ? { ok: true, container, argv: scanned.argv } : scanned;
-}
+export { parseCliContainerArgs };
 
 export function resolveCliContainerTarget(
   argv: string[],

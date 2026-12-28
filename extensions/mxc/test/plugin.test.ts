@@ -72,6 +72,7 @@ function createApi(options: Partial<plugin.OpenClawPluginApi> = {}) {
   return {
     original,
     cleanup,
+    lifecycles,
     register: () => {
       registerMxcPlugin(api);
       return readBackend();
@@ -184,6 +185,20 @@ test("preserves backend hooks during scoped disable and unscoped reset", async (
   }
   await generation.cleanup({ reason: "reset" });
   expect(readBackend()).toEqual(backend);
+  expect(generation.lifecycles).toHaveLength(1);
+  expect(generation.lifecycles[0]?.cleanup?.({ reason: "disable" })).toBeUndefined();
+  expect(readBackend()).toEqual(generation.original);
+});
+
+test("disposes just the inspected registration synchronously", () => {
+  const retained = createApi();
+  const retainedBackend = retained.register();
+  const inspection = createApi();
+  expect(inspection.register().factory).not.toBe(retainedBackend.factory);
+  const dispose = inspection.lifecycles[0]?.dispose;
+  expect(dispose).toBeTypeOf("function");
+  expect(dispose?.()).toBeUndefined();
+  expect(readBackend()).toEqual(retainedBackend);
 });
 
 test.each([true, false])(

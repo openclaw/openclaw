@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
-import { resolveStateDir } from "../config/state-dir.js";
+import { getScopedStateDirectory, resolveStateDir } from "../config/state-dir.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "./openclaw-state-db-async-lifecycle.js";
 import {
@@ -44,7 +44,7 @@ export function captureOpenClawStateReadWorkerContext(
 
 export function prepareOpenClawStateReadSource(input: { path: string; env?: NodeJS.ProcessEnv }) {
   const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
-  env.OPENCLAW_STATE_DIR = resolveStateDir(env);
+  env.OPENCLAW_STATE_DIR = getScopedStateDirectory(input.env) ?? resolveStateDir(env);
   const options = { path: path.resolve(input.path), env };
   const inSourceContext = AsyncLocalStorage.snapshot();
   const original = captureOpenClawStateReadContext(options.path);

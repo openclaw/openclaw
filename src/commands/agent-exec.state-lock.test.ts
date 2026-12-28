@@ -165,6 +165,42 @@ describe("agent exec retained-state ownership", () => {
   });
 
   it.each([
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const)(
+    "reports the retained temporary directory before exiting on %s",
+    async (signal, code) => {
+      const signals = captureNativeSignalBridge(createSignalBridge);
+      signalCaptures.push(signals);
+      vi.spyOn(processSignalBridge, "createProcessSignalBridge").mockImplementationOnce(
+        signals.create,
+      );
+      const runtime = createTestRuntime();
+      let dir = "";
+      try {
+        const result = await runExec("inspect", {}, runtime, async () => {
+          dir = process.env.OPENCLAW_STATE_DIR!;
+          recordAgentCleanupFailure();
+          signals.emit(signal);
+          return success();
+        });
+        expect(result.envelope.final).toBe("done");
+        expect(runtime.exit).toHaveBeenCalledWith(code, { resetStream: process.stderr });
+        expect(
+          runtime.error.mock.calls.filter(([message]) =>
+            String(message).includes(`Retained state: ${dir}`),
+          ),
+        ).toHaveLength(1);
+        expect((await fs.stat(dir)).isDirectory()).toBe(true);
+      } finally {
+        if (dir) {
+          await fs.rm(dir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it.each([
     { retained: false, signal: "SIGINT", exitCode: 130 },
     { retained: false, signal: "SIGTERM", exitCode: 143 },
     { retained: true, signal: "SIGINT", exitCode: 130 },

@@ -15,6 +15,7 @@ import {
 import {
   exitCliAfterOutput,
   requestExitAfterOneShotOutput,
+  reportAgentExecState,
   runCliWithExitFinalization,
 } from "./one-shot-exit.js";
 import {
@@ -103,6 +104,32 @@ describe("one-shot CLI completion", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith(cleanupFailure);
     expect(runtime.exit).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(0);
+  });
+
+  it("reports command state and drained exit status after independent finalization", async () => {
+    const events: unknown[] = [];
+    const directory = "invocation state";
+    await runCliWithExitFinalization({
+      run: async () => {
+        await reportAgentExecState({ disposition: "temporary", directory });
+        throw new ExitError(2);
+      },
+      finalize: async () => {
+        events.push("finalized");
+      },
+      supervisor: {
+        state: async (state) => {
+          events.push(state);
+        },
+        terminal: async (code, drained) => {
+          events.push([code, drained]);
+        },
+      },
+      onError: ignoreError,
+    });
+    expect(events).toEqual([{ disposition: "temporary", directory }, "finalized", [2, true]]);
+    expect(reportAgentExecState({ disposition: "removed" })).toBeUndefined();
+    expect(process.exitCode).toBe(2);
   });
 
   it("does not finalize a long-lived command until its run settles", async () => {

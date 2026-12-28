@@ -11,7 +11,9 @@ import {
   createAgentCleanupScope,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
+import { reportAgentExecState, reportAgentExecCleanupDeadline } from "../cli/one-shot-exit.js";
+import { formatErrorMessage, toErrorObject } from "../infra/errors.js";
 import {
   getInstallationTarget,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
@@ -100,8 +102,10 @@ export async function agentExecCommand(
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
-  const runtimeCleanup = createAgentCleanupScope();
+  const runtimeCleanup = createAgentCleanupScope(reportAgentExecCleanupDeadline);
   let temporaryStateDir: string | undefined;
+  let sandboxCleanupError: Error | undefined;
+  let retireSandbox: LocalWorkRetirement | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
   let restoreOverrideEnvironment: (() => void) | undefined;
@@ -127,6 +131,9 @@ export async function agentExecCommand(
       ? await requireDirectory(opts.stateDir, "State directory")
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
+    if (temporaryStateDir) {
+      await reportAgentExecState({ disposition: "temporary", directory: temporaryStateDir });
+    }
     configIo = await import("../config/io.js");
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
     const previousRuntimeConfigSourceSnapshot = configIo.getRuntimeConfigSourceSnapshot();
@@ -274,10 +281,48 @@ export async function agentExecCommand(
         silentRuntime,
       );
     };
+    let stopLocalAuditWriter: (() => Promise<void>) | undefined;
+    const invokeWithSandboxBackend = async () => {
+      if (!inheritInstalledPlugins) {
+        return invoke();
+      }
+      const { resolveSandboxConfigForAgent } = await import("../agents/sandbox/config.js");
+      const { mode, backend } = resolveSandboxConfigForAgent(runConfig, execAgentId);
+      const { CORE_SANDBOX_BACKEND_IDS } = await import("../agents/sandbox/config-contract.js");
+      if (mode === "off" || CORE_SANDBOX_BACKEND_IDS.has(backend)) {
+        return invoke();
+      }
+      const { withAgentExecSandboxBackend } = await import("./agent-exec-sandbox-backend.js");
+      return withAgentExecSandboxBackend(
+        {
+          config: runConfig,
+          workspaceDir: cwd,
+          backend,
+          stateDir,
+          sessionId,
+          temporaryState: Boolean(temporaryStateDir),
+          signal: abortSignal,
+          setRetirement: (retire) => {
+            retireSandbox = async (work) => {
+              try {
+                await retire(work);
+              } finally {
+                await stopLocalAuditWriter?.().catch(() => undefined);
+              }
+            };
+          },
+          onCleanupError: (error) => {
+            sandboxCleanupError = toErrorObject(error, "Sandbox backend cleanup failed");
+            recordAgentCleanupFailure();
+          },
+        },
+        invoke,
+      );
+    };
     const runWithPluginInstallRoots = () =>
       pluginInstallContext && pluginInstallRoots
-        ? pluginInstallContext.withPluginInstallRoots(pluginInstallRoots, invoke)
-        : invoke();
+        ? pluginInstallContext.withPluginInstallRoots(pluginInstallRoots, invokeWithSandboxBackend)
+        : invokeWithSandboxBackend();
     const runWithAuthScope = () =>
       opts.authEnvOnly === true
         ? withEnvOnlyAuthProfileStore(runWithPluginInstallRoots)
@@ -287,7 +332,6 @@ export async function agentExecCommand(
             runWithPluginInstallRoots,
           );
     const run = async () => {
-      let stopLocalAuditWriter: (() => Promise<void>) | undefined;
       if (isExecutionIdentityCollectionEnabled(runConfig)) {
         try {
           stopLocalAuditWriter = (
@@ -303,7 +347,9 @@ export async function agentExecCommand(
           ),
         );
       } finally {
-        await stopLocalAuditWriter?.().catch(() => undefined);
+        if (!retireSandbox) {
+          await stopLocalAuditWriter?.().catch(() => undefined);
+        }
       }
     };
     const { runWithLocalStateOwner } = await import("../cli/local-state-owner.js");
@@ -317,7 +363,11 @@ export async function agentExecCommand(
             onForeignOwner: "refuse",
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
             signal: abortSignal,
-            runLocal: run,
+            getLocalWorkRetirement: () => retireSandbox,
+            runLocal: async () => {
+              await reportAgentExecState({ disposition: "durable", directory: stateDir });
+              return run();
+            },
           }),
     );
     signal.throwIfAborted();
@@ -346,19 +396,23 @@ export async function agentExecCommand(
     });
   }
 
+  if (
+    temporaryDatabaseScope &&
+    (retireSandbox || (!sandboxCleanupError && runtimeCleanup.outcome === "closed"))
+  ) {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await runtimeCleanup.run(() => waitForLocalBackgroundWork(abortSignal, retireSandbox));
+  }
   let cleanupError: unknown =
-    runtimeCleanup.outcome === "uncertain"
+    sandboxCleanupError ??
+    (runtimeCleanup.outcome === "uncertain"
       ? new Error(
           "Agent runtime cleanup did not settle; state ownership retained until this process exits",
         )
-      : undefined;
+      : undefined);
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
-  if (!cleanupError && temporaryDatabaseScope) {
-    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(abortSignal);
-  }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");
@@ -398,15 +452,32 @@ export async function agentExecCommand(
   if (temporaryStateDir && !cleanupError) {
     try {
       await fs.rm(temporaryStateDir, { recursive: true, force: true });
+      await reportAgentExecState({ disposition: "removed" });
     } catch (error) {
       cleanupError ??= error;
     }
   }
+  const receivedSignal = signalBridge?.getReceivedSignal();
   if (cleanupError) {
     recordAgentCleanupFailure();
+    // The standalone parent reports a cancelled invocation’s directory once, including
+    // when its deadline prevents this worker from reaching the diagnostic below.
+    const recovery =
+      receivedSignal && temporaryStateDir
+        ? reportAgentExecState({ disposition: "retained", directory: temporaryStateDir })
+        : undefined;
+    await recovery;
     const cleanupFailure = new Error(
-      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}`,
+      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
+        (!recovery &&
+        (sandboxCleanupError || receivedSignal || runtimeCleanup.outcome === "uncertain") &&
+        temporaryStateDir
+          ? ` Retained state: ${temporaryStateDir}`
+          : ""),
     );
+    if (!commandResult.envelope.ok || receivedSignal) {
+      runtime.error(cleanupFailure.message);
+    }
     if (commandResult.envelope.ok) {
       commandResult = resultForEnvelope({
         ...commandResult.envelope,
@@ -414,12 +485,9 @@ export async function agentExecCommand(
         status: "error",
         error: { message: cleanupFailure.message, kind: "cleanup" },
       });
-    } else {
-      runtime.error(cleanupFailure.message);
     }
   }
 
-  const receivedSignal = signalBridge?.getReceivedSignal();
   signalBridge?.dispose();
   if (receivedSignal) {
     runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
