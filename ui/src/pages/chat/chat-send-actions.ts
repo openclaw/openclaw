@@ -1,3 +1,4 @@
+import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
@@ -18,10 +19,10 @@ import {
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
+import { flushStoredChatOutbox, resumeStoredChatOutboxes as resume } from "./chat-outbox-drain.ts";
 import { chatOutboxItemMatchesPane } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { ChatRetryIntent } from "./chat-outbox-readiness.ts";
-import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
 import { isChatQueueShelfItem } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
@@ -33,6 +34,7 @@ import {
 } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import {
   chatOfflineQueueStorageError,
@@ -45,9 +47,15 @@ import {
   QUEUED_MESSAGE_STEER_CONFLICT_ERROR,
 } from "./queued-message-edit.ts";
 
-export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-resume.ts";
-
 registerChatGoalsEnglish();
+
+export function resumeStoredChatOutboxes(host: ChatHost, event?: GatewayEventFrame) {
+  return resume(host, chatOutboxDrainDependencies, event);
+}
+
+export function flushChatQueueForEvent(host: ChatHost) {
+  return flushStoredChatOutbox(host, chatOutboxDrainDependencies);
+}
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {

@@ -114,7 +114,7 @@ export type ChatOutboxDrainDependencies = {
 };
 
 type StoredChatOutboxDrainLane = {
-  owner: { host: ChatHost; connectionEpoch: number | undefined };
+  ownerIsCurrent: () => boolean;
   freshAdmissions: Set<string>;
   host: ChatHost;
   outcomes: Map<string, QueuedChatSendResult>;
@@ -771,13 +771,10 @@ export async function scheduleStoredChatOutboxDrain(
   if (candidateOwnsScope) {
     noteRecoveryPane(host);
   }
+  const isCurrent = captureChatConnectionOwner(host);
   if (existing) {
     existing.reconcileActiveRun ||= reconcileActiveRun;
     const ownerRequestedRecovery = existing.host === host;
-    const ownerConnectionChanged =
-      !existing.owner.host.connected ||
-      existing.owner.host.client !== client ||
-      existing.owner.connectionEpoch !== existing.owner.host.connectionEpoch;
     if (
       !existing.host.connected ||
       existing.host.client !== client ||
@@ -785,19 +782,21 @@ export async function scheduleStoredChatOutboxDrain(
     ) {
       existing.host = host;
       if (existing.commandLoad) {
-        existing.commandLoad.isCurrent = captureChatConnectionOwner(host);
+        existing.commandLoad.isCurrent = isCurrent;
       }
       existing.rerun ||= Boolean(existing.waitingForVisibleOwner?.size) && candidateOwnsScope;
     }
     existing.rerun ||=
-      (changed ?? ownerRequestedRecovery) || Boolean(itemId) || ownerConnectionChanged;
+      (changed ?? ownerRequestedRecovery) || Boolean(itemId) || !existing.ownerIsCurrent();
+    if (existing.host === host) {
+      existing.ownerIsCurrent = isCurrent;
+    }
     if (itemId && options) {
       existing.pendingOptions.set(itemId, options);
     }
     if (itemId) {
       existing.freshAdmissions.add(itemId);
     }
-    const isCurrent = captureChatConnectionOwner(host);
     const ownerKey = outboxOwnerKey(host);
     const continueWaiting = () => {
       if (
@@ -840,7 +839,7 @@ export async function scheduleStoredChatOutboxDrain(
     return itemId ? existing.outcomes.get(itemId) : undefined;
   }
   const lane: StoredChatOutboxDrainLane = {
-    owner: { host, connectionEpoch: host.connectionEpoch },
+    ownerIsCurrent: isCurrent,
     freshAdmissions: new Set(itemId ? [itemId] : []),
     host,
     outcomes: new Map(),
@@ -853,10 +852,13 @@ export async function scheduleStoredChatOutboxDrain(
   // Publish the real promise before scanning; completion retires the lane before a waiter resumes.
   lane.promise = Promise.resolve().then(async () => {
     try {
+      if (!lane.ownerIsCurrent()) {
+        return;
+      }
       do {
         lane.rerun = false;
         lane.waitingForVisibleOwner = undefined;
-        lane.owner = { host: lane.host, connectionEpoch: lane.host.connectionEpoch };
+        lane.ownerIsCurrent = captureChatConnectionOwner(lane.host);
         await drainStoredChatOutbox(lane, scope, dependencies);
       } while (lane.rerun);
       settleChatOutboxRetry(client, key);
@@ -880,10 +882,13 @@ export async function resumeStoredChatOutboxes(
     return;
   }
   const outboxes = collectChatOutboxes(host, event);
+  if (!outboxes.length) {
+    return;
+  }
   const observed = observedOutboxEvents.get(client) ?? new WeakSet<GatewayEventFrame>();
   observedOutboxEvents.set(client, observed);
   const changed = event ? !observed.has(event) : undefined;
-  if (event && outboxes.length > 0) {
+  if (event) {
     observed.add(event);
   }
   const session = changed ? readSessionChangedEvent(event?.payload) : null;
