@@ -1,5 +1,9 @@
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  attachInternalToolResultContentSource,
+  getInternalToolResultContentSource,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { findExternalContentFrames, wrapExternalContent } from "../security/external-content.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import type { AgentToolResult } from "./runtime/index.js";
@@ -79,11 +83,12 @@ describe("presentToolErrorResult", () => {
       message: `FIRST ${"\n".repeat(60_000)} LAST`,
     };
     const payload = { status: "error", error };
-    const raw = jsonResult(payload);
+    const raw = attachInternalToolResultContentSource(jsonResult(payload), "network");
     const result = presentToolErrorResult(raw, source);
     const shown = JSON.parse(textOf(result));
 
     expect(textOf(raw)).toBe(JSON.stringify(payload));
+    expect(getInternalToolResultContentSource(result)).toBe("network");
     expect(shown.error).not.toHaveProperty("name");
     expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
     expect(shown.error).toMatchObject({ code: error.code, status: 502 });

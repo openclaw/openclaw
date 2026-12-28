@@ -2,6 +2,7 @@ import { extractErrorCode, readErrorName } from "@openclaw/normalization-core/er
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  copyInternalToolResultState,
   getInternalToolResultLoggedError,
   type InternalLoggedToolError,
 } from "../../packages/agent-core/src/internal-hooks.js";
@@ -245,10 +246,10 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     presented = presentToolError({ ...source, text });
   }
   const first = result.content.findIndex(isTextBlock);
-  return {
+  return copyInternalToolResultState(result, {
     ...result,
     content: result.content.flatMap((block, index) =>
       index === first ? [{ type: "text", text: presented }] : isTextBlock(block) ? [] : [block],
     ),
-  };
+  });
 }

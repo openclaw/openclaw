@@ -145,11 +145,11 @@ export async function handleMcpJsonRpc(params: {
             result,
             jsonRpcResult(id, {
               content: presentToolErrorResult(
-                {
+                copyInternalToolResultState(result, {
                   content: normalizeToolCallContent(result),
                   details: readToolResultDetails(result),
                   isError,
-                },
+                }),
                 errorSource,
               ).content,
               isError,
