@@ -1717,6 +1717,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
   it.each([
     {
       kind: "link preview",
+      thread: 720,
       extra: {
         attachments: [
           {
@@ -1733,11 +1734,14 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
     {
       kind: "file",
+      thread: 730,
       extra: { files: [{ id: "F1", name: "rollout.pdf", mimetype: "application/pdf" }] },
       repeated: true,
     },
     {
       kind: "forwarded message",
+      thread: 740,
+      stored: "[Forwarded message from Alice]\nbilling cutover is Friday",
       extra: {
         attachments: [{ is_share: true, text: "billing cutover is Friday", author_name: "Alice" }],
       },
@@ -1758,14 +1762,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     const root = {
       text: "summarize <https://example.com/rollout>",
       user: "U1",
-      ts: "720.000",
+      ts: `${testCase.thread}.000`,
       ...testCase.extra,
     };
+    const replyTs = `${testCase.thread + 1}.000`;
     await appendSessionTranscriptMessageByIdentity({
       ...target,
       message: {
         role: "user",
-        content: root.text,
+        content: testCase.stored ? `${root.text}\n${testCase.stored}` : root.text,
         timestamp: now,
         __openclaw: { transport: { channel: "slack", messageId: root.ts } },
       },
@@ -1784,8 +1789,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       .mockResolvedValueOnce(
         slackReply([
           root,
-          { text: "Here is the summary", bot_id: "B1", ts: "720.500" },
-          { text: "thanks, what about step 2?", user: "U1", ts: "721.000" },
+          { text: "Here is the summary", bot_id: "B1", ts: `${testCase.thread}.500` },
+          { text: "thanks, what about step 2?", user: "U1", ts: replyTs },
         ]),
       );
     const ctx = createInboundSlackCtx({
@@ -1795,10 +1800,11 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     setRuntimeConfigSnapshot(ctx.cfg);
     const prepared = await prepareInbound(ctx, {
       text: "thanks, what about step 2?",
-      ts: "721.000",
+      ts: replyTs,
       thread_ts: root.ts,
     });
     assert(prepared);
+    expect(replies).toHaveBeenCalledTimes(2);
     expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
     const reused = prepared.ctxPayload.ThreadHistoryBodyForReusedSession;
     if (testCase.repeated) {
