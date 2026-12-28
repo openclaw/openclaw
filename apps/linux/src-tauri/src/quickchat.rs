@@ -1,6 +1,7 @@
 use crate::gateway_ws::{
     routing_target, side_reply, AgentsListResult, ChatHistoryPage, ChatRoutingTarget,
-    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayWsConfig,
+    ChatSendResult, ConfirmedTerminalReply, GatewayClient, GatewayGeneration, GatewayIdentity,
+    GatewayWsConfig,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
@@ -60,7 +61,7 @@ struct ActiveShortcut {
 }
 
 struct AgentSelection {
-    gateway_config: GatewayWsConfig,
+    gateway: GatewayIdentity,
     agent_id: String,
 }
 
@@ -548,13 +549,13 @@ impl QuickChatState {
         refresh: bool,
     ) -> Result<(AgentsListResult, Vec<QuickChatAgent>), String> {
         let generation = gateway.generation();
-        let gateway_config = gateway.configuration(generation)?;
+        let identity = gateway.configuration(generation)?.identity();
         let catalog = gateway.agents_list(refresh).await?;
         let agents = build_agents(&catalog)?;
         gateway.with_generation(generation, || {
             let mut selection = self.agent_selection()?;
             if selection.as_ref().is_some_and(|selected| {
-                selected.gateway_config != gateway_config
+                selected.gateway != identity
                     || !agents.iter().any(|agent| agent.id == selected.agent_id)
             }) {
                 *selection = None;
@@ -580,11 +581,11 @@ impl QuickChatState {
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
         let generation = gateway.generation();
-        let gateway_config = gateway.configuration(generation)?;
+        let identity = gateway.configuration(generation)?.identity();
         let pinned = self
             .agent_selection()?
             .as_ref()
-            .filter(|selected| selected.gateway_config == gateway_config)
+            .filter(|selected| selected.gateway == identity)
             .map(|selected| selected.agent_id.clone());
         let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
         gateway.with_generation(generation, || {
@@ -600,7 +601,7 @@ impl QuickChatState {
     ) -> Result<QuickChatAgent, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
-        let gateway_config = gateway.configuration(generation)?;
+        let identity = gateway.configuration(generation)?.identity();
         let (_, agents) = self.agent_catalog(gateway, false).await?;
         let selected = agents
             .iter()
@@ -622,7 +623,7 @@ impl QuickChatState {
                 *retry = None;
             }
             *selection = (!selected.is_default).then(|| AgentSelection {
-                gateway_config,
+                gateway: identity,
                 agent_id: selected.id.clone(),
             });
             Ok(())
@@ -2737,7 +2738,19 @@ mod tests {
             .unwrap();
         sending.await.unwrap().unwrap();
 
-        fixture.switch_gateway("/other").await;
+        fixture.reconfigure("", Some("renewed-token")).await;
+        let sending = start_send_to(&state, &fixture, "renewed token", "research");
+        let (_, reply) = fixture.request("agents.list").await;
+        reply.send(Ok(catalog.clone())).unwrap();
+        let (request, reply) = fixture.request("chat.send").await;
+        assert_eq!(request["params"]["sessionKey"], "agent:research:main");
+        let key = request["params"]["idempotencyKey"].clone();
+        reply
+            .send(Ok(json!({"runId": key, "status": "started"})))
+            .unwrap();
+        sending.await.unwrap().unwrap();
+
+        fixture.reconfigure("/other", None).await;
         let identity = {
             let state = state.clone();
             let gateway = fixture.client.clone();

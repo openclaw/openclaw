@@ -86,6 +86,12 @@ impl ConfirmedTerminalReply {
 }
 
 #[derive(Clone, PartialEq)]
+pub(crate) struct GatewayIdentity {
+    endpoint: String,
+    ownership: GatewayOwnership,
+}
+
+#[derive(Clone, PartialEq)]
 pub struct GatewayWsConfig {
     pub(crate) ws_url: String,
     pub(crate) token: Option<String>,
@@ -116,6 +122,13 @@ impl GatewayWsConfig {
     pub(crate) fn with_node_identity_scope(mut self, scope: String) -> Self {
         self.node_identity_scope = scope;
         self
+    }
+
+    pub(crate) fn identity(&self) -> GatewayIdentity {
+        GatewayIdentity {
+            endpoint: self.node_identity_scope.clone(),
+            ownership: self.ownership,
+        }
     }
 }
 
@@ -2681,7 +2694,7 @@ pub(crate) mod tests {
             .expect("request queued behind held response");
         }
 
-        pub(crate) async fn switch_gateway(&mut self, path: &str) {
+        pub(crate) async fn reconfigure(&mut self, path: &str, token: Option<&str>) {
             let url = self
                 .client
                 .inner
@@ -2695,7 +2708,7 @@ pub(crate) mod tests {
                 .clone();
             self.client.replace_configuration(Some(GatewayWsConfig::new(
                 format!("{url}{path}"),
-                None,
+                token.map(str::to_string),
                 None,
                 None,
                 GatewayOwnership::Remote,
