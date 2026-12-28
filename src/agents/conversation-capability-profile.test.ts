@@ -574,6 +574,36 @@ describe("requester conversation policy admission", () => {
     ]);
   });
 
+  it.each(["*", "group:plugins", "work*"])(
+    "keeps an optional tool the channel's entry names when the server allows %s",
+    (allow) => {
+      const plugin = {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        groups: {
+          resolvePossibleChannelNames: () => [undefined, "ops"] as const,
+          resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) => ({
+            allow: [groupChannel ? "workboard" : allow],
+          }),
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+      );
+      const { policy } = resolveProfile({
+        config: {},
+        requesterOrigin: {
+          sessionKey: "agent:main:discord:channel:room",
+          messageProvider: "discord",
+          chatType: "channel",
+          conversationId: "room",
+          senderId: "carol",
+          senderNamesAtStart: {},
+        },
+      });
+      expect(policy.explicitToolAllowlist).toEqual(["workboard"]);
+    },
+  );
+
   it.each([
     ["a deny", { deny: ["exec"] }, ["exec"]],
     ["an added tool", { alsoAllow: ["workboard"] }, undefined],

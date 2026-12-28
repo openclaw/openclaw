@@ -369,6 +369,7 @@ describe("GatewayPlugin", () => {
     const names = () => ["1", "2", "3"].map((id) => gateway.getChannelName(id));
     const guild = { id: "g1", voice_states: [], channels: [{ id: "1", name: "general" }] };
 
+    await dispatch(GatewayDispatchEvents.Ready, ready);
     await dispatch(GatewayDispatchEvents.GuildCreate, guild);
     await dispatch(GatewayDispatchEvents.ChannelCreate, { id: "2", guild_id: "g1", name: "ops" });
     await dispatch(GatewayDispatchEvents.ChannelUpdate, { id: "1", guild_id: "g1", name: "news" });
@@ -384,6 +385,40 @@ describe("GatewayPlugin", () => {
     await dispatch(GatewayDispatchEvents.GuildCreate, guild);
     await dispatch(GatewayDispatchEvents.Ready, ready);
     expect(names()).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("reports no channel name from a socket close until the session resumes", async () => {
+    const gateway = timedGateway();
+    (gateway as unknown as { client: unknown }).client = {
+      options: { token: "token" },
+      dispatchGatewayEvent: vi.fn(async () => {}),
+    };
+    const socket = gateway.openSocket();
+    socket.dispatch(GatewayDispatchEvents.Ready, ready, 1);
+    socket.dispatch(
+      GatewayDispatchEvents.GuildCreate,
+      { id: "g1", voice_states: [], channels: [{ id: "1", name: "general" }] },
+      2,
+    );
+    expect(gateway.getChannelName("1")).toBe("general");
+
+    socket.emit("close", 1006);
+    expect(gateway.getChannelName("1")).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    const resumed = expectDefined(gateway.sockets.at(-1), "resumed Discord gateway socket");
+    resumed.emit("open");
+    resumed.hello();
+    resumed.dispatch(
+      GatewayDispatchEvents.ChannelUpdate,
+      { id: "1", guild_id: "g1", name: "ops" },
+      3,
+    );
+    expect(gateway.getChannelName("1")).toBeUndefined();
+
+    resumed.dispatch(GatewayDispatchEvents.Resumed, {}, 4);
+    expect(gateway.getChannelName("1")).toBe("ops");
+    gateway.disconnect();
   });
 
   it("clears cached voice states when a fresh gateway session becomes ready", async () => {

@@ -103,7 +103,7 @@ export class GatewayPlugin implements GatewayPluginContract {
   }
 
   getChannelName(channelId: string): string | undefined {
-    return this.channelNameCache.get(channelId);
+    return this.isConnected ? this.channelNameCache.get(channelId) : undefined;
   }
 
   listVoiceChannelStates(guildId: string, channelId: string): APIVoiceState[] | null {

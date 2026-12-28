@@ -5,6 +5,7 @@ import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/l
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createPluginToolAllowlist } from "../plugins/tool-grant-allowlist.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
 import {
@@ -342,6 +343,19 @@ function intersectToolPolicies(
   };
 }
 
+function intersectToolOptIns(lists: string[][]): string[] {
+  return lists.reduce((left, right) => {
+    const inLeft = createPluginToolAllowlist(left);
+    const inRight = createPluginToolAllowlist(right);
+    return [
+      ...new Set([
+        ...left.filter((entry) => inRight.allowsTool(entry, entry)),
+        ...right.filter((entry) => inLeft.allowsTool(entry, entry)),
+      ]),
+    ];
+  });
+}
+
 export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
@@ -406,12 +420,7 @@ function narrowByNamesAtStart(
     : Object.defineProperty(
         { ...policies.reduce((left, right) => intersectToolPolicies(left, right)) },
         TOOL_OPT_INS,
-        {
-          value: optIns.reduce((shared, next) => {
-            const allowed = new Set(next);
-            return shared.filter((entry) => allowed.has(entry));
-          }),
-        },
+        { value: intersectToolOptIns(optIns) },
       );
 }
 
