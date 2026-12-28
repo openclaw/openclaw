@@ -733,7 +733,6 @@ src/gateway/chat-history-page-cursor.ts	2
 src/gateway/cli-session-history.claude.ts	4
 src/gateway/cli-session-history.ts	2
 src/gateway/client.ts	1
-src/gateway/config-reload.ts	1
 src/gateway/control-ui-assistant-media-http.ts	2
 src/gateway/control-ui-plugin-assets.ts	3
 src/gateway/control-ui-plugin-auth-cookie.ts	2

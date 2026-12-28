@@ -308,14 +308,18 @@ export function createReloaderHarness(
     onConfigCandidateCommitted: vi.fn<NonNullable<ReloadOptions["onConfigCandidateCommitted"]>>(),
   };
   let writeListener: ((event: ConfigWriteNotification) => void) | null = null;
-  const subscribeToWrites = vi.fn((listener: (event: ConfigWriteNotification) => void) => {
-    writeListener = listener;
-    return () => {
-      if (writeListener === listener) {
-        writeListener = null;
-      }
-    };
-  });
+  let getWriterSource: (() => OpenClawConfig) | undefined;
+  const subscribeToWrites = vi.fn<NonNullable<ReloadOptions["subscribeToWrites"]>>(
+    (listener, source) => {
+      writeListener = listener;
+      getWriterSource = source;
+      return () => {
+        if (writeListener === listener) {
+          writeListener = null;
+        }
+      };
+    },
+  );
   const log = createInfoWarnErrorLogger();
   const initialConfig = options.initialConfig ?? { gateway: { reload: {} } };
   const reloader = startGatewayConfigReloader({
@@ -342,6 +346,7 @@ export function createReloaderHarness(
     ...callbacks,
     log,
     reloader,
+    writerSource: () => getWriterSource?.(),
     emitWrite(event: ConfigWriteNotification) {
       writeListener?.(event);
     },

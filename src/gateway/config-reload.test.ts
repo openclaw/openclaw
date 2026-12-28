@@ -2239,12 +2239,129 @@ describe("startGatewayConfigReloader", () => {
           application,
         ),
       );
+      expect(harness.writerSource()?.gateway?.nodes?.ssh?.Lab?.host).toBe(destination.host);
       harness.emitWrite(makeWrite(next, "second"));
+      expect(harness.writerSource()?.gateway?.nodes?.ssh?.Lab?.host).toBe(destination.host);
       await flushReload(harness.reloader);
       expect(await application.result).toBe("applied");
       expect(harness.onHotReload.mock.calls[0]?.[2]).toMatchObject({
         carriedSshWrites: [verified],
       });
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
+  it.each(["write", "file"] as const)(
+    "keeps a verified SSH move when reload fails before a later %s edit",
+    async (origin) => {
+      const destination = { host: "other.example", user: "dev", port: 22 };
+      const config = (host: string): OpenClawConfig => ({
+        gateway: {
+          reload: { mode: "hot" },
+          nodes: { ssh: { Lab: { ...destination, host, password: "fixture-value" } } },
+        },
+      });
+      const moved: OpenClawConfig = { ...config(destination.host), logging: { level: "info" } };
+      const edit = (level: "debug" | "warn"): OpenClawConfig => ({ ...moved, logging: { level } });
+      let disk = snapshotOf(moved, "moved");
+      const harness = createReloaderHarness(async () => disk, {
+        initialConfig: config("lab.example"),
+      });
+      const fail = async () => {
+        if (origin === "write") {
+          harness.emitWrite(makeWrite(edit("warn"), "later"));
+        }
+        throw new Error("fixture reload failure");
+      };
+      harness.onHotReload.mockImplementationOnce(fail);
+      try {
+        await harness.reloader.ready;
+        harness.emitWrite(
+          makeWrite(moved, "moved", {
+            runtimeRefresh: { verifiedSshDestinations: new Map([["Lab", destination]]) },
+          }),
+        );
+        await flushReload(harness.reloader);
+        if (origin === "file") {
+          harness.onHotReload.mockImplementationOnce(fail);
+          for (const level of ["debug", "warn"] as const) {
+            disk = snapshotOf(edit(level), level);
+            await flushWatcherChange(harness);
+          }
+        }
+        expect(harness.onHotReload).toHaveBeenCalledTimes(origin === "write" ? 2 : 3);
+        expect(harness.onHotReload.mock.lastCall?.[1]).toEqual(edit("warn"));
+      } finally {
+        await harness.reloader.stop();
+      }
+    },
+  );
+
+  it("forgets a failed verified SSH move after the accepted file is restored", async () => {
+    const destination = { host: "other.example", user: "dev", port: 22 };
+    const initialConfig: OpenClawConfig = {
+      gateway: {
+        reload: { mode: "hot" },
+        nodes: { ssh: { Lab: { ...destination, host: "lab.example" } } },
+      },
+    };
+    const moved: OpenClawConfig = {
+      gateway: { reload: { mode: "hot" }, nodes: { ssh: { Lab: destination } } },
+      logging: { level: "debug" },
+    };
+    let disk = snapshotOf(moved, "moved");
+    const harness = createReloaderHarness(async () => disk, { initialConfig });
+    harness.onHotReload.mockRejectedValueOnce(new Error("fixture reload failure"));
+    try {
+      await harness.reloader.ready;
+      harness.emitWrite(
+        makeWrite(moved, "moved", {
+          runtimeRefresh: { verifiedSshDestinations: new Map([["Lab", destination]]) },
+        }),
+      );
+      await flushReload(harness.reloader);
+      expect(harness.writerSource()?.gateway?.nodes?.ssh?.Lab?.host).toBe(destination.host);
+      expect(harness.onHotReload).toHaveBeenCalledOnce();
+      disk = snapshotOf(initialConfig, "restored");
+      await flushWatcherChange(harness);
+      expect(harness.writerSource()?.gateway?.nodes?.ssh?.Lab?.host).toBe("lab.example");
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
+  it("keeps a verified SSH move recorded while an older file edit is accepted", async () => {
+    const destination = { host: "other.example", user: "dev", port: 22 };
+    const config = (host: string): OpenClawConfig => ({
+      gateway: { reload: { mode: "hot" }, nodes: { ssh: { Lab: { ...destination, host } } } },
+    });
+    const initialConfig = config("lab.example");
+    const edited: OpenClawConfig = { ...initialConfig, hooks: { enabled: true } };
+    const moved: OpenClawConfig = { ...edited, ...config(destination.host) };
+    let write: (() => void) | undefined;
+    const harness = createReloaderHarness(async () => snapshotOf(edited, "edited"), {
+      initialConfig,
+      runTransaction: async (run) => {
+        write?.();
+        write = undefined;
+        return run();
+      },
+    });
+    harness.onHotReload.mockResolvedValueOnce("applied");
+    harness.onHotReload.mockRejectedValueOnce(new Error("fixture reload failure"));
+    try {
+      await harness.reloader.ready;
+      write = () =>
+        harness.emitWrite(
+          makeWrite(moved, "moved", {
+            runtimeRefresh: { verifiedSshDestinations: new Map([["Lab", destination]]) },
+          }),
+        );
+      await flushWatcherChange(harness);
+      await flushReload(harness.reloader, 500);
+      expect(harness.onHotReload.mock.calls.map((call) => call[1])).toEqual([edited, moved]);
+      expect(harness.writerSource()?.gateway?.nodes?.ssh?.Lab?.host).toBe(destination.host);
     } finally {
       await harness.reloader.stop();
     }
@@ -2443,6 +2560,7 @@ describe("startGatewayConfigReloader", () => {
         expect(harness.log.error).toHaveBeenCalledWith(
           expect.stringContaining('SSH machine "Lab"'),
         );
+        expect(harness.writerSource()?.gateway?.nodes?.ssh?.Lab?.host).toBe("lab.example");
         const replay = { ...disk.sourceConfig, logging: { level: "debug" as const } };
         harness.emitWrite(makeWrite(replay, "replayed"));
         await flushReload(harness.reloader);

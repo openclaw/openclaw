@@ -17,6 +17,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import * as sshClient from "../../infra/ssh-client.js";
+import { createReloaderHarness, makeWrite } from "../config-reload.test-support.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
 import {
   createConfigHandlerHarness,
@@ -352,6 +353,62 @@ describe.each(["config.patch", "config.set", "config.apply"])(
       } finally {
         precommit.mockReset();
         unregister();
+      }
+    });
+
+    it("accepts unrelated settings while a verified move waits for reload", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: true, exitCode: 0, stdout: "", stderr: "" });
+      vi.useFakeTimers();
+      let saved: OpenClawConfig = config({ ...machine, password: "original-placeholder" });
+      const read = () => createConfigWriteSnapshot(saved);
+      readConfigFileSnapshotForWriteMock.mockImplementation(async () => read());
+      const harness = createReloaderHarness(async () => read().snapshot, { initialConfig: saved });
+      const { path } = read().snapshot;
+      const unregister = registerManagedRuntimeConfigWriteOwner(path, async (next, options) => {
+        await options?.prepareSecrets?.(
+          next,
+          () => prepareSecretsRuntimeSnapshotMock({ config: next }),
+          harness.writerSource(),
+        );
+        return { runtimeConfig: next, compareConfig: next };
+      });
+      precommit.mockImplementation(async ({ sourceConfig, writeOptions }) => {
+        const { runtimeRefresh } = writeOptions ?? {};
+        await preflightManagedRuntimeConfigWrite(
+          path,
+          sourceConfig,
+          runtimeRefresh,
+          read().snapshot,
+        );
+        saved = sourceConfig;
+        harness.emitWrite(makeWrite(saved, read().snapshot.hash ?? "", { runtimeRefresh }));
+      });
+      try {
+        await harness.reloader.ready;
+        const moved = { ...machine, host: "other.example", password: "original-placeholder" };
+        const move = await runWrite(method, config(moved));
+        const later = await runWrite(method, {
+          ...(method === "config.patch" ? {} : config({ ...moved, password: REDACTED_SENTINEL })),
+          logging: { level: "debug" },
+        });
+        expect(harness.onHotReload).not.toHaveBeenCalled();
+        for (const { respond } of [move, later]) {
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+        }
+        expect(verify).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(harness.onHotReload).toHaveBeenCalledOnce());
+        expect(harness.onHotReload.mock.calls[0]?.[1]).toMatchObject({
+          ...config(moved),
+          logging: { level: "debug" },
+        });
+      } finally {
+        precommit.mockReset();
+        unregister();
+        await harness.reloader.stop();
+        vi.useRealTimers();
       }
     });
 

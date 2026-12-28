@@ -21,7 +21,6 @@ export type GatewayConfigReloadCandidate = {
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
   application?: RuntimeConfigWriteApplicationClaim;
   carriedApplications?: RuntimeConfigWriteApplicationClaim[];
-  carriedSshWrites?: VerifiedSshDestinations[];
   epoch: number;
   snapshot: ConfigFileSnapshot;
 };
