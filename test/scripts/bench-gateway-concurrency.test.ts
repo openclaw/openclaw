@@ -9,7 +9,6 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
-import { testing } from "../../scripts/bench-gateway-concurrency.ts";
 import { summarizeMockInferenceRequest } from "../../scripts/e2e/lib/mock-inference-facts.ts";
 import { createActivitySummaryDiagnostics } from "../../scripts/lib/gateway-bench-activity-summary.ts";
 import {
@@ -25,6 +24,7 @@ import {
   readGatewayCpuProfile,
   readGatewayHeapProfile,
 } from "../../scripts/lib/gateway-bench-profile.ts";
+import { testing } from "../../scripts/lib/qa-performance-gateway.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { withTempDir } from "../../src/test-utils/temp-dir.js";
 import { createDeferred } from "../helpers/promise.js";
@@ -407,7 +407,10 @@ describe("gateway concurrency benchmark script", () => {
         const result = spawnSync(
           testNodeExecPath,
           [
-            "scripts/bench-gateway-concurrency.ts",
+            "scripts/qa-performance.mts",
+            "--lane",
+            "gateway-concurrency",
+            "--",
             "--activity-summary-diagnostics",
             "--entry",
             "/private/fixture/diagnostic-secret/entry.js",
@@ -1990,7 +1993,10 @@ syncBuiltinESMExports();\n`,
           [
             "--import",
             preload,
-            "scripts/bench-gateway-concurrency.ts",
+            "scripts/qa-performance.mts",
+            "--lane",
+            "gateway-concurrency",
+            "--",
             "--entry",
             entry,
             "--concurrency",
@@ -2142,10 +2148,14 @@ syncBuiltinESMExports();\n`,
   });
 
   it("loads the native TypeScript CLI for --help", () => {
-    const result = spawnSync(testNodeExecPath, ["scripts/bench-gateway-concurrency.ts", "--help"], {
-      cwd: process.cwd(),
-      encoding: "utf8",
-    });
+    const result = spawnSync(
+      testNodeExecPath,
+      ["scripts/qa-performance.mts", "--lane", "gateway-concurrency", "--", "--help"],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      },
+    );
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("OpenClaw Gateway concurrency benchmark");
   });

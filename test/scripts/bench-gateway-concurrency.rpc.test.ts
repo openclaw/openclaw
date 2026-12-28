@@ -4,7 +4,7 @@ import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
-import { testing } from "../../scripts/bench-gateway-concurrency.ts";
+import { testing } from "../../scripts/lib/qa-performance-gateway.ts";
 
 type Request = { id: string; method: string };
 let server: WebSocketServer | undefined;

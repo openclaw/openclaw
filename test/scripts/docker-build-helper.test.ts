@@ -4508,6 +4508,60 @@ process.exit(73);
     expect(visited.size).toBeGreaterThan(3);
   });
 
+  it("mounts the checkout launcher for the packaged gateway concurrency image", () => {
+    const root = realpathSync(tempDirs.make("openclaw-concurrency-docker-"));
+    const bin = join(root, "bin");
+    const log = join(root, "docker.jsonl");
+    writeExecutables(bin, {
+      docker: `#!${testNodeExecPath}
+const fs = require("node:fs");
+fs.appendFileSync(process.env.FIXTURE_DOCKER_LOG, JSON.stringify(process.argv.slice(2)) + "\\n");
+`,
+    });
+    const result = spawnSync("/bin/bash", ["scripts/e2e/gateway-concurrency-docker.sh"], {
+      encoding: "utf8",
+      timeout: 10_000,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        FIXTURE_DOCKER_LOG: log,
+        OPENCLAW_SKIP_DOCKER_BUILD: "1",
+        OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
+        OPENCLAW_GATEWAY_CONCURRENCY_E2E_IMAGE: "fixture-packaged-app",
+        OPENCLAW_GATEWAY_CONCURRENCY_ARTIFACT_DIR: join(root, "artifacts"),
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const calls = readFileSync(log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    expect(calls.some((args) => args[0] === "build" || args[0] === "pull")).toBe(false);
+    const run = calls.find((args) => args[0] === "run")!;
+    expect(run).toBeDefined();
+    for (const file of [
+      "scripts/qa-performance.mts",
+      "scripts/lib/qa-performance-gateway.ts",
+      "src/shared/deferred.ts",
+      "extensions/qa-lab/src",
+    ]) {
+      expect(run).toContain(`${realpathSync(process.cwd())}/${file}:/app/${file}:ro`);
+      expect(run[run.indexOf(`${realpathSync(process.cwd())}/${file}:/app/${file}:ro`) - 1]).toBe(
+        "-v",
+      );
+    }
+    expect(run.slice(run.indexOf("fixture-packaged-app"), run.indexOf("--entry") + 2)).toEqual([
+      "fixture-packaged-app",
+      "node",
+      "scripts/qa-performance.mts",
+      "--lane",
+      "gateway-concurrency",
+      "--",
+      "--entry",
+      "/app/dist/entry.js",
+    ]);
+  });
+
   it("keeps suspension capabilities under the invoking user", () => {
     const source = readFileSync(GATEWAY_NETWORK_DOCKER_E2E_PATH, "utf8");
     expect(source).toMatch(/if \[\[ ! -O "\$CAPABILITIES_DIR" \]\]/u);

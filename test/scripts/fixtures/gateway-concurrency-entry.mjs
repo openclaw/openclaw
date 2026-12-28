@@ -72,6 +72,9 @@ sockets.on("connection", (socket) => {
         reply({ status: "accepted", runId: frame.params.idempotencyKey });
         break;
       case "agent.wait":
+        if (failure === "cancellation" || failure === "hangup") {
+          process.kill(process.ppid, failure === "hangup" ? "SIGHUP" : "SIGTERM");
+        }
         finishTurn = () => {
           if (failure === "history") {
             writeSpan("plugins.metadata.scan", 7);
@@ -141,6 +144,9 @@ sockets.on("connection", (socket) => {
   });
 });
 function shutdown(signal) {
+  if (failure === "cleanup-cancellation" && signal === "SIGINT") {
+    process.kill(process.ppid, "SIGTERM");
+  }
   appendFileSync(
     path.join(path.dirname(process.argv[1]), "shutdown.jsonl"),
     `${JSON.stringify({ pid: process.pid, type: "handled", signal })}\n`,

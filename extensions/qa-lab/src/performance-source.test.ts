@@ -337,3 +337,42 @@ it.each([
     }
   },
 );
+
+it.each(["ENOENT", "EACCES"])(
+  "keeps source preflight %s distinct from unavailable workloads",
+  async (code) => {
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        scripts: {
+          "test:gateway:cpu-scenarios": "fixture",
+          "test:extensions:memory": "fixture",
+          openclaw: "fixture",
+        },
+      }),
+    );
+    await fs.writeFile(path.join(root, "openclaw.mjs"), "");
+    processOwner.run.mockResolvedValue({ exitCode: 0, stdout: "a".repeat(40), stderr: "" });
+    const access = fs.access;
+    const error = Object.assign(new Error(`${code}: source probe entrypoint`), { code });
+    const spy = vi.spyOn(fs, "access").mockImplementation((...args) => {
+      if (String(args[0]).includes("profile-extension-memory")) {
+        return Promise.reject(error);
+      }
+      return access(...args);
+    });
+    try {
+      const report = await runQaSourcePerformance({
+        targetRoot: root,
+        outputDir: path.join(root, "output"),
+        repeat: 1,
+        model: "fixture-model",
+      });
+      expect(report.status).toBe(code === "ENOENT" ? "unsupported" : "fail");
+      expect(report.errors).toEqual(code === "ENOENT" ? [] : [error.message]);
+      expect(owner.start).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);

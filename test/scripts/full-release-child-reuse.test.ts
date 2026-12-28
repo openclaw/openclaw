@@ -6,6 +6,7 @@ import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   compareReleaseJobsByName,
+  qualificationChildDispatchInputs,
   releaseChildSpec,
 } from "../../scripts/full-release-validation-policy.mjs";
 import { canonicalizeJsonValue } from "../../scripts/lib/canonical-json.mjs";
@@ -17,6 +18,7 @@ import {
 import { createReleaseEvidenceReplay } from "../../scripts/lib/release-evidence-replay.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
 
 vi.mock("node:timers/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:timers/promises")>()),
@@ -710,6 +712,31 @@ else {
     expect(data.reads).not.toContain(`compare/${TARGET}...main?per_page=1`);
   });
 
+  it.each(["lane", "mode"])(
+    "reconstructs the pinned performance selector without imposing the current schema (%s)",
+    (selector) => {
+      const source = readFileSync(".github/workflows/openclaw-performance.yml", "utf8").replace(
+        "      lane:\n",
+        `      ${selector}:\n`,
+      );
+      const original = candidatePublicationFixture();
+      const pinned =
+        selector === "mode"
+          ? source
+              .replace("default: runtime", "default: prior-suite")
+              .replace("          - runtime", "          - prior-suite")
+          : source;
+      const inputs = qualificationChildDispatchInputs(
+        "productPerformance",
+        original.admission.receipt,
+        original.plan.candidate,
+        pinned,
+      );
+      expect(inputs[selector]).toBe(selector === "mode" ? "prior-suite" : "runtime");
+      expect(inputs).not.toHaveProperty(selector === "mode" ? "lane" : "mode");
+    },
+  );
+
   it("matches GitHub's omitted empty defaults for productPerformance", async () => {
     const inputs = releaseChildDispatchInputs(
       readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
@@ -725,7 +752,7 @@ else {
     const selection = await discoverReusableReleaseChild(data.request, data.deps);
     expect(selection).not.toBeNull();
     expect(selection!.inputs).toEqual(data.receipt.inputs);
-    expect(selection!.inputs.mode).toBe("qa-lab");
+    expect(selection!.inputs.lane).toBe("runtime");
     await expect(
       validateReusableReleaseChild({ ...selection, inputs }, data.request, data.deps),
     ).resolves.toMatchObject({ receipt: { inputs: data.receipt.inputs } });
@@ -740,7 +767,7 @@ else {
       readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
       [
         "target_ref=" + TARGET,
-        "mode=qa-lab",
+        "lane=runtime",
         "profile=release",
         "repeat=3",
         "publish_reports=false",
@@ -759,7 +786,7 @@ else {
   it.each(["2099.1.1-beta.1", "2099.1.1"])(
     "does not reuse a selected failed QA execution for %s",
     async (policyTargetVersion) => {
-      const data = await fixture("productPerformance", { mode: "qa-lab", target_ref: TARGET });
+      const data = await fixture("productPerformance", { lane: "runtime", target_ref: TARGET });
       const request = { ...data.request, policyTargetVersion };
       const selection = await discoverReusableReleaseChild(request, data.deps);
       expect(selection).not.toBeNull();

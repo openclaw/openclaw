@@ -36,7 +36,7 @@ When debugging real providers/models (requires real creds):
     `OPENCLAW_LIVE_SUBAGENT_STRESS_BATCHES` (1–5) and
     `OPENCLAW_LIVE_SUBAGENT_STRESS_CHILDREN` (1–6) to change the bounded workload.
 - Live Gateway concurrency: dispatch `OpenClaw Performance` on `main` with
-  `mode=gateway-concurrency` and `live_openai_candidate=true`. It runs 96 real
+  `lane=gateway-concurrency` and `live_openai_candidate=true`. It runs 96 real
   turns across 32 agents with 1,000 seeded sessions, concurrent session activity,
   and load-phase CPU profiles. Ordinary indexing and
   recaps remain enabled. Results stay in Actions artifacts. See

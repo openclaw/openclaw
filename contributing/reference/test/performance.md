@@ -457,7 +457,7 @@ the report labels that revision as operator-supplied and unverified.
 
 </Accordion>
 
-<Accordion title="Gateway concurrency (scripts/bench-gateway-concurrency.ts)">
+<Accordion title="Gateway concurrency (scripts/lib/qa-performance-gateway.ts)">
 
 For connected clients and fixed-duration closed-loop requests, see
 [Control UI protocol load](../../help/testing/control-ui-load.md). That mode has separate
