@@ -106,7 +106,8 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
     const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
     const live = () => this.presentation.documentVisible && this.conversationPresented;
     const icons = createMemo(() => source()?.createChatToolIcons(readSource, { pane: this, live }));
-    const capture = () => {
+    const cached = (name: string) => icons()?.get(name, "cached");
+    this.toolIcons = disclosureIcons(cached, () => {
       const scope = this.captureConnectionScope();
       const { session } = readSource();
       if (!scope || !session || !live()) {
@@ -131,8 +132,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         }
       };
       return (name: string) => void request(name).catch(() => {});
-    };
-    this.toolIcons = disclosureIcons((name) => icons()?.get(name, "cached"), capture);
+    });
   }
   desktopFocus: {
     key: string;

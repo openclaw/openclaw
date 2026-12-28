@@ -157,8 +157,7 @@ describe("chat tool icon ownership", () => {
     request.mockReturnValueOnce(previous.promise);
     icon("new_tool");
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
-    const reassigned = (id: string) => ({ ...namedTool(id), pluginId: "unused" });
-    setInventory([reassigned("meeting_status"), reassigned("meeting_list")]);
+    setInventory(group.tools.slice(0, 2).map((t) => Object.assign({}, t, { pluginId: "unused" })));
     snapshot.hello = change === "socket" ? { ...snapshot.hello! } : snapshot.hello;
     snapshot.hello!.auth!.recoveryScope = change === "reader" ? "reader-two" : "reader-one";
     snapshot.pluginCapabilities.generation = change === "generation" ? 2 : 1;

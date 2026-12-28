@@ -111,7 +111,7 @@ function mountHistory(messages: unknown[]) {
     artworkRequested.resolve();
     return "blob:tool-icon";
   });
-  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
   const container = document.body.appendChild(createApplicationContextProvider(fixture.context));
   onTestFinished(() => container.remove());
   const view = mountSolid(
@@ -132,14 +132,12 @@ function mountHistory(messages: unknown[]) {
     const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
     const button = () => view.container.querySelector<HTMLButtonElement>(selector);
     await waitForSolid(() => expect(button()?.disabled).toBe(false));
-    if (button()?.getAttribute("aria-expanded") === "true") {
-      button()?.click();
-    }
+    button()?.closest<HTMLButtonElement>("button[aria-expanded=true]")?.click();
     await vi.dynamicImportSettled();
     await waitForSolid(() => counts(count, images, plugins));
     button()!.click();
   };
-  return { view, request, artworkRequested, fixture, gate, misses, revoke, counts, icon, openRow };
+  return { view, request, artworkRequested, fixture, gate, misses, counts, icon, openRow };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -150,15 +148,14 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
   flush();
 }
 
-function mountTool() {
-  return mountHistory([
+const mountTool = () =>
+  mountHistory([
     {
       role: "assistant",
       timestamp: 1,
       content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
     },
   ]);
-}
 
 it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (result) => {
   const { view, request, artworkRequested, fixture, openRow, gate, counts, misses } = mountTool();
@@ -191,7 +188,7 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
 
 it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async (scenario) => {
   const setVisibility = mockDocumentVisibility();
-  const { view, fixture, openRow, counts, gate, revoke, icon } = mountTool();
+  const { view, fixture, openRow, counts, gate, icon } = mountTool();
   await openRow();
   const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
   const present = async (visible: boolean) => {
@@ -253,7 +250,8 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     await openRow(3);
   } else {
     image.resolve("blob:retired");
-    await waitForSolid(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
+    const calls = () => vi.mocked(URL).revokeObjectURL.mock.calls;
+    await waitForSolid(() => expect(calls()).toContainEqual(["blob:retired"]));
     await present(true);
   }
   await waitForSolid(() => expect(icon()).not.toBeNull());

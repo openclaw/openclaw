@@ -9,16 +9,19 @@ export function disclosureIcons(get: Icons["get"], capture: () => Icons["open"])
     ...icons,
     forGroup: (group: object, frame: object) => groups.get(group)?.get(frame),
     reveal(items: readonly object[], frame: object) {
-      const request = capture();
+      const open = capture();
       const seen = new Set<string>();
-      const shown = (name: string) => {
-        if (eligible(name) && !seen.has(name)) {
-          seen.add(name);
-          request?.(name);
-        }
-      };
-      const claim = new WeakMap([[frame, { ...icons, shown }]]);
-      items.forEach((item) => groups.set(item, claim));
+      items.forEach((item) => {
+        let request = open;
+        const shown = (name: string) => {
+          if (request && eligible(name) && !seen.has(name)) {
+            seen.add(name);
+            request(name);
+          }
+        };
+        const retire = () => (request = undefined);
+        groups.set(item, new WeakMap([[frame, { ...icons, shown, retire }]]));
+      });
     },
   };
 }
