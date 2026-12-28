@@ -495,7 +495,12 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       { "*": denyList(), G1: { ...allowAll, ...none }, g2: none },
       { "*": none, G1: none, g1: none, g2: none },
     ],
-    ["a group that's already on", { "*": denyList(), G1: full }, { "*": none }],
+    ["a group that's already on", { "*": denyList(), G1: full }, { "*": none, G1: {} }],
+    [
+      "a lowercase entry without a rule",
+      { "*": denyList(), G1: allowAll, g1: { name: "Room" } },
+      { "*": none, G1: full, g1: {} },
+    ],
     ["only converted rules", { "*": none }, undefined],
     ["no tool rules", { "*": { requireMention: false } }, undefined],
   ])("keeps the root's group tools for named accounts with %s", (_name, groups, expected) => {
