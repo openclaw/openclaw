@@ -517,12 +517,13 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
         res.writeHead(426, { "Content-Type": "text/plain" });
         res.end(`Upgrade Required: connect ${client} over WebSocket.`);
       },
-      handleUpgrade: async (req, socket, head) => {
+      reportsUpgradeAcceptance: true,
+      handleUpgrade: async (...args) => {
         await loadOwnedRuntime();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
         const upgrade = await loadUpgrade();
         await getPluginRuntimeGatewayRequestScope()?.revalidate?.();
-        return await upgrade(req, socket, head);
+        return await upgrade(...args);
       },
     });
   }

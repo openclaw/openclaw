@@ -44,6 +44,7 @@ const representativeCorpusIds = new Set([
   "retry-http-500",
   "openrouter-missing-model",
   "billing-claude-conversation-missing",
+  "gemini-project-without-sessions",
   "patterns-html-407",
   "bedrock-deprecated-temperature",
   "billing-context-reasoning-required",
@@ -135,6 +136,15 @@ it("preserves model-unavailable guidance from the canonical reason", () => {
     userMessage: expect.stringContaining("Choose another model in the OpenClaw app"),
   });
 });
+
+it("recognizes Copilot's monthly quota without an HTTP status", () =>
+  expectClassification(
+    {
+      provider: "github-copilot",
+      message: "You have exceeded your monthly quota (Request ID: example)",
+    },
+    "rate_limit",
+  ));
 
 it("preserves quota guidance for generic provider text with HTTP 429 evidence", () =>
   expectRequest(

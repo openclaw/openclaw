@@ -61,6 +61,7 @@ import {
   getSubagentSessionRuntimeMs,
   getSubagentSessionStartedAt,
 } from "./subagent-session-metrics.js";
+import { isSubagentResumeStopped } from "./subagent-stop-mark.js";
 
 const log = createSubsystemLogger("agents/subagent-registry");
 
@@ -422,6 +423,10 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
       return false;
     }
     const preserveCompletedRun = replaceParams.preserveCompletedRun === true;
+    const stopped = () => !preserveCompletedRun && isSubagentResumeStopped(selected);
+    if (stopped()) {
+      return false;
+    }
     const refreshCompletionAuthority =
       preserveCompletedRun || replaceParams.refreshCompletionAuthority === true;
     const authority = refreshCompletionAuthority
@@ -463,6 +468,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           if (
             !source ||
             !isSameSubagentRunOwner(source, selected) ||
+            stopped() ||
             (preserveCompletedRun &&
               (source.execution.status !== "terminal" ||
                 isSubagentPausedByYield(source) ||

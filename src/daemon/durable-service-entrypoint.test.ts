@@ -12,6 +12,7 @@ import {
   resolveDurableServiceCli,
 } from "./durable-service-entrypoint.js";
 import { resolveGatewayProgramArguments, resolveNodeProgramArguments } from "./program-args.js";
+import { readGatewayServiceCommandLocation } from "./service-command.js";
 import { withGatewayServiceInstallationRecovery } from "./service-update-authority.js";
 
 const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoisted(() => ({
@@ -34,6 +35,10 @@ const { runGlobalPackageUpdateSteps, installedCopyErrors, packageLock } = vi.hoi
   packageLock: { onAttempt: () => {} },
 }));
 
+vi.mock("./service-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./service-command.js")>()),
+  readGatewayServiceCommandLocation: vi.fn(async () => null),
+}));
 // mock-isolation: record the npm install steps instead of running npm on the test host.
 vi.mock("../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
 // mock-isolation: the fixture copy has no packed dist inventory to verify.
@@ -220,6 +225,25 @@ describe("resolveDurableServiceCli", () => {
   const plan = async (version: string, service: "gateway" | "node") =>
     (await resolveDurableServiceCli(stateEnv(), { install: true, service }, npxEntrypoint(version)))
       ?.replacement;
+
+  it("leaves the Gateway's copy unchanged when a node install needs another version", async () => {
+    const liveVersion = liveCopy();
+    const gateway = await plan("1.0.0", "gateway");
+    vi.mocked(readGatewayServiceCommandLocation).mockResolvedValueOnce({
+      programArguments: [process.execPath, gateway!.entrypoint, "gateway"],
+    });
+
+    await expect(
+      installDurableServiceCli({
+        env: stateEnv(),
+        replacement: await plan("2.0.0", "node"),
+        install: async (beforeMutation) => await beforeMutation?.(),
+        verify: async () => true,
+        warn: vi.fn(),
+      }),
+    ).rejects.toThrow("update the Gateway first");
+    expect(liveVersion()).toBe("1.0.0");
+  });
 
   async function raceFailedGatewayInstall(nodeVersion: string) {
     const gatewaySwapped = createDeferredCore();

@@ -83,6 +83,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
+  headersTimeoutMs?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
 };
@@ -214,6 +215,17 @@ export function createModelLifecycle(params: {
     priority: params.ctx.priority,
     maxRetryDelayMs: params.options?.maxRetryDelayMs,
     timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
+    headersTimeoutMs:
+      params.ctx.headersTimeoutMs !== undefined &&
+      [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+        "google-interactions",
+      ].includes(params.ctx.api ?? "")
+        ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
+        : undefined,
     onRateLimitWait: (retryAt: number) => {
       const delayMs = Math.max(0, retryAt - Date.now());
       reportStatus({

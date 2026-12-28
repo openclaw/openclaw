@@ -207,7 +207,7 @@ type Facts = (
         "profileId" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
-  | { kind: "live"; authority: AdmittedRunOperatorAuthority }
+  | { kind: "live"; authority: AdmittedRunOperatorAuthority; held?: boolean }
   | {
       kind: "person";
       snapshot: {
@@ -910,6 +910,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       recoverySnapshot: gateway ?? live?.recoverySnapshot,
       recoverySnapshotUnavailableReason: live?.recoverySnapshotUnavailableReason,
       source: live?.source,
+      ...(facts.kind === "live" &&
+        facts.held && {
+          invocation: facts.authority.invocation,
+          signal: facts.authority.signal,
+          retain: facts.authority.retain,
+        }),
       channelRecoverySource:
         facts.kind === "channel"
           ? {
