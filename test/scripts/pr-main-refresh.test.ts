@@ -79,80 +79,93 @@ const coldPhases = ["qualification", "bootstrap", "private"] as const;
 type ColdPhase = (typeof coldPhases)[number];
 const lockRefs = "refs/openclaw/pr-operation-locks";
 
-function coldCheckout() {
+function coldCheckout(phase: ColdPhase) {
   const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-cold-"), {
     precreateWorktree: false,
   });
   f.git(f.canonical, "update-ref", "-d", "refs/remotes/origin/main");
+  expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
+  if (phase !== "private") {
+    const hooks = join(f.root, "hooks");
+    mkdirSync(hooks);
+    f.git(f.canonical, "config", "core.hooksPath", hooks);
+    writeFileSync(
+      join(hooks, "post-checkout"),
+      `#!/bin/sh
+echo "$1 $2" >> "$HOME/checkout-log"
+`,
+      { mode: 0o755 },
+    );
+  }
+  f.configure({ pauseFetchAt: coldPhases.indexOf(phase) + 1 });
   return f;
 }
 
-function targetColdFetch(f: MainFixture, phase: ColdPhase, main: string) {
-  const before = f.events();
-  const preceding = coldPhases.indexOf(phase);
-  const priorFetches = before.filter((event) => event.kind === "main-fetch").length;
-  f.configure({ pauseFetchAt: priorFetches + preceding + 1 });
-  return () => {
-    const events = f.events().slice(before.length);
-    const fetches = events.filter((event) => event.kind === "main-fetch");
-    expect(
-      fetches.map((event) => event.args?.at(-1)),
-      phase,
-    ).toEqual(
-      [
-        expect.stringMatching(
-          /^\+refs\/heads\/main:refs\/openclaw\/pr-workflow-qualification\/42\/[a-f0-9]{40}$/,
-        ),
-        "+refs/heads/main:refs/heads/temp/pr-42",
-        "refs/heads/main",
-      ].slice(0, preceding + 1),
-    );
-    expect(
-      events.filter((event) => event.kind === "fetched").map((event) => event.sha),
-      phase,
-    ).toEqual(Array.from({ length: preceding }, () => main));
-    if (phase === "qualification") {
-      expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings"), phase).toBe(
-        "",
-      );
-    }
-    if (phase !== "private") {
-      expect(existsSync(f.worktree), phase).toBe(false);
-      expect(existsSync(join(f.canonical, ".git/worktrees/pr-42/index")), phase).toBe(false);
-      expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42"), phase).toBe("");
-      return;
-    }
-    f.assertPrivateHandoffVerified();
-    const gitDir = f.git(f.worktree, "rev-parse", "--absolute-git-dir");
-    expect(fetches.at(-1)?.args, phase).toContain(`--git-dir=${gitDir}`);
-    expect(statSync(join(gitDir, "index")).isFile(), phase).toBe(true);
-    expect(f.git(f.worktree, "symbolic-ref", "HEAD"), phase).toBe("refs/heads/temp/pr-42");
-    expect(f.git(f.worktree, "rev-parse", "HEAD"), phase).toBe(main);
-    expect(f.git(f.worktree, "write-tree"), phase).toBe(
-      f.git(f.origin, "rev-parse", `${main}^{tree}`),
-    );
-    expect(f.git(f.worktree, "status", "--porcelain"), phase).toBe("");
-  };
+function expectColdCheckpoint(f: MainFixture, phase: ColdPhase) {
+  const events = f.events();
+  const fetches = events.filter((event) => event.kind === "main-fetch");
+  expect(fetches.map((event) => event.args?.at(-1))).toEqual(
+    [
+      expect.stringMatching(
+        /^\+refs\/heads\/main:refs\/openclaw\/pr-workflow-qualification\/42\/[a-f0-9]{40}$/,
+      ),
+      "+refs/heads/main:refs/heads/temp/pr-42",
+      "refs/heads/main",
+    ].slice(0, coldPhases.indexOf(phase) + 1),
+  );
+  expect(events.filter((event) => event.kind === "fetched").map((event) => event.sha)).toEqual(
+    Array.from({ length: coldPhases.indexOf(phase) }, () => f.main),
+  );
+  if (phase !== "private") {
+    expect(existsSync(f.worktree)).toBe(false);
+    expect(existsSync(join(f.canonical, ".git/worktrees/pr-42/index"))).toBe(false);
+    expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42")).toBe("");
+    return;
+  }
+  f.assertPrivateHandoffVerified();
+  const gitDir = f.git(f.worktree, "rev-parse", "--absolute-git-dir");
+  expect(fetches.at(-1)?.args).toContain(`--git-dir=${gitDir}`);
+  expect(statSync(join(gitDir, "index")).isFile()).toBe(true);
+  expect(f.git(f.worktree, "symbolic-ref", "HEAD")).toBe("refs/heads/temp/pr-42");
+  expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.main);
+  expect(f.git(f.worktree, "write-tree")).toBe(f.git(f.origin, "rev-parse", `${f.main}^{tree}`));
+  expect(f.git(f.worktree, "status", "--porcelain")).toBe("");
 }
 
-function finishColdCheckout(f: MainFixture, main: string, canonical: string) {
+function finishColdCheckout(f: MainFixture, phase: ColdPhase, main: string, canonical: string) {
+  const binding = phase === "qualification" ? undefined : expectWorkflowBinding(f, f.main);
+  if (!binding) {
+    expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings")).toBe("");
+  }
+  expect(f.git(f.canonical, "rev-parse", "HEAD")).toBe(canonical);
+  expect(existsSync(f.worktree)).toBe(phase === "private");
   f.configure({ pauseFetchAt: 0 });
   const before = f.events().length;
   const result = f.run("review-checkout-main");
   expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(
-    f
-      .events()
-      .slice(before)
-      .filter((event) => event.kind === "fetched")
-      .map((event) => event.sha),
-  ).toEqual([main, main]);
+  const fetched = f
+    .events()
+    .slice(before)
+    .filter((event) => event.kind === "fetched");
+  expect(fetched.map((event) => event.sha)).toEqual(
+    phase === "private" ? [main, main] : [main, main, main],
+  );
+  if (phase !== "private") {
+    const log = readFileSync(join(f.root, "home", "checkout-log"), "utf8");
+    expect(log.split("\n").filter((line) => line.startsWith("0".repeat(40)))).toEqual([
+      `${"0".repeat(40)} ${main}`,
+    ]);
+  }
   expect(f.git(f.worktree, "rev-parse", "FETCH_HEAD")).toBe(main);
   expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(main);
   expect(f.git(f.worktree, "status", "--porcelain")).toBe("");
   expect(f.git(f.canonical, "rev-parse", "HEAD")).toBe(canonical);
   expect(f.git(f.canonical, "for-each-ref", lockRefs, "refs/remotes/origin/main")).toBe("");
   f.assertPrivateHandoffVerified();
+  const retained = expectWorkflowBinding(f, binding ? f.main : main);
+  if (binding) {
+    expect(retained).toBe(binding);
+  }
 }
 
 async function interruptColdFetch(
@@ -1444,80 +1457,49 @@ echo UNEXPECTED_SUCCESS
     expect(f.git(f.canonical, "for-each-ref", "refs/remotes/origin/main")).toBe("");
   });
 
-  it("retries cold qualification, bootstrap and private fetch failures without replacing the workflow binding", () => {
-    const f = coldCheckout();
-    let binding: string | undefined;
-    for (const phase of coldPhases) {
-      const expectCheckpoint = targetColdFetch(f, phase, f.main);
-      const fault = `fatal: injected main fetch failure at ${phase}`;
+  it.each(coldPhases)(
+    "retries cold %s fetch failure without losing the workflow binding",
+    (phase) => {
+      const f = coldCheckout(phase);
       writeFileSync(
         join(f.root, "hold-upload-pack"),
-        `#!/bin/sh\necho '${fault}' >&2\nexit 128\n`,
+        "#!/bin/sh\necho 'injected fetch failure' >&2\nexit 128\n",
         { mode: 0o755 },
       );
       const failed = f.run("review-checkout-main");
-      expect(failed.status, `${phase}: ${failed.stderr}`).toBe(1);
-      expect(failed.stderr, phase).toContain(fault);
-      expect(failed.stderr, phase).toContain(
-        "Released the operation lock for PR #42 after exit code 1",
-      );
-      expect(f.git(f.canonical, "for-each-ref", lockRefs), phase).toBe("");
-      expect(f.git(f.canonical, "rev-parse", "HEAD"), phase).toBe(f.main);
-      expectCheckpoint();
-      if (phase === "bootstrap") {
-        binding = expectWorkflowBinding(f, f.main);
-      } else if (phase === "private") {
-        expect(expectWorkflowBinding(f, f.main), phase).toBe(binding);
-      }
-    }
-    finishColdCheckout(f, f.main, f.main);
-    expect(expectWorkflowBinding(f, f.main)).toBe(binding);
-  });
+      expect(failed.status, failed.stdout + failed.stderr).toBe(1);
+      expect(failed.stderr).toContain("injected fetch failure");
+      expect(failed.stderr).toContain("Released the operation lock for PR #42 after exit code 1");
+      expect(f.git(f.canonical, "for-each-ref", lockRefs)).toBe("");
+      expectColdCheckpoint(f, phase);
+      finishColdCheckout(f, phase, f.main, f.main);
+    },
+  );
 
-  it("recovers cold qualification, bootstrap and private fetch interruptions through each exact owner", async ({
-    signal,
-  }) => {
-    const f = coldCheckout();
-    f.git(f.canonical, "checkout", "--detach", f.head);
-    f.git(f.canonical, "branch", "origin/main", f.sameTreeHead);
-    const latest = f.git(
-      f.origin,
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit-tree",
-      `${f.main}^{tree}`,
-      "-p",
-      f.gateMain,
-      "-m",
-      "test: remote-only main after provisioning",
-    );
-    const advance = { qualification: f.movedMain, bootstrap: f.gateMain, private: latest };
-    writeFileSync(
-      join(f.root, "hold-upload-pack"),
-      `#!${process.execPath}
+  it.for(coldPhases)(
+    "recovers cold %s fetch interruption through the exact owner",
+    async (phase, { signal }) => {
+      const f = coldCheckout(phase);
+      f.git(f.canonical, "checkout", "--detach", f.head);
+      f.git(f.canonical, "branch", "origin/main", f.sameTreeHead);
+      writeFileSync(
+        join(f.root, "hold-upload-pack"),
+        `#!${process.execPath}
 import { spawn } from 'node:child_process';
 const upload = spawn(${JSON.stringify(f.realGit)}, ['upload-pack', ...process.argv.slice(2)], {
   stdio: ['pipe', 'pipe', 'inherit'],
 });
 upload.stdout.once('data', () => console.error('upload-ready=' + upload.pid));
 `,
-      { mode: 0o755 },
-    );
-    let main = f.main;
-    for (const phase of coldPhases) {
-      const expectCheckpoint = targetColdFetch(f, phase, main);
+        { mode: 0o755 },
+      );
       await interruptColdFetch(f, phase, signal, () => {
-        expectCheckpoint();
-        f.git(f.origin, "update-ref", "refs/heads/main", advance[phase], main);
+        expectColdCheckpoint(f, phase);
+        f.git(f.origin, "update-ref", "refs/heads/main", f.movedMain, f.main);
       });
-      expect(f.git(f.canonical, "rev-parse", "HEAD"), phase).toBe(f.head);
-      main = advance[phase];
-    }
-    finishColdCheckout(f, latest, f.head);
-    expectWorkflowBinding(f, f.movedMain);
-  });
+      finishColdCheckout(f, phase, f.movedMain, f.head);
+    },
+  );
 
   it("qualifies an existing cold worktree without replacing it and reuses its binding", () => {
     const f = fixture();
