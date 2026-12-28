@@ -124,10 +124,8 @@ describe("isolated cron runtime readmission", () => {
     const superseded = new PreparedModelRuntimePublicationSupersededError("Runtime changed again");
     h.loadModelCatalogOwnerMock.mockRejectedValueOnce(superseded).mockRejectedValueOnce(superseded);
 
-    const result = await run();
-
-    expect(result.status).toBe("error");
-    expect(result.error).toContain("Runtime changed again");
+    await expect(run()).rejects.toThrow("Runtime changed again");
+    expect(h.loadModelCatalogOwnerMock).toHaveBeenCalledTimes(2);
     expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
 
