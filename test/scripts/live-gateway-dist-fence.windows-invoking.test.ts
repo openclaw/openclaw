@@ -266,9 +266,9 @@ it.each([
           throw new Error("Unexpected native query");
         }
         reads.push(name);
-        const budget = opts?.timeout ?? 60_000;
-        elapsed += Math.min(budget, latency);
-        if (budget < latency) {
+        const nativeTimeout = opts?.timeout ?? 60_000;
+        elapsed += Math.min(nativeTimeout, latency);
+        if (nativeTimeout < latency) {
           throw Object.assign(new Error("connection timed out"), { code: "ETIMEDOUT" });
         }
         return registration;
