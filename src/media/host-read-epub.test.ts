@@ -112,6 +112,16 @@ describe("isAllowedHostReadEpub", () => {
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
   });
 
+  it("rejects a non-regular container entry mode", async () => {
+    const epub = buildZip([{ ...CONTAINER_ENTRY, unixMode: 0o010644 }]);
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
+  });
+
+  it("rejects a normalized container path alias", async () => {
+    const epub = buildZip([{ ...CONTAINER_ENTRY, name: "./META-INF/container.xml" }]);
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
+  });
+
   it.each(["/absolute", "../escape", "dir/../../escape", "C:escape", "dir\\..\\escape"])(
     "rejects unsafe entry name %s",
     async (name) => {

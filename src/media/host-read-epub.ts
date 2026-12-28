@@ -16,19 +16,28 @@ function declaredUncompressedSize(file: unknown): number | undefined {
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
 }
 
-function isRegularZipFile(entry: unknown): boolean {
+function isEpubContainerEntry(entry: unknown): boolean {
   if (!entry || typeof entry !== "object") {
     return false;
   }
-  const record = entry as { dir?: unknown; unixPermissions?: unknown };
+  const record = entry as {
+    dir?: unknown;
+    name?: unknown;
+    unixPermissions?: unknown;
+    unsafeOriginalName?: unknown;
+  };
   if (record.dir !== false) {
+    return false;
+  }
+  const originalName = record.unsafeOriginalName ?? record.name;
+  if (originalName !== EPUB_CONTAINER_PATH) {
     return false;
   }
   if (typeof record.unixPermissions !== "number") {
     return true;
   }
   const type = record.unixPermissions & 0o170000;
-  return type !== 0o040000 && (type & 0o120000) !== 0o120000;
+  return type === 0 || type === 0o100000;
 }
 
 export async function isAllowedHostReadEpub(buffer?: Buffer): Promise<boolean> {
@@ -55,7 +64,7 @@ export async function isAllowedHostReadEpub(buffer?: Buffer): Promise<boolean> {
         return false;
       }
     }
-    return isRegularZipFile(archive.files[EPUB_CONTAINER_PATH]);
+    return isEpubContainerEntry(archive.files[EPUB_CONTAINER_PATH]);
   } catch {
     return false;
   }
