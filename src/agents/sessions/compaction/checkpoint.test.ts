@@ -1540,6 +1540,47 @@ describe("checkpoint compaction", () => {
     expect(billed[1]).toBeLessThanOrEqual(40_000);
   });
 
+  it("shrinks what the provider sees even when old reasoning is never sent", async () => {
+    const longReply = (index: number) =>
+      makeAgentAssistantMessage({
+        content: [
+          { type: "thinking", thinking: "why ".repeat(8_000) },
+          { type: "text", text: `Reply ${index}: ${"detail ".repeat(1_000)}` },
+        ],
+        timestamp: 1,
+      });
+    const { cold, sent } = rejectingCold(0, {
+      messages: Array.from({ length: 8 }, (_, index) => longReply(index)),
+    });
+
+    await expect(run({ cold })).rejects.toThrow(CheckpointSummaryError);
+
+    const visible = sent.map(
+      (messages) =>
+        JSON.stringify(
+          messages.map((message) =>
+            message.role === "assistant"
+              ? message.content.filter((block) => block.type !== "thinking")
+              : message,
+          ),
+        ).length,
+    );
+    expect(visible.length).toBeGreaterThan(2);
+    expect(visible).toEqual([...new Set(visible)].toSorted((a, b) => b - a));
+  });
+
+  it("marks the checkpoint degraded when it had to cut user text", async () => {
+    const { cold } = rejectingCold(6_000, {
+      states: true,
+      messages: [
+        { role: "user", content: `Keep it blue. ${"word ".repeat(8_000)}`, timestamp: 1 },
+        { role: "user", content: "Continue.", timestamp: 2 },
+      ],
+    });
+
+    expect((await run({ cold })).details).toMatchObject({ qualityDegraded: true });
+  });
+
   it("never sends the same refused request twice", async () => {
     const { cold, billed, sent } = rejectingCold(0, {
       messages: [{ role: "user", content: "x".repeat(32_000), timestamp: 1 }],

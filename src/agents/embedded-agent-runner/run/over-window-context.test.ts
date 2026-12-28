@@ -132,11 +132,18 @@ describe("fitOverWindowContext", () => {
 
   it("drops an old message's images before its words and keeps current images", () => {
     const image = { type: "image" as const, data: "aW1n", mimeType: "image/png" };
-    const withImages = (text: string, count: number): Message => ({
-      role: "user",
-      content: [{ type: "text", text }, ...Array.from({ length: count }, () => image)],
-      timestamp: 1,
-    });
+    const withImages = (text: string, count: number) =>
+      ({
+        role: "user",
+        content: [{ type: "text", text }, ...Array.from({ length: count }, () => image)],
+        timestamp: 1,
+        __openclaw: {
+          media: [
+            { kind: "image", path: "/tmp/old.png", contentType: "image/png" },
+            { kind: "audio", path: "/tmp/old.ogg", contentType: "audio/ogg" },
+          ],
+        },
+      }) as Message;
     const current = withImages("current", 1);
     const answered = makeAgentAssistantMessage({
       content: [{ type: "text", text: "Answered." }],
@@ -147,6 +154,8 @@ describe("fitOverWindowContext", () => {
 
     expect(JSON.stringify(fitted?.messages[0])).toContain("use the blue one");
     expect(JSON.stringify(fitted?.messages[0])).not.toContain('"type":"image"');
+    expect(JSON.stringify(fitted?.messages[0])).not.toContain("old.png");
+    expect(JSON.stringify(fitted?.messages[0])).toContain("old.ogg");
     expect(fitted?.messages).toContain(current);
   });
 

@@ -25,6 +25,7 @@ import type {
 import { hasRuntimeContextMarker } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   CompactionPreparation,
@@ -53,6 +54,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { isImageMediaFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
 import {
   extractObservedOverflowInputLimit,
@@ -624,9 +626,11 @@ export function fitColdHistory(
     }
   }
   shortenRole("assistant", SHORTENED_REPLY_CHARS, historyBudget);
+  const beforeUserCuts = [...messages];
   for (const maxChars of SHORTENED_USER_CHARS) {
     shortenRole("user", maxChars, historyBudget);
   }
+  const userTextCut = messages.some((message, index) => message !== beforeUserCuts[index]);
   const needsCut = (index: number) =>
     index < messages.length &&
     (messages[index]!.role === "toolResult" ||
@@ -665,7 +669,7 @@ export function fitColdHistory(
             index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
         )
       : messages;
-  const dropped = fitted.length < messages.length;
+  const dropped = userTextCut || fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
@@ -680,8 +684,13 @@ function withoutImages(message: AgentMessage, id?: string): AgentMessage {
   ) {
     return message;
   }
+  const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  const media = readPersistedMediaFacts(message);
   return {
     ...message,
+    ...(media
+      ? { __openclaw: { ...metadata, media: media.filter((fact) => !isImageMediaFact(fact)) } }
+      : {}),
     content: message.content.map((block) =>
       block.type === "image"
         ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
@@ -827,6 +836,8 @@ const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35];
 
 const estimateHistory = (messages: readonly AgentMessage[]) =>
   messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+const estimateVisibleHistory = (messages: readonly AgentMessage[]) =>
+  estimateHistory(messages.map(withoutReasoning));
 
 function isRequestTooLong(message: string): boolean {
   return (
@@ -877,8 +888,10 @@ export function createColdCheckpointRequest(params: {
     }
     rejections += 1;
     const sentTokens = estimateHistory(sent);
-    firstRejectedTokens ||= sentTokens;
-    lastRejection = { tokens: sentTokens, errorMessage };
+    // Some transports never send old reasoning, so only visible history proves a smaller request.
+    const visibleTokens = estimateVisibleHistory(sent);
+    firstRejectedTokens ||= visibleTokens;
+    lastRejection = { tokens: visibleTokens, errorMessage };
     const observed = extractObservedOverflowTokenCount(errorMessage);
     const fixedTokens = (params.fixedTokens ?? 0) + requestTokens;
     const inputTokenLimit = Math.min(
@@ -895,7 +908,7 @@ export function createColdCheckpointRequest(params: {
     retryHistoryLimit = Math.min(
       retryHistoryLimit,
       Math.floor(firstRejectedTokens * step),
-      Math.floor(sentTokens * SHRINK_STEPS[0]!),
+      Math.floor(visibleTokens * SHRINK_STEPS[0]!),
       measured > 0 ? measured : Number.POSITIVE_INFINITY,
     );
     return "retry";
@@ -929,7 +942,7 @@ export function createColdCheckpointRequest(params: {
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
     }
-    if (lastRejection && estimateHistory(messages) >= lastRejection.tokens) {
+    if (lastRejection && estimateVisibleHistory(messages) >= lastRejection.tokens) {
       return {
         content: [],
         stopReason: "error",
