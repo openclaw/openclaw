@@ -19,8 +19,6 @@ import {
 
 const SESSION_LINK_SCAN_RE = /agent:[^\s<>"'`]*[^\s<>"'`.,;:!?)}\]]/g;
 
-const STATUS_SESSION_PREFIX = "🧵 Session: ";
-
 type SessionKeyTarget = {
   sessionKey: string;
   agentId: string;
@@ -88,7 +86,8 @@ export function parseLocalMarkdownSessionUrl(
 
 export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
   markdownParser.core.ruler.before("file-links", "session-links", (state) => {
-    if (state.env?.sessionLinks !== true) {
+    const sessionLinks = state.env?.sessionLinks;
+    if (sessionLinks !== true && sessionLinks !== "status") {
       return;
     }
     const decorate = (token: Token, raw: string, url?: URL | null): boolean => {
@@ -166,10 +165,10 @@ export function installMarkdownSessionLinks(markdownParser: MarkdownIt): void {
             index,
             SESSION_LINK_SCAN_RE,
             (match) => {
-              // /status needs the literal key for diagnostics, not a resolved session title.
               if (
-                match.index === STATUS_SESSION_PREFIX.length &&
-                token.content.startsWith(STATUS_SESSION_PREFIX)
+                sessionLinks === "status" &&
+                index === 0 &&
+                token.content.slice(0, match.index) === "🧵 Session: "
               ) {
                 return null;
               }

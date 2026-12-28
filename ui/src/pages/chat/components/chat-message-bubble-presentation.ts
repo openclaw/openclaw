@@ -273,7 +273,7 @@ export function createMessageMediaOptions(
 
 export function messageMarkdownRenderOptions(
   role: string,
-  preparation: Pick<ChatMessageRenderPreparation, "displayMarkdown" | "humanMentions">,
+  preparation: ChatMessageRenderPreparation,
   markdown: string | null,
   opts: Pick<
     GroupedMessageOptions,
@@ -292,7 +292,7 @@ export function messageMarkdownRenderOptions(
       role === "user" ? opts.skillCommands : undefined,
     ),
     interactiveImages: opts.onOpenImage !== undefined,
-    sessionLinks: true,
+    sessionLinks: preparation.sessionLinks,
     tableInteractions: "enabled",
     linkFavicons: opts.linkFavicons ?? Boolean(opts.fetchLinkFavicon),
   };

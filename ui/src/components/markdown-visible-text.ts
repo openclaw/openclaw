@@ -185,7 +185,7 @@ export function markdownVisibleTexts(
       );
       const environment = normalizeMarkdownRenderOptions({
         fileLinks: true,
-        sessionLinks: true,
+        sessionLinks: prepared?.sessionLinks ?? true,
         mode: options.mode,
         humanMentions,
         assistantTranscriptRoleHeaders: assistant,

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ApplicationContext } from "../app/context.ts";
+import { prepareChatMessageRender } from "../lib/chat/message-display.ts";
+import { messageMarkdownRenderOptions } from "../pages/chat/components/chat-message-bubble-presentation.ts";
 import type { MarkdownRenderOptions } from "./markdown-render-options.ts";
 import {
   markdownSessionLinkFromEvent,
@@ -623,21 +625,59 @@ describe("session navigation", () => {
     } as unknown as ApplicationContext;
   }
 
-  it("keeps the /status session key literal while titling ordinary references", async () => {
-    const key = "agent:main:dashboard:3c4d5e6f-3333-4444-8555-666677778888";
-    const status = `🧵 Session: ${key} • duration 2m • updated just now`;
-    for (const renderMessage of [render, renderStreaming]) {
-      const host = renderMessage(`${status}\n\nOpen ${key}`, { sessionLinks: true });
+  describe.each([
+    ["completed", render],
+    ["streaming", renderStreaming],
+  ] as const)("%s Markdown", (_, renderMessage) => {
+    it.each([
+      ["agent:main:main", "/chat/main"],
+      [
+        "agent:main:dashboard:3c4d5e6f-3333-4444-8555-666677778888",
+        "/chat/main/dashboard/3c4d5e6f-3333-4444-8555-666677778888",
+      ],
+    ])("keeps only the /status field literal for %s", (key, href) => {
+      const row = { key, agentId: "main", displayName: "Research" };
       const titler = new SessionLinkTitler();
-      titler.context = makeContext([{ key, agentId: "main", displayName: "Research" }]);
-      for (const anchor of host.querySelectorAll<HTMLAnchorElement>("a[data-session-key]")) {
-        titler.register(anchor, document.createElement("span"));
-        await titler.decorate(anchor);
+      titler.context = makeContext([row]);
+      const label = `🧵 Session: ${key}`;
+      const line = `${label} • duration 2m • updated just now`;
+      const status = `🦞 OpenClaw 2026.12.21\n\n${line}\n\nOpen ${key}`;
+      const reply = (content: string, command = false) => {
+        const prepared = prepareChatMessageRender({
+          role: "assistant",
+          content,
+          ...(command
+            ? { excludeFromContext: true, __openclaw: { contextFreeCommand: true } }
+            : {}),
+        });
+        const options = messageMarkdownRenderOptions("assistant", prepared, content, {
+          isStreaming: renderMessage === renderStreaming,
+        });
+        const host = renderMessage(content, options);
+        for (const anchor of host.querySelectorAll<HTMLAnchorElement>("a[data-session-key]")) {
+          titler.register(anchor, document.createElement("span"));
+        }
+        return host;
+      };
+      const diagnostic = reply(status, true);
+      const ordinary = reply(label);
+      const quoted = reply(status);
+      const otherCommand = reply(label, true);
+      for (const title of ["Research", "Revised"]) {
+        row.displayName = title;
+        titler.refresh();
+        expect(diagnostic.querySelectorAll("p")[1]?.textContent).toBe(line);
+        expect(diagnostic.querySelectorAll("a")).toHaveLength(1);
+        expect(ordinary.textContent?.trim()).toBe(`🧵 Session: ${title}`);
+        expect(quoted.querySelectorAll("a")).toHaveLength(2);
+        for (const host of [diagnostic, ordinary, quoted, otherCommand]) {
+          const link = host.querySelector("a");
+          expect(link?.textContent).toBe(title);
+          expect(link?.getAttribute("data-session-key")).toBe(key);
+          expect(link?.getAttribute("href")).toBe(href);
+        }
       }
-      titler.refresh();
-      expect(host.querySelector("p")?.textContent).toBe(status);
-      expect(host.querySelector("a")?.textContent).toBe("Research");
-    }
+    });
   });
 
   it.each(["", "?view=full#latest"])(

@@ -18,7 +18,7 @@ export type MarkdownRenderOptions = {
   relativeLinks?: boolean;
   mode?: "document" | "message";
   remoteImages?: boolean;
-  sessionLinks?: boolean;
+  sessionLinks?: boolean | "status";
   tableInteractions?: "enabled" | "none";
 };
 
