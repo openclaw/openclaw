@@ -387,8 +387,14 @@ describe("agentLoop tool termination", () => {
         throw new Error("Expected the operation's terminal result");
       }
       expect(end.isError).toBe(true);
-      const block = end.result.content[0];
-      const text = block?.type === "text" ? block.text : "";
+      const message = events.find(
+        (event) => event.type === "message_end" && event.message.role === "toolResult",
+      );
+      const content =
+        message?.type === "message_end" && message.message.role === "toolResult"
+          ? message.message.content
+          : [];
+      const text = content.map((block) => (block.type === "text" ? block.text : "")).join("");
       expect(text.length).toBeLessThanOrEqual(8_000);
       expect(text).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
       expect(getInternalToolResultProvenance(end.result)).toBe(
