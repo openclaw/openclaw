@@ -3843,7 +3843,6 @@ process.exit(JSON.parse(process.env.RECIPE_EXITS)[count] ?? 99);
       };
       const result = spawnSync(
         "bash",
-        // Each Actions run step has its own shell. Its exec must not replace the next step.
         ["-c", `(${run.trimEnd()}) && printf reached > "$RECIPE_PAYLOAD"`],
         {
           cwd: workspace,

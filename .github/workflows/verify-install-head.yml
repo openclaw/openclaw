@@ -46,6 +46,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: ./reviewed/.github/actions/setup-node-env
         with:
+          cache-mode: "off"
           verify-install-head: ${{ steps.fixture.outputs.sha }}
           frozen-lockfile: "false"
           install-bun: "false"
