@@ -8,6 +8,12 @@ import path from "node:path";
 // that call returns, deadline or not; the bound stops a hung probe.
 const DISCOVERY_TIMEOUT_MS = 60_000;
 
+// Commands may start in a different directory. Keep the launcher's base without
+// collapsing ".." across a symlink in an operator-supplied path.
+function fromLauncherDirectory(value) {
+  return path.isAbsolute(value) ? value : `${process.cwd()}/${value}`;
+}
+
 // These drivers use only the standard library. Running the script directly
 // makes UV build an inline-script venv; its launcher resolves shared temporary
 // ancestors even when the caller confines all writes to its own root.
@@ -109,10 +115,11 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
     // The driver's HOME is private. Preserve the host cache as a read-only source
     // and let the interpreter that loads TDLib select its own architecture.
     const cache = hostEnv.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR;
-    const home = (hostEnv.HOME ?? os.userInfo().homedir) || "/";
+    const home = fromLauncherDirectory((hostEnv.HOME ?? os.userInfo().homedir) || "/");
     if (cache) {
-      env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR =
-        cache.replace(/^~(?=\/|$)/u, () => home.replace(/\/+$/u, "")) || "/";
+      env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR = cache.startsWith("~")
+        ? cache.replace(/^~(?=\/|$)/u, () => home.replace(/\/+$/u, "")) || "/"
+        : fromLauncherDirectory(cache);
     } else {
       env.TELEGRAM_USER_DRIVER_TDLIB_READ_HOME = home;
     }
