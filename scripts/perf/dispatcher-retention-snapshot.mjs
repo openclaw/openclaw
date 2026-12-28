@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// node scripts/perf/dispatcher-retention-snapshot.mjs SNAPSHOT [EXPECTED_COUNT]
 // Counts synthetic marker payload backing stores, not retained or whole-heap bytes.
 import { basename } from "node:path";
 import { readHeapSnapshot } from "../lib/v8-heap-snapshot.mjs";
@@ -9,6 +8,7 @@ function registryPath(graph, markers) {
   const parents = new Uint32Array(size).fill(graph.count);
   const parentEdges = new Uint32Array(size);
   const queue = new Uint32Array(size);
+  let hasRegistry = false;
   let write = 0;
   for (let edge = 0; edge < graph.edgeCount; edge++) {
     if (
@@ -17,16 +17,14 @@ function registryPath(graph, markers) {
     ) {
       continue;
     }
-    if (!markers) {
-      return [];
-    }
     const root = graph.target(edge);
-    if (parents[root] === graph.count) {
+    hasRegistry = true;
+    if (markers && parents[root] === graph.count) {
       parents[root] = root;
       queue[write++] = root;
     }
   }
-  if (!write) {
+  if (!hasRegistry) {
     throw new Error("No production dispatcher registry found in snapshot");
   }
   for (let read = 0; read < write; read++) {
@@ -108,7 +106,6 @@ async function report(file, expected) {
     payload_backing_store_bytes: payloadBytes,
     registry_to_marker_strong_path: path,
   };
-  // Preserve the prior report bytes, including escaped non-ASCII path labels.
   console.log(
     JSON.stringify(result, null, 2).replace(
       /[\u007f-\uffff]/g,
@@ -128,6 +125,11 @@ async function report(file, expected) {
 }
 
 try {
+  if (!process.argv[2]) {
+    throw new Error(
+      "Usage: node scripts/perf/dispatcher-retention-snapshot.mjs SNAPSHOT [EXPECTED_COUNT]",
+    );
+  }
   await report(process.argv[2], process.argv[3]);
 } catch (error) {
   console.error(error.message);

@@ -37,9 +37,6 @@ function summarize(graph) {
   for (let node = 0; node < count; node++) {
     const type = kind(node);
     const nodeName = name(node);
-    if (typeof type !== "string" || typeof nodeName !== "string") {
-      throw new Error("Unknown heap snapshot node type or name");
-    }
     if ((type === "object" || type === "closure") && owners.has(nodeName)) {
       const key = `${type}:${nodeName}`;
       knownTypes[key] = (knownTypes[key] ?? 0) + 1;

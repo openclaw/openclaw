@@ -151,17 +151,24 @@ export async function readHeapSnapshot(file) {
   ) {
     throw new Error("Incomplete heap snapshot tables");
   }
-  const kind = (node) =>
-    meta.node_types[nodeFields.type][nodes.unsignedAt(node * nodeWidth + nodeFields.type)];
-  const name = (node) => strings.at(nodes.unsignedAt(node * nodeWidth + nodeFields.name));
-  const edgeKind = (edge) => {
-    const type =
-      meta.edge_types[edgeFields.type][edges.unsignedAt(edge * edgeWidth + edgeFields.type)];
-    if (typeof type !== "string") {
-      throw new Error("Unknown heap snapshot edge type");
+  const textField = (value, field) => {
+    if (typeof value !== "string") {
+      throw new Error(`Unknown heap snapshot ${field}`);
     }
-    return type;
+    return value;
   };
+  const kind = (node) =>
+    textField(
+      meta.node_types[nodeFields.type][nodes.unsignedAt(node * nodeWidth + nodeFields.type)],
+      "node type",
+    );
+  const name = (node) =>
+    textField(strings.at(nodes.unsignedAt(node * nodeWidth + nodeFields.name)), "node name");
+  const edgeKind = (edge) =>
+    textField(
+      meta.edge_types[edgeFields.type][edges.unsignedAt(edge * edgeWidth + edgeFields.type)],
+      "edge type",
+    );
   const target = (edge) => {
     const node = edges.unsignedAt(edge * edgeWidth + edgeFields.to_node) / nodeWidth;
     if (!Number.isInteger(node) || node >= count) {
@@ -178,11 +185,7 @@ export async function readHeapSnapshot(file) {
       }
       return edges.at(offset);
     }
-    const value = strings.at(edges.unsignedAt(offset));
-    if (typeof value !== "string") {
-      throw new Error("Unknown heap snapshot edge name");
-    }
-    return value;
+    return textField(strings.at(edges.unsignedAt(offset)), "edge name");
   };
   const starts = new Uint32Array(count + 1);
   const selfSize = (node) => nodes.unsignedAt(node * nodeWidth + nodeFields.self_size);

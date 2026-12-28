@@ -216,6 +216,45 @@ it("requires a dispatcher registry even when no synthetic markers remain", () =>
   });
 });
 
+it.each([
+  ["last registry target", "edges", 5, null],
+  ["marker type", "nodes", 10, nodeTypes.length],
+  ["marker name", "nodes", 11, 4096],
+] as const)(
+  "rejects a damaged %s before publishing a zero-marker report",
+  (field, table, index, value) => {
+    const registry = "Symbol(openclaw.activeReplyDispatchers)";
+    const subject = field === "last registry target" ? "Set" : "DispatcherRetentionProbeContext";
+    const damaged = JSON.parse(
+      snapshot([
+        [1, "root", 0, properties({ 1: registry, 2: registry })],
+        [3, "Set", 0],
+        [5, subject, 0],
+      ]),
+    ) as Record<"nodes" | "edges", (number | null)[]>;
+    damaged[table][index] = value;
+    const file = path.join(tempDirs.make("dispatcher-retention-"), "damaged.heapsnapshot");
+    writeFileSync(file, JSON.stringify(damaged));
+    for (const args of [
+      ["scripts/perf/dispatcher-retention-snapshot.mjs", file, "0"],
+      ["scripts/perf/run-tool-retention-counts.mjs", file],
+    ]) {
+      const result = spawnSync(process.execPath, args, { encoding: "utf8" });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("FAILED (exit 1)");
+    }
+  },
+);
+
+it("shows how to invoke the dispatcher report when its snapshot path is missing", () => {
+  const script = "scripts/perf/dispatcher-retention-snapshot.mjs";
+  const result = spawnSync(process.execPath, [script], { encoding: "utf8" });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain(`Usage: node ${script} SNAPSHOT [EXPECTED_COUNT]`);
+});
+
 it("counts run tools by property shape and the first shortest strong owner path", () => {
   const directory = tempDirs.make("run-tool-retention-");
   const file = path.join(directory, "settled.heapsnapshot");
