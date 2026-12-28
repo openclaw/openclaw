@@ -387,6 +387,20 @@ describe("remote sandbox fs bridge", () => {
 });
 
 describe.runIf(process.platform === "linux")("remote sandbox fs bridge (GNU shell)", () => {
+  it("reports failed forced removals and accepts an already missing file", async () => {
+    const { bridge, contents, put } = await createFixture(true);
+    await put("group/child.txt", "keep");
+
+    await expect(bridge.remove({ filePath: "group", force: true })).rejects.toThrow();
+    await contents("group/child.txt", "keep");
+
+    await bridge.remove({ filePath: "group/child.txt" });
+    await bridge.remove({ filePath: "group/child.txt", force: true });
+    await expect(bridge.remove({ filePath: "group/child.txt", force: false })).rejects.toThrow(
+      "Sandbox path not found",
+    );
+  });
+
   it("orders sandbox tools through one remote alias identity", async () => {
     const {
       workspaceDir,
