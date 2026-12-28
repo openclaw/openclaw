@@ -268,14 +268,18 @@ export class RealtimeCallHandler {
       this.publicOrigin = req.headers.host ?? DEFAULT_HOST;
     }
     try {
+      const direction = rawDirection?.startsWith("outbound") ? "outbound" : "inbound";
       const session = this.tryIssueStreamSession({
         providerName: "twilio",
         callId,
         from: params.get("From") ?? undefined,
         to: params.get("To") ?? undefined,
-        direction: rawDirection?.startsWith("outbound") ? "outbound" : "inbound",
+        direction,
       });
       if (!session) {
+        if (direction === "inbound") {
+          this.manager.releaseInboundCallAdmission?.(callId);
+        }
         return {
           statusCode: 200,
           headers: { "Content-Type": "text/xml" },
@@ -308,13 +312,18 @@ export class RealtimeCallHandler {
 
     const url = new URL(request.url ?? "/", "wss://localhost");
     const token = url.pathname.split("/").pop() ?? null;
-    const callerMeta = token ? this.consumeStreamToken(token) : null;
-    if (!callerMeta) {
+    const pendingStream = token ? this.peekStreamToken(token) : null;
+    if (!pendingStream) {
       rejectWebSocketUpgrade(socket, { status: 401 });
       return;
     }
     if (this.activeSockets.size >= this.maxRealtimeSockets()) {
       rejectWebSocketUpgrade(socket, { status: 503 });
+      return;
+    }
+    const callerMeta = token ? this.consumeStreamToken(token) : null;
+    if (!callerMeta) {
+      rejectWebSocketUpgrade(socket, { status: 401 });
       return;
     }
 
@@ -326,10 +335,6 @@ export class RealtimeCallHandler {
       maxPayload: MAX_REALTIME_MESSAGE_BYTES,
     });
     wss.handleUpgrade(request, socket, head, (ws) => {
-      if (this.activeSockets.size >= this.maxRealtimeSockets()) {
-        ws.close(1013, "Realtime socket capacity reached");
-        return;
-      }
       this.activeSockets.add(ws);
       let telephonyBinding: RealtimeTelephonyBinding | null = null;
       let initialized = false;
@@ -452,6 +457,9 @@ export class RealtimeCallHandler {
 
       ws.on("close", () => {
         this.activeSockets.delete(ws);
+        if (callerMeta.direction === "inbound") {
+          this.manager.releaseInboundCallAdmission?.(callerMeta.callId);
+        }
         const reason = this.serverClosingSockets.has(ws) ? "shutdown" : "disconnect";
         if (telephonyBinding) {
           void telephonyBinding.close(reason);
@@ -594,6 +602,9 @@ export class RealtimeCallHandler {
         if (!this.pendingStreamTokens.delete(token)) {
           return;
         }
+        if (request.direction === "inbound") {
+          this.manager.releaseInboundCallAdmission?.(request.callId);
+        }
         if (this.closing) {
           return;
         }
@@ -630,6 +641,19 @@ export class RealtimeCallHandler {
     }
     this.pendingStreamTokens.delete(token);
     if (!isFutureDateTimestampMs(entry.expiry)) {
+      return null;
+    }
+    const { expiry: _expiry, ...request } = entry;
+    return request;
+  }
+
+  private peekStreamToken(token: string): StreamSessionRequest | null {
+    const entry = this.pendingStreamTokens.get(token);
+    if (!entry) {
+      return null;
+    }
+    if (!isFutureDateTimestampMs(entry.expiry)) {
+      this.pendingStreamTokens.delete(token);
       return null;
     }
     const { expiry: _expiry, ...request } = entry;

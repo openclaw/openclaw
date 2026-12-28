@@ -31,6 +31,7 @@ describe("acceptRealtimeInboundRequest", () => {
     const manager = {
       getCallByProviderCallId: (providerCallId: string) =>
         registered.has(providerCallId) ? { callId: providerCallId } : undefined,
+      admitInboundCall: () => true,
     };
     const processEvents = vi.fn(async (events: NormalizedEvent[]) => {
       registered.add(events[0]?.providerCallId ?? "");
@@ -80,7 +81,7 @@ describe("acceptRealtimeInboundRequest", () => {
         }),
         manager: {
           getCallByProviderCallId: () => undefined,
-          hasCallCapacity: () => false,
+          admitInboundCall: () => false,
         },
         provider: { parseWebhookEvent: () => ({ events: [] }) },
         processEvents,

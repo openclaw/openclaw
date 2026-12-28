@@ -27,7 +27,7 @@ import {
 } from "./events.test-support.js";
 import { speakInitialMessage } from "./outbound.js";
 import { MAX_CALL_REPLAY_KEYS } from "./replay-keys.js";
-import { persistCallRecord } from "./store.js";
+import { findCallInStore, persistCallRecord } from "./store.js";
 import * as callStore from "./store.js";
 import { waitForFinalTranscript } from "./timers.js";
 
@@ -845,6 +845,12 @@ describe("processEvent (functional inbound calls)", () => {
     });
     expect(ctx.processedEventIds.has("evt-capacity")).toBe(true);
     expect(ctx.rejectedProviderCallIds.has("provider-capacity")).toBe(true);
+    const rejectedRecord = await findCallInStore(
+      ctx.storePath,
+      "provider-capacity",
+      ctx.stateRuntime,
+    );
+    expect(rejectedRecord?.metadata?.rejectionReason).toBe("max-concurrent-calls");
 
     expect(
       await processEvent(ctx, {
@@ -858,6 +864,61 @@ describe("processEvent (functional inbound calls)", () => {
     ctx.activeCalls.delete("existing-outbound");
     await processEvent(ctx, inboundEvent("evt-capacity-freed", "provider-freed", "+15552222222"));
     expect(ctx.activeCalls.size).toBe(1);
+  });
+
+  it("reserves an inbound admission slot before awaiting persistence", async () => {
+    const ctx = createContext({ config: inboundConfig({ maxConcurrentCalls: 1 }) });
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const persist = callStore.persistCallRecord;
+    const persistSpy = vi
+      .spyOn(callStore, "persistCallRecord")
+      .mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        await persist(...args);
+      });
+    const pending = processEvent(ctx, inboundEvent("evt-reserve", "provider-reserve"));
+    await entered.promise;
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(ctx.pendingCallAdmissions.size).toBe(1);
+
+    release.resolve();
+    await expect(pending).resolves.toEqual({ kind: "processed" });
+    expect(ctx.activeCalls.size).toBe(1);
+    expect(ctx.pendingCallAdmissions.size).toBe(0);
+    persistSpy.mockRestore();
+  });
+
+  it("keeps retained capacity rejections out of new-call admission and retries hangup", async () => {
+    const hangup = vi.fn(async () => {});
+    const ctx = createContext({
+      config: inboundConfig({ maxConcurrentCalls: 1 }),
+      provider: createProvider({ hangupCall: hangup }),
+    });
+    await persistCallRecord(
+      ctx.storePath,
+      createCall({
+        callId: "retained-capacity-provider",
+        providerCallId: "retained-capacity-provider",
+        direction: "inbound",
+        state: "hangup-bot",
+        endedAt: Date.now(),
+        endReason: "hangup-bot",
+        metadata: { rejectionReason: "max-concurrent-calls" },
+      }),
+      ctx.stateRuntime,
+    );
+
+    expect(
+      await processEvent(ctx, inboundEvent("evt-retained-capacity", "retained-capacity-provider")),
+    ).toEqual({ kind: "processed" });
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(hangup).toHaveBeenCalledExactlyOnceWith({
+      callId: "retained-capacity-provider",
+      providerCallId: "retained-capacity-provider",
+      reason: "hangup-bot",
+    });
   });
 });
 

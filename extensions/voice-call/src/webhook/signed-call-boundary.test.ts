@@ -372,7 +372,7 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
       );
     }
     expect(processEvent).toHaveBeenCalledTimes(2);
-    expect(lookupCall).toHaveBeenCalledTimes(2);
+    expect(lookupCall).toHaveBeenCalledTimes(3);
     const chunks = [0xff, 0x7f, 0xfe].map((sample) => Buffer.alloc(160, sample));
     sendDocumentedTwilioMedia(matchingWs, MATCHING_STREAM_SID, chunks);
     sendDocumentedTwilioStop(matchingWs, MATCHING_CALL_SID, MATCHING_STREAM_SID);
@@ -405,6 +405,9 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     sockets.add(mismatchedWs);
     const mismatchedClose = waitForClose(mismatchedWs);
     const mismatchedBridgeEntry = waitForBridgeEntry();
+    lookupCall.mockClear();
+    processEvent.mockClear();
+    createBridge.mockClear();
     mismatchedWs.send(JSON.stringify({ event: "connected", protocol: "Call", version: "1.0.0" }));
     mismatchedWs.send(
       JSON.stringify(documentedTwilioStart(MISMATCHED_CALL_SID, MISMATCHED_STREAM_SID)),

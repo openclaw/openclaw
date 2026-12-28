@@ -285,6 +285,32 @@ it("reserves pending capacity without publishing or dialing an uncommitted call"
   expect(dial).toHaveBeenCalledOnce();
 });
 
+it("reserves inbound provider slots and reuses an existing call's admission", async () => {
+  const { manager, config } = await createDelayedStore();
+  config.inboundPolicy = "open";
+
+  await manager.processEvent({
+    id: "evt-existing-inbound",
+    type: "call.initiated",
+    callId: "existing-inbound",
+    providerCallId: "existing-inbound",
+    direction: "inbound",
+    from: "+15550001111",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(manager.getActiveCalls()).toHaveLength(1);
+  expect(manager.admitInboundCall("existing-inbound")).toBe(true);
+
+  await manager.endCall(manager.getActiveCalls()[0]?.callId ?? "");
+  expect(manager.getActiveCalls()).toHaveLength(0);
+  expect(manager.admitInboundCall("provider-new")).toBe(true);
+  expect(manager.admitInboundCall("provider-new")).toBe(true);
+  expect(manager.admitInboundCall("provider-other")).toBe(false);
+  manager.releaseInboundCallAdmission("provider-new");
+  expect(manager.admitInboundCall("provider-other")).toBe(true);
+});
+
 it.each(["foreign", "revoked", "allowed"] as const)(
   "checks registered steering admission and effects (%s)",
   async (admission) => {

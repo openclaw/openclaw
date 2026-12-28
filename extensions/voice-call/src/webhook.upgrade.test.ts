@@ -229,7 +229,10 @@ describe("VoiceCallWebhookServer shutdown lifecycle", () => {
   });
 });
 
-function rejectedUpgradeHarness(closing = false) {
+function rejectedUpgradeHarness(
+  closing = false,
+  options: { activeSockets?: number; validToken?: boolean } = {},
+) {
   const config = normalizeVoiceCallConfig({ realtime: { enabled: true } });
   const resolveRegistration = vi.fn((): never => {
     throw new Error("Rejected upgrades must not acquire a provider");
@@ -242,6 +245,19 @@ function rejectedUpgradeHarness(closing = false) {
     "/voice/webhook",
     streamDisconnectLifecycle,
   );
+  const activeSockets = (handler as unknown as { activeSockets: Set<unknown> }).activeSockets;
+  for (let index = 0; index < (options.activeSockets ?? 0); index++) {
+    activeSockets.add({});
+  }
+  let tokenPath = "/voice/stream/realtime/invalid-token";
+  if (options.validToken) {
+    const { token } = handler.issueStreamSession({
+      providerName: "twilio",
+      callId: "CA-socket-cap",
+      direction: "inbound",
+    });
+    tokenPath = `${handler.getStreamPathPattern()}/${token}`;
+  }
   let flush = () => {};
   let response = "";
   const socket = new Duplex({
@@ -257,6 +273,7 @@ function rejectedUpgradeHarness(closing = false) {
     flush();
     socket.destroy();
     shutdown.resolve();
+    activeSockets.clear();
     try {
       await pendingClose;
       await handler.close();
@@ -265,16 +282,12 @@ function rejectedUpgradeHarness(closing = false) {
     }
   });
   return {
+    handler,
     resolveRegistration,
     socket,
     flush: () => flush(),
     response: () => response,
-    reject: () =>
-      handler.handleWebSocketUpgrade(
-        makeRequest("/voice/stream/realtime/invalid-token"),
-        socket,
-        Buffer.alloc(0),
-      ),
+    reject: () => handler.handleWebSocketUpgrade(makeRequest(tokenPath), socket, Buffer.alloc(0)),
   };
 }
 
@@ -307,50 +320,17 @@ describe("realtime upgrade rejection", () => {
   });
 
   it("rejects a valid-stream upgrade when the active socket cap is reached", async () => {
-    const config = normalizeVoiceCallConfig({ realtime: { enabled: true } });
-    const lifecycle = new StreamDisconnectGrace(() => {});
-    const handler = new RealtimeCallHandler(
-      config.realtime,
-      new CallManager(config),
-      vi.fn((): never => {
-        throw new Error("Rejected upgrades must not acquire a provider");
-      }),
-      "/voice/webhook",
-      lifecycle,
-    );
-    const activeSockets = (handler as unknown as { activeSockets: Set<unknown> }).activeSockets;
-    for (let index = 0; index < 10; index++) {
-      activeSockets.add({});
-    }
-    const { token } = handler.issueStreamSession({
-      providerName: "twilio",
-      callId: "CA-socket-cap",
-      direction: "inbound",
+    const { handler, socket, response, flush, reject } = rejectedUpgradeHarness(false, {
+      activeSockets: 10,
+      validToken: true,
     });
-    let response = "";
-    let flush = () => {};
-    const socket = new Duplex({
-      read() {},
-      write(chunk: Buffer, _encoding, callback) {
-        response += chunk.toString();
-        flush = callback;
-      },
-    });
+    const pendingTokens = (handler as unknown as { pendingStreamTokens: Map<string, unknown> })
+      .pendingStreamTokens;
     const closed = once(socket, "close");
-    try {
-      handler.handleWebSocketUpgrade(
-        makeRequest(`${handler.getStreamPathPattern()}/${token}`),
-        socket,
-        Buffer.alloc(0),
-      );
-      expect(response).toBe("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
-      flush();
-      await closed;
-    } finally {
-      activeSockets.clear();
-      socket.destroy();
-      await handler.close();
-      lifecycle.close();
-    }
+    reject();
+    expect(response()).toBe("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+    expect(pendingTokens.size).toBe(1);
+    flush();
+    await closed;
   });
 });

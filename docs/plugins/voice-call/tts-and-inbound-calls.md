@@ -125,7 +125,9 @@ but it does **not** prove PSTN/VoIP caller-number ownership. Treat
 When the Gateway restarts, it checks active inbound calls against the current policy again and hangs up
 those it no longer admits.
 
-Accepted inbound calls count toward `maxConcurrentCalls`; calls beyond the limit are rejected.
+Accepted inbound calls count toward `maxConcurrentCalls`; calls beyond the limit are rejected. If
+your deployment previously relied on more simultaneous inbound calls than that limit, raise
+`maxConcurrentCalls` before upgrading.
 
 Auto-responses use the agent system. Tune with `responseModel`,
 `responseSystemPrompt`, and `responseTimeoutMs`.

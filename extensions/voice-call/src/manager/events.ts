@@ -226,7 +226,12 @@ async function processEventInQueue(
     if (!retained && providerCallId && providerCallId !== event.callId) {
       retained = await findCallInStore(ctx.storePath, providerCallId, ctx.stateRuntime);
     }
-    if (retained && !retained.metadata?.rejectionReason) {
+    const retainedRejection = retained?.metadata?.rejectionReason;
+    if (
+      retained &&
+      retainedRejection !== "inbound-policy" &&
+      retainedRejection !== "max-concurrent-calls"
+    ) {
       call = ctx.activeCalls.get(retained.callId);
       if (!call) {
         return TerminalStates.has(retained.state)
@@ -251,17 +256,32 @@ async function processEventInQueue(
     if (event.direction === "inbound" && ctx.rejectedProviderCallIds.has(pid)) {
       return { kind: "ignored" };
     }
+    const pendingAdmissionKey =
+      event.direction === "inbound"
+        ? ctx.pendingCallAdmissions.has(pid)
+          ? pid
+          : event.callId && ctx.pendingCallAdmissions.has(event.callId)
+            ? event.callId
+            : undefined
+        : undefined;
     const policyAdmitted = isCallAdmitted(ctx.config, {
       direction: event.direction,
       from: event.from,
       isCallback: callback !== undefined,
     });
-    const concurrencyReached =
+    const retainedCapacityRejected =
       event.direction === "inbound" &&
-      ctx.activeCalls.size + ctx.pendingCallAdmissions.size >= ctx.config.maxConcurrentCalls;
-    if (!policyAdmitted || concurrencyReached) {
-      const rejectionReason =
-        policyAdmitted && concurrencyReached ? "max-concurrent-calls" : "inbound-policy";
+      retained?.metadata?.rejectionReason === "max-concurrent-calls";
+    const reservedSlot = pendingAdmissionKey !== undefined;
+    const admissionCount =
+      ctx.activeCalls.size + ctx.pendingCallAdmissions.size - (reservedSlot ? 1 : 0);
+    const concurrencyReached =
+      event.direction === "inbound" && admissionCount >= ctx.config.maxConcurrentCalls;
+    if (!policyAdmitted || concurrencyReached || retainedCapacityRejected) {
+      if (pendingAdmissionKey) {
+        ctx.pendingCallAdmissions.delete(pendingAdmissionKey);
+      }
+      const rejectionReason = policyAdmitted ? "max-concurrent-calls" : "inbound-policy";
       if (!ctx.provider) {
         log.warn(
           `Inbound call rejected (${rejectionReason}) but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
@@ -323,6 +343,10 @@ async function processEventInQueue(
       event.direction === "inbound" ? to : undefined,
     );
     const agentId = normalizeAgentId(callback?.agentId ?? effectiveConfig.agentId);
+    const pendingKey = pendingAdmissionKey ?? callId;
+    if (!pendingAdmissionKey) {
+      ctx.pendingCallAdmissions.add(callId);
+    }
     call = {
       callId,
       providerCallId,
@@ -350,9 +374,13 @@ async function processEventInQueue(
         ...(callback ? buildCallbackMetadata(callback, effectiveConfig) : {}),
       },
     };
-    await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);
-    ctx.activeCalls.set(callId, call);
-    ctx.providerCallIdMap.set(providerCallId, callId);
+    try {
+      await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);
+      ctx.activeCalls.set(callId, call);
+      ctx.providerCallIdMap.set(providerCallId, callId);
+    } finally {
+      ctx.pendingCallAdmissions.delete(pendingKey);
+    }
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
     event.callId = call.callId;
   }

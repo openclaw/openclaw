@@ -223,6 +223,16 @@ export async function initiateCall(
             direction: "outbound",
           })
         : undefined;
+    if (
+      ctx.config.realtime?.enabled &&
+      ctx.provider.name === "telnyx" &&
+      ctx.streamSessionIssuer &&
+      !streamSession
+    ) {
+      throw new Error(
+        `Maximum concurrent realtime stream sessions (${ctx.config.maxConcurrentCalls}) reached`,
+      );
+    }
 
     const result = await ctx.provider.initiateCall({
       callId,

@@ -666,6 +666,24 @@ export class CallManager {
     return this.activeCalls.size + this.pendingCallAdmissions.size < this.config.maxConcurrentCalls;
   }
 
+  admitInboundCall(providerCallId: string): boolean {
+    if (this.getCallByProviderCallId(providerCallId)) {
+      return true;
+    }
+    if (this.pendingCallAdmissions.has(providerCallId)) {
+      return true;
+    }
+    if (!this.hasCallCapacity()) {
+      return false;
+    }
+    this.pendingCallAdmissions.add(providerCallId);
+    return true;
+  }
+
+  releaseInboundCallAdmission(providerCallId: string): void {
+    this.pendingCallAdmissions.delete(providerCallId);
+  }
+
   getActiveCalls(): CallRecord[] {
     return Array.from(this.activeCalls.values());
   }

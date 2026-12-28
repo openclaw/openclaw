@@ -251,10 +251,27 @@ export class TelnyxProvider implements VoiceCallProvider {
       return buildTelnyxStreamingFields(stream?.streamUrl, stream?.streamAuthToken);
     };
     const suppression = this.noiseSuppression && input.issueStream !== undefined;
+    let answerStreamingFields: Record<string, unknown> = {};
+    if (!suppression) {
+      if (input.issueStream !== undefined) {
+        const stream = input.issueStream();
+        if (!stream?.streamUrl) {
+          throw new CallNeedsHangupError(
+            "Telnyx realtime stream capacity is unavailable before answer",
+          );
+        }
+        answerStreamingFields = buildTelnyxStreamingFields(
+          stream.streamUrl,
+          stream.streamAuthToken,
+        );
+      } else {
+        answerStreamingFields = issueStreamingFields();
+      }
+    }
     try {
       await this.api.request(`/calls/${input.providerCallId}/actions/answer`, {
         command_id: `openclaw-answer-${input.callId}`,
-        ...(suppression ? {} : issueStreamingFields()),
+        ...answerStreamingFields,
       });
     } catch (err) {
       if (suppression) {

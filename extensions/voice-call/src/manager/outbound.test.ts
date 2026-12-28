@@ -498,3 +498,13 @@ it.each([
     );
   },
 );
+
+it("fails Telnyx realtime placement when stream issuance is unavailable", async () => {
+  const { ctx, initiateProviderCall } = dial({ realtime: { enabled: true } }, "telnyx");
+  const streamSessionIssuer = vi.fn(() => undefined);
+  const result = await initiateCall({ ...ctx, streamSessionIssuer } as never, "+14155550123");
+  expect(result.success).toBe(false);
+  expect(result.error).toContain("Maximum concurrent realtime stream sessions");
+  expect(initiateProviderCall).not.toHaveBeenCalled();
+  expect(ctx.activeCalls.size).toBe(0);
+});

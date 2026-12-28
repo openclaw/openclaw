@@ -235,6 +235,14 @@ describe("TelnyxProvider Media Streaming (PCMU)", () => {
     });
   });
 
+  it("fails the answer before calling Telnyx when realtime stream issuance is unavailable", async () => {
+    const provider = new TelnyxProvider(PROVIDER_CONFIG);
+    await expect(provider.answerCall({ ...answer, issueStream: () => undefined })).rejects.toThrow(
+      "Telnyx realtime stream capacity is unavailable before answer",
+    );
+    expect(apiMocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
+  });
+
   it.each([200, 422])("starts streaming after suppression returns HTTP %i", async (status) => {
     const actions = "https://api.telnyx.com/v2/calls/call-control-1/actions";
     apiMocks.fetchWithSsrFGuard.mockImplementation(async ({ url }) => ({
