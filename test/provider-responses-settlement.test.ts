@@ -1253,6 +1253,29 @@ it.each([
 );
 
 const liveRewrites = [
+  {
+    prefix: "live numbered capture",
+    from: /(col)our/g,
+    to: "$1or",
+    expected: "color",
+    exact: true,
+  },
+  {
+    prefix: "live named capture",
+    from: /(?<stem>col)our/g,
+    to: "$<stem>or",
+    expected: "color",
+    exact: true,
+  },
+  { prefix: "live later capture", from: /col(col)/, to: "$1or", expected: "color", exact: false },
+  { prefix: "live growing match", from: /\d+/g, to: "[number]", expected: "[number]", exact: true },
+  {
+    prefix: "live complete match",
+    from: /\d{3}/g,
+    to: "[number]",
+    expected: "[number]",
+    exact: false,
+  },
   { prefix: "live retained regex", from: /colour/g, to: "color", expected: "color", exact: true },
   { prefix: "live replaced regex", from: /colour/g, to: "paint", expected: "paint", exact: false },
   { prefix: "live retained literal", from: "colour", to: "color", expected: "color", exact: true },
@@ -1291,13 +1314,20 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
         (!prefix.endsWith("both") && !prefix.startsWith("context") && !prefix.startsWith("live ")),
     )
     .flatMap((prefix) =>
-      (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
+      (["item", "terminal"] as const).flatMap((boundary) =>
+        (prefix.startsWith("live ") ? [true, false] : [true]).map((replay) => ({
+          schedule,
+          prefix,
+          boundary,
+          replay,
+        })),
+      ),
     ),
 );
 
 it.each(replaySchedules)(
-  "Responses replay $prefix before live text / $boundary / $schedule reader",
-  async ({ schedule, prefix, boundary }) => {
+  "Responses $prefix / replay=$replay / $boundary / $schedule reader",
+  async ({ schedule, prefix, boundary, replay }) => {
     const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -1317,9 +1347,11 @@ it.each(replaySchedules)(
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const live = liveRewrites.find((rule) => rule.prefix === prefix);
     const [early, late] =
-      live?.expected === "color" || live?.expected === "paint"
-        ? ["col", "our"]
-        : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
+      live?.expected === "[number]"
+        ? ["1", "23"]
+        : live?.expected === "color" || live?.expected === "paint"
+          ? ["col", prefix === "live later capture" ? "col" : "our"]
+          : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
     const context = prefix.startsWith("context");
     const leading = prefix.endsWith("leading character");
     const output = [
@@ -1359,7 +1391,17 @@ it.each(replaySchedules)(
     const call = wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({
         streamFn: produce,
-        output: live ? [{ from: live.from, to: live.to }] : output,
+        output: live
+          ? [
+              ...(replay
+                ? [
+                    { from: "DRAFTy", to: "" },
+                    { from: "DRAFTx", to: "" },
+                  ]
+                : []),
+              { from: live.from, to: live.to },
+            ]
+          : output,
       }),
       {
         runId: "replay",
@@ -1392,24 +1434,24 @@ it.each(replaySchedules)(
       content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
     });
     const prior = item("prior", "DRAFTy");
-    const index = live ? 0 : 1;
+    const index = replay ? 1 : 0;
     const final = item(
       "next",
       context || live
-        ? (live ? "" : "DRAFTx") + early + late
+        ? (replay ? "DRAFTx" : "") + early + late
         : prefix === "replaced" || hiddenLive
           ? "Ready"
           : "DRAFTxReady",
     );
     async function* wire() {
       now = start + 20;
-      if (!live) {
+      if (replay) {
         yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
         yield { type: "response.output_item.done", output_index: 0, item: prior };
       }
       yield { type: "response.output_item.added", output_index: index, item: item("next", "") };
       for (const [at, delta] of [
-        ...(live
+        ...(!replay
           ? []
           : ([
               [40, "DRAFT"],
@@ -1442,7 +1484,7 @@ it.each(replaySchedules)(
       now = start + 100;
       yield {
         type: "response.completed",
-        response: { id: "resp", status: "completed", output: live ? [final] : [prior, final] },
+        response: { id: "resp", status: "completed", output: replay ? [prior, final] : [final] },
       };
     }
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
@@ -1456,6 +1498,7 @@ it.each(replaySchedules)(
     if (live) {
       expect(seen).toEqual([live.expected]);
       expect((await stream.result()).content).toMatchObject([
+        ...(replay ? [{ type: "text", text: "" }] : []),
         { type: "text", text: live.expected },
       ]);
       expect(await exportedTiming()).toEqual(
