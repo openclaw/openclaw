@@ -46,7 +46,6 @@ export {
   createSshSandboxSessionFromConfigText,
   disposeSshSandboxSession,
   prepareSshSandboxExec,
-  sshFailureGuidance,
   runSshSandboxCommand,
   shellEscape,
 } from "../agents/sandbox/ssh.js";
@@ -97,8 +96,3 @@ export {
 } from "../agents/sandbox/remote-shell-transport.js";
 
 export { resolveSandboxRuntimeStatusLegacy as resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.legacy.js";
-
-export {
-  registerSandboxPublicGuidance,
-  readSandboxPublicGuidance,
-} from "../agents/sandbox/public-guidance.js";

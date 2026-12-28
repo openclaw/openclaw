@@ -8,6 +8,7 @@ import { hasErrnoCode } from "../../infra/errno.js";
 import { spawnCommand } from "../../process/exec.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { listingScopes } from "./listing-scopes.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
 import {
   createRemoteShellSandboxSession,
@@ -186,7 +187,9 @@ describe("remote skills refresh", () => {
     });
     session.runCommand.mockRejectedValueOnce(cause);
     await expect(
-      backend.withDirectoryListing!(() => backend.runRemoteShellScript({ script: "true" })),
+      listingScopes().get(backend.runShellCommand)!(() =>
+        backend.runRemoteShellScript({ script: "true" }),
+      ),
     ).rejects.toMatchObject({
       code: "SANDBOX_WORKSPACE_ROOT_SYMLINK",
       cause,
@@ -204,7 +207,9 @@ describe("remote skills refresh", () => {
     });
     session.runCommand.mockRejectedValueOnce(cause);
     await expect(
-      backend.withDirectoryListing!(() => backend.runRemoteShellScript({ script: "true" })),
+      listingScopes().get(backend.runShellCommand)!(() =>
+        backend.runRemoteShellScript({ script: "true" }),
+      ),
     ).rejects.toMatchObject({
       code: "SANDBOX_WORKSPACE_SYMLINK",
       cause,
@@ -221,7 +226,9 @@ describe("remote skills refresh", () => {
     });
     session.runCommand.mockRejectedValueOnce(cause);
     await expect(
-      backend.withDirectoryListing!(() => backend.runRemoteShellScript({ script: "true" })),
+      listingScopes().get(backend.runShellCommand)!(() =>
+        backend.runRemoteShellScript({ script: "true" }),
+      ),
     ).rejects.toMatchObject({
       code: "SANDBOX_WORKSPACE_COMPONENT",
       cause,
@@ -234,7 +241,7 @@ describe("remote skills refresh", () => {
   it("shares a refresh between resolution and enumeration but not concurrent listings", async () => {
     const { backend, session } = await createCommandCancellationFixture();
     const list = () =>
-      backend.withDirectoryListing!(async () => {
+      listingScopes().get(backend.runShellCommand)!(async () => {
         await backend.runRemoteShellScript({ script: "true" });
         await run(backend);
       });

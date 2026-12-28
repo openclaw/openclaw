@@ -1,5 +1,5 @@
-import { registerSandboxPublicGuidance, type SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SandboxBackendHandle, SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { ensureCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
 import {
@@ -12,6 +12,7 @@ import {
   openSandboxSocket,
   rpc,
   specialPath,
+  registerSandboxPublicGuidance,
   waitForSocketClose,
 } from "./sandbox-exec-server.test-helpers.js";
 
@@ -70,6 +71,36 @@ function makeWorkspacePolicy(path: unknown, access: "read" | "deny" = "deny") {
 }
 
 describe("OpenClaw Codex sandbox exec-server filesystem", () => {
+  it("keeps listing internals off the sandbox SDK while allowing legacy bridges", () => {
+    type Exports = keyof typeof import("openclaw/plugin-sdk/sandbox");
+    expectTypeOf<
+      Extract<
+        Exports,
+        "registerSandboxPublicGuidance" | "readSandboxPublicGuidance" | "sshFailureGuidance"
+      >
+    >().toEqualTypeOf<never>();
+    expectTypeOf<
+      Extract<keyof SandboxBackendHandle, "withDirectoryListing">
+    >().toEqualTypeOf<never>();
+    expectTypeOf<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>().toEqualTypeOf<
+      Partial<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>
+    >();
+  });
+  it("keeps listing internals off the sandbox SDK while allowing legacy bridges", () => {
+    type Exports = keyof typeof import("openclaw/plugin-sdk/sandbox");
+    expectTypeOf<
+      Extract<
+        Exports,
+        "registerSandboxPublicGuidance" | "readSandboxPublicGuidance" | "sshFailureGuidance"
+      >
+    >().toEqualTypeOf<never>();
+    expectTypeOf<
+      Extract<keyof SandboxBackendHandle, "withDirectoryListing">
+    >().toEqualTypeOf<never>();
+    expectTypeOf<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>().toEqualTypeOf<
+      Partial<Pick<SandboxFsBridge, "resolveDirectoryReadPolicyPath">>
+    >();
+  });
   it("returns the required Codex file size in sandbox metadata", async () => {
     const socket = await connect({
       stat: async () => ({ type: "file", size: 1234, mtimeMs: 5678 }),

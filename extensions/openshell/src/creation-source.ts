@@ -7,11 +7,7 @@ import { inspectPathPermissions } from "openclaw/plugin-sdk/file-access-runtime"
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/health";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { CreateSandboxBackendParams, OpenClawConfig } from "openclaw/plugin-sdk/sandbox";
-import {
-  registerSandboxPublicGuidance,
-  resolvePreferredOpenClawTmpDir,
-  withTempWorkspace,
-} from "openclaw/plugin-sdk/sandbox";
+import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/sandbox";
 import {
   canonicalPathFromExistingAncestor,
   isPathInside,
@@ -20,6 +16,7 @@ import { resolveConfigPath, resolveStateDir } from "openclaw/plugin-sdk/state-pa
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath, safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
+import { registerSandboxPublicGuidance } from "./listing-guidance.js";
 
 /** Static, path-free OpenShell creation remedies. Never return caller-provided text. */
 function resolveSandboxCreationGuidance(code: unknown): string | undefined {

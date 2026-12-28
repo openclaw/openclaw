@@ -1,13 +1,10 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  readSandboxPublicGuidance,
-  registerSandboxPublicGuidance,
-} from "openclaw/plugin-sdk/sandbox";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, expect, it } from "vitest";
 import { OpenShellFsBridge } from "./fs-bridge.js";
+import { registerSandboxPublicGuidance, readSandboxPublicGuidance } from "./listing-guidance.js";
 import {
   createMirrorBackendMock,
   createOpenShellTestWorkspace as tempWorkspace,

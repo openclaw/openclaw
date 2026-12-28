@@ -15,12 +15,11 @@ import type {
 } from "openclaw/plugin-sdk/sandbox";
 import {
   createWritableRenameTargetResolver,
-  readSandboxPublicGuidance,
-  registerSandboxPublicGuidance,
   resolveReadOnlyWorkspaceSkillMounts,
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
 import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
+import { registerSandboxPublicGuidance, readSandboxPublicGuidance } from "./listing-guidance.js";
 import {
   isOpenShellRemotePathInside,
   resolveOpenShellWorkspaceRoot,

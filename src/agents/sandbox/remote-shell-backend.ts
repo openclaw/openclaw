@@ -9,6 +9,7 @@ import type {
 } from "./backend-handle.types.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
 import { hashTextSha256 } from "./hash.js";
+import { listingScopes } from "./listing-scopes.js";
 import {
   createRemoteShellSandboxFsBridge,
   type RemoteShellSandboxHandle,
@@ -81,7 +82,7 @@ class RemoteShellSandboxBackendImpl {
   ) {}
 
   asHandle(): SandboxBackendHandle & RemoteShellSandboxHandle {
-    return {
+    const handle: SandboxBackendHandle & RemoteShellSandboxHandle = {
       id: this.params.backendId,
       runtimeId: this.params.runtimeId ?? this.params.runtimePaths.runtimeId,
       runtimeLabel: this.params.runtimeId ?? this.params.runtimePaths.runtimeId,
@@ -157,7 +158,6 @@ class RemoteShellSandboxBackendImpl {
           await pending.session.dispose();
         }
       },
-      withDirectoryListing: (list) => this.listing.run({}, list),
       runShellCommand: (command) => this.runRemoteShellScript(command),
       createFsBridge: ({ sandbox }) =>
         createRemoteShellSandboxFsBridge({
@@ -166,6 +166,8 @@ class RemoteShellSandboxBackendImpl {
         }),
       runRemoteShellScript: (command) => this.runRemoteShellScript(command),
     };
+    listingScopes().set(handle.runShellCommand, (list) => this.listing.run({}, list));
+    return handle;
   }
 
   private async createSession(): Promise<RemoteShellSandboxSession> {

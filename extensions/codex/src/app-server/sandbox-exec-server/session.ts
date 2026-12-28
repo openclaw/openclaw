@@ -1,11 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { posix as pathPosix } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  sshFailureGuidance,
-  readSandboxPublicGuidance,
-  type SandboxFsStat,
-} from "openclaw/plugin-sdk/sandbox";
+import type { SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
@@ -29,6 +25,7 @@ import {
   requireObject,
   requireString,
 } from "./json-rpc.js";
+import { listingScopes, readSandboxPublicGuidance, legacySshGuidance } from "./listing-internal.js";
 import { resolveExecServerPath } from "./path-uri.js";
 import {
   readProcess,
@@ -202,10 +199,9 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       );
     }
     const failureCode = "sshFailure" in error ? error.sshFailure : error.code;
-    const legacyRemedy = sshFailureGuidance(
+    const legacyRemedy = legacySshGuidance(
       failureCode,
       "sshConnectionReason" in error ? error.sshConnectionReason : undefined,
-      true,
     );
     if (legacyRemedy) {
       return new Error(legacyRemedy, { cause: error });
@@ -813,12 +809,13 @@ export class CodexSandboxExecSession {
   ): Promise<DirectoryEntry[] | null> {
     const list = () => this.resolveAndListDirectory(filePath, fsSandboxPolicy);
     const backend = this.execServer.backend;
-    if (!backend.withDirectoryListing) {
+    const scope = listingScopes().get(backend.runShellCommand);
+    if (!scope) {
       return list();
     }
     let listingError: unknown;
     try {
-      return await backend.withDirectoryListing(async () => {
+      return await scope(async () => {
         try {
           return await list();
         } catch (error) {

@@ -234,21 +234,15 @@ const connectionGuidance = {
   routing: "Sandbox SSH destination unreachable. Check network connectivity and routing.",
 };
 
-/** Static public remedies for diagnosed SSH failures, including legacy code-only results. */
-export function sshFailureGuidance(
-  code: unknown,
-  reason: unknown,
-  legacy = false,
-): string | undefined {
+/** Static public remedies for diagnosed SSH failures. */
+function sshFailureGuidance(code: unknown, reason: unknown): string | undefined {
   switch (code) {
     case "SANDBOX_SSH_HOST_KEY":
       return "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.";
     case "SANDBOX_SSH_AUTH":
       return "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.";
     case "SANDBOX_SSH_IDENTITY":
-      return legacy
-        ? "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format."
-        : SSH_IDENTITY_REMEDY;
+      return SSH_IDENTITY_REMEDY;
     case "SANDBOX_SSH_CONNECTION":
       switch (reason) {
         case "dns":
