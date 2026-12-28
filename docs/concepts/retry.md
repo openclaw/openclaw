@@ -154,11 +154,11 @@ These keys go in `settings.json`, not `openclaw.json`. Agent-wide settings, enab
 bundles, and trusted project settings are merged. A running session keeps the values
 it started with.
 
-| Key                              | Default              | Meaning                                                                                                                                                                       |
-| -------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `retry.provider.maxRetries`      | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse.                                      |
-| `retry.provider.maxRetryDelayMs` | `60000`              | Longest provider-stated wait to honor. `0` removes the cap. Built-in runtime only.                                                                                            |
-| `retry.provider.timeoutMs`       | -                    | Wait for the model to start responding (response headers), per request in the built-in runtime. Streaming stalls use the [model idle timeout](/concepts/agent-loop#timeouts). |
+| Key                              | Default              | Meaning                                                                                                                                                                                                                                                                                                      |
+| -------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `retry.provider.maxRetries`      | See the limits above | Retries for temporary model failures. `0` turns them off. Rate limits stay capped at 15. Also applies to local Codex, Copilot, and Muse.                                                                                                                                                                     |
+| `retry.provider.maxRetryDelayMs` | `60000`              | Longest provider-stated wait to honor. `0` removes the cap. Built-in runtime only.                                                                                                                                                                                                                           |
+| `retry.provider.timeoutMs`       | -                    | Wait for the model to start responding (response headers), per request in the built-in runtime. Applies to the OpenAI Chat and Responses, Anthropic, and Google Gemini APIs, but not Vertex AI or ChatGPT subscription models. Streaming stalls use the [model idle timeout](/concepts/agent-loop#timeouts). |
 
 `OPENCLAW_SDK_RETRY_MAX_WAIT_SECONDS=<seconds>` caps how long the Anthropic and
 OpenAI SDKs wait internally on `Retry-After` (default `60`). Set it to `0`, `false`,

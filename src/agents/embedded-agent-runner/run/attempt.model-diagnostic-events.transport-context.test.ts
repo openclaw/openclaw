@@ -35,6 +35,7 @@ describe("model stream transport context", () => {
     ["openai-responses", 2000, 2000, undefined],
     ["anthropic-messages", 2000, 2000, undefined],
     ["google-generative-ai", 2000, 2000, undefined],
+    ["google-interactions", 2000, 2000, undefined],
     ["openai-chatgpt-responses", 2000, undefined, undefined],
     ["google-vertex", 2000, undefined, undefined],
     ["openai-responses", undefined, undefined, undefined],

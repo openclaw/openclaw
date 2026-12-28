@@ -222,6 +222,7 @@ export function createModelLifecycle(params: {
         "openai-responses",
         "anthropic-messages",
         "google-generative-ai",
+        "google-interactions",
       ].includes(params.ctx.api ?? "")
         ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
         : undefined,
