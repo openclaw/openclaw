@@ -443,13 +443,16 @@ const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceO
 async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: string) {
   const kind = async (directory: string, relative: string) => {
     const stat = await lstatIfExists(path.join(directory, relative));
-    return stat && (stat.isFile() ? "file" : stat.isDirectory() ? "directory" : "other");
+    if (stat && !stat.isFile() && !stat.isDirectory()) {
+      throw new Error(`Workspace setup input is a link: ${relative}`);
+    }
+    return stat && (stat.isFile() ? "file" : "directory");
   };
   const lockfile = async (directory: string) => {
     const filePath = path.join(directory, "pnpm-lock.yaml");
     return (await kind(directory, "pnpm-lock.yaml"))
       ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
-      : Buffer.alloc(0);
+      : undefined;
   };
   const createdBySetup = new Set(["skills", ".agents", path.join(".agents", "skills")]);
   const docs = path.join("docs", "docs.json");
@@ -466,7 +469,7 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
         );
       }),
       Promise.all([lockfile(sourceDir), lockfile(copyDir)]).then(([source, copy]) =>
-        source.equals(copy),
+        source && copy ? source.equals(copy) : source === copy,
       ),
     ]);
     return same.every(Boolean);

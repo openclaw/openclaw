@@ -638,6 +638,29 @@ export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner
   await fs.copyFile(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));
   await expectEarly(true);
 
+  for (const root of [source, copy]) {
+    await fs.writeFile(root("pnpm-lock.yaml"), "");
+  }
+  await expectEarly(true);
+  for (const [removed, kept] of [
+    [source, copy],
+    [copy, source],
+  ] as const) {
+    await fs.rm(removed("pnpm-lock.yaml"));
+    await expectEarly(false);
+    await fs.copyFile(kept("pnpm-lock.yaml"), removed("pnpm-lock.yaml"));
+  }
+
+  for (const root of [source, copy]) {
+    await fs.mkdir(root("docs"), { recursive: true });
+    await fs.symlink("config.json", root("docs", "docs.json"));
+  }
+  await expectEarly(false);
+  for (const root of [source, copy]) {
+    await fs.rm(root("docs", "docs.json"));
+  }
+  await expectEarly(true);
+
   await fs.rm(copy("skills"), { recursive: true, force: true });
   await fs.writeFile(copy("skills"), "tracked file\n");
   await expectEarly(false);
