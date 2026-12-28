@@ -4,7 +4,12 @@ import {
 } from "@openclaw/normalization-core/cjk-chars";
 import type { AgentMessage } from "../../types.js";
 import { isRuntimeContextCarrier } from "../messages.js";
-import { projectSessionEntryMessage } from "../session/session.js";
+import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../session/background-result-placement.js";
+import {
+  iterateSessionContextEntries,
+  projectSessionContextMessage,
+  projectSessionEntryMessage,
+} from "../session/session.js";
 import {
   classifyToolPairingFacts,
   type ToolPairingMessageFact,
@@ -181,6 +186,7 @@ export function collectCompactionCutEntryFact(
 
 function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryIndexes: number[]) {
   const ranges: Array<{ start: number; end: number }> = [];
+  const matched = new Set<number>();
   const entryIndexAt = (messageIndex: number): number => {
     const entryIndex = entryIndexes[messageIndex];
     if (entryIndex === undefined) {
@@ -193,7 +199,9 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
     let end = start;
     for (const occurrence of frame.occurrences) {
       if (occurrence.result) {
-        end = Math.max(end, entryIndexAt(occurrence.result.index));
+        const index = entryIndexAt(occurrence.result.index);
+        matched.add(index);
+        end = Math.max(end, index);
       }
     }
     if (end === start) {
@@ -207,7 +215,7 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
     }
   }
 
-  return (index: number): number => {
+  const resolveCutPoint = (index: number): number => {
     let low = 0;
     let high = ranges.length;
     while (low < high) {
@@ -225,6 +233,17 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
     const range = ranges[low - 1];
     return range && index <= range.end ? range.start : index;
   };
+  return { resolveCutPoint, matched };
+}
+
+function adjacentMetadata(entry: CompactionCutEntryFact | undefined) {
+  return (
+    entry &&
+    !entry.hasMessage &&
+    entry.type !== "message" &&
+    entry.type !== "compaction" &&
+    entry.type !== "reset"
+  );
 }
 
 export function findCutPoint(
@@ -239,10 +258,14 @@ export function findCutPoint(
   isSplitTurn: boolean;
 } {
   const facts: Array<CompactionCutEntryFact | undefined> = [];
+  let placements: Map<SessionTreeEntry, number> | undefined;
   for (let index = startIndex; index < endIndex; index++) {
     const entry = entries[index];
     if (entry) {
       facts[index] = collectCompactionCutEntryFact(entry);
+      if (entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
+        (placements ??= new Map()).set(entry, index);
+      }
     }
   }
   return findCutPointFromFacts(
@@ -258,6 +281,26 @@ export function findCutPoint(
         ? (constraints?.budget?.estimateTokens(message) ?? estimateTokens(message))
         : 0;
     },
+    !placements
+      ? undefined
+      : (start) => {
+          const budget = constraints?.budget;
+          if (!budget) {
+            return 0;
+          }
+          let tokens = 0;
+
+          for (const selected of iterateSessionContextEntries(entries)) {
+            if (!selected.placement || (placements?.get(selected.placement) ?? -1) < start) {
+              continue;
+            }
+            const message = projectSessionContextMessage(selected);
+            if (message) {
+              tokens += budget.estimateTokens(message);
+            }
+          }
+          return tokens;
+        },
   );
 }
 
@@ -277,9 +320,11 @@ export function findCutPointFromFacts(
       }
     | undefined,
   estimateEntryTokens: (index: number) => number,
+  placedTokens?: (start: number) => number,
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
+  let firstMessage = endIndex;
   let lastAllowedCut = endIndex - 1;
   const toolMessages: ToolPairingMessageFact[] = [];
   const toolEntryIndexes: number[] = [];
@@ -291,6 +336,9 @@ export function findCutPointFromFacts(
       entry.id === constraints.requestBoundary.entryId
     ) {
       lastAllowedCut = i;
+    }
+    if (firstMessage === endIndex && entry?.hasMessage) {
+      firstMessage = i;
     }
     if (entry?.isCutPoint) {
       cutIndex = i;
@@ -307,10 +355,11 @@ export function findCutPointFromFacts(
   if (cutIndex === undefined) {
     return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
   }
-  const resolveCutPoint = createToolPairCutResolver(toolMessages, toolEntryIndexes);
+  const { resolveCutPoint, matched } = createToolPairCutResolver(toolMessages, toolEntryIndexes);
   cutIndex = resolveCutPoint(cutIndex);
   lastAllowedCut = resolveCutPoint(lastAllowedCut);
   let accumulatedTokens = 0;
+  let promoted: number | undefined;
 
   for (let i = endIndex - 1; i >= startIndex; i--) {
     const entry = entries[i];
@@ -322,6 +371,13 @@ export function findCutPointFromFacts(
     }
     accumulatedTokens += estimateEntryTokens(i);
     if (accumulatedTokens >= keepRecentTokens) {
+      if (retention && keepRecentTokens > 0 && matched.has(i)) {
+        const groupStart = resolveCutPoint(i);
+        if (groupStart > firstMessage && groupStart < cutIndex) {
+          promoted = groupStart;
+          cutIndex = groupStart;
+        }
+      }
       break;
     }
   }
@@ -333,6 +389,13 @@ export function findCutPointFromFacts(
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedTokens += entry?.hasMessage ? estimateEntryTokens(i) : 0;
+      if (i === promoted && placedTokens && fittingCut !== endIndex) {
+        let start = i;
+        while (start > startIndex && adjacentMetadata(entries[start - 1])) {
+          start--;
+        }
+        retainedTokens += placedTokens(start);
+      }
       if (retainedTokens > tailLimit) {
         break;
       }
@@ -380,13 +443,7 @@ export function findCutPointFromFacts(
   const startsTurn = cutEntry.isTurnStart;
   while (cutIndex > startIndex) {
     const prevEntry = entries[cutIndex - 1];
-    if (!prevEntry) {
-      break;
-    }
-    if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
-      break;
-    }
-    if (prevEntry.type === "message" || prevEntry.hasMessage) {
+    if (!prevEntry || !adjacentMetadata(prevEntry)) {
       break;
     }
     if (constraints?.storedHistory) {
