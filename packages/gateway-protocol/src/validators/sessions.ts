@@ -338,6 +338,11 @@ export const validateSessionsCompactParams = createProtocolValidator(
   S.SessionsCompactParamsSchema,
   Checks.isSessionsCompactParams,
 );
+export const validateSandboxRecreateParams = createProtocolValidator(
+  S.SandboxRecreateParamsSchema,
+  Checks.isSandboxRecreateParams,
+);
+
 export const validateSessionsForceKillParams = createProtocolValidator(
   S.SessionsForceKillParamsSchema,
   Checks.isSessionsForceKillParams,
