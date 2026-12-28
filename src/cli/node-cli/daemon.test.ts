@@ -390,18 +390,44 @@ describe("runNodeDaemonInstall", () => {
     };
   };
 
-  it("keeps a config path read from an env file in that file", async () => {
-    vi.stubEnv("OPENCLAW_CONFIG_PATH", "/srv/node/openclaw.json");
+  it.each([
+    [undefined, path.resolve("node.json")],
+    ["/opt/wrap/openclaw-node", "./node.json"],
+  ])("saves the config path for a new service with wrapper %s", async (wrapper, expected) => {
+    vi.stubEnv("OPENCLAW_WRAPPER", wrapper);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(expected);
+  });
+
+  function useRelativeDotEnvConfig() {
+    const stateDir = launcherDirs.make("openclaw-node-dotenv-");
+    writeFileSync(path.join(stateDir, ".env"), "OPENCLAW_CONFIG_PATH=./node.json\n");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", "./node.json");
+    return stateDir;
+  }
+
+  it("keeps the absolute path in the managed env file over a relative path in .env", async () => {
+    const stateDir = useRelativeDotEnvConfig();
+    const config = path.resolve("node.json");
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
-      programArguments: [process.execPath, "/opt/openclaw/dist/index.js", "node", "run"],
-      environment: { OPENCLAW_CONFIG_PATH: "/srv/node/openclaw.json" },
+      programArguments: directLaunch,
+      environment: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_CONFIG_PATH: config },
       environmentValueSources: { OPENCLAW_CONFIG_PATH: "file" },
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
-    expect(installedPlan().environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe("/srv/node/openclaw.json");
+    const plan = installedPlan();
+    expect(plan.environment?.OPENCLAW_CONFIG_PATH).toBe(config);
+    expect(plan.environmentValueSources?.OPENCLAW_CONFIG_PATH).toBe("file");
+    expect(plan.env.OPENCLAW_CONFIG_PATH).toBe("./node.json");
+  });
+
+  it("keeps the relative config path supplied by the state directory's .env", async () => {
+    useRelativeDotEnvConfig();
+    await runNodeDaemonInstall({ force: true });
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe("./node.json");
   });
 
   it("restores the PowerShell config path even if the node update fails", async () => {
@@ -536,6 +562,10 @@ describe("runNodeDaemonInstall", () => {
     ],
     ["a relative config path has no working directory", () => ({ command: relativeService() })],
     [
+      "the same relative path has no confirmed service directory",
+      () => ({ shell: "./node.json", command: relativeService() }),
+    ],
+    [
       "a drop-in clears the working directory of a relative config path",
       () => ({ command: relativeService("/srv/base", null) }),
     ],
@@ -599,7 +629,7 @@ describe("runNodeDaemonInstall", () => {
       ...command,
     });
     await runNodeDaemonInstall({ force: true });
-    expect(installedPlan().env.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
+    expect(installedPlan().environment?.OPENCLAW_CONFIG_PATH).toBe(shell || undefined);
   });
 
   const plaintextGateway = ["--host", "gateway.internal", "--port", "18789", "--no-tls"];
@@ -1060,6 +1090,17 @@ describe("runNodeDaemonInstall", () => {
     { name: "keeps the installed CA", expected: "/opt/installed.pem" },
     { name: "prefers a CA from the shell", ca: "/opt/shell.pem", expected: "/opt/shell.pem" },
     {
+      name: "stores a relative shell CA as an absolute path",
+      ca: "./package.json",
+      expected: path.resolve("package.json"),
+    },
+    {
+      name: "keeps a relative CA loaded from .env as written",
+      ca: "./package.json",
+      fromDotEnv: true,
+      expected: "./package.json",
+    },
+    {
       name: "drops the CA when the shell clears it",
       ca: "",
       expected: resolveNodeStartupTlsEnvironment({ env: {} }).NODE_EXTRA_CA_CERTS,
@@ -1080,7 +1121,7 @@ describe("runNodeDaemonInstall", () => {
       source: "file" as const,
       expected: "/opt/installed.pem",
     },
-  ])("on reinstall $name", async ({ ca, ready, source, expected }) => {
+  ])("on reinstall $name", async ({ ca, ready, source, fromDotEnv, expected }) => {
     mocks.service.isLoaded.mockResolvedValue(true);
     mocks.service.readCommand.mockResolvedValue({
       programArguments: [NODE_RUNTIME_PATH, "node", "run"],
@@ -1090,7 +1131,7 @@ describe("runNodeDaemonInstall", () => {
 
     await withEnvAsync(
       { NODE_EXTRA_CA_CERTS: ca, OPENCLAW_NODE_EXTRA_CA_CERTS_READY: ready, NVM_DIR: undefined },
-      () => runNodeDaemonInstall({ force: true }),
+      () => runNodeDaemonInstall({ force: true, shellExtraCaCerts: fromDotEnv ? undefined : ca }),
     );
 
     expect(installedPlan().environment?.NODE_EXTRA_CA_CERTS).toBe(expected);

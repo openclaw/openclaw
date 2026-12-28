@@ -443,7 +443,13 @@ export async function runTestProjects(
   );
 
   if (runSpecs.length === 0) {
-    printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    if (targetArgs.length > 0) {
+      const files = loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", baseEnv);
+      const selection = files ? ` (files: ${files.join(", ") || "none"})` : "";
+      console.error(`[test] planned 0 test runs for ${targetArgs.join(", ")}${selection}`);
+    } else {
+      printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
+    }
     const listingCode = await writeEmptyVitestListing(forwardedArgs, process.cwd());
     if (listingCode !== null) {
       process.exitCode = listingCode;
@@ -452,6 +458,11 @@ export async function runTestProjects(
         0,
         performance.now() - suiteStartedAt,
       );
+      return;
+    }
+    if (targetArgs.length > 0) {
+      process.exitCode = 1;
+      printTestSummary("failed", 0, performance.now() - suiteStartedAt);
       return;
     }
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);

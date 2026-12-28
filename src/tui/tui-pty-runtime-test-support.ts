@@ -6,6 +6,11 @@ export const tuiPtyRuntimeEntrypoints = {
     sourceWorkerName: "../cli/tui-cli",
     distWorkerPath: "cli/tui-cli.js",
   },
+  subsystemLogger: {
+    currentModuleUrl,
+    sourceWorkerName: "../logging/subsystem",
+    distWorkerPath: "logging/subsystem.js",
+  },
   processLineage: {
     currentModuleUrl,
     sourceWorkerName: "../process/supervisor/inherited-process-lineage",

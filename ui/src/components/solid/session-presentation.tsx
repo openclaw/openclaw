@@ -111,7 +111,11 @@ export function SessionGlyph(props: {
           when={props.ring === "pair"}
           fallback={
             <span
-              class={["session-glyph__ring", { "session-glyph__ring--queued": props.queued }]}
+              class={[
+                "spinner-art",
+                "session-glyph__ring",
+                { "session-glyph__ring--queued": props.queued },
+              ]}
               role="img"
               aria-label={label()}
             />

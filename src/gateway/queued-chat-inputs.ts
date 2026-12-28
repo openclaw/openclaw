@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
+import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
@@ -49,7 +50,7 @@ import { resolveGatewaySessionStoreTargetInWorker } from "./session-utils-store-
 
 type Target = { agentId: string; storePath: string; sessionKey: string; sessionId: string };
 
-/** Tells the agent that sent a queued `sessions_send` message that the restart dropped it. */
+/** Tells the agent that sent a queued `sessions_send` message that it was dropped. */
 export async function noticeUndeliveredSend(
   context: GatewayRequestContext,
   target: Pick<Target, "sessionKey" | "agentId">,
@@ -59,6 +60,7 @@ export async function noticeUndeliveredSend(
     inputId: string;
     runId: string;
     acceptedAt: number;
+    turnStopped?: boolean;
   },
   assertCurrent?: () => void,
 ) {
@@ -112,7 +114,7 @@ export async function noticeUndeliveredSend(
             ? undefined
             : {
                 customType: "openclaw.system-note",
-                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because the Gateway restarted before it ran. Send it again if it is still needed.`,
+                content: `OpenClaw did not deliver a message this chat sent to ${recipientKey} (runId ${send.runId}), because ${send.turnStopped ? "the running turn did not read it" : "the Gateway restarted before it ran"}. Send it again if it is still needed.`,
                 display: false,
                 details: {
                   source: UNDELIVERED_SEND_NOTICE_SOURCE,
@@ -404,6 +406,7 @@ export async function continueSessionQueuedInputs(
             text: owedText,
             originFacts: {
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+              execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
             },
           },
