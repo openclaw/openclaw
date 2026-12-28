@@ -179,7 +179,7 @@ function executionAssociationPatch(
 }
 
 export class WorkboardStore extends WorkboardNotificationStore {
-  readCompletedTurn?: (
+  readTerminalSession?: (
     card: WorkboardCard,
     now: number,
   ) => Promise<{ input: WorkboardLifecycleSync; onMatched: () => Promise<void> } | undefined>;
@@ -366,6 +366,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
             lifecycleStatusSourceUpdatedAt: input.sourceUpdatedAt,
             ...(targetStatus === "blocked" || expired ? { claim: null } : {}),
           };
+          if (timeout) {
+            metadata.notifications = this.appendNotification(card.metadata, input.now, {
+              kind: "failed",
+              message: timeout,
+            });
+          }
         }
         const acceptedLaunch = input.association
           ? acceptedLaunchForAssociation(card, input.association)
@@ -415,10 +421,6 @@ export class WorkboardStore extends WorkboardNotificationStore {
             status: executionStatus,
             updatedAt: input.now,
           };
-        }
-        if (timeout) {
-          const linked = { ...card, metadata: { ...card.metadata, ...metadata } };
-          metadata = this.blockedRunPatch(linked, input.now, timeout).metadata;
         }
         if (input.stale) {
           const existing = card.metadata?.stale;
@@ -476,20 +478,6 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return this.store.countActiveByOwner(now);
   }
 
-  private blockedRunPatch(card: WorkboardCard, now: number, reason: string) {
-    const finished = finishRun(card, "blocked", now, reason);
-    return {
-      ...finished,
-      metadata: {
-        ...finished.metadata,
-        notifications: this.appendNotification(card.metadata, now, {
-          kind: "failed",
-          message: reason,
-        }),
-      },
-    };
-  }
-
   async dispatch(
     input: number | WorkboardDispatchOptions = Date.now(),
   ): Promise<WorkboardDispatchResult> {
@@ -517,7 +505,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
           const retriesExhausted = retryBudgetExhausted(latest);
           const completed =
             latest.status === "running" && claimExpired
-              ? await this.readCompletedTurn?.(latest, now)
+              ? await this.readTerminalSession?.(latest, now)
               : undefined;
           if (completed) {
             latest = (await this.applyLifecycle(latest.id, completed.input, latest.updatedAt)).card;
@@ -528,7 +516,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
           } else if (latest.status === "running" && (timeout || claimExpired)) {
             const reason = timeout ?? "Claim expired without a recent heartbeat.";
             const launch = latest.metadata?.automation?.launch;
-            latest = await this.updateCard(latest, this.blockedRunPatch(latest, now, reason), {
+            const finished = finishRun(latest, "blocked", now, reason);
+            finished.metadata.notifications = this.appendNotification(latest.metadata, now, {
+              kind: "failed",
+              message: reason,
+            });
+            latest = await this.updateCard(latest, finished, {
               automationLaunch:
                 launch?.phase === "prepared"
                   ? { ...launch, phase: "failed", failedAt: now, reason }

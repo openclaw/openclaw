@@ -584,6 +584,17 @@ describe("Workboard gateway lifecycle sync", () => {
     },
   );
 
+  it("counts one timeout when first linking a finished worker", async () => {
+    const card = await store.create({ title: "Worker", status: "ready", maxRuntimeSeconds: 30 });
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const key = `agent:worker:${workboardSessionKeyForCard(card)}`;
+    await runSessionSweep({
+      sessions: [lifecycleSession(key, "done", claimed.updatedAt + 1)],
+      now: claimed.updatedAt + 6 * 60_000,
+    });
+    expect((await store.get(card.id))?.metadata?.failureCount).toBe(1);
+  });
+
   it("recovers an exact legacy link from a full page with an unrelated title match", async () => {
     const sessionKey = "legacy-card";
     const { card, read, sweep } = await linked({ sessionKey });
@@ -958,29 +969,32 @@ describe("Workboard prepared launch restart recovery", () => {
     expect(blocked?.metadata?.claim).toBeUndefined();
   });
 
-  it.each([false, true])(
-    "settles the expired claim when dispatch sees expiry first (ambiguous=%s)",
-    async (ambiguous) => {
+  it.each(["done", "failed", "ambiguous"] as const)(
+    "settles the expired claim when dispatch sees expiry first (%s)",
+    async (outcome) => {
       const expiresAt = (await read())?.metadata?.claim?.expiresAt;
       if (!expiresAt) {
         throw new Error("expected a timed claim");
       }
+      const ambiguous = outcome === "ambiguous";
       const keys = [canonicalSessionKey];
       if (ambiguous) {
         keys.push(`agent:other:${prepared.sessionKey}`);
       }
-      const sessions = keys.map((key) => lifecycleSession(key, "done", expiresAt - 1));
+      const status = outcome === "failed" ? "failed" : "done";
+      const sessions = keys.map((key) => lifecycleSession(key, status, expiresAt - 1));
       const onMatched = vi.fn();
       const service = managedService(async () => lifecycleSnapshot(...sessions), onMatched);
       await service.start(serviceContext());
       await store.dispatch(expiresAt + 5 * 60_000 + 1);
       const settled = await read();
-      expect(settled?.status).toBe(ambiguous ? "blocked" : "review");
+      expect(settled?.status).toBe(outcome === "done" ? "review" : "blocked");
       expect(settled?.metadata?.claim).toBeUndefined();
       expect(settled?.metadata?.attempts).toMatchObject([
-        { status: ambiguous ? "blocked" : "succeeded" },
+        { status: outcome === "done" ? "succeeded" : "blocked" },
       ]);
       expect(settled?.metadata?.automation?.launch?.phase).toBe(ambiguous ? "failed" : "accepted");
+      expect(settled?.sessionKey).toBe(ambiguous ? prepared.sessionKey : canonicalSessionKey);
       expect(onMatched).toHaveBeenCalledTimes(ambiguous ? 0 : 1);
     },
   );

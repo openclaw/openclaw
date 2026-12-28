@@ -458,7 +458,7 @@ export function createWorkboardLifecycleService(params: {
   let removeDrainListener: (() => void) | undefined;
   let cleanupCursor = 0;
   let handleRunSettled: WorkboardRunSettledHandler | undefined;
-  let readCompletedTurn: WorkboardStore["readCompletedTurn"];
+  let readTerminalSession: WorkboardStore["readTerminalSession"];
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
     warn: (message: string) => void,
@@ -484,8 +484,8 @@ export function createWorkboardLifecycleService(params: {
     }
   };
   const stop = () => {
-    if (params.store.readCompletedTurn === readCompletedTurn) {
-      params.store.readCompletedTurn = undefined;
+    if (params.store.readTerminalSession === readTerminalSession) {
+      params.store.readTerminalSession = undefined;
     }
     if (workboardLifecycleGatewayState.onRunSettled === handleRunSettled) {
       workboardLifecycleGatewayState.onRunSettled = undefined;
@@ -533,7 +533,7 @@ export function createWorkboardLifecycleService(params: {
           await params.onMatched?.(input);
         }
       };
-      readCompletedTurn = async (card, now) => {
+      readTerminalSession = async (card, now) => {
         const sessionKey = workboardCardSessionLookupKey(card);
         let snapshot: WorkboardLifecycleSessionSnapshot;
         try {
@@ -543,15 +543,15 @@ export function createWorkboardLifecycleService(params: {
           return undefined;
         }
         const session = matchSession(snapshot, sessionKey);
-        if (session?.updatedAt === undefined) {
+        if (session?.updatedAt === undefined || !sessionProvesPreparedAcceptance(session)) {
           return undefined;
         }
         const input = sessionLifecycleInput(card, session, now);
-        return input.turnEnded
+        return input.turnEnded || input.targetStatus === "blocked"
           ? { input, onMatched: () => onMatched({ cards: [card], sessionKey: session.key }) }
           : undefined;
       };
-      params.store.readCompletedTurn = readCompletedTurn;
+      params.store.readTerminalSession = readTerminalSession;
       const reconcile = async () => {
         try {
           await params.store.runOperation(async () => {
