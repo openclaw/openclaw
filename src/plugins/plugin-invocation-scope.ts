@@ -116,11 +116,16 @@ export class PluginInvocationScope {
       : [...this.turns].some((canHandOver) => canHandOver()) ||
         this.parent?.canHandOver?.() === true;
 
-  readonly admitTurn = (canHandOver: () => boolean): void => {
+  readonly admitTurn = (canHandOver: () => boolean): (() => void) | undefined => {
     if (!this.ownTurn) {
       this.turns.add(canHandOver);
-      this.parent?.admitTurn?.(canHandOver);
+      const leaveParent = this.parent?.admitTurn?.(canHandOver);
+      return () => {
+        this.turns.delete(canHandOver);
+        leaveParent?.();
+      };
     }
+    return undefined;
   };
 
   get retainedInstances(): readonly PluginInstanceHandle[] {

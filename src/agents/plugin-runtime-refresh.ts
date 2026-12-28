@@ -101,8 +101,10 @@ export function createAgentPluginRuntimeRefresh(options?: {
   getSupersededRuntimeRetries?: () => number;
 }) {
   let owner: Refresh | undefined;
+  let leaveScope: (() => void) | undefined;
   const turnCanHandOver = () => canHandOver(owner);
   const close = () => {
+    leaveScope?.();
     if (owner) {
       owner.active = false;
       owner.consumer = undefined;
@@ -122,7 +124,7 @@ export function createAgentPluginRuntimeRefresh(options?: {
         requested: false,
         getSupersededRuntimeRetries: options?.getSupersededRuntimeRetries,
       };
-      pluginInvocationContext.getStore()?.admitTurn?.(turnCanHandOver);
+      leaveScope = pluginInvocationContext.getStore()?.admitTurn?.(turnCanHandOver);
       return refreshScope.run(owner, run);
     },
     close,

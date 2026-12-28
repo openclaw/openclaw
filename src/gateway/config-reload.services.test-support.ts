@@ -589,7 +589,7 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           await flushReload(harness.reloader, 1_000);
         };
         const warnings = () =>
-          harness.log.warn.mock.calls.filter(([message]) => message.includes("stayed busy"));
+          harness.log.warn.mock.calls.filter(([message]) => message.includes("waited three times"));
         try {
           await expect(
             applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),

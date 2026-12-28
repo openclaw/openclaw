@@ -172,6 +172,7 @@ async function startChat(agentId: string, instance: PluginInstance) {
   let streaming = false;
   lease!.run(() => instance.run(() => {}));
   return {
+    run: <T>(run: () => T) => lease!.run(run),
     reachModelLoop: () =>
       lease!.run(() =>
         turn.run(() => {
@@ -227,6 +228,56 @@ it.each([
   }
   expect(instance.pinnedWorkCount).toBe(0);
 });
+
+it("forgets finished turns that ran under one long-lived plugin scope", async () => {
+  const instance = publishHandoverPlugin();
+  const scope = new PluginInvocationScope(instance.owner!.registry!, [instance], {
+    retained: true,
+  });
+  try {
+    for (let index = 0; index < 25; index += 1) {
+      const turn = createAgentPluginRuntimeRefresh();
+      scope.run(() => turn.run(() => captureAgentPluginRuntimeRefresh().bindConsumer(() => true)));
+      turn.close();
+    }
+    expect(Reflect.get(scope, "turns").size).toBe(0);
+    expect(scope.canHandOver()).toBe(false);
+  } finally {
+    scope.release();
+    await instance.dispose();
+  }
+});
+
+it.each([
+  { work: "Side chat question", acquireLease: acquirePublished },
+  { work: "compaction", acquireLease: acquire },
+])(
+  "waits for a $work that shares a lease with a turn that can hand over",
+  async ({ acquireLease }) => {
+    const instance = publishHandoverPlugin();
+    const input = await publishConfigured();
+    await using chat = await startChat(input.agentId!, instance);
+    const chatCall = chat.reachModelLoop();
+    expect(instance.pinnedWorkCount).toBe(0);
+    const finish = createDeferred();
+    const other = createAgentPluginRuntimeRefresh();
+    const lease = await chat.run(() => other.run(() => acquireLease(input)));
+    const call = chat.run(() =>
+      other.run(() => lease.run(() => instance.run(() => finish.promise))),
+    );
+    try {
+      expect(instance.pinnedWorkCount).toBeGreaterThan(0);
+    } finally {
+      finish.resolve();
+      await call;
+      await lease[Symbol.asyncDispose]();
+      other.close();
+    }
+    expect(instance.pinnedWorkCount).toBe(0);
+    await chat[Symbol.asyncDispose]();
+    await chatCall;
+  },
+);
 
 it("keeps held runs in order and lets Stop cancel one while a plugin drains", async () => {
   const input = await publishConfigured();

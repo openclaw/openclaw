@@ -105,7 +105,9 @@ export function reportConfigReloadFailure(params: {
     const holds = (heldRetries.get(instance) ?? 0) + 1;
     heldRetries.set(instance, holds);
     if (holds === MAX_HELD_RETRIES) {
-      log.warn(`plugin ${instance.pluginId} stayed busy; its update now waits until it is unused`);
+      log.warn(
+        `plugin updates waited three times for running work; plugin ${instance.pluginId} now updates once it is unused`,
+      );
     }
   }
   const handsOver = (instance: PluginInstanceHandle) =>
