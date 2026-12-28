@@ -325,8 +325,12 @@ describe("qa suite runtime flow", () => {
   it("attaches scenario-window gateway sentinels only to a failed step", async () => {
     const finalReplyFailure =
       "[telegram] final reply failed: SqliteWorkerError: Session actor version changed before command admission";
+    const upstreamSendFailure =
+      "[telegram] final reply failed: OutboundDeliveryError: Call to 'sendMessage' failed! (undefined: Telegram Test Server proxy upstream sendMessage failed.)";
     const readLogsSince = vi.fn((mark: number) =>
-      mark === 4_096 ? `gateway ready\n${finalReplyFailure}\n` : "stale scenario logs",
+      mark === 4_096
+        ? `gateway ready\n${finalReplyFailure}\n${upstreamSendFailure}\n`
+        : "stale scenario logs",
     );
     const env = createQaSuiteRuntimeFlowTestEnv();
     env.gateway = {
@@ -345,6 +349,7 @@ describe("qa suite runtime flow", () => {
       makeQaSuiteTestScenario("gateway-sentinel-evidence", { config: {} }),
     );
 
+    expect(result.status).toBe("fail");
     expect(result.details).toBe("[public:silent] timed out after 60000ms");
     expect(result.steps.map((resultStep) => resultStep.details)).toEqual([
       undefined,
@@ -352,6 +357,7 @@ describe("qa suite runtime flow", () => {
         "[public:silent] timed out after 60000ms",
         "Gateway log sentinel(s) during scenario:",
         `final-reply-delivery-failure@2 product-bug owner=openclaw-routing: ${finalReplyFailure}`,
+        `final-reply-delivery-failure@3 environment-blocked owner=environment: ${upstreamSendFailure}`,
       ].join("\n"),
     ]);
   });

@@ -52,6 +52,10 @@ type GatewayLogSentinelRule = Omit<GatewayLogSentinelFinding, "line" | "text" | 
   test: (line: string) => boolean;
 };
 
+const FINAL_REPLY_FAILURE = /\bfinal reply failed\b/iu;
+const TELEGRAM_TEST_UPSTREAM_SEND_FAILURE =
+  /\bfinal reply failed: OutboundDeliveryError: Call to 'sendMessage' failed! \(undefined: Telegram Test Server proxy upstream sendMessage failed\.\)$/u;
+
 const GATEWAY_LOG_SENTINEL_RULES: GatewayLogSentinelRule[] = [
   {
     kind: "plugin-hook-failure",
@@ -78,7 +82,15 @@ const GATEWAY_LOG_SENTINEL_RULES: GatewayLogSentinelRule[] = [
     verdict: "product-bug",
     owner: "openclaw-routing",
     productImpact: "P1",
-    test: (line) => /\bfinal reply failed\b/iu.test(line),
+    test: (line) =>
+      FINAL_REPLY_FAILURE.test(line) && !TELEGRAM_TEST_UPSTREAM_SEND_FAILURE.test(line),
+  },
+  {
+    kind: "final-reply-delivery-failure",
+    verdict: "environment-blocked",
+    owner: "environment",
+    productImpact: "P4",
+    test: (line) => TELEGRAM_TEST_UPSTREAM_SEND_FAILURE.test(line),
   },
   {
     kind: "codex-app-server-timeout",
