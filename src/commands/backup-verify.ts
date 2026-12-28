@@ -476,7 +476,7 @@ async function verifyResolvedBackupArchive(
     if (hasErrnoCode(error, "ENOENT")) {
       throw new Error(
         intent === "restore"
-          ? "Archive does not exist. Check the path and run `openclaw backup restore <archive> --target <dir>` again."
+          ? "Archive does not exist. Check the path and retry the restore with the corrected archive path."
           : "Archive does not exist. Check the path and run `openclaw backup verify <archive>` again.",
         { cause: error },
       );
