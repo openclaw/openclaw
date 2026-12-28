@@ -11,12 +11,14 @@ import { isCronOneShotContinuationJob } from "../../cron/service/one-shot-schedu
 import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { MessageActionRunConversation } from "../../gateway/message-action-turn-capability.js";
+import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { captureAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
+import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -59,6 +61,21 @@ async function resolveScheduledRunConversation(
   if (!observed) {
     return undefined;
   }
+  const cfg = selectLiveRuntimeConfig(config);
+  const route = await resolveOutboundSessionRoute({
+    cfg,
+    channel: observed.channel,
+    agentId,
+    accountId: observed.accountId,
+    target: observed.target,
+    threadId: observed.threadId,
+    currentSessionKey: sessionKey,
+  });
+  const storeKey = (key: string) =>
+    resolveSessionStoreKey({ cfg, sessionKey: key, storeAgentId: agentId });
+  if (!route || storeKey(route.sessionKey) !== storeKey(sessionKey)) {
+    return undefined;
+  }
   return {
     accountId: observed.accountId,
     toolContext: buildThreadingToolContext({
@@ -70,7 +87,7 @@ async function resolveScheduledRunConversation(
         MessageThreadId: observed.threadId,
         ChatType: observed.kind,
       },
-      config: selectLiveRuntimeConfig(config),
+      config: cfg,
       hasRepliedRef: undefined,
     }),
   };

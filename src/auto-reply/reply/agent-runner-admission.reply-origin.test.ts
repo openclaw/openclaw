@@ -14,6 +14,7 @@ import {
   toDatabaseOptions,
 } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { makeCronReceiptJob } from "../../cron/store/run-receipt-store.test-support.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
@@ -43,9 +44,10 @@ function createScheduledTurnParams(params: {
     scheduledToolPolicy: { version: 1; mode: "trusted" };
   };
   occurrence: Awaited<ReturnType<typeof admitScheduledOccurrence>>;
+  cfg: OpenClawConfig;
 }): AgentTurnParams {
   const base = createTestFollowupRun({
-    config: {},
+    config: params.cfg,
     agentId: "main",
     agentAccountId: "work",
     sessionId: params.sessionId,
@@ -195,6 +197,7 @@ it.each<{
   name: string;
   arrange: (chat: ChatHistory) => Promise<unknown>;
   unreadable?: boolean;
+  dmScope?: "per-channel-peer";
   source?: string;
 }>([
   {
@@ -330,11 +333,16 @@ it.each<{
     },
   },
   {
+    name: "uses none when that chat has since moved to its own session",
+    arrange: (chat) => chat.inbound("1001"),
+    dmScope: "per-channel-peer",
+  },
+  {
     name: "still runs with none when the chat records cannot be read",
     arrange: (chat) => chat.inbound("1001"),
     unreadable: true,
   },
-])("scheduled run source chat: $name", async ({ arrange, unreadable, source }) => {
+])("scheduled run source chat: $name", async ({ arrange, unreadable, dmScope, source }) => {
   const storePath = path.join(tempDirs.make("run-conversation-"), "sessions.json");
   await arrange(createChatHistory(storePath));
   const sessionEntry = loadExactSessionEntry({ storePath, sessionKey: SESSION_KEY })?.entry;
@@ -362,7 +370,7 @@ it.each<{
       },
     ]),
   );
-  const cfg = {};
+  const cfg = { session: { dmScope } };
   const scheduledToolPolicy = { version: 1, mode: "trusted" } as const;
   const job = {
     ...makeCronReceiptJob("run-conversation-wiring", "main"),
@@ -371,7 +379,14 @@ it.each<{
     scheduledToolPolicy,
   };
   const occurrence = await admitScheduledOccurrence({ cfg, job, agentId: "main", trigger: "cron" });
-  const params = createScheduledTurnParams({ sessionEntry, sessionId, storePath, job, occurrence });
+  const params = createScheduledTurnParams({
+    sessionEntry,
+    sessionId,
+    storePath,
+    job,
+    occurrence,
+    cfg,
+  });
 
   if (unreadable) {
     vi.spyOn(conversationRegistry, "resolveObservedSessionConversation").mockRejectedValueOnce(
