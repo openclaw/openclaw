@@ -44,7 +44,7 @@ export async function appendSessionTranscriptMirrorTurn(
       return {
         message,
         idempotencyLookup: "caller-checked",
-        ...(idempotencyKey ? { predicate: { kind: "message-unsaved", idempotencyKey } } : {}),
+        predicate: idempotencyKey ? { kind: "message-unsaved", idempotencyKey } : undefined,
       };
     }),
     onMessageCommitted: (receipt, acceptCompletion, committed) =>
