@@ -1129,6 +1129,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             return recorded;
           },
+          quietFinal,
         );
       }
     };

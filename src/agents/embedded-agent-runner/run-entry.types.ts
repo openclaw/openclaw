@@ -131,6 +131,7 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
           restoreFallback: (
             notice: NonNullable<SessionEntry["fallbackNotice"]>,
           ) => Promise<boolean>,
+          quietFinal: boolean,
         ) => Promise<void>;
       };
   abortSignal?: AbortSignal;

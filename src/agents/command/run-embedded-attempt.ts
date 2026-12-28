@@ -235,6 +235,7 @@ async function runCommandAttempts(
   let fallbackProvider = provider;
   let fallbackModel = model;
   let fallbackExhausted = false;
+  let preserveFallbackModel = false;
   let terminal: EmbeddedAgentRunEntryTerminal;
   let liveSwitchRetries = 0;
   let autoFallbackPrimaryProbeInterruptedByLiveSwitch = false;
@@ -517,7 +518,11 @@ async function runCommandAttempts(
         },
         sessionOverride: {
           kind: "reconcile-completed",
-          reconcile: async ({ provider: winnerProvider, model: winnerModel }, restoreFallback) => {
+          reconcile: async (
+            { provider: winnerProvider, model: winnerModel },
+            restoreFallback,
+            quietFinal,
+          ) => {
             if (
               hasExplicitRunOverride ||
               liveSwitchRetries > 0 ||
@@ -525,7 +530,6 @@ async function runCommandAttempts(
               !sessionEntry ||
               !sessionStore ||
               !sessionKey ||
-              isModelSelectionLocked(sessionEntry) ||
               params.suppressVisibleSessionEffects ||
               params.preserveUserFacingSessionModelState ||
               winnerProvider !== provider ||
@@ -533,25 +537,30 @@ async function runCommandAttempts(
             ) {
               return;
             }
-            const notice = sessionEntry.fallbackNotice;
+            const initialEntry = sessionEntry;
+            const notice = initialEntry.fallbackNotice;
             const matchesSelection = (entry: RunEmbeddedAgentAttemptParams["sessionEntry"]) =>
               Boolean(
                 entry &&
                 !isModelSelectionLocked(entry) &&
-                entry.sessionId === sessionId &&
-                entry.lifecycleRevision === sessionEntry?.lifecycleRevision &&
                 entry.fallbackNotice?.selectedModel === notice?.selectedModel &&
                 entry.fallbackNotice?.activeModel === notice?.activeModel &&
                 (autoFallbackPrimaryProbe
                   ? entryMatchesAutoFallbackPrimaryProbe(entry, autoFallbackPrimaryProbe) &&
                     winnerProvider === autoFallbackPrimaryProbe.provider &&
                     winnerModel === autoFallbackPrimaryProbe.model
-                  : !entry.modelOverride && !entry.providerOverride),
+                  : entry.modelOverride === initialEntry.modelOverride &&
+                    entry.providerOverride === initialEntry.providerOverride &&
+                    entry.modelOverrideSource === initialEntry.modelOverrideSource &&
+                    ((!entry.modelOverride && !entry.providerOverride) ||
+                      (entry.modelOverride === winnerModel &&
+                        (entry.providerOverride ?? defaultProvider) === winnerProvider))),
               );
             if (!matchesSelection(sessionEntry) || !matchesSelection(sessionStore[sessionKey])) {
               return;
             }
-            const nextSessionEntry = { ...sessionEntry };
+            preserveFallbackModel = quietFinal && Boolean(notice);
+            const nextSessionEntry = { ...initialEntry };
             if (autoFallbackPrimaryProbe) {
               clearAutoFallbackPrimaryProbeOverrides(nextSessionEntry);
             }
@@ -565,8 +574,9 @@ async function runCommandAttempts(
               sessionStore,
               sessionKey,
               storePath,
-              initialEntry: sessionEntry,
+              initialEntry,
               entry: nextSessionEntry,
+              assertCommitAllowed: params.preparedRunAdmission.assertSourceCurrent,
               shouldPersist: matchesSelection,
             });
           },
@@ -830,6 +840,7 @@ async function runCommandAttempts(
     fallbackProvider,
     fallbackModel,
     fallbackExhausted,
+    preserveFallbackModel,
     provider,
     model,
     sessionEntry,
