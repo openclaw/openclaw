@@ -78,6 +78,7 @@ export function createApplicationGateway(
   initialBootstrapToken = "",
   options: ApplicationGatewayOptions & {
     earlyGateway?: EarlyApplicationGateway;
+    pendingRead?: Parameters<typeof createGatewayCredentials>[1];
     connectionBootstrap?: ConnectionBootstrapCoordinator;
   } = {},
 ): ApplicationGateway {
@@ -93,7 +94,8 @@ export function createApplicationGateway(
   let connectionRevision = 0;
   const early = options.earlyGateway;
   const credentials =
-    early?.credentials ?? createGatewayCredentials(options.ownsWarmBoot !== false);
+    early?.credentials ??
+    createGatewayCredentials(options.ownsWarmBoot !== false, options.pendingRead);
   let snapshot: ApplicationGatewaySnapshot = {
     client: null,
     phase: "stopped",

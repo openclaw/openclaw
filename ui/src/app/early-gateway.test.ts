@@ -11,6 +11,7 @@ import {
 } from "../api/gateway-socket.test-support.ts";
 import { readInitialChatDraft } from "../lib/chat/composer-draft-store.ts";
 import * as composerDatabase from "../lib/chat/control-ui-database.runtime.ts";
+import * as nodes from "../lib/nodes/index.ts";
 import type { startControlUi } from "../main.runtime.ts";
 import {
   discardPrewarmedChatSnapshot,
@@ -152,6 +153,57 @@ it("closes the New connection when stop wins startup", async () => {
   expect(application.context.gateway.snapshot.phase).toBe("stopped");
   expect(getLatestWebSocket().sent).toEqual([]);
 });
+
+it.each(["retired copy", "renewed credential", "prewarm only"])(
+  "keeps confirmation pending after %s",
+  (mode) => {
+    window.history.replaceState({}, "", mode === "prewarm only" ? "/chat/main" : "/chat/main/warm");
+    const gatewayUrl = loadSettings().gatewayUrl;
+    persistSessionToken(gatewayUrl, "");
+    const scope = gatewayCredentialScope(gatewayUrl);
+    const key = "openclaw.control.bootRecord.v1:" + scope;
+    const record = makeBootRecord(scope, {
+      authMethod: "device-token",
+      recoveryScope: "account-a",
+    });
+    const device = vi.spyOn(nodes, "loadCurrentDeviceAuthToken").mockReturnValue("test-token");
+    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
+      openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":""}',
+    });
+    localStorage.setItem(key, JSON.stringify(record));
+    const save = localStorage.setItem.bind(localStorage);
+    vi.spyOn(localStorage, "setItem").mockImplementation((k, value) => {
+      if (k === key && mode !== "renewed credential") {
+        throw new DOMException("quota", "QuotaExceededError");
+      }
+      save(k, value);
+    });
+    const initial = prepareApplicationStartup();
+    early = startEarlyApplicationGateway(initial);
+    initial.prewarmChatSnapshot();
+    if (mode === "prewarm only") {
+      expect(early).toBeUndefined();
+    } else {
+      expect(early?.transport.client.offlineRecoveryPending).toBe(true);
+    }
+    if (mode === "renewed credential") {
+      expect(localStorage.getItem(key)).not.toBeNull();
+      device.mockReturnValue("renewed-token");
+    } else {
+      expect(localStorage.getItem(key)).toBeNull();
+    }
+    runtime = bootstrapApplication(initial, early);
+    window.history.replaceState({}, "", location.pathname + "?view=compact");
+    const gateway = runtime.context.gateway;
+    gateway.connect();
+    expect(gateway.snapshot.client).not.toBe(early?.transport.client);
+    expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(true);
+    expect(gateway.snapshot.client?.offlineRecoveryScope).toBe("account-a");
+    expect(gateway.snapshot.hello).toBeNull();
+    gateway.connect({ token: "another-sign-in" });
+    expect(gateway.snapshot.client?.offlineRecoveryPending).toBe(false);
+  },
+);
 
 it("rejects preconnection when the document URL changes before adoption", async () => {
   const { application, connection } = prepareRuntime();

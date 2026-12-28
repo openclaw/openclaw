@@ -129,6 +129,7 @@ export function bootstrapApplication(
     hasPendingGateway ? "" : (startup.pendingBootstrapToken ?? ""),
     {
       earlyGateway,
+      pendingRead: initial.pendingRead,
       connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,

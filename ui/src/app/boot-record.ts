@@ -1,3 +1,4 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { fnv1aUtf16 } from "../../../src/shared/fnv1a.js";
@@ -169,7 +170,10 @@ function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string
   const raw = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
   const page: ControlUiBootstrapConfig | undefined = device && raw ? JSON.parse(raw) : undefined;
   const origin = globalThis.location?.origin.replace(/^http/u, "ws");
-  const external = page?.preferences?.profileId && rec.scope === origin + page.basePath;
+  const external =
+    page?.preferences?.profileId &&
+    origin &&
+    gatewayOriginScope(rec.scope) === gatewayOriginScope(origin + page.basePath);
   if (!external && !(needsConfirmation(old) && matches(old))) {
     return json ? kv.setItem(key, json) : undefined;
   }

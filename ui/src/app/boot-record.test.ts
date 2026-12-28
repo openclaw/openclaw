@@ -322,6 +322,26 @@ describe("Control UI boot record", () => {
       expect(readBootRecord(scope, credential)).toEqual(token);
     },
   );
+  it("checks the viewer by endpoint but keeps each saved query scope separate", () => {
+    const { scope, key } = createConnection();
+    const selected = "?view=compact";
+    const other = "?view=full";
+    const saved = (suffix: string) =>
+      record({ scope: scope + suffix, authMethod: "device-token", recoveryScope: "account-a" });
+    for (const suffix of [selected, other, "/different" + selected]) {
+      localStorage.setItem(key + suffix, JSON.stringify(saved(suffix)));
+    }
+    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
+      openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":""}',
+    });
+    const marked = { ...saved(selected), proxy: true };
+    expect(readBootRecord(scope + selected, credential)).toEqual(marked);
+    expect(localStorage.getItem(key + selected)).toBe(JSON.stringify(marked));
+    expect(localStorage.getItem(key + other)).toBe(JSON.stringify(saved(other)));
+    expect(readBootRecord(scope + "/different" + selected, credential)).toEqual(
+      saved("/different" + selected),
+    );
+  });
   it("keeps a different owner's device record after a failed confirmation write", async () => {
     const { scope, key } = createConnection();
     const peer = record({ scope, authMethod: "device-token", recoveryScope: "account-b" });

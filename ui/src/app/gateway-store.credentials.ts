@@ -8,6 +8,7 @@ import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
 import {
   bootRecordOwner,
   clearBootRecords,
+  needsConfirmation,
   readBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
@@ -50,13 +51,16 @@ export function readCredentialBootRecord(
     : null;
 }
 
-export function createGatewayCredentials(ownsWarmBoot: boolean) {
+export function createGatewayCredentials(
+  ownsWarmBoot: boolean,
+  pendingRead: { record?: BootRecord } = {},
+) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();
   let scope: string | undefined;
   let capturedOwner: BootRecordOwner | undefined;
   let liveOwner: BootRecordOwner | undefined;
   let hasReceivedHello = false;
-  const pendingRead: { record?: BootRecord } = {};
+  let awaiting: BootRecord | undefined;
   return {
     pending: () =>
       scope && capturedOwner ? readBootRecord(scope, () => "", capturedOwner, pendingRead) : null,
@@ -69,11 +73,17 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       previousClient: Pick<GatewayBrowserClient, "offlineRecoveryScope"> | null,
     ): GatewayCredentials {
       scope = gatewayCredentialScope(connection.gatewayUrl);
-      pendingRead.record = undefined;
+      if (credentialsChanged || pendingRead.record?.scope !== scope) {
+        pendingRead.record = undefined;
+      }
+      const pending = awaiting ?? pendingRead.record;
       const boot =
         canOwnWarmBoot && !credentialsChanged
-          ? readCredentialBootRecord(connection, pendingRead)
+          ? pending?.scope === scope
+            ? pending
+            : readCredentialBootRecord(connection, pendingRead)
           : null;
+      awaiting = boot && needsConfirmation(boot) ? boot : undefined;
       if (boot) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
@@ -98,6 +108,8 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (!canOwnWarmBoot) {
         return;
       }
+      pendingRead.record = undefined;
+      awaiting = undefined;
       selectBootRecordSignIn(auth?.method);
       const credentials = resolveBootRecordAuth(auth, token);
       liveOwner = auth?.recoveryScope
@@ -127,6 +139,7 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         owners.push(liveOwner);
       }
       pendingRead.record = undefined;
+      awaiting = undefined;
       capturedOwner = undefined;
       liveOwner = undefined;
       if (!gatewayScope) {
