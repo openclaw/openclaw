@@ -24,7 +24,8 @@ afterEach(() => vi.restoreAllMocks());
 const sessionKey = "agent:main:older-chat";
 
 function mountHistory(messages: unknown[]) {
-  const discovery = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  const misses: string[] = [];
   installTranscriptDomMocks();
   onTestFinished(resetTranscriptTestDom);
   const sessionInfo: GatewaySessionRow = {
@@ -55,6 +56,9 @@ function mountHistory(messages: unknown[]) {
   const client = expectDefined(fixture.context.gateway.snapshot.client, "pane Gateway client");
   const originalRequest = client.request.bind(client);
   const request = vi.spyOn(client, "request").mockImplementation(async (method, ...args) => {
+    if (method === "tools.effective" && misses.length) {
+      return misses.shift() === "empty" ? { groups: [] } : Promise.reject(new Error("Unavailable"));
+    }
     if (method === "tools.effective") {
       return {
         agentId: "main",
@@ -79,7 +83,7 @@ function mountHistory(messages: unknown[]) {
       };
     }
     if (method === "plugins.list") {
-      await discovery.promise;
+      await gate.promise;
       return {
         plugins: [
           {
@@ -115,7 +119,7 @@ function mountHistory(messages: unknown[]) {
     { container },
   );
   onTestFinished(view.unmount);
-  return { view, request, artworkRequested, fixture, discovery };
+  return { view, request, artworkRequested, fixture, gate, misses };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -127,51 +131,47 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
 }
 
 function mountTool() {
-  const history = mountHistory([
+  const pane = mountHistory([
     {
       role: "assistant",
       timestamp: 1,
       content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
     },
   ]);
-  const { view, request } = history;
-  const calls = (rpc: string) => request.mock.calls.filter(([method]) => method === rpc);
-  const checkReads = (count: number, images = count, plugins = count) => {
+  const calls = (rpc: string) => pane.request.mock.calls.filter(([method]) => method === rpc);
+  const counts = (count: number, images = count, plugins = count) => {
     expect(calls("tools.effective")).toHaveLength(count);
     expect(calls("plugins.list")).toHaveLength(plugins);
     expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(images);
   };
   const openRow = async (count = 0, images = count, plugins = count) => {
     const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
-    const button = () => view.container.querySelector<HTMLButtonElement>(selector);
+    const button = () => pane.view.container.querySelector<HTMLButtonElement>(selector);
+    await vi.dynamicImportSettled();
     await waitForSolid(() => expect(button()?.disabled).toBe(false));
     if (button()?.getAttribute("aria-expanded") === "true") {
       button()?.click();
       flush();
     }
     await vi.dynamicImportSettled();
-    checkReads(count, images, plugins);
+    counts(count, images, plugins);
     button()!.click();
     flush();
   };
-  return { ...history, openRow, checkReads };
+  return { ...pane, openRow, counts };
 }
 
-const missingInventory = (result: string) =>
-  result === "empty" ? Promise.resolve({ groups: [] }) : Promise.reject(new Error("Unavailable"));
-
 it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (result) => {
-  const { view, request, artworkRequested, fixture, openRow, discovery, checkReads } = mountTool();
-  discovery.resolve();
-  const fail = () => request.mockImplementationOnce(() => missingInventory(result));
+  const { view, request, artworkRequested, fixture, openRow, gate, counts, misses } = mountTool();
+  gate.resolve();
   await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).toBeTruthy());
-  fail();
+  misses.push(result);
   await openRow();
-  await waitForSolid(() => checkReads(1, 0));
+  await waitForSolid(() => counts(1, 0));
   await openRow(1, 0);
   await artworkRequested.promise;
   const plugins = result === "empty" ? 2 : 1;
-  checkReads(2, 1, plugins);
+  counts(2, 1, plugins);
   expect(request).toHaveBeenCalledWith(
     "tools.effective",
     { sessionKey, agentId: "main" },
@@ -188,17 +188,17 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
     expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(2),
   );
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
-  fail();
+  misses.push(result);
   await openRow(3, 2, plugins + 1);
   await waitForSolid(() => {
-    checkReads(4, 2, plugins + 2);
+    counts(4, 2, plugins + 2);
     expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
   });
 });
 
 it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async (scenario) => {
   const setVisibility = mockDocumentVisibility();
-  const { view, fixture, openRow, checkReads, discovery } = mountTool();
+  const { view, fixture, openRow, counts, gate } = mountTool();
   await openRow();
   const artwork = () => view.container.querySelector('img[src="blob:tool-icon"]');
   const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
@@ -215,18 +215,18 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     flush();
     await vi.dynamicImportSettled();
   };
-  await waitForSolid(() => checkReads(1, 0));
+  await waitForSolid(() => counts(1, 0));
   await present(false);
-  discovery.resolve();
+  gate.resolve();
   await vi.dynamicImportSettled();
   expect(iconLoader.fetchPluginActivityIconBlobUrl).not.toHaveBeenCalled();
   await present(true);
   await waitForSolid(() => expect(artwork()).not.toBeNull());
-  checkReads(1);
+  counts(1);
   await present(false);
   await present(true);
   expect(artwork()).not.toBeNull();
-  checkReads(1);
+  counts(1);
   const snapshot = fixture.context.gateway.snapshot;
   for (const visible of [true, false]) {
     await present(visible);
@@ -235,10 +235,10 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     fixture.pane.applyGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello! } });
     flush();
     await vi.dynamicImportSettled();
-    checkReads(1);
+    counts(1);
     await present(true);
     expect(artwork()).toBeNull();
-    checkReads(1);
+    counts(1);
   }
   await present(false);
   for (const visibility of ["hidden", "visible"] as const) {
@@ -247,12 +247,12 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     }
     reconnect(fixture);
     await vi.dynamicImportSettled();
-    checkReads(1);
+    counts(1);
   }
   await present(true);
   await openRow(1);
   await waitForSolid(() => expect(artwork()).not.toBeNull());
-  checkReads(2);
+  counts(2);
 });
 
 it.each([
