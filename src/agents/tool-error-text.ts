@@ -123,7 +123,7 @@ function shortenToolErrorText(
   }
 }
 
-type ToolErrorSource = { toolName: string; toolCallId?: string };
+type ToolErrorSource = { toolName: string; toolCallId?: string; reservedChars?: number };
 
 function logShortenedToolError({ toolName, toolCallId }: ToolErrorSource, chars: number): void {
   const call = toolCallId ? ` (call ${toolCallId})` : "";
@@ -292,9 +292,10 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   source: ToolErrorSource,
   bounded: T = raw,
 ): T {
+  const limit = MAX_TOOL_ERROR_TEXT_CHARS - (source.reservedChars ?? 0);
   const details = readErrorDetails(raw, source.toolName);
   const fullText = joinText(raw.content);
-  if (!details || !isOversizedToolErrorText(fullText)) {
+  if (!details || !isOversizedToolErrorText(fullText, limit)) {
     return bounded;
   }
   const savedPath = bounded === raw ? undefined : getToolResultSpillDetails(bounded)?.path;
@@ -322,7 +323,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   }
   const whole = typeof details.mcpServer === "string";
   const shown = new Map<number, string>();
-  let remaining = MAX_TOOL_ERROR_TEXT_CHARS - encodedLength("\n") * (blocks.length - 1);
+  let remaining = limit - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks
     .toSorted((left, right) => encodedLength(left.text) - encodedLength(right.text))
     .entries()) {
@@ -352,12 +353,12 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   if (presented === fullText && !countsWhole) {
     return bounded;
   }
-  const overLimit = countsWhole && isOversizedToolErrorText(presented);
+  const overLimit = countsWhole && isOversizedToolErrorText(presented, limit);
   const weight = (text: string) =>
     estimateToolResultTextChars(text, { minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE });
   const overReaderBudget = bounded !== raw && weight(presented) > weight(boundedText);
   if (overLimit || overReaderBudget) {
-    if (!isOversizedToolErrorText(boundedText)) {
+    if (!isOversizedToolErrorText(boundedText, limit)) {
       return bounded;
     }
     const first = bounded.content.findIndex(isTextBlock);
@@ -366,7 +367,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
         ? [
             {
               type: "text",
-              text: shortenToolErrorText(boundedText, note, undefined, fullText.length),
+              text: shortenToolErrorText(boundedText, note, limit, fullText.length),
             },
           ]
         : isTextBlock(block)
