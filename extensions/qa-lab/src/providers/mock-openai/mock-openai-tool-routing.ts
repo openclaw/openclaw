@@ -251,14 +251,7 @@ export function canCallScenarioTool(
   );
 }
 
-function readScenarioCompletedTool(
-  toolCall: ResponsesInputItem | undefined,
-  input: ResponsesInputItem[],
-) {
-  const call =
-    toolCall?.name === "wait"
-      ? (findGeneratedCodeModeWaitTarget(input, toolCall) ?? toolCall)
-      : toolCall;
+function readScenarioCompletedTool(call: ResponsesInputItem | undefined) {
   if (!call) {
     return undefined;
   }
@@ -356,17 +349,18 @@ export function readScenarioToolCompletion(
   const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
   const toolOutputCallId = extractToolOutputCallId(input);
   const completedToolCall = findToolCallByCallId(input, toolOutputCallId);
-  const completedTool = readScenarioCompletedTool(completedToolCall, input);
-  const recordedPlan =
-    toolOutputCallId && (!completedToolCall || completedTool?.name === "wait")
-      ? findPlan?.(toolOutputCallId)
-      : undefined;
+  const waitTarget = completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall);
+  const rootCall = waitTarget ?? completedToolCall;
+  const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : toolOutputCallId;
+  const completedTool = readScenarioCompletedTool(rootCall);
+  // Echoed arguments are authoritative. Result-only turns and partial wait
+  // chains still need the session plan to recover the original tool.
+  const plan = rootCallId ? findPlan?.(rootCallId) : undefined;
+  const recordedPlan = !rootCall || rootCall.name === "wait" ? plan : undefined;
   const hasCodeModeControlOutput =
     codeModeSurface !== null &&
     Boolean(toolOutputCallId) &&
-    (recordedPlan?.plannedWireToolName === "exec" ||
-      isGeneratedCodeModeExecCall(completedToolCall) ||
-      Boolean(completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall)));
+    (recordedPlan?.plannedWireToolName === "exec" || isGeneratedCodeModeExecCall(rootCall));
   const codeModeControlJson = hasCodeModeControlOutput
     ? codeModeSurface === "native"
       ? parseNativeCodeModeOutput(extractToolOutputValue(input))
@@ -402,6 +396,7 @@ export function readScenarioToolCompletion(
     codeModeControlJson,
     toolOutput,
     completedToolName,
+    completedToolCallId: plan?.plannedToolCallId ?? (rootCall ? rootCallId : undefined),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,
@@ -477,7 +472,7 @@ function readProgressCommand(input: ResponsesInputItem[], command: string) {
     if (item.type === "function_call" || item.type === "custom_tool_call") {
       const wireArgs = parseToolCallArguments(item);
       const name =
-        item.name === "dispatch_action" ? readScenarioCompletedTool(item, input)?.name : item.name;
+        item.name === "dispatch_action" ? readScenarioCompletedTool(item)?.name : item.name;
       const args =
         item.name === "dispatch_action" && isRecord(wireArgs?.args) ? wireArgs.args : wireArgs;
       if (

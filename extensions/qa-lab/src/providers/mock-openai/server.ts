@@ -25,7 +25,9 @@ import {
   buildImageInspectionReply,
   readForkedContextCompletion,
   isCanonicalCompactionRetryWriteResult,
+  isCompactionRetryWrite,
   QA_COMPACTION_RETRY_FINAL_MARKER,
+  QA_COMPACTION_RETRY_WRITE,
 } from "./mock-openai-assistant-text.js";
 import { planAutomationScenarioTurn } from "./mock-openai-automation-turns.js";
 import {
@@ -498,18 +500,14 @@ async function buildResponsesPayload(
   if (pendingWait) {
     return pendingWait;
   }
+  if (options.completedCompactionWrite) {
+    scenarioState.compactionRetryActive = false;
+    return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
+  }
   if (scenarioState.compactionRetryActive) {
-    if (options.completedCompactionWrite) {
-      scenarioState.compactionRetryActive = false;
-      return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
-    }
-    if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("write", {
-        path: "compaction-retry-summary.txt",
-        content: "Replay safety: unsafe after write.\n",
-      });
-    }
-    return buildAssistantEvents("");
+    return hasCompletedToolOutput
+      ? buildAssistantEvents("")
+      : buildToolCallEventsWithArgs("write", QA_COMPACTION_RETRY_WRITE);
   }
   const memoryToolUnavailable =
     toolJson?.unavailable === true ||
@@ -1887,26 +1885,25 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const toolOutputStructuredError = extractToolOutputStructuredError(input);
     const toolOutputCallId = extractToolOutputCallId(input);
-    // A late result must not resume or finish a newer write in this session.
-    // Resolve wait chains to the call that actually started the write.
+    if (requestKind !== "compaction-summary" && activeTask.prompt !== undefined) {
+      const retryTask =
+        compactionRequested ||
+        taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
+        taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
+      // A replay can include the original prompt. Only a new task may reopen
+      // the write. Keep its settled ID so a duplicate receipt remains idempotent.
+      if (!retryTask || !toolOutputCallId) {
+        scenarioState.compactionRetryActive = retryTask;
+        scenarioState.compactionRetryWriteCallId = undefined;
+      }
+    }
     const currentCompactionWrite =
       scenarioState.compactionRetryWriteCallId !== undefined &&
-      findPlan(toolOutputCallId)?.plannedToolCallId === scenarioState.compactionRetryWriteCallId;
+      completion.completedToolCallId === scenarioState.compactionRetryWriteCallId;
     const completedCompactionWrite =
       !toolOutputStructuredError &&
       currentCompactionWrite &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
-    if (requestKind !== "compaction-summary") {
-      scenarioState.compactionRetryActive =
-        activeTask.prompt === undefined
-          ? scenarioState.compactionRetryActive || completedCompactionWrite
-          : compactionRequested ||
-            taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
-            taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
-      if (activeTask.prompt !== undefined && !scenarioState.compactionRetryActive) {
-        scenarioState.compactionRetryWriteCallId = undefined;
-      }
-    }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
       ? QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES
@@ -1997,7 +1994,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           completedCompactionWrite,
           allowCodeModeWait:
             !toolOutputStructuredError &&
-            (!scenarioState.compactionRetryWriteCallId || currentCompactionWrite),
+            (!isCompactionRetryWrite(completion) ||
+              (currentCompactionWrite && scenarioState.compactionRetryActive)),
         });
       }
     } finally {

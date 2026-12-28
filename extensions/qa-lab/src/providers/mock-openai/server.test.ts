@@ -5,7 +5,7 @@ import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/sla
 import { readQaMockRequestCursor } from "../shared/debug-request-cursor.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
 import { isCanonicalCompactionRetryWriteResult } from "./mock-openai-assistant-text.js";
-import type { StreamEvent } from "./mock-openai-contracts.js";
+import type { MockOpenAiRequestSnapshot, StreamEvent } from "./mock-openai-contracts.js";
 import { readScenarioToolCompletion } from "./mock-openai-tool-routing.js";
 import { QA_TOOL_SEARCH_SECONDARY_TARGET, readTargetFromPrompt } from "./mock-openai-tooling.js";
 import {
@@ -1254,12 +1254,6 @@ describe("qa mock openai server", () => {
     const other = await respondOpenAi(server, [rendered], otherSession);
     expectNoTool(other);
     expect(outputText(other)).not.toBe(marker);
-    expect(await openAiReply(server, [result(compactionWriteResult)], options)).toBe(marker);
-    expect(await openAiReply(server, [rendered], options)).toBe(marker);
-    expect(await openAiReply(server, userInputs(compactionPrompt, exec, rendered), options)).toBe(
-      marker,
-    );
-
     const pending = result({ status: "waiting", runId: "guest-run" });
     const failed = await respondOpenAi(
       server,
@@ -1272,6 +1266,16 @@ describe("qa mock openai server", () => {
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
     expect(await openAiReply(server, [resumed], options)).toBe(marker);
+    for (const input of [userInputs(compactionPrompt, exec, pending), [pending]]) {
+      const late = await respondOpenAi(server, input, options);
+      expectNoTool(late);
+      expect(outputText(late)).toBe("");
+    }
+    expect(await openAiReply(server, [result(compactionWriteResult)], options)).toBe(marker);
+    expect(await openAiReply(server, [rendered], options)).toBe(marker);
+    expect(await openAiReply(server, userInputs(compactionPrompt, exec, rendered), options)).toBe(
+      marker,
+    );
   });
 
   it("ignores the previous guest write and its wait when the same session writes again", async () => {
@@ -1349,26 +1353,42 @@ describe("qa mock openai server", () => {
       tools: NATIVE_CODE_MODE_TOOLS,
       client_metadata: { session_id: "other-read" },
     };
-    const exec = outputItem(await respondOpenAi(server, reasoningRecoveryPrompt, options));
-    expect(exec).toMatchObject({ type: "custom_tool_call", name: "exec" });
-    expect(exec.input).toContain("QA_KICKOFF_TASK.md");
-    const read = {
+    const write = outputItem(await respondOpenAi(server, compactionPrompt, options));
+    const saved = {
       type: "custom_tool_call_output",
-      call_id: callIdOf(exec, "native-read"),
+      call_id: callIdOf(write, "native-write"),
       output: [
         textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
         textBlock(JSON.stringify("Successfully wrote 35 bytes to compaction-retry-summary.txt")),
       ],
     };
-    const completion = readScenarioToolCompletion(options, [exec, read], "");
-    expect(completion.completedToolName).toBe("read");
-    expect(completion.toolOutput).toBe(
-      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    const marker = "Protocol note: replay unsafe after write.";
+    expect(await openAiReply(server, [saved], options)).toBe(marker);
+    const exec = outputItem(
+      await respondOpenAi(server, "Continue with the current Matrix QA scenario.", options),
     );
-    expect(isCanonicalCompactionRetryWriteResult(completion, "native")).toBe(false);
-    expect(await openAiReply(server, [read], options)).not.toBe(
-      "Protocol note: replay unsafe after write.",
-    );
+    expect(exec).toMatchObject({ type: "custom_tool_call", name: "exec" });
+    expect(exec.input).toContain("QA_KICKOFF_TASK.md");
+    const plan = await getJson<MockOpenAiRequestSnapshot>(server, "/debug/last-request");
+    const read = { ...saved, call_id: callIdOf(exec, "native-read") };
+    for (const input of [[read], [exec, read]]) {
+      const completion = readScenarioToolCompletion(options, input, "", (id) =>
+        id === plan.plannedToolCallId ? plan : undefined,
+      );
+      expect(completion.completedToolName).toBe("read");
+      expect(completion.toolOutput).toBe(
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      );
+      expect(isCanonicalCompactionRetryWriteResult(completion, "native")).toBe(false);
+    }
+    const pending = {
+      ...read,
+      output: [textBlock("Script running with cell ID read-cell\nLive output:\n")],
+    };
+    const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    expect(callArgs(wait)).toEqual({ cell_id: "read-cell" });
+    const resumed = { ...read, call_id: callIdOf(wait, "native-wait") };
+    expect(await openAiReply(server, [resumed], options)).not.toBe(marker);
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
@@ -2811,7 +2831,8 @@ describe("qa mock openai server", () => {
       readQaMockRequestCursor(await getJson(server, "/debug/request-cursor"));
     const send = (index: number) => respondOpenAi(server, `cursor request ${index}`);
     expect(await cursor()).toBe(0);
-    await send(0);
+    const options = { client_metadata: { session_id: "rotated-write" } };
+    const write = findToolCall(await respondOpenAi(server, compactionPrompt, options), "write");
     await send(1);
     for (let start = 2; start < limit; start += 32) {
       const batch = await Promise.allSettled(
@@ -2859,6 +2880,11 @@ describe("qa mock openai server", () => {
       expect(response.status).toBe(code);
       expect(await response.json()).toEqual(error);
     }
+    // The session still owns this call after unrelated requests evict its debug entry.
+    const result = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult));
+    expect(await openAiReply(server, userInputs(compactionPrompt, write, result), options)).toBe(
+      "Protocol note: replay unsafe after write.",
+    );
   });
   it("rejects an oversized upload without taking down the provider", async () => {
     const server = await startMockServer();

@@ -68,6 +68,18 @@ function readCompletedImageGenerationMediaPath(prompt: string): string | undefin
 }
 
 export const QA_COMPACTION_RETRY_FINAL_MARKER = "Protocol note: replay unsafe after write.";
+export const QA_COMPACTION_RETRY_WRITE = {
+  path: "compaction-retry-summary.txt",
+  content: "Replay safety: unsafe after write.\n",
+};
+
+export function isCompactionRetryWrite(completion: ReturnType<typeof readScenarioToolCompletion>) {
+  return (
+    completion.completedToolName === "write" &&
+    completion.completedToolArgs?.path === QA_COMPACTION_RETRY_WRITE.path &&
+    completion.completedToolArgs.content === QA_COMPACTION_RETRY_WRITE.content
+  );
+}
 
 export function isCanonicalCompactionRetryWriteResult(
   completion: ReturnType<typeof readScenarioToolCompletion>,
@@ -75,22 +87,14 @@ export function isCanonicalCompactionRetryWriteResult(
 ): boolean {
   const guest = surface === "guest" && completion.hasCodeModeControlOutput;
   const output = guest ? completion.rawToolOutput : completion.toolOutput;
-  if (!output) {
-    return false;
-  }
-  const args = completion.completedToolArgs;
-  if (
-    completion.completedToolName !== "write" ||
-    args?.path !== "compaction-retry-summary.txt" ||
-    args.content !== "Replay safety: unsafe after write.\n"
-  ) {
+  if (!output || !isCompactionRetryWrite(completion)) {
     return false;
   }
   const written = /^Successfully wrote (\d+) bytes to compaction-retry-summary\.txt\.?$/i.exec(
     output.trim(),
   );
   if (written) {
-    return written[1] === String(Buffer.byteLength(args.content, "utf8"));
+    return written[1] === String(Buffer.byteLength(QA_COMPACTION_RETRY_WRITE.content, "utf8"));
   }
   const receipt = asOptionalRecord(parseToolOutputJson(output));
   if (!receipt || "error" in receipt) {
