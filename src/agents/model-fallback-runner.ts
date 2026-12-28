@@ -130,7 +130,9 @@ async function runWithModelFallbackInternal<T>(
   const authRuntime =
     !params.skipAuthProfileRuntime &&
     params.cfg &&
-    (userLockedAuthProfileId || (await hasAnyAuthProfileStoreSourceAsync(params.agentDir)))
+    (params.resolveCandidatePin ||
+      userLockedAuthProfileId ||
+      (await hasAnyAuthProfileStoreSourceAsync(params.agentDir)))
       ? await modelFallbackAuthRuntimeLoader.load()
       : null;
   const authStore = authRuntime

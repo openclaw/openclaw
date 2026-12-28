@@ -303,9 +303,6 @@ export function resolveCronFallbackPolicy(
           modelId: candidate.model,
           profileId,
         });
-      if (selected && failed && (!automatic || selected !== saved)) {
-        throw unavailable(selected);
-      }
       if (!auth) {
         return pin;
       }
@@ -318,6 +315,9 @@ export function resolveCronFallbackPolicy(
         isFailedOAuthRefreshFence(original)
       ) {
         return null;
+      }
+      if (selected && failed && (!automatic || selected !== saved)) {
+        throw unavailable(selected);
       }
       const eligibility = resolveAuthProfileEligibility({
         ...auth,
@@ -406,7 +406,7 @@ export function resolveCronFallbackPolicy(
         if (recovering || ((expired || retryableRefresh) && !nextCandidate)) {
           throw retryableRefresh ?? unavailable(recorded);
         }
-        if (nextCandidate || (credential && credential.type !== "api_key")) {
+        if (nextCandidate || (original && original.type !== "api_key")) {
           return null;
         }
       } else if (credential && credential.type !== "api_key") {

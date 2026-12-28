@@ -415,49 +415,56 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     );
   }
 
-  it("keeps a refused renewal on the same model when the substitute is rate limited", async () => {
-    const cfg = config();
-    const provider = "anthropic";
-    const baseUrl = "https://api.anthropic.com";
-    const work = "anthropic:work";
-    const token = "synthetic-limited-work";
-    cfg.agents!.defaults!.model = { primary: claudeRef, fallbacks: ["openai/gpt-4.1"] };
-    cfg.models = {
-      providers: {
-        anthropic: {
-          ...localProvider(claudeModel),
-          api: "anthropic-messages",
-          baseUrl,
-          agentRuntime: { id: "openclaw" },
+  it.each(["unnamed", "also refused"])(
+    "keeps a rate-limited substitute on the same model with a backup that is %s",
+    async (kind) => {
+      const cfg = config();
+      const provider = "anthropic";
+      const baseUrl = "https://api.anthropic.com";
+      const work = "anthropic:work";
+      const token = "synthetic-limited-work";
+      const named = kind === "also refused";
+      cfg.agents!.defaults!.model = {
+        primary: claudeRef,
+        fallbacks: [named ? `openai/gpt-4.1@${backupId}` : "openai/gpt-4.1"],
+      };
+      cfg.models = {
+        providers: {
+          anthropic: {
+            ...localProvider(claudeModel),
+            api: "anthropic-messages",
+            baseUrl,
+            agentRuntime: { id: "openclaw" },
+          },
         },
-      },
-    };
-    cfg.auth!.order!.anthropic = [claudeProfile, work];
-    h.resolveConfiguredModelRefMock.mockReturnValue({ provider, model: claudeModel });
-    await saveProfiles({
-      [platformId]: apiKey(),
-      [claudeProfile]: createFailedOAuthRefreshFence(
-        createOAuthRefreshFence({ profileId: claudeProfile, credential: oauth(provider) }),
-      ),
-      [work]: { type: "token", provider, token },
-    });
-    createProviderRateLimitRequest(
-      { provider, id: claudeModel, baseUrl },
-      { apiKey: token },
-    ).observe?.(
-      makeAgentAssistantMessage({
-        content: [],
-        stopReason: "error",
-        errorMessage: "429 Too Many Requests",
-        retryAfterMs: 120_000,
-      }),
-    );
-    const result = await runSubscriptionJob(cfg, "auto", claudeProfile);
-    expect(result.status, result.error).toBe("ok");
-    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
-      [claudeModel, work],
-    ]);
-  });
+      };
+      cfg.auth!.order!.anthropic = [claudeProfile, work];
+      h.resolveConfiguredModelRefMock.mockReturnValue({ provider, model: claudeModel });
+      await saveProfiles({
+        ...(named ? { [backupId]: failedRenewal(backupId) } : { [platformId]: apiKey() }),
+        [claudeProfile]: createFailedOAuthRefreshFence(
+          createOAuthRefreshFence({ profileId: claudeProfile, credential: oauth(provider) }),
+        ),
+        [work]: { type: "token", provider, token },
+      });
+      createProviderRateLimitRequest(
+        { provider, id: claudeModel, baseUrl },
+        { apiKey: token },
+      ).observe?.(
+        makeAgentAssistantMessage({
+          content: [],
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests",
+          retryAfterMs: 120_000,
+        }),
+      );
+      const result = await runSubscriptionJob(cfg, "auto", claudeProfile);
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+        [claudeModel, work],
+      ]);
+    },
+  );
 
   it.each([
     ["incompatible", subscriptionId, "chat-latest"],
@@ -713,6 +720,37 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       model: "gpt-4.1",
       authProfileId: subscriptionId,
     });
+  });
+
+  it("skips a promoted environment key without an account store", async () => {
+    const cfg = config();
+    cfg.agents!.defaults!.model = { primary: "ollama/local", fallbacks: [claudeRef] };
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
+    h.preflightCronModelProviderMock.mockResolvedValueOnce({
+      status: "unavailable",
+      reason: "offline",
+    });
+    expect(await hasAnyAuthProfileStoreSourceAsync(state.agentDir())).toBe(false);
+    const result = await withEnvAsync({ ANTHROPIC_API_KEY: "synthetic-env-key" }, () =>
+      runSubscriptionJob(cfg),
+    );
+    expect(result.status).toBe("error");
+    expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps the overload error after skipping a paid backup", async () => {
+    const cfg = config();
+    cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
+    await saveProfiles({
+      [subscriptionId]: oauth(),
+      [claudeProfile]: { ...apiKey(), provider: "anthropic" },
+    });
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("Busy", { reason: "overloaded", profileId: subscriptionId }),
+    );
+    const result = await runSubscriptionJob(cfg);
+    expect(result.error).toContain("Busy");
+    expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 
   it("skips a promoted key-only backup after a local outage", async () => {
