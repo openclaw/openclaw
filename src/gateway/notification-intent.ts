@@ -176,7 +176,10 @@ function buildCronAutomationIntentBase(params: {
   const jobId = normalizeOptionalString(value.jobId);
   const jobTag = normalizeWebPushDisplayLabel(jobId) ?? outcome;
   const jobName = normalizeWebPushDisplayLabel(job?.name);
-  const agentId = params.agentId ?? normalizeOptionalString(job?.agentId);
+  const agentId =
+    outcome === "finished"
+      ? (params.agentId ?? normalizeOptionalString(job?.agentId))
+      : params.agentId;
   const query = new URLSearchParams();
   let runId: string | undefined;
   if (jobId) {

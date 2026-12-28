@@ -352,6 +352,18 @@ describe("notification intents", () => {
     )!;
     expect(keylessFailure.category).toBe("scheduled-task-failed");
     expect(keylessFailure.agentId).toBeUndefined();
+    const assignedKeylessFailure = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "error",
+        jobId: "assigned-keyless-cmd",
+        job: { name: "Assigned Keyless Command", agentId: "main" },
+      },
+      undefined,
+    )!;
+    expect(assignedKeylessFailure.category).toBe("scheduled-task-failed");
+    expect(assignedKeylessFailure.agentId).toBeUndefined();
     const keylessCompletion = resolveEventNotificationIntent(
       "cron",
       {
@@ -364,6 +376,18 @@ describe("notification intents", () => {
     )!;
     expect(keylessCompletion.category).toBe("scheduled-task-finished");
     expect(keylessCompletion.agentId).toBe("main");
+    const assignedKeylessCompletion = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        jobId: "assigned-keyless-cmd",
+        job: { name: "Assigned Keyless Command", agentId: "main" },
+      },
+      { cronNotification: { hasOutput: true } },
+    )!;
+    expect(assignedKeylessCompletion.category).toBe("scheduled-task-finished");
+    expect(assignedKeylessCompletion.agentId).toBe("main");
 
     expect(renderNotificationCopy(first, "private")).toEqual({
       title: "Automation finished",

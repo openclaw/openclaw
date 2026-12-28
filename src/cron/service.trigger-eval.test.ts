@@ -1983,4 +1983,46 @@ describe("cron trigger cadence", () => {
       ).toBe(true);
     },
   );
+
+  it("normalizes no-announce script notify tokens and structured results for completion alerts", async () => {
+    const runScriptJob = vi
+      .fn<NonNullable<CronServiceDeps["runScriptJob"]>>()
+      .mockResolvedValueOnce({ status: "ok", notify: "HEARTBEAT_OK" })
+      .mockResolvedValueOnce({
+        status: "ok",
+        result: { outcome: "done", summary: "Backup complete" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        result: { outcome: "no_change", summary: "No delta" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        deliverySuppressionReason: "silent",
+        result: { outcome: "done", summary: "Suppressed result" },
+      });
+    const h = await createHarness({ runScriptJob });
+    try {
+      await h.cron.start();
+      const job = await h.cron.add(
+        watcher({
+          name: "no-announce-script-alerts",
+          trigger: undefined,
+          delivery: { mode: "none" },
+          payload: { kind: "script", script: "return {};" },
+        }),
+      );
+      for (let i = 0; i < 4; i += 1) {
+        await h.cron.run(job.id, "force");
+      }
+      const finishedOutputs = h.events.flatMap((event, index) =>
+        event.action === "finished"
+          ? [h.eventContexts[index]?.completionNotification?.hasFinalOutput]
+          : [],
+      );
+      expect(finishedOutputs).toEqual([false, true, false, false]);
+    } finally {
+      h.cron.stop();
+    }
+  });
 });
