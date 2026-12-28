@@ -229,6 +229,21 @@ describe("sandbox fs bridge anchored ops", () => {
     statSpy.mockRestore();
   });
 
+  it("rejects an unsupported mounted entry at copy-source classification before buffered reads", async () => {
+    const stat = vi.spyOn(bridge, "stat").mockResolvedValue({ type: "other", size: 1, mtimeMs: 1 });
+    try {
+      await expect(
+        bridge.statCopySource!({
+          filePath: "alias-leaf.txt",
+          expectedPolicyPath: "/workspace/from.txt",
+        }),
+      ).rejects.toThrow("unsupported filesystem entry");
+      expect(stat.mock.calls[0]?.[0].expectedPolicyPath).toBeUndefined();
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
   it("rejects growth after opening the descriptor", async () => {
     const openRootFile = mockedOpenRootFile.getMockImplementation()!;
     mockedOpenRootFile.mockImplementationOnce(async (params) => {

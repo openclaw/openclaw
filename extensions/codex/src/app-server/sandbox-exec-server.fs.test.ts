@@ -377,6 +377,37 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readDirectory).not.toHaveBeenCalled();
   });
 
+  it("honors mounted source rejection before either copy data path", async () => {
+    const readFile = vi.fn(async () => Buffer.from("permitted target"));
+    const copyFile = vi.fn(async () => undefined);
+    const writeFile = vi.fn(async () => undefined);
+    const socket = await connect({
+      readFile,
+      copyFile,
+      writeFile,
+      stat: async () => ({ type: "other", size: 1, mtimeMs: 1 }),
+      statCopySource: async () => {
+        throw new Error("Cannot copy unsupported filesystem entry");
+      },
+      copySourceAdmission: {
+        resolvePolicyPaths: async () => ["/workspace/public/target"],
+        readDirectory: async () => [],
+      },
+    });
+    await expect(
+      copy(socket, "public/alias", "public/output", {
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      }),
+    ).rejects.toThrow("unsupported filesystem entry");
+    expect(readFile).not.toHaveBeenCalled();
+    expect(copyFile).not.toHaveBeenCalled();
+    expect(writeFile).not.toHaveBeenCalled();
+  });
+
   it("preserves the requested source entry kind for recursive copy", async () => {
     const mkdirp = vi.fn(async () => undefined);
     const readFile = vi.fn(async () => {

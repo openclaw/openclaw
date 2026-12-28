@@ -32,6 +32,7 @@ export function createSandboxContext(overrides: {
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
   resolveReadPolicyPath?: FsBridge["resolveReadPolicyPath"];
   stat?: FsBridge["stat"];
+  statCopySource?: FsBridge["statCopySource"];
   writeFile?: FsBridge["writeFile"];
 }): SandboxContext {
   return {
@@ -80,6 +81,7 @@ export function createSandboxContext(overrides: {
       rename: async () => undefined,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,
       resolveReadPolicyPath: overrides.resolveReadPolicyPath,
+      statCopySource: overrides.statCopySource,
       stat:
         overrides.stat ??
         (async ({ filePath }) => ({

@@ -77,10 +77,16 @@ export type RemoteShellSandboxHandle = {
   runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 };
 
+type MirrorListingRules = {
+  excludedNames: readonly string[];
+  trimNames: boolean;
+  preserveNames: readonly string[];
+};
+
 export function createRemoteShellSandboxFsBridge(params: {
   sandbox: SandboxFsBridgeContext;
   runtime: RemoteShellSandboxHandle;
-  mirrorListing?: boolean;
+  mirrorListing?: boolean | MirrorListingRules;
 }): SandboxFsBridge {
   return new RemoteShellSandboxFsBridge(params.sandbox, params.runtime, params.mirrorListing);
 }
@@ -99,7 +105,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   constructor(
     private readonly sandbox: SandboxFsBridgeContext,
     private readonly runtime: RemoteShellSandboxHandle,
-    private readonly mirrorListing = false,
+    private readonly mirrorListing: boolean | MirrorListingRules = false,
   ) {}
 
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath {
@@ -611,7 +617,9 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         mountRootPath,
         relativeParentPath,
         expectedPath,
-        ...(this.mirrorListing ? ["mirror"] : []),
+        ...(this.mirrorListing
+          ? ["mirror", JSON.stringify(this.mirrorListing === true ? {} : this.mirrorListing)]
+          : []),
       ],
       signal,
       allowFailure: true,

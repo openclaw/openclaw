@@ -37,10 +37,15 @@ def owned_stage(fd, name):
         os.close(child)
 
 def list_fd(fd):
+    rules = json.loads(sys.argv[5]) if sys.argv[4:5] == ["mirror"] else None
     entries = []
     for name in os.listdir(fd):
+        if rules is not None and name not in rules.get("preserveNames", []):
+            key = name.strip().lower() if rules.get("trimNames") else name.lower()
+            if key in rules.get("excludedNames", []):
+                continue
         entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if sys.argv[4:] == ["mirror"]:
+        if rules is not None:
             if stat.S_ISDIR(entry_stat.st_mode):
                 if owned_stage(fd, name):
                     continue

@@ -26,6 +26,7 @@ import type {
 import {
   isMirrorPublishedPath,
   listMirrorAdmittedDirectory,
+  mirrorExcludedNames,
   mirrorPublicationExcludes,
 } from "./mirror.js";
 import {
@@ -678,6 +679,23 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     return publishedRoot && !publishedRoot.hostBacked ? publishedRoot : undefined;
   }
 
+  publishedDirectoryRules(filePath: string) {
+    const { containerPath } = this.resolveTarget({ filePath });
+    const root = this.mirrorPublicationRootFor(containerPath);
+    const relative = root ? path.posix.relative(root.remote, containerPath) : "";
+    const preserveNames = this.mirrorPublishRoots().flatMap(({ remote }) => {
+      if (remote === containerPath || !isOpenShellRemotePathInside(containerPath, remote)) {
+        return [];
+      }
+      return path.posix.relative(containerPath, remote).split("/").slice(0, 1);
+    });
+    return {
+      excludedNames: mirrorExcludedNames(relative),
+      trimNames: relative === "",
+      preserveNames,
+    };
+  }
+
   async eligiblePublishedEntries<T extends { name: string }>(
     filePath: string,
     entries: T[],
@@ -691,9 +709,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       root.hostRoot,
       path.posix.relative(root.remote, containerPath),
     );
+    const { preserveNames } = this.publishedDirectoryRules(filePath);
     const visible: T[] = [];
     for (const entry of entries) {
-      if (!(await excluded(entry.name))) {
+      if (preserveNames.includes(entry.name) || !(await excluded(entry.name))) {
         visible.push(entry);
       }
     }

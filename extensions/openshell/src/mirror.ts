@@ -370,12 +370,12 @@ export type MirrorAdmittedDirectoryEntry = {
   isFile: boolean;
 };
 
+export function mirrorExcludedNames(relativeDir: string) {
+  return relativeDir ? NESTED_GIT_EXCLUDE_DIRS : DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS;
+}
+
 export function mirrorPublicationExcludes(hostRoot: string, relativeDir: string) {
-  return createExcludeMatcher(
-    hostRoot,
-    relativeDir,
-    relativeDir ? NESTED_GIT_EXCLUDE_DIRS : DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
-  );
+  return createExcludeMatcher(hostRoot, relativeDir, mirrorExcludedNames(relativeDir));
 }
 
 export async function listMirrorAdmittedDirectory(params: {

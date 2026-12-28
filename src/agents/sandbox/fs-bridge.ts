@@ -409,6 +409,22 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     });
   }
 
+  async statCopySource(
+    params: Parameters<SandboxFsBridge["stat"]>[0],
+  ): Promise<SandboxFsStat | null> {
+    const stat = await this.stat({
+      filePath: params.filePath,
+      cwd: params.cwd,
+      signal: params.signal,
+    });
+    if (stat?.type === "other") {
+      throw new Error(
+        `Cannot copy unsupported filesystem entry: ${this.resolveResolvedPath(params).containerPath}`,
+      );
+    }
+    return stat;
+  }
+
   async stat(params: Parameters<SandboxFsBridge["stat"]>[0]): Promise<SandboxFsStat | null> {
     const target = this.resolveResolvedPath(params);
     if (params.expectedPolicyPath !== undefined) {

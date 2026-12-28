@@ -548,6 +548,34 @@ describe("remote sandbox fs bridge", () => {
     },
   );
 
+  it.runIf(process.platform === "linux" && process.getuid?.() !== 0)(
+    "skips excluded guest directories before marker lookup while keeping eligible errors",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("listing/readme.txt", "ok");
+      const dir = fixture.at("listing");
+      const hooks = fixture.at("listing/hooks");
+      await fs.mkdir(hooks, { mode: 0 });
+      const list = (preserveNames: string[]) =>
+        createRemoteShellSandboxFsBridge({
+          sandbox: createSandbox({
+            workspaceDir: fixture.workspaceDir,
+            agentWorkspaceDir: fixture.workspaceDir,
+          }),
+          runtime: fixture.runtime,
+          mirrorListing: { excludedNames: ["hooks"], trimNames: true, preserveNames },
+        }).copySourceAdmission!.readDirectory({ filePath: "listing", expectedPolicyPath: dir });
+      try {
+        await expect(list([])).resolves.toEqual([
+          { name: "readme.txt", isDirectory: false, isFile: true },
+        ]);
+        await expect(list(["hooks"])).rejects.toThrow("not readable");
+      } finally {
+        await fs.chmod(hooks, 0o700);
+      }
+    },
+  );
+
   it.runIf(process.platform === "linux")(
     "checks mirror entry eligibility before decoding pinned guest names",
     async () => {

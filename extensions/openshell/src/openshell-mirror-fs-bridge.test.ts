@@ -535,6 +535,40 @@ it("omits workspace shadow paths from mirror copy sources and listings", async (
   ).rejects.toThrow("boundary checks failed");
 });
 
+it("preserves a planned agent root through excluded guest membership", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox/hooks/agent";
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    containerWorkdir: "/sandbox",
+    workspaceAccess: "rw",
+  });
+  await seedLocal("readme.txt");
+  await fs.mkdir(agentDir(), { recursive: true });
+  await fs.writeFile(path.join(agentDir(), "agent.txt"), "agent");
+  for (const [filePath, names, expected] of [
+    ["/sandbox", ["hooks", "git-hooks", "readme.txt"], ["hooks", "readme.txt"]],
+    ["/sandbox/hooks", ["agent"], ["agent"]],
+    ["/sandbox/hooks/agent", ["agent.txt", "hooks"], ["agent.txt"]],
+  ] as const) {
+    const eligible = await bridge.eligiblePublishedEntries(
+      filePath,
+      names.map((name) => ({ name })),
+    );
+    expect(eligible.map((e) => e.name)).toEqual(expected);
+    const paths = await bridge.copySourceAdmission.resolvePolicyPaths({
+      filePath,
+      recursive: true,
+    });
+    const listed = await bridge.copySourceAdmission.readDirectory({
+      filePath,
+      expectedPolicyPath: paths[0],
+      expectedPolicyPaths: paths,
+      publishedNames: new Set(eligible.map((e) => e.name)),
+    });
+    expect(listed.map((e) => e.name)).toEqual(expected);
+  }
+});
+
 it("lists only published children beneath an excluded mirror parent", async () => {
   backend.remoteAgentWorkspaceDir = "/sandbox/hooks/agent";
   bridge = createBridge({
