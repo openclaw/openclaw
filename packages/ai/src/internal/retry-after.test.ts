@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { withoutRejectedInput } from "../utils/provider-failure.js";
 import {
   parseGoogleRetryDelaySeconds as googleDelay,
   parseRetryAfterErrorSeconds as errorSeconds,
@@ -124,6 +125,19 @@ describe("provider error retry authority", () => {
     for (const invalid of ["6 attempts", "a moment", "-1s", ""]) {
       expect(textSeconds(invalid)).toBeUndefined();
     }
+  });
+
+  it("keeps a header and genuine RetryInfo when rejected data contains a delay", () => {
+    const body = { error: "validation failed", received: { retryDelay: "75s" } };
+    const headers = { "retry-after": "2" };
+    const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];
+    for (const field of ["message", "body", "errorBody"]) {
+      const seconds = (text: string) =>
+        providerSeconds({ headers, [field]: text }, EXAMPLE_TIMESTAMP, withoutRejectedInput);
+      expect(seconds("429 " + JSON.stringify(body))).toBe(2);
+      expect(seconds(JSON.stringify({ ...body, details }))).toBe(12);
+    }
+    expect(googleDelay(JSON.stringify({ error: "upstream", received: body.received }))).toBe(75);
   });
 
   it("reads RetryInfo in any key order without invoking getters", () => {

@@ -4,6 +4,7 @@ import { APIError } from "openai/core/error";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
+import { maskToken } from "../logging/redact-mask.js";
 import {
   captureApiRejection,
   formatRawAssistantErrorForUi,
@@ -657,9 +658,21 @@ describe("formatAssistantErrorText", () => {
         });
         const signal = buildAssistantFailoverSignal(assistant);
         expect(signal.details?.every((text) => text.length <= 1000)).toBe(true);
-        expect(classifyAssistantFailoverReason(assistant, { providerOwner })).toBe(
-          suffix ? "rate_limit" : "format",
-        );
+        const seen: string[] = [];
+        const reason = classifyAssistantFailoverReason(assistant, {
+          providerOwner: {
+            ...providerOwner,
+            classifyFailoverReason(context) {
+              seen.push(context.errorMessage);
+              return providerOwner.classifyFailoverReason?.(context);
+            },
+          },
+        });
+        expect(reason).toBe(suffix ? "rate_limit" : "format");
+        expect(
+          seen.some((text) => text.includes("Invalid value for mode: (omitted)" + suffix)),
+        ).toBe(true);
+        expect(seen.every((text) => !text.includes("too many concurrent requests"))).toBe(true);
         if (!suffix) {
           expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
         }
@@ -680,22 +693,66 @@ describe("formatAssistantErrorText", () => {
     expect(shouldRetryFailoverSignal({ signal: unrelated, classification: null })).toBe(true);
   });
 
-  it("retains a proxy outage when the last attempt has a status and no details", () => {
-    const summary = 'Invalid value for mode: "too many requests"';
-    const error = {
-      type: "invalid_request_error",
-      message: summary,
-      attempts: [{ status: 400 }, { status: 503 }],
-    };
-    const signal = {
-      status: 503,
-      errorType: error.type,
-      message: "503 " + JSON.stringify({ error }),
-    };
-    const classification = classifyFailoverSignalCore(signal);
-    expect(classification).toMatchObject({ reason: "server_error" });
-    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
-  });
+  it.each([
+    [503, {}, {}, "server_error"],
+    [502, {}, {}, "server_error"],
+    [503, { code: "unknown_parameter" }, {}, "format"],
+    [503, {}, { code: "unknown_parameter" }, "format"],
+    [502, {}, { details: { code: "unknown_parameter" } }, "format"],
+    [502, {}, { code: maskToken("unknown_parameter") }, "format"],
+    [503, {}, { code: maskToken("OPENAI_ACCESS_PROGRAM_UNAVAILABLE") }, "format"],
+    [502, {}, { code: "upstream_error" }, "server_error"],
+  ] as const)(
+    "respects explicit validation under HTTP %i with wrapper %j and final attempt %j",
+    (status, wrapper, selected, reason) => {
+      const error = {
+        type: "invalid_request_error",
+        message: 'Invalid value for mode: "too many requests"',
+        ...wrapper,
+        attempts: [{ status: 400 }, { status: 503, ...selected }],
+      };
+      const signal = {
+        status,
+        errorType: error.type,
+        message: status + " " + JSON.stringify({ error }),
+      };
+      const classification = classifyFailoverSignalCore(signal);
+      expect(classification).toMatchObject({ reason });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "server_error");
+      if (reason === "server_error") {
+        expect(classifyFailoverSignalCore({ ...signal, code: "unknown_parameter" })).toMatchObject({
+          reason: "format",
+        });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "retains independent RetryInfo (%s) beside a rejected delay",
+    (withInfo) => {
+      const body = {
+        error: "validation failed",
+        received: { retryDelay: "75s" },
+        ...(withInfo && {
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }],
+        }),
+      };
+      const error = new APIError(429, body, undefined, new Headers({ "retry-after": "2" }));
+      const expected = withInfo ? 12000 : 2000;
+      for (const failure of [
+        projectProviderError(error),
+        {
+          errorMessage: "429 Too many requests",
+          retryAfterMs: 2000,
+          errorBody: JSON.stringify(body),
+        },
+      ]) {
+        const assistant = makeAssistantMessageFixture(failure);
+        expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(expected);
+        expect(assistant.errorBody).toContain("75s");
+      }
+    },
+  );
 
   it.each([
     ["", 2000],

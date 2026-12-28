@@ -1,5 +1,6 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { withoutRejectedInput } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
 import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
@@ -13,7 +14,7 @@ import {
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
-import { extractFailoverSignalDetails, withoutRejectedInput } from "../failover/signal-details.js";
+import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,

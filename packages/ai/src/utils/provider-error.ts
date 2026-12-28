@@ -14,6 +14,7 @@ import {
   rejectionStatus,
   replayedProviderFailure,
   rememberProviderFailure,
+  withoutRejectedInput,
 } from "./provider-failure.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
@@ -250,7 +251,11 @@ export function projectProviderError(
     if (replay) {
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
-    const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
+    const retryAfterSeconds = resolveProviderErrorRetrySeconds(
+      error,
+      Date.now(),
+      withoutRejectedInput,
+    );
     let localSnapshot = projectDiagnosticValue(error);
     let localServiceFailure = false;
     for (

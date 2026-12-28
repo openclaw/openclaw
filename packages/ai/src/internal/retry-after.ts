@@ -312,10 +312,21 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
-export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined {
+type FilterRetryText = (text: string) => string;
+
+export function parseGoogleRetryDelaySeconds(
+  value: unknown,
+  filterText?: FilterRetryText,
+): number | undefined {
   try {
+    const delay = (candidate: unknown) =>
+      googleStatusRetryDelaySeconds(
+        filterText && typeof candidate === "string" && candidate.includes('"retryDelay"')
+          ? filterText(candidate)
+          : candidate,
+      );
     if (typeof value === "string") {
-      return googleRetryDelayTextSeconds(value);
+      return delay(value);
     }
     const response = ownDataValue(value, "response");
     const candidates = [
@@ -329,10 +340,8 @@ export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined
     ];
     return maxDefined(
       ...candidates.flatMap((candidate) => [
-        googleStatusRetryDelaySeconds(candidate),
-        typeof candidate === "string"
-          ? undefined
-          : googleStatusRetryDelaySeconds(ownDataValue(candidate, "error")),
+        delay(candidate),
+        typeof candidate === "string" ? undefined : delay(ownDataValue(candidate, "error")),
       ]),
     );
   } catch {
@@ -343,12 +352,13 @@ export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined
 export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
+  filterText?: FilterRetryText,
 ): number | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
-      parseGoogleRetryDelaySeconds(error),
+      parseGoogleRetryDelaySeconds(error, filterText),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
       return explicitSeconds;

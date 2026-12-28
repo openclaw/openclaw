@@ -5,6 +5,7 @@ import {
   parseRetryAfterTextSeconds,
 } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { withoutRejectedInput } from "../../../packages/ai/src/utils/provider-failure.js";
 import {
   formatZonedTimestamp,
   resolveReportedTimeZone,
@@ -26,7 +27,7 @@ import {
   isTooManyConcurrentRequestsErrorMessage,
   MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
-import { classificationSignal, withoutRejectedInput } from "./signal-details.js";
+import { classificationSignal } from "./signal-details.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
@@ -194,7 +195,7 @@ export function resolveRetryAfterMs(
     maxDefined(
       headers?.explicitSeconds,
       retryTextSeconds(message, nowMs),
-      parseGoogleRetryDelaySeconds(errorBody),
+      parseGoogleRetryDelaySeconds(errorBody, withoutRejectedInput),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }

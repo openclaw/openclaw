@@ -5,6 +5,7 @@ import {
   normalizeOptionalLowercaseString,
 } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
+import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
 import {
   extractLeadingHttpStatus,
@@ -255,6 +256,34 @@ function hasIndependentTransientMessage(
   );
 }
 
+function selectedProxyServerStatus(signal: FailoverSignal): number | undefined {
+  for (const text of [signal.message, ...(signal.details ?? [])]) {
+    const selected = parseApiErrorInfo(text, "rejection");
+    if (selected?.upstreamStatus === undefined) {
+      continue;
+    }
+    const labels = [
+      signal.code,
+      parseApiErrorInfo(text)?.code,
+      selected.code,
+      ...(selected.additionalLabels ?? []),
+    ];
+    if (
+      selected.upstreamStatus < 500 ||
+      labels.some(
+        (label) =>
+          label !== undefined &&
+          (readTransportDiagnosticLabel(label) === undefined ||
+            classifyFailoverReasonFromCode(label) === "format"),
+      )
+    ) {
+      return undefined;
+    }
+    return selected.upstreamStatus;
+  }
+  return undefined;
+}
+
 export function classifyFailoverSignalCore(
   input: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
@@ -384,23 +413,21 @@ export function classifyFailoverSignalCore(
   if (codeReason === "auth_permanent") {
     return toReasonClassification(codeReason);
   }
-  // A bare final proxy status can confirm a real server failure even when
-  // the wrapper still labels its rejected input as a format error.
-  const confirmedOutage =
+  const proxyStatus =
     rejectedInput &&
     !providerPluginReason &&
+    codeReason !== "format" &&
     effectiveMessageClassification?.kind === "reason" &&
     effectiveMessageClassification.reason === "format" &&
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
-    inferredStatus < 600 &&
-    [signal.message, ...(signal.details ?? [])].some(
-      (text) => parseApiErrorInfo(text, "rejection")?.upstreamStatus === inferredStatus,
-    );
+    inferredStatus < 600
+      ? selectedProxyServerStatus(signal)
+      : undefined;
   const statusClassification = classifyFailoverClassificationFromHttpStatus(
-    inferredStatus,
+    proxyStatus ?? inferredStatus,
     signal.message,
-    confirmedOutage ? null : effectiveMessageClassification,
+    proxyStatus === undefined ? effectiveMessageClassification : null,
     signal.status,
     signal.provider,
     {
@@ -435,8 +462,6 @@ export function classifyFailoverSignalCore(
       return { ...classification, sameModelRetry: false };
     }
   }
-  // A confirmed rejection without an HTTP status still explains an empty
-  // assistant turn. Treating it as unknown would resubmit the same input.
   return classification ?? (rejectedInput ? toReasonClassification("format") : null);
 }
 export function isCloudCodeAssistFormatError(raw: string): boolean {
