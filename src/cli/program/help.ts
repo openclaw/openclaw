@@ -1,9 +1,8 @@
-import { type Command, InvalidArgumentError } from "commander";
+import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveCommitHash } from "../../infra/git-commit.js";
 import { formatConsoleDiagnosticBlock } from "../../logging/json-console-line.js";
-import { ALLOWED_LOG_LEVELS, tryParseLogLevel } from "../../logging/levels.js";
 import { ExitError } from "../../runtime.js";
 import { escapeRegExp } from "../../utils.js";
 import { isRootVersionInvocation } from "../argv.js";
@@ -16,10 +15,10 @@ import {
 } from "./commander-parse-facts.js";
 import { getCoreCliCommandDescriptors } from "./core-command-descriptors.js";
 import { formatCliParseErrorOutput } from "./error-output.js";
+import { configureRootCliOptions } from "./shared-cli-options.js";
 import { getSubCliCommandMetadata } from "./subcli-command-metadata.js";
 
 const CLI_NAME_PATTERN = escapeRegExp(CLI_NAME);
-const CLI_LOG_LEVEL_VALUES = ALLOWED_LOG_LEVELS.join("|");
 const ROOT_COMMANDS_WITH_SUBCOMMANDS = new Set([
   ...getCoreCliCommandDescriptors()
     .filter((descriptor) => descriptor.hasSubcommands)
@@ -79,36 +78,8 @@ export function configureProgramHelp(
     ...(options?.commandsWithSubcommands ?? []),
   ]);
 
-  program
-    .name(CLI_NAME)
-    .description("")
-    .version(ctx.programVersion)
-    .option(
-      "--container <name>",
-      "Run the CLI inside a running Podman/Docker container named <name> (default: env OPENCLAW_CONTAINER)",
-    )
-    .option(
-      "--dev",
-      "Dev profile: isolate state under ~/.openclaw-dev, default gateway port 19001, and shift derived ports (browser/canvas)",
-    )
-    .option(
-      "--profile <name>",
-      "Use a named profile (isolates OPENCLAW_STATE_DIR/OPENCLAW_CONFIG_PATH under ~/.openclaw-<name>)",
-    )
-    .option(
-      "--log-level <level>",
-      `Global log level override for file + console (${CLI_LOG_LEVEL_VALUES})`,
-      (value) => {
-        const parsed = tryParseLogLevel(value);
-        if (!parsed) {
-          throw new InvalidArgumentError(`Invalid --log-level (use ${CLI_LOG_LEVEL_VALUES})`);
-        }
-        return parsed;
-      },
-    );
-
-  program.option("--no-color", "Disable ANSI colors", false);
-  program.helpOption("-h, --help", "Display help for command");
+  program.name(CLI_NAME).description("").version(ctx.programVersion);
+  configureRootCliOptions(program);
   program.helpCommand("help [command]", "Display help for command");
 
   program.configureHelp({

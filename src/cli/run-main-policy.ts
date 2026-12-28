@@ -5,21 +5,15 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { Command, InvalidArgumentError } from "commander";
+import { Command } from "commander";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  consumeKnownOptionToken,
-  consumeRootCommandOptionToken,
-  FLAG_TERMINATOR,
-  getCommandPositionalsWithRootOptions,
-} from "../infra/cli-root-options.js";
+import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
-import { ALLOWED_LOG_LEVELS, tryParseLogLevel } from "../logging/levels.js";
 import type {
   resolveManifestCommandAliasOwner,
   resolveManifestCliCommandSurfaceOwner,
@@ -41,8 +35,14 @@ import {
   consumeGatewayFastPathRootOptionToken,
   consumeGatewayRunOptionToken,
 } from "./gateway-run-argv.js";
-import { MODELS_PARENT_BOOLEAN_FLAGS, MODELS_PARENT_VALUE_FLAGS } from "./parent-command-path.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
+import {
+  configureModelsAuthListOptions,
+  configureModelsAuthParentOptions,
+  configureModelsParentOptions,
+  configureRootCliOptions,
+  hasInheritedModelsJsonOutput,
+} from "./program/shared-cli-options.js";
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import { normalizeRootNoColorArgvForProgram, resolveRootOptionRole } from "./run-main-options.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
@@ -202,87 +202,20 @@ function createModelsAuthListAdmissionProgram(): {
   models: Command;
   list: Command;
 } {
-  const program = new Command();
-  program
+  const program = new Command()
     .name("openclaw")
     .enablePositionalOptions()
     .exitOverride()
-    .configureOutput({ writeOut: () => undefined, writeErr: () => undefined })
-    .option("--container <name>", "")
-    .option("--dev", "", false)
-    .option("--profile <name>", "")
-    .option("--log-level <level>", "", (value) => {
-      const parsed = tryParseLogLevel(value);
-      if (!parsed) {
-        throw new InvalidArgumentError(`Invalid --log-level (use ${ALLOWED_LOG_LEVELS.join("|")})`);
-      }
-      return parsed;
-    })
-    .option("--no-color", "", false)
-    .helpOption("-h, --help", "Display help for command");
-  const models = program
-    .command("models")
-    .option("--json", "", false)
-    .option("--status-json", "", false)
-    .option("--status-plain", "", false)
-    .option("--agent <id>", "");
-  const auth = models.command("auth").option("--agent <id>", "");
-  const list = auth
-    .command("list")
-    .option("--provider <id>", "")
-    .option("--agent <id>", "")
-    .option("--json", "", false);
+    .configureOutput({ writeOut: () => undefined, writeErr: () => undefined });
+  configureRootCliOptions(program);
+  const models = configureModelsParentOptions(program.command("models"));
+  const auth = configureModelsAuthParentOptions(models.command("auth"));
+  const list = configureModelsAuthListOptions(auth.command("list"));
   return { program, models, list };
-}
-
-function getModelsAuthListCommandPath(args: readonly string[]): string[] {
-  const booleanFlags = new Set(MODELS_PARENT_BOOLEAN_FLAGS);
-  const valueFlags = new Set(MODELS_PARENT_VALUE_FLAGS);
-  const path: string[] = [];
-  let literal = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === undefined) {
-      break;
-    }
-    if (!literal && arg === FLAG_TERMINATOR) {
-      if (path.length > 0) {
-        break;
-      }
-      literal = true;
-      continue;
-    }
-    const rootConsumed = literal ? 0 : consumeRootCommandOptionToken(args, index);
-    if (rootConsumed > 0) {
-      index += rootConsumed - 1;
-      continue;
-    }
-    if (!literal && arg.startsWith("-")) {
-      const consumed = consumeKnownOptionToken(
-        args,
-        index,
-        booleanFlags,
-        valueFlags,
-        "command-path",
-      );
-      if (consumed > 0) {
-        index += consumed - 1;
-      }
-      continue;
-    }
-    path.push(arg);
-    if (path.length === 3) {
-      break;
-    }
-  }
-  return path;
 }
 
 export function resolveBlankModelsAuthListProvider(argv: string[]): { json: boolean } | null {
   const rewritten = rewriteUpdateFlagArgv(argv);
-  if (getModelsAuthListCommandPath(rewritten.slice(2)).join("/") !== "models/auth/list") {
-    return null;
-  }
   const { program, models, list } = createModelsAuthListAdmissionProgram();
   const parseArgv = normalizeRootLogLevelArgv(
     normalizeRootNoColorArgvForProgram(rewritten, program),
@@ -298,7 +231,7 @@ export function resolveBlankModelsAuthListProvider(argv: string[]): { json: bool
   }
   const leafOpts = list.opts<{ provider?: string; json?: boolean }>();
   if (leafOpts.provider !== undefined && !leafOpts.provider.trim()) {
-    return { json: Boolean(leafOpts.json || models.opts<{ json?: boolean }>().json) };
+    return { json: hasInheritedModelsJsonOutput(models, leafOpts) };
   }
   return null;
 }
