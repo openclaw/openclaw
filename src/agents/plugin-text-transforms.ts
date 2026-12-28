@@ -290,7 +290,10 @@ function transformAssistantEventText(
     }
     const prefix = length !== undefined ? { length, liveRange } : undefined;
     const source = next.delta;
-    const initial = liveRange ? copyReplacementState(replacements) : undefined;
+    const initial =
+      length !== undefined && length < source.length
+        ? copyReplacementState(replacements)
+        : undefined;
     const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
     next.delta = rewritten;
     if (prefix) {

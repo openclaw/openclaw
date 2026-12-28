@@ -221,6 +221,7 @@ export async function processCompletionsStream(
   let finishReason: string | undefined;
   let terminalAt: number | undefined;
   let sawNativeToolCallDelta = false;
+  const nativeToolAcceptance = { confirmed: false };
   let chunkPushedEvent = false;
   let bufferedOutput = false;
   const replayBufferedOutput = (emit: () => void) => {
@@ -238,7 +239,9 @@ export async function processCompletionsStream(
       event.buffered = true;
     }
     const outgoing = detachPartialSnapshot(event);
-    if (recoveredAt !== undefined) {
+    if (outgoing.type === "toolcall_delta" && recoveredAt === undefined) {
+      recordAssistantEventSnapshot(outgoing, undefined, true, nativeToolAcceptance);
+    } else if (recoveredAt !== undefined) {
       const preview = event.type === "toolcall_delta";
       recordAssistantEventSnapshot(outgoing, recoveredAt, preview, preview ? "tool" : undefined);
     }
@@ -730,6 +733,10 @@ export async function processCompletionsStream(
     allowSilentToolCallPromotion:
       finishReason === "stop" || (sawNativeToolCallDelta && doneAt !== undefined),
     onConfirmedToolCall(block, contentIndex) {
+      const recoveredAt = recoveredToolCallBlocks.get(block);
+      if (recoveredAt === undefined) {
+        nativeToolAcceptance.confirmed = true;
+      }
       if (directMode) {
         return;
       }
@@ -740,7 +747,7 @@ export async function processCompletionsStream(
           toolCall: block,
           partial: output,
         },
-        recoveredToolCallBlocks.get(block),
+        recoveredAt,
       );
     },
   });

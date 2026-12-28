@@ -1091,9 +1091,26 @@ it.each(
   });
 });
 
-it.each(["before", "same", "after", "retained", "length"] as const)(
-  "settles recovered argument timing with native precedence: %s",
-  async (order) => {
+it.each([
+  { order: "before", first: 40 },
+  { order: "same", first: 60 },
+  { order: "after", first: 80 },
+  { order: "retained", finish: "stop", bound: 60 },
+  { order: "length", stop: "length" },
+  { order: "native", first: 60 },
+  { order: "native promoted", finish: "stop", first: 60 },
+  { order: "native truncated", stop: "length" },
+  { order: "native replay", buffered: true, bound: 60 },
+  { order: "native replay truncated", buffered: true, stop: "length" },
+  { order: "native after text", stop: "length", first: 40 },
+  { order: "native before text", stop: "stop", bound: 100 },
+  { order: "native with text", first: 60 },
+] as const)(
+  "settles Completions argument timing against the accepted reply: $order",
+  async (row) => {
+    const { order, stop = "toolUse", finish = stop === "toolUse" ? "tool_calls" : stop } = row;
+    const nativeOnly = order.startsWith("native");
+    const text = { content: "Answer" };
     const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -1101,21 +1118,20 @@ it.each(["before", "same", "after", "retained", "length"] as const)(
       '<|DSML|tool_calls><|DSML|invoke name="read">{"path":"recovered.md"}</|DSML|invoke></|DSML|tool_calls>';
     const native = makeCompletionsToolDelta("call_native", "read", '{"path":"native.md"}');
     async function* wire() {
-      if (order === "before") {
+      if (order === "before" || order === "native after text") {
         now = start + 40;
-        yield makeCompletionsChunk(native);
+        yield makeCompletionsChunk(order === "before" ? native : text);
       }
       now = start + 60;
-      yield makeCompletionsChunk(order === "same" ? { content, ...native } : { content });
-      if (order === "after") {
+      yield makeCompletionsChunk(
+        nativeOnly ? native : order === "same" ? { content, ...native } : { content },
+      );
+      if (order === "after" || order === "native before text" || order === "native with text") {
         now = start + 80;
-        yield makeCompletionsChunk(native);
+        yield makeCompletionsChunk(order === "after" ? native : text);
       }
       now = start + 100;
-      yield makeCompletionsChunk(
-        {},
-        order === "length" ? "length" : order === "retained" ? "stop" : "tool_calls",
-      );
+      yield makeCompletionsChunk({}, finish);
     }
     const source = createAssistantMessageEventStream();
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
@@ -1123,11 +1139,9 @@ it.each(["before", "same", "after", "retained", "length"] as const)(
         const message = createAssistantOutput(openRouterModel);
         const at = await processCompletionsStream(wire(), message, openRouterModel, source, {
           mode: "managed",
+          bufferedChunkCount: "buffered" in row ? 1 : 0,
         });
-        source.push(
-          { type: "done", reason: order === "length" ? "length" : "toolUse", message },
-          at,
-        );
+        source.push({ type: "done", reason: stop, message }, at);
         source.end(message);
         return source;
       },
@@ -1153,7 +1167,7 @@ it.each(["before", "same", "after", "retained", "length"] as const)(
     }
     const result = await stream.result();
     const expected =
-      order === "length"
+      stop !== "toolUse"
         ? []
         : [
             {
@@ -1163,20 +1177,33 @@ it.each(["before", "same", "after", "retained", "length"] as const)(
             },
           ];
     expect(accepted).toMatchObject(expected);
-    expect(result.content).toMatchObject(expected);
-    expect(result.stopReason).toBe(order === "length" ? "length" : "toolUse");
+    expect(result.content).toMatchObject([
+      ...expected,
+      ...(order.endsWith(" text") ? [{ type: "text", text: text.content }] : []),
+    ]);
+    expect(result.stopReason).toBe(stop);
+    if (nativeOnly) {
+      expect(previews).toEqual("buffered" in row ? ['{"path":"native.md"}'] : []);
+    }
     if (order === "after" || order === "retained") {
       expect(previews).toEqual(['{"path":"recovered.md"}']);
     }
-    const first =
-      order === "before" ? 40 : order === "same" ? 60 : order === "after" ? 80 : undefined;
+    const first = "first" in row ? row.first : undefined;
     expect(await exportedTiming()).toEqual({
-      bound: order === "retained" ? 60 : undefined,
+      bound: "bound" in row ? row.bound : undefined,
       first,
       generation: first === undefined ? undefined : 100 - first,
     });
   },
 );
+
+const liveRewrites = [
+  { prefix: "live negative lookahead", from: /A(?!B)/, to: "", expected: "AB", exact: false },
+  { prefix: "live end anchor", from: /A$/, to: "", expected: "AB", exact: false },
+  { prefix: "live positive lookahead", from: /A(?=B)/, to: "X", expected: "XB", exact: false },
+  { prefix: "live standalone", from: /A(?!C)/, to: "X", expected: "XB", exact: true },
+  { prefix: "live leading character", from: /A(?!B)/, to: "", expected: "hAB", exact: true },
+] as const;
 
 const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
   (
@@ -1196,11 +1223,13 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
       "context sticky",
       "context sticky lookahead",
       "context lookbehind",
+      ...liveRewrites.map(({ prefix }) => prefix),
     ] as const
   )
     .filter(
       (prefix) =>
-        schedule === "queued" || (!prefix.endsWith("both") && !prefix.startsWith("context")),
+        schedule === "queued" ||
+        (!prefix.endsWith("both") && !prefix.startsWith("context") && !prefix.startsWith("live ")),
     )
     .flatMap((prefix) =>
       (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
@@ -1227,8 +1256,9 @@ it.each(replaySchedules)(
     };
     const hiddenLive =
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
+    const live = liveRewrites.find((rule) => rule.prefix === prefix);
     const context = prefix.startsWith("context");
-    const leading = prefix === "context leading character";
+    const leading = prefix.endsWith("leading character");
     const output = [
       { from: "DRAFTy", to: "" },
       ...(context
@@ -1264,7 +1294,10 @@ it.each(replaySchedules)(
         : []),
     ];
     const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: produce, output }),
+      wrapStreamFnTextTransforms({
+        streamFn: produce,
+        output: live ? [{ from: live.from, to: live.to }] : output,
+      }),
       {
         runId: "replay",
         provider: model.provider,
@@ -1296,26 +1329,31 @@ it.each(replaySchedules)(
       content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
     });
     const prior = item("prior", "DRAFTy");
+    const index = live ? 0 : 1;
     const final = item(
       "next",
-      context
-        ? leading
-          ? "DRAFTxhAB"
-          : "DRAFTxAB"
+      context || live
+        ? (live ? "" : "DRAFTx") + (leading ? "hAB" : "AB")
         : prefix === "replaced" || hiddenLive
           ? "Ready"
           : "DRAFTxReady",
     );
     async function* wire() {
       now = start + 20;
-      yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
-      yield { type: "response.output_item.done", output_index: 0, item: prior };
-      yield { type: "response.output_item.added", output_index: 1, item: item("next", "") };
+      if (!live) {
+        yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
+        yield { type: "response.output_item.done", output_index: 0, item: prior };
+      }
+      yield { type: "response.output_item.added", output_index: index, item: item("next", "") };
       for (const [at, delta] of [
-        [40, "DRAFT"],
-        [50, "x"],
-        ...Array.from(hiddenLive, (char, index) => [60 + index * 5, char] as const),
-        ...(context
+        ...(live
+          ? []
+          : ([
+              [40, "DRAFT"],
+              [50, "x"],
+            ] as const)),
+        ...Array.from(hiddenLive, (char, offset) => [60 + offset * 5, char] as const),
+        ...(context || live
           ? ([
               [60, leading ? "hA" : "A"],
               [70, "B"],
@@ -1325,7 +1363,7 @@ it.each(replaySchedules)(
         now = start + at;
         yield {
           type: "response.output_text.delta",
-          output_index: 1,
+          output_index: index,
           content_index: 0,
           item_id: "next",
           delta,
@@ -1336,12 +1374,12 @@ it.each(replaySchedules)(
       }
       if (boundary === "item") {
         now = start + 90;
-        yield { type: "response.output_item.done", output_index: 1, item: final };
+        yield { type: "response.output_item.done", output_index: index, item: final };
       }
       now = start + 100;
       yield {
         type: "response.completed",
-        response: { id: "resp", status: "completed", output: [prior, final] },
+        response: { id: "resp", status: "completed", output: live ? [final] : [prior, final] },
       };
     }
     const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
@@ -1352,6 +1390,18 @@ it.each(replaySchedules)(
     source.push({ type: "done", reason: "stop", message }, terminalAt);
     source.end(message);
     while (await readThroughDelta()) {}
+    if (live) {
+      expect(seen).toEqual([live.expected]);
+      expect((await stream.result()).content).toMatchObject([
+        { type: "text", text: live.expected },
+      ]);
+      expect(await exportedTiming()).toEqual(
+        live.exact
+          ? { first: 60, generation: 40, bound: undefined }
+          : { first: undefined, generation: undefined, bound: 70 },
+      );
+      return;
+    }
     const combined = context
       ? leading
         ? "hX"

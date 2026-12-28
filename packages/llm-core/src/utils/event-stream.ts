@@ -41,7 +41,7 @@ type AssistantEventTiming = {
   snapshotsSeen?: number;
   trailingSnapshotAt?: number;
   provisional?: true;
-  pendingOutput?: "text" | "tool";
+  pendingOutput?: "text" | "tool" | { confirmed: boolean };
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 
@@ -141,13 +141,10 @@ export function updateAssistantTextPrefix(
     }
     return;
   }
-  if (times.firstTextLength === length) {
-    return;
-  }
-  if (length === 0) {
+  if (length === 0 || (confirmsLive && !confirmsLive(times.firstTextLength, 0))) {
     markBuffered(event);
     assistantEventTimes.set(event, replayTiming(times));
-  } else {
+  } else if (times.firstTextLength !== length) {
     assistantEventTimes.set(event, { ...times, firstTextLength: length });
   }
 }
