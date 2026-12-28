@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
-import type { ConfigValidationIssue } from "./types.js";
+import type { ConfigValidationIssue, LegacyConfigIssue } from "./types.js";
 
 type ConfigIssueLineInput = {
   path?: string | null;
@@ -10,6 +10,12 @@ type ConfigIssueLineInput = {
   line?: number;
   sourceFile?: string;
 };
+
+const legacyDisplayMessages = new WeakMap<ConfigIssueLineInput, string>();
+
+export function setLegacyIssueDisplayMessage(issue: LegacyConfigIssue, message: string): void {
+  legacyDisplayMessages.set(issue, message);
+}
 
 type ConfigIssueFormatOptions = {
   normalizeRoot?: boolean;
@@ -72,7 +78,7 @@ export function formatConfigIssueLine(
         ? issuePath
         : "",
   );
-  const message = sanitizeTerminalText(issue.message);
+  const message = sanitizeTerminalText(legacyDisplayMessages.get(issue) ?? issue.message);
   return `${prefix}${locationPrefix}${path}: ${message}`;
 }
 

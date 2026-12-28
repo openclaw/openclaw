@@ -3,6 +3,7 @@ import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { parseConfigPath } from "./config-paths.js";
 import { readConfigFileSnapshot } from "./config.js";
+import { formatConfigIssueLines } from "./issue-format.js";
 import { findLegacyConfigIssues } from "./legacy.js";
 import { buildWebSearchProviderConfig, withTempHome, writeOpenClawConfig } from "./test-helpers.js";
 import { validateConfigObject, validateConfigObjectRaw } from "./validation.js";
@@ -51,9 +52,10 @@ it("scopes built-in legacy advice without rewriting plugin messages", () => {
     const message = 'Plugin guidance: run "openclaw doctor --fix".';
     const raw = { memorySearch: { enabled: true } };
     const issues = findLegacyConfigIssues(raw, raw, [{ path: ["memorySearch"], message }]);
-    expect(issues.map((issue) => issue.message)).toEqual([
+    expect(issues[0]?.message).toContain('Run "openclaw doctor --fix"');
+    expect(formatConfigIssueLines(issues)).toEqual([
       expect.stringContaining('Run "openclaw --profile default doctor --fix"'),
-      message,
+      `- memorySearch: ${message}`,
     ]);
   } finally {
     vi.unstubAllEnvs();

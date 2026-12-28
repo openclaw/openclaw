@@ -128,6 +128,26 @@ describe("automatic config repair", () => {
     },
   );
 
+  it("keeps unrelated startup repairs admissible on a named profile without implicit-era evidence", async () => {
+    await withOpenClawTestState({ label: "named-utility-repair" }, async (state) => {
+      await withEnvAsync(
+        { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+        async () => {
+          const snapshot = invalidSnapshot({
+            meta: { lastTouchedVersion: "2026.12.21" },
+            agents: { defaults: { utilityModel: "local-fixture/local" } },
+            plugins: { deny: ["skill-workshop"] },
+          });
+          snapshot.path = state.configPath;
+          const plan = await planAutomaticConfigRepair(snapshot, undefined, process.env, {});
+          expect(plan?.snapshot.valid).toBe(true);
+          expect(plan?.config.plugins?.deny ?? []).not.toContain("skill-workshop");
+          expect(plan?.config.agents?.defaults?.model).toBeUndefined();
+        },
+      );
+    });
+  });
+
   it("doctor --fix preserves an unstamped config's implicit primary without prior state", async () => {
     await withOpenClawTestState({ label: "doctor-unstamped-primary" }, async (state) => {
       await state.writeConfig(
