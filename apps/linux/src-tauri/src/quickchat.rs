@@ -99,6 +99,7 @@ pub(crate) struct QuickChatShortcutPreference {
 #[derive(Clone)]
 pub struct QuickChatState {
     selected_agent_id: Arc<Mutex<Option<String>>>,
+    selected_agent_generation: Arc<Mutex<Option<GatewayGeneration>>>,
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
@@ -113,6 +114,7 @@ impl QuickChatState {
             .expect("the built-in Quick Chat shortcut must be valid");
         Self {
             selected_agent_id: Arc::new(Mutex::new(None)),
+            selected_agent_generation: Arc::new(Mutex::new(None)),
             active_shortcut: Arc::new(Mutex::new(ActiveShortcut {
                 accelerator: QUICKCHAT_SHORTCUT.to_string(),
                 shortcut,
@@ -476,6 +478,14 @@ impl QuickChatState {
                 .selected_agent_id
                 .lock()
                 .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
+            let mut selection_generation = self
+                .selected_agent_generation
+                .lock()
+                .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
+            if selection.is_some() && *selection_generation != Some(generation) {
+                *selection = None;
+            }
+            *selection_generation = Some(generation);
             if selection
                 .as_ref()
                 .is_some_and(|selected| !agents.iter().any(|agent| agent.id == selected.as_str()))
@@ -523,6 +533,10 @@ impl QuickChatState {
                 .selected_agent_id
                 .lock()
                 .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
+            let mut selection_generation = self
+                .selected_agent_generation
+                .lock()
+                .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?;
             let mut retry = self
                 .retry_identity
                 .lock()
@@ -540,6 +554,7 @@ impl QuickChatState {
             } else {
                 Some(selected.id.clone())
             };
+            *selection_generation = Some(generation);
             Ok(())
         })?;
         Ok(selected)
@@ -1782,6 +1797,51 @@ mod tests {
             fixture.no_request().await;
             assert!(fixture.chat_frames().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn primary_gateway_change_clears_pinned_agent_even_when_id_survives() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let selected = tokio::spawn({
+            let state = state.clone();
+            let gateway = fixture.client.clone();
+            async move { state.select_agent(&gateway, "research").await }
+        });
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "research", "selectionRequired": true,
+                "mainKey": "main", "scope": "per-sender",
+                "agents": [{"id": "research"}, {"id": "ops"}],
+            })))
+            .unwrap();
+        assert_eq!(selected.await.unwrap().unwrap().id, "research");
+
+        fixture.restart().await;
+        let identity = tokio::spawn({
+            let state = state.clone();
+            let gateway = fixture.client.clone();
+            async move {
+                state
+                    .selected_agent(&gateway, MissingSelection::Fail, false)
+                    .await
+            }
+        });
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "research", "selectionRequired": true,
+                "mainKey": "main", "scope": "per-sender",
+                "agents": [{"id": "research"}, {"id": "ops"}],
+            })))
+            .unwrap();
+        assert!(identity.await.unwrap().unwrap().0.is_none());
+        fixture.no_request().await;
     }
 
     #[tokio::test]
