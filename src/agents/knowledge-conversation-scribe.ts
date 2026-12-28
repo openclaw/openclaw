@@ -342,9 +342,10 @@ export class ConversationScribeWork {
       }
       for (const message of data.messages) {
         const row = asOptionalRecord(message);
+        const { __openclaw: metadata } = row ?? {};
         if (
           row?.role === "assistant" &&
-          asOptionalRecord(row.__openclaw)?.idempotencyKey === "catalog-preservation:notice"
+          asOptionalRecord(metadata)?.idempotencyKey === "catalog-preservation:notice"
         ) {
           continue;
         }
