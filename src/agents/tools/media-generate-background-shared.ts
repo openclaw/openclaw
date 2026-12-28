@@ -43,7 +43,7 @@ import { normalizeMessageChannel } from "../../utils/message-channel-core.js";
 import type { RequiredCompletionTerminalResult } from "../completion-result.js";
 import type { AgentGeneratedAttachment } from "../generated-attachments.js";
 import {
-  hasSingleImageRequester,
+  captureImageRequesterCheck,
   imageCompletionSteeringOrigin,
 } from "../image-completion-steering.js";
 import {
@@ -354,17 +354,18 @@ async function createMediaGenerationTaskRun(
       progressSummary: params.queuedProgressSummary,
     });
     const detach = Boolean(requesterTranscript) && shouldDetachMediaGenerationTask(sessionKey);
+    const requesterMatches =
+      imageRequester &&
+      captureImageRequesterCheck(imageRequester, getCurrentSessionControllerOwner());
     const handle = {
       taskId: task.taskId,
       runId,
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
-      steeringOrigin:
-        imageRequester &&
-        hasSingleImageRequester(imageRequester, getCurrentSessionControllerOwner())
-          ? imageRequester
-          : undefined,
+      get steeringOrigin() {
+        return requesterMatches?.() ? imageRequester : undefined;
+      },
       requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,

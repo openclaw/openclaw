@@ -3,7 +3,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/sc
 import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
-import { acceptedSteerOrigins } from "../sessions/reply-operation-steered-input.js";
+import { captureAcceptedSteerOrigins } from "../sessions/reply-operation-steered-input.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { type RequesterOrigin, resolveRequesterPrincipalKey } from "./requester-origin.js";
@@ -62,15 +62,25 @@ export function hasSingleImageRequester(
   origin: RequesterOrigin | undefined,
   operation: object | undefined,
 ) {
-  for (const incoming of acceptedSteerOrigins(operation)) {
-    const principal = resolveRequesterPrincipalKey({ requesterOrigin: incoming });
-    if (
-      !principal ||
-      principal !== resolveRequesterPrincipalKey({ requesterOrigin: origin }) ||
-      !matchesImageSender(origin, incoming)
-    ) {
-      return false;
+  return captureImageRequesterCheck(origin, operation)();
+}
+
+export function captureImageRequesterCheck(
+  origin: RequesterOrigin | undefined,
+  operation: object | undefined,
+) {
+  const origins = captureAcceptedSteerOrigins(operation);
+  return () => {
+    for (const incoming of origins()) {
+      const principal = resolveRequesterPrincipalKey({ requesterOrigin: incoming });
+      if (
+        !principal ||
+        principal !== resolveRequesterPrincipalKey({ requesterOrigin: origin }) ||
+        !matchesImageSender(origin, incoming)
+      ) {
+        return false;
+      }
     }
-  }
-  return true;
+    return true;
+  };
 }

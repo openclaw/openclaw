@@ -84,23 +84,26 @@ export function recordAcceptedSteeredInput(
   };
 }
 
-export function* acceptedSteerOrigins(operation: object | undefined) {
+export function captureAcceptedSteerOrigins(operation: object | undefined) {
   const accepted = operation && steeredInputByOperation.get(operation)?.accepted;
-  for (const recorder of accepted ?? []) {
-    if (readWithdrawnUserTurnInputId(recorder)) {
-      continue;
+  const inputs = Array.from(accepted ?? []);
+  return function* () {
+    for (const recorder of inputs) {
+      if (!accepted?.has(recorder) || readWithdrawnUserTurnInputId(recorder)) {
+        continue;
+      }
+      const committed = recorder.getPersistedMessage?.();
+      if (committed) {
+        yield committed["__openclaw"]?.requesterOrigin;
+        continue;
+      }
+      try {
+        yield readUserTurnRequesterOrigin(recorder);
+      } catch {
+        yield undefined;
+      }
     }
-    const committed = recorder.getPersistedMessage?.();
-    if (committed) {
-      yield committed["__openclaw"]?.requesterOrigin;
-      continue;
-    }
-    try {
-      yield readUserTurnRequesterOrigin(recorder);
-    } catch {
-      yield undefined;
-    }
-  }
+  };
 }
 
 export function readCommittedSteeredInputs(operation: object | undefined) {
