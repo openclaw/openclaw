@@ -18,18 +18,17 @@ export function voiceStatusLabel(
   detail: string | null | undefined,
   microphoneMuted = false,
 ) {
-  return (
-    detail?.trim() ||
-    t(
-      status === "thinking"
-        ? "chat.voice.asking"
-        : status === "connecting"
-          ? "chat.voice.connecting"
-          : microphoneMuted
-            ? "chat.voice.microphoneMuted"
-            : "chat.voice.listening",
-    )
-  );
+  const text = detail?.trim();
+  if (text) {
+    return text;
+  }
+  if (status === "thinking") {
+    return t("chat.voice.asking");
+  }
+  if (status === "connecting") {
+    return t("chat.voice.connecting");
+  }
+  return microphoneMuted ? "" : t("chat.voice.listening");
 }
 
 export function MicrophoneActivity(props: {

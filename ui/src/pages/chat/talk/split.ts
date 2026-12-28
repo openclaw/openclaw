@@ -122,7 +122,6 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       },
     );
     this.capture = capture;
-    // Each turn opens its own microphone.
     if (this.microphoneMuted) {
       capture.setMicrophoneMuted(true);
     }

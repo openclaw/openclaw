@@ -498,6 +498,14 @@ export function renderChatPrimaryActionsSolid(
         >
           {voiceStatusLabel(props.voiceStatus, props.voiceDetail, props.voiceMicrophoneMuted)}
         </span>
+        <span
+          class="sr-only agent-chat__microphone-status"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {props.voiceMicrophoneMuted ? t("chat.voice.microphoneMuted") : ""}
+        </span>
       </Show>
       <Show when={props.voiceActive && props.onToggleMicrophone}>
         <openclaw-tooltip prop:content={microphoneLabel()}>
