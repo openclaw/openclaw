@@ -107,10 +107,26 @@ function resolveTargetThreadId(channel: ChannelId, target: string | undefined) {
     : undefined;
 }
 
-function resolveSource(channel: ChannelId, toolContext: ChannelThreadingToolContext | undefined) {
+/** Asked without a turn, the channel names only the thread a target carries, as Teams' can. */
+function resolveCarriedThreadId(params: ConfinedAction, target: string | undefined) {
+  return target
+    ? getChannelPlugin(params.channel)?.threading?.resolveAutoThreadId?.({
+        cfg: params.cfg,
+        accountId: readToolStringParam(params.args, "accountId"),
+        to: target,
+      })
+    : undefined;
+}
+
+function resolveSource(
+  channel: ChannelId,
+  toolContext: ChannelThreadingToolContext | undefined,
+  carriedThreadId?: string,
+) {
   const message = normalizeOptionalStringifiedId(toolContext?.currentMessageId);
   const thread =
     normalizeOptionalString(toolContext?.currentThreadTs) ??
+    carriedThreadId ??
     resolveTargetThreadId(channel, toolContext?.currentChannelId) ??
     resolveTargetThreadId(channel, toolContext?.currentMessagingTarget);
   // A thread that is the turn's own message is one a top-level turn would open, unless the channel
@@ -272,7 +288,11 @@ function resolveNativeChatTargets(params: ConfinedAction, to: string): string[] 
 function describeOutsidePlacement(params: ConfinedAction, to: string): string | undefined {
   const { action, args, channel, toolContext } = params;
   const threading = getChannelPlugin(channel)?.threading;
-  const source = resolveSource(channel, toolContext);
+  const source = resolveSource(
+    channel,
+    toolContext,
+    resolveCarriedThreadId(params, normalizeOptionalString(toolContext?.currentChannelId)),
+  );
   const known = new Set([source.message, source.thread]);
   const findOutside = (ids: string[]) => ids.find((id) => !known.has(id));
   const messageAddressed = threading?.threadAddressing === "message";
@@ -316,6 +336,11 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
     if (!threadsApart) {
       return undefined;
     }
+    const carriedThreadId = resolveCarriedThreadId(params, to);
+    // An upload handler can ignore `threadId`, as Teams' does.
+    if (action === "upload-file" && source.thread && carriedThreadId !== source.thread) {
+      return `needs a target that itself names thread="${source.thread}", because uploads here can ignore threadId,`;
+    }
     if (anchors.length > 0) {
       if (action !== "thread-reply" && replyCanLeaveThread(channel, toolContext)) {
         return `needs threadId="${source.thread}" and no reply id`;
@@ -324,8 +349,12 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
       // Nothing says which thread this send inherits, and Feishu can post it in the group.
       return `needs threadId="${source.thread}"`;
     }
-    if (threadId) {
-      return threadId === (source.thread ?? source.message) ? undefined : `thread="${threadId}"`;
+    // Teams delivers into the thread its target carries ahead of `threadId`.
+    const sentThreadId = carriedThreadId ?? threadId;
+    if (sentThreadId) {
+      return sentThreadId === (source.thread ?? source.message)
+        ? undefined
+        : `thread="${sentThreadId}"`;
     }
     if (!source.thread) {
       return undefined;
@@ -378,7 +407,21 @@ function resolveThreadedContext(
   };
 }
 
-export function enforceConversationConfinement(params: ConfinedAction & { reason: string }): void {
+/** Core reads a send's reply tag after routing, and the tag can settle where the send lands. */
+function hasUnreadReplyTag({ action, args }: ConfinedAction): boolean {
+  return (
+    action === "send" &&
+    !args.replyTo &&
+    [args.message, args.SendMessage, args.content, args.text, args.caption].some(
+      (text) => typeof text === "string" && parseInlineDirectives(text).hasReplyTag,
+    )
+  );
+}
+
+/** Without `text`, a tagged send's placement is left to `settleConfinedReply`, which passes it. */
+export function enforceConversationConfinement(
+  params: ConfinedAction & { reason: string; text?: string },
+): void {
   const { action, args, channel, reason, toolContext } = params;
   const currentProvider = toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
@@ -420,7 +463,10 @@ export function enforceConversationConfinement(params: ConfinedAction & { reason
       // Renaming a topic changes the chat that holds it, so a turn bound to that chat may.
       (action !== "topic-edit" || isOutside(resolveBaseConversation(channel, target))),
   );
-  const placement = outsideTarget ? undefined : describeOutsidePlacement(params, to);
+  const placement =
+    outsideTarget || (params.text === undefined && hasUnreadReplyTag(params))
+      ? undefined
+      : describeOutsidePlacement(params, to);
   if (!outsideTarget && !placement) {
     return;
   }

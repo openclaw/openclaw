@@ -439,9 +439,25 @@ describe("confineChatTypes", () => {
       confined: "allowed",
     },
     {
+      name: "a reply tag naming the root beside another thread id",
+      params: { threadId: elsewhere, message: `[[reply_to:${root}]] probe` },
+      confined: "allowed",
+    },
+    {
+      name: "an unused caption's reply tag beside another thread id",
+      params: { threadId: elsewhere, caption: `[[reply_to:${root}]] probe` },
+      confined: "denied",
+    },
+    {
       name: "a reply tag naming another thread",
       params: { message: `[[reply_to:${elsewhere}]] probe` },
       confined: "denied",
+    },
+    {
+      name: "an upload to the thread id",
+      action: "upload-file",
+      params: { filePath: "report.txt", threadId: root },
+      confined: "allowed",
     },
     // An upload takes them the other way round.
     {
@@ -619,33 +635,83 @@ describe("confineChatTypes", () => {
   });
 
   // Teams posts a bare send at the top level when the route's reply style says so.
-  it.each([
-    { replyStyle: "thread" as const, params: {}, confined: "allowed" },
-    { replyStyle: "top-level" as const, params: {}, confined: "denied" },
+  // It delivers into the thread its target carries ahead of `threadId`.
+  const teamsChannel = "conversation:19:abc@thread.tacv2";
+  const teamsThread = `${teamsChannel};messageid=1700000000001`;
+  it.each<Request & { replyStyle?: "thread" | "top-level"; boundByTarget?: true }>([
+    { name: "a send inheriting the thread", params: {}, confined: "allowed" },
     {
-      replyStyle: "top-level" as const,
+      name: "a send inheriting the top-level style",
+      params: {},
+      replyStyle: "top-level",
+      confined: "denied",
+    },
+    {
+      name: "a send to the thread id under the top-level style",
       params: { threadId: "1700000000001" },
+      replyStyle: "top-level",
       confined: "allowed",
     },
+    {
+      name: "a target carrying another thread beside the thread id",
+      params: {
+        target: `${teamsChannel};messageid=1700000000009`,
+        threadId: "1700000000001",
+      },
+      confined: "denied",
+    },
+    {
+      name: "a target carrying the thread beside another thread id",
+      params: { target: teamsThread, threadId: "1700000000009" },
+      confined: "allowed",
+    },
+    // Its uploads ignore `threadId`.
+    {
+      name: "an upload with the thread id",
+      action: "upload-file",
+      params: { filePath: "report.txt", threadId: "1700000000001" },
+      confined: "denied",
+    },
+    {
+      name: "an upload to a target carrying the thread",
+      action: "upload-file",
+      params: { filePath: "report.txt", target: teamsThread },
+      confined: "allowed",
+    },
+    {
+      name: "a send to the thread its binding's target carries",
+      params: { target: teamsThread },
+      boundByTarget: true,
+      confined: "allowed",
+    },
+    {
+      name: "a send out of the thread its binding's target carries",
+      params: {},
+      boundByTarget: true,
+      confined: "denied",
+    },
   ])(
-    "judges a Teams thread turn's send under the $replyStyle style with $params",
-    async ({ replyStyle, params, confined }) => {
+    "judges a Teams thread turn: $name",
+    async ({ action = "send", replyStyle = "thread", params, boundByTarget, confined }) => {
       const { msteamsPlugin } = await loadBundledPluginFacade<{ msteamsPlugin: ChannelPlugin }>({
         pluginId: "msteams",
         artifactBasename: "channel-plugin-api.ts",
       });
       registerPlugin(msteamsPlugin);
       const cfg: OpenClawConfig = { channels: { msteams: { enabled: true, replyStyle } } };
-      const target = "conversation:19:abc@thread.tacv2";
       expect(
         await decide({
           cfg,
-          action: "send",
-          params: { channel: "msteams", target, message: "probe", ...params },
+          action,
+          params: { channel: "msteams", target: teamsChannel, message: "probe", ...params },
           toolContext: {
             ...msteamsPlugin.threading?.buildToolContext?.({
               cfg,
-              context: { To: target, ChatType: "channel", MessageThreadId: "1700000000001" },
+              context: {
+                To: boundByTarget ? teamsThread : teamsChannel,
+                ChatType: "channel",
+                ...(boundByTarget ? {} : { MessageThreadId: "1700000000001" }),
+              },
             }),
             currentChannelProvider: "msteams",
             currentMessageId: "1700000000002",
