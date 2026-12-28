@@ -15,7 +15,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { devNull } from "node:os";
+import { constants as osConstants, devNull } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -90,10 +90,11 @@ export async function runSessionRowChurnPair(sandbox, argv) {
     );
     const discard = openSync(devNull, "r+");
     const interrupt = new AbortController();
-    const onTerm = () => interrupt.abort(new Error("pair interrupted by signal 15"));
-    const onInt = () => interrupt.abort(new Error("pair interrupted by signal 2"));
-    process.on("SIGTERM", onTerm);
-    process.on("SIGINT", onInt);
+    const signals = ["SIGHUP", "SIGINT", "SIGTERM"];
+    const onSignal = (name) =>
+      interrupt.abort(new Error(`pair interrupted by signal ${osConstants.signals[name]}`));
+    // Detached workers survive a terminal hangup. Keep custody while draining them.
+    for (const signal of signals) process.on(signal, onSignal);
 
     function stdio(log, passLock = false) {
       const streams = ["inherit", log, log];
@@ -389,8 +390,7 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       await admit();
       await runPair();
     } finally {
-      process.off("SIGTERM", onTerm);
-      process.off("SIGINT", onInt);
+      for (const signal of signals) process.off(signal, onSignal);
       closeSync(discard);
     }
   } finally {

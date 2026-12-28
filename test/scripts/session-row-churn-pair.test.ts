@@ -131,4 +131,35 @@ describe.skipIf(process.platform !== "linux")("session row churn pair custody", 
     expect(JSON.parse(readFileSync(join(root, "pair.json"), "utf8")).valid).toBe(false);
     expect(existsSync(signals)).toBe(false);
   });
+  it("records a terminal hangup and drains the foreground guard", () => {
+    const { sandbox, root, command } = fixture();
+    const guardId = join(sandbox, "guard-id");
+    writeFileSync(
+      join(sandbox, "slot-b-guard.sh"),
+      [
+        "#!/bin/sh",
+        'if [ "$1" = watch ]; then',
+        '  echo "$$" > "$PAIR_TEST_GUARD"',
+        '  kill -HUP "$2"',
+        "  exec sleep 30",
+        "fi",
+      ].join("\n") + "\n",
+      { mode: 0o700 },
+    );
+    for (const name of ["mpstat", "systemd-run", "systemctl"]) {
+      writeFileSync(join(sandbox, name), "#!/bin/sh\necho LoadState=not-found\nexit 4\n", {
+        mode: 0o700,
+      });
+    }
+    const run = spawnSync(process.execPath, command, {
+      env: { ...process.env, PATH: sandbox + ":" + process.env.PATH, PAIR_TEST_GUARD: guardId },
+      timeout: 5000,
+      encoding: "utf8",
+    });
+    expect(run.error).toBeUndefined();
+    expect(run.status).toBe(1);
+    const meta = JSON.parse(readFileSync(join(root, "pair.json"), "utf8"));
+    expect(meta).toMatchObject({ valid: false, error: "pair interrupted by signal 1" });
+    expect(existsSync(join("/proc", readFileSync(guardId, "utf8").trim()))).toBe(false);
+  });
 });
