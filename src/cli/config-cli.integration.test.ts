@@ -150,15 +150,23 @@ describe("config cli integration", () => {
   });
 
   it.each([
-    [".openclaw-work", "openclaw --profile work doctor --fix"],
-    ["custom-state", "openclaw doctor --fix"],
+    { directory: ".openclaw-work", port: false, repair: "openclaw --profile work doctor --fix" },
+    { directory: ".openclaw-work", port: true, repair: "openclaw doctor --fix" },
+    { directory: "custom-state", port: false, repair: "openclaw doctor --fix" },
   ])(
-    "keeps the target selected by an earlier valid config read (%s)",
-    async (directory, repair) => {
+    "keeps the target selected by an earlier valid config read ($directory, dotenv port=$port)",
+    async ({ directory, port, repair }) => {
       await withConfig("{}", async ({ tempDir }) => {
         const named = path.join(tempDir, directory);
         fs.mkdirSync(named);
         fs.mkdirSync(path.join(tempDir, ".openclaw"));
+        if (port) {
+          fs.writeFileSync(
+            path.join(tempDir, ".openclaw", ".env"),
+            "OPENCLAW_GATEWAY_PORT=19442\n",
+          );
+        }
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
         const vars = {
           OPENCLAW_PROFILE: "work",
           OPENCLAW_STATE_DIR: directory === "custom-state" ? named : undefined,

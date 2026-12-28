@@ -93,7 +93,8 @@ export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {
   if (
     supplied("OPENCLAW_CONFIG_PATH") ||
     supplied("OPENCLAW_STATE_DIR") ||
-    (env.OPENCLAW_PROFILE?.trim() === "dev" && supplied("OPENCLAW_GATEWAY_PORT"))
+    ((env.OPENCLAW_PROFILE?.trim() === "dev" || supplied("OPENCLAW_PROFILE")) &&
+      supplied("OPENCLAW_GATEWAY_PORT"))
   ) {
     return true;
   }

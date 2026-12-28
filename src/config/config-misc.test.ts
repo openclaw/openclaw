@@ -1,4 +1,4 @@
-import { assert, describe, expect, it } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { parseConfigPath } from "./config-paths.js";
@@ -43,6 +43,22 @@ async function withSnapshot(
     check(await readConfigFileSnapshot());
   });
 }
+
+it("scopes built-in legacy advice without rewriting plugin messages", () => {
+  vi.stubEnv("OPENCLAW_PROFILE", "default");
+  vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+  try {
+    const message = 'Plugin guidance: run "openclaw doctor --fix".';
+    const raw = { memorySearch: { enabled: true } };
+    const issues = findLegacyConfigIssues(raw, raw, [{ path: ["memorySearch"], message }]);
+    expect(issues.map((issue) => issue.message)).toEqual([
+      expect.stringContaining('Run "openclaw --profile default doctor --fix"'),
+      message,
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each([
   ["root", true, "mcp.servers.example.disabled", "enabled: false"],
