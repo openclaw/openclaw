@@ -4,16 +4,19 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { SandboxBackendHandle } from "openclaw/plugin-sdk/sandbox";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
 import type { TempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import type { OpenShellSkillsWorkspacePublication } from "./backend.types.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
 import {
   cliMocks,
   sandboxMocks as sdkMocks,
   createOpenShellSandboxBackendFactory as createFactory,
+  createOpenShellSandboxBackendManager as createManager,
   installOpenShellBackendMocks,
   resetOpenShellBackendMocks,
   uninstallOpenShellBackendMocks,
@@ -25,6 +28,7 @@ import {
 } from "./openshell-fs.test-support.js";
 import {
   createOpenShellBackendSandboxConfig,
+  createOpenShellRuntimeEntryFixture,
   trustedOpenShellRuntimeOutput,
 } from "./openshell.test-support.js";
 
@@ -33,6 +37,41 @@ afterAll(uninstallOpenShellBackendMocks);
 
 const tempWorkspaces: TempWorkspace[] = [];
 const createdBackends: SandboxBackendHandle[] = [];
+type PublicationStore = Pick<
+  PluginStateKeyedStore<OpenShellSkillsWorkspacePublication, 2>,
+  "lookup" | "register" | "delete"
+>;
+
+function createMemoryPublicationStore(): PublicationStore & {
+  values: Map<string, OpenShellSkillsWorkspacePublication>;
+  failDelete: boolean;
+  deleteAttempts: number;
+} {
+  const values = new Map<string, OpenShellSkillsWorkspacePublication>();
+  const store: PublicationStore & {
+    values: Map<string, OpenShellSkillsWorkspacePublication>;
+    failDelete: boolean;
+    deleteAttempts: number;
+  } = {
+    values,
+    failDelete: false,
+    deleteAttempts: 0,
+    async lookup(key) {
+      return values.get(key);
+    },
+    async register(key, value) {
+      values.set(key, value);
+    },
+    async delete(key) {
+      store.deleteAttempts += 1;
+      if (store.failDelete) {
+        throw new Error("publication store delete failed");
+      }
+      return values.delete(key);
+    },
+  };
+  return store;
+}
 
 async function createBackend(
   scopeKey: string,
@@ -48,20 +87,22 @@ async function createBackend(
     gateway?: string;
     gatewayEndpoint?: string;
     workspace?: string;
-    stateDir?: string;
+    publicationStore?: PublicationStore;
+    registeredRuntimeIds?: readonly string[];
   } = {},
 ) {
   const {
     agentWorkspaceDir = workspaceDir,
     skillsWorkspaceDir,
     workspaceAccess = "rw",
-    stateDir,
+    publicationStore,
+    registeredRuntimeIds,
     ...config
   } = params;
   const factory = createFactory({
     config: {},
     pluginConfig: resolveOpenShellPluginConfig(config),
-    ...(stateDir === undefined ? {} : { stateDir }),
+    ...(publicationStore === undefined ? {} : { getPublicationStore: () => publicationStore }),
   });
   const backend = await factory({
     sessionKey: `${scopeKey}:turn`,
@@ -69,6 +110,7 @@ async function createBackend(
     workspaceDir,
     agentWorkspaceDir,
     skillsWorkspaceDir,
+    ...(registeredRuntimeIds === undefined ? {} : { registeredRuntimeIds }),
     cfg: { ...createOpenShellBackendSandboxConfig(), workspaceAccess },
   });
   createdBackends.push(backend);
@@ -987,12 +1029,12 @@ it("restores a settled uploaded skills view for a fresh handle without guest wor
   await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
   const skillsWorkspaceDir = await createWorkspace("skills-persisted-upload");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
-  const stateDir = await createWorkspace("skills-state-upload");
+  const publicationStore = createMemoryPublicationStore();
   const backend = await createBackend("agent:skills-persisted-upload", workspaceDir, {
     skillsWorkspaceDir,
     workspaceAccess: "rw",
     gateway: "persisted-upload",
-    stateDir,
+    publicationStore,
   });
   await withExec(backend);
   const uploadsBeforeFreshHandle = seedUploadCalls().length;
@@ -1001,8 +1043,10 @@ it("restores a settled uploaded skills view for a fresh handle without guest wor
     skillsWorkspaceDir,
     workspaceAccess: "rw",
     gateway: "persisted-upload",
-    stateDir,
+    publicationStore,
+    registeredRuntimeIds: [backend.runtimeId],
   });
+  expect(freshBackend.runtimeId).toBe(backend.runtimeId);
   const freshSandbox = createSandboxTestContext({
     overrides: {
       backendId: "openshell",
@@ -1035,12 +1079,12 @@ it("restores a settled uploaded skills view for a fresh handle without guest wor
 it("restores a settled empty skills root for a fresh handle without guest work", async () => {
   const workspaceDir = await createWorkspace();
   const missingSkillsDir = path.join(await createWorkspace("skills-state-empty"), "missing");
-  const stateDir = await createWorkspace("skills-state-empty-store");
+  const publicationStore = createMemoryPublicationStore();
   const backend = await createBackend("agent:skills-persisted-empty", workspaceDir, {
     skillsWorkspaceDir: missingSkillsDir,
     workspaceAccess: "rw",
     gateway: "persisted-empty",
-    stateDir,
+    publicationStore,
   });
   await withExec(backend);
   const uploadsBeforeFreshHandle = seedUploadCalls().length;
@@ -1048,8 +1092,10 @@ it("restores a settled empty skills root for a fresh handle without guest work",
     skillsWorkspaceDir: missingSkillsDir,
     workspaceAccess: "rw",
     gateway: "persisted-empty",
-    stateDir,
+    publicationStore,
+    registeredRuntimeIds: [backend.runtimeId],
   });
+  expect(freshBackend.runtimeId).toBe(backend.runtimeId);
   const freshSandbox = createSandboxTestContext({
     overrides: {
       backendId: "openshell",
@@ -1080,4 +1126,113 @@ it("restores a settled empty skills root for a fresh handle without guest work",
     }),
   ).resolves.toEqual([{ name: "sandbox-skills", isDirectory: true, isFile: false }]);
   expect(seedUploadCalls()).toHaveLength(uploadsBeforeFreshHandle);
+});
+
+it("adopts a legacy published skills view for an already registered runtime", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Legacy\n" });
+  const scopeKey = "agent:skills-legacy-upgrade";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-upgrade",
+  });
+  const publicationStore = createMemoryPublicationStore();
+  const upgradedBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-upgrade",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  const uploadsBeforeCopy = seedUploadCalls().length;
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: upgradedBackend.workdir,
+      backend: upgradedBackend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(
+    upgradedBackend.createFsBridge?.({ sandbox }),
+    "legacy upgrade bridge",
+  );
+  const admission = expectDefined(bridge.copySourceAdmission, "legacy upgrade admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+  await expect(
+    bridge.readFile({
+      filePath: `${rootPath}/skills/demo/SKILL.md`,
+      expectedPolicyPath: `${rootPath}/skills/demo/SKILL.md`,
+    }),
+  ).resolves.toEqual(Buffer.from("# Legacy\n"));
+  expect(publicationStore.values.size).toBe(1);
+  expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+  expect(seedUploadCalls()).toHaveLength(uploadsBeforeCopy);
+});
+
+it("clears stale publication metadata when a runtime is not registered", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-stale-state");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Stale\n" });
+  const scopeKey = "agent:skills-stale-state";
+  const firstBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "stale-state",
+  });
+  const publicationStore = createMemoryPublicationStore();
+  const registeredBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "stale-state",
+    publicationStore,
+    registeredRuntimeIds: [firstBackend.runtimeId],
+  });
+  expect(publicationStore.values.size).toBe(1);
+  const backend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "stale-state",
+    publicationStore,
+  });
+  expect(registeredBackend.runtimeId).toBe(backend.runtimeId);
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "stale state bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "stale state admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).rejects.toThrow("publication is incomplete");
+  expect(publicationStore.values.size).toBe(0);
+  expect(firstBackend.runtimeId).toBe(backend.runtimeId);
+});
+
+it("settles runtime removal even when publication metadata cleanup fails", async () => {
+  const publicationStore = createMemoryPublicationStore();
+  publicationStore.failDelete = true;
+  const manager = createManager({
+    pluginConfig: resolveOpenShellPluginConfig({}),
+    getPublicationStore: () => publicationStore,
+  });
+  const entry = createOpenShellRuntimeEntryFixture("sbx-removal");
+  await expect(manager.removeRuntime({ entry, config: {} })).resolves.toBeUndefined();
+  expect(publicationStore.deleteAttempts).toBe(1);
 });
