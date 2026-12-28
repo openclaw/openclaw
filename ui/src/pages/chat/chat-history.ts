@@ -124,10 +124,9 @@ export async function loadChatHistory(
   const terminal = opts.supersedeInFlight && !requests.historyRead && opts.completedRun?.();
   const defer = terminal && projectedPrompts.get(previous)?.item.sendRunId === terminal;
   if (defer) {
-    const read = new AbortController();
-    requests.historyRead = read;
+    requests.historyRead = new AbortController();
     const done = () => undefined;
-    const request = sleepWithAbort(64, read.signal).then(done, done);
+    const request = sleepWithAbort(64, requests.historyRead.signal).then(done, done);
     const key = requestKey;
     previous = { ...connection, phase: "in-flight", key, startup, request, promise: request };
   }

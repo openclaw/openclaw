@@ -481,11 +481,12 @@ export function advanceProjectedInputLeaf(
   }
   const leaf = owner.chatDisplayedLeafEntryId;
   const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
-  const anchored = previous?.id === leaf || (previous?.id === priorId && !previous?.isImported);
+  const anchored =
+    previous?.id && (previous.id === leaf || (!previous.isImported && previous.id === priorId));
   const followsLeaf =
     leaf === null
       ? input.identity.sequence === 1
-      : leaf && previous?.id && anchored && previous.sequence === input.identity.sequence - 1;
+      : leaf && anchored && previous.sequence === input.identity.sequence - 1;
   if (!followsLeaf) {
     return false;
   }

@@ -117,7 +117,7 @@ export async function requestChatSend(
   let payload: unknown;
   const client = state.client!;
   const head = canReuseCurrentSessionId && state.chatQueue[0];
-  const item = head && head.sendRunId === params.runId && head;
+  const item = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
   try {
     if (!params.settingsPrepared && row) {
       const repair = prepareChatSendSettings(state, sessionKey, selectedAgentId, sessionId, row);
@@ -177,7 +177,7 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
-    if (item && expectedLeafEntryId && item.sessionId === sessionId) {
+    if (item && expectedLeafEntryId) {
       submittedChatLeaves.set(item, expectedLeafEntryId);
     }
     payload = await client.request(

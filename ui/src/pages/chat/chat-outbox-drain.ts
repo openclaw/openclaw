@@ -60,6 +60,7 @@ import {
 } from "./chat-provider-review.ts";
 import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -159,20 +160,15 @@ export function scheduleStoredChatOutboxRetry(
         saved.leaf === owner.chatDisplayedLeafEntryId &&
         saved.prompt === owner.chatMessages.at(-1)
       ) {
-        const current = readQueuedMessageById(owner, saved.item.id);
-        if (
-          current &&
-          sameQueuedDeliveryVersion(current, { ...saved.item, sendState: "waiting-reconnect" }) &&
-          removeQueuedMessage(owner, current.id) === "rejected"
-        ) {
-          surfaceChatDeliveryFailure(
-            owner,
-            scope.sessionKey,
-            scope.agentId,
-            chatQueueCleanupError(),
-            current,
-          );
-          return;
+        const row = readQueuedMessageById(owner, saved.item.id);
+        const expected: ChatQueueItem = { ...saved.item, sendState: "waiting-reconnect" };
+        if (row && sameQueuedDeliveryVersion(row, expected)) {
+          retainReconnectReply(owner, row.sendRunId, scope, row.routingSessionKey, row.sessionId);
+          if (removeQueuedMessage(owner, row.id) === "rejected") {
+            const error = chatQueueCleanupError();
+            surfaceChatDeliveryFailure(owner, scope.sessionKey, scope.agentId, error, row);
+            return;
+          }
         }
       }
       void scheduleStoredChatOutboxDrain(owner, scope, dependencies);
