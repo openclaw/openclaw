@@ -1,0 +1,95 @@
+import { expect, it } from "vitest";
+import { conversationCheckpoints } from "./conversation-checkpoints.js";
+
+const key = "agent:main:sample";
+const through = 1_800_000_000_000;
+const iso = new Date(through).toISOString();
+const other = `${key}:child\t${iso}\t${through + 1}\tother`;
+const title = "Knowledge scribe checkpoint · Learn from conversations";
+function note(n: number, body: string) {
+  return {
+    title: n === 1 ? title : title + " · Part " + n,
+    body,
+    id: "page" + n,
+    revision: 1,
+    hash: "hash" + n,
+  };
+}
+const receipts = {
+  windowId: (name: string, boundary: number) =>
+    name === key && boundary === through ? "original" : "different",
+  confirmsRefresh: (refresh: string, request: string, marker: number) =>
+    refresh === "verified" && request === "original" && marker === through + 5,
+};
+
+it.each(["", ":", ".", " —"])(
+  "rolls over the exact key with separator %j without touching its neighbor",
+  (separator) => {
+    for (const delta of [-1000, 0]) {
+      for (const size of [0, 10_000, 23_000]) {
+        const old = new Date(through + delta).toISOString();
+        const tail = note(2, [other, `- ${key}${separator} ${old}`, "x".repeat(size)].join("\n"));
+        const root = note(1, `${key}\t${iso}\t\toriginal\n${"x".repeat(23_000)}`);
+        const pages = new Map([
+          [1, root],
+          [2, tail],
+        ]);
+        const saved = conversationCheckpoints(pages, receipts)(key);
+        expect(saved.cursor).toMatchObject({ through, requestId: "original" });
+        const result = saved.write(through + 1000, through + 2000, "different");
+        const dest = size ? 3 : 2;
+        expect(result.title).toBe(note(dest, "").title);
+        pages.set(dest, note(dest, result.body));
+        expect(pages.get(2)!.body.split("\n")[0]).toBe(other);
+        const next = conversationCheckpoints(pages, receipts);
+        expect(next(key).cursor).toEqual({
+          through: through + 1000,
+          listedAt: through + 2000,
+          requestId: "different",
+        });
+        expect(next(key + ":child").cursor?.through).toBe(through);
+      }
+    }
+  },
+);
+
+it("uses a verified observation only for its own window and marker, regardless of part order", () => {
+  for (const [id, marker, refresh, expected] of [
+    ["original", 5, "verified", 5],
+    ["original", 6, "verified", 20],
+    ["unrelated", 5, "verified", 20],
+    ["original", 5, "unpublished", 20],
+  ] as const) {
+    const legacy = `${key}\t${iso}\t${through + 20}\toriginal`;
+    const observation = [key, iso, through + marker, id, refresh].join("\t");
+    for (const [root, tail] of [
+      [legacy, observation],
+      [observation, legacy],
+    ] as const) {
+      const pages = new Map([
+        [2, note(2, tail)],
+        [1, note(1, root)],
+      ]);
+      expect(conversationCheckpoints(pages, receipts)(key).cursor).toEqual({
+        through,
+        listedAt: through + expected,
+        requestId: "original",
+      });
+    }
+  }
+});
+
+it.each(["  through: ", "through:\t", "- through: ", "    cursor = "])(
+  "reads the entire skip entry up to the next chat (%j)",
+  (field) => {
+    const skip = `- ${key} — skipped\n  reason: empty\n\n  details: unavailable\n`;
+    const resolve = (body: string) =>
+      conversationCheckpoints(new Map([[1, note(1, skip + body + "\n" + other)]]), receipts)(key);
+    expect(() => resolve(field + iso)).toThrow("is ambiguous");
+    expect(resolve("").cursor).toBeUndefined();
+    expect(resolve(field + iso + "\n" + key + "\t" + iso).cursor?.through).toBe(through);
+    expect(() =>
+      resolve(field + iso + "\n" + key + "\t" + new Date(through - 1).toISOString()),
+    ).toThrow("is ambiguous");
+  },
+);

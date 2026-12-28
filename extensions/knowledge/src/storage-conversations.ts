@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
+import {
+  checkpointTitle,
+  conversationCheckpoints,
+  partPrefix,
+} from "./conversation-checkpoints.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
@@ -18,21 +23,18 @@ import { StorageIngestion } from "./storage-ingestion.js";
 import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
 import { digest } from "./vault.js";
 
-const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
 function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
-  const found = exactLookup(data, { query: conversationCheckpointTitle, kind: "page" }, withdrawn);
+  const found = exactLookup(data, { query: checkpointTitle, kind: "page" }, withdrawn);
   const checkpoint = data.records.find((r) => r.id === found.hits[0]?.record.id);
   if (
     found.outcome === "ambiguous" ||
-    (checkpoint && (checkpoint.title !== conversationCheckpointTitle || checkpoint.type !== "note"))
+    (checkpoint && (checkpoint.title !== checkpointTitle || checkpoint.type !== "note"))
   ) {
     throw new Error("The conversation checkpoint does not resolve to one exact note.");
   }
   return checkpoint;
 }
 
-const checkpointTokens = (line: string) => line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
-const partPrefix = `${conversationCheckpointTitle} · Part `;
 function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
   const root = conversationCheckpoint(data, withdrawn);
   const parts = new Map<number, NonNullable<typeof root>>();
@@ -52,199 +54,11 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
     }
     parts.set(n, note);
   }
-  const pages = [...parts]
-    .toSorted(([a], [b]) => b - a)
-    .map(([n, note]) => {
-      const lines = note.body.split("\n");
-      const byKey = new Map<string, number[]>();
-      for (const [index, line] of lines.entries()) {
-        const keys = new Set([line.split("\t", 1)[0]!, ...checkpointTokens(line)]);
-        for (const key of keys) {
-          if (!key) {
-            continue;
-          }
-          const positions = byKey.get(key) ?? [];
-          positions.push(index);
-          byKey.set(key, positions);
-        }
-      }
-      return { n, note, lines, byKey };
-    });
-  return {
-    last: pages[0],
-    locate(key: string) {
-      type Location = { page: (typeof pages)[number]; cursor: ConversationCursor };
-      let match: Location | undefined;
-      const locations: Location[] = [];
-      let skippedAt = -Infinity;
-      for (const page of pages) {
-        const positions = page.byKey.get(key) ?? [];
-        const colon = page.byKey.get(key + ":");
-        const period = page.byKey.get(key + ".");
-        if (!positions.length && !colon && !period) {
-          continue;
-        }
-        const parsed = checkpointCursor(
-          page.lines,
-          key,
-          colon || period
-            ? [...new Set([...positions, ...(colon ?? []), ...(period ?? [])])].toSorted(
-                (a, b) => a - b,
-              )
-            : positions,
-        );
-        skippedAt = Math.max(skippedAt, parsed.skippedAt);
-        const { cursor } = parsed;
-        if (!cursor) {
-          continue;
-        }
-        if (!match || cursor.through > match.cursor.through) {
-          match = { page, cursor };
-          locations.length = 0;
-          locations.push(match);
-        } else if (cursor.through === match.cursor.through) {
-          locations.push({ page, cursor });
-          match = {
-            page: match.page,
-            cursor: mergeCursorActivity(match.cursor, cursor),
-          };
-        }
-      }
-      if (skippedAt > (match?.cursor.through ?? -Infinity)) {
-        throw ambiguousCheckpoint(key);
-      }
-      return match && { ...match, locations };
-    },
-  };
+  return parts;
 }
 
-type ConversationCursor = {
-  through: number;
-  listedAt?: number;
-  requestId?: string;
-  rows: number[];
-};
-const checkpointStamp =
-  /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)?|\d{13})\b/giu;
-
-function qualifiedStamp(date: string) {
-  return /^\d{13}$|(?:Z|[+-]\d{2}:?\d{2}| UTC)$/iu.test(date);
-}
-
-function ambiguousCheckpoint(key: string) {
-  return new Error(
-    "The saved checkpoint for " +
-      key +
-      " is ambiguous. Preserve its last learned time and put that key and its ISO timestamp on one row before continuing.",
-  );
-}
-
-function mergeCursorActivity(
-  first: ConversationCursor,
-  other: ConversationCursor,
-): ConversationCursor {
-  const listedAt = Math.max(first.listedAt ?? -Infinity, other.listedAt ?? -Infinity);
-  return {
-    ...first,
-    requestId: first.requestId ?? other.requestId,
-    ...(Number.isFinite(listedAt) ? { listedAt } : {}),
-  };
-}
-
-function checkpointCursor(lines: string[], key: string, positions: number[]) {
-  let cursor: ConversationCursor | undefined;
-  let mentioned = false;
-  let skippedAt = -Infinity;
-  for (const index of positions) {
-    const line = lines[index]!;
-    if (!line.includes(key)) {
-      continue;
-    }
-    const [column, stamp, activity, receiptId] = line.split("\t");
-    const tabTime = Date.parse(stamp ?? "");
-    let entry: ConversationCursor;
-    if (column === key && Number.isFinite(tabTime)) {
-      entry = {
-        through: tabTime,
-        rows: [index],
-        ...(activity && Number.isSafeInteger(Number(activity))
-          ? { listedAt: Number(activity) }
-          : {}),
-        ...(receiptId && Check(requestIdSchema, receiptId) ? { requestId: receiptId } : {}),
-      };
-    } else {
-      const tokens = checkpointTokens(line);
-      const matchesKey = (token: string) =>
-        token === key || token === key + ":" || token === key + ".";
-      if (!tokens.some(matchesKey)) {
-        continue;
-      }
-      const remaining = line.replaceAll(key, "");
-      const unlearned = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu.test(
-        remaining,
-      );
-      if (tokens.some((token) => token.startsWith("agent:") && !matchesKey(token))) {
-        mentioned = true;
-        continue;
-      }
-      const timestamps = (text: string) =>
-        text.match(checkpointStamp)?.filter((date) => unlearned || qualifiedStamp(date));
-      let dates = timestamps(remaining);
-      const rows = [index];
-      const next = lines[index + 1];
-      if (!dates?.length && next) {
-        const field = next.replace(checkpointStamp, "").replace(/[\s|`"'*_:=—–-]/gu, "");
-        if (
-          /^(?:through|cursor|timestamp|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu.test(
-            field,
-          )
-        ) {
-          dates = timestamps(next);
-          if (dates?.length) {
-            rows.push(index + 1);
-          }
-        }
-      }
-      if (!dates?.length) {
-        const continuation = next && !next.includes("agent:") && /\d/u.test(next);
-        mentioned ||= !unlearned || /\d/u.test(remaining) || Boolean(continuation);
-        continue;
-      }
-      const stamps = new Set(
-        dates.map((date) =>
-          /^\d+$/u.test(date) ? Number(date) : qualifiedStamp(date) ? Date.parse(date) : Number.NaN,
-        ),
-      );
-      if (unlearned) {
-        for (const time of stamps) {
-          if (Number.isFinite(time)) {
-            skippedAt = Math.max(skippedAt, time);
-          } else {
-            mentioned = true;
-          }
-        }
-        continue;
-      }
-      const [through] = stamps;
-      if (stamps.size !== 1 || through === undefined || !Number.isFinite(through)) {
-        throw ambiguousCheckpoint(key);
-      }
-      entry = { through, rows };
-    }
-    if (cursor && cursor.through !== entry.through) {
-      throw ambiguousCheckpoint(key);
-    }
-    if (cursor) {
-      const rows = [...cursor.rows, ...entry.rows];
-      cursor = { ...mergeCursorActivity(cursor, entry), rows };
-    } else {
-      cursor = entry;
-    }
-  }
-  if (!cursor && mentioned) {
-    throw ambiguousCheckpoint(key);
-  }
-  return { cursor, skippedAt };
+function refreshIntent(requestId: string, listedAt: number) {
+  return digest(canonical(["refreshConversation", requestId, listedAt]));
 }
 
 function publishedWindow(
@@ -265,6 +79,43 @@ function publishedWindow(
 }
 
 export class StorageConversations extends StorageIngestion {
+  private windowId(agentId: string, sessionKey: string, through: number) {
+    const source = canonical([
+      "finishConversation",
+      this.config.vaultId,
+      agentId,
+      sessionKey,
+      through,
+    ]);
+    const hex = digest(source);
+    return [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      "8" + hex.slice(13, 16),
+      "a" + hex.slice(17, 20),
+      hex.slice(20, 32),
+    ].join("-");
+  }
+
+  private checkpoints(
+    data: Parameters<typeof exactLookup>[0],
+    withdrawn: Set<string>,
+    access: VaultAccess,
+  ) {
+    return conversationCheckpoints(checkpointParts(data, withdrawn), {
+      windowId: (key, through) => this.windowId(access.agentId, key, through),
+      confirmsRefresh: (refreshId, requestId, listedAt) => {
+        if (!Check(requestIdSchema, refreshId)) {
+          return false;
+        }
+        const row = this.store.withDatabase((db) =>
+          this.row(db, scopeKey(access.scope), refreshId),
+        );
+        return row?.state === "published" && row.intent === refreshIntent(requestId, listedAt);
+      },
+    });
+  }
+
   async planConversations(
     input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
@@ -282,7 +133,7 @@ export class StorageConversations extends StorageIngestion {
       const withdrawn = this.store.withDatabase((db) =>
         withdrawnIds(db, this.retrievalBinding(access)),
       );
-      const parts = checkpointParts(data, withdrawn);
+      const resolve = this.checkpoints(data, withdrawn, access);
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -295,7 +146,7 @@ export class StorageConversations extends StorageIngestion {
         ) {
           throw new Error("A selected source belongs to another agent.");
         }
-        const cursor = parts.locate(sessionKey)?.cursor;
+        const { cursor } = resolve(sessionKey);
         if (
           cursor &&
           (cursor.listedAt === undefined
@@ -366,21 +217,7 @@ export class StorageConversations extends StorageIngestion {
       );
     }
     const scope = scopeKey(access.scope);
-    const source = canonical([
-      "finishConversation",
-      this.config.vaultId,
-      access.agentId,
-      input.sessionKey,
-      input.through,
-    ]);
-    const hex = digest(source);
-    const requestId = [
-      hex.slice(0, 8),
-      hex.slice(8, 12),
-      "8" + hex.slice(13, 16),
-      "a" + hex.slice(17, 20),
-      hex.slice(20, 32),
-    ].join("-");
+    const requestId = this.windowId(access.agentId, input.sessionKey, input.through);
     const intent = digest(canonical({ operation: "finishConversation", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
@@ -409,7 +246,7 @@ export class StorageConversations extends StorageIngestion {
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
     this.assertReadable();
-    const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
+    const { resolve, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
@@ -437,7 +274,7 @@ export class StorageConversations extends StorageIngestion {
           ];
         });
         return {
-          parts: checkpointParts(data, withdrawn),
+          resolve: this.checkpoints(data, withdrawn, access),
           excerpts: pendingExcerpts,
           fingerprint: data.ontology?.fingerprint,
         };
@@ -446,11 +283,7 @@ export class StorageConversations extends StorageIngestion {
     if (!fingerprint) {
       throw new Error("The ontology is unavailable; nothing was learned.");
     }
-    const match = parts.locate(input.sessionKey);
-    const cursor = match?.cursor;
-    let checkpoint = (match?.page ?? parts.last)?.note;
-    const previous = checkpoint?.body ?? "";
-    const lines = previous.split("\n");
+    const { cursor, write } = resolve(input.sessionKey);
     if (
       published &&
       cursor &&
@@ -466,95 +299,25 @@ export class StorageConversations extends StorageIngestion {
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
-    const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
-    if (cursor) {
-      for (const index of cursor.rows.slice(1).toReversed()) {
-        lines.splice(index, 1);
-      }
-      lines[cursor.rows[0]!] = row;
-    }
-    let body = cursor
-      ? lines.join("\n")
-      : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
-    let title = checkpoint?.title ?? conversationCheckpointTitle;
-    if (body.length > 10_000 && body.length > previous.length) {
-      const last = parts.last;
-      const tail = last?.note.body.trimEnd() ?? "";
-      if (
-        last &&
-        last.note !== checkpoint &&
-        !last.byKey.has(input.sessionKey) &&
-        tail.length + row.length + 2 <= 10_000
-      ) {
-        checkpoint = last.note;
-        title = checkpoint.title;
-        body = `${tail}\n${row}\n`;
-      } else {
-        checkpoint = undefined;
-        title = partPrefix + ((last?.n ?? 1) + 1);
-        body = row + "\n";
-      }
-    }
+    const refreshId = published && listedAt !== undefined ? randomUUID() : undefined;
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",
         kind: "page",
-        input: {
-          title,
-          type: "note",
-          body,
-          ...(checkpoint
-            ? {
-                id: checkpoint.id,
-                expectedRevision: checkpoint.revision,
-                expectedHash: checkpoint.hash,
-              }
-            : {}),
-        },
+        input: { type: "note", ...write(input.through, listedAt, requestId, refreshId) },
       },
     ];
-    if (published) {
-      if (match && listedAt !== undefined) {
-        for (const { page, cursor: saved } of match.locations) {
-          if (
-            page.note === checkpoint ||
-            saved.listedAt === undefined ||
-            saved.listedAt <= listedAt
-          ) {
-            continue;
-          }
-          const updated = [...page.lines];
-          for (const index of saved.rows) {
-            const fields = updated[index]!.split("\t");
-            if (fields[0] === input.sessionKey && Number(fields[2]) > listedAt) {
-              fields[2] = String(listedAt);
-              updated[index] = fields.join("\t");
-            }
-          }
-          const { id, revision, hash } = page.note;
-          items.push({
-            key: "activity" + items.length,
-            kind: "page",
-            input: {
-              id,
-              title: page.note.title,
-              type: "note",
-              body: updated.join("\n"),
-              expectedRevision: revision,
-              expectedHash: hash,
-            },
-          });
-        }
-      }
+    if (published && refreshId && listedAt !== undefined) {
       const refreshed = await this.batch(
         {
-          requestId: randomUUID(),
+          requestId: refreshId,
           expectedVaultId: this.config.vaultId,
           expectedOntologyFingerprint: fingerprint,
           items,
         },
         access,
         "agent",
+        { intent: refreshIntent(requestId, listedAt) },
       );
       return refreshed.state === "published"
         ? { ...published, checkpointReceipt: refreshed }
