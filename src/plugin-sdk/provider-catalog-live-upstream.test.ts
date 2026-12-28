@@ -1,9 +1,7 @@
 import { assert, beforeEach, expect, it, vi, type MockedFunction } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withProviderCatalogDiscoveryBudget } from "../plugins/provider-catalog-expiry.js";
-import {
-  projectUpstreamProviderCatalogModel as projectUpstream,
-} from "./provider-catalog-live-normalize.internal.js";
+import { projectUpstreamProviderCatalogModel as projectUpstream } from "./provider-catalog-live-normalize.internal.js";
 import {
   clearLiveCatalogCacheForTests,
   getCachedUpstreamProviderCatalog,
@@ -16,7 +14,6 @@ import {
   projectProviderCatalogSnapshotRows,
   toProjectedCatalogRuntimeModel,
 } from "./provider-catalog-snapshot.internal.js";
-import { buildCatalogModel } from "./provider-catalog.test-support.js";
 
 const endpoint = "https://models.opencode.ai/api.json";
 async function loadProvider(fetchGuard: LiveModelCatalogFetchGuard, providerId = "opencode") {

@@ -7,7 +7,10 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { MINIMAX_OAUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import type { ModelDefinitionConfig, ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import type {
+  ModelDefinitionConfig,
+  ProviderPlugin,
+} from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import minimax from "../../extensions/minimax/index.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../packages/ai/src/transports/openai-completions-transport.js";
@@ -15,14 +18,14 @@ import {
   buildInlineProviderModels,
   completeInlineProviderModel,
 } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../src/agents/plugin-model-catalog.js";
 import { applyPreparedRuntimeAuthToModel } from "../../src/agents/provider-request-config.js";
+import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import {
   resolveThinkingProfile,
   resolveThinkingSelectionForModel,
 } from "../../src/auto-reply/thinking.js";
-import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../src/agents/plugin-model-catalog.js";
-import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
-import { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 
@@ -393,24 +396,36 @@ it.each([
 it.each([
   [false, 48_384],
   [true, 131_072],
-] as const)("declares MiniMax's generated default only after saving (saved=%s)", async (saved, expected) => {
-  const id = "MiniMax-M3.1-Flash";
-  const row = apiStaticModels.find((model) => model.id === id);
-  assert(row);
-  const api = "anthropic-messages" as const;
-  const baseUrl = "https://api.minimax.io/anthropic";
-  const provider = { api, baseUrl, models: [row] };
-  const contents = JSON.stringify({
-    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers: { minimax: provider },
-  });
-  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), "/synthetic/models.json", {
-    modelsJsonContents: null,
-    staticProviderConfigs: saved ? undefined : { minimax: provider },
-    pluginCatalogs: saved ? [{ pluginId: "minimax", contents }] : [],
-    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [{ id: "minimax", providers: ["minimax"] }] }),
-  });
-  const model = registry.find("minimax", id);
-  assert(model);
-  expect(model).toMatchObject({ id, api, baseUrl, maxTokens: 131_072 });
-  expect(await captureM4Request(apiProvider, model, "max")).toMatchObject({ max_tokens: expected });
-});
+] as const)(
+  "declares MiniMax's generated default only after saving (saved=%s)",
+  async (saved, expected) => {
+    const id = "MiniMax-M3.1-Flash";
+    const row = apiStaticModels.find((model) => model.id === id);
+    assert(row);
+    const api = "anthropic-messages" as const;
+    const baseUrl = "https://api.minimax.io/anthropic";
+    const provider = { api, baseUrl, models: [row] };
+    const contents = JSON.stringify({
+      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+      providers: { minimax: provider },
+    });
+    const registry = ModelRegistry.fromCapturedSources(
+      AuthStorage.inMemory(),
+      "/synthetic/models.json",
+      {
+        modelsJsonContents: null,
+        staticProviderConfigs: saved ? undefined : { minimax: provider },
+        pluginCatalogs: saved ? [{ pluginId: "minimax", contents }] : [],
+        pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+          plugins: [{ id: "minimax", providers: ["minimax"] }],
+        }),
+      },
+    );
+    const model = registry.find("minimax", id);
+    assert(model);
+    expect(model).toMatchObject({ id, api, baseUrl, maxTokens: 131_072 });
+    expect(await captureM4Request(apiProvider, model, "max")).toMatchObject({
+      max_tokens: expected,
+    });
+  },
+);
