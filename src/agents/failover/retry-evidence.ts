@@ -1,10 +1,12 @@
 import {
   RETRY_AFTER_TEXT_RE,
+  nestedRetryInfoSeconds,
   parseGoogleRetryDelaySeconds,
   parseRetryAfterErrorTiming,
   parseRetryAfterTextSeconds,
 } from "@openclaw/ai/internal/retry-after";
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
+import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   PROVIDER_TRUNCATION_SUFFIX,
   withoutRejectedInput,
@@ -181,7 +183,16 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
 
 function diagnosticRetryDelaySeconds(value: unknown) {
   if (typeof value === "string" && stripRetryTiming(value).endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
-    return undefined;
+    if (!value.includes('"retryDelay"')) {
+      return undefined;
+    }
+    let floor: number | undefined;
+    for (const { json } of extractBalancedJsonFragments(withoutRejectedInput(value), {
+      skipQuotedOpeners: true,
+    })) {
+      floor = maxDefined(floor, nestedRetryInfoSeconds(safeParseJson(json)));
+    }
+    return floor;
   }
   return parseGoogleRetryDelaySeconds(value, withoutRejectedInput);
 }

@@ -276,8 +276,9 @@ export function extractProviderFailureDetails(
 ): (string | ProxyDiagnostic)[] | undefined;
 export function extractProviderFailureDetails(values: unknown[], scope: "signal" | "proxy") {
   const proxy = scope === "proxy";
+  const diagnostics = ["detail", "body", "details"];
   const fields = proxy
-    ? ["message", "error", "detail", "body", "details"]
+    ? ["message", "error", ...diagnostics]
     : ["message", "param", "code", "type", "error", "detail", "body"];
   const candidates = new Set<string | ProxyDiagnostic>();
   const seen = new Set<object>();
@@ -348,12 +349,19 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
             }),
           );
           if (status) {
+            collectFields(record, diagnostics);
+            if (error) {
+              collectFields(error, diagnostics);
+            }
             return;
           }
         }
       }
     }
-    for (const field of fields) {
+    collectFields(record, fields);
+  }
+  function collectFields(record: Record<string, unknown>, keys: string[]) {
+    for (const field of keys) {
       const detail = record[field];
       if (proxy && field === "details" && Array.isArray(detail)) {
         for (const item of detail.slice(0, MAX_DETAIL_CANDIDATES)) {

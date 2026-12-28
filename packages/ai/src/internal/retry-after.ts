@@ -315,7 +315,7 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
-function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
+export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
   const seen = new Set<object>();
   let floor: number | undefined;
   function visit(value: unknown) {

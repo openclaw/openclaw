@@ -29,7 +29,7 @@ import { pickFallbackThinkingLevel } from "./embedded-agent-helpers/thinking.js"
 import { renderUserFacingText } from "./embedded-agent-helpers/user-facing-text.js";
 import { renderRecordedAssistantFailureCopy } from "./failover/assistant-request-failure-copy.js";
 import { classifyFailoverSignalCore } from "./failover/classify-core.js";
-import { shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
+import { resolveRetryAfterMs, shouldRetryFailoverSignal } from "./failover/retry-evidence.js";
 import {
   formatBillingErrorMessage,
   getApiErrorPayloadFingerprint,
@@ -1058,6 +1058,32 @@ describe("formatAssistantErrorText", () => {
     [{}, { detail: { status: 503, message: "Dependency incident." } }, {}, "server_error"],
     [
       {},
+      {
+        detail: {
+          code: 503,
+          message: "Invalid request format",
+          details: [{ type: "overloaded_error" }],
+        },
+      },
+      {},
+      "overloaded",
+    ],
+    [
+      {},
+      {
+        detail: {
+          error: {
+            status: 503,
+            message: "Invalid request format",
+            details: [{ status: 503, message: "Dependency incident." }],
+          },
+        },
+      },
+      {},
+      "server_error",
+    ],
+    [
+      {},
       { details: [{ error: { code: 503, message: "Dependency incident." } }] },
       {},
       "server_error",
@@ -1341,6 +1367,21 @@ describe("formatAssistantErrorText", () => {
       payload: { error },
     });
     expect(shadowed.retryAfterMs).toBe(2000);
+  });
+
+  it("keeps complete typed waits before clipped text without using rejected or incomplete values", () => {
+    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
+    const record = JSON.stringify({ error: { details: [info] } });
+    const delay = (text: string) => {
+      const message = `429: ${text} ... [truncated]`;
+      return resolveRetryAfterMs(message, 0, message);
+    };
+    expect(delay(record + " more text")).toBe(75000);
+    expect(delay(JSON.stringify(info))).toBe(75000);
+    expect(delay("Invalid value for mode: " + record)).toBeUndefined();
+    expect(delay(JSON.stringify(info).slice(0, -1))).toBeUndefined();
+    expect(delay(JSON.stringify({ ...info, "@type": "other" }))).toBeUndefined();
+    expect(delay(JSON.stringify({ attempts: [{ details: [info] }, {}] }))).toBeUndefined();
   });
 
   it("honors independent provider waits beside a proxy attempt list before clipping", () => {
