@@ -439,6 +439,7 @@ it.each([false, true])(
       await state.writeConfig({ plugins: { allow: ["device-pair"] } });
       const source = state.statePath("device-pair-notify.json");
       fs.writeFileSync(source, "{}");
+      await state.writeText("tui/last-session.json", "{}");
       if (broken) {
         await state.writeText("state/openclaw.sqlite", "broken database ".repeat(512));
         await expect(upgradeStateOnGatewayStart(state.env, () => true)).rejects.toThrow();
