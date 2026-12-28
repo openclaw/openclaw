@@ -7,36 +7,43 @@ description: Android app on the emulator - build, install, launch, pair with an 
 
 Work from the checkout root. One-time machine and checkout steps, and the isolated Gateway profile, are in [Setup](#setup).
 
-Values used below:
+Values used below. Shell variables do not persist between separate commands, so set these values again in each new shell, and never run an `adb` command with an empty `$serial`.
 
 - `ANDROID_HOME`: the SDK, for the `adb` and emulator paths below. On macOS: `export ANDROID_HOME="$HOME/Library/Android/sdk"`. `pnpm android:*` and `scripts/run-android-gradle.mts` find the SDK on their own.
 - `adb="$ANDROID_HOME/platform-tools/adb"`.
-- `$serial`: the emulator serial, `emulator-<port>` from the port you boot it on. Pass `-s "$serial"` to every `adb` command, including `reverse` and `emu kill`, so nothing reaches another attached device.
+- `$serial`: the emulator serial, `emulator-<port>` from the port you boot it on. Pass `-s "$serial"` to every `adb` command, including `reverse` and `emu kill`, so nothing reaches another attached device. The only exception is the read-only `adb devices` check in Build and run step 1.
 - `$pkg`: `ai.openclaw.app.debug` for debug builds (`ai.openclaw.app` plus the debug suffix). The launcher activity is `ai.openclaw.app.MainActivity`.
 - `oc`: `node openclaw.mjs --profile android-emu`. Run every `oc`, Gateway, mock and `ios:behavior` command in a shell prepared by [Setup](#setup) step 3.
 
 ## Build and run
 
-1. Boot an existing AVD headless. `-read-only` keeps your AVD's disk and snapshot unchanged, so installs and data wipes vanish on exit:
+1. Boot an existing AVD headless on ports you own. `-read-only` keeps your AVD's disk and snapshot unchanged, so installs and data wipes vanish on exit:
 
    ```sh
    "$ANDROID_HOME/emulator/emulator" -list-avds
-   "$ANDROID_HOME/emulator/emulator" -avd <avd> -port 5580 -read-only -no-snapshot -no-window -no-audio -no-boot-anim   # long-running; serial=emulator-5580
+   avd=<avd>
+   port=5580
+   serial="emulator-$port"
+   ! lsof -nP -iTCP:"$port" -iTCP:"$((port + 1))" -sTCP:LISTEN >/dev/null && ! "$adb" devices | grep -qw "$serial" &&
+     { "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -read-only -no-snapshot -no-window -no-audio -no-boot-anim & emulator_pid=$!; }
    "$adb" -s "$serial" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done; getprop ro.build.version.sdk'
+   [ "$("$adb" -s "$serial" emu avd name | head -n 1 | tr -d '\r')" = "$avd" ] && kill -0 "$emulator_pid" && echo owned
    ```
+
+   If the checks block the launch, set `port` to the next even number (5582, 5584, …) and repeat. Nothing else may run against `$serial` until the last line prints `owned`.
 
    Turn off animations for stable screenshots: `"$adb" -s "$serial" shell settings put global window_animation_scale 0`, then the same for `transition_animation_scale` and `animator_duration_scale`.
 
-2. Build: `pnpm android:assemble` (phone Play debug, Wear and shared). The phone APK is `apps/android/app/build/outputs/apk/play/debug/openclaw-<version>-debug-play-debug.apk`.
+2. Build: `pnpm android:assemble` (phone Play debug, Wear and shared). Select the phone APK; the glob must match exactly one file: `set -- apps/android/app/build/outputs/apk/play/debug/openclaw-*-debug-play-debug.apk && [ "$#" -eq 1 ] && [ -f "$1" ] && apk="$1"`.
 3. Install, clear the app's data, then launch once:
 
    ```sh
-   "$adb" -s "$serial" install -r apps/android/app/build/outputs/apk/play/debug/openclaw-<version>-debug-play-debug.apk
-   "$adb" -s "$serial" shell pm clear "$pkg"
-   "$adb" -s "$serial" shell am start -W -n "$pkg/ai.openclaw.app.MainActivity"
+   "$adb" -s "$serial" install -r "$apk" &&
+     [ "$("$adb" -s "$serial" shell pm clear "$pkg" | tr -d '\r')" = Success ] &&
+     "$adb" -s "$serial" shell am start -W -n "$pkg/ai.openclaw.app.MainActivity"
    ```
 
-   `pm clear` must print `Success`; stop if it prints anything else. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
+   The app launches only if `install -r` succeeds and `pm clear` prints exactly `Success`; `tr` strips the carriage return adb can add. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
 
 ## Drive the UI
 
@@ -78,8 +85,8 @@ grep -h -o '<testsuite [^>]*>' apps/android/app/build/test-results/testPlayDebug
 
 ## Prove a change end to end
 
-1. Prepare the shell with [Setup](#setup) step 3 and run its check. Use the `android-emu` profile from Setup step 4. Check that ports 19035 and 44180 are free with `lsof -nP -iTCP:<port> -sTCP:LISTEN`.
-2. Start two long-running services, the mock first. Wait for it to print `QA mock OpenAI: http://127.0.0.1:44180` before starting the Gateway; its first run rebuilds `dist` with the private QA entry (about a minute).
+1. Prepare the shell with [Setup](#setup) step 3 and run its check. Use the `android-emu` profile from Setup step 4. Check that port 19035 is free with `lsof -nP -iTCP:19035 -sTCP:LISTEN`. Port 44180 may be held only by this task's mock from Setup step 4. If 44180 is held by a mock this task did not start, stop: the iOS behavior harness uses the same port.
+2. Start two long-running services, the mock first unless it is still running from Setup step 4. Restart the mock if the checkout has changed since Setup: `run-node` rebuilds `dist`, and `openclaw.mjs` does not. Before starting the Gateway, `oc config get gateway.port` must print `19035`. Wait for the mock to print `QA mock OpenAI: http://127.0.0.1:44180` before starting the Gateway; its first run rebuilds `dist` with the private QA entry (about a minute).
 
    ```sh
    OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_ENABLE_PRIVATE_QA_CLI=1 node scripts/run-node.mjs qa mock-openai --port 44180
@@ -99,7 +106,7 @@ grep -h -o '<testsuite [^>]*>' apps/android/app/build/test-results/testPlayDebug
 6. Compare builds: the same steps on `main` and on the change, each after `pm clear`, with matching screenshots. For PR evidence follow the [PR visual-proof standard](../openclaw-pr-maintainer/references/media.md#pr-visual-proof). Do not change `android:screenshots` or the store screenshot output.
 7. Clean up:
    1. `"$adb" -s "$serial" reverse --remove tcp:19035`.
-   2. Stop the Gateway and the mock (the Gateway log ends with `shutdown … completed cleanly`).
+   2. Stop the Gateway and the mock: Ctrl-C in the shell that started each, or `kill "$(lsof -t -nP -iTCP:19035 -sTCP:LISTEN)"` (44180 for the mock). Never stop them by process name, which can match the operator's Gateway. The Gateway log ends with `shutdown … completed cleanly`.
    3. `"$adb" -s "$serial" emu kill`; with `-read-only` the emulator logs that the snapshot save was ignored.
    4. Check `lsof -nP -iTCP:19035 -iTCP:44180 -sTCP:LISTEN` prints nothing.
 
@@ -124,8 +131,17 @@ Each step ends on a check.
 
    Check, before the first write in that shell: `env | grep -E '^(OPENCLAW_|PI_CODING_AGENT_DIR=)' | sort` prints exactly these four `OPENCLAW_` lines, each path absolute and under `~/.openclaw-android-emu`.
 
-4. The `android-emu` Gateway profile, created once, with the Gateway stopped:
-   1. Build `dist`: start the mock with the first command in [Prove a change end to end](#prove-a-change-end-to-end) step 2 and wait for its URL. `openclaw.mjs` fails without a built `dist`. The mock can keep running.
-   2. `pnpm ios:behavior --setup --profile android-emu --port 19035`. It writes local mode, port 19035, token auth with a random token, and the `mock-openai/gpt-5.6-luna` model at `http://127.0.0.1:44180/v1`, then exits before any simulator work.
+   Then claim the profile directory. If this fails, stop: the directory exists without the marker, so it belongs to someone else.
 
-   Check: it prints `ios:behavior: profile android-emu uses mock-openai/gpt-5.6-luna on port 19035`, and `$OPENCLAW_CONFIG_PATH` exists. The profile never touches the operator's Gateway or `~/.openclaw`. Remove it with `trash ~/.openclaw-android-emu`.
+   ```sh
+   { [ ! -e "$OPENCLAW_STATE_DIR" ] || [ -e "$OPENCLAW_STATE_DIR/.android-e2e" ]; } &&
+     mkdir -p "$OPENCLAW_STATE_DIR" && touch "$OPENCLAW_STATE_DIR/.android-e2e"
+   ```
+
+   Later runs reuse the directory only because the marker is there.
+
+4. The `android-emu` Gateway profile, created once, with the Gateway stopped:
+   1. Check that 44180 is free (`lsof -nP -iTCP:44180 -sTCP:LISTEN` prints nothing), then build `dist`: start the mock with the first command in [Prove a change end to end](#prove-a-change-end-to-end) step 2 and wait for its URL. `openclaw.mjs` fails without a built `dist`. The mock can keep running.
+   2. `[ -e "$OPENCLAW_STATE_DIR/.android-e2e" ] && ! lsof -nP -iTCP:19035 -sTCP:LISTEN >/dev/null && pnpm ios:behavior --setup --profile android-emu --port 19035`. It writes local mode, port 19035, token auth with a random token, and the `mock-openai/gpt-5.6-luna` model at `http://127.0.0.1:44180/v1`, then exits before any simulator work.
+
+   Check: it prints `ios:behavior: profile android-emu uses mock-openai/gpt-5.6-luna on port 19035`, and `$OPENCLAW_CONFIG_PATH` exists. The profile never touches the operator's Gateway or `~/.openclaw`. Remove it only with `[ -e "$OPENCLAW_STATE_DIR/.android-e2e" ] && ! lsof -nP -iTCP:19035 -sTCP:LISTEN >/dev/null && trash "$OPENCLAW_STATE_DIR"`.
