@@ -421,33 +421,36 @@ describe("attached app process lifetime", () => {
     });
     const manager = createManager();
     const script = `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`;
-    using spawned = vi.spyOn(getProcessSupervisor(), "spawn");
-    const foreground = workspace.exec({
-      ...identity,
-      nativeProcessOwner: true,
-      argv: [path.basename(process.execPath), "--input-type=module", "-e", script],
-    });
+    let foreground: ReturnType<typeof workspace.exec> | undefined;
     let stopping: Promise<void> | undefined;
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          receipts.waitFor(root, "ready"),
-          foreground,
-          "Foreground process exited before sending its receipt",
-        ),
-        signal,
-      );
-      // The child's socket can beat the supervisor's startup acknowledgement. Stopping
-      // during construction exercises startup cancellation instead of retained shutdown.
-      const index = spawned.mock.calls.findIndex(
-        ([input]) => input.mode === "child" && input.argv.includes(script),
-      );
-      const launch = spawned.mock.results[index];
-      if (launch?.type !== "return") {
-        throw new Error("Missing supervised launch for the foreground fixture");
+      {
+        using spawned = vi.spyOn(getProcessSupervisor(), "spawn");
+        foreground = workspace.exec({
+          ...identity,
+          nativeProcessOwner: true,
+          argv: [path.basename(process.execPath), "--input-type=module", "-e", script],
+        });
+        await withinTest(
+          awaitGateBeforeSettlement(
+            receipts.waitFor(root, "ready"),
+            foreground,
+            "Foreground process exited before sending its receipt",
+          ),
+          signal,
+        );
+        // The child's socket can beat the supervisor's startup acknowledgement. Stopping
+        // during construction exercises startup cancellation instead of retained shutdown.
+        const index = spawned.mock.calls.findIndex(
+          ([input]) => input.mode === "child" && input.argv.includes(script),
+        );
+        const launch = spawned.mock.results[index];
+        if (launch?.type !== "return") {
+          throw new Error("Missing supervised launch for the foreground fixture");
+        }
+        const run = await withinTest(launch.value, signal);
+        expect(run.activity.resultSettled).toBe(false);
       }
-      const run = await withinTest(launch.value, signal);
-      expect(run.activity.resultSettled).toBe(false);
       const first = Promise.race([
         foreground.then(() => "foreground"),
         drainReached.promise.then(() => "drain"),
