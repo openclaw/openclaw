@@ -234,49 +234,64 @@ walk(root, "", True)
 entries.sort(key=lambda entry: entry["path"].encode("utf-8"))
 print(json.dumps({"status": "entries", "entries": entries}, separators=(",", ":")))
 `;
-type SkillsPublicationEntry = { type: "d" | "f"; path: string };
-
 async function hostSkillsPublicationEntries(
   root: string,
+  guestKeys: ReadonlySet<string>,
   signal?: AbortSignal,
-): Promise<SkillsPublicationEntry[] | undefined> {
+): Promise<{ availableEntries: Set<string>; hasUnpublished: boolean } | undefined> {
   signal?.throwIfAborted();
   const rootStats = await lstatIfExists(root, "ENOENT");
   if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) {
     return undefined;
   }
-  const entries: SkillsPublicationEntry[] = [];
+  const availableEntries = new Set<string>();
+  let hasUnpublished = false;
   const walk = async (directory: string, relative: string, top: boolean): Promise<void> => {
     signal?.throwIfAborted();
-    const names = (await fs.readdir(directory)).toSorted((a, b) =>
-      Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
-    );
-    for (const name of names) {
+    const children = await fs.readdir(directory, { encoding: "buffer", withFileTypes: true });
+    for (const child of children) {
       signal?.throwIfAborted();
+      if (!child.isFile() && !child.isDirectory()) {
+        continue;
+      }
+      const name = child.name.toString("utf8");
+      if (!Buffer.from(name, "utf8").equals(child.name)) {
+        continue;
+      }
       const lower = top ? normalizeLowercaseStringOrEmpty(name) : name.toLowerCase();
       if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
         continue;
       }
-      const full = path.join(directory, name);
       const rel = relative ? `${relative}/${name}` : name;
-      const stats = await fs.lstat(full);
-      if (stats.isSymbolicLink()) {
+      const full = path.join(directory, name);
+      const key = `${child.isDirectory() ? "d" : "f"}:${rel}`;
+      if (!guestKeys.has(key)) {
+        if (
+          !child.isDirectory() ||
+          !name.startsWith(".openclaw-mirror-") ||
+          !(await isOwnedMirrorStage(full))
+        ) {
+          hasUnpublished = true;
+        }
         continue;
       }
+      const stats = await lstatIfExists(full, "ENOENT");
+      if (!stats || (child.isDirectory() ? !stats.isDirectory() : !stats.isFile())) {
+        hasUnpublished = true;
+        continue;
+      }
+      if (stats.isDirectory() && (await isOwnedMirrorStage(full))) {
+        hasUnpublished = true;
+        continue;
+      }
+      availableEntries.add(key);
       if (stats.isDirectory()) {
-        if (await isOwnedMirrorStage(full)) {
-          continue;
-        }
-        entries.push({ type: "d", path: rel });
         await walk(full, rel, false);
-      } else if (stats.isFile()) {
-        entries.push({ type: "f", path: rel });
       }
     }
   };
   await walk(root, "", true);
-  entries.sort((a, b) => Buffer.compare(Buffer.from(a.path, "utf8"), Buffer.from(b.path, "utf8")));
-  return entries;
+  return { availableEntries, hasUnpublished };
 }
 const OPEN_SHELL_GUEST_MUTATION_PYTHON = `
 import os, sys
@@ -711,18 +726,12 @@ class OpenShellSandboxBackendImpl {
     if (!skillsWorkspaceDir) {
       return { state: "incomplete" };
     }
-    const hostEntries = await hostSkillsPublicationEntries(skillsWorkspaceDir, signal);
+    const hostEntries = await hostSkillsPublicationEntries(skillsWorkspaceDir, guestKeys, signal);
     if (hostEntries === undefined) {
       return { state: guestKeys.size === 0 ? "empty" : "incomplete" };
     }
-    const availableEntries = new Set<string>();
-    for (const entry of hostEntries) {
-      const key = `${entry.type}:${entry.path}`;
-      if (guestKeys.has(key)) {
-        availableEntries.add(key);
-      }
-    }
-    if (availableEntries.size === hostEntries.length) {
+    const { availableEntries, hasUnpublished } = hostEntries;
+    if (!hasUnpublished && availableEntries.size === guestKeys.size) {
       return { state: "uploaded" };
     }
     // A verified directory view requires coverage in the other direction too.

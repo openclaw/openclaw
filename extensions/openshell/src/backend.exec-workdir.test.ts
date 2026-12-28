@@ -2165,6 +2165,79 @@ it("keeps a mismatched legacy guest skills view unresolved instead of presenting
   expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
 });
 
+it.runIf(process.platform === "linux")(
+  "reattaches legacy skills with a non-UTF-8 host-only sibling",
+  async () => {
+    const workspaceDir = await createWorkspace();
+    const skillsWorkspaceDir = await createWorkspace("skills-invalid-host");
+    await writeFiles(skillsWorkspaceDir, { "demo/SKILL.md": "published" });
+    const probe = await skillsProbeOutput(skillsWorkspaceDir);
+    const scope = "agent:legacy-invalid-host";
+    const original = await createBackend(scope, workspaceDir, {
+      skillsWorkspaceDir,
+      gateway: "before",
+    });
+    await fs.writeFile(
+      Buffer.concat([
+        Buffer.from(path.join(skillsWorkspaceDir, "demo", "host-")),
+        Buffer.from([0xff]),
+      ]),
+      "unpublished",
+    );
+    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+      const command = String(remoteCommand);
+      return sshResult(
+        command.includes("python3 -c")
+          ? probe
+          : command.includes("openclaw-validate-workdir")
+            ? "/sandbox\n"
+            : "",
+      );
+    });
+    const publicationStore = createMemoryPublicationStore();
+    const backend = await createBackend(scope, workspaceDir, {
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+      gateway: "after",
+      publicationStore,
+      registeredRuntimeIds: [original.runtimeId],
+    });
+    const sandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: backend.workdir,
+        backend,
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+      },
+    });
+    const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "legacy bridge");
+    const admission = expectDefined(bridge.copySourceAdmission, "legacy admission");
+    const dir = "/sandbox/.openclaw/sandbox-skills/demo";
+    const paths = await admission.resolvePolicyPaths({ filePath: dir, recursive: true });
+    await expect(
+      admission.readDirectory({
+        filePath: dir,
+        expectedPolicyPath: paths[0],
+        expectedPolicyPaths: paths,
+        publishedNames: new Set(["SKILL.md"]),
+      }),
+    ).resolves.toEqual([{ name: "SKILL.md", isDirectory: false, isFile: true }]);
+    const filePath = dir + "/SKILL.md";
+    const filePaths = await admission.resolvePolicyPaths({ filePath });
+    await expect(
+      bridge.readFile({
+        filePath,
+        expectedPolicyPath: filePaths[0],
+        expectedPolicyPaths: filePaths,
+      }),
+    ).resolves.toEqual(Buffer.from("published"));
+    expect(publicationStore.lookupAttempts).toBeGreaterThan(0);
+  },
+);
+
 it("preserves direct host-backed skill copies when the legacy guest differs only by content", async () => {
   const workspaceDir = await createWorkspace();
   const skillsWorkspaceDir = await createWorkspace("skills-legacy-hostcopy");

@@ -158,7 +158,6 @@ async function mirrorReadDirectoryNamesStrict(
       names.push(name);
       continue;
     }
-    // A lossy decode is never an exact match for a published UTF-8 name.
     if (publishedNames) {
       continue;
     }
