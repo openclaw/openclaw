@@ -157,14 +157,12 @@ export function createTelegramInboundBuffers({
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    maxWaitMs: (entry) => {
-      if (entry.debounceLane === "forward") {
-        return FORWARD_BURST_MAX_WAIT_MS;
-      }
-      return isNearLimit(entry)
-        ? fragmentGapMs * 5
-        : Math.max(fragmentGapMs * 5, resolveDebounceMs() + FORWARD_BURST_MAX_WAIT_MS);
-    },
+    maxWaitMs: (entry) =>
+      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
+    resolveAppendMaxWaitMs: (entry, pending) =>
+      entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default"
+        ? FORWARD_BURST_MAX_WAIT_MS
+        : undefined,
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
@@ -188,14 +186,13 @@ export function createTelegramInboundBuffers({
         return (
           isRecord(msg) &&
           msg.forward_origin != null &&
+          msg.media_group_id == null &&
           isRecord(msg.chat) &&
           msg.chat.id === first.msg.chat.id &&
           isRecord(msg.from) &&
           msg.from.id === first.msg.from?.id &&
           (forwardPending ||
-            (msg.media_group_id == null &&
-              typeof msg.date === "number" &&
-              sentWithinTextWindow(last.msg, msg.date)))
+            (typeof msg.date === "number" && sentWithinTextWindow(last.msg, msg.date)))
         );
       });
     },

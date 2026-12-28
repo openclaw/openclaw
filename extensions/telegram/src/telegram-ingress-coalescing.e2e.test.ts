@@ -35,6 +35,7 @@ import {
   textUpdate,
   voiceUpdate,
 } from "./telegram-ingress-coalescing.test-support.js";
+import { writeTelegramSpooledUpdate } from "./telegram-ingress-spool.test-support.js";
 
 const nativeSkillCommands = [
   { name: "buffer_skill", skillName: "buffer-skill", description: "Fixture skill" },
@@ -1151,6 +1152,43 @@ describe("Telegram durable ingress coalescing", () => {
       flushHeldQuietWindow(quietTimers, 1_000);
       await monitor.waitForDeferredClaims();
       await tombstones(1_701, 1_702);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
+  it("does not hold a joined forward for an album member pending on the lane", async () => {
+    const update = forwardedPhotoUpdate({ updateId: 1_803, messageId: 3 });
+    const forwardedAlbumUpdate = {
+      ...update,
+      message: { ...update.message, media_group_id: "forwarded-album" },
+    };
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    try {
+      monitor.start();
+      await monitor.admit(textUpdate({ updateId: 1_801, messageId: 1, text: "Typed question" }));
+      await monitor.waitForIdle();
+      await monitor.admit(forwardedPhotoUpdate({ updateId: 1_802, messageId: 2 }));
+      await monitor.waitForIdle();
+      await monitor.pause();
+      await writeTelegramSpooledUpdate({ stateDir, update: forwardedAlbumUpdate });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      expect(turn.Body).toContain("Typed question");
+      expect(turn).toMatchObject({ media: [{ kind: "image" }] });
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(quietTimers, 1_000);
+      await monitor.waitForDeferredClaims();
+      await tombstones(1_801, 1_802, 1_803);
     } finally {
       quietTimers.mockRestore();
     }

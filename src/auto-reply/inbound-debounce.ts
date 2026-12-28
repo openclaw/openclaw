@@ -130,6 +130,7 @@ export type InboundDebounceCreateParams<T> = {
   shouldHoldFlush?: (items: readonly T[]) => boolean | Promise<boolean>;
   resolveDebounceMs?: (item: T, pending?: readonly T[]) => number | undefined;
   canAppend?: (item: T, pending: readonly T[]) => boolean;
+  resolveAppendMaxWaitMs?: (item: T, pending: readonly T[]) => number | undefined;
   serializeImmediate?: boolean;
   onFlush: (items: T[], createFlush: typeof createInboundDebounceFlush) => InboundDebounceFlush;
   onError?: (err: unknown, items: T[]) => void;
@@ -343,6 +344,12 @@ export function createInboundDebouncer<T>(params: InboundDebounceCreateParams<T>
     }
 
     if (existing) {
+      const appendMaxWaitMs = params.resolveAppendMaxWaitMs?.(item, existing.items);
+      if (appendMaxWaitMs !== undefined) {
+        existing.flushDeadlineMs =
+          performance.now() +
+          Math.max(debounceMs, resolveNonNegativeIntegerOption(appendMaxWaitMs, debounceMs));
+      }
       existing.items.push(item);
       existing.debounceMs = debounceMs;
       scheduleFlush(key, existing);

@@ -151,7 +151,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/interactive-runtime` | Semantic message presentation, delivery, and legacy interactive reply helpers. See [Message Presentation](/plugins/message-presentation) |
     | `plugin-sdk/question-gateway-runtime` | Resolve runtime-authored `ask_user` choices through the Gateway from channel interaction handlers |
     | `plugin-sdk/channel-inbound` | Event classification, context building, formatting, roots, debounce, mention matching and policy, and inbound logging |
-    | `plugin-sdk/channel-inbound-debounce` | Keyed inbound batching with `resolveDebounceMs`, optional `canAppend` batch boundaries, and `maxWaitMs` (default five initial quiet windows). `shouldBuffer(item)` checks before `enqueue(item)`. Cancellation covers waiting batches, not active work |
+    | `plugin-sdk/channel-inbound-debounce` | Keyed inbound batching with `resolveDebounceMs`, optional `canAppend` batch boundaries, `maxWaitMs` (default five initial quiet windows), and `resolveAppendMaxWaitMs` to restart that hard deadline when an appended item opens a new window. `shouldBuffer(item)` checks before `enqueue(item)`. Cancellation covers waiting batches, not active work |
     | `plugin-sdk/channel-streaming-config` | Light config readers (`getChannelStreamingConfigObject`, `resolveChannelStreamingNativeTransport`) that do not load the reply pipeline |
     | `plugin-sdk/channel-send-result` | Reply result types |
     | `plugin-sdk/channel-actions` | Channel message-action helpers, plus deprecated native schema helpers |

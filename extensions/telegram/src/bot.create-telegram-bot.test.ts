@@ -1596,6 +1596,43 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it("keeps the existing deadline for typed messages without a forward", async () => {
+    configureOpenDm({ debounceMs: 8_000, userTimezone: "UTC" });
+    const work: Promise<unknown>[] = [];
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+    const messageHandler = getMessageHandler();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      for (const [index, { afterMs, text }] of [
+        { afterMs: 0, text: "first" },
+        { afterMs: 7_600, text: "second" },
+        { afterMs: 2_400, text: "third" },
+      ].entries()) {
+        await vi.advanceTimersByTimeAsync(afterMs);
+        const replay = await dispatchSpooledPrivateText(messageHandler, {
+          updateId: 8741 + index,
+          messageId: 8741 + index,
+          text,
+          date: 1736380800,
+          replayUpdate: "full",
+        });
+        work.push(requireValue(replay.deferredWork, "buffered participant").task);
+      }
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      vi.useRealTimers();
+      await Promise.all(work);
+
+      expect(replySpy.mock.calls.map((call) => call[0].BodyForAgent)).toEqual([
+        expect.stringMatching(/first[\s\S]*second/),
+        expect.stringContaining("third"),
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await Promise.allSettled(work);
+    }
+  });
+
   it("does not let an unauthorized group stop cancel pending text", async () => {
     const text = "B".repeat(4065);
     const chatId = nextForumCacheChatId();
