@@ -115,6 +115,7 @@ type WorkspaceSkillCommandOptions = {
   eligibility?: SkillEligibilityContext;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
   reservedNames?: Set<string>;
+  pluginCommandNames?: ReadonlySet<string>;
   libraryOnly?: boolean;
   gatewayOnly?: boolean;
   executionWorkspaceDir?: string;
@@ -428,6 +429,24 @@ function assembleWorkspaceSkillCommandSpecs(
         }),
       );
     }
+  }
+  const pluginNames = new Set([...(opts?.pluginCommandNames ?? [])].map(sanitizeSkillCommandName));
+  for (const name of pluginNames) {
+    used.add(name);
+  }
+  for (const spec of pluginNames.size > 0 ? specs : []) {
+    if (!pluginNames.has(spec.name)) {
+      continue;
+    }
+    const unique = resolveUniqueSkillCommandName(spec.name, used);
+    logSkillCommandOnce(
+      `plugin-dedupe:${spec.skillName}:${unique}`,
+      `Plugin command "/${spec.name}" takes precedence; "${spec.skillName}" is available as "/${unique}".`,
+      { skillName: spec.skillName, deduped: `/${unique}` },
+      spec.sourceFilePath ? "debug" : "trace",
+    );
+    used.add(unique);
+    spec.name = unique;
   }
   return specs;
 }

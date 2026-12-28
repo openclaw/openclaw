@@ -59,17 +59,15 @@ type WorkspaceSkillCommandParams = {
   executionWorkspaceFileHost?: "gateway";
 };
 
-function listReservedSkillCommandNames(): Set<string> {
-  const pluginNames: string[] = [];
+function listPluginCommandNames(): Set<string> {
+  const names = new Set<string>();
   for (const { command } of getPluginRegistryForContext()?.commands ?? []) {
-    pluginNames.push(command.name);
-    for (const alias of Object.values(command.nativeNames ?? {})) {
-      if (typeof alias === "string") {
-        pluginNames.push(alias);
-      }
+    names.add(command.name);
+    if (command.nativeNames?.default) {
+      names.add(command.nativeNames.default);
     }
   }
-  return listReservedChatSlashCommandNames(pluginNames);
+  return names;
 }
 
 function resolveSkillCommandEligibility(
@@ -127,7 +125,8 @@ export function listSkillCommandsForWorkspace(
   return buildWorkspaceSkillCommandSpecs(params.workspaceDir, {
     ...resolveWorkspaceSkillCommandOptions(params),
     eligibility: resolveSkillCommandEligibility(resolveNodeExecEligibilityLegacy(params)),
-    reservedNames: listReservedSkillCommandNames(),
+    reservedNames: listReservedChatSlashCommandNames(),
+    pluginCommandNames: listPluginCommandNames(),
     gatewayOnly: hasRemoteWorkspace(params.workspaceDir),
   });
 }
@@ -146,7 +145,8 @@ export async function prepareSkillCommandsForWorkspace(
     {
       ...resolveWorkspaceSkillCommandOptions(params),
       eligibility: resolveSkillCommandEligibility(nodeSkills),
-      reservedNames: listReservedSkillCommandNames(),
+      reservedNames: listReservedChatSlashCommandNames(),
+      pluginCommandNames: listPluginCommandNames(),
     },
     assertCurrent,
   );
@@ -162,7 +162,8 @@ export async function prepareBundledSkillCommandForWorkspace(
   const commands = await prepareWorkspaceSkillCommandSpecs(params.workspaceDir, {
     ...resolveWorkspaceSkillCommandOptions(params),
     eligibility: resolveSkillCommandEligibility(nodeSkills),
-    reservedNames: listReservedSkillCommandNames(),
+    reservedNames: listReservedChatSlashCommandNames(),
+    pluginCommandNames: listPluginCommandNames(),
     bundledSkillName: params.skillName,
   });
   return commands.find(
@@ -273,7 +274,8 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     method: "listSkillCommandsForAgents",
     replacement: "prepareSkillCommandsForAgents",
   });
-  const reservedNames = listReservedSkillCommandNames();
+  const reservedNames = listReservedChatSlashCommandNames();
+  const pluginCommandNames = listPluginCommandNames();
   const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
@@ -291,6 +293,7 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
         libraryOnly,
         gatewayOnly,
         reservedNames,
+        pluginCommandNames,
       }),
     );
   }
@@ -303,7 +306,8 @@ export async function prepareSkillCommandsForAgents(
   params.signal?.throwIfAborted();
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
-  const reservedNames = listReservedSkillCommandNames();
+  const reservedNames = listReservedChatSlashCommandNames();
+  const pluginCommandNames = listPluginCommandNames();
   const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
@@ -323,6 +327,7 @@ export async function prepareSkillCommandsForAgents(
         libraryOnly,
         gatewayOnly,
         reservedNames,
+        pluginCommandNames,
       }),
       params.signal,
     );
