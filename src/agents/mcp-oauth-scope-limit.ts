@@ -108,19 +108,24 @@ export function assertMcpOAuthScopeChallengeAllowed(params: {
 export function confirmMcpOAuthGrantedScope(
   identity: McpOAuthIdentity,
   limit: McpOAuthScopeLimit,
-  scope: string | undefined,
+  requested: string | undefined,
+  returned: string | undefined,
 ): string {
-  if (isWithinMcpOAuthScopeLimit(limit, scope)) {
-    return scopeNames(scope).join(" ");
+  const asked = scopeNames(requested);
+  const granted = scopeNames(returned ?? requested);
+  const refused = granted.filter((name) => !limit.includes(name));
+  const unasked = granted.filter((name) => !asked.includes(name));
+  if (granted.length > 0 && refused.length === 0 && unasked.length === 0) {
+    return granted.join(" ");
   }
-  const refused = scopeNames(scope).filter((name) => !limit.includes(name));
-  throw markMcpOAuthAuthorizationLoss(
-    new McpOAuthScopeLimitError(
-      refused.length > 0
-        ? `The sign-in service for MCP server "${identity.serverName}" granted ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.", ", then sign in again")}`
-        : `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`,
-    ),
-  );
+  const service = `The sign-in service for MCP server "${identity.serverName}" granted`;
+  let message = `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`;
+  if (refused.length > 0) {
+    message = `${service} ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.", ", then sign in again")}`;
+  } else if (unasked.length > 0) {
+    message = `${service} ${describeScopes(unasked)}, which OpenClaw did not ask for in this request. The new token was not saved. Sign in again to ask for every allowed scope.`;
+  }
+  throw markMcpOAuthAuthorizationLoss(new McpOAuthScopeLimitError(message));
 }
 
 export function limitMcpOAuthRefreshRequest(

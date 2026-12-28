@@ -41,6 +41,9 @@ import {
 import { seedMcpOAuthStoreForTest, withMcpOAuthProviderForTest } from "./mcp-oauth.test-support.js";
 
 const READ_ONLY = { scope: "docs.read", strictScope: true };
+const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
+const UNREQUESTED_WRITE =
+  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which OpenClaw did not ask for in this request. The new token was not saved. Sign in again to ask for every allowed scope.';
 const redirectUrl = "http://127.0.0.1:18789/oauth/mcp/callback";
 let state: OpenClawTestState;
 let fixture: Awaited<ReturnType<typeof startScopedMcpServer>>;
@@ -406,17 +409,35 @@ it("judges a missing exchange scope by the request that was sent", async () => {
   expect((await readStore()).tokens).toBeUndefined();
 });
 
-it.each([
-  { returned: "docs.read", saved: "docs.read" },
-  { returned: undefined, saved: "docs.read docs.write" },
-])("saves a refresh that returns $returned as $saved", async ({ returned, saved }) => {
-  const oauth = { scope: "docs.read docs.write", strictScope: true };
-  seedGrant("docs.read docs.write", { tokenExpiresAt: Date.now() - 1 });
-  fixture.control.refreshScope = returned;
-  expect(await accessToken(oauth)).toBe("fixture-access-1");
-  expect((await readStore()).tokens?.scope).toBe(saved);
-  expect(await statusOf(oauth)).toBe("authorized");
+it("does not save a code exchange that returns an allowed scope its link did not ask for", async () => {
+  await startSignIn(READ_ONLY);
+  fixture.control.codeScope = "docs.read docs.write";
+  await expect(finishSignIn(READ_WRITE)).rejects.toThrow(UNREQUESTED_WRITE);
+  expect((await readStore()).tokens).toBeUndefined();
+  await signIn(READ_WRITE);
+  expect((await readStore()).tokens?.scope).toBe("docs.read docs.write");
 });
+
+it.each([
+  { granted: "docs.read docs.write", returned: "docs.read", saved: "docs.read" },
+  { granted: "docs.read docs.write", returned: undefined, saved: "docs.read docs.write" },
+  {
+    granted: "docs.read docs.write",
+    returned: "docs.write docs.read docs.write",
+    saved: "docs.write docs.read",
+  },
+  { granted: "docs.read", returned: "docs.read", saved: "docs.read" },
+  { granted: "docs.read", returned: undefined, saved: "docs.read" },
+])(
+  "saves a refresh of $granted that returns $returned as $saved",
+  async ({ granted, returned, saved }) => {
+    seedGrant(granted, { tokenExpiresAt: Date.now() - 1 });
+    fixture.control.refreshScope = returned;
+    expect(await accessToken(READ_WRITE)).toBe("fixture-access-1");
+    expect((await readStore()).tokens?.scope).toBe(saved);
+    expect(await statusOf(READ_WRITE)).toBe("authorized");
+  },
+);
 
 it("renews only the recorded permissions of a wider original grant", async () => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, operator(), "docs.read docs.write");
@@ -549,22 +570,42 @@ it.each(["operator", "requester"] as const)(
     }
     fixture.control.codeScope = "docs.write";
     await refused(() => signIn(READ_ONLY, identity));
+    seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, identity);
+    Object.assign(fixture.control, { rejectsRefreshScope: false, refreshScope: "docs.write" });
+    await expect(accessToken(READ_WRITE, identity)).rejects.toThrow(
+      new McpOAuthScopeLimitError(UNREQUESTED_WRITE),
+    );
   },
 );
 
-it("keeps a refresh with a wider scope unsaved and requires a new sign-in", async () => {
+it.each([
+  {
+    bound: "the limit",
+    oauth: READ_ONLY,
+    refusal: /granted OAuth scope "docs\.write", which `oauth\.strictScope` does not allow/,
+  },
+  { bound: "the request", oauth: READ_WRITE, refusal: UNREQUESTED_WRITE },
+])("neither saves nor uses a refresh with a scope outside $bound", async ({ oauth, refusal }) => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
   fixture.control.refreshScope = "docs.read docs.write";
-  await expect(accessToken(READ_ONLY)).rejects.toThrow(
-    /granted OAuth scope "docs\.write", which `oauth\.strictScope` does not allow/,
-  );
-  expect((await readStore()).tokens?.access_token).toBe("fixture-saved");
-  expect(await statusOf(READ_ONLY)).toBe("requires-authorization");
-  await expect(accessToken(READ_ONLY)).rejects.toThrow("sign-in");
+  const saved = (await readStore()).tokens;
+  await expect(accessToken(oauth)).rejects.toThrow(refusal);
+  expect((await readStore()).tokens).toEqual(saved);
+  expect(await statusOf(oauth)).toBe("requires-authorization");
+  await using session = openSession(oauth);
+  await expect(session.call("read_page")).rejects.toThrow("not connected");
+  expect(fixture.bearers).toEqual([]);
   expect(refreshScopesRequested()).toEqual(["docs.read"]);
-  fixture.control.codeScope = "docs.read";
-  await signIn(READ_ONLY);
-  expect(await accessToken(READ_ONLY)).toBe("fixture-access-2");
+  await signIn(oauth);
+  expect(await accessToken(oauth)).toBe("fixture-access-2");
+  expect((await readStore()).tokens?.scope).toBe(oauth.scope);
+});
+
+it("saves a refresh with an unrequested scope without strictScope", async () => {
+  seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
+  fixture.control.refreshScope = "docs.read docs.write";
+  expect(await accessToken({ scope: "docs.read" })).toBe("fixture-access-1");
+  expect((await readStore()).tokens?.scope).toBe("docs.read docs.write");
 });
 
 it.each([
@@ -722,7 +763,6 @@ it("accepts only the new link after the list grew", async () => {
   });
 });
 
-const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
 const expireGrant = () => seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
 const loseSignIn = () =>
   seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } });
@@ -810,6 +850,12 @@ it.each<{
     },
   },
   { loss: "a renewed grant outside the limit", refusal: WIDER_RENEWAL, lose: renewWider },
+  {
+    loss: "a renewed grant outside the request",
+    oauth: READ_WRITE,
+    refusal: UNREQUESTED_WRITE,
+    lose: renewWider,
+  },
   {
     loss: "a renewed grant without a confirmed scope",
     refusal:
