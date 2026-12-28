@@ -5,6 +5,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
 import { resolveUserPath } from "../utils.js";
 import {
+  createInactiveAdmittedRunError,
   readAdmittedRunOperatorAuthority,
   readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
@@ -16,10 +17,12 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import type { resolveSandboxContext } from "./sandbox/context.js";
 import {
   type resolveSandboxRuntimeStatus,
+  resolvePreparedSandboxRuntimeStatus,
   resolveSessionSandboxGrant,
   type SandboxExecutionGrant,
   withSandboxRuntimeStatusInWorker,
 } from "./sandbox/runtime-status.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { prepareRunSessionPermissionPolicy } from "./session-permission-policy.js";
 import { prepareSessionPlacementSandbox } from "./session-placement-admission.js";
 import { recordRegistryWorktreeActivity } from "./worktrees/registry.js";
@@ -42,10 +45,13 @@ export type WorkspaceSandboxParams = Pick<
   | "skillsSnapshot"
   | "requireWorkspaceOnly"
   | "workspaceDir"
-> & {
-  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
-  placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
-};
+  | "nativePlacementSandbox"
+> &
+  Partial<Pick<EmbeddedRunAttemptParams, "runId" | "sessionForkRequest">> & {
+    startSandboxInBackground?: boolean;
+    admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
+    placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
+  };
 
 function assertSandboxCwd(requestedCwd: string | undefined, workspaceDir: string) {
   if (requestedCwd && requestedCwd !== workspaceDir) {
@@ -123,7 +129,10 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
     ? resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)
     : undefined;
   if (params.admittedRunContext && !assertRunCurrent) {
-    throw new Error("Sandbox preparation requires an active admitted run");
+    throw createInactiveAdmittedRunError(
+      params.admittedRunContext,
+      "Sandbox preparation requires an active admitted run",
+    );
   }
   const assertCurrent = composeSessionSourceAssertion([assertRunCurrent], (assertSource) => {
     params.abortSignal?.throwIfAborted();
@@ -139,8 +148,12 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sessionKey = params.sessionKey?.trim() || params.sessionId;
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
+  let sessionWorktreePath: string | undefined;
+  let workspaceNotice: string | undefined;
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
+  let placementRequired = false;
+  let placementToolPolicy: SandboxToolPolicy | undefined;
   if (params.sessionKey?.trim()) {
     const entry = await readSessionEntryReadOnlyInWorker(
       {
@@ -153,6 +166,26 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       assertCurrent,
     );
     fullAccessConsentSessionId = entry?.fullAccessConsentSessionId;
+    placementRequired =
+      params.nativePlacementSandbox !== undefined &&
+      resolveSessionSandboxGrant({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        entry,
+      }) !== undefined;
+    if (params.nativePlacementSandbox) {
+      // A placed session keeps the sandbox tool policy it would get locally
+      // (the same policy tools.effective previews); otherwise it gets the
+      // placement's Gateway-local surface.
+      const ordinary = resolvePreparedSandboxRuntimeStatus({
+        cfg: params.config,
+        agentId: sessionAgentId,
+        sessionKey,
+        preparedSessionEntry: entry ?? null,
+      });
+      placementToolPolicy = ordinary.sandboxed ? ordinary.toolPolicy : undefined;
+    }
     if (sandboxSessionKey !== sessionKey) {
       grant = resolveSessionSandboxGrant({
         cfg: params.config,
@@ -170,7 +203,11 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         updatedAt: entry.updatedAt,
         assertCurrent,
         turn: true,
+        ...(params.sessionForkRequest
+          ? {}
+          : { restore: { signal: params.abortSignal, runId: params.runId } }),
       });
+      workspaceNotice = prepared?.notice;
       if (prepared) {
         await recordRegistryWorktreeActivity(
           prepared.context.environment,
@@ -179,6 +216,9 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         );
       }
       preparedWorktreePath = prepared?.worktree.path;
+      sessionWorktreePath =
+        preparedWorktreePath ??
+        (entry.sessionRoot === entry.spawnedCwd ? entry.sessionRoot : undefined);
     }
   }
   const prepareWorkspace = async (
@@ -202,8 +242,20 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         : undefined;
       assertCurrent();
       const sandbox =
-        sandboxRuntime && sandboxRuntimeStatus
-          ? await sandboxRuntime.resolveSandboxContext({
+        (params.nativePlacementSandbox &&
+          (placementRequired || placementToolPolicy
+            ? {
+                ...params.nativePlacementSandbox,
+                ...(placementRequired ? { required: true as const } : {}),
+                ...(placementToolPolicy ? { tools: placementToolPolicy } : {}),
+              }
+            : params.nativePlacementSandbox)) ??
+        (sandboxRuntime && sandboxRuntimeStatus
+          ? await sandboxRuntime[
+              params.startSandboxInBackground
+                ? "resolveSandboxContextBeforeStart"
+                : "resolveSandboxContext"
+            ]({
               config: params.config,
               agentId: sandboxRuntimeStatus.agentId,
               execOverrides: params.execOverrides,
@@ -215,7 +267,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               admittedRunContext: params.admittedRunContext,
               preparedRuntimeStatus: sandboxRuntimeStatus,
             })
-          : null;
+          : null);
       try {
         phases.mark("attempt.setup.workspace.roots");
         assertCurrent();
@@ -263,6 +315,8 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           }),
           effectiveWorkspace,
           resolvedWorkspace,
+          ...(sessionWorktreePath ? { sessionWorktreePath } : {}),
+          ...(workspaceNotice ? { workspaceNotice } : {}),
           sessionPermissionRoot,
           sessionPermissionPolicy,
           sandbox,
@@ -279,7 +333,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         throw error;
       }
     });
-  return await (params.placementSandbox
+  return await (params.placementSandbox || params.nativePlacementSandbox
     ? prepareWorkspace()
     : withSandboxRuntimeStatusInWorker(
         {

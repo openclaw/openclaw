@@ -76,7 +76,9 @@ describe("machine connection presentation", () => {
       .mockReturnValueOnce(current.promise);
     view.getByRole<HTMLButtonElement>("button", { name: "Connect" }).click();
     flush();
-    expect(view.container.querySelector("openclaw-modal-dialog")).not.toBeNull();
+    await waitForSolid(() =>
+      expect(view.container.querySelector("openclaw-modal-dialog")).not.toBeNull(),
+    );
     await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
     view.getByRole<HTMLButtonElement>("button", { name: "Close" }).click();
     flush();

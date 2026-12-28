@@ -52,7 +52,7 @@ export default definePluginEntry({
             JSON.stringify(binding.nodeId) +
             " under " +
             JSON.stringify(binding.remoteRoot) +
-            ". Use file_fetch and file_write with that node and an absolute document path, subject to the existing file policy. Ordinary read/write/edit/exec tools address this session's task workspace, not those shared agent documents. Do not create a local shadow or fall back to Gateway files when the node is unavailable.",
+            ". Use an authorized file transfer tool with that node and an absolute document path. Follow the file policy. If access is unavailable, say so. The task workspace is separate. Do not create a local shadow or fall back to Gateway files.",
         };
       });
     }

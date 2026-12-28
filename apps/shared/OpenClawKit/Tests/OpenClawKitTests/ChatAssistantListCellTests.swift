@@ -4,17 +4,8 @@ import Testing
 
 struct ChatAssistantListCellTests {
     @Test func `trimming input changes grouping without replacing surviving cells`() throws {
-        let user = OpenClawChatMessage(
-            role: "user",
-            content: [.init(type: "text", text: "Request")],
-            timestamp: 1,
-            transcriptRunID: "run")
-        let answer = OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: "Answer")],
-            timestamp: 2,
-            transcriptRunID: "run",
-            phase: "final_answer")
+        let user = testChatText(role: "user", text: "Request", at: 1, runID: "run")
+        let answer = testChatText(role: "assistant", text: "Answer", at: 2, runID: "run", phase: "final_answer")
         func cells(_ messages: [OpenClawChatMessage]) -> [ChatAssistantListCell] {
             ChatAssistantListCell.cells(ChatAssistantRunGroup.build(
                 ChatTranscriptRow.build(from: messages),
@@ -30,18 +21,8 @@ struct ChatAssistantListCellTests {
     }
 
     @Test func `work and answer keep separate cells but join their chrome`() {
-        let work = OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: "Working")],
-            timestamp: 1,
-            transcriptRunID: "run",
-            phase: "commentary")
-        let answer = OpenClawChatMessage(
-            role: "assistant",
-            content: [.init(type: "text", text: "Answer")],
-            timestamp: 2,
-            transcriptRunID: "run",
-            phase: "final_answer")
+        let work = testChatText(role: "assistant", text: "Working", at: 1, runID: "run", phase: "commentary")
+        let answer = testChatText(role: "assistant", text: "Answer", at: 2, runID: "run", phase: "final_answer")
         let group = ChatAssistantRunGroup(
             id: .run("run", UUID(), 0),
             runID: "run",

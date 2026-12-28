@@ -1,12 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const normalizeProviderModelIdWithPluginMock = vi.fn();
 
@@ -214,12 +211,10 @@ describe("model-selection plugin runtime normalization", () => {
           selectModel(cfg, "custom-provider", model, { hasModelDirective: true });
 
         const firstPromise = lifetime.track(select(firstConfig, "first"));
-        await withinTest(
-          awaitGateBeforeSettlement(
-            firstCatalogLoadStarted,
-            firstPromise,
-            "first selection settled before loading its catalog",
-          ),
+        await waitForGate(
+          firstCatalogLoadStarted,
+          firstPromise,
+          "first selection settled before loading its catalog",
           signal,
         );
         const second = await withinTest(lifetime.track(select(secondConfig, "second")), signal);

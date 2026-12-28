@@ -133,7 +133,7 @@ export async function createProjectorWithHooks(options?: CodexAppServerEventProj
   const afterCompaction = vi.fn();
   initializeGlobalHookRunner(
     createMockPluginRegistry([
-      { hookName: "before_compaction", handler: beforeCompaction },
+      { hookName: "before_compaction", handler: beforeCompaction, conversationAccessAllowed: true },
       { hookName: "after_compaction", handler: afterCompaction },
     ]),
   );

@@ -135,6 +135,19 @@ describe("plugins cli list", () => {
     expect(verboseOutput).toContain("error: missing plugin module");
   });
 
+  it("keeps the installed total in the list header when filtering to enabled plugins", async () => {
+    mockRegistry({
+      plugins: [
+        createPluginRecord({ id: "on" }),
+        createPluginRecord({ id: "off", enabled: false, status: "disabled" }),
+      ],
+    });
+
+    await plugins("list", "--enabled");
+
+    expect(logs.join("\n")).toContain("Plugins (1/2 enabled)");
+  });
+
   it.each([
     { label: "default", args: [], visibleError: true },
     { label: "enabled-only", args: ["--enabled"], visibleError: false },
@@ -319,6 +332,47 @@ describe("plugins cli list", () => {
 
     expect(logs).toContain(cleanDoctorMessage);
   });
+
+  it.each([
+    [undefined, undefined, "openclaw"],
+    ["default", undefined, "openclaw --profile default"],
+    ["work", undefined, "openclaw --profile work"],
+    ["dev", undefined, "openclaw --profile dev"],
+    [undefined, "demo", "openclaw --container demo"],
+  ])("scopes registry repairs (profile=%s, container=%s)", async (profile, container, cli) => {
+    const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+    await withEnvAsync(env, async () => {
+      inspectRegistry.mockResolvedValueOnce({
+        state: "missing",
+        refreshReasons: ["missing"],
+        differences: [],
+        current: { plugins: [] },
+      });
+      const command = `${cli} plugins registry --refresh`;
+      await plugins("registry");
+      expect.soft(logs.join("\n")).toContain(`Repair: ${command}`);
+      mockRegistryInspection("old.js", "new.js");
+      await expect(plugins("registry", "--refresh")).rejects.toThrow(command);
+    });
+  });
+
+  it.each([true, false])(
+    "distinguishes an empty registry from a missing one (saved=%s)",
+    async (saved) => {
+      const empty = { plugins: [] };
+      inspectRegistry.mockResolvedValueOnce({
+        state: saved ? "fresh" : "missing",
+        refreshReasons: saved ? [] : ["missing"],
+        differences: [],
+        current: empty,
+        persisted: saved ? empty : null,
+      });
+      await plugins("registry");
+      expect(logs.join("\n")).toContain(
+        saved ? "Persisted: 0/0 enabled plugins" : "Persisted: unavailable",
+      );
+    },
+  );
 
   it("refreshes the persisted plugin registry on request", async () => {
     refreshRegistry.mockResolvedValue({

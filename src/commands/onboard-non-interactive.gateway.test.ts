@@ -128,7 +128,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           ? (JSON.parse(emitted) as { hints: string[] }).hints
           : emitted.split("\n");
         expect(hints.filter((hint) => hint.startsWith("Fix:"))).toEqual([
-          "Fix: start `openclaw gateway run`, re-run `openclaw onboard --install-daemon`, or use `openclaw onboard --skip-health`.",
+          "Fix: run `openclaw gateway run` or retry your command with `--install-daemon` or `--skip-health`. Omit `--reset`, `--reset-scope`, `--team`, `--skip-daemon`, and `--no-install-daemon`.",
         ]);
         if (json) {
           expect(JSON.parse(emitted)).toMatchObject({
@@ -201,7 +201,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     });
   });
 
-  it("rejects concurrent onboarding runs sharing one state directory", async () => {
+  it("serializes setup writes and releases the plugin lease before Gateway startup", async () => {
     await withStateDir("state-concurrent-onboard-", async (stateDir) => {
       let releaseFirstSetup!: () => void;
       const firstSetupEntered = new Promise<void>((resolve) => {
@@ -212,10 +212,15 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           });
         });
       });
+      const { hasPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
+      installGatewayDaemonNonInteractiveMock.mockImplementationOnce(async () => {
+        expect(hasPluginLifecycleLease(), "Gateway Doctor needs the plugin lease").toBe(false);
+        return { installed: true };
+      });
       const options = localOptions(stateDir);
 
       try {
-        const first = runNonInteractiveSetup(options, runtime);
+        const first = runNonInteractiveSetup({ ...options, installDaemon: true }, runtime);
         await firstSetupEntered;
         const writesBeforeSecond = capturedReplaceConfigFileCalls.length;
         await expect(runNonInteractiveSetup(options, runtime)).rejects.toMatchObject({
@@ -227,6 +232,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
 
         releaseFirstSetup();
         await first;
+        expect(installGatewayDaemonNonInteractiveMock).toHaveBeenCalledOnce();
         await runNonInteractiveSetup(options, runtime);
         expect(configWritePluginLeaseDepths).toHaveLength(2);
         expect(configWritePluginLeaseDepths.every((depth) => depth > 0)).toBe(true);
@@ -441,7 +447,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       );
 
       expect(log.mock.calls.flat().join("\n")).toMatch(
-        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*openclaw onboard --install-daemon[\s\S]*openclaw onboard --skip-health/,
+        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*retry your command with `--install-daemon` or `--skip-health`\.[^\n]*`--skip-daemon`, and `--no-install-daemon`\./,
       );
       expect(gatewayReachableState.mock).toHaveBeenCalledOnce();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();

@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeModelCost } from "../config/model-cost.js";
 import {
   authoredModelThinking,
+  hasDefaultedInput,
   projectModelThinkingDefaults,
 } from "../config/model-provider-rows.js";
 import type {
@@ -22,6 +23,7 @@ import {
   hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
 } from "./model-thinking-compat.js";
+import { resolveVendorAlias } from "./vendor-model-alias.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -54,6 +56,9 @@ export type SourceModelFields = ReadonlyMap<
   string,
   {
     inputOmitted: boolean;
+    contextWindowOmitted: boolean;
+    reasoningOmitted: boolean;
+    maxTokensOmitted: boolean;
     cost: ProviderConfig["models"][number]["cost"] | undefined;
     thinking: ReturnType<typeof authoredModelThinking>;
   }
@@ -93,6 +98,10 @@ export function buildSourceModelFields(
             JSON.stringify([providerId, model.id.trim()]),
             {
               inputOmitted: !Object.hasOwn(model, "input"),
+              contextWindowOmitted: !Object.hasOwn(model, "contextWindow"),
+              reasoningOmitted: !Object.hasOwn(model, "reasoning"),
+              maxTokensOmitted:
+                !Object.hasOwn(model, "maxTokens") && provider.maxTokens === undefined,
               cost: model.cost,
               thinking: authoredModelThinking(model),
             },
@@ -100,6 +109,24 @@ export function buildSourceModelFields(
       ),
     ),
   );
+}
+
+export function withoutRouteAudio<
+  T extends Partial<Pick<ModelDefinitionConfig, "input" | "inference">>,
+>(model: T) {
+  if (!model.input?.includes("audio") && model.inference?.audioInput === undefined) {
+    return model;
+  }
+  const next = { ...model };
+  if (model.input?.includes("audio")) {
+    const input = model.input.filter((modality) => modality !== "audio");
+    next.input = input.length ? input : ["text"];
+  }
+  if (model.inference?.audioInput !== undefined) {
+    const { audioInput: _audioInput, ...inference } = model.inference;
+    next.inference = inference;
+  }
+  return next;
 }
 
 export function mergeProviderModels<TProvider extends ProviderModelCatalog>(
@@ -156,27 +183,8 @@ export function mergeProviderModels(
       implicitModel.cost,
       sourceFields ? sourceFields.cost : explicitModel.cost,
     );
-    const input =
-      sourceFields?.inputOmitted && implicitModel.input !== undefined
-        ? implicitModel.input
-        : "input" in explicitModel
-          ? explicitModel.input
-          : implicitModel.input;
 
-    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
-    const contextWindow = configuredWindow ?? asPositiveFiniteNumber(implicitModel.contextWindow);
-    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
-    const contextTokens =
-      asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      (inheritedTokens && configuredWindow
-        ? Math.min(inheritedTokens, configuredWindow)
-        : inheritedTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
-    const maxTokens = explicitMaxTokens ?? asPositiveFiniteNumber(implicitModel.maxTokens);
-    const maxTokensSource =
-      explicitMaxTokens === undefined
-        ? implicitModel.maxTokensSource
-        : explicitModel.maxTokensSource;
     const catalogRoute = {
       api: implicitModel.api ?? implicit?.api,
       baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
@@ -200,6 +208,46 @@ export function mergeProviderModels(
       configuredRoute,
       options?.owners,
     );
+    const alias = resolveVendorAlias(id, catalogRoute);
+    const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
+    const useListing = alias && samePhysicalRoute;
+    const inherited = samePhysicalRoute ? implicitModel : withoutRouteAudio(implicitModel);
+    const inheritedInput = inherited.input;
+    const input =
+      (sourceFields?.inputOmitted || hasDefaultedInput(explicitModel)) &&
+      (!alias || useListing) &&
+      inheritedInput !== undefined
+        ? inheritedInput
+        : "input" in explicitModel
+          ? explicitModel.input
+          : inheritedInput;
+    const listedWindow = asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow =
+      sourceFields?.contextWindowOmitted && useListing && listedWindow
+        ? listedWindow
+        : (configuredWindow ?? listedWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
+    const contextTokens =
+      asPositiveFiniteNumber(explicitModel.contextTokens) ??
+      (inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
+        : inheritedTokens);
+    const listedLimit = asPositiveFiniteNumber(implicitModel.maxTokens);
+    const useListedLimit =
+      explicitMaxTokens === undefined ||
+      (sourceFields?.maxTokensOmitted &&
+        useListing &&
+        listedLimit !== undefined &&
+        listedLimit < explicitMaxTokens);
+    const selectedLimit = useListedLimit ? listedLimit : explicitMaxTokens;
+    const maxTokens =
+      useListing && contextWindow && selectedLimit
+        ? Math.min(contextWindow, selectedLimit)
+        : selectedLimit;
+    const maxTokensSource = useListedLimit
+      ? implicitModel.maxTokensSource
+      : explicitModel.maxTokensSource;
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -254,7 +302,12 @@ export function mergeProviderModels(
       {
         input,
         cost,
-        reasoning: `reasoning` in explicitModel ? explicitModel.reasoning : implicitModel.reasoning,
+        reasoning:
+          sourceFields?.reasoningOmitted && useListing && implicitModel.reasoning !== undefined
+            ? implicitModel.reasoning
+            : "reasoning" in explicitModel
+              ? explicitModel.reasoning
+              : implicitModel.reasoning,
       },
       contextWindow === undefined ? {} : { contextWindow },
       contextTokens === undefined ? {} : { contextTokens },
@@ -267,7 +320,7 @@ export function mergeProviderModels(
         inference:
           explicitModel.inference ??
           (catalogRouteMatches
-            ? implicitModel.inference
+            ? inherited.inference
             : implicitModel.inference &&
                 (!implicitModel.inference.chat || implicitModel.inference.decision)
               ? { chat: false }
@@ -286,26 +339,27 @@ export function mergeProviderModels(
       continue;
     }
     seen.add(id);
-    // A provider override can move even an unlisted row. Keep its tool restrictions,
-    // but never classify the new server's model from the old server's size or family.
+    const from = {
+      api: implicitModel.api ?? implicit?.api,
+      baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
+    };
+    const to = {
+      api: implicitModel.api ?? mergedProvider.api,
+      baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
+    };
+    if (modelTransportRoutesPhysicallyMatch(from, to)) {
+      mergedModels.push(implicitModel);
+      continue;
+    }
+    const moved = withoutRouteAudio(implicitModel);
     if (
-      (implicitModel.parameterCount !== undefined || implicitModel.family !== undefined) &&
-      !modelTransportRoutesMatch(
-        {
-          api: implicitModel.api ?? implicit?.api,
-          baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
-        },
-        {
-          api: implicitModel.api ?? mergedProvider.api,
-          baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
-        },
-        options?.owners,
-      )
+      (moved.parameterCount !== undefined || moved.family !== undefined) &&
+      !modelTransportRoutesMatch(from, to, options?.owners)
     ) {
-      const { parameterCount: _count, family: _family, ...inventory } = implicitModel;
+      const { parameterCount: _count, family: _family, ...inventory } = moved;
       mergedModels.push(inventory);
     } else {
-      mergedModels.push(implicitModel);
+      mergedModels.push(moved);
     }
   }
 
@@ -454,10 +508,11 @@ export function modelForChangedRoute(
     catalogReasoningEfforts: _efforts,
     compat: _compat,
     ...inventory
-  } = model;
+  } = withoutRouteAudio(model);
   const authored = declared && authoredModelThinking(declared);
   return {
     ...inventory,
+    input: declared?.input ?? inventory.input,
     ...(sizeSource?.parameterCount !== undefined
       ? { parameterCount: sizeSource.parameterCount }
       : {}),

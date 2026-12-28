@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAvatarGatewayOrigin } from "../lib/identity-avatar-context.ts";
 import {
@@ -6,9 +8,13 @@ import {
   loadOrCreateDeviceIdentity,
   storeDeviceAuthToken,
 } from "../lib/nodes/index.ts";
+import { clearStoredChatSnapshots } from "../pages/chat/session-snapshot-invalidation.ts";
+import { SessionSnapshotStore } from "../pages/chat/session-snapshot-store.ts";
+import { writeSnapshotFixture } from "../pages/chat/session-snapshot.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   createGatewayStoreTestStore as createStore,
+  GATEWAY_STORE_TEST_HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
 import { loadSettings, persistSessionToken } from "./settings.ts";
@@ -151,5 +157,53 @@ describe("createApplicationGateway stored device credential", () => {
     expect(gateway.forgetDeviceToken?.()).toBe(false);
     expect(clients.length).toBe(clientsBefore);
     gateway.stop();
+  });
+
+  it("clears only this account's persisted chats when forgetting a saved device credential", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    const { gateway, current } = createStore();
+    const gatewayUrl = gateway.connection.gatewayUrl;
+    const scope = gatewayCredentialScope(gatewayUrl);
+    const sessionKey = `scope:${JSON.stringify([scope, "account-a"])}\u0000agent:main:forgotten-device`;
+    const peerKey = `scope:${JSON.stringify([scope, "account-b"])}\u0000agent:main:peer`;
+    const snapshots = new SessionSnapshotStore();
+    writeSnapshotFixture(snapshots, sessionKey, {
+      messages: ["private transcript"],
+      pagination: { hasMore: false, completeSnapshot: true },
+      sessionId: "device-session",
+    });
+    writeSnapshotFixture(snapshots, peerKey, {
+      messages: ["peer transcript"],
+      pagination: { hasMore: false, completeSnapshot: true },
+      sessionId: "peer-session",
+    });
+    await snapshots.flush();
+    const identity = await loadOrCreateDeviceIdentity();
+    storeDeviceAuthToken({
+      deviceId: identity.deviceId,
+      gatewayUrl,
+      role: "operator",
+      token: "saved-device-token",
+      scopes: ["operator.read"],
+    });
+    try {
+      gateway.start();
+      gateway.connect();
+      current().testOptions.onHello?.({
+        ...GATEWAY_STORE_TEST_HELLO,
+        auth: { role: "operator", scopes: [], recoveryScope: "account-a" },
+      });
+      expect(await new SessionSnapshotStore().read(sessionKey)).not.toBeNull();
+      expect(gateway.forgetDeviceToken?.()).toBe(true);
+      await vi.waitFor(async () => {
+        expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
+      });
+      expect((await new SessionSnapshotStore().read(peerKey))?.messages).toEqual([
+        "peer transcript",
+      ]);
+    } finally {
+      gateway.stop();
+      await clearStoredChatSnapshots();
+    }
   });
 });

@@ -229,10 +229,6 @@
       "group": "infra",
       "seconds": 300.13
     },
-    "src/infra/database-engine/acp-retention.conformance.test.ts": {
-      "group": "infra",
-      "seconds": 8.092
-    },
     "src/infra/database-engine/adapters.test.ts": {
       "group": "infra",
       "seconds": 1.228
@@ -244,10 +240,6 @@
     "src/infra/database-engine/admitted-diagnostics.test.ts": {
       "group": "infra",
       "seconds": 1.452
-    },
-    "src/infra/database-engine/agent-opening-refusal.conformance.test.ts": {
-      "group": "infra",
-      "seconds": 12.023
     },
     "src/infra/database-engine/agent-port-descriptor.test.ts": {
       "group": "infra",
@@ -425,10 +417,6 @@
       "group": "unit-fast",
       "seconds": 3.747
     },
-    "src/infra/database-engine/outcome-surfaces.postgres.test.ts": {
-      "group": "infra",
-      "seconds": 14.91
-    },
     "src/infra/database-engine/owner-fragments.conformance.test.ts": {
       "group": "infra",
       "seconds": 19.103
@@ -565,10 +553,6 @@
       "group": "infra",
       "seconds": 32.204
     },
-    "src/infra/database-engine/session-archive-alias.conformance.test.ts": {
-      "group": "infra",
-      "seconds": 37.002
-    },
     "src/infra/database-engine/session-entry-write.conformance.test.ts": {
       "group": "infra",
       "seconds": 16.968
@@ -596,10 +580,6 @@
     "src/infra/database-engine/skills-store.conformance.test.ts": {
       "group": "infra",
       "seconds": 11.99
-    },
-    "src/infra/database-engine/sql-probe.conformance.test.ts": {
-      "group": "infra",
-      "seconds": 6.211
     },
     "src/infra/database-engine/sqlite-memory-search-fragments.test.ts": {
       "group": "unit-fast",

@@ -41,7 +41,7 @@ export const mattermostSetupWizard: ChannelSetupWizard = {
       t("wizard.mattermost.helpCreateBot"),
       t("wizard.mattermost.helpBaseUrl"),
       t("wizard.mattermost.helpBotMember"),
-      t("wizard.channels.docs", { link: formatDocsLink("/mattermost", "mattermost") }),
+      t("wizard.channels.docs", { link: formatDocsLink("/channels/mattermost", "mattermost") }),
     ],
     shouldShow: ({ cfg, accountId }) =>
       !isMattermostConfigured(inspectMattermostAccount({ cfg, accountId })),

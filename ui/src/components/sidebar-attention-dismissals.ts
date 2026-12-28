@@ -9,6 +9,7 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "modelAuthExpired",
   "modelAuthDeadline",
   "openClawIdKeys",
+  "openClawIdStandby",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
   "openClawIdRecoveryUse",

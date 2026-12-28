@@ -395,6 +395,29 @@ export function ChatPreferencesSection(props: ConfigProps) {
             />
           }
         />
+        <SettingsRow
+          setting="local.openGitHubLinksExternally"
+          title={t("configView.chatPrefs.githubLinks")}
+          stackedOnNarrow={true}
+          control={
+            <SettingsSegmented
+              value={props.openGitHubLinksExternally ? "github" : "reader"}
+              ariaLabel={t("configView.chatPrefs.githubLinks")}
+              options={[
+                { value: "reader", label: t("configView.chatPrefs.githubReader") },
+                { value: "github", label: t("configView.chatPrefs.githubWebsite") },
+              ]}
+              onReselect={() =>
+                props.onAppearanceChange({
+                  openGitHubLinksExternally: props.openGitHubLinksExternally,
+                })
+              }
+              onChange={(value) =>
+                props.onAppearanceChange({ openGitHubLinksExternally: value === "github" })
+              }
+            />
+          }
+        />
         <SettingsToggleRow
           setting="local.openLinksExternally"
           title={t("configView.chatPrefs.openLinksExternally")}

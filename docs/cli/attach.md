@@ -6,16 +6,7 @@ read_when:
 title: "Attach CLI"
 ---
 
-`openclaw attach` launches Claude Code with a strict temporary MCP config bound to one Gateway session.
-
-```sh
-openclaw attach [target]
-```
-
-`target` accepts a Control UI session URL, a compact `host/agent/ref`, a bare
-short reference, or a literal `agent:...` session key. A URL or host target
-authoritatively selects that Gateway; a bare reference uses the configured or
-default Gateway.
+`openclaw attach` starts Claude Code with temporary access to the tools of one Gateway session. Access ends when Claude Code exits. Your other Claude Code MCP servers are not loaded.
 
 ```sh
 openclaw attach
@@ -25,46 +16,42 @@ openclaw attach --session agent:main:telegram:123 --ttl 600000
 openclaw attach --print-config
 ```
 
-Options:
+## Target
 
-- `--session <key>` binds the grant to a Gateway session. Defaults to the main session.
-- `--url <url>` selects a Gateway for a bare reference or `--session` key. Do
-  not combine it with a URL target.
-- `--token <token>` and `--password <password>` provide explicit Gateway auth.
-- `--tls-fingerprint <sha256>` pins the Gateway TLS certificate.
-- `--ttl <ms>` requests a positive grant TTL in milliseconds. The Gateway applies its own ceiling.
-- `--bin <path>` selects the Claude Code binary. Default: `claude`.
-- `--print-config` writes the temporary `.mcp.json`, prints the launch command and env, and leaves the grant live until TTL expiry (it does not spawn Claude Code or revoke the grant).
+`openclaw attach [target]` accepts:
 
-Pass either a positional target or `--session`, not both. Short references are
-resolved before the scoped attach grant is minted; a missing session is never
-created implicitly.
+- a Control UI session URL or `host/agent/ref`, which also selects the Gateway
+- a short reference or an `agent:...` session key on the configured Gateway
 
-A URL or host target never reuses configured credentials or
-`OPENCLAW_GATEWAY_TOKEN` / `OPENCLAW_GATEWAY_PASSWORD`. It uses the stored
-device token for that exact Gateway origin, or explicit `--token`/`--password`
-credentials. On first contact, pass one of those credentials once, approve the
-pairing request in that Gateway's Control UI, and retry; see
-[Devices](/cli/devices). Session URLs must stay credential-free: userinfo and
-sensitive query or fragment parameters such as `token` and `password` are
-rejected.
+Without a target it uses the main session. The session must exist. Pass a target or `--session`, not both. For lookup errors, see [session target errors](/cli/tui#session-target-errors).
 
-Target resolution uses the same [session target error matrix](/cli/tui#session-target-errors)
-as `openclaw tui`.
+## Options
 
-The bearer token is passed through environment variables, not argv. OpenClaw launches Claude Code with `--strict-mcp-config --mcp-config <path>` so ambient Claude MCP servers do not join the attached session. Normal launches (without `--print-config`) revoke the grant when the Claude Code process exits.
+| Flag                         | Description                                                                                                                       |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `--session <key>`            | Gateway session. Default: the main session.                                                                                       |
+| `--url <url>`                | Gateway for a short reference or `--session`. Do not combine it with a URL target.                                                |
+| `--token <token>`            | Gateway token.                                                                                                                    |
+| `--password <password>`      | Gateway password.                                                                                                                 |
+| `--tls-fingerprint <sha256>` | Pin the Gateway TLS certificate.                                                                                                  |
+| `--ttl <ms>`                 | Access lifetime in milliseconds. The Gateway can apply a lower limit.                                                             |
+| `--bin <path>`               | Claude Code binary. Default: `claude`.                                                                                            |
+| `--print-config`             | Write the `.mcp.json` file and print the launch command and environment without starting Claude Code. Access lasts until the TTL. |
 
-The local MCP HTTP listener accepts JSON requests with a case-insensitive media type,
-such as `application/json` or `Application/JSON`. Unsupported media types such as `Application/XML` return HTTP 415.
+## Connect to another Gateway
 
-Malformed grant responses, including expiry timestamps outside JavaScript's valid
-Date range, report `attach.grant returned an unexpected response from the gateway.`
-and exit with code 1. The CLI attempts to revoke any returned token before exiting.
+A URL or host target does not use your configured credentials, `OPENCLAW_GATEWAY_TOKEN`, or `OPENCLAW_GATEWAY_PASSWORD`. It uses the device token saved for that Gateway, or `--token` or `--password`.
 
-If an attached tool asks a structured question, answer it through the question
-controls in the Control UI or native app. An attach grant scopes tools to a
-session but does not identify an active OpenClaw run or its original caller
-permissions, so ordinary channel text cannot claim that question. See
-[Ask user](/tools/ask-user).
+The first time, pass one of those credentials, approve the pairing request in that Gateway's Control UI, and run the command again. See [Devices](/cli/devices). URLs that contain credentials are rejected.
 
-See also: [Control UI URLs](/web/urls), [Devices](/cli/devices), [Gateway CLI](/cli/gateway), [MCP CLI](/cli/mcp), and [ACP CLI](/cli/acp).
+## Questions from tools
+
+If an attached tool asks a structured question, answer it in the Control UI or a native app. A text reply in the channel does not answer it. See [Ask user](/tools/ask-user).
+
+## Related
+
+- [Control UI URLs](/web/urls)
+- [Devices](/cli/devices)
+- [Gateway CLI](/cli/gateway)
+- [MCP CLI](/cli/mcp)
+- [ACP CLI](/cli/acp)

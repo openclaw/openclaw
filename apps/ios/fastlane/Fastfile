@@ -1560,14 +1560,6 @@ end
 def resolve_ios_release_plan!(release_version: nil, app_store_revision: nil, build_number: nil, destination: nil)
   destination = ios_release_destination(destination)
   gateway_metadata = read_ios_version_metadata
-  if env_present?(release_version.to_s)
-    explicit_gateway = read_ios_version_metadata(release_version: release_version)[:version]
-    if explicit_gateway != gateway_metadata[:version]
-      UI.user_error!(
-        "Explicit iOS gateway version #{explicit_gateway} does not match the root package version #{gateway_metadata[:version]}."
-      )
-    end
-  end
   app = app_store_connect_target_app
   testflight_group = preflight_testflight!(app: app) if destination == "testflight"
   versions = app.get_app_store_versions(
@@ -1575,6 +1567,7 @@ def resolve_ios_release_plan!(release_version: nil, app_store_revision: nil, bui
     includes: nil
   )
   uploads = app_store_build_uploads(app_id: app.id)
+  notes_baseline = ios_public_release_notes_baseline(versions)
   input = {
     destination: destination,
     appStoreVersions: versions.map do |version|
@@ -1592,11 +1585,18 @@ def resolve_ios_release_plan!(release_version: nil, app_store_revision: nil, bui
       }
     end,
     explicitBuildNumber: env_present?(build_number.to_s) ? build_number.to_s : nil,
+    explicitGatewayVersion: env_present?(release_version.to_s) ? release_version.to_s : nil,
     explicitRevision: env_present?(app_store_revision.to_s) ? app_store_revision.to_s : nil,
     gatewayVersion: gateway_metadata[:version],
-    releaseNotesBaselines: [ios_public_release_notes_baseline(versions)],
+    releaseNotesBaselines: [notes_baseline],
+    savedVersion: testflight_group ? saved_testflight_version : nil,
     sourceClean: release_source_clean?,
-    sourceSha: release_git_sha
+    sourceSha: release_git_sha,
+    testflightBuilds: testflight_group ? testflight_review_facts(
+      app: app,
+      short_versions: uploads.map { |upload| upload.cf_build_short_version_string.to_s },
+      public_version: notes_baseline.fetch(:version)
+    ) : []
   }
 
   stdout = ""
@@ -1836,6 +1836,21 @@ def assert_ios_uploaded_release_source!(short_version:, build_number:, source_ro
     UI.user_error!("Uploaded iOS build source #{recorded_sha} does not match the release source checkout; recover the original release source before staging.")
   end
   verify_apple_release_source!(recorded_sha, root: source_root)
+end
+
+def wait_for_ios_release_processing!(short_version:, build_number:)
+  require "fastlane_core/build_watcher"
+  mark_ios_resource_phase("release-processing")
+  FastlaneCore::BuildWatcher.wait_for_build_processing_to_be_complete(
+    app_id: app_store_connect_target_app.id,
+    platform: "ios",
+    app_version: short_version,
+    build_version: build_number,
+    poll_interval: 30,
+    timeout_duration: APP_STORE_BUILD_PROCESSING_TIMEOUT_SECONDS,
+    return_spaceship_testflight_build: false,
+    wait_for_build_beta_detail_processing: true
+  )
 end
 
 def stage_ios_app_store_release!(short_version:, build_number:, notes:)
@@ -2404,8 +2419,7 @@ platform :ios do
       api_key: context[:api_key],
       ipa: build[:ipa_path],
       skip_submission: true,
-      skip_waiting_for_build_processing: false,
-      wait_processing_timeout_duration: APP_STORE_BUILD_PROCESSING_TIMEOUT_SECONDS,
+      skip_waiting_for_build_processing: true,
       uses_non_exempt_encryption: false
     )
     record_mobile_release_ref!(
@@ -2444,6 +2458,7 @@ platform :ios do
     notes = render_ios_release_notes(short_version: version[:short_version], build_number: build_number, source_root: source_root)
     assert_ios_uploaded_release_source!(short_version: version[:short_version], build_number: build_number, source_root: source_root)
     api_key = app_store_connect_api_key_config
+    wait_for_ios_release_processing!(short_version: version[:short_version], build_number: build_number)
     if ios_release_destination(options[:destination]) == "testflight"
       stage_ios_testflight_release!(
         api_key: api_key, short_version: version[:short_version], build_number: build_number,

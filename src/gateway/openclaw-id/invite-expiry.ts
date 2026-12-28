@@ -63,6 +63,12 @@ function nextInviteExpiry(
 export function nextPeopleExpiry(record: StoredClaw | undefined, now: number): number | undefined {
   const state = record?.authority;
   const deadlines = [
+    ...(record?.client_trust?.invites ?? [])
+      .map((i) => Math.ceil(i.expiresAtMs / 1000))
+      .filter((t) => t > now),
+    ...(record?.client_trust?.subjects ?? [])
+      .flatMap((s) => (s.pending ? [Math.ceil(s.pending.expiresAtMs / 1000)] : []))
+      .filter((t) => t > now),
     nextInviteExpiry(state, now),
     state ? nextOwnerExpiry(state, now) : undefined,
     ...Object.entries(record?.member_browser_requests ?? {}).flatMap(([accountId, entry]) =>

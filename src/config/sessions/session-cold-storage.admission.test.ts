@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
@@ -61,13 +62,9 @@ it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
           if (diagnostics?.kind !== kind || order.length > 0) {
             return write(scope, run, operation, diagnostics, ...rest);
           }
-          const entered = createDeferredCore();
-          const release = createDeferredCore();
-          const held = runOpenClawAgentWorkerWrite(fixture.options, async () => {
-            entered.resolve();
-            await release.promise;
-          });
-          await entered.promise;
+          const enteredGate = createEnteredGate();
+          const held = runOpenClawAgentWorkerWrite(fixture.options, enteredGate.wait);
+          await enteredGate.entered;
           const cleanup = write(
             scope,
             async () => {
@@ -86,7 +83,7 @@ it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
             },
             fixture.database(),
           );
-          release.resolve();
+          enteredGate.release();
           const [, result] = await Promise.all([held, cleanup, foreground]);
           return result;
         },
@@ -425,4 +422,64 @@ it("releases only the idle archive carrier under pressure across two stores", as
     clock.mockReturnValue(11_000);
     pressure.publish(false);
     await vi.waitFor(() => expect(pressureRetirements()).toBe(retired + 2));
+  }));
+
+it("skips close-time WAL truncation during cold-batch worker-commit while keeping writes ordered and shrinking WAL via automatic cold maintenance", async () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const fixture = await createSessionColdStorageFixture(state.statePath("cold-close-wal.sqlite"));
+    const expected = fixture.snapshot();
+    const walPath = `${fixture.options.path}-wal`;
+    const input = { config: maintenanceConfig(fixture.options.path) };
+    const writerScope = { ...fixture.scope, sessionId: currentId };
+    const trace = createTrajectoryEvent({
+      type: "concurrent-after-cold-batch",
+      sessionId: currentId,
+      seq: 0,
+    });
+    trace.sessionKey = writerScope.sessionKey;
+
+    const write = sessionScope.runExclusiveSqliteSessionWrite;
+    let concurrentWrite: Promise<void> | undefined;
+    let walBytesAfterColdBatch = -1;
+    vi.spyOn(sessionScope, "runExclusiveSqliteSessionWrite").mockImplementation(
+      async (scope, run, operation, diagnostics, ...rest) => {
+        if (diagnostics?.kind !== "cold-batch" || concurrentWrite) {
+          return write(scope, run, operation, diagnostics, ...rest);
+        }
+        return write(
+          scope,
+          async () => {
+            concurrentWrite = withOpenClawAgentDatabaseWrite(
+              fixture.options,
+              () => {
+                appendSqliteTrajectoryRuntimeEvents(writerScope, [trace]);
+              },
+              fixture.database(),
+            );
+            const result = await run();
+            walBytesAfterColdBatch = (await fs.stat(walPath).catch(() => ({ size: 0 }))).size;
+            return result;
+          },
+          operation,
+          diagnostics,
+          ...rest,
+        );
+      },
+    );
+
+    const archived = await runSessionColdStorageMaintenance(input);
+    await concurrentWrite;
+    expect(archived.archivedTranscripts).toBe(1);
+    expect(walBytesAfterColdBatch).toBeGreaterThan(0);
+    expect((await loadSqliteTrajectoryRuntimeEvents(writerScope)).map((row) => row.type)).toEqual([
+      "concurrent-after-cold-batch",
+    ]);
+
+    // Subsequent automatic cold maintenance shrinks the WAL to 0 without any manual checkpoint.
+    const maintained = await runSessionColdStorageMaintenance(input);
+    expect(maintained.archivedTranscripts).toBe(0);
+    expect((await fs.stat(walPath).catch(() => ({ size: 0 }))).size).toBe(0);
+
+    await restoreSessionColdTranscript(fixture.scope);
+    expect(fixture.snapshot()).toEqual(expected);
   }));

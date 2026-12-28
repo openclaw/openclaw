@@ -14,6 +14,7 @@ import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { handleContextMenuEvent } from "../../lib/keyboard-shortcuts.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import {
   formatSessionChannelLabel,
   resolveChannelSessionInfo,
@@ -75,6 +76,14 @@ export function sessionFacts(row: GatewaySessionRow): SessionFact[] {
     }
   }
   return facts;
+}
+
+function sessionAge(updatedAt: GatewaySessionRow["updatedAt"]): string {
+  if (!updatedAt) {
+    return "";
+  }
+  readVisibleTime(60_000);
+  return formatRelativeTimestamp(updatedAt, { suffix: false });
 }
 
 function sessionTitle(row: GatewaySessionRow): string {
@@ -336,13 +345,7 @@ export function SessionRow(props: SessionRowProps) {
           </Show>
         </a>
         <span class="session-row__end">
-          <SessionStateSlot
-            row={row()}
-            unread={unread()}
-            idle={
-              row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : ""
-            }
-          />
+          <SessionStateSlot row={row()} unread={unread()} idle={sessionAge(row().updatedAt)} />
           <Show when={!props.selecting}>
             <span class="session-row__actions">
               <Show when={row().archived !== true && row().kind !== "global"}>
@@ -414,7 +417,7 @@ function SubagentRow(props: SessionsProps & { row: GatewaySessionRow }) {
     if (typeof runtimeMs === "number" && Number.isFinite(runtimeMs) && runtimeMs >= 0) {
       return formatDurationCompact(runtimeMs) ?? "";
     }
-    return row().updatedAt ? formatRelativeTimestamp(row().updatedAt, { suffix: false }) : "";
+    return sessionAge(row().updatedAt);
   };
   return (
     <div class="session-subagent" role="listitem" data-session-key={row().key}>

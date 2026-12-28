@@ -4,7 +4,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import { projectOpenAIAccountModels } from "./account-models.js";
+import { hideUnlikelyOpenAIModel, projectOpenAIAccountModels } from "./account-models.js";
 import {
   isOpenAICodexBaseUrl,
   isOpenAIApiBaseUrl,
@@ -26,10 +26,15 @@ export const OPENAI_CHAT_LATEST_COST = {
   cacheWrite: 0,
 } as const;
 
-export const OPENAI_MANIFEST_PROVIDER = buildManifestModelProviderConfig({
+const manifestProvider = buildManifestModelProviderConfig({
   providerId: PROVIDER_ID,
   catalog: manifest.modelCatalog.providers.openai,
 });
+
+export const OPENAI_MANIFEST_PROVIDER: ModelProviderConfig = {
+  ...manifestProvider,
+  models: manifestProvider.models.map(hideUnlikelyOpenAIModel),
+};
 
 type BuildOpenAILiveProviderConfigParams = {
   apiKey: string;

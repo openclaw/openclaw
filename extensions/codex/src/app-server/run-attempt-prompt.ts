@@ -436,6 +436,11 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         assertActive: connection.assertLegacyCurrent,
       },
       continuity: (reportedContinuity = resolveContinuity()),
+      execContext: {
+        execOverrides: params.execOverrides,
+        bashElevated: params.bashElevated,
+        toolNames: () => toolBridge.callableTools.map((tool) => tool.name),
+      },
     });
   const applyFrozenPrompt = bindCodexFrozenPrompt(params);
   const decorateCodexTurnPromptText = (

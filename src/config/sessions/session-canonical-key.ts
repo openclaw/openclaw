@@ -473,13 +473,25 @@ export function readStoredCanonicalSessionMainKey(
 
 export function canonicalSessionValidationQuery(
   database: { db: EngineConnection },
-  options: { metadata?: boolean } = {},
+  options: { metadata?: boolean; placeholderWindowsOnly?: boolean } = {},
 ) {
+  const placeholdersOnly = options.placeholderWindowsOnly && !isPostgresSqlConnection(database.db);
   return getNodeSqliteKysely<CanonicalSessionDatabase>(database.db)
     .selectFrom("session_nodes")
     .leftJoin("session_windows as retained_window", (join) =>
       join
-        .onRef("retained_window.session_id", "=", "session_nodes.current_session_id")
+        .onRef(
+          "retained_window.session_id",
+          "=",
+          placeholdersOnly
+            ? (eb) =>
+                eb
+                  .case()
+                  .when("session_nodes.entry_valid", "=", -1)
+                  .then(eb.ref("session_nodes.current_session_id"))
+                  .end()
+            : "session_nodes.current_session_id",
+        )
         .onRef("retained_window.session_key", "=", "session_nodes.session_key"),
     )
     .select([
@@ -533,6 +545,8 @@ export function scanCanonicalSqliteSessionEntries(
     database.db,
     canonicalSessionValidationQuery(database, {
       metadata: Boolean(metadata),
+      // Only placeholders need window evidence here. Certification compares every window binding.
+      placeholderWindowsOnly: true,
     }).$if(Boolean(visit), (query) => query.select(sessionEntrySnapshotColumns)),
   )) {
     metadata?.keys.push(row.session_key);

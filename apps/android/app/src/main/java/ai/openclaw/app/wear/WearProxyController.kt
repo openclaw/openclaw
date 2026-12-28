@@ -8,6 +8,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.takeCodePoints
 import ai.openclaw.app.takeUtf8Bytes
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkCodec
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
@@ -188,6 +189,7 @@ internal class WearProxyController(
                 WearProxyCapability.SessionSelectionLookup -> false
 
                 WearProxyCapability.ReplyText,
+                WearProxyCapability.ChatHistoryInputReceipt,
                 WearProxyCapability.AgentControls,
                 WearProxyCapability.GatewayControls,
                 WearProxyCapability.SessionSearchPagination,
@@ -432,21 +434,23 @@ internal class WearProxyController(
   }
 
   private suspend fun chatHistory(params: JsonObject): JsonObject {
-    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute")
+    params.requireOnly("sessionKey", "limit", "maxChars", "offset", "gatewayRoute", "inputRunId")
     val expected = params.optionalStringParam("gatewayRoute", 64)
     if (expected != null && expected != gatewayRoute) throw WearProxyGatewayException("gateway_changed", "Chat is on another Gateway")
     val sessionKey = params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS)
     val limit = params.intParam("limit", default = DEFAULT_HISTORY_LIMIT, range = 1..MAX_HISTORY_LIMIT)
     val maxChars = params.intParam("maxChars", default = DEFAULT_HISTORY_CHARS, range = 1..MAX_HISTORY_CHARS)
     val offset = params.optionalIntParam("offset", range = 0..MAX_HISTORY_OFFSET)
+    val inputRunId = params.optionalStringParam("inputRunId", MAX_RUN_ID_CHARS)
     val result =
       requestObject("chat.history") {
         put("sessionKey", sessionKey)
         put("limit", limit)
         put("maxChars", maxChars)
         offset?.let { put("offset", it) }
+        inputRunId?.let { put("inputRunIds", JsonArray(listOf(JsonPrimitive(it)))) }
       }
-    return projectHistory(result)
+    return projectHistory(result, inputRunId)
   }
 
   private suspend fun sendChat(params: JsonObject): JsonObject {
@@ -454,7 +458,7 @@ internal class WearProxyController(
     val result =
       requestObject("chat.send", sendRoute = params.optionalStringParam("gatewayRoute", 64)) {
         put("sessionKey", params.stringParam("sessionKey", MAX_SESSION_KEY_CHARS))
-        put("message", params.stringParam("message", MAX_MESSAGE_CHARS))
+        put("message", params.stringParam("message", WearProtocol.MAX_MESSAGE_CHARS))
         put("idempotencyKey", params.stringParam("idempotencyKey", MAX_IDEMPOTENCY_KEY_CHARS))
         put("deliver", false)
       }
@@ -499,7 +503,6 @@ internal class WearProxyController(
     const val MAX_HISTORY_CHARS = 2_000
     const val MAX_HISTORY_OFFSET = 100_000
     const val MAX_ATTEMPT_ID_CHARS = 128
-    const val MAX_MESSAGE_CHARS = 4_000
     const val MAX_STATUS_CHARS = 200
     const val MAX_AGENT_COUNT = 32
     const val MAX_AGENT_ID_CHARS = 200
@@ -545,7 +548,10 @@ internal fun wearStreamMessageText(message: JsonElement?): String? {
   }
 }
 
-private fun projectHistory(source: JsonObject): JsonObject =
+private fun projectHistory(
+  source: JsonObject,
+  inputRunId: String?,
+): JsonObject =
   buildJsonObject {
     copyString(source, "sessionKey", MAX_SESSION_KEY_CHARS)
     copyString(source, "sessionId", MAX_SESSION_KEY_CHARS)
@@ -555,6 +561,19 @@ private fun projectHistory(source: JsonObject): JsonObject =
     copyLong(source, "nextOffset")
     copyLong(source, "totalMessages")
     copyBoolean(source, "hasMore")
+    if (
+      inputRunId != null &&
+      source["inputReceipts"].asArrayOrNull().orEmpty().any { element ->
+        val receipt = element as? JsonObject ?: return@any false
+        receipt.stringOrNull("runId") == inputRunId &&
+          (
+            receipt.stringOrNull("state") == "consumed" ||
+              (receipt.stringOrNull("state") == "pending" && receipt["cancelled"].booleanPrimitiveOrNull() == true)
+          )
+      }
+    ) {
+      put("resolvedInputRunId", inputRunId)
+    }
     val sessionInfo = source["sessionInfo"] as? JsonObject
     if (sessionInfo != null && sessionInfo["hasActiveRun"].booleanPrimitiveOrNull() == false) {
       sessionInfo.stringOrNull("lastRunId")?.takeIf { it.length <= MAX_RUN_ID_CHARS }?.let { runId ->

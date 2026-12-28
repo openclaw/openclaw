@@ -44,6 +44,7 @@ const recentAnswer = "The latest inventory is complete.";
 const promptTokens = 160_000;
 const maxTokens = 731;
 const minute = 60_000;
+const beforeMidnight = Date.parse("2026-12-16T23:50:00Z");
 
 function idleConfig(state: OpenClawTestState, promptHook = "") {
   const pluginId = "idle-proof";
@@ -78,6 +79,7 @@ function idleConfig(state: OpenClawTestState, promptHook = "") {
       ...config.agents?.defaults,
       model: { primary: `${provider}/${model}` },
       contextPruning: { mode: "off" },
+      userTimezone: "UTC",
       compaction: { idle: true, keepRecentTokens: 100, memoryFlush: { enabled: false } },
     },
   };
@@ -181,6 +183,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
               }).response;
             },
           });
+          clock.mockReturnValue(beforeMidnight);
           await run(`${sessionId}-start`, "Archive record. ".repeat(300));
           expect(requests).toHaveLength(1);
           expect(requests[0]?.body).toMatchObject({ max_tokens: maxTokens });
@@ -196,6 +199,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
               expect(original.tools).toContain('"name":"sessions_history"');
             }
           }
+          expect(original.history.join("")).toContain("Current date: 2026-12-16");
           expect(original.breakpoints.length).toBeGreaterThan(0);
 
           const manager = await SessionManager.openAsync(target);
@@ -265,6 +269,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
             expect(history).toContain(recentAnswer);
             const instruction = prefix.history.at(-1);
             expect(instruction).toContain(CHECKPOINT_INSTRUCTION_MARKER);
+            expect(history).not.toContain("Current date: 2026-12-17");
             expect(prefix.breakpoints.at(-1)?.index).toBeLessThan(prefix.history.length - 1);
             if (index === 1) {
               expect(instruction).toContain("Your previous reply was not accepted");
@@ -287,8 +292,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           expect(stored).toMatchObject({ result: { summary: idle.result.summary } });
           if (startedWithHistory || reply === "restored-cold" || reply === "restored-warm") {
             const owner = expectDefined(settled.getSessionTarget(), "idle checkpoint owner");
-            // Replace only this session's in-memory slot. Discarding the summary also clears its row.
-            warm.held.prepare(key, owner)[Symbol.dispose]();
+            warm.held.clear();
             expect(warm.held.get(key, owner)).toBeUndefined();
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toEqual(stored);
           }
@@ -299,13 +303,17 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           const resumed = snapshotProviderPrefix(api, requests[2]?.body).history.join("");
           const after = await SessionManager.openAsync(target);
           const checkpoints = after.getEntries().filter((entry) => entry.type === "compaction");
-          expect(warm.held.get(key, after.getSessionTarget())).toBeUndefined();
+          const kept = reply === "restored-warm";
+          expect(warm.held.get(key, after.getSessionTarget()) !== undefined).toBe(kept);
           clock.mockReset();
           await vi.waitFor(async () =>
-            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+            expect(
+              (await readSessionEntryReadOnlyInWorker(target))?.idleSummary !== undefined,
+            ).toBe(kept),
           );
           expect(resumed).toContain(recentAnswer);
           expect(resumed).toContain("Continue the inventory.");
+          expect(resumed).toContain("Current date: 2026-12-17");
           expect(resumed).not.toContain(CHECKPOINT_INSTRUCTION_MARKER);
           if (reply === "restored-warm") {
             expect(checkpoints).toEqual([]);

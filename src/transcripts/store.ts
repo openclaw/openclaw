@@ -245,7 +245,7 @@ export class TranscriptsStore {
   }
 
   async readLibraryEntry(params: Parameters<typeof read.readTranscriptLibraryEntry>[1]) {
-    return this.readWorker("transcripts.libraryEntry", { params });
+    return createTranscriptStoreOperation(this.databaseOptions).libraryEntry(params);
   }
 
   async streamExport(
@@ -347,7 +347,9 @@ export class TranscriptsStore {
     ) {
       return structuredClone(transcriptListCache.page);
     }
-    const page = await operation.read("transcripts.readEntries", { params: options });
+    const page = writeToken
+      ? await operation.readEntries(options)
+      : await operation.read("transcripts.readEntries", { params: options });
     if (writeToken) {
       transcriptListCache = { key, writeToken, page: structuredClone(page) };
     }
@@ -506,8 +508,12 @@ export class TranscriptsStore {
       now,
       readOnly: this.databaseOptions.readOnly,
     };
-    const append = (assertOwner?: () => void) =>
-      operation.write("transcripts.append", input, assertOwner);
+    const append = async (assertOwner?: () => void) => {
+      const reply = await operation.write("transcripts.append", input, assertOwner);
+      if (reply === "busy") {
+        await operation.write("transcripts.append", { ...input, retry: true }, assertOwner);
+      }
+    };
     await (schedule ? schedule(append) : append());
   }
 

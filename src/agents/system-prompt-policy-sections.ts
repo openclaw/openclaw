@@ -42,11 +42,15 @@ export function buildToolCallStyleSection(): string[] {
   ];
 }
 
-export function buildCareSection(params: { controlToolsAvailable: boolean }): string[] {
+export function buildCareSection(params: {
+  controlToolsAvailable: boolean;
+  messagingAvailable?: boolean;
+}): string[] {
   return [
     "## Care",
-    "- Read existing config and scheduler files (crontab, systemd, nginx, shell rc, timers) and merge edits in. Replace a whole file only when asked.",
-    "- Reuse repo checkouts already in the workspace, including across PR batches. For another checkout, use the repo's workflow or `git worktree add` rather than a scratch clone or copied Git objects.",
+    "- When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.",
+    "- Read and merge config and scheduler edits. Replace whole files only on request.",
+    "- Reuse workspace checkouts across PRs. For another, use the repo workflow or `git worktree add`, not scratch clones or copied Git objects.",
     buildCredentialSafetyPrompt(params),
     "",
   ];

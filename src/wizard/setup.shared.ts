@@ -55,6 +55,7 @@ export function hasQuickstartGatewayOverrides(
 export function formatQuickstartGatewaySummary(
   defaults: QuickstartGatewayDefaults,
   keepExisting: boolean,
+  displayBind: QuickstartGatewayDefaults["bind"] = defaults.bind,
 ): string {
   const bind = {
     auto: t("wizard.gateway.bindAuto"),
@@ -62,12 +63,12 @@ export function formatQuickstartGatewaySummary(
     lan: t("wizard.gateway.bindLan"),
     loopback: t("wizard.gateway.bindLoopback"),
     tailnet: t("wizard.gateway.bindTailnet"),
-  }[defaults.bind];
+  }[displayBind];
   return [
     ...(keepExisting ? [t("wizard.setup.quickstartKeepSettings")] : []),
     t("wizard.setup.quickstartGatewayPort", { port: defaults.port }),
     t("wizard.setup.quickstartGatewayBind", { bind }),
-    ...(defaults.bind === "custom" && defaults.customBindHost
+    ...(displayBind === "custom" && defaults.customBindHost
       ? [
           t("wizard.setup.quickstartGatewayCustomIp", {
             host: terminalText`${defaults.customBindHost}`,

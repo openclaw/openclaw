@@ -99,7 +99,6 @@ vi.mock("./runtime/load-context.resolve.js", async (importOriginal) => {
 });
 
 let resolvePluginTools: typeof import("./tools.js").resolvePluginTools;
-let ensureStandalonePluginToolRegistryLoaded: typeof import("./tools.js").ensureStandalonePluginToolRegistryLoaded;
 let getPluginToolMeta: typeof import("./tool-metadata.js").getPluginToolMeta;
 let getActivePluginRegistry: typeof import("./runtime.js").getActivePluginRegistry;
 let resetPluginRuntimeStateForTest: typeof import("./runtime.js").resetPluginRuntimeStateForTest;
@@ -306,7 +305,7 @@ function expectSingleDiagnosticMessage(
 
 describe("resolvePluginTools optional tools", () => {
   beforeAll(async () => {
-    ({ ensureStandalonePluginToolRegistryLoaded, resolvePluginTools } = await import("./tools.js"));
+    ({ resolvePluginTools } = await import("./tools.js"));
     ({ getPluginToolMeta } = await import("./tool-metadata.js"));
     ({ getActivePluginRegistry, resetPluginRuntimeStateForTest, setActivePluginRegistry } =
       await import("./runtime.js"));
@@ -832,11 +831,11 @@ describe("resolvePluginTools optional tools", () => {
     }
   });
 
-  it.each(["standalone", "active"] as const)(
+  it.each(["supplied", "active"] as const)(
     "retains the %s registry when its selected plugin registered no tools",
     async (mode) => {
       const entry = createNamedToolEntry("empty-owner", "owner_tool");
-      const empty = createToolRegistry([entry], mode === "standalone" ? "tool-discovery" : "full");
+      const empty = createToolRegistry([entry], mode === "supplied" ? "tool-discovery" : "full");
       empty.tools.length = 0;
       const other = createToolRegistry([entry]);
       installToolManifestSnapshot({
@@ -849,17 +848,16 @@ describe("resolvePluginTools optional tools", () => {
         "gateway-bindable",
         "/tmp",
       );
-      loadOpenClawPluginsMock.mockReturnValue(mode === "standalone" ? empty : other);
+      loadOpenClawPluginsMock.mockReturnValue(other);
       try {
-        if (mode === "standalone") {
-          expect(ensureStandalonePluginToolRegistryLoaded(createResolveToolsParams())).toBe(empty);
+        if (mode === "supplied") {
           expect(
             resolvePluginTools({
               ...createResolveToolsParams(),
               runtimeRegistry: empty as never,
             }),
           ).toEqual([]);
-          expect(loadOpenClawPluginsMock).toHaveBeenCalledOnce();
+          expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();
         } else {
           expect(resolvePluginTools(createResolveToolsParams())).toEqual([]);
           expect(loadOpenClawPluginsMock).not.toHaveBeenCalled();

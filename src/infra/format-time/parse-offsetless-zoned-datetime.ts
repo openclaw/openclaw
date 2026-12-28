@@ -12,7 +12,7 @@ const zonedParseFormatters = new Map<string, Intl.DateTimeFormat>();
 export function parseOffsetlessIsoDateTimeInTimeZone(
   raw: string,
   timeZone: string,
-  fold: "earlier" | "reject" = "earlier",
+  fold: "earlier" | "later" | "reject" = "earlier",
 ):
   | { ok: true; iso: string }
   | { ok: false; reason: "invalid-timezone" | "invalid-datetime" | "ambiguous-datetime" } {
@@ -53,8 +53,9 @@ export function parseOffsetlessIsoDateTimeInTimeZone(
     if (fold === "reject" && matchingInstants.some((ms) => ms !== matchingInstants[0])) {
       return { ok: false, reason: "ambiguous-datetime" };
     }
+    const select = fold === "later" ? Math.max : Math.min;
     return matchingInstants.length > 0
-      ? { ok: true, iso: new Date(Math.min(...matchingInstants)).toISOString() }
+      ? { ok: true, iso: new Date(select(...matchingInstants)).toISOString() }
       : { ok: false, reason: "invalid-datetime" };
   } catch {
     return { ok: false, reason: "invalid-datetime" };

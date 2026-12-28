@@ -22,7 +22,13 @@ type NodeListing = Pick<OpenClawIdNodePairingProvenance, "peerKey" | "authority"
 
 const receiptKey = ({ peerKey, authority }: NodeListing) =>
   `devicePairing.openclawIdNode.${peerKey}.${createHash("sha256")
-    .update(JSON.stringify([authority.clawId, authority.rootPub, authority.listedSeq]))
+    .update(
+      JSON.stringify(
+        "v" in authority
+          ? [authority.v, authority.clawId, authority.generation, authority.grantId]
+          : [authority.clawId, authority.rootPub, authority.listedSeq],
+      ),
+    )
     .digest("hex")}`;
 
 export function consumeOpenClawIdNodePairingInWorker(
@@ -121,13 +127,7 @@ export function removeOpenClawIdNodePairingsInWorker(
       !provenance ||
       !peers.has(provenance.peerKey) ||
       (input.sources &&
-        !input.sources.some(
-          (source) =>
-            source.peerKey === provenance.peerKey &&
-            source.authority.clawId === provenance.authority.clawId &&
-            source.authority.rootPub === provenance.authority.rootPub &&
-            source.authority.listedSeq === provenance.authority.listedSeq,
-        ))
+        !input.sources.some((source) => receiptKey(source) === receiptKey(provenance)))
     ) {
       continue;
     }

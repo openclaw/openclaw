@@ -16,6 +16,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   runWorkflowCommand,
   runWorkflowShellScript,
@@ -23,6 +24,7 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
+import { commitFixture } from "./frozen-target-fixture.test-support.js";
 
 const {
   tempDirs,
@@ -84,6 +86,59 @@ it("skips UI inventories while planning a Node-only PR", () => {
   expect(manifest.outputs.run_ui_tests).toBe("false");
   expect(manifest.outputs.run_ui_e2e).toBe("false");
 });
+
+it.each([
+  { eventName: "pull_request", hasTests: false },
+  { eventName: "schedule", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: true },
+  { eventName: "pull_request", hasTests: true },
+] as const)(
+  "plans the target's Python skill suite for $eventName (tests=$hasTests)",
+  ({ eventName, hasTests }) => {
+    const root = tempDirs.make("ci-skill-suite-");
+    const skills = path.join(root, "skills", "remaining");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "helper.py"), "");
+    if (hasTests) {
+      writeFileSync(path.join(skills, "test_helper.py"), "");
+    }
+    const { git, sha } = commitFixture(root);
+    git("sparse-checkout", "set", "--cone", "visible");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "test_untracked.py"), "");
+
+    const preflight = readCiWorkflow().jobs.preflight.steps;
+    const output = path.join(root, "checkout.out");
+    const checkout = runWorkflowShellScript(
+      requiredWorkflowStep(preflight, "Resolve checkout SHA").run,
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      },
+    );
+    expect(checkout.status, checkout.stderr).toBe(0);
+    const fact = readWorkflowOutputs(output);
+    expect(fact).toEqual({ sha, has_skills_python_tests: String(hasTests) });
+    const capability = requiredWorkflowStep(preflight, "Build CI manifest").env
+      .OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS;
+    const result = runBundledManifest({
+      changedPaths: ["skills/ported/SKILL.md"],
+      eventName,
+      scopeEnv: {
+        OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: String(
+          evaluateWorkflow(capability, {
+            steps: { checkout_ref: { outputs: fact } },
+          }),
+        ),
+      },
+    });
+    expect(result.outputs.run_skills_python_job).toBe(String(hasTests));
+    expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(
+      hasTests ? ["skills"] : [],
+    );
+  },
+);
 
 describe("PostgreSQL conformance selection", () => {
   it.each([
@@ -610,6 +665,13 @@ describe("release fast lane", () => {
     changedPaths: ["scripts/openclaw-release-ready.mjs"],
     scopeEnv,
   };
+  function runAdmittedFastLane(options: Partial<Parameters<typeof runCiManifestFixture>[0]>) {
+    const result = runCiManifestFixture({ ...fixture, ...options });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.release_fast_lane).toBe("true");
+    return result;
+  }
+
   function expectNonNodeLanesSkipped(outputs: Record<string, string>) {
     for (const key of [
       "run_checks_fast_core",
@@ -658,9 +720,7 @@ describe("release fast lane", () => {
   it.each([false, true])(
     "admits tooling PRs with changed Node rows and required checks (legacy fast-only=%s)",
     (nodeFastOnly) => {
-      const result = runCiManifestFixture({ ...fixture, nodeFastOnly });
-      expect(result.status, result.output).toBe(0);
-      expect(result.outputs.release_fast_lane).toBe("true");
+      const result = runAdmittedFastLane({ nodeFastOnly });
       for (const key of [
         "run_check",
         "run_check_docs",
@@ -691,8 +751,7 @@ describe("release fast lane", () => {
   );
 
   it("retains build artifacts when a changed Node row requires dist", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPlannerSource: `
         export const createChangedNodeTestShards = () => [{
           checkName: "changed-built-cli", configs: [], requiresDist: true,
@@ -706,8 +765,6 @@ describe("release fast lane", () => {
       `,
       scopeEnv: { ...scopeEnv, OPENCLAW_CI_DOCS_CHANGED: "false" },
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(result.outputs.run_build_artifacts).toBe("true");
     expect(result.outputs.run_checks_node_core_dist).toBe("true");
     expect(result.outputs.run_checks_node_core_nondist).toBe("false");
@@ -719,15 +776,12 @@ describe("release fast lane", () => {
   });
 
   it("skips fast-core routing when a tooling owner promotes the PR to full Node", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: ["scripts/ci-changed-scope.mjs"],
       toolingOwnerSelection: true,
       nodeFastOnly: true,
       nodeFastCiRouting: true,
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expectNonNodeLanesSkipped(result.outputs);
   });
 
@@ -816,12 +870,9 @@ describe("release fast lane", () => {
   });
 
   it("reports bounded owner selection without admitting the broad Node plan", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: ["scripts/lib/ci-node-test-plan.mts"],
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include).toEqual([
       expect.objectContaining({ check_name: "changed-owner-plan" }),
     ]);
@@ -833,12 +884,9 @@ describe("release fast lane", () => {
   });
 
   it("retains Docker and QA owners for labeled release tooling changes", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: [".github/workflows/ci.yml"],
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(result.outputs.run_docker_seed_e2e).toBe("true");
     expect(result.outputs.docker_seed_lanes).toBe(
       "mcp-channels cron-mcp-cleanup mcp-code-mode-gateway",
@@ -1839,7 +1887,7 @@ describe("ci workflow guards", () => {
                 ciShape: "main",
                 includeAndroid: true,
                 steps: {
-                  checkout_ref: { outputs: { sha } },
+                  checkout_ref: { outputs: { sha, has_skills_python_tests: "false" } },
                   diff_base: { outputs: { sha } },
                   release_correction_base: { outputs: {} },
                   historical_target: { outputs: {} },
@@ -1905,6 +1953,7 @@ describe("ci workflow guards", () => {
       expect(readJsonOutput(qualified.outputs, "checks_node_core_nondist_matrix").include).toEqual([
         expect.objectContaining({ test_runtime_policy: "bun-all" }),
       ]);
+      expect(qualified.outputs.run_skills_python_job).toBe("false");
       expect(qualified.outputs.docs_only).toBe("false");
       expect(qualified.outputs.docs_changed).toBe("true");
     }
@@ -2927,7 +2976,7 @@ describe("ci workflow guards", () => {
     (frozenTarget) => {
       const job = readCiWorkflow().jobs["checks-node-compat"];
       const setup = requiredWorkflowStep(job.steps, "Setup Node environment");
-      expect(setup.with["node-version"]).toBe("24.22.1");
+      expect(setup.with["node-version"]).toBe("24.24.0");
       const step = job.steps.at(-1);
       expect(step.env.CI_COMPAT_FROZEN_TARGET).toBe("${{ needs.preflight.outputs.frozen_target }}");
       const root = tempDirs.make("openclaw-node-compat-commands-");

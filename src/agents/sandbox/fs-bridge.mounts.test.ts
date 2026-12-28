@@ -41,6 +41,33 @@ function mountedSandbox(
 describe("sandbox effective filesystem mounts", () => {
   installFsBridgeTestHarness();
 
+  it.runIf(process.platform !== "win32")(
+    "filters OpenClaw ID keys in the mounted directory reached by an alias",
+    async () => {
+      await withTempDir("openclaw-id-mount-", async (root) => {
+        const workspace = path.join(root, "workspace");
+        const keys = path.join(root, "openclaw-id");
+        await fs.mkdir(path.join(workspace, "cache"), { recursive: true });
+        await fs.mkdir(keys);
+        await fs.symlink("cache", path.join(workspace, "alias"));
+        const bridge = createSandboxFsBridge({
+          sandbox: mountedSandbox(workspace, { binds: [`${keys}:/workspace/cache:ro`] }),
+        });
+        mockContainerCanonicalPaths({ "/workspace/alias": "/workspace/cache" });
+        const run = mockedExecDockerRaw.getMockImplementation()!;
+        const ordinary = { name: "status.json", isDirectory: false };
+        mockedExecDockerRaw.mockImplementation(async (args, options) =>
+          getDockerArg(args, 1) === "readdir"
+            ? dockerExecResult(
+                JSON.stringify([ordinary, { name: "gateway-v2.key", isDirectory: false }]),
+              )
+            : run(args, options),
+        );
+        await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([ordinary]);
+      });
+    },
+  );
+
   it("binds skill instructions to the source of the guarded workspace read", async () => {
     await withTempDir("openclaw-skill-source-", async (root) => {
       const workspaceDir = path.join(root, "workspace");

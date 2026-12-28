@@ -77,6 +77,19 @@ describe("shared operator recovery dialect", () => {
     expect(normalizeGatewayOperatorRecoverySnapshot(exact)).toBeUndefined();
   });
 
+  it("decodes snapshots that recorded requesterBound and drops the key", () => {
+    const bound = { ...ordinary, requesterBound: true };
+    expect(normalizeGatewayOperatorRecoverySnapshot(bound)).toEqual(ordinary);
+    expect(decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot: bound })).toEqual({
+      kind: "gateway",
+      snapshot: ordinary,
+    });
+    expect(decodeGatewayOperatorRecoverySource(source(bound))).toEqual(source(ordinary));
+    expect(
+      normalizeGatewayOperatorRecoverySnapshot({ ...ordinary, requesterBound: false }),
+    ).toBeUndefined();
+  });
+
   it("keeps the released cron source fixture byte-identical without an invitation", () => {
     const released = {
       executionRevision: "exec-1",

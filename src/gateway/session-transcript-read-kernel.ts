@@ -1,7 +1,10 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "../config/sessions/session-accessor.sqlite-active-events-read.js";
-import { resolveVisibleHistoryEventCount } from "../config/sessions/session-accessor.sqlite-history-projection.js";
+import {
+  resolveLogicalMessagePosition,
+  resolveVisibleHistoryEventCount,
+} from "../config/sessions/session-accessor.sqlite-history-projection.js";
 import {
   readRecentSessionTranscriptHistoryEventsFromProjection,
   readSessionTranscriptHistoryEventByIdFromProjection,
@@ -9,7 +12,10 @@ import {
   readSessionTranscriptHistoryEventPageFromProjection,
   readSessionTranscriptHistoryAnchorPageFromProjection,
 } from "../config/sessions/session-accessor.sqlite-history-query.js";
-import { readSessionTranscriptSourcePageFromProjection } from "../config/sessions/session-accessor.sqlite-history-source.js";
+import {
+  readActiveMessageCandidates,
+  readSessionTranscriptSourcePageFromProjection,
+} from "../config/sessions/session-accessor.sqlite-history-source.js";
 import type {
   CurrentTranscriptProjection,
   SessionTranscriptMessageEvent,
@@ -59,11 +65,13 @@ import type {
   SessionTranscriptPageReader,
   SessionTranscriptVisitor,
   SubagentCoordinationDisplayResolver,
+  VisibleMessageCursorGuard,
 } from "./session-transcript-read.types.js";
 import {
   prepareSessionTranscriptSummaryReader,
   type SessionTranscriptSummaryQuery,
 } from "./session-transcript-summary.js";
+import { matchesVisiblePrefixCursor } from "./session-visible-prefix-cursor.js";
 
 export type SessionTranscriptReadAccess = {
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -251,6 +259,10 @@ function selectSessionTranscriptProjection(
         : { found: false, oversized: false };
     }
     case "source": {
+      if (selection.options.mode === "probe-active-ids") {
+        const events = readActiveMessageCandidates(projection, selection.options.messageIds ?? []);
+        return { messages: projectSqliteHistoryEvents(events), transcriptPath: sessionFile };
+      }
       const { events, ...page } = readSessionTranscriptSourcePageFromProjection(
         projection,
         selection.options,
@@ -287,6 +299,7 @@ type VisitProjectionMessage = (
 function visitProjectionMessages(
   projection: CurrentTranscriptProjection,
   visit: VisitProjectionMessage,
+  isDone?: () => boolean,
 ): number {
   let count = 0;
   const visible = resolveVisibleMessagePositions(projection);
@@ -295,6 +308,9 @@ function visitProjectionMessages(
     if (message !== undefined) {
       visit(message, entry.seq, entry);
       count += 1;
+      if (isDone?.()) {
+        break;
+      }
     }
   }
   return count;
@@ -350,6 +366,9 @@ export async function filterSessionMessageHistoryVisibility(
     const recovery = createRecovery();
     recovery.append([result.message]);
     const context = await readChatHistoryRecoveryContext({
+      assistantErrorPending: true,
+      hasOlder: false,
+      hasNewer: true,
       messages: [result.message],
       createRecovery: () => recovery,
       readers: recoveryReaders,
@@ -358,7 +377,7 @@ export async function filterSessionMessageHistoryVisibility(
       maxBytes: MAX_PAYLOAD_BYTES,
       sessionStartedAt: visibility.sessionStartedAt,
     });
-    const projected = projectChatDisplayMessagesWithState([result.message, ...context], {
+    const projected = projectChatDisplayMessagesWithState([result.message, ...context.newer], {
       maxChars: MAX_PAYLOAD_BYTES,
       subagentCoordination: readers.subagentCoordination,
       resolveCronJobName: () => undefined,
@@ -392,9 +411,38 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
   async function visitSessionMessagesAsync(
     scope: SessionTranscriptReadScope,
     visit: VisitProjectionMessage,
+    isDone?: () => boolean,
   ): Promise<number> {
     const target = await access.resolveTarget(scope);
-    return access.readSnapshot(target, (projection) => visitProjectionMessages(projection, visit));
+    return access.readSnapshot(target, (projection) =>
+      visitProjectionMessages(projection, visit, isDone),
+    );
+  }
+
+  async function readVisibleMessageBySeqAsync(
+    scope: SessionTranscriptReadScope,
+    seq: number,
+    guard?: VisibleMessageCursorGuard,
+  ): Promise<{ message: unknown; seq: number } | undefined> {
+    if (!Number.isInteger(seq) || seq <= 0) {
+      return undefined;
+    }
+    const target = await access.resolveTarget(scope);
+    return access.readSnapshot(target, (projection) => {
+      const visible = resolveVisibleMessagePositions(projection);
+      if (guard && !matchesVisiblePrefixCursor(projection, visible, guard)) {
+        return undefined;
+      }
+      const logical = resolveLogicalMessagePosition(visible, seq - 1);
+      if (logical === undefined || logical >= visible.total) {
+        return undefined;
+      }
+      for (const entry of iterateVisibleMessageRange(projection, logical, logical + 1)) {
+        const message = asOptionalRecord(entry.event)?.message;
+        return message !== undefined ? { message, seq: entry.seq } : undefined;
+      }
+      return undefined;
+    });
   }
 
   async function readSessionTranscriptSummaryAsync(
@@ -576,6 +624,7 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
 
   const reader = {
     visitSessionMessagesAsync,
+    readVisibleMessageBySeqAsync,
     readSessionTranscriptSummaryAsync,
     readSessionMessageCountAsync,
     readSessionMessagesWithSourceAsync,
