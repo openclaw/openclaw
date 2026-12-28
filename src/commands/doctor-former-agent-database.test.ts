@@ -891,6 +891,26 @@ it("leaves legacy main keys alone while a former database is in place during an 
   });
 });
 
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "keeps matching when another registration cannot be inspected",
+  async () => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const elsewhere = path.join(stateDir, "old-profile", "agents", "retired");
+      const unreadable = path.join(elsewhere, "agent", "openclaw-agent.sqlite");
+      seedClaim({ databaseAgentId: "scribe", databasePath: unreadable, key: "agent:scribe:old" });
+      await closeOpenClawAgentDatabasesAsync();
+      fs.chmodSync(elsewhere, 0o000);
+      try {
+        const held = createHeldFormerDatabaseMatcher(config({ scribe: {} }), process.env);
+        expect(held(former)).toBe(true);
+        expect(held(unreadable)).toBe(false);
+      } finally {
+        fs.chmodSync(elsewhere, 0o700);
+      }
+    });
+  },
+);
+
 it("hides a former database from repairs only during an update", async () => {
   await withFormerStore(async ({ former }) => {
     const cfg = config({ scribe: {} });

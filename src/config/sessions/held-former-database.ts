@@ -11,6 +11,14 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "./targets.js";
 
+function isSameReadableDatabase(left: string, right: string) {
+  try {
+    return isSameOpenClawAgentDatabasePath(left, right);
+  } catch {
+    return false;
+  }
+}
+
 export function createHeldFormerDatabaseMatcher(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -21,13 +29,17 @@ export function createHeldFormerDatabaseMatcher(
     ? registered
     : listOpenClawRegisteredAgentDatabases({ env, includeIncompatibleSchemaVersions: true });
   const former = rows.filter((row) => {
-    const folder = path.basename(path.dirname(path.dirname(row.path)));
+    const agentDirectory = path.dirname(row.path);
+    const folderDirectory = path.dirname(agentDirectory);
+    const folder = path.basename(folderDirectory);
     const directory = normalizeAgentId(folder);
     return (
       agentIds.has(row.agentId) &&
       !agentIds.has(directory) &&
       directory !== "main" &&
-      isSameOpenClawAgentDatabasePath(
+      path.basename(agentDirectory) === "agent" &&
+      path.basename(path.dirname(folderDirectory)) === "agents" &&
+      isSameReadableDatabase(
         row.path,
         path.join(resolveStateDir(env), "agents", folder, "agent", "openclaw-agent.sqlite"),
       )
@@ -47,7 +59,7 @@ export function createHeldFormerDatabaseMatcher(
       !overrides.some((directory) => isPathInside(directory, row.path)),
   );
   return (databasePath: string) =>
-    held.some((row) => isSameOpenClawAgentDatabasePath(row.path, databasePath));
+    held.some((row) => isSameReadableDatabase(row.path, databasePath));
 }
 
 export function createUpdateHeldFormerDatabaseMatcher(
