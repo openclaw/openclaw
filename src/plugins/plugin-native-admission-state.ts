@@ -252,6 +252,9 @@ function createAdmissionScope() {
       views.clear();
     },
     async dispose() {
+      // Retained readers settle before cache disposal starts. Once it starts,
+      // no new borrower may inherit a view whose last owner is releasing it.
+      views.clear();
       for (const owned of held) {
         await Promise.all(owned.pending);
         owned.borrowers.delete(held);
@@ -273,7 +276,6 @@ function createAdmissionScope() {
         owned.roots.clear();
       }
       held.clear();
-      views.clear();
     },
   };
 }
@@ -333,8 +335,8 @@ export function inheritPluginNativeAdmissions(
   targetCache: PluginCache,
 ): void {
   if (sourceCache !== targetCache) {
-    targetCache.inspectionNativeEsmPolicy = sourceCache.inspectionNativeEsmPolicy;
     bindAdmissionState(targetCache, nativeAdmissionStateFor(sourceCache));
+    targetCache.inspectionNativeEsmPolicy = sourceCache.inspectionNativeEsmPolicy;
   }
 }
 
