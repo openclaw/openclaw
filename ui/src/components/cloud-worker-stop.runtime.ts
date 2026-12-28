@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationPlacementStartup } from "../app/session-placement-startup.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
@@ -16,7 +17,7 @@ export async function requestCloudWorkerStop(
   client: Pick<GatewayBrowserClient, "request">,
   session: { key: string; agentId?: string },
   startup: Pick<ApplicationPlacementStartup, "pause">,
-  discardUnsavedGeneration?: number,
+  discardGeneration?: number,
 ): Promise<void> {
   startup.pause(session.key, t("sessionsView.initialTurnPausedByWorkerStop"), recoveryAccess);
   await client.request(
@@ -24,17 +25,29 @@ export async function requestCloudWorkerStop(
     {
       key: session.key,
       ...(session.agentId ? { agentId: session.agentId } : {}),
-      ...(discardUnsavedGeneration === undefined
+      ...(discardGeneration === undefined
         ? {}
-        : { discardUnsaved: { expectedGeneration: discardUnsavedGeneration } }),
+        : { discardUnsaved: { expectedGeneration: discardGeneration } }),
     },
     { timeoutMs: null },
   );
 }
 
-export function stopCloudWorkerMessage(action: CloudWorkerStopAction): string {
+export function discardUnsavedGeneration(
+  row: Pick<GatewaySessionRow, "placement" | "deviceFolder"> | undefined,
+): number | undefined {
+  const placement = row?.placement;
+  return placement?.state === "active" && placement.runner?.kind === "device" && !row?.deviceFolder
+    ? placement.generation
+    : undefined;
+}
+
+export function stopCloudWorkerMessage(
+  action: CloudWorkerStopAction,
+  discardGeneration: number | undefined,
+): string {
   const description = t(`${action.copyKey}Description`);
-  return action.discardUnsavedGeneration !== undefined
-    ? `${description} ${t("sessionsView.stopDiscardsUnsaved")}`
-    : description;
+  return discardGeneration === undefined
+    ? description
+    : `${description} ${t("sessionsView.stopDiscardsUnsaved")}`;
 }

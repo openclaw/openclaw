@@ -22,8 +22,11 @@ import type {
   SidebarSessionMutationResult,
   SidebarSessionMutationScope,
 } from "./app-sidebar-session-types.ts";
-import { requestCloudWorkerStop, stopCloudWorkerMessage } from "./cloud-worker-stop.runtime.ts";
-import { isSameCloudWorkerStopTarget } from "./cloud-worker-stop.ts";
+import {
+  discardUnsavedGeneration,
+  requestCloudWorkerStop,
+  stopCloudWorkerMessage,
+} from "./cloud-worker-stop.runtime.ts";
 import { showConfirmDialog, type ConfirmDialogSkipPreference } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
 import {
@@ -520,9 +523,14 @@ export async function stopCloudWorker(
   if (!stopAction || (stopAction.blocksActiveRun && session.hasActiveRun)) {
     return;
   }
+  const pairedDeviceRow = () =>
+    stopAction.blocksActiveRun && stopAction.copyKey === "sessionsView.stopWorker"
+      ? scope.sessions.state.result?.sessions.find((row) => row.key === session.key)
+      : undefined;
+  const discardGeneration = discardUnsavedGeneration(pairedDeviceRow());
   const confirmed = await showConfirmDialog({
     title: t(`${stopAction.copyKey}Confirm`, { session: session.label }),
-    message: stopCloudWorkerMessage(stopAction),
+    message: stopCloudWorkerMessage(stopAction, discardGeneration),
     details: t("sessionsView.stopCloudWorkerTarget", { session: session.label }),
     confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
     danger: true,
@@ -542,11 +550,8 @@ export async function stopCloudWorker(
     return;
   }
   if (
-    stopAction.discardUnsavedGeneration !== undefined &&
-    !isSameCloudWorkerStopTarget(
-      stopAction,
-      scope.sessions.state.result?.sessions.find((row) => row.key === session.key)?.placement,
-    )
+    discardGeneration !== undefined &&
+    discardUnsavedGeneration(pairedDeviceRow()) !== discardGeneration
   ) {
     deps.sessionData.publishSessionMutationError(
       scope,
@@ -563,7 +568,7 @@ export async function stopCloudWorker(
         agentId,
       },
       scope.context.placementStartup,
-      stopAction.discardUnsavedGeneration,
+      discardGeneration,
     );
     if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
       return;

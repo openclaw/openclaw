@@ -2,7 +2,10 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { ApplicationPlacementStartup } from "../../app/session-placement-startup.ts";
-import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
+import {
+  discardUnsavedGeneration,
+  requestCloudWorkerStop,
+} from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
@@ -32,7 +35,7 @@ export async function reclaimChatPanePlacement(params: {
   reconcileMutation: SessionCapability["reconcileMutation"];
 }): Promise<void> {
   const client = params.client;
-  const action = resolveCloudWorkerStopAction(params.row.placement, params.row.deviceFolder);
+  const action = resolveCloudWorkerStopAction(params.row.placement);
   const reclaiming = params.reclaimingKey === params.row.key;
   const placement = params.row.placement;
   const deviceOffline =
@@ -77,10 +80,9 @@ export async function reclaimChatPanePlacement(params: {
     description: `${t(`sessionsView.workerStop${copyKind}Description`, {
       device: params.machineName || t("sessionsView.workerStopDeviceFallback"),
     })}${
-      resolveCloudWorkerStopAction(placement, params.row.deviceFolder)?.discardUnsavedGeneration !==
-      undefined
-        ? ` ${t("sessionsView.stopDiscardsUnsaved")}`
-        : ""
+      discardUnsavedGeneration(params.row) === undefined
+        ? ""
+        : ` ${t("sessionsView.stopDiscardsUnsaved")}`
     }`,
     confirm: async () => {
       if (!params.isCurrent()) {
@@ -90,7 +92,7 @@ export async function reclaimChatPanePlacement(params: {
       const snapshot = params.currentGatewaySnapshot();
       const current = params.currentRow();
       const currentPlacement = current?.placement;
-      const currentAction = resolveCloudWorkerStopAction(currentPlacement, current?.deviceFolder);
+      const currentAction = resolveCloudWorkerStopAction(currentPlacement);
       const currentEnvironmentId =
         currentPlacement && "environmentId" in currentPlacement
           ? currentPlacement.environmentId
@@ -128,7 +130,7 @@ export async function reclaimChatPanePlacement(params: {
           client,
           { key, ...(agentId ? { agentId } : {}) },
           params.placementStartup,
-          currentAction.discardUnsavedGeneration,
+          discardUnsavedGeneration(current),
         );
         stopped = true;
         if (params.isCurrent()) {

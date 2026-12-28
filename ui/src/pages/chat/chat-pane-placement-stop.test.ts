@@ -5,6 +5,7 @@ import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { discardUnsavedGeneration } from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { t } from "../../i18n/index.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
@@ -154,10 +155,12 @@ describe("chat pane worker stop", () => {
   it("asks to discard unsaved files only for a synchronized paired-device workspace", () => {
     const device = activePlacementSession().placement;
     device.runner = { kind: "device", status: "available" };
-    expect(resolveCloudWorkerStopAction(device)?.discardUnsavedGeneration).toBe(device.generation);
+    expect(discardUnsavedGeneration({ placement: device })).toBe(device.generation);
     expect(
-      resolveCloudWorkerStopAction(device, { deviceId: "device-1", path: "/home/me/project" })
-        ?.discardUnsavedGeneration,
+      discardUnsavedGeneration({
+        placement: device,
+        deviceFolder: { deviceId: "device-1", path: "/home/me/project" },
+      }),
     ).toBeUndefined();
   });
   it.each([

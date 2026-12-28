@@ -33,7 +33,6 @@ const enSessionOrganizationShared = {
     stopWorkerConfirm: "Stop “{session}” on its device?",
     stopWorkerDescription:
       "This session stops working on its device after saving workspace changes. Your conversation and saved changes stay.",
-    stopDiscardsUnsaved: "Unsaved files are discarded if saving fails.",
     stopWorkerConfirmAction: "Stop",
     stopCloudWorker: "Stop cloud device…",
     stopCloudWorkerConfirm: "Stop this cloud device?",

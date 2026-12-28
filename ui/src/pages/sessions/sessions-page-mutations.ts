@@ -2,13 +2,11 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import {
+  discardUnsavedGeneration,
   requestCloudWorkerStop,
   stopCloudWorkerMessage,
 } from "../../components/cloud-worker-stop.runtime.ts";
-import {
-  isSameCloudWorkerStopTarget,
-  resolveCloudWorkerStopAction,
-} from "../../components/cloud-worker-stop.ts";
+import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import {
   confirmWithBoundAutomations,
@@ -369,17 +367,18 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
   }
 
   async function stopCloudWorker(row: GatewaySessionRow) {
-    const stopAction = resolveCloudWorkerStopAction(row.placement, row.deviceFolder);
+    const stopAction = resolveCloudWorkerStopAction(row.placement);
     if (!stopAction || (stopAction.blocksActiveRun && row.hasActiveRun === true)) {
       return;
     }
     const scope = captureRequestScope();
     const session = resolveSessionDisplayName(row.key, row);
+    const discardGeneration = discardUnsavedGeneration(row);
     if (
       !scope ||
       !(await confirmMutation({
         title: t(`${stopAction.copyKey}Confirm`, { session }),
-        message: stopCloudWorkerMessage(stopAction),
+        message: stopCloudWorkerMessage(stopAction, discardGeneration),
         details: t("sessionsView.stopCloudWorkerTarget", { session }),
         confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
         signal: scope.signal,
@@ -391,8 +390,8 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     }
     const current = state.result?.sessions.find((entry) => entry.key === row.key);
     if (
-      stopAction.discardUnsavedGeneration !== undefined &&
-      !isSameCloudWorkerStopTarget(stopAction, current?.placement)
+      discardGeneration !== undefined &&
+      discardUnsavedGeneration(current) !== discardGeneration
     ) {
       return publishRequestError(scope, t("sessionsView.stopCloudWorkerStale", { session }));
     }
@@ -405,7 +404,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           ...(agentId ? { agentId } : {}),
         },
         scope.context.placementStartup,
-        stopAction.discardUnsavedGeneration,
+        discardGeneration,
       );
       if (isRequestScopeCurrent(scope)) {
         await refreshSessionList(scope);

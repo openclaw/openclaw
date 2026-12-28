@@ -12,13 +12,10 @@ export type CloudWorkerStopAction = {
   requiredScope: "operator.write";
   blocksActiveRun: boolean;
   copyKey: ReturnType<typeof sessionStopCopyKey>;
-  discardUnsavedGeneration?: number;
-  target?: string;
 };
 
 export function resolveCloudWorkerStopAction(
   placement: GatewaySessionRow["placement"],
-  deviceFolder?: GatewaySessionRow["deviceFolder"],
 ): CloudWorkerStopAction | null {
   if (
     !placement ||
@@ -32,16 +29,5 @@ export function resolveCloudWorkerStopAction(
     requiredScope: "operator.write",
     blocksActiveRun: placement.state === "active",
     copyKey: sessionStopCopyKey(placement),
-    ...(placement.state === "active" && placement.runner?.kind === "device" && !deviceFolder
-      ? { discardUnsavedGeneration: placement.generation }
-      : {}),
-    target: `${placement.generation}:${"environmentId" in placement ? placement.environmentId : ""}`,
   };
-}
-
-export function isSameCloudWorkerStopTarget(
-  confirmed: CloudWorkerStopAction,
-  current: GatewaySessionRow["placement"],
-): boolean {
-  return resolveCloudWorkerStopAction(current)?.target === confirmed.target;
 }

@@ -10,7 +10,7 @@ const copy = {
     workerStopDeviceFallback: "this device",
     workerStopTitle: "Stop this session?",
     workerStopDescription: sharedSessions.stopWorkerDescription,
-    stopDiscardsUnsaved: sharedSessions.stopDiscardsUnsaved,
+    stopDiscardsUnsaved: "Unsaved files are discarded if saving fails.",
     workerStopCloudDescription: sharedSessions.stopCloudWorkerDescription,
     workerStopDeviceDescription:
       "This session stops working on {device} after saving workspace changes. Other sessions on the device keep running.",
