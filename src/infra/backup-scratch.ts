@@ -15,6 +15,7 @@ import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js"
 import {
   acquireSqliteSnapshotToken,
   isSqliteSnapshotStagingName,
+  isSqliteSnapshotTemporaryPayload,
   SQLITE_SNAPSHOT_PREFIX,
 } from "./sqlite-snapshot-retirement.js";
 import {
@@ -169,6 +170,7 @@ function isScratchFile(layout: ScratchLayout, name: string): boolean {
       return /^[a-f0-9]{64}\.log$/u.test(name);
     case "readonly":
       return (
+        isSqliteSnapshotTemporaryPayload(name) ||
         SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
         /^database\.sqlite(?:\.partial)?(?:-wal|-shm|-journal)?$/u.test(name)
       );
@@ -217,13 +219,23 @@ async function inspectScratchPayload(
   }
 }
 
-function retireScratchCopies(copies: string[]): void {
+async function retireScratchCopies(boundary: Root, copies: string[]): Promise<void> {
+  if (!copies.length) {
+    return;
+  }
+  const held = new Set<string>();
   using cleanup = new DisposableStack();
   const tokens = copies.map((directory) => {
     const token = acquireSqliteSnapshotToken(directory, "reclaim");
     cleanup.defer(token);
+    const relative = path.relative(boundary.rootReal, directory);
+    held.add(relative);
+    held.add(path.dirname(relative));
     return token;
   });
+  // SQLite may need a page or journal to mark retirement on a full volume.
+  // Free payload first, keeping all copies locked and their owner files in place.
+  await removeBackupScratchPayload(boundary, held);
   for (const token of tokens) {
     token(true);
   }
@@ -244,10 +256,17 @@ async function retireBackupScratchDatabaseAdmissions(directory: string): Promise
   }
 }
 
-async function removeBackupScratchPayload(boundary: Root): Promise<void> {
-  for await (const entry of boundary.entries(".")) {
-    if (!SQLITE_STAGING_TOKEN_FILES.some((control) => control === entry.name)) {
-      await boundary.remove(entry.name, {
+async function removeBackupScratchPayload(
+  boundary: Root,
+  held?: ReadonlySet<string>,
+  directory = ".",
+): Promise<void> {
+  for await (const entry of boundary.entries(directory)) {
+    const relative = path.join(directory, entry.name);
+    if (held?.has(relative)) {
+      await removeBackupScratchPayload(boundary, held, relative);
+    } else if (!SQLITE_STAGING_TOKEN_FILES.some((control) => control === entry.name)) {
+      await boundary.remove(relative, {
         recursive: true,
         force: true,
         mutationSymlinks: "reject",
@@ -432,7 +451,7 @@ export async function maintainBackupScratch(params: {
           }
           const copies: string[] = [];
           await inspectScratchPayload(directory, "root", copies);
-          retireScratchCopies(copies);
+          await retireScratchCopies(boundary, copies);
           await removeBackupScratchPayload(boundary);
           release?.(true);
           const cleanup = await cleanupBackupScratchDirectory(directory, boundary, () => {});

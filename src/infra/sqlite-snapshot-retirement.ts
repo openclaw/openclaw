@@ -25,6 +25,8 @@ function releaseTokens(tokens: Iterable<SqliteStagingToken>): void {
   }
 }
 
+export const isSqliteSnapshotTemporaryPayload = (name: string) => fsSafeTemporaryPayload.test(name);
+
 export const isSqliteSnapshotStagingName = (name: string) =>
   SQLITE_SNAPSHOT_LEGACY_MARKER.test(name) || tokenMarker.test(name);
 
@@ -126,7 +128,7 @@ export function beginSqliteSnapshotRetirement(
                 entry.name,
               ) ||
                 entry.name === SCHEMA_DISCOVERY_OWNERSHIP_FILENAME ||
-                fsSafeTemporaryPayload.test(entry.name) ||
+                isSqliteSnapshotTemporaryPayload(entry.name) ||
                 /^inspection-result-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\.json$/u.test(
                   entry.name,
                 ))))

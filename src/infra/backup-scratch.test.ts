@@ -402,23 +402,71 @@ it.each(["", "state-snapshot-no-legacy", "state-snapshot-attempt-1"])(
   },
 );
 
-it("waits for an active SQLite copy inside abandoned backup scratch", async () => {
-  const root = await fs.realpath(dirs.make("backup-scratch-readonly-"));
+it("frees scratch payload before a nested SQLite retirement needs disk space", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-full-"));
   const scratch = await createScratch(root);
-  const copy = path.join(scratch.directory, "openclaw-sqlite-readonly-v2-Abc123");
-  await fs.mkdir(copy);
-  const release = tokens.acquireSqliteStagingToken(copy, "create");
+  const snapshot = path.join(scratch.directory, "state-snapshot-no-legacy");
+  const copy = path.join(snapshot, "openclaw-sqlite-readonly-v2-Abc123");
+  await fs.mkdir(copy, { recursive: true });
+  tokens.acquireSqliteStagingToken(copy, "create")();
   scratch.release();
-  try {
-    const partial = path.join(copy, "database.sqlite.partial");
-    await fs.writeFile(partial, "copy");
-    expect(await inspect(root)).toMatchObject({ active: [scratch.directory], warnings: [] });
-    await expectContents(partial, "copy");
-  } finally {
-    release();
-  }
-  expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+  const partial = path.join(copy, "database.sqlite.partial");
+  const index = path.join(snapshot, "sqlite-header-index");
+  await fs.writeFile(partial, "copy");
+  await fs.writeFile(index, "index");
+  const owner = sqlite.resolveExistingSqliteFileUri(
+    path.join(copy, tokens.SQLITE_STAGING_TOKEN_FILES[0]),
+  );
+  const open = sqlite.openNodeSqliteDatabase;
+  const writes = vi.fn();
+  vi.spyOn(sqlite, "openNodeSqliteDatabase").mockImplementation((...args) => {
+    const db = open(...args);
+    if (args[0] === owner) {
+      const exec = db.exec.bind(db);
+      vi.spyOn(db, "exec").mockImplementation((sql) => {
+        if (sql === "PRAGMA user_version=1") {
+          writes();
+          if (fsSync.existsSync(partial) || fsSync.existsSync(index)) {
+            throw new Error("database or disk is full");
+          }
+        }
+        exec(sql);
+      });
+    }
+    return db;
+  });
+  expect(await inspect(root, () => {})).toMatchObject({
+    reclaimed: [scratch.directory],
+    warnings: [],
+  });
+  expect(writes).toHaveBeenCalledOnce();
 });
+
+const stagedCopy = ".fs-safe-01234567-89ab-4cde-8012-3456789abcde.tmp";
+
+it.each(["database.sqlite.partial", stagedCopy])(
+  "waits for an active SQLite copy before reclaiming %s",
+  async (name) => {
+    const root = await fs.realpath(dirs.make("backup-scratch-readonly-"));
+    const scratch = await createScratch(root);
+    const copy = path.join(scratch.directory, "openclaw-sqlite-readonly-v2-Abc123");
+    await fs.mkdir(copy);
+    const release = tokens.acquireSqliteStagingToken(copy, "create");
+    scratch.release();
+    const sibling = path.join(scratch.directory, "config-0");
+    await fs.writeFile(sibling, "config");
+    try {
+      const partial = path.join(copy, name);
+      await fs.writeFile(partial, "copy");
+      expect(await inspect(root)).toMatchObject({ active: [scratch.directory], warnings: [] });
+      await expectContents(partial, "copy");
+      await expectContents(sibling, "config");
+    } finally {
+      release();
+    }
+    expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+  },
+);
 
 it.each([
   "sqlite-header-index.bak",
@@ -426,6 +474,8 @@ it.each([
   ".trajectory-backup-Abc123/logs/other.log",
   ".sqlite-publish-Abc123/other.sqlite",
   "openclaw-sqlite-readonly-v2-Abc123/other.sqlite",
+  "openclaw-sqlite-readonly-v2-Abc123/.fs-safe-not-a-uuid.tmp",
+  `state-snapshot-no-legacy/${stagedCopy}`,
 ])("preserves unexpected backup content at %s", async (relative) => {
   const root = await fs.realpath(dirs.make("backup-scratch-unexpected-"));
   const scratch = await createScratch(root);
