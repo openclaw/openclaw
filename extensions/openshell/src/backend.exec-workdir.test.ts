@@ -2242,7 +2242,10 @@ it("uses the primary listing for equal-root publication through the production m
   });
   const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "mirror bridge");
   const admission = expectDefined(bridge.copySourceAdmission, "admission");
-  const published = expectDefined(admission.readPublishedDirectory, "published listing");
+  const published = expectDefined(
+    admission.readPublishedDirectory?.bind(admission),
+    "published listing",
+  );
   const list = async (filePath: string) => {
     const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
     await expect(published({ filePath })).resolves.toBeUndefined();
@@ -2298,7 +2301,10 @@ it("keeps direct skills tool mounts on the host through the production mirror wr
   const admission = expectDefined(bridge.copySourceAdmission, "admission");
   const filePath = "/sandbox/skills";
   const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
-  const published = expectDefined(admission.readPublishedDirectory, "published listing");
+  const published = expectDefined(
+    admission.readPublishedDirectory?.bind(admission),
+    "published listing",
+  );
   await expect(published({ filePath })).resolves.toBeUndefined();
   await expect(
     admission.readDirectory({ filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths }),
