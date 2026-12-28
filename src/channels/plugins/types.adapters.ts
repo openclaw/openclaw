@@ -149,11 +149,13 @@ export type ChannelGroupAdapter = {
   resolveRequireMention?: (params: ChannelGroupContext) => boolean | undefined;
   resolveToolPolicy?: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
   /** @internal */
-  resolveCurrentChannelName?: (params: {
+  resolvePossibleChannelNames?: (params: {
+    cfg: OpenClawConfig;
     accountId?: string;
+    groupSpace?: string;
     conversationId: string;
     parentConversationId?: string;
-  }) => string | undefined;
+  }) => readonly [string | undefined, ...string[]];
 };
 export type ChannelStatusAdapter<ResolvedAccount, Probe = unknown, Audit = unknown> = {
   defaultRuntime?: ChannelAccountSnapshot;

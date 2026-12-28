@@ -62,6 +62,7 @@ import { openDiscordCommandDeployHashStore } from "./command-deploy-store.js";
 import { prepareDiscordConversationRouteOwnersAsync } from "./conversation-route-owner.js";
 import { shouldSuppressLocalDiscordExecApprovalPrompt } from "./exec-approvals.js";
 import {
+  listDiscordChannelNameKeys,
   resolveDiscordGroupRequireMention,
   resolveDiscordGroupToolPolicy,
 } from "./group-policy.js";
@@ -180,10 +181,20 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       groups: {
         resolveRequireMention: resolveDiscordGroupRequireMention,
         resolveToolPolicy: resolveDiscordGroupToolPolicy,
-        resolveCurrentChannelName: ({ accountId, conversationId, parentConversationId }) =>
-          getGateway(accountId ?? DEFAULT_ACCOUNT_ID)?.getChannelName(
+        resolvePossibleChannelNames: ({
+          cfg,
+          accountId,
+          groupSpace,
+          conversationId,
+          parentConversationId,
+        }) => {
+          const name = getGateway(accountId ?? DEFAULT_ACCOUNT_ID)?.getChannelName(
             parentConversationId ?? conversationId,
-          ),
+          );
+          return name
+            ? [name]
+            : [undefined, ...listDiscordChannelNameKeys({ cfg, accountId, groupSpace })];
+        },
       },
       mentions: {
         stripPatterns: () => ["<@!?\\d+>"],

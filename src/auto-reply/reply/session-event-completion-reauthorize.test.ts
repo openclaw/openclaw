@@ -136,6 +136,7 @@ const rows: Array<{
   requester: string;
   on?: Exclude<keyof typeof conversations, "dm">;
   revoke?: Revocation;
+  channelName?: string;
   after?: true;
   stored?: string;
   to?: string;
@@ -283,7 +284,15 @@ const rows: Array<{
     requester: OWNER,
     on: "thread",
     revoke: "channel named like the thread",
+    channelName: "ops",
     outcome: "ran",
+  },
+  {
+    label: "thread's parent has no known name and the server has an entry by name",
+    requester: OWNER,
+    on: "thread",
+    revoke: "guild channel",
+    outcome: "gated",
   },
   {
     label: "thread's parent channel revoked before admission",
@@ -316,6 +325,16 @@ it.for(rows)(
   async (row, { signal, onTestFinished }) => {
     const { sessionKey, chatType, route, origin } = conversations[row.on ?? "dm"];
     const stored = { ...route, to: row.stored ?? route.to };
+    const { channelName } = row;
+    const discord: ChannelPlugin = channelName
+      ? {
+          ...discordPlugin,
+          groups: {
+            ...discordPlugin.groups,
+            resolvePossibleChannelNames: () => [channelName],
+          },
+        }
+      : discordPlugin;
     const scope = { agentId: "main", sessionKey };
     await runEventFixture("session-event-completion-reauthorize", onTestFinished, async (state) => {
       const registry = captureActivePluginRegistrySnapshot();
@@ -323,7 +342,7 @@ it.for(rows)(
       setActivePluginRegistry(
         createTestRegistry([
           { pluginId: "telegram", source: "test", plugin: telegramPlugin },
-          { pluginId: "discord", source: "test", plugin: discordPlugin },
+          { pluginId: "discord", source: "test", plugin: discord },
           { pluginId: "slack", source: "test", plugin: slackPlugin },
           { pluginId: "signal", source: "test", plugin: signalPlugin },
         ]),

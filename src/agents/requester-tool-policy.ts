@@ -374,33 +374,44 @@ function narrowByNamesAtStart(
   }
   const { groupChannel: channelAtStart, ...senderNames } = origin.senderNamesAtStart;
   const channel = normalizeMessageChannel(origin.messageProvider);
-  const currentChannel =
-    channel && origin.conversationId
-      ? getLoadedChannelPlugin(channel)?.groups?.resolveCurrentChannelName?.({
+  const possibleNames =
+    channel && params.config && origin.conversationId
+      ? getLoadedChannelPlugin(channel)?.groups?.resolvePossibleChannelNames?.({
+          cfg: params.config,
           accountId: origin.accountId ?? undefined,
+          groupSpace: origin.groupSpace ?? undefined,
           conversationId: origin.conversationId,
           parentConversationId: origin.groupParentId ?? undefined,
         })
       : undefined;
+  const currentChannels = new Set<string | undefined>(possibleNames ?? [undefined]);
   const policies: Array<SandboxToolPolicy | undefined> = [];
-  for (const groupChannel of new Set([currentChannel, channelAtStart])) {
-    for (const names of [{}, senderNames]) {
+  const optIns: string[][] = [];
+  for (const groupChannel of new Set([...currentChannels, channelAtStart])) {
+    for (const names of [undefined, senderNames]) {
       const policy = resolve({
         ...params,
         requesterOrigin: { ...origin, ...names, groupChannel },
       });
+      if (!names && currentChannels.has(groupChannel)) {
+        optIns.push(collectExplicitAllowlist([policy]));
+      }
       if (!policies.some((known) => isDeepStrictEqual(known, policy))) {
         policies.push(policy);
       }
     }
   }
-  const [withoutNames, ...withNames] = policies;
-  return withNames.length === 0
-    ? withoutNames
+  return policies.length === 1
+    ? policies[0]
     : Object.defineProperty(
         { ...policies.reduce((left, right) => intersectToolPolicies(left, right)) },
         TOOL_OPT_INS,
-        { value: collectExplicitAllowlist([withoutNames]) },
+        {
+          value: optIns.reduce((shared, next) => {
+            const allowed = new Set(next);
+            return shared.filter((entry) => allowed.has(entry));
+          }),
+        },
       );
 }
 

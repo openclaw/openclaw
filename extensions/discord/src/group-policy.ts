@@ -60,19 +60,30 @@ function resolveDiscordChannelNameKey(
   return channelEntries[`#${channelSlug}`] ? `#${channelSlug}` : undefined;
 }
 
-function resolveDiscordPolicyScope(params: ChannelGroupContext): {
-  tree: ScopeTree;
-  path: string[];
-} {
+function resolveDiscordGuild(params: ChannelGroupContext) {
   const guilds =
     (params.accountId
       ? resolveDiscordAccountConfig(params.cfg, params.accountId)?.guilds
       : undefined) ?? params.cfg.channels?.discord?.guilds;
   const guildKey = resolveDiscordGuildKey(guilds, params.groupSpace, params.accountId);
   const guild = guildKey ? guilds?.[guildKey] : undefined;
-  if (!guildKey || !guild) {
+  return guildKey && guild ? { guildKey, guild } : undefined;
+}
+
+export function listDiscordChannelNameKeys(params: ChannelGroupContext): string[] {
+  const channels = resolveDiscordGuild(params)?.guild.channels ?? {};
+  return Object.keys(channels).filter((key) => !/^\d{17,}$/.test(key));
+}
+
+function resolveDiscordPolicyScope(params: ChannelGroupContext): {
+  tree: ScopeTree;
+  path: string[];
+} {
+  const match = resolveDiscordGuild(params);
+  if (!match) {
     return { tree: { scopes: {} }, path: [] };
   }
+  const { guildKey, guild } = match;
   const channels = guild.channels;
   const findIdKey = (id?: string | null) => {
     if (!id) {

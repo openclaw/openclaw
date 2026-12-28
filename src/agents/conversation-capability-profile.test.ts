@@ -505,7 +505,7 @@ describe("requester conversation policy admission", () => {
     const plugin = {
       ...createChannelTestPluginBase({ id: "discord" }),
       groups: {
-        resolveCurrentChannelName: () => "ops",
+        resolvePossibleChannelNames: () => ["ops"] as const,
         resolveToolPolicy: ({ groupChannel, senderUsername }: ChannelGroupContext) => ({
           deny: [`${groupChannel}/${senderUsername ?? "id only"}`],
         }),
@@ -539,6 +539,39 @@ describe("requester conversation policy admission", () => {
       deny: ["ops/id only", "ops/carol", "general/id only", "general/carol"],
     });
     expect(resolve({ senderName: "Mallory" }).senderPolicy).toEqual({ deny: ["exec", "message"] });
+  });
+
+  it("allows only what every entry allows while the channel's name is unknown", () => {
+    const entries = new Map([
+      ["ops", { alsoAllow: ["knowledge"], deny: ["exec"] }],
+      ["dev", { alsoAllow: ["knowledge"], deny: ["message"] }],
+    ]);
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: {
+        resolvePossibleChannelNames: () => [undefined, "ops", "dev"] as const,
+        resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) =>
+          entries.get(groupChannel ?? "") ?? { alsoAllow: ["workboard", "knowledge"] },
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    const { policy } = resolveProfile({
+      config: {},
+      requesterOrigin: {
+        sessionKey: "agent:main:discord:channel:room",
+        messageProvider: "discord",
+        chatType: "channel",
+        conversationId: "room",
+        senderId: "carol",
+        senderNamesAtStart: { groupChannel: "general" },
+      },
+    });
+
+    expect(policy.groupPolicy?.deny).toEqual(["exec", "message"]);
+    expect(policy.explicitToolAllowlist).toEqual([
+      "knowledge",
+      DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+    ]);
   });
 
   it.each([

@@ -961,21 +961,37 @@ it("discordPlugin normalizes dm allowlist entries with trimmed prefixes and ment
 });
 
 describe("discordPlugin groups", () => {
-  it("reads a channel's current name only from its account", () => {
+  it("gives a channel's name from its account, or the server's name-keyed entries", () => {
     const gateway = new GatewayPlugin({});
-    vi.spyOn(gateway, "getChannelName").mockImplementation((id) => `name-of-${id}`);
-    const currentName = discordPlugin.groups?.resolveCurrentChannelName;
+    vi.spyOn(gateway, "getChannelName").mockImplementation((id) =>
+      id === "3" ? undefined : `name-of-${id}`,
+    );
+    const cfg = createCfg({
+      guilds: {
+        "200000000000000001": { channels: { ops: {}, "2026": {}, "300000000000000001": {} } },
+        "200000000000000002": { channels: { other: {} } },
+      },
+    });
+    const work = { cfg, accountId: "work", groupSpace: "200000000000000001" };
+    const possibleNames = discordPlugin.groups?.resolvePossibleChannelNames;
+    const unknown = [undefined, "2026", "ops"];
     registerGateway("work", gateway);
     try {
-      expect(currentName?.({ accountId: "work", conversationId: "1" })).toBe("name-of-1");
-      expect(
-        currentName?.({ accountId: "work", conversationId: "1", parentConversationId: "2" }),
-      ).toBe("name-of-2");
-      expect(currentName?.({ conversationId: "1" })).toBeUndefined();
+      expect(possibleNames?.({ ...work, conversationId: "1" })).toEqual(["name-of-1"]);
+      expect(possibleNames?.({ ...work, conversationId: "1", parentConversationId: "2" })).toEqual([
+        "name-of-2",
+      ]);
+      expect(possibleNames?.({ ...work, conversationId: "1", parentConversationId: "3" })).toEqual(
+        unknown,
+      );
+      expect(possibleNames?.({ ...work, accountId: undefined, conversationId: "1" })).toEqual(
+        unknown,
+      );
     } finally {
       unregisterGateway("work");
     }
-    expect(currentName?.({ accountId: "work", conversationId: "1" })).toBeUndefined();
+    expect(possibleNames?.({ ...work, conversationId: "1" })).toEqual(unknown);
+    expect(possibleNames?.({ cfg: createCfg(), conversationId: "1" })).toEqual([undefined]);
   });
 
   it("uses plugin-owned group policy resolvers", () => {
