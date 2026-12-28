@@ -6,10 +6,8 @@ import { formatComposerSessionLink } from "../../../lib/chat/composer-session-li
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
-import {
-  SESSION_SEARCH_SCOPE,
-  type SessionListOptions,
-} from "../../../lib/sessions/session-requests.ts";
+import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
+import type { SessionListOptions } from "../../../lib/sessions/session-types.ts";
 
 const SESSION_TOKEN =
   /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
