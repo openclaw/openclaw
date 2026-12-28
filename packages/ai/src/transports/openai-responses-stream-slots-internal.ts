@@ -84,6 +84,7 @@ type Snapshot = {
   kind: "initial" | "subsequent";
   confirmed: boolean;
   part?: SnapshotPart;
+  appendSource?: unknown;
   compactable?: boolean;
   projected?: true;
   previewAt?: number | null;
@@ -390,6 +391,10 @@ export function createResponsesOutputTracker(
         const seed = candidate.part;
         const part = seed && parts.get(seed.index);
         if (part && seed && seed.refusal === part.refusal) {
+          const source = content[seed.index];
+          if (sourcePart(source, seed.index).text === seed.text) {
+            candidate.appendSource = source;
+          }
           addTextRanges(ranges, candidate, part.text, offsets.get(part.index) ?? 0, seed.text);
         }
       }
@@ -528,7 +533,17 @@ export function createResponsesOutputTracker(
         }
         if (project) {
           if (contentIndex !== undefined) {
-            includeText(contentIndex, candidate, part.text, offsets[part.index], retained);
+            const appended =
+              candidate.appendSource !== undefined &&
+              part.text.startsWith(seed.text) &&
+              sourcePart(candidate.appendSource, seed.index).text === part.text;
+            includeText(
+              contentIndex,
+              candidate,
+              appended ? seed.text : part.text,
+              offsets[part.index],
+              retained,
+            );
           }
         } else {
           candidate.confirmed = true;

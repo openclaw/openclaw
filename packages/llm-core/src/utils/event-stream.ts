@@ -143,7 +143,6 @@ export function updateAssistantTextPrefix(
     for (let next: LiveAppend | undefined = times.liveAppend; next; next = next.previous) {
       arrivals.push(next);
     }
-    const split = arrivals.some((part) => part.releaseEnd !== undefined || part.project);
     let live: LiveAppend | undefined;
     let first: LiveAppend | undefined;
     let offset = 0;
@@ -177,11 +176,6 @@ export function updateAssistantTextPrefix(
         : undefined;
       let proof = !first ? project?.() : undefined;
       const unproven = proof !== undefined && proof.end <= start;
-      if (unproven && !split) {
-        markBuffered(event);
-        assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
-        return;
-      }
       if (unproven && typeof event.delta === "string") {
         proof = { text: event.delta, end: event.delta.length };
       }
@@ -189,15 +183,12 @@ export function updateAssistantTextPrefix(
         first: unproven ? times.last : part.first,
         buffered: unproven || part.buffered,
         snapshotsSeen: part.snapshotsSeen,
-        end: !split && proof ? Math.min(latestEnd, proof.end) : end,
+        end,
         possibleEnd: latestEnd,
-        project: split ? (proof ? () => proof : project) : undefined,
+        project: proof ? () => proof : project,
         previous: live,
       };
       first ??= live;
-      if (!split) {
-        break;
-      }
     }
     if (length === 0 && !live) {
       markBuffered(event);
@@ -384,20 +375,20 @@ export class AssistantMessageEventStream
   implements AssistantMessageEventStreamContract
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
-  private pendingTools?: Map<number, { confirmed?: boolean }>;
+  private pendingTools?: Map<number, { confirmed?: boolean; id?: string }>;
 
   private toolPreview(event: AssistantMessageEvent) {
     if (event.type !== "toolcall_delta" && !(event.type === "toolcall_start" && event.buffered)) {
       return undefined;
     }
     const block = event.partial.content[event.contentIndex];
-    if (block?.type !== "toolCall" || block.partialJson === undefined) {
+    if (block?.type !== "toolCall") {
       return undefined;
     }
     const tools = (this.pendingTools ??= new Map());
     let pending = tools.get(event.contentIndex);
     if (!pending) {
-      pending = {};
+      pending = { id: block.id };
       tools.set(event.contentIndex, pending);
     }
     return pending;
@@ -448,8 +439,13 @@ export class AssistantMessageEventStream
           this.pendingTools.delete(event.contentIndex);
         }
       } else if (event.type === "error" || event.type === "done" || event.type === "start") {
-        for (const pending of this.pendingTools.values()) {
-          pending.confirmed = false;
+        for (const [index, pending] of this.pendingTools) {
+          const retained = event.type === "done" ? event.message.content[index] : undefined;
+          pending.confirmed =
+            retained?.type === "toolCall" &&
+            retained.id === pending.id &&
+            event.type === "done" &&
+            (event.reason === "toolUse" || retained.async === true);
         }
         this.pendingTools = undefined;
       }

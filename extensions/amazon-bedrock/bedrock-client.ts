@@ -83,7 +83,26 @@ export async function createBedrockStreamClient(
       config.requestHandler = new NodeHttpHandler();
     }
   }
-  return new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
+  const client = new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
+  const observation = transport ? undefined : providerRequestObservation.get(options);
+  if (observation?.onDispatch) {
+    const handler = client.config.requestHandler;
+    const handle = handler.handle.bind(handler);
+    handler.handle = (request: HttpRequest, settings) => {
+      try {
+        return handle(request, settings);
+      } finally {
+        const port = request.port === undefined ? "" : ":" + request.port;
+        const origin = URL.parse(request.protocol + "//" + request.hostname + port)?.origin;
+        if (origin) {
+          try {
+            void Promise.resolve(observation.onDispatch?.(origin)).catch(() => undefined);
+          } catch {}
+        }
+      }
+    };
+  }
+  return client;
 }
 
 function getBedrockModelArnRegion(modelId: string): string | undefined {
