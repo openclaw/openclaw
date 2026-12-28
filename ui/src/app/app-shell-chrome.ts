@@ -62,7 +62,11 @@ import {
   SHELL_APPROVALS_OPEN_EVENT,
   type LazyShellEvent,
 } from "./lazy-shell-action.ts";
-import { observeNavigationLayout, isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
+import {
+  observeNavigationLayout,
+  isMobileNavLayout,
+  usesBrowserDrawer,
+} from "./mobile-nav-layout.ts";
 import {
   isNativeEmbedHost,
   isNativeMobileHost,

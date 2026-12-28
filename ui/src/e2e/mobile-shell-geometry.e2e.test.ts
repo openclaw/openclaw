@@ -21,8 +21,8 @@ import {
 import { chatSessionListResponse } from "./chat-flow.test-support.ts";
 import { seedChatSettings } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { closeDrawerWithBrowserBack } from "./drawer-history.test-support.ts";
 import { cronSidebarFeatureMethods } from "./cron-fixtures.test-support.ts";
+import { closeDrawerWithBrowserBack } from "./drawer-history.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Mobile shell geometry" });
 const sessionKey = "agent:main:main";
@@ -505,7 +505,9 @@ suite.define(() => {
 
       await page.goBack();
       await waitForControlUiRoute(page, { routeId: "sessions", pathname: "/sessions" });
-      await expect(page.locator('.session-row[data-session-key="agent:main:session-a"]')).toBeVisible();
+      await expect(
+        page.locator('.session-row[data-session-key="agent:main:session-a"]'),
+      ).toBeVisible();
     });
   });
 
@@ -857,7 +859,9 @@ suite.define(() => {
       const initial = await historyOwners();
       await navigationDrawerToggle(page).tap();
       await page.evaluate(() =>
-        document.querySelector<HTMLIFrameElement>("iframe[data-proof-frame]")?.contentWindow?.history.back(),
+        document
+          .querySelector<HTMLIFrameElement>("iframe[data-proof-frame]")
+          ?.contentWindow?.history.back(),
       );
       await expect.poll(historyOwners).toEqual({
         ...initial,
@@ -866,7 +870,9 @@ suite.define(() => {
       });
       await expectDrawerState(page, true);
       await page.evaluate(() =>
-        document.querySelector<HTMLIFrameElement>("iframe[data-proof-frame]")?.contentWindow?.history.forward(),
+        document
+          .querySelector<HTMLIFrameElement>("iframe[data-proof-frame]")
+          ?.contentWindow?.history.forward(),
       );
       await expect.poll(historyOwners).toEqual(initial);
       await page.keyboard.press("Escape");

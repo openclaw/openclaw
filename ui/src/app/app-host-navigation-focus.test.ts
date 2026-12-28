@@ -151,35 +151,32 @@ it.each([
   expect(document.activeElement).toBe(composer);
 });
 
-it.each(["navigation", "reopen", "disconnect"])(
-  "cancels deferred drawer focus on %s",
-  (reason) => {
-    const events = navigationEvents();
-    const frames = frameScheduler();
-    const { shell, trigger, composer } = focusableShell();
-    Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
-    shell.closeNavDrawer({ restoreFocus: true });
-    expect(frames.pending()).toBe(1);
-    if (reason === "navigation") {
-      events.attempt({ navigationType: "replace", prevented: true });
-    } else if (reason === "reopen") {
-      const runtime = bootstrapApplication();
-      onTestFinished(() => runtime.stop());
-      shell.runtime = runtime;
-      vi.spyOn(shell, "initialConnectionPending", "get").mockReturnValue(false);
-      shell.toggleNavigationSurface(trigger);
-      expect(shell.navDrawerOpen).toBe(true);
-    } else {
-      shell.disconnect();
-      Object.assign(shell, { navDrawerOpen: true });
-      expect(events.attempt().defaultPrevented).toBe(false);
-      expect(shell.navDrawerOpen).toBe(true);
-    }
-    expect(frames.pending()).toBe(0);
-    frames.flush();
-    expect(document.activeElement).toBe(composer);
-  },
-);
+it.each(["navigation", "reopen", "disconnect"])("cancels deferred drawer focus on %s", (reason) => {
+  const events = navigationEvents();
+  const frames = frameScheduler();
+  const { shell, trigger, composer } = focusableShell();
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  shell.closeNavDrawer({ restoreFocus: true });
+  expect(frames.pending()).toBe(1);
+  if (reason === "navigation") {
+    events.attempt({ navigationType: "replace", prevented: true });
+  } else if (reason === "reopen") {
+    const runtime = bootstrapApplication();
+    onTestFinished(() => runtime.stop());
+    shell.runtime = runtime;
+    vi.spyOn(shell, "initialConnectionPending", "get").mockReturnValue(false);
+    shell.toggleNavigationSurface(trigger);
+    expect(shell.navDrawerOpen).toBe(true);
+  } else {
+    shell.disconnect();
+    Object.assign(shell, { navDrawerOpen: true });
+    expect(events.attempt().defaultPrevented).toBe(false);
+    expect(shell.navDrawerOpen).toBe(true);
+  }
+  expect(frames.pending()).toBe(0);
+  frames.flush();
+  expect(document.activeElement).toBe(composer);
+});
 
 it("preserves newer user focus while a drawer close settles", () => {
   const frames = frameScheduler();
