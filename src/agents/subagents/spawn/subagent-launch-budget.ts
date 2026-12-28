@@ -116,38 +116,85 @@ function taskHistoryPatch(
   };
 }
 
+function resolveLaunchTask(
+  entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">,
+  turn: LaunchTurn & { agentId: string },
+  predecessor?: string,
+) {
+  const { agentId, sessionKey, sessionId, runId } = turn;
+  const run = getAgentRunContext(runId);
+  const resumes =
+    predecessor ??
+    (run?.sessionId === sessionId &&
+    run.sessionKey === sessionKey &&
+    (!run.agentId || run.agentId === agentId)
+      ? run.resumesRunId
+      : undefined);
+  const binding = inheritedOrigin(entry, agentId, sessionKey, runId);
+  const inherited =
+    binding ?? (resumes ? inheritedOrigin(entry, agentId, sessionKey, resumes) : undefined);
+  return {
+    origin: inherited ?? { agentId, sessionKey, sessionId, taskId: resumes ?? runId },
+    continuing: Boolean(inherited || resumes),
+    needsBinding: Boolean(resumes && !binding),
+  };
+}
+
+function launchBindingPatch(
+  entry: InternalSessionEntry,
+  runId: string,
+  origin: SubagentLaunchOrigin,
+) {
+  const turns = entry.subagentLaunchTurns ?? [];
+  const prior = turns.find((row) => row.runId === runId)?.origin;
+  if (prior) {
+    if (
+      prior.taskId !== origin.taskId ||
+      prior.sessionId !== origin.sessionId ||
+      prior.sessionKey !== origin.sessionKey ||
+      prior.agentId !== origin.agentId
+    ) {
+      throw new Error(missingTask);
+    }
+    return null;
+  }
+  const next = retainReplayable(turns, (row) => row.runId);
+  if (next.length >= DEDUPE_MAX) {
+    throw new Error(historyFull);
+  }
+  return {
+    ...(next.length < turns.length ? { subagentLaunchHistoryPruned: true as const } : {}),
+    subagentLaunchTurns: [...next, { runId, origin, updatedAt: Date.now() }],
+  };
+}
+
 export async function prepareLaunchTurn(
   turn: LaunchTurn & { agentId: string },
   resumesRunId?: string,
 ) {
-  if (resumesRunId) {
-    await bindLaunchTurn({ resumesRunId, agentId: turn.agentId }, turn);
-    return undefined;
-  }
-  const { agentId, sessionKey, sessionId, runId } = turn;
   let owner: SubagentLaunchOrigin | undefined;
   await patchSessionEntryCore(
     launchScope(turn),
     (entry) => {
-      if (entry.sessionId !== sessionId || entry.swarmCollector) {
+      if (entry.sessionId !== turn.sessionId || entry.swarmCollector) {
         return null;
       }
-      const inherited = inheritedOrigin(entry, agentId, sessionKey, runId);
-      owner = inherited ?? { agentId, sessionKey, sessionId, taskId: runId };
-      if (inherited || entry.subagentTaskLaunches?.some((row) => row.taskId === runId)) {
+      const task = resolveLaunchTask(entry, turn, resumesRunId);
+      owner = task.origin;
+      if (task.needsBinding) {
+        return launchBindingPatch(entry, turn.runId, task.origin);
+      }
+      if (task.continuing || entry.subagentTaskLaunches?.some((row) => row.taskId === turn.runId)) {
         return null;
       }
-      return taskHistoryPatch(entry, owner, []);
+      return taskHistoryPatch(entry, task.origin, []);
     },
     writeOptions,
   );
   return owner;
 }
 
-export async function bindLaunchTurn(
-  source: SubagentLaunchOrigin | { resumesRunId: string; agentId: string },
-  turn: LaunchTurn,
-) {
+export async function bindLaunchTurn(origin: SubagentLaunchOrigin, turn: LaunchTurn) {
   let bound = false;
   await patchSessionEntryCore(
     launchScope(turn),
@@ -155,38 +202,8 @@ export async function bindLaunchTurn(
       if (entry.sessionId !== turn.sessionId) {
         return null;
       }
-      let origin: SubagentLaunchOrigin;
-      if ("resumesRunId" in source) {
-        const { agentId, resumesRunId } = source;
-        const inherited = inheritedOrigin(entry, agentId, turn.sessionKey, resumesRunId);
-        origin = inherited ?? {
-          agentId,
-          sessionKey: turn.sessionKey,
-          sessionId: turn.sessionId,
-          taskId: resumesRunId,
-        };
-      } else {
-        origin = source;
-      }
-      const turns = entry.subagentLaunchTurns ?? [];
-      const prior = turns.find((row) => row.runId === turn.runId);
-      if (prior) {
-        bound =
-          prior.origin.taskId === origin.taskId &&
-          prior.origin.sessionId === origin.sessionId &&
-          prior.origin.sessionKey === origin.sessionKey &&
-          prior.origin.agentId === origin.agentId;
-        return null;
-      }
-      const next = retainReplayable(turns, (row) => row.runId);
-      if (next.length >= DEDUPE_MAX) {
-        throw new Error(historyFull);
-      }
       bound = true;
-      return {
-        ...(next.length < turns.length ? { subagentLaunchHistoryPruned: true as const } : {}),
-        subagentLaunchTurns: [...next, { runId: turn.runId, origin, updatedAt: Date.now() }],
-      };
+      return launchBindingPatch(entry, turn.runId, origin);
     },
     writeOptions,
   );
@@ -221,20 +238,10 @@ export async function reserveTaskLaunch(params: {
   if (!turnId || !sessionId) {
     return { error: missingTask };
   }
-  const run = getAgentRunContext(turnId);
-  const resumes =
-    run?.sessionId === sessionId &&
-    run.sessionKey === sessionKey &&
-    (!run.agentId || run.agentId === agentId)
-      ? run.resumesRunId
-      : undefined;
-  const sourceTurn = resumes ?? turnId;
-  const binding = inheritedOrigin(entry, agentId, sessionKey, turnId);
-  const inherited =
-    binding ?? (resumes ? inheritedOrigin(entry, agentId, sessionKey, resumes) : undefined);
-  const origin = inherited ?? { agentId, sessionKey, sessionId, taskId: sourceTurn };
-  if (resumes && !binding) {
-    await bindLaunchTurn(origin, { agentId, sessionKey, sessionId, runId: turnId });
+  const turn = { agentId, sessionKey, sessionId, runId: turnId };
+  const { origin, continuing, needsBinding } = resolveLaunchTask(entry, turn);
+  if (needsBinding) {
+    await bindLaunchTurn(origin, turn);
   }
   const scope = launchScope(origin);
   const request = digest([agentId, sessionKey, sessionId, turnId, params.requestId]);
@@ -244,7 +251,7 @@ export async function reserveTaskLaunch(params: {
     (current) => {
       const tasks = current.subagentTaskLaunches ?? [];
       const task = tasks.find((row) => row.taskId === origin.taskId);
-      const missingContinuation = !task && (inherited || resumes);
+      const missingContinuation = !task && continuing;
       if (
         current.sessionId !== origin.sessionId ||
         (missingContinuation &&
@@ -275,8 +282,8 @@ export async function reserveTaskLaunch(params: {
   return {
     origin,
     wasDispatched: () => dispatched,
-    async bindTurn(turn) {
-      await bindLaunchTurn(origin, turn);
+    async bindTurn(child) {
+      await bindLaunchTurn(origin, child);
       dispatched = true;
     },
     dispatch() {

@@ -1,4 +1,4 @@
-import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { createMinimalRunAgentTurnParams } from "../../../auto-reply/reply/agent-runner-execution.test-support.js";
 import { prepareReplySubagentContinuation } from "../../../auto-reply/reply/agent-runner-subagent.js";
@@ -12,7 +12,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-d
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
-import { bindLaunchTurn, reserveTaskLaunch } from "./subagent-launch-budget.js";
+import { bindLaunchTurn, prepareLaunchTurn, reserveTaskLaunch } from "./subagent-launch-budget.js";
 
 const dirs = createTempDirTracker();
 const parent = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "root" };
@@ -89,10 +89,7 @@ it("serializes the last slot across nested parents and preserves it for a recove
 
 it("allows the first child after an unspent root resumes", async () => {
   await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
-  await bindLaunchTurn(
-    { agentId: parent.agentId, resumesRunId: "original" },
-    { ...parent, runId: "wake" },
-  );
+  await prepareLaunchTurn({ ...parent, runId: "wake" }, "original");
   const first = await launch(parent, "wake", "first");
   assert("origin" in first);
   expect(first.origin.taskId).toBe("original");
@@ -127,10 +124,7 @@ it("does not recreate a missing origin after history eviction or session replace
   expect(await reserveTaskLaunch(continuation)).toEqual({
     error: expect.stringContaining("could not verify"),
   });
-  await bindLaunchTurn(
-    { agentId: scope.agentId, resumesRunId: "0" },
-    { ...scope, sessionId: entry.sessionId, runId: "resume-of-0" },
-  );
+  await prepareLaunchTurn({ ...scope, sessionId: entry.sessionId, runId: "resume-of-0" }, "0");
   const resumed = await reserveTaskLaunch({
     ...request,
     entry: await read({ ...scope, sessionId: entry.sessionId }),
@@ -326,7 +320,7 @@ it("retains the original budget while a nested descendant is still active", asyn
   }
 });
 
-it.each(["spent", "fresh", "expired"] as const)(
+it.each(["spent", "fresh", "expired", "resumed"] as const)(
   "binds an owned persistent child follow-up before dispatch (%s sender)",
   async (sender) => {
     const { dispatchSessionsSendFollowup } = await import("../../tools/sessions-send-followup.js");
@@ -348,6 +342,15 @@ it.each(["spent", "fresh", "expired"] as const)(
     });
     assert("origin" in only);
     await only.bindTurn({ ...child, runId: "original-child" });
+    if (sender === "resumed") {
+      const claim = claimAgentRunContext(
+        "top",
+        { ...parent, resumesRunId: "earlier" },
+        { trackOwner: true },
+      );
+      assert(claim);
+      onTestFinished(() => releaseAgentRunContext("top", claim));
+    }
     if (sender === "expired") {
       await bindLaunchTurn({ ...parent, taskId: "pruned-task" }, { ...parent, runId: "top" });
     }
@@ -417,7 +420,7 @@ it.each(["spent", "fresh", "expired"] as const)(
         }),
       ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask") });
     } else {
-      expect(outcome).toContain(sender === "spent" ? "maxLaunchesPerTask" : "could not verify");
+      expect(outcome).toContain(sender === "expired" ? "could not verify" : "maxLaunchesPerTask");
     }
     expect(await launch(child, "new-user", "nested")).toHaveProperty("origin");
   },
