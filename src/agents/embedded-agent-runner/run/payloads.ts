@@ -350,7 +350,7 @@ export function buildEmbeddedRunPayloads(params: {
         : "";
       const fallbackRawAnswerText = resolveRawAssistantAnswerText(assistantForPayload);
       const rawAnswerDirectiveState = fallbackRawAnswerText
-        ? parseReplyDirectives(fallbackRawAnswerText, { knownMedia: storedDelivery })
+        ? parseReplyDirectives(fallbackRawAnswerText)
         : null;
       const rawAnswerHasMedia =
         (rawAnswerDirectiveState?.mediaUrls?.length ?? 0) > 0 ||
@@ -378,7 +378,7 @@ export function buildEmbeddedRunPayloads(params: {
         fallbackAnswerSourceText === fallbackRawAnswerText
           ? rawAnswerDirectiveState
           : fallbackAnswerSourceText
-            ? parseReplyDirectives(fallbackAnswerSourceText, { knownMedia: storedDelivery })
+            ? parseReplyDirectives(fallbackAnswerSourceText)
             : null;
       const shouldUseCanonicalFinalAnswer = Boolean(
         (fallbackAnswerDirectiveState &&

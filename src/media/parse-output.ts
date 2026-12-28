@@ -459,7 +459,9 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       (known?.has(source) || !fragments.some((part) => known?.has(part)))
     ) {
       parts.splice(index, parts.length - index, source);
-      options?.onRelativeMediaGroup?.(source, fragments);
+      if (!known?.has(source)) {
+        options?.onRelativeMediaGroup?.(source, fragments);
+      }
     }
   }
   return parts;

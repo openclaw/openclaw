@@ -154,7 +154,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       if (typeof block?.text !== "string") {
         continue;
       }
-      const parsed = splitMediaFromOutput(block.text, { knownMediaUrls: authoredMedia });
+      const parsed = splitMediaFromOutput(block.text);
       for (const url of parsed.mediaUrls ?? []) {
         if (authoredMedia.has(url)) {
           const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };

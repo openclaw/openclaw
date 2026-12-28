@@ -603,8 +603,9 @@ export function applyPreparedReplyMedia(
   const mediaFailures: ReplyMediaFailure[] = [];
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
   const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
-    const outcome = bySource.get(entry.url);
-    const parts = splits?.get(entry.url);
+    const { url, attachment } = entry;
+    const outcome = bySource.get(url);
+    const parts = splits?.get(url);
     if (
       outcome &&
       "failure" in outcome &&
@@ -614,9 +615,9 @@ export function applyPreparedReplyMedia(
         return preparedPart && !("failure" in preparedPart);
       })
     ) {
-      return parts.map((url) => ({ ...entry, url, original: entry.url }));
+      return parts.map((part) => ({ url: part, attachment, original: url }));
     }
-    return [{ ...entry, original: entry.url }];
+    return [{ url, attachment, original: url }];
   });
   for (const { url: media, original, attachment } of mediaEntries) {
     const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {

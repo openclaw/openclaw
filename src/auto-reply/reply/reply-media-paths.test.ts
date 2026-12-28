@@ -162,7 +162,9 @@ const blockedSource = new HostReadMediaTypeError("blocked test fixture");
 
 it("keeps an explicit source intact when another reply in the batch can split it", async () => {
   const explicit = { mediaUrls: [ambiguousSource] };
-  const { payload } = normalizeReplyPayloadDirectives({ payload: { text: `MEDIA:${ambiguousSource}` } });
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: `MEDIA:${ambiguousSource}` },
+  });
   resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
   const prepared = await prepareReplyPayloadMedia(
     [explicit, payload],
@@ -191,6 +193,12 @@ it("recovers both relative attachments in order when the unquoted path is missin
 it.each<[string, ReplyPayload, Error, string]>([
   ["quoted path", { text: `MEDIA:"${ambiguousSource}"` }, missingSource, "file-not-found"],
   ["structured path", { mediaUrls: [ambiguousSource] }, missingSource, "file-not-found"],
+  [
+    "explicit path repeated in text",
+    { text: `MEDIA:${ambiguousSource}`, mediaUrls: [ambiguousSource] },
+    missingSource,
+    "file-not-found",
+  ],
   ["blocked path", { text: `MEDIA:${ambiguousSource}` }, blockedSource, "unsupported-format"],
 ])("does not retry fragments of a %s", async (_name, payload, error, code) => {
   resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(error);
