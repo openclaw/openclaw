@@ -97,12 +97,27 @@ export class MediaStreamHandler {
   private pendingConnections = new Map<WebSocket, PendingConnection>();
   private pendingByIp = new Map<string, number>();
   private preStartTimeoutMs: number;
+  private readonly unconfirmedSpeechRecoveryBytes: number;
   private inflightUpgrades = 0;
   private ttsQueues = new Map<string, TtsPlaybackQueue>();
   private pendingPlaybackMarks = new Map<string, Map<string, PendingPlaybackMark>>();
 
   constructor(private readonly config: MediaStreamConfig) {
     this.preStartTimeoutMs = Math.min(config.preStartTimeoutMs, MAX_TIMER_TIMEOUT_MS);
+    const providerConfig = config.providerConfig;
+    const silenceDurationsMs = [
+      providerConfig.endpointingMs,
+      providerConfig.silenceDurationMs,
+      ...(providerConfig.commitStrategy === "manual"
+        ? []
+        : [
+            providerConfig.minSilenceDurationMs,
+            typeof providerConfig.vadSilenceThresholdSecs === "number"
+              ? providerConfig.vadSilenceThresholdSecs * 1_000
+              : undefined,
+          ]),
+    ].filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    this.unconfirmedSpeechRecoveryBytes = 16_000 + Math.max(0, ...silenceDurationsMs) * 8;
   }
 
   handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
@@ -237,7 +252,7 @@ export class MediaStreamHandler {
                   calculateMulawRms(audioBuffer) < 0.01
                     ? session.unconfirmedSpeechQuietBytes + audioBuffer.length
                     : 0;
-                if (session.unconfirmedSpeechQuietBytes >= 16_000) {
+                if (session.unconfirmedSpeechQuietBytes >= this.unconfirmedSpeechRecoveryBytes) {
                   session.unconfirmedSpeechQuietBytes = undefined;
                   this.config.onUnconfirmedSpeechEnd?.(session.callId, session.streamSid);
                 }

@@ -1,7 +1,10 @@
 import { once } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
-import type { RealtimeTranscriptionSessionCreateRequest } from "openclaw/plugin-sdk/realtime-transcription";
+import type {
+  RealtimeTranscriptionProviderConfig,
+  RealtimeTranscriptionSessionCreateRequest,
+} from "openclaw/plugin-sdk/realtime-transcription";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { normalizeVoiceCallConfig } from "./config.js";
@@ -81,13 +84,17 @@ const playbackWaits: Array<{
   settled: boolean;
 }> = [];
 
-async function startCall(streaming = false) {
+async function startCall(streaming = false, providerConfig?: RealtimeTranscriptionProviderConfig) {
   const config = normalizeVoiceCallConfig({
     enabled: true,
     provider: streaming ? "twilio" : "telnyx",
     fromNumber: "+15550000000",
     skipSignatureVerification: true,
-    streaming: { enabled: streaming, provider: "test-transcription" },
+    streaming: {
+      enabled: streaming,
+      provider: "test-transcription",
+      ...(providerConfig ? { providers: { "test-transcription": providerConfig } } : {}),
+    },
   });
   config.serve.port = 0;
   const provider = new SpeechProvider(streaming ? "twilio" : "telnyx");
@@ -467,6 +474,33 @@ describe("automatic phone reply ownership", () => {
       ).toEqual(["Here is your answer."]);
     },
   );
+
+  it("keeps a configured endpointing pause within the caller turn", async () => {
+    const call = await startCall(true, { endpointingMs: 3_000 });
+    const { callbacks, audio } = await call.openStream("stream-configured-pause");
+    expect(mocks.createTranscription.mock.calls.at(-1)?.[0].providerConfig.endpointingMs).toBe(
+      3_000,
+    );
+    callbacks.onTranscript?.("Explain the first route.");
+    const first = await responseAt(0);
+    callbacks.onPartial?.("I want");
+    const completion = first.finish("Take the original route.");
+    await first.playbackEntered;
+    expect(first.isPlaybackWaiting()).toBe(true);
+    await audio(0xff, 125);
+    expect(first.isPlaybackWaiting()).toBe(true);
+    call.expectPlayback();
+    await audio(0x80, 1);
+    callbacks.onPartial?.("I want another route");
+    await audio(0xff, 175);
+    expect(first.isPlaybackWaiting()).toBe(true);
+    call.expectPlayback();
+    callbacks.onTranscript?.("I want another route.");
+    await completion;
+    await (await responseAt(1)).finish("Take the alternate route.");
+    call.expectPlayback("Take the alternate route.");
+    expect(mocks.generate).toHaveBeenCalledTimes(2);
+  });
 
   it("holds playback interrupted during persistence until quiet input", async () => {
     const call = await startCall(true);
