@@ -99,6 +99,7 @@ import {
 import { renderSignalMentions, resolveSignalMentionDecision } from "./mentions.js";
 import {
   buildSignalReactionSystemEventText,
+  describeSignalReactionFailure,
   finalizeSignalStatusReaction,
   isSignalReactionMessage,
   resolveSignalReactionTargets,
@@ -336,7 +337,9 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           signalReactionOpts,
         );
       } catch (err) {
-        logVerbose(`signal: joined reaction failed for ${statusReactionTarget}: ${String(err)}`);
+        logVerbose(
+          `signal: ${entry.isGroup ? "group" : "direct"} joined reaction failed: ${describeSignalReactionFailure(err)}`,
+        );
       }
     };
 

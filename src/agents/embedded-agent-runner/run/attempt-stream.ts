@@ -368,6 +368,8 @@ export function installEmbeddedAttemptStreamGuards(
     input.setup.prepStages.mark("model-dispatch");
     input.setup.emitPrepStageSummary("model-dispatch");
   };
+  const providerRetry =
+    input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -379,9 +381,8 @@ export function installEmbeddedAttemptStreamGuards(
     model: attempt.modelId,
     api: attempt.model.api,
     transport: effectiveAgentTransport,
-    headersTimeoutMs:
-      input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings()
-        .timeoutMs,
+    providerRetryMaxRetries: providerRetry.maxRetries,
+    headersTimeoutMs: providerRetry.timeoutMs,
     requestTimeoutMs:
       idleTimeoutMs || Math.min(attempt.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
     ...(attempt.contextWindowInfo?.tokens
