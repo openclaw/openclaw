@@ -34,7 +34,7 @@ type WorkflowStep = Omit<BaseStep, "env"> & { env?: NodeJS.ProcessEnv };
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const scannerPath = "scripts/detect-private-keys.mts";
-const installerPath = "scripts/ci-install-security-scanners.sh";
+const installerPath = ".github/actions/install-security-scanners.sh";
 const installerSource = readFileSync(installerPath, "utf8");
 const localGitEnvironment = {
   GIT_ALLOW_PROTOCOL: "file",
@@ -401,8 +401,12 @@ console.log("candidate protocol coverage");\n`;
         }),
       );
     expect(results.map((result) => result.status)).toEqual([0, 0]);
-    expect(results[0].stdout).toContain("workflow scanner\n");
-    expect(results[1].stdout).toBe("candidate protocol coverage\n");
+    expect(expectDefined(results[0], "workflow audit result").stdout).toContain(
+      "workflow scanner\n",
+    );
+    expect(expectDefined(results[1], "protocol coverage result").stdout).toBe(
+      "candidate protocol coverage\n",
+    );
   },
 );
 
@@ -553,7 +557,7 @@ it("generates the exact local-only scanner contract from trusted policy", () => 
   expectIncludes(checkoutHarness.with?.["sparse-checkout"], [
     ".github/zizmor.yml",
     scannerPath,
-    installerPath,
+    ".github/actions",
   ]);
   expect(securitySteps.some((step) => step.name === "Resolve Python runtime")).toBe(false);
   expect(install.run).toBe(`bash .ci-harness/${installerPath}`);
