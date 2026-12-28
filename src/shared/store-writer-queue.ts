@@ -200,6 +200,9 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           task = pending;
           break;
         }
+        if (pending.resolveKeys) {
+          break;
+        }
         for (const key of keys) {
           blocked.add(key);
         }

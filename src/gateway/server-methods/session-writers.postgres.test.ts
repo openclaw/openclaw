@@ -7,12 +7,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
+import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import { loadSessionEntryForAdmission as admit } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
-import { withSessionEntryWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
+import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
+import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
+import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -78,12 +81,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const active = runId && { lifecycleRunId: runId, activeWriterRunId: runId, startedAt };
       const entry = { sessionId, updatedAt: startedAt, lifecycleRevision: randomUUID() };
       replaceSessionEntrySync(scope, { ...entry, ...active });
-      const { advisoryLockKey: key } = database.db;
-      return { scope, key, schema: '"' + namespace + '"', storeId: facts.storeId, namespace };
+      return { scope, key: database.db.advisoryLockKey, schema: `"${namespace}"`, ...facts };
     });
   }
-  const pair = (other = "main", first = "main") =>
-    [chat(undefined, first), chat(undefined, other)] as const;
+  const pair = (b = "main", a = "main") => [chat(undefined, a), chat(undefined, b)] as const;
   type Chat = ReturnType<typeof chat>;
   const send = (a: Chat, message: string) => track(inject(a.scope, message));
   async function inject(scope: Chat["scope"], message: string) {
@@ -129,8 +130,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await gate!.query("ROLLBACK");
     await Promise.all(tasks);
     const options = { sessionKeys: [b.scope.sessionKey], includeAuthProfileSource: true };
-    const check = () => owner.claim.assertCurrent();
-    const result = await owner.reader.withRead(options, check, (read, verify) => {
+    const result = await owner.reader.withRead(options, owner.check, (read, verify) => {
       verify();
       return read;
     });
@@ -140,7 +140,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
   async function claimFor(scope: Chat["scope"]) {
     const { databaseClaim: c } = await admit(scope);
     assert("reader" in c && c.reader, "Missing durable reader");
-    return { reader: c.reader, claim: c, [Symbol.asyncDispose]: () => c.release() };
+    const check = () => c.assertCurrent();
+    return { reader: c.reader, claim: c, check, [Symbol.asyncDispose]: () => c.release() };
   }
   function reserve(target: Chat, postgresWriter?: number) {
     const entered = Promise.withResolvers<number>();
@@ -155,26 +156,32 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     return { entered: entered.promise, release: free, done, [Symbol.dispose]: free };
   }
   it.each(["source", "unrelated", "SQL"])("blocks custody behind %s", async (mode) => {
-    const [a, b] = pair();
-    const { agentId, sessionKey, sessionId, storePath: databasePath } = b.scope;
-    await using owner = await actorFor(b);
-    const { version } = await owner.actor.read(authority);
-    using held = mode === "SQL" ? undefined : reserve(mode === "source" ? a : chat());
-    await held?.entered;
-    const blocked = held ? pending(databasePath) : await hold();
-    await gate?.query("select pg_advisory_xact_lock_shared($1)", [a.key]);
-    const id = randomUUID();
-    const inputIds = { inputId: id, transcriptInputId: id, idempotencyKey: id };
-    const source = { ...a.scope, databasePath, messageJson: "{}" };
-    const custody = { ...source, ...inputIds, lifecycleGeneration: id };
-    const options = { expectedSessionId: sessionId, sessionFile: sessionKey, messages: [] };
-    const turn = { agentId, sessionKey, options, custody, relocation: id };
-    const command = { commandId: randomUUID(), phaseId: "move", sessionId, expected: version };
-    const result = track(owner.actor.adoptRun({ ...command, lifecycle: {}, turn }, authority));
-    await poll(() => blocked()).toBe(1);
-    held?.release();
-    await gate?.query("ROLLBACK");
-    await result;
+    const b = chat();
+    const { agentId, sessionKey, sessionId, storePath } = b.scope;
+    const receipt = await stage(b.scope, userInput(sessionId, "move", sessionId + ":user"));
+    assert(receipt);
+    try {
+      const custody = receipt.run(capture)!.facts;
+      await using owner = await actorFor(b);
+      const { version: expected } = await owner.actor.read(authority);
+      using held = mode === "SQL" ? undefined : reserve(mode === "source" ? b : chat());
+      await held?.entered;
+      const blocked = held ? pending(storePath) : await hold();
+      await gate?.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+      const messages = [{ message: receipt.message }];
+      const options = { expectedSessionId: sessionId, sessionFile: sessionKey, messages };
+      const turn = { agentId, sessionKey, options, custody, relocation: custody.transcriptInputId };
+      const command = { commandId: randomUUID(), phaseId: "move", sessionId, expected };
+      const result = track(owner.actor.adoptRun({ ...command, lifecycle: {}, turn }, authority));
+      await poll(() => blocked()).toBe(1);
+      held?.release();
+      await gate?.query("ROLLBACK");
+      expect(await result).toMatchObject({ kind: "committed" });
+      expect(await ids(b)).toEqual([receipt.inputId]);
+    } finally {
+      receipt.finish("interrupted", "failed");
+      await receipt.settled?.();
+    }
   });
   it("does not retire an admitted writer when a peer fails to open", async () => {
     const [a, b] = pair("peer", "peer");
@@ -185,7 +192,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       .spyOn(SqliteWorkerBroker.prototype, "open")
       .mockRejectedValueOnce(new Error("peer refused"));
     await expect(admit(b.scope)).rejects.toThrow("peer refused");
-    owner.claim.assertCurrent();
+    owner.check();
     await (await admit(b.scope)).databaseClaim.release();
     expect(open).toHaveBeenCalledTimes(2);
   });
@@ -195,27 +202,27 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await admission.runOpenClawAgentWriteAdmission({ ...dbFor(a), admissionScope }, async () => {
       using held = runOutsideStoreWriterContext(() => reserve(chat()));
       await held.entered;
-      const args = { ...dbFor(a), sessionKey: a.scope.sessionKey };
-      const nested = readBoard(args, async () => true);
+      const nested = readBoard({ ...dbFor(a), sessionKey: a.scope.sessionKey }, async () => true);
       expect(await inTime(nested)).toBe(true);
       await ordered([dbFor(b)], async () => true, undefined, [b.scope.sessionKey]);
     });
   });
+  function exact({ scope }: Chat) {
+    const request = [{ ...scope, sessionKeys: [scope.sessionKey] }];
+    return readEntries(request, ([r]) => r!.result.entries[0]?.entry, { ordered: true });
+  }
   it("reads exact entries, prompts and transcripts with all writers occupied", async () => {
     const a = chat();
     await using owner = await claimFor(a.scope);
-    const { scope } = a;
-    const check = () => owner.claim.assertCurrent();
+    const { sessionId } = a.scope;
     using x = reserve(chat()),
       y = reserve(chat()),
       z = reserve(chat());
     await Promise.all([x.entered, y.entered, z.entered]);
-    const request = [{ ...scope, sessionKeys: [scope.sessionKey] }];
-    const read = { ordered: true };
-    const exact = readEntries(request, ([r]) => r!.result.entries[0]?.entry?.sessionId, read);
-    const entry = owner.reader.readEntry(check, "list").then((r) => r.entry.sessionId);
-    const reads = Promise.all([exact, entry, history(a, async () => scope.sessionId, check)]);
-    expect(await inTime(reads)).toEqual([scope.sessionId, scope.sessionId, scope.sessionId]);
+    const requested = exact(a).then((r) => r?.sessionId);
+    const entry = owner.reader.readEntry(owner.check, "list").then((r) => r.entry.sessionId);
+    const reads = Promise.all([requested, entry, history(a, async () => sessionId, owner.check)]);
+    expect(await inTime(reads)).toEqual([sessionId, sessionId, sessionId]);
   });
   it("opens only the selected writer for a cold agent", async () => {
     const { scope } = chat(undefined, "cold");
@@ -240,28 +247,22 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     using held = reserve(chat(undefined, "secondary"), 0);
     expect(await held.entered).toBe(0);
     let prepared: string | undefined;
-    const committed = await withSessionEntryWorker(
-      dbFor(chat()),
-      undefined,
-      checkCurrent,
-      (owner, source) =>
-        owner.runExisting(source, async () => owner.captureGenerationClaim().incarnation),
-      undefined,
-      undefined,
-      undefined,
-      (owner, source) => ({
-        onWriter: true,
-        async prepare() {
-          const capture = async () => owner.captureGenerationClaim().incarnation;
-          prepared = await owner.runExisting(source, capture);
-        },
-        beforeWrite() {},
-      }),
-    );
+    type Prepare = NonNullable<Parameters<typeof withWorker>[7]>;
+    const read = (...[owner, source]: Parameters<Prepare>) =>
+      owner.runExisting(source, async () => owner.captureGenerationClaim().incarnation);
+    const prepare: Prepare = (...args) => ({
+      onWriter: true,
+      async prepare() {
+        prepared = await read(...args);
+      },
+      beforeWrite() {},
+    });
+    const base = [dbFor(chat()), undefined, checkCurrent, read] as const;
+    const committed = await withWorker(...base, undefined, undefined, undefined, prepare);
     expect(prepared).toBeDefined();
     expect(committed).toBe(prepared);
   });
-  it.each(["compaction", "reads and appends"])("move before %s", async (mode) => {
+  it.each(["compaction", "reads and appends", "exact"])("move before %s", async (mode) => {
     const a = chat();
     const kept = await send(a, "seed");
     const { storePath: path, sessionId } = a.scope;
@@ -274,8 +275,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const input = { ...a.scope, path, sessionKey };
     const resolved = { ...target, messages, resolveRuntimeTarget: true as const };
     const fail = async () => expect.fail("Unexpected native append");
-    const moved = () => track(appendSessionTurnInWorker(input, resolved, {}, fail));
-    const append = moved();
+    const append = track(appendSessionTurnInWorker(input, resolved, {}, fail));
     const count = pending(path);
     await poll(count).toBe(1);
     expect(await ids(a)).toHaveLength(1);
@@ -286,14 +286,18 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const lifecycleRevision = (await owner.actor.read(authority)).entry!.lifecycleRevision ?? null;
     using source = reserve({ ...a, scope: { ...a.scope, sessionKey } });
     await source.entered;
-    const earlier = moved();
+    const options = { ...resolved, touchSessionEntry: mode === "exact" };
+    const earlier = track(appendSessionTurnInWorker(input, options, {}, fail));
     await poll(count).toBe(1);
-    if (mode === "compaction") {
-      const boundaryWrite = track(boundary(a, kept));
-      await poll(count).toBe(2);
+    if (mode !== "reads and appends") {
+      const read = mode === "exact";
+      const next: Promise<"compaction" | number | undefined> = read
+        ? exact(a).then((r) => r?.updatedAt)
+        : boundary(a, kept).then((r) => r.result.type);
+      await (read ? Promise.race([track(next), poll(count).toBe(2)]) : poll(count).toBe(2));
       source.release();
-      await earlier;
-      expect((await boundaryWrite).result.type).toBe("compaction");
+      const after = (await earlier).sessionEntry!;
+      expect(await next).toBe(read ? after.updatedAt : "compaction");
       return;
     }
     const pendingRead = track(history(a, () => ids(a), checkCurrent));
@@ -329,9 +333,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
         : SessionManager.appendMessageToTranscriptAsync(b.scope, message);
       const id = await inTime(written);
       expect(id).not.toBe("blocked");
-      if (!kept) {
-        expect(await ids(b)).toEqual([id]);
-      }
+      expect(await ids(b)).toEqual([kept ?? id]);
     } else {
       const preparing = mode === "preparation" && track(prepareIdentity(dbFor(a), checkCurrent));
       const write = send(b, "independent");
@@ -373,8 +375,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       expect(await inTime(enter(read, held.index))).toBe(held);
       expect(state.waiting).toHaveLength(0);
       expect(held.active).toBe(true);
-      const pin = () => enter(read, held.index, b);
-      void track(runOutsideStoreWriterContext(pin));
+      void track(runOutsideStoreWriterContext(() => enter(read, held.index, b)));
       await poll(() => state.waiting.length).toBe(1);
       const nested = enter(read, undefined, b).catch((error: unknown) => error);
       const message = "A PostgreSQL writer cannot wait for another store";
@@ -390,9 +391,8 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const options = { ...dbFor(b), sessionKey: b.scope.sessionKey };
     const board = readBoard(options, async () => events.push("board"));
     const keys = { sessionKeys: [a.scope.sessionKey, b.scope.sessionKey] };
-    const check = () => owner.claim.assertCurrent();
-    const read = owner.reader;
-    const cohort = read.withRead(keys, check, (r) => events.push("cohort:" + r.entries.length));
+    const { reader, check } = owner;
+    const cohort = reader.withRead(keys, check, (r) => events.push("cohort:" + r.entries.length));
     tasks.push(board, cohort);
     const free = { ...options, admissionScope: { chatKeys: ["agent:main:independent"] } };
     await admission.runOpenClawAgentWorkerWrite(free, async () => events.push("independent"));
@@ -429,7 +429,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const context = rpc.createChatAbortContext({ getRuntimeConfig, sources: [[runId, active]] });
     const { chatRunState } = context;
     const params = createSubscriptionTestFixture().createParams();
-    const toolEventRecipients = chatRunState.toolEventRecipients;
+    const { toolEventRecipients } = chatRunState;
     const subs = startGatewayEventSubscriptions({ ...params, chatRunState, toolEventRecipients });
     try {
       await poll(blocked).toBe(2);
