@@ -25,7 +25,7 @@ internal class ChatModelSearch(
     val cost: Int,
   )
 
-  private val entries = models.map(::Entry)
+  private val entries by lazy { models.map(::Entry) }
 
   fun search(query: String): List<GatewayModelSummary> {
     if (query.isBlank()) return models

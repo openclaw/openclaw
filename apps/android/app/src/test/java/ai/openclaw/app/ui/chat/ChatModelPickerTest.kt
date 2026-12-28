@@ -42,6 +42,45 @@ class ChatModelPickerTest {
   }
 
   @Test
+  fun blankSearchDoesNotIndexCatalogUntilFirstTypedQuery() {
+    val catalog =
+      listOf(
+        model(id = "atlas", provider = "synthetic").copy(name = "Atlas Chat"),
+        model(id = "atals", provider = "synthetic").copy(name = "Atals Chat"),
+      )
+    var traversed = 0
+    val counting =
+      object : AbstractList<GatewayModelSummary>() {
+        override val size: Int
+          get() = catalog.size
+
+        override fun get(index: Int): GatewayModelSummary {
+          traversed++
+          return catalog[index]
+        }
+
+        override fun iterator(): Iterator<GatewayModelSummary> {
+          val delegate = catalog.iterator()
+          return object : Iterator<GatewayModelSummary> {
+            override fun hasNext(): Boolean = delegate.hasNext()
+
+            override fun next(): GatewayModelSummary {
+              traversed++
+              return delegate.next()
+            }
+          }
+        }
+      }
+    val search = ChatModelSearch(counting)
+    assertSame(counting, search.search("  "))
+    assertEquals(0, traversed)
+    assertEquals(listOf(catalog[0], catalog[1]), search.search("atlas"))
+    assertEquals(catalog.size, traversed)
+    assertEquals(listOf(catalog[0], catalog[1]), search.search("synthetic atlas"))
+    assertEquals(catalog.size, traversed)
+  }
+
+  @Test
   fun searchToleratesOneWordEditButRequiresEveryTermAndLiteralVersions() {
     val atlas = model(id = "atlas-chat-4.5", provider = "synthetic").copy(name = "Atlas Chat")
     val search = ChatModelSearch(listOf(atlas))
