@@ -34,7 +34,7 @@ const isMain = isMainModule({
   currentFile: fileURLToPath(import.meta.url),
 });
 const packageRootUrl = new URL("../", import.meta.url);
-const supervisor =
+using supervisor =
   isMain && process.argv[2] === AGENT_EXEC_WORKER_ARG
     ? await (await import("./cli/agent-exec-process.js")).admitAgentExecWorker(process.argv)
     : undefined;
@@ -207,7 +207,7 @@ if (shouldRunCli && !compileCacheRespawnEnv && !supervisor && isStandaloneAgentE
 
   installCliUncaughtExceptionHandler();
 
-  void runCliWithExitFinalization({
+  const completion = runCliWithExitFinalization({
     supervisor,
     run: () =>
       withCliProcessScope(() =>
@@ -235,4 +235,7 @@ if (shouldRunCli && !compileCacheRespawnEnv && !supervisor && isStandaloneAgentE
       process.exitCode = 1;
     },
   });
+  if (supervisor) {
+    await completion;
+  }
 }
