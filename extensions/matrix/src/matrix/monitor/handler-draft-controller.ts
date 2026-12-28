@@ -135,17 +135,12 @@ export async function createMatrixDraftController(params: {
           acquireSourceReplySendSlot: groups.acquireSourceReplySendSlot,
           isFinalDelivered: groups.isFinalDelivered,
           render: async (payload) => {
-            const release = await groups.acquireSendSlot();
-            try {
-              const result = await groups.render(payload);
-              if (!result) {
-                groups.boundary();
-                return undefined;
-              }
-              return result === "suppressed" ? result : "delivered";
-            } finally {
-              release();
+            const result = await groups.render(payload);
+            if (!result) {
+              groups.boundary();
+              return undefined;
             }
+            return result === "suppressed" ? result : "delivered";
           },
           close: () => {
             unregister();
