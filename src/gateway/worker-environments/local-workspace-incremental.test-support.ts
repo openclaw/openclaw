@@ -13,7 +13,10 @@ import { requireGit } from "../../agents/worktrees/git.js";
 import { stagedInputDirectory, STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
-import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
+import {
+  readSettledLocalWorkspaceProjection,
+  withLocalWorkspaceProjection,
+} from "./local-workspace-projection.js";
 import * as workspaceStore from "./local-workspace-store.js";
 import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import {
@@ -615,4 +618,18 @@ export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWo
   await fs.unlink(mergePath);
   expect(await service.removeIfLossless(owner.worktree.id)).toBe(true);
   await expectMissing(owner.worktree.path, "");
+}
+
+export async function proveLockfileChangeIsCheckedFirst(owner: LocalWorkspaceOwner) {
+  using sandbox = await prepareSandboxCheckpointFixture(owner);
+  const lockfile = path.join(owner.worktree.path, "pnpm-lock.yaml");
+  const copy = path.join(sandbox.workspaceDir, "pnpm-lock.yaml");
+  expect(await readSettledLocalWorkspaceProjection(owner)).toBe(sandbox.workspaceDir);
+  await fs.writeFile(lockfile, "lockfileVersion: '9.0'\n");
+  expect(await readSettledLocalWorkspaceProjection(owner)).toBeUndefined();
+  await fs.symlink(lockfile, copy);
+  expect(await readSettledLocalWorkspaceProjection(owner)).toBeUndefined();
+  await fs.rm(copy);
+  await fs.copyFile(lockfile, copy);
+  expect(await readSettledLocalWorkspaceProjection(owner)).toBe(sandbox.workspaceDir);
 }

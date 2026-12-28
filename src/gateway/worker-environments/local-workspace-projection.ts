@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import path from "node:path";
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { LocalWorkspacePausePhase, SandboxConfig } from "../../agents/sandbox/types.js";
@@ -29,6 +30,8 @@ import { captureSessionTranscriptTargetBinding } from "../../config/sessions/tra
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { readRegularFile } from "../../infra/fs-safe.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
@@ -437,6 +440,22 @@ export async function withSettledLocalWorkspacePath<T>(
 const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceOwner) =>
   row.session_id === owner.sessionId && row.lifecycle_revision === owner.lifecycleRevision;
 
+async function hasSameLockfile(sourceDir: string, projectionPath: string): Promise<boolean> {
+  try {
+    const [source, projected] = await Promise.all(
+      [sourceDir, projectionPath].map(async (directory) => {
+        const filePath = path.join(directory, "pnpm-lock.yaml");
+        return (await lstatIfExists(filePath))
+          ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
+          : undefined;
+      }),
+    );
+    return source && projected ? source.equals(projected) : source === projected;
+  } catch {
+    return false;
+  }
+}
+
 /** Returns the sandbox copy when only its unchanged check is left, without taking the workspace lease. */
 export async function readSettledLocalWorkspaceProjection(
   owner: LocalWorkspaceOwner,
@@ -467,8 +486,12 @@ export async function readSettledLocalWorkspaceProjection(
   const projectionPath = await localWorkspaceProjectionPath(owner);
   assertLocalWorkspaceProjectionOwner(row, owner, projectionPath);
   const directory = await fs.lstat(projectionPath).catch(() => undefined);
+  // The prompt describes the copy's dependencies, so a lockfile change is synchronized first.
+  const settled =
+    directory?.isDirectory() === true &&
+    (await hasSameLockfile(owner.worktree.path, projectionPath));
   owner.assertCurrent();
-  return directory?.isDirectory() ? projectionPath : undefined;
+  return settled ? projectionPath : undefined;
 }
 
 export function reuseLocalWorkspaceProjection(

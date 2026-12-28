@@ -138,22 +138,4 @@ it("retains runtime-only input without attributing it to a human through the rea
   input.attempt = { ...input.attempt, prompt: "after a lockfile change" };
   await runEmbeddedAttemptPromptPhase(input, promptState);
   expect(requests.at(-1)).toContain("dependencies are older than pnpm-lock.yaml");
-
-  const outdatedNotices = () =>
-    requests.at(-1)!.split("dependencies are older than pnpm-lock.yaml").length - 1;
-  const earlierNotices = outdatedNotices();
-  const later = new Date(Date.now() + 60_000);
-  await fs.utimes(installRecord, later, later);
-  const pendingSourceDir = path.join(workspaceDir, "source");
-  await fs.mkdir(pendingSourceDir);
-  const sourceLockfile = path.join(pendingSourceDir, "pnpm-lock.yaml");
-  await fs.copyFile(path.join(workspaceDir, "pnpm-lock.yaml"), sourceLockfile);
-  input.setup.sandbox = { ...input.setup.sandbox!, pendingSourceDir };
-  input.attempt = { ...input.attempt, prompt: "with the same lockfile" };
-  await runEmbeddedAttemptPromptPhase(input, promptState);
-  expect(outdatedNotices()).toBe(earlierNotices);
-  await fs.appendFile(sourceLockfile, "changed: true\n");
-  input.attempt = { ...input.attempt, prompt: "before a lockfile change reaches the copy" };
-  await runEmbeddedAttemptPromptPhase(input, promptState);
-  expect(outdatedNotices()).toBe(earlierNotices + 1);
 });
