@@ -4,6 +4,7 @@ import {
   type MockOpenAiCodeModeExecSurface,
   type FindMockToolPlan,
   type MockToolPlan,
+  matchesMockCall,
   type ResponsesInputItem,
   type StreamEvent,
   QA_MISSING_READ_PATH,
@@ -125,7 +126,7 @@ function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
   return input.findLast(
     (item) =>
       (item.type === "function_call" || item.type === "custom_tool_call") &&
-      item.call_id === callId,
+      matchesMockCall(callId, item.call_id, item.id),
   );
 }
 
@@ -421,7 +422,6 @@ export function readScenarioToolCompletion(
           ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
           plannedToolName: completedToolName,
           ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
-          ...(waitTarget ? { wait: { plannedToolCallId: toolOutputCallId } } : {}),
         }
       : undefined;
   return {
@@ -431,6 +431,15 @@ export function readScenarioToolCompletion(
     toolOutput,
     completedToolName,
     echoedPlan,
+    echoedWait:
+      waitTarget && typeof completedToolCall?.call_id === "string"
+        ? {
+            plannedToolCallId: completedToolCall.call_id,
+            ...(typeof completedToolCall.id === "string"
+              ? { plannedToolItemId: completedToolCall.id }
+              : {}),
+          }
+        : undefined,
     completedToolCallId: plan?.plannedToolCallId ?? (rootCall ? rootCallId : undefined),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,

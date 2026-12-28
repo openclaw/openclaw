@@ -182,9 +182,16 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
 
 type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
 export type MockToolPlan = MockCallIdentity &
-  Pick<MockOpenAiRequestSnapshot, "plannedToolName" | "plannedToolArgs" | "plannedWireToolName"> & {
-    wait?: MockCallIdentity;
-  };
+  Pick<MockOpenAiRequestSnapshot, "plannedToolName" | "plannedToolArgs" | "plannedWireToolName">;
+
+export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
+  return (
+    typeof callId === "string" &&
+    callId.length > 0 &&
+    (id === callId ||
+      (typeof itemId === "string" && itemId.length > 0 && id === `${callId}|${itemId}`))
+  );
+}
 
 export type FindMockToolPlan = (callId: string) => MockToolPlan | undefined;
 
@@ -396,6 +403,7 @@ export type MockScenarioState = {
     compactionRetryActive: boolean;
     write?: MockToolPlan;
     yields: MockToolPlan[];
+    waits: (MockCallIdentity & { root: MockToolPlan })[];
   };
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
   subagentFanoutPhase: number;

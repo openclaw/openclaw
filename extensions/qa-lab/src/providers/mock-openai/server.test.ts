@@ -1317,6 +1317,13 @@ describe("qa mock openai server", () => {
         marker,
       );
       expect(await openAiReply(server, [resumed], options("resumed"))).toBe(marker);
+      expect(wait.id).toEqual(expect.any(String));
+      const withItem = { ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` };
+      expect(await openAiReply(server, [withItem], options("resumed"))).toBe(marker);
+      expect(await openAiReply(server, [...running, wait, withItem], options("combined"))).toBe(
+        marker,
+      );
+      expect(await openAiReply(server, [resumed], options("combined"))).toBe(marker);
       for (const [index, input] of [
         userInputs(compactionPrompt, pending, exec, wait, resumed),
         userInputs(compactionPrompt, exec, wait, pending, resumed),
@@ -3050,6 +3057,8 @@ describe("qa mock openai server", () => {
     await send(1);
     const pending = toolResult(id, JSON.stringify({ status: "waiting", runId: "rotated" }));
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    const duplicate = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    expect(callIdOf(duplicate, "wait")).not.toBe(callIdOf(wait, "wait"));
     const yieldOptions = {
       tools: [SESSIONS_YIELD_TOOL],
       client_metadata: { session_id: "rotated-yield" },
@@ -3059,7 +3068,7 @@ describe("qa mock openai server", () => {
       findToolCall(await respond(server, prompt, yieldOptions), "sessions_yield");
     const previous = await kickoff();
     const current = await kickoff();
-    for (let start = 5; start < limit; start += 32) {
+    for (let start = 6; start < limit; start += 32) {
       const batch = await Promise.allSettled(
         Array.from({ length: Math.min(32, limit - start) }, (_, offset) => send(start + offset)),
       );
@@ -3113,6 +3122,7 @@ describe("qa mock openai server", () => {
     // Evict both yields. Replaying the old call cannot settle the fresh task.
     await send(limit + 3);
     await send(limit + 4);
+    await send(limit + 5);
     const done = (call: Record<string, unknown>) =>
       toolResult(callIdOf(call, "yield"), '{"status":"nothing_pending"}');
     const stale = userInputs(prompt, previous, done(previous));
@@ -3120,7 +3130,13 @@ describe("qa mock openai server", () => {
     expectNoTool(await respond(server, userInputs(prompt, done(current)), yieldOptions));
 
     const resumed = toolResult(callIdOf(wait, "wait"), receipt);
-    for (const input of [[resumed], [result], userInputs(compactionPrompt, exec, result)]) {
+    const second = toolResult(callIdOf(duplicate, "wait"), receipt);
+    for (const input of [
+      [resumed],
+      [second],
+      [result],
+      userInputs(compactionPrompt, exec, result),
+    ]) {
       expect(await openAiReply(server, input, options)).toBe(
         "Protocol note: replay unsafe after write.",
       );

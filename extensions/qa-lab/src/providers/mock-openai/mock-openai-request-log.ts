@@ -9,14 +9,11 @@ import {
   type MockOpenAiRequestSnapshotInput,
   type MockToolPlan,
   type MockScenarioState,
+  matchesMockCall,
 } from "./mock-openai-contracts.js";
 
-function matchesCall(plan: MockToolPlan | undefined, id: string) {
-  return Boolean(
-    plan?.plannedToolCallId &&
-    (plan.plannedToolCallId === id ||
-      (plan.plannedToolItemId && `${plan.plannedToolCallId}|${plan.plannedToolItemId}` === id)),
-  );
+function matchesCall(plan: MockToolPlan, id: string) {
+  return matchesMockCall(id, plan.plannedToolCallId, plan.plannedToolItemId);
 }
 
 export function createMockOpenAiRequestLog() {
@@ -58,10 +55,11 @@ export function createMockOpenAiRequestLog() {
       return recorded;
     },
     findToolPlan(sessionId: string | undefined, callId: string, task?: MockScenarioState["task"]) {
-      // An active task can outlive the diagnostic log. Match a compact call
-      // identity or its latest wait before following older links in the log.
-      const matches = (plan: MockToolPlan) =>
-        matchesCall(plan, callId) || matchesCall(plan.wait, callId);
+      const matches = (plan: MockToolPlan) => matchesCall(plan, callId);
+      const wait = task?.waits.findLast(matches);
+      if (wait) {
+        return wait.root;
+      }
       if (task?.write && matches(task.write)) {
         return task.write;
       }

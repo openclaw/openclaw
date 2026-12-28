@@ -1868,7 +1868,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
-      task: { compactionRetryActive: false, yields: [] },
+      task: { compactionRetryActive: false, yields: [], waits: [] },
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
@@ -1893,6 +1893,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
           taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER),
         yields: [],
+        waits: [],
       };
     }
     const { task } = scenarioState;
@@ -1937,6 +1938,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       completion.completedToolName === "sessions_yield" && completedToolCallId !== undefined
         ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
         : undefined;
+    const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
+    if (!previousState && root && completion.echoedWait) {
+      task.waits.push({ ...completion.echoedWait, root });
+    }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
       ? QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES
@@ -2107,11 +2112,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         });
       } else if (plan.plannedToolName === "write" && task.compactionRetryActive) {
         task.write = plan;
-      } else if (plan.plannedToolName === "wait") {
-        const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
-        if (root) {
-          root.wait = call;
+      } else if (plan.plannedToolName === "wait" && root) {
+        if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
+          task.waits.shift();
         }
+        task.waits.push({ ...call, root });
       }
     }
     const repeatedRequestRecovery =
