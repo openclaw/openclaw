@@ -368,8 +368,26 @@ export async function syncWorkspaceSkills(params: {
       );
     }
 
+    // A narrower first-upgrade turn must not erase a legacy path still used by
+    // another context. Classify only previously copied slots; this preserves bytes,
+    // never selects an omitted helper or admits its runtime.
+    const knownRuntimeDestinations = new Set(
+      [...generations, ...legacyRetirements].map((selection) => selection.destination),
+    );
+    const omittedLegacyEntries = (discovery?.entries ?? []).filter((entry) => {
+      const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
+      const destination = manifest?.destinations[identity];
+      return (
+        !entries.includes(entry) &&
+        entry.metadata?.sandboxRuntime === "node" &&
+        globallyAllowed({ identity, skillName: entry.skill.name }) &&
+        typeof destination === "string" &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(destination) &&
+        !knownRuntimeDestinations.has(destination)
+      );
+    });
     const preparedSources = discovery
-      ? await prepareBundledSandboxSkillSources(entries, {
+      ? await prepareBundledSandboxSkillSources([...entries, ...omittedLegacyEntries], {
           directory: targetSkillsDir,
           bundledRoot: params.bundledSkillsDir ?? resolveBundledSkillsDir(),
           custodianAllowed: Boolean(resolveCustodianSkillAgentId(params.config, params.agentId)),
@@ -379,7 +397,9 @@ export async function syncWorkspaceSkills(params: {
           ),
         })
       : new Map<SkillEntry, BundledSandboxSkillSource>();
-    const recovered = [...preparedSources.keys()].filter((entry) => !entries.includes(entry));
+    const recovered = [...preparedSources.keys()].filter(
+      (entry) => !entries.includes(entry) && !omittedLegacyEntries.includes(entry),
+    );
     if (discovery && recovered.length) {
       entries.push(
         ...(
@@ -396,6 +416,14 @@ export async function syncWorkspaceSkills(params: {
     const runtimeSources = new Map(
       [...preparedSources].filter(([entry]) => entries.includes(entry)),
     );
+    const preservedLegacyDestinations = new Map<string, string>();
+    for (const entry of omittedLegacyEntries) {
+      const identity = resolveSyncedSkillIdentity(resolveSkillKey(entry), entry.skill.name);
+      const destination = manifest?.destinations[identity];
+      if (preparedSources.has(entry) && typeof destination === "string") {
+        preservedLegacyDestinations.set(identity, destination);
+      }
+    }
     assertCurrent?.();
     const sourceVersion = getSkillsResourceVersion(sourceWorkspace);
     const skillsVersion = getSkillsSnapshotVersion(sourceWorkspace);
@@ -443,9 +471,10 @@ export async function syncWorkspaceSkills(params: {
     }
 
     const retainedRuntime = params.sandboxRuntime ? manifest?.runtime : undefined;
-    const preservedRuntime = new Set(
-      [...generations, ...legacyRetirements].map((selection) => selection.destination),
-    );
+    const preservedRuntime = new Set([
+      ...knownRuntimeDestinations,
+      ...preservedLegacyDestinations.values(),
+    ]);
     const committedGenerations = [...generations];
     const selectedRuntime = new Map<string, SyncedSkillGeneration>();
     const retainedUsage = new Map<string, SkillUsagePath>();
@@ -617,19 +646,6 @@ export async function syncWorkspaceSkills(params: {
         };
         selectedRuntime.set(plan.identity, generation);
       }
-      // Selection, including cold rollback, determines the current generation.
-      // Retirement must not infer it from the newest source ever encountered.
-      for (const selectedBundle of selectedRuntime.values()) {
-        const previousIndex = generations.findIndex(
-          (previous) =>
-            previous.destination === selectedBundle.destination &&
-            previous.contextKey === selectedBundle.contextKey,
-        );
-        if (previousIndex >= 0) {
-          generations.splice(previousIndex, 1);
-        }
-        generations.push(selectedBundle);
-      }
     }
 
     assertCurrent?.();
@@ -691,11 +707,12 @@ export async function syncWorkspaceSkills(params: {
           ...(runtimeState(committedGenerations)
             ? { runtime: runtimeState(committedGenerations) }
             : {}),
-          destinations: Object.fromEntries(
-            plans
+          destinations: Object.fromEntries([
+            ...preservedLegacyDestinations,
+            ...plans
               .filter((plan) => pendingRuntimePlans.has(plan.identity))
               .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
-          ),
+          ]),
           skillRootsFingerprint,
           skillsVersion: -1,
           sourceVersion: -1,
@@ -851,9 +868,15 @@ export async function syncWorkspaceSkills(params: {
         assertCurrent?.();
         if (!existing) {
           if (children.has(path.basename(destinationPath))) {
-            throw new Error(
-              "An immutable sandbox skill generation changed; preserve its data and recreate the sandbox.",
+            // Do not overwrite or advertise damaged immutable bytes. Their refusal
+            // belongs to this helper; verified siblings and ordinary tools stay usable.
+            runtimePending.set(
+              entry.skill.name,
+              "Sandbox skill files are incomplete or changed; preserve their data and recreate the sandbox.",
             );
+            selectedRuntime.delete(plan.identity);
+            failedPlanIndices.add(planIndex);
+            continue;
           }
           await filesystem({
             operation: "generation",
@@ -871,7 +894,13 @@ export async function syncWorkspaceSkills(params: {
           entry.skill.filePath,
         );
         if (!copied) {
-          throw new Error("Sandbox skill generation did not match its packaged source.");
+          runtimePending.set(
+            entry.skill.name,
+            "Sandbox skill files did not match their packaged source; repair the installation and recreate the sandbox.",
+          );
+          selectedRuntime.delete(plan.identity);
+          failedPlanIndices.add(planIndex);
+          continue;
         }
         retainedUsage.set(plan.identity, copied);
         continue;
@@ -926,6 +955,21 @@ export async function syncWorkspaceSkills(params: {
       assertCurrent?.();
       survivingPlans.push({ destinationPath, entry });
     }
+    if (params.sandboxRuntime) {
+      // Only verified selection, including cold rollback, becomes current.
+      // Retirement must not infer it from the newest source ever encountered.
+      for (const selectedBundle of selectedRuntime.values()) {
+        const previousIndex = generations.findIndex(
+          (previous) =>
+            previous.destination === selectedBundle.destination &&
+            previous.contextKey === selectedBundle.contextKey,
+        );
+        if (previousIndex >= 0) {
+          generations.splice(previousIndex, 1);
+        }
+        generations.push(selectedBundle);
+      }
+    }
     const resolvedSkillFiles = await Promise.all(
       survivingPlans.map(({ entry }) =>
         fsp.realpath(entry.skill.filePath).catch(() => entry.skill.filePath),
@@ -965,8 +1009,9 @@ export async function syncWorkspaceSkills(params: {
         ...(params.sandboxRuntime && runtimeState(generations)
           ? { runtime: runtimeState(generations) }
           : {}),
-        destinations: Object.fromEntries(
-          plans.flatMap((plan, index) =>
+        destinations: Object.fromEntries([
+          ...preservedLegacyDestinations,
+          ...plans.flatMap((plan, index) =>
             failedPlanIndices.has(index)
               ? []
               : [
@@ -976,7 +1021,7 @@ export async function syncWorkspaceSkills(params: {
                   ],
                 ],
           ),
-        ),
+        ]),
         skillRootsFingerprint,
         // Ready runtime paths need durable custody even when an ordinary copy
         // fails. Invalid versions preserve the ordinary retry without caching it.

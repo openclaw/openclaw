@@ -1096,6 +1096,155 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  "preserves an omitted legacy helper through the first narrower upgrade turn (revoke=%s)",
+  async (revoke) => {
+    const f = await createFixture();
+    const document = path.join(f.skill, "SKILL.md");
+    const declaration = await fs.readFile(document, "utf8");
+    await fs.writeFile(
+      document,
+      "---\nname: demo\ndescription: Historical helper\n---\nRun python3 helper.py.\n",
+    );
+    await fs.writeFile(path.join(f.skill, "helper.py"), "print('legacy')\n");
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const [legacy] = await f.sync();
+    const legacyHelper = path.join(path.dirname(legacy!.readPath), "helper.py");
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+
+    await fs.writeFile(document, declaration);
+    await fs.rm(path.join(f.skill, "helper.py"));
+    const sibling = path.join(f.packageRoot, "skills", "sibling");
+    await fs.cp(f.skill, sibling, { recursive: true });
+    await fs.writeFile(
+      path.join(sibling, "SKILL.md"),
+      declaration.replace("name: demo", "name: sibling"),
+    );
+    await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    expect((await f.sync(["sibling"])).map((row) => row.skillName)).toEqual(["sibling"]);
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+
+    // The ordinary destinations checkpoint must survive another narrow sync and
+    // remain subject to explicit global revocation before any replacement exists.
+    expect((await f.sync(["sibling"])).map((row) => row.skillName)).toEqual(["sibling"]);
+    const checkpoint = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(checkpoint.destinations[JSON.stringify(["demo", "demo"])]).toBe("demo");
+    if (revoke) {
+      f.config.skills!.allowBundled = ["sibling"];
+      expect((await f.sync(["sibling"])).map((row) => row.skillName)).toEqual(["sibling"]);
+      await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+      return;
+    }
+    const current = (await f.sync()).find((row) => row.skillName === "demo")!;
+    expect(current.readPath).not.toBe(legacy!.readPath);
+    expect(current.sourceRevision).toBe(f.revision);
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(current.readPath, "utf8")).toContain("Packaged helper");
+  },
+);
+
+it("keeps verified siblings usable when a published helper generation is incomplete", async () => {
+  const f = await createFixture();
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.cp(f.skill, sibling, { recursive: true });
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    (await fs.readFile(path.join(f.skill, "SKILL.md"), "utf8")).replace(
+      "name: demo",
+      "name: sibling",
+    ),
+  );
+  await f.publish();
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const initial = await f.sync();
+  const damaged = initial.find((row) => row.skillName === "demo")!;
+  const healthy = initial.find((row) => row.skillName === "sibling")!;
+  const script = path.join(path.dirname(damaged.readPath), "helper.mjs");
+  const bytes = await fs.readFile(script);
+  await fs.rm(script);
+  f.pending.mockClear();
+  expect(await f.sync()).toEqual([healthy]);
+  expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/incomplete|changed/u), "demo");
+  await expect(fs.access(script)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.access(damaged.readPath);
+  expect(await f.sync(["sibling"])).toEqual([healthy]);
+  expect(await f.sync([])).toEqual([]);
+  await fs.writeFile(script, bytes);
+  expect(await f.sync()).toEqual(initial);
+});
+
+it("does not commit an incomplete new generation or discard its verified sibling", async () => {
+  const f = await createFixture();
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.cp(f.skill, sibling, { recursive: true });
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    (await fs.readFile(path.join(f.skill, "SKILL.md"), "utf8")).replace(
+      "name: demo",
+      "name: sibling",
+    ),
+  );
+  await f.publish();
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const dispatch = refresh.syncSkillsFilesystem;
+  vi.spyOn(refresh, "syncSkillsFilesystem").mockImplementation(async (request, ...args) => {
+    const result = await dispatch(request, ...args);
+    if (
+      request.operation === "generation" &&
+      path.basename(request.destination).startsWith("demo-")
+    ) {
+      await fs.rm(path.join(request.destination, "helper.mjs"));
+    }
+    return result;
+  });
+  const usage = await f.sync();
+  expect(usage.map((row) => row.skillName)).toEqual(["sibling"]);
+  expect(f.pending).toHaveBeenCalledWith(expect.stringMatching(/did not match/u), "demo");
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+  );
+  expect(manifest.runtime.generations.map((row: { skillName: string }) => row.skillName)).toEqual([
+    "sibling",
+  ]);
+  expect(manifest.destinations[JSON.stringify(["demo", "demo"])]).toBeUndefined();
+});
+
 it("maps explicit bundled selections through ready and retained source identities", async () => {
   const f = await createFixture();
   f.admission.mockResolvedValue({
