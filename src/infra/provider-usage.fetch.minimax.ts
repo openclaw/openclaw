@@ -17,6 +17,7 @@ type MinimaxBaseResp = {
 
 const DEFAULT_MINIMAX_USAGE_ORIGIN = "https://api.minimaxi.com";
 const MINIMAX_USAGE_PATH = "/v1/token_plan/remains";
+const MINIMAX_M_PLAN_USAGE_PATH = "/backend/account/token_plan/remains_percent";
 
 function snakeAndCamelFields(...names: string[]): string[] {
   return names.flatMap((name) => {
@@ -54,6 +55,7 @@ function modelWindowFields(period: "interval" | "weekly", reset: string, label?:
     label,
     total: snakeAndCamelFields(`current_${period}_total_count`),
     remaining: snakeAndCamelFields(`current_${period}_usage_count`),
+    usedPercent: snakeAndCamelFields(`current_${period}_used_percent`),
     remainingPercent: snakeAndCamelFields(`current_${period}_remaining_percent`),
     status: snakeAndCamelFields(`current_${period}_status`),
     reset: snakeAndCamelFields(reset),
@@ -66,6 +68,7 @@ const MODEL_REMAINING_PERCENT_KEYS = [
   ...INTERVAL_WINDOW.remainingPercent,
   ...WEEKLY_WINDOW.remainingPercent,
 ] as const;
+const MODEL_USED_PERCENT_KEYS = [...INTERVAL_WINDOW.usedPercent, ...WEEKLY_WINDOW.usedPercent] as const;
 
 const USED_KEYS = snakeAndCamelFields(
   "used",
@@ -142,6 +145,14 @@ function pickNumber(
   return readParsedField(record, keys, parse);
 }
 
+function parseMinimaxPercent(value: unknown): number | undefined {
+  const parsed =
+    typeof value === "string" && value.trim().endsWith("%")
+      ? parseFiniteNumber(value.trim().slice(0, -1))
+      : parseFiniteNumber(value);
+  return parsed !== undefined && parsed >= 0 ? parsed : undefined;
+}
+
 function parseEpoch(value: unknown): number | undefined {
   if (typeof value === "number" && Number.isFinite(value)) {
     const timestampMs = value < 1e12 ? Math.floor(value * 1000) : Math.floor(value);
@@ -164,7 +175,11 @@ function hasAny(record: Record<string, unknown>, keys: readonly string[]): boole
 
 function scoreUsageRecord(record: Record<string, unknown>): number {
   let score = 0;
-  if (hasAny(record, PERCENT_KEYS) || hasAny(record, MODEL_REMAINING_PERCENT_KEYS)) {
+  if (
+    hasAny(record, PERCENT_KEYS) ||
+    hasAny(record, MODEL_REMAINING_PERCENT_KEYS) ||
+    hasAny(record, MODEL_USED_PERCENT_KEYS)
+  ) {
     score += 4;
   }
   if (hasAny(record, TOTAL_KEYS)) {
@@ -243,6 +258,11 @@ function deriveWindowLabel(payload: Record<string, unknown>): string {
 }
 
 function deriveUsedPercent(payload: Record<string, unknown>): number | null {
+  const minimaxUsedPercent = pickNumber(payload, MODEL_USED_PERCENT_KEYS, parseMinimaxPercent);
+  if (minimaxUsedPercent !== undefined) {
+    return clampPercent(minimaxUsedPercent);
+  }
+
   const total = pickNumber(payload, TOTAL_KEYS);
   let used = pickNumber(payload, USED_KEYS);
   const remaining = pickNumber(payload, REMAINING_KEYS);
@@ -271,6 +291,7 @@ function pickChatModelRemains(modelRemains: unknown[]): Record<string, unknown> 
     .filter(
       (record) =>
         hasAny(record, MODEL_REMAINING_PERCENT_KEYS) ||
+        hasAny(record, MODEL_USED_PERCENT_KEYS) ||
         (pickNumber(record, INTERVAL_WINDOW.total) ?? 0) > 0 ||
         (pickNumber(record, WEEKLY_WINDOW.total) ?? 0) > 0,
     );
@@ -293,12 +314,15 @@ function deriveMinimaxModelWindows(record: Record<string, unknown>) {
   const windows: UsageWindow[] = [];
   let recognized = false;
   for (const window of [INTERVAL_WINDOW, WEEKLY_WINDOW]) {
+    const reportedUsedPercent = pickNumber(record, window.usedPercent, parseMinimaxPercent);
     const remainingPercent = pickNumber(record, window.remainingPercent);
     const total = pickNumber(record, window.total);
     const remaining = pickNumber(record, window.remaining);
     const used = total !== undefined && remaining !== undefined ? total - remaining : undefined;
     const usedPercent =
-      remainingPercent !== undefined
+      reportedUsedPercent !== undefined
+        ? clampPercent(reportedUsedPercent)
+        : remainingPercent !== undefined
         ? 100 - clampPercent(remainingPercent)
         : total && total > 0 && used !== undefined && Number.isFinite(used)
           ? clampPercent((used / total) * 100)
@@ -328,7 +352,9 @@ function resolveMinimaxUsageUrl(baseUrl?: string): string {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-      return `${parsed.origin}${MINIMAX_USAGE_PATH}`;
+      const path =
+        parsed.hostname === "api.minimax.io" ? MINIMAX_M_PLAN_USAGE_PATH : MINIMAX_USAGE_PATH;
+      return `${parsed.origin}${path}`;
     }
   } catch {}
 
