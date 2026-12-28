@@ -226,24 +226,35 @@ export function createTelegramInboundBuffers({
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      if (!first || entries.at(-1)?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
       const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
-      return updates.some((update) => {
-        const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
-        return (
-          isRecord(msg) &&
-          msg.forward_origin != null &&
-          isRecord(msg.chat) &&
-          msg.chat.id === first.msg.chat.id &&
-          isRecord(msg.from) &&
-          msg.from.id === first.msg.from?.id
+      const fromSender = updates
+        .map((update) => (isRecord(update) ? (update.message ?? update.channel_post) : undefined))
+        .filter(isRecord)
+        .filter(
+          (msg) =>
+            isRecord(msg.chat) &&
+            msg.chat.id === first.msg.chat.id &&
+            isRecord(msg.from) &&
+            msg.from.id === first.msg.from?.id,
         );
-      });
+      const typed = entries.findLast((entry) => entry.debounceLane === "default");
+      if (!typed) {
+        return fromSender.some((msg) => msg.forward_origin != null);
+      }
+      const next = fromSender[0];
+      return (
+        entries.length < 12 &&
+        next?.forward_origin != null &&
+        next.media_group_id == null &&
+        typeof next.date === "number" &&
+        next.date >= typed.msg.date
+      );
     },
     canAppend: (entry, pending) => {
       const previous = pending.at(-1);
