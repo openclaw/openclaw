@@ -15,7 +15,7 @@ import {
   rejectionStatus,
   replayedProviderFailure,
   rememberProviderFailure,
-  withoutRejectedInput,
+  retryTimingText,
 } from "./provider-failure.js";
 
 const MAX_ERROR_BODY_LENGTH = 4000;
@@ -261,12 +261,7 @@ export function projectProviderError(
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
     let localSnapshot = projectDiagnosticValue(error);
-    const retryAfterSeconds = resolveProviderErrorRetrySeconds(
-      error,
-      Date.now(),
-      withoutRejectedInput,
-      projectionSource(localSnapshot).bodyValue ?? localSnapshot,
-    );
+    const timingBody = projectionSource(localSnapshot).bodyValue ?? localSnapshot;
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,
       "openclaw.provider_headers_timeout",
@@ -295,6 +290,12 @@ export function projectProviderError(
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
     const { projection, failure } = buildProjection(snapshot, signal);
+    const retryAfterSeconds = resolveProviderErrorRetrySeconds(
+      error,
+      Date.now(),
+      (text) => retryTimingText(text, failure.rejection),
+      timingBody,
+    );
     if (ownedErrorCode) {
       projection.errorCode = ownedErrorCode;
     } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {

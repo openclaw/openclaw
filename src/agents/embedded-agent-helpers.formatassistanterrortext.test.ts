@@ -713,6 +713,35 @@ describe("formatAssistantErrorText", () => {
     ).toBe(true);
   });
 
+  it("binds an unnamed quoted value only to the matching parameter diagnostic", () => {
+    const message = 'Invalid value: "too many requests"';
+    for (const padding of ["", "x".repeat(800), "x".repeat(5200)]) {
+      const diagnostic = { type: "invalid_request_error", param: "mode", message, padding };
+      const error = new APIError(400, diagnostic, undefined, new Headers());
+      const projected = projectProviderError(error);
+      for (const copy of padding ? [projected] : [projected, structuredClone(projected)]) {
+        const assistant = makeAssistantMessageFixture(copy);
+        expect(assistant.errorMessage).toContain(message);
+        expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+        expect(isRateLimitAssistantError(assistant)).toBe(false);
+        expect(isRetryableAssistantError(assistant)).toBe(false);
+      }
+      for (const body of [{ message }, { error: { ...diagnostic, message: "Another failure" } }]) {
+        const assistant = makeAssistantMessageFixture(
+          projectProviderError({ status: 400, message, body }),
+        );
+        expect(classifyAssistantFailoverReason(assistant)).toBe("rate_limit");
+        expect(isRetryableAssistantError(assistant)).toBe(true);
+      }
+      const advice = { ...diagnostic, message: 'Invalid value: "retry after 75 seconds"' };
+      const limited = new APIError(429, advice, undefined, new Headers({ "retry-after": "2" }));
+      const signal = buildAssistantFailoverSignal(
+        makeAssistantMessageFixture(projectProviderError(limited)),
+      );
+      expect(signal.retryAfterMs).toBe(2000);
+    }
+  });
+
   it("filters a complete rejected value before a clipped field without hiding a later outage", () => {
     const message = 'Invalid value for mode: "too many requests"';
     for (const padding of ["", "x".repeat(800), "x".repeat(5200)]) {
@@ -1423,6 +1452,36 @@ describe("formatAssistantErrorText", () => {
     expect(delay(JSON.stringify(info).slice(0, -1))).toBeUndefined();
     expect(delay(JSON.stringify({ ...info, "@type": "other" }))).toBeUndefined();
     expect(delay(JSON.stringify({ attempts: [{ details: [info] }, {}] }))).toBeUndefined();
+  });
+
+  it("keeps the selected proxy wait across objects and serialized responses", () => {
+    const wait = (seconds: number) => ({
+      details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: `${seconds}s` }],
+    });
+    for (const [attempts, detail, expected] of [
+      [[], {}, 2000],
+      [[wait(95), {}], {}, 2000],
+      [[wait(95), wait(12)], {}, 12000],
+      [[wait(95), wait(12)], wait(75), 75000],
+      [[wait(95), wait(75)], wait(12), 75000],
+    ] as const) {
+      for (const padding of ["", "x".repeat(800)]) {
+        const body = { padding, attempts: [wait(85)], error: { attempts }, detail };
+        const text = JSON.stringify(body);
+        for (const fields of [{ body }, { body: text }, { message: text }]) {
+          const projected = projectProviderError({
+            status: 429,
+            message: "Too many requests",
+            headers: { "retry-after": "2" },
+            ...fields,
+          });
+          expect(projected.retryAfterMs).toBe(expected);
+          const assistant = makeAssistantMessageFixture(structuredClone(projected));
+          expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(expected);
+          expect(isRetryableAssistantError(assistant)).toBe(expected <= 60000);
+        }
+      }
+    }
   });
 
   it("honors independent provider waits beside a proxy attempt list before clipping", () => {

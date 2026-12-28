@@ -1,5 +1,7 @@
 import {
+  captureApiRejection,
   extractProviderFailureDetails,
+  stripRetryTiming,
   PROVIDER_TRUNCATION_SUFFIX,
   readProviderFailure,
   REJECTED_LABEL,
@@ -10,8 +12,6 @@ import type { FailoverSignal } from "./signal.js";
 function cleanDetail(raw: string, rejected?: readonly string[]) {
   let detail = raw;
   if (rejected?.length && detail.endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
-    // The body can end in a later field. Remove only the confirmed JSON
-    // copy so an independent diagnostic after it can still drive recovery.
     for (const text of rejected) {
       detail = detail.replaceAll(JSON.stringify(text).slice(1, -1), "(omitted)");
     }
@@ -30,20 +30,51 @@ function cleanDetail(raw: string, rejected?: readonly string[]) {
   return withoutRejectedInput(detail);
 }
 
+export function classificationMessage(
+  source: object,
+  raw?: string,
+  body?: string,
+  previews?: string[],
+) {
+  if (!raw) {
+    return { message: raw };
+  }
+  const saved = readProviderFailure(source, raw);
+  const selected = (
+    saved ??
+    (body?.includes('"param"') && REJECTED_LABEL.test(raw)
+      ? captureApiRejection(raw, body)
+      : undefined)
+  )?.rejection;
+  const clipped = stripRetryTiming(raw).endsWith(PROVIDER_TRUNCATION_SUFFIX);
+  const rejected = previews ?? (clipped ? [] : undefined);
+  if (rejected && selected?.message && selected.message !== raw) {
+    withoutRejectedInput(selected.message, { rejected, param: selected.param });
+  }
+  const message = withoutRejectedInput(raw, { rejected, selected });
+  return {
+    message: clipped && rejected?.length ? cleanDetail(message, rejected) : message,
+    selected,
+  };
+}
+
 export function classificationSignal(input: FailoverSignal) {
   const previews: string[] | undefined = input.details?.some((text) =>
     text.endsWith(PROVIDER_TRUNCATION_SUFFIX),
   )
     ? []
     : undefined;
-  const message = input.message && withoutRejectedInput(input.message, 0, previews);
-  if (previews && input.message) {
-    const selected = readProviderFailure(input, input.message)?.rejection?.message;
-    if (selected && selected !== input.message) {
-      withoutRejectedInput(selected, 0, previews);
-    }
-  }
-  const details = input.details?.map((text) => cleanDetail(text, previews));
+  const { message, selected } = classificationMessage(
+    input,
+    input.message,
+    input.details?.[0],
+    previews,
+  );
+  const details = input.details?.map((text) =>
+    text === selected?.message && selected.param
+      ? withoutRejectedInput(text, { param: selected.param })
+      : cleanDetail(text, previews),
+  );
   const rejectedInput =
     message !== input.message ||
     Boolean(details?.some((text, index) => text !== input.details?.[index]));

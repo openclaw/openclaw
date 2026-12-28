@@ -352,7 +352,8 @@ function classifySelectedProxyFailure(
   if (!selected?.proxy || selected.proxy.status < 500) {
     return null;
   }
-  const text = selected.message && withoutRejectedInput(selected.message);
+  const text =
+    selected.message && withoutRejectedInput(selected.message, { param: selected.param });
   if (!rejectedInput && text === selected.message) {
     return null;
   }

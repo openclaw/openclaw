@@ -180,6 +180,11 @@ describe("provider error retry authority", () => {
     expect(delay(nested)).toBe(12);
     expect(delay({ details: [{ received: nested }] })).toBe(2);
     expect(delay({ attempts: [nested, {}] })).toBe(2);
+    expect(delay({ attempts: [nested], error: { attempts: [{}, {}] } })).toBe(2);
+    expect(delay({ attempts: [nested], error: { attempts: [] } })).toBe(2);
+    expect(delay({ attempts: [{}], error: { attempts: [nested] } })).toBe(12);
+    const detail = structuredClone(nested);
+    expect(delay({ attempts: [nested], error: { attempts: [] }, detail })).toBe(12);
     expect(delay({ attempts: [{}, nested] })).toBe(12);
     expect(delay({ attempts: [{}], detail: details[0] })).toBe(12);
     expect(delay({ attempts: [{}], body: { message: "notice" }, error: nested })).toBe(12);

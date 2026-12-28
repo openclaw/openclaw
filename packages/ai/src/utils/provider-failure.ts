@@ -3,6 +3,7 @@ import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { providerAttemptList } from "../internal/retry-after.js";
 import type { ProviderErrorProjection } from "./provider-error.js";
 
 export const PROVIDER_TRUNCATION_SUFFIX = "... [truncated]";
@@ -25,22 +26,65 @@ function isFailureEnvelope(value: unknown): boolean {
   );
 }
 
-function cleanDiagnostic(json: string, depth: number, rejected?: string[]): string {
+type DiagnosticFilter = {
+  rejected?: string[];
+  param?: string;
+  timing?: boolean;
+  selected?: ApiRejection["rejection"];
+};
+
+export function retryTimingText(raw: string, selected?: ApiRejection["rejection"]) {
+  return withoutRejectedInput(raw, { timing: true, selected });
+}
+
+function matchesSelectedMessage(raw: string, selected: ApiRejection["rejection"]) {
+  if (!selected?.param?.trim() || !selected.message) {
+    return false;
+  }
+  const text = stripRetryTiming(raw);
+  const payload = extractErrorHttpStatus(text)?.rest ?? text;
+  return (
+    selected.message === text ||
+    selected.message === payload ||
+    Boolean(
+      selected.codePrefixed &&
+      selected.code &&
+      (payload === selected.code + ": " + selected.message ||
+        payload === "Error Code " + selected.code + ": " + selected.message),
+    )
+  );
+}
+
+function cleanDiagnostic(
+  json: string,
+  depth: number,
+  { rejected, timing }: DiagnosticFilter,
+): string {
   const envelope = safeParseJsonRecord(json);
   if (!envelope) {
     return json;
   }
   let changed = false;
-  const cleanText = (field: unknown) => {
+  const cleanText = (field: unknown, param?: string) => {
     if (typeof field !== "string") {
       return field;
     }
-    const prose = withoutRejectedInput(field, depth + 1, rejected);
+    const prose = withoutRejectedInput(field, { rejected, param, timing }, depth + 1);
     changed ||= prose !== field;
     return prose;
   };
   try {
     const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
+      if (timing && key === "attempts" && Array.isArray(field)) {
+        if (providerAttemptList(this) !== field) {
+          changed = true;
+          return undefined;
+        }
+        if (field.length > 1) {
+          changed = true;
+          return field.slice(-1);
+        }
+      }
       if (key === "received") {
         const parent = asOptionalRecord(this);
         const label = parent?.error ?? parent?.message;
@@ -55,7 +99,12 @@ function cleanDiagnostic(json: string, depth: number, rejected?: string[]): stri
       if (!["message", "details", "detail", "body", "error"].includes(key)) {
         return field;
       }
-      return Array.isArray(field) ? field.map(cleanText) : cleanText(field);
+      const owner = asOptionalRecord(this);
+      const param =
+        key === "message" || (key === "error" && !owner?.message)
+          ? readStringField(owner, "param")
+          : undefined;
+      return Array.isArray(field) ? field.map((item) => cleanText(item)) : cleanText(field, param);
     });
     return changed ? cleaned : json;
   } catch {
@@ -72,11 +121,17 @@ function nextDiagnosticFragment(text: string, offset: number) {
   return fragment;
 }
 
-export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]): string {
+export function withoutRejectedInput(
+  raw: string,
+  filter: DiagnosticFilter = {},
+  depth = 0,
+): string {
+  const { rejected, param, timing } = filter;
   if (
     depth > 4 ||
     !/["'`]/u.test(raw) ||
-    !/\b(?:invalid|unsupported|incorrect|validation)\b/iu.test(raw)
+    (!/\b(?:invalid|unsupported|incorrect|validation)\b/iu.test(raw) &&
+      !(timing && raw.includes('"attempts"')))
   ) {
     return raw;
   }
@@ -90,7 +145,12 @@ export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]
       if (fragment && fragment.startIndex <= index) {
         return match;
       }
-      if (!namesRejectedField(label) && !OFFER.test(raw.slice(index + match.length))) {
+      if (
+        !param?.trim() &&
+        !matchesSelectedMessage(raw, filter.selected) &&
+        !namesRejectedField(label) &&
+        !OFFER.test(raw.slice(index + match.length))
+      ) {
         return match;
       }
       rejected?.push(match);
@@ -123,7 +183,7 @@ export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]
         value = "(omitted)";
       }
     } else {
-      value = cleanDiagnostic(json, depth, rejected);
+      value = cleanDiagnostic(json, depth, filter);
     }
     filtered += prefix + value;
     offset = endIndex + 1;
@@ -348,8 +408,6 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
           });
           candidates.add(diagnostic);
           if (status) {
-            // Keep a separate outage in the sibling field without counting the
-            // same status twice or dropping the provider's rejection code.
             const other = nested ? headline : description;
             if (other && other !== message && candidates.size < MAX_DETAIL_CANDIDATES) {
               candidates.add(
@@ -423,8 +481,7 @@ export function apiErrorInfo(
       // the selected attempt. Ignore failures from superseded attempts.
       statuses.push(rejectionStatus(payload), rejectionStatus(error));
     }
-    const attempts: unknown =
-      error?.attempts ?? (purpose === "rejection" ? payload.attempts : undefined);
+    const attempts = purpose === "rejection" ? providerAttemptList(payload) : error?.attempts;
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
     if (!finalAttempt || depth === maxDepth) {
       // Display can use a wrapper. A retry cannot borrow its offer when

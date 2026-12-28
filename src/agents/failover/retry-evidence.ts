@@ -9,7 +9,7 @@ import { extractBalancedJsonFragments } from "@openclaw/normalization-core";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   PROVIDER_TRUNCATION_SUFFIX,
-  withoutRejectedInput,
+  retryTimingText,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import {
   formatZonedTimestamp,
@@ -187,18 +187,18 @@ function diagnosticRetryDelaySeconds(value: unknown) {
       return undefined;
     }
     let floor: number | undefined;
-    for (const { json } of extractBalancedJsonFragments(withoutRejectedInput(value), {
+    for (const { json } of extractBalancedJsonFragments(retryTimingText(value), {
       skipQuotedOpeners: true,
     })) {
       floor = maxDefined(floor, nestedRetryInfoSeconds(safeParseJson(json)));
     }
     return floor;
   }
-  return parseGoogleRetryDelaySeconds(value, withoutRejectedInput);
+  return parseGoogleRetryDelaySeconds(value, retryTimingText);
 }
 
 function retryTextSeconds(raw: string | undefined, nowMs: number): number | undefined {
-  const message = raw && withoutRejectedInput(raw);
+  const message = raw && retryTimingText(raw);
   return maxDefined(
     diagnosticRetryDelaySeconds(raw),
     proseRetrySeconds(message, nowMs),

@@ -1,9 +1,6 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-import {
-  copyProviderFailure,
-  withoutRejectedInput,
-} from "../../../packages/ai/src/utils/provider-failure.js";
+import { copyProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
 import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
@@ -17,13 +14,16 @@ import {
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
-import { extractFailoverSignalDetails } from "../failover/signal-details.js";
+import { extractFailoverSignalDetails, classificationMessage } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
+function retryMessage(msg: AssistantHistoryMessage) {
+  return classificationMessage(msg, msg.errorMessage, msg.errorBody).message;
+}
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
-  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
+  const textRetryAfterMs = resolveRetryAfterMs(retryMessage(msg), opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity
@@ -101,10 +101,7 @@ export function resolveAssistantFailoverFacts(
   };
 }
 export function isRateLimitAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
-  return (
-    msg?.stopReason === "error" &&
-    isRateLimitErrorMessage(withoutRejectedInput(msg.errorMessage ?? ""))
-  );
+  return msg?.stopReason === "error" && isRateLimitErrorMessage(retryMessage(msg) ?? "");
 }
 export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isBillingErrorMessage(msg.errorMessage ?? "");

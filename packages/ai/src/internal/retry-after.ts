@@ -315,6 +315,12 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
+export function providerAttemptList(envelope: unknown): unknown {
+  return (
+    ownDataValue(ownDataValue(envelope, "error"), "attempts") ?? ownDataValue(envelope, "attempts")
+  );
+}
+
 export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
   const seen = new Set<object>();
   let floor: number | undefined;
@@ -332,7 +338,7 @@ export function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
       return;
     }
     floor = maxDefined(floor, retryInfoSeconds(value));
-    const attempts = ownDataValue(value, "attempts");
+    const attempts = providerAttemptList(value);
     if (Array.isArray(attempts) && attempts.length) {
       visit(ownDataValue(attempts, String(attempts.length - 1)));
     }
