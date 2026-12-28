@@ -449,15 +449,31 @@ it("waits for the finger to lift before mounting more rows at the end", async ()
 
 it("opens at the end without moving the last message while earlier rows mount", async () => {
   const tops = new Set<number>();
-  const rows = new Set<number>();
+  let initialRowCount: number | undefined;
+  let rowExpansion = 0;
   let frame = 0;
   const { port1, port2 } = new MessageChannel();
-  port1.addEventListener("message", () => {
-    const last = document.querySelector<HTMLElement>('.chat-virtual-row[data-index="99"]');
-    if (last && getComputedStyle(last).visibility === "visible") {
+  const sample = () => {
+    const host = pane;
+    const last = host?.querySelector<HTMLElement>('.chat-virtual-row[data-index="99"]');
+    if (host && last && getComputedStyle(last).visibility === "visible") {
       tops.add(Math.round(last.getBoundingClientRect().top));
-      rows.add(document.querySelectorAll(".chat-virtual-row").length);
+      const count = host.querySelectorAll(".chat-virtual-row").length;
+      initialRowCount ??= count;
+      rowExpansion = Math.max(rowExpansion, count - initialRowCount);
     }
+  };
+  const requestIdle = window.requestIdleCallback.bind(window);
+  vi.spyOn(window, "requestIdleCallback").mockImplementation((callback, options) =>
+    requestIdle((deadline) => {
+      if (initialRowCount === undefined) {
+        sample();
+      }
+      callback(deadline);
+    }, options),
+  );
+  port1.addEventListener("message", () => {
+    sample();
     frame = requestAnimationFrame(() => port2.postMessage(0));
   });
   port1.start();
@@ -465,11 +481,11 @@ it("opens at the end without moving the last message while earlier rows mount", 
   onTestFinished(() => {
     cancelAnimationFrame(frame);
     port1.close();
+    port2.close();
   });
   await mountPane(true, 128);
+  await expect.poll(() => rowExpansion).toBeGreaterThan(0);
   await settleLayout();
-  await settleLayout();
-  expect(rows.size).toBeGreaterThan(1);
   expect([...tops]).toHaveLength(1);
 });
 
@@ -795,11 +811,17 @@ it("reconciles the streaming end only when native row geometry changes", async (
   await expect.poll(() => virtualizer.isScrolling).toBe(false);
   await settleLayout();
   expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
-  const keys = () =>
-    [...host.querySelectorAll<HTMLElement>(".chat-virtual-row")].map(
-      (row) => row.dataset.virtualRowKey,
-    );
-  const initialKeys = keys();
+  const visibleRows = () => {
+    const bounds = viewport.getBoundingClientRect();
+    return [
+      ...host.querySelectorAll<HTMLElement>(".chat-virtual-row:not([data-prepared-row])"),
+    ].filter((row) => {
+      const rect = row.getBoundingClientRect();
+      return rect.bottom > bounds.top && rect.top < bounds.bottom;
+    });
+  };
+  const initialRows = visibleRows();
+  expect(initialRows.at(-1)).toBe(tail);
   const reconcile = vi.spyOn(TranscriptEndAnchor.prototype, "scheduleReconcile");
   for (const text of ["First delta", "Second delta", "Third delta"]) {
     host.fixtureStream = text;
@@ -813,7 +835,9 @@ it("reconciles the streaming end only when native row geometry changes", async (
   await settleLayout();
   expect(viewport.scrollHeight).toBe(before + 12);
   expect(reconcile).toHaveBeenCalled();
-  expect(keys()).toEqual(initialKeys);
+  const resizedRows = visibleRows();
+  expect(resizedRows).toHaveLength(initialRows.length);
+  resizedRows.forEach((row, index) => expect(row).toBe(initialRows[index]));
   expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThanOrEqual(1);
 });
 

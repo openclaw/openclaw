@@ -1851,7 +1851,7 @@ extension OpenClawChatView {
         guard let presenter = self.toastPresenter,
               let text = chatErrorToastText(errorText, transcriptHasContent: transcriptHasContent)
         else { return }
-        presenter.post(.failure(text))
+        presenter.post(.failure(text, retry: self.viewModel.catchUpRetry(for: errorText)))
         // Cleared so the same failure posts again next time.
         self.viewModel.errorText = nil
     }
@@ -2079,8 +2079,9 @@ extension OpenClawChatView {
 
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
-        guard !self.scroll.revealReplyOriginal(messageID) else { return }
-        self.moveScrollPosition(to: messageID, anchor: .top)
+        let rowID = ChatReplyAttribution.displayedRow(for: messageID, in: self.transcriptPresentation.rows)
+        guard !self.scroll.revealReplyOriginal(rowID) else { return }
+        self.moveScrollPosition(to: rowID, anchor: .top)
     }
 
     #if !os(iOS)

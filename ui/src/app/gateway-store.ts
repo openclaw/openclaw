@@ -652,7 +652,7 @@ export function createApplicationGateway(
       client?.gatewayUrl === clientOptions.url &&
       client.offlineRecoveryScope === clientOptions.offlineRecoveryScope
     ) {
-      nextClient.inheritFeatureCatalog(client);
+      nextClient.inheritReconnectState(client);
     }
     client?.stop();
     client = nextClient;
