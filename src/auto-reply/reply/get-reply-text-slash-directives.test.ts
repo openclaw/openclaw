@@ -176,6 +176,14 @@ it("applies a saved account with or without an inline task", async () => {
         authProfileOverride: "google:work+team",
         authProfileOverrideSource: "user",
       });
+      const compact = await resolveTextSlashDirective(
+        "/model google/gemini-4-neon@google:work+team",
+        options,
+      );
+      expect.soft(compact.read()).toMatchObject({
+        authProfileOverride: "google:work+team",
+        authProfileOverrideSource: "user",
+      });
       const example = "Explain this example\n```text\n/model @google:work\n```";
       const literal = await resolveTextSlashDirective(`/think high ${example}`, options);
       expect(literal.result).toMatchObject({ kind: "continue", result: { cleanedBody: example } });
@@ -211,7 +219,7 @@ it("applies a saved account with or without an inline task", async () => {
         "@google:missing",
         "@google:work!",
         '@"google:work"!',
-        "google/gemini-4-neon@google:work+team -s",
+        "google/gemini-4-neon@google:work+team! -s",
         "google/gemini-4-neon@",
         'google/gemini-4-neon@"google:work',
         String.raw`"google/\q"@"google:work"`,

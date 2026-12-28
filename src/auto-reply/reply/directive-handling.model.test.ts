@@ -723,6 +723,23 @@ describe("/model chat UX", () => {
     },
   );
 
+  it("accepts a saved regional account through the model provider's configured auth alias", async () => {
+    const { result, sessionEntry } = await persistModelDirectiveForTest({
+      command: "/model @minimax-cn:work",
+      directiveOnly: true,
+      profiles: { "minimax-cn:work": { type: "api_key", provider: "minimax-cn", key: "test-key" } },
+      cfg: { plugins: { allow: ["minimax"] } },
+      provider: "minimax",
+      model: "MiniMax-M2.5",
+      allowedModelKeys: ["minimax/MiniMax-M2.5"],
+    });
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { text: expect.stringContaining("Auth profile set") },
+    });
+    expect(sessionEntry.authProfileOverride).toBe("minimax-cn:work");
+  });
+
   it("rejects account-only switches that would leave the current CLI runtime", async () => {
     const execution = vi.spyOn(runtimeAliases, "resolveCliRuntimeExecutionProvider");
     execution.mockImplementation(({ authProfileId }) =>

@@ -12,6 +12,7 @@ it.each([
   ["@google:work summarize this", true, false],
   ["google/gemini-4-neon", false, true],
   ["google/gemini-4-argon@google:work", true, true],
+  ["google/gemini-4-neon@google:work+team", true, true],
   ['google/gemini-4-neon@"google:team/work"', true, true],
   ["google/gemini-4-neon@", true, true],
   ["sample/model@20260101", false, true],

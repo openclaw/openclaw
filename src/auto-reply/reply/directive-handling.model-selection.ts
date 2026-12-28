@@ -4,6 +4,7 @@ import {
   createOperatorModelSelectionAssertion,
   type AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "../../agents/auth-profiles/order.js";
 import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
@@ -14,7 +15,6 @@ import {
   type ModelVisibilityPolicy,
 } from "../../agents/model-visibility-policy.js";
 import { resolveOperatorModelDefault } from "../../agents/operator-model-policy.js";
-import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -171,14 +171,13 @@ export async function resolveModelSelectionFromDirective(
     ? resolveSelection(storedNumericProfile.modelRaw)
     : null;
   const useStoredNumericProfile =
-    Boolean(storedNumericProfileSelection?.selection) &&
-    resolveProviderIdForAuth(storedNumericProfileSelection?.selection?.provider ?? "", {
-      config: params.cfg,
-    }) ===
-      resolveProviderIdForAuth(storedNumericProfile?.profileProvider ?? "", {
-        config: params.cfg,
-        storedCredential: true,
-      });
+    storedNumericProfile &&
+    storedNumericProfileSelection?.selection &&
+    isStoredCredentialCompatibleWithAuthProvider({
+      cfg: params.cfg,
+      provider: storedNumericProfileSelection.selection.provider,
+      credential: { provider: storedNumericProfile.profileProvider },
+    });
   if (useStoredNumericProfile && directives.numericProfileConflict) {
     return { errorText: "Use one /model command when selecting an account." };
   }
@@ -229,7 +228,8 @@ async function validateModelAndProfile(
     const profileId = normalizeOptionalString(rawProfile);
     if (profileId) {
       let profileProvider: string;
-      if (isUserModelAuthProfileId(profileId)) {
+      const personal = isUserModelAuthProfileId(profileId);
+      if (personal) {
         const account = requesterProfileId
           ? await prepareUserModelAccountAuthority({
               profileId: requesterProfileId,
@@ -258,7 +258,14 @@ async function validateModelAndProfile(
         }
         profileProvider = profile.provider;
       }
-      if (profileProvider !== provider) {
+      const compatible = personal
+        ? profileProvider === provider
+        : isStoredCredentialCompatibleWithAuthProvider({
+            cfg: params.cfg,
+            provider,
+            credential: { provider: profileProvider },
+          });
+      if (!compatible) {
         return {
           errorText: `Auth profile "${profileId}" is for ${profileProvider}, not ${provider}.`,
         };
