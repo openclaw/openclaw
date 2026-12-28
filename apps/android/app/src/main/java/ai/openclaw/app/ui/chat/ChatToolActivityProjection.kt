@@ -47,6 +47,8 @@ internal class ChatToolLinks(
 
   fun hidesDispatcher(key: ToolKey): Boolean = (key in nested || history?.nested?.containsKey(key) == true) && (history?.retained?.get(key) ?: retained[key]) != true
 
+  fun hasDispatcherOutcome(key: ToolKey): Boolean = key in retained
+
   private fun singleParent(key: ToolKey): ToolKey? = parents[key]?.takeIf { nested[it] == key }
 
   fun omittedResultPreview(key: ToolKey): String? = singleParent(key)?.takeUnless { retained[it] == true }?.let(previews::get)
@@ -127,8 +129,17 @@ internal fun PreparedChatHistory.projectToolActivity(
   }
 
   val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
+  val pendingDispatchers = mutableMapOf<ToolKey, ChatPendingToolCall>()
   live.sortedBy { it.startedAtMs }.forEach { call ->
-    if (call.dispatcher && links.hidesDispatcher(toolIdentity(call.runId, call.toolCallId))) return@forEach
+    if (call.dispatcher) {
+      val dispatcher = toolIdentity(call.runId, call.toolCallId)
+      if (links.hidesDispatcher(dispatcher)) {
+        if (!call.isComplete && call.showsProgress && !toolLinks.hasDispatcherOutcome(dispatcher)) {
+          pendingDispatchers[call.presentationKey()] = call
+        }
+        return@forEach
+      }
+    }
     val original = call.historyScope()
     val recorded = call.runId?.let(toolScopesByRun::get) ?: original
     val canClaim = if (original == toolScope) !parallelToolRuns else call.ownerlessReceiptScope == original
@@ -227,12 +238,17 @@ internal fun PreparedChatHistory.projectToolActivity(
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
     var liveIndex = 0
+    var liveTools = group.liveTools
     val ordered =
       group.tools.map { entry ->
         val row = if (entry.identity in group.liveTools) byStart[liveIndex++] else entry
         val call = group.liveTools[row.identity]
         val owner = links.expansionOwner(if (call == null) row.identity else toolIdentity(call.runId, call.toolCallId))
-        if (owner == null) row else row.copy(expansionOwner = owner, activity = links.withVisibleCommand(row, live))
+        if (owner == null) return@map row
+        if (call?.isComplete == true || row.savedResult != null) {
+          pendingDispatchers[owner]?.let { liveTools = liveTools + (owner to it) }
+        }
+        row.copy(expansionOwner = owner, activity = links.withVisibleCommand(row, live))
       }
     val priorDisclosure =
       if (group.disclosureKey == "root" && live.isNotEmpty()) {
@@ -246,7 +262,7 @@ internal fun PreparedChatHistory.projectToolActivity(
       } else {
         null
       }
-    group.copy(tools = ordered, disclosureKey = priorDisclosure ?: group.disclosureKey)
+    group.copy(tools = ordered, liveTools = liveTools, disclosureKey = priorDisclosure ?: group.disclosureKey)
   }
   val emitted = mutableSetOf<String>()
   val hiddenGroupsByScope = groups.entries.filter { it.key !in visibleScopes }.groupBy { it.value.toolScope }

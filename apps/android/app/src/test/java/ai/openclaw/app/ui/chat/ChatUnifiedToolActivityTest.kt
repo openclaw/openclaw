@@ -240,6 +240,32 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
+  @Test fun completedChildKeepsItsPendingDispatcherInTheDisclosureUntilSettlement() {
+    val parent = second.copy(toolCallId = "dispatch", name = "dispatch_action", dispatcher = true)
+    val child = second.copy(parentToolCallId = "dispatch", result = "Report ready", isComplete = true)
+
+    fun group(
+      call: ChatPendingToolCall,
+      history: List<ChatMessage> = emptyList(),
+    ): ChatTimelineItem.ToolActivity {
+      val frame = timeline(listOf(user) + history, listOf(call, child))
+      val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      val row = group.tools.single()
+      assertEquals("Report ready", row.activity.result)
+      assertTrue(group.liveTools.getValue(row.identity).isComplete)
+      return group
+    }
+    val pending = group(parent)
+    assertEquals(parent, pending.liveTools[parent.presentationKey()])
+    val finished = group(parent.copy(isComplete = true))
+    assertFalse(finished.liveTools.values.any { !it.isComplete })
+    assertEquals(pending.rowKey(pending.tools.single()), finished.rowKey(finished.tools.single()))
+    val receipt = ChatToolActivity("dispatch", "exec", null, "Report ready", false, dispatcher = true)
+    val saved = result("dispatch").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = receipt)))
+    val reconciled = group(parent, listOf(saved))
+    assertFalse(reconciled.liveTools.values.any { !it.isComplete })
+  }
+
   @Test fun linkedDispatcherRetainsItsOwnPreparedOutcomeBesideTheChild() {
     val wrapper = ChatToolActivity("dispatch", "exec", null, null, false, dispatcher = true)
     val child = ChatToolActivity("exec", "exec", null, "3 lines", false, parentToolCallId = "dispatch")
