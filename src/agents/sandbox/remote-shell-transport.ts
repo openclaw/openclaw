@@ -193,7 +193,7 @@ async function uploadDirectoryToRemoteCommand(
   const remoteCommand = buildRemoteCommand([
     "/bin/sh",
     "-c",
-    `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1" && cat >/dev/null`,
+    `previous_umask=$(umask)\numask 077\n${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\numask "$previous_umask"\ntar -xf - -C "$1" && cat >/dev/null`,
     "openclaw-sandbox-upload",
     params.remoteDir,
     params.remoteRootDir ?? params.remoteDir,

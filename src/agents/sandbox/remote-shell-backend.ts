@@ -14,6 +14,7 @@ import {
 } from "./remote-fs-bridge.js";
 import {
   ADMIT_REMOTE_WORKSPACE_ROOT,
+  PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
 } from "./remote-shell-bootstrap-python.js";
@@ -252,17 +253,7 @@ class RemoteShellSandboxBackendImpl {
       stagingRoot = undefined;
     } finally {
       if (stagingRoot) {
-        await session
-          .runCommand({
-            remoteCommand: buildRemoteCommand([
-              "python3",
-              "-c",
-              CLEANUP_REMOTE_WORKSPACE_STAGE,
-              stagingRoot,
-            ]),
-            allowFailure: true,
-          })
-          .catch(() => undefined);
+        await this.cleanupRemoteStage(session, stagingRoot);
       }
       await session.dispose();
     }
@@ -345,41 +336,70 @@ class RemoteShellSandboxBackendImpl {
       ]),
       signal,
       task: async () => {
-        await this.clearRemoteDirectory(session, remoteSkillsWorkspaceDir, signal);
         const hasSkills = await isExistingDirectory(skillsWorkspaceDir);
         signal?.throwIfAborted();
-        if (!hasSkills) {
-          return;
-        }
         this.params.createParams.assertRuntimeCurrent?.();
-        await session.uploadDirectory({
-          localDir: skillsWorkspaceDir,
-          remoteDir: remoteSkillsWorkspaceDir,
-          remoteRootDir: runtimeRootDir,
+        const stagingDir = path.posix.join(
+          runtimeRootDir,
+          ".sandbox-skills",
+          `upload-${randomUUID()}`,
+        );
+        if (hasSkills) {
+          try {
+            await session.uploadDirectory({
+              localDir: skillsWorkspaceDir,
+              remoteDir: stagingDir,
+              remoteRootDir: runtimeRootDir,
+              signal,
+            });
+          } catch (error) {
+            await this.cleanupRemoteStage(session, stagingDir);
+            throw error;
+          }
+        }
+        signal?.throwIfAborted();
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.runCommand({
+          remoteCommand: buildRemoteCommand([
+            "/bin/sh",
+            "-c",
+            [
+              ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
+              ...(hasSkills
+                ? ['[ -d "$3" ] || { echo "uploaded skills are missing: $3" >&2; exit 1; }']
+                : []),
+              'set -- "$3" "$2" "$1" "$4"',
+              "umask 077",
+              ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
+              'exec python3 -c "$4" "$1" "$3"',
+            ].join("\n"),
+            "openclaw-sandbox-skills-publish",
+            remoteSkillsWorkspaceDir,
+            runtimeRootDir,
+            stagingDir,
+            PUBLISH_REMOTE_SKILLS,
+          ]),
           signal,
         });
       },
     });
   }
 
-  private async clearRemoteDirectory(
+  private async cleanupRemoteStage(
     session: RemoteShellSandboxSession,
-    remoteDir: string,
-    signal?: AbortSignal,
+    stagingRoot: string,
   ): Promise<void> {
-    signal?.throwIfAborted();
-    this.params.createParams.assertRuntimeCurrent?.();
-    await session.runCommand({
-      remoteCommand: buildRemoteCommand([
-        "/bin/sh",
-        "-c",
-        `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
-        "openclaw-sandbox-clear",
-        remoteDir,
-        this.params.runtimePaths.runtimeRootDir,
-      ]),
-      signal,
-    });
+    await session
+      .runCommand({
+        remoteCommand: buildRemoteCommand([
+          "python3",
+          "-c",
+          CLEANUP_REMOTE_WORKSPACE_STAGE,
+          stagingRoot,
+        ]),
+        allowFailure: true,
+      })
+      .catch(() => undefined);
   }
 
   async runRemoteShellScript(
