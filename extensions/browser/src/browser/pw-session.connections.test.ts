@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import type { Browser, BrowserContext, Page } from "playwright-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeTargetBrowser as makeBrowser } from "./pw-session.browser.test-support.js";
 import {
   makeEmptyBrowser,
@@ -166,6 +167,44 @@ describe("pw-session connection scoping", () => {
       expect(release).toHaveBeenCalledOnce();
     }
   });
+
+  it.skipIf(process.platform === "win32").each([
+    ["uppercase wildcard only", "*", undefined],
+    ["uppercase wildcard with empty lowercase", "*", ""],
+  ] as const)(
+    "preserves ambient NO_PROXY while attaching over loopback CDP (%s)",
+    async (_label, upper, lower) => {
+      const env = captureEnv(["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "no_proxy"]);
+      onTestFinished(() => env.restore());
+      delete process.env.HTTP_PROXY;
+      delete process.env.NO_PROXY;
+      delete process.env.no_proxy;
+      process.env.HTTPS_PROXY = "http://127.0.0.1:8080";
+      process.env.NO_PROXY = upper;
+      if (lower !== undefined) {
+        process.env.no_proxy = lower;
+      }
+      const browser = makeBrowser("A", "https://example.com");
+      const endpoint = "ws://127.0.0.1:9222/devtools/browser/original";
+      const release = vi.fn();
+      registerManagedProxyBrowserCdpBypassMock.mockReturnValueOnce(release);
+      getChromeWebSocketUrlSpy.mockResolvedValue({ url: endpoint });
+      let observedDuringConnect: [string | undefined, string | undefined] | undefined;
+      connectOverCdpSpy.mockImplementationOnce(async () => {
+        observedDuringConnect = [process.env.NO_PROXY, process.env.no_proxy];
+        return browser.browser;
+      });
+
+      await expect(listPagesViaPlaywright({ cdpPolicy: {}, cdpUrl: endpoint })).resolves.toEqual([
+        expect.objectContaining({ targetId: "A" }),
+      ]);
+
+      expect(observedDuringConnect).toEqual([upper, lower]);
+      expect([process.env.NO_PROXY, process.env.no_proxy]).toEqual([upper, lower]);
+      expect(registerManagedProxyBrowserCdpBypassMock).toHaveBeenCalledWith(endpoint);
+      expect(release).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps URL credentials out of Playwright and escaped connection errors", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -6,7 +6,7 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import { cdpNetworkLogs } from "./cdp-network-log.js";
-import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
+import { withManagedProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import {
   assertCdpEndpointAllowed,
   getHeadersWithAuth,
@@ -409,14 +409,12 @@ export async function connectBrowser(
           const headers = getHeadersWithAuth(target);
           const connectionUrl = stripCdpUrlCredentials(target);
           return await withManagedProxyForCdpUrl(connectionUrl, () =>
-            withNoProxyForCdpUrl(connectionUrl, async () => {
-              return await connectOverCdpTransport(connectionUrl, {
-                timeout,
-                headers,
-                lookup,
-                ...(engine ? { engine } : {}),
-                noDefaults: isExtensionRelayCdpUrl(normalized),
-              });
+            connectOverCdpTransport(connectionUrl, {
+              timeout,
+              headers,
+              lookup,
+              ...(engine ? { engine } : {}),
+              noDefaults: isExtensionRelayCdpUrl(normalized),
             }),
           );
         };

@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
+import { captureEnv } from "openclaw/plugin-sdk/test-env";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { fetchCdpChecked, fetchJson, fetchOk } from "./cdp.helpers.js";
@@ -107,3 +108,85 @@ it("preserves authenticated CDP JSON responses with tuple headers", async () => 
     Browser: "OpenClaw transport fixture",
   });
 });
+
+const ambientProxyKeys = [
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "all_proxy",
+  "NO_PROXY",
+  "no_proxy",
+] as const;
+
+async function expectDirectCdpFetchWithoutEnvMutation(
+  upper: string | undefined,
+  lower: string | undefined,
+) {
+  const env = captureEnv([...ambientProxyKeys]);
+  onTestFinished(() => env.restore());
+  let proxyHits = 0;
+  const proxy = createServer((_req, res) => {
+    proxyHits += 1;
+    res.writeHead(502).end("unexpected-proxy");
+  });
+  const proxyPort = await listenOnLoopback(proxy);
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        proxy.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  let observedInFlight: [string | undefined, string | undefined] | undefined;
+  const cdp = createServer((_req, res) => {
+    observedInFlight = [process.env.NO_PROXY, process.env.no_proxy];
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ Browser: "direct-cdp" }));
+  });
+  const cdpPort = await listenOnLoopback(cdp);
+  onTestFinished(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        cdp.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  for (const key of ambientProxyKeys) {
+    delete process.env[key];
+  }
+  process.env.HTTP_PROXY = `http://127.0.0.1:${proxyPort}`;
+  process.env.HTTPS_PROXY = `http://127.0.0.1:${proxyPort}`;
+  if (upper !== undefined) {
+    process.env.NO_PROXY = upper;
+  }
+  if (lower !== undefined) {
+    process.env.no_proxy = lower;
+  }
+  await expect(fetchJson(`http://127.0.0.1:${cdpPort}/json/version`, 1_000)).resolves.toEqual({
+    Browser: "direct-cdp",
+  });
+  expect(proxyHits).toBe(0);
+  expect(observedInFlight).toEqual([upper, lower]);
+  expect([process.env.NO_PROXY, process.env.no_proxy]).toEqual([upper, lower]);
+}
+
+it.each([
+  ["unset", undefined, undefined],
+  ["wildcard on both casings", "*", "*"],
+] as const)(
+  "connects directly to loopback CDP without mutating ambient NO_PROXY (%s)",
+  async (_label, upper, lower) => {
+    await expectDirectCdpFetchWithoutEnvMutation(upper, lower);
+  },
+);
+
+it.skipIf(process.platform === "win32").each([
+  ["uppercase wildcard only", "*", undefined],
+  ["uppercase wildcard with empty lowercase", "*", ""],
+  ["lowercase wildcard with empty uppercase", "", "*"],
+] as const)(
+  "preserves distinct-casing ambient NO_PROXY during loopback CDP HTTP discovery (%s)",
+  async (_label, upper, lower) => {
+    await expectDirectCdpFetchWithoutEnvMutation(upper, lower);
+  },
+);

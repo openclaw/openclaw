@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/security-runtime";
 import { fetchWithSsrFGuard, isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { getHeadersWithAuth, stripCdpUrlCredentials } from "./cdp-auth.js";
-import { withManagedProxyForCdpUrl, withNoProxyForCdpUrl } from "./cdp-proxy-bypass.js";
+import { withManagedProxyForCdpUrl } from "./cdp-proxy-bypass.js";
 import { CDP_HTTP_REQUEST_TIMEOUT_MS } from "./cdp-timeouts.js";
 import { withCdpSocket } from "./cdp-websocket.js";
 import type { BrowserTabOwnership } from "./client.types.js";
@@ -453,24 +453,22 @@ export async function fetchCdpChecked(
         : requestHeaders,
     );
     const fetchUrl = stripCdpUrlCredentials(url);
-    const res = await withManagedProxyForCdpUrl(fetchUrl, () =>
-      withNoProxyForCdpUrl(fetchUrl, async () => {
-        const parsedUrl = new URL(fetchUrl);
-        const policy = isLoopbackHost(parsedUrl.hostname)
-          ? withExactHostnamePolicy(ssrfPolicy, parsedUrl.hostname)
-          : ssrfPolicy;
-        const guarded = await fetchWithSsrFGuard({
-          url: fetchUrl,
-          init: { ...init, headers },
-          signal,
-          policy,
-          auditContext: "browser-cdp",
-        });
-        guardedRelease = guarded.release;
-        response = guarded.response;
-        return response;
-      }),
-    );
+    const res = await withManagedProxyForCdpUrl(fetchUrl, async () => {
+      const parsedUrl = new URL(fetchUrl);
+      const policy = isLoopbackHost(parsedUrl.hostname)
+        ? withExactHostnamePolicy(ssrfPolicy, parsedUrl.hostname)
+        : ssrfPolicy;
+      const guarded = await fetchWithSsrFGuard({
+        url: fetchUrl,
+        init: { ...init, headers },
+        signal,
+        policy,
+        auditContext: "browser-cdp",
+      });
+      guardedRelease = guarded.release;
+      response = guarded.response;
+      return response;
+    });
     if (!res.ok) {
       if (res.status === 429) {
         throw new Error(resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")));
