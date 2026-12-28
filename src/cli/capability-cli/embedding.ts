@@ -64,7 +64,7 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
-          provider: configuredMemory?.provider ?? explicitProvider ?? "auto",
+          provider: flagProvider ?? configuredMemory?.provider ?? explicitProvider ?? "auto",
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory

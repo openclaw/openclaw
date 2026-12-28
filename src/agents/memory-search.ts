@@ -448,10 +448,7 @@ export function resolveMemorySearchConfigForProvider(
   const defaults = cfg.memory?.search;
   const overrides = resolveAgentConfig(cfg, agentId)?.memory?.search;
   const memoryProvider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
-  if (
-    memoryProvider === "none" ||
-    !sameConfiguredProviderIdentity(memoryProvider, requested, cfg)
-  ) {
+  if (!sameConfiguredProviderIdentity(memoryProvider, requested, cfg)) {
     return null;
   }
   const defaultProvider = resolveMemorySearchProviderId(defaults?.provider);

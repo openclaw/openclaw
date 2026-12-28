@@ -229,8 +229,8 @@ Copilot. A custom OpenAI-compatible provider without a standalone default reuses
 the selected agent's memory model, route and dimensions only when
 `memory.search.provider` names that same provider. Otherwise pass
 `--model <provider>/<model>` explicitly. `--provider auto` resolves to OpenAI and
-keeps its standalone default unless `--model` is set. Text output shows only the
-first eight values; use `--json` for all of them.
+keeps its standalone default model (`text-embedding-3-small`) unless `--model` is
+set. Text output shows only the first eight values; use `--json` for all of them.
 
 ## JSON output
 

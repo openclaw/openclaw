@@ -1935,7 +1935,7 @@ describe("capability cli", () => {
     );
   });
 
-  it("dispatches the matched memory provider spelling for a qualified saved model", async () => {
+  it("keeps the explicit provider selection for a qualified saved model", async () => {
     vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
       provider: "Embedding",
       model: "Embedding/bge-m3",
@@ -1951,8 +1951,30 @@ describe("capability cli", () => {
       "--json",
     );
     expect(firstEmbeddingProviderCall()).toMatchObject({
-      provider: "Embedding",
+      provider: "embedding",
       model: "Embedding/bge-m3",
+      outputDimensionality: 4,
+    });
+  });
+
+  it("keeps the explicit core provider id for a case-variant saved memory provider", async () => {
+    vi.mocked(mocks.resolveMemorySearchConfigForProvider, { partial: true }).mockReturnValueOnce({
+      provider: "OpenAI-Compatible",
+      model: "OpenAI-Compatible/bge-m3",
+      outputDimensionality: 4,
+    });
+    await runCapability(
+      "embedding",
+      "create",
+      "--provider",
+      "openai-compatible",
+      "--text",
+      "hello",
+      "--json",
+    );
+    expect(firstEmbeddingProviderCall()).toMatchObject({
+      provider: "openai-compatible",
+      model: "OpenAI-Compatible/bge-m3",
       outputDimensionality: 4,
     });
   });

@@ -83,7 +83,11 @@ function normalizeBaseUrl(value: string | undefined): string {
   return baseUrl.replace(/\/+$/u, "");
 }
 
-function normalizeModel(value: string | undefined, providerId: string | undefined): string {
+function normalizeModel(
+  value: string | undefined,
+  providerId: string | undefined,
+  configuredProviderId?: string,
+): string {
   const model = value?.trim();
   if (!model) {
     throw new Error(
@@ -94,6 +98,8 @@ function normalizeModel(value: string | undefined, providerId: string | undefine
     [
       providerId?.trim(),
       normalizeProviderId(providerId ?? ""),
+      configuredProviderId?.trim(),
+      normalizeProviderId(configuredProviderId ?? ""),
       OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
     ]
       .filter((prefix): prefix is string => Boolean(prefix))
@@ -450,13 +456,16 @@ async function createOpenAICompatibleEmbeddingClient(
   const providerBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
   const baseUrl = normalizeBaseUrl(remoteBaseUrl ?? providerBaseUrl);
   const {
-    embeddingProviderOwnsDestination,
+    resolveEmbeddingDestinationKey,
     resolveEmbeddingEndpointUrl,
     resolveEmbeddingProviderSsrFPolicy,
   } = await import("../plugin-sdk/memory-core-host-engine-embeddings.js");
+  const selectedDestination = resolveEmbeddingDestinationKey(baseUrl);
   const providerOwnsDestination =
-    providerBaseUrl !== undefined && embeddingProviderOwnsDestination({ baseUrl, providerBaseUrl });
-  const model = normalizeModel(options.model, options.provider);
+    providerBaseUrl !== undefined &&
+    selectedDestination !== undefined &&
+    selectedDestination === resolveEmbeddingDestinationKey(providerBaseUrl);
+  const model = normalizeModel(options.model, options.provider, resolvedProvider?.providerId);
   const inputType = normalizeOptionalString(options.inputType);
   const queryInputType = normalizeOptionalString(options.queryInputType);
   const documentInputType = normalizeOptionalString(options.documentInputType);
