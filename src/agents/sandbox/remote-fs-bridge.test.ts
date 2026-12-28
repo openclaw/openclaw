@@ -226,7 +226,7 @@ describe.runIf(process.platform !== "win32")("remote helper failures", () => {
     });
   });
 
-  it("keeps the end of oversized transport errors", async () => {
+  it("bounds oversized errors while keeping both ends", async () => {
     const { workspaceDir, runtime, put } = await createFixture();
     await put("note.txt", "content");
     const bridge = createWorkspaceBridge(workspaceDir, {
@@ -235,7 +235,7 @@ describe.runIf(process.platform !== "win32")("remote helper failures", () => {
         return command.args?.[0] === "read"
           ? {
               stdout: Buffer.alloc(0),
-              stderr: Buffer.from(`${"x".repeat(5_000)}\nconnection lost\n`),
+              stderr: Buffer.from(`first reason\n${"x".repeat(5_000)}\nconnection lost\n`),
               code: 255,
             }
           : runtime.runRemoteShellScript(command);
@@ -244,8 +244,11 @@ describe.runIf(process.platform !== "win32")("remote helper failures", () => {
     const error = await bridge
       .readFile({ filePath: "note.txt" })
       .catch((caught: unknown) => caught);
-    expect(String(error)).toMatch(/^Error: Sandbox read failed \(255\): x+\nconnection lost$/);
-    expect(String(error).length).toBeLessThan(2_100);
+    const prefix = "Error: Sandbox read failed (255): ";
+    const message = String(error);
+    expect(message.startsWith(`${prefix}first reason\n`)).toBe(true);
+    expect(message.endsWith("\nconnection lost")).toBe(true);
+    expect(message.slice(prefix.length)).toHaveLength(2_000);
   });
 
   it("reports a failed mutation without the helper traceback", async () => {

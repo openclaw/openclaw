@@ -69,10 +69,17 @@ export const SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL = buildHelperPythonShellLi
   "",
 );
 
-const SANDBOX_HELPER_STDERR_MAX_CHARS = 2_000;
+const SANDBOX_HELPER_STDERR_HEAD_CHARS = 500;
+const SANDBOX_HELPER_STDERR_TAIL_CHARS = 1_495;
 
 export function formatSandboxHelperStderr(stderr: Buffer): string {
-  return sliceUtf16Safe(stderr.toString("utf8").trim(), -SANDBOX_HELPER_STDERR_MAX_CHARS);
+  const message = stderr.toString("utf8").trim();
+  if (message.length <= 2_000) {
+    return message;
+  }
+  const head = sliceUtf16Safe(message, 0, SANDBOX_HELPER_STDERR_HEAD_CHARS);
+  const tail = sliceUtf16Safe(message, -SANDBOX_HELPER_STDERR_TAIL_CHARS);
+  return `${head}\n...\n${tail}`;
 }
 
 export type PinnedSandboxOperation =
