@@ -8,6 +8,7 @@ import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/ov
 import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
 import {
   apiErrorInfo,
+  namesRejectedField,
   readDiagnostic,
   readProviderFailure,
   type ProxyDiagnostic,
@@ -294,35 +295,39 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   const serverStatus = status && status.code >= 500 && status.code < 600 ? status : undefined;
   const prose = info ? (info.proxy ?? info).message : (serverStatus?.rest ?? text);
   const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;
-  const rejection = prose ? REJECTED_LABEL.exec(prose.trimStart()) : null;
+  const reason = failoverReasonFromClassification(match);
   if (
     (!status && typeof raw === "string") ||
     info?.proxy ||
-    (match && !serverStatus) ||
     (typeof raw !== "string" && (hasUnreadableLabel(raw.code) || hasUnreadableLabel(raw.type)))
   ) {
-    return failoverReasonFromClassification(match);
+    return reason;
   }
   const code = classifyFailoverReasonFromCode(info?.code);
-  const label = code ?? classifyCoreFailoverReasonFromErrorType(info?.type, false);
-  const reason = failoverReasonFromClassification(match);
-  // A generic type on an independent error cannot erase an explicit outage.
-  // A parameter code still identifies a rejection.
-  if (!code && label === "format" && isServerFailure(reason)) {
-    return reason;
+  const type = classifyCoreFailoverReasonFromErrorType(info?.type, false);
+  if (code || isServerFailure(type)) {
+    return code ?? type;
   }
-  if (label || !status) {
-    return label ?? reason;
+  if (!serverStatus) {
+    return reason ?? type;
   }
-  if (reason === "format" || rejection?.[0].trimEnd().endsWith(":")) {
-    return reason;
+  // Keep the independent HTTP status unless its own diagnostic confirms a
+  // rejection. Generic labels and incidental wording can also describe outages.
+  const label = prose && REJECTED_LABEL.exec(prose)?.[0];
+  const field = typeof raw === "string" ? info?.param : raw.hasParam;
+  if (
+    reason === "format" ||
+    (label && namesRejectedField(label)) ||
+    (type === "format" && (!prose || field))
+  ) {
+    return reason ?? type;
   }
   return failoverReasonFromClassification(
     classifyFailoverClassificationFromHttpStatus(
-      status.code,
+      serverStatus.code,
       prose,
       match,
-      status.code,
+      serverStatus.code,
       provider,
     ) ?? match,
   );

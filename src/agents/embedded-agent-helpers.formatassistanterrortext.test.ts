@@ -1077,6 +1077,32 @@ describe("formatAssistantErrorText", () => {
       "server_error",
     ],
     [{}, {}, { detail: "HTTP 503: Authentication service maintenance" }, "server_error"],
+    [{}, { detail: "HTTP 503: Invalid request: dependency unavailable" }, {}, "server_error"],
+    [
+      {},
+      { detail: { status: 503, type: "invalid_request_error", message: "Dependency incident." } },
+      {},
+      "server_error",
+    ],
+    [
+      {},
+      {
+        detail: {
+          status: 503,
+          type: "invalid_request_error",
+          param: "mode",
+          message: "Request rejected",
+        },
+      },
+      {},
+      "format",
+    ],
+    [
+      {},
+      { detail: { type: "overloaded_error", message: "Authentication service maintenance" } },
+      {},
+      "overloaded",
+    ],
     [{}, { detail: 'HTTP 504: {"error":"Too many requests"}' }, {}, "server_error"],
     [
       {},

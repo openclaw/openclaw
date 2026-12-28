@@ -13,7 +13,7 @@ const QUOTED_VALUE = /(?<quote>["'`])(?:\\.|(?!\\|\k<quote>).)*\k<quote>(?=$|[\s
 const QUOTED_INPUT = new RegExp("(" + REJECTED_LABEL.source + ")" + QUOTED_VALUE.source, "giu");
 const OFFER = /^\s*[.,;]?\s*supported values(?: are)?:/iu;
 
-function namesRejectedField(label: string) {
+export function namesRejectedField(label: string) {
   return /\sfor\s/iu.test(label) && /:[ \t]*$/u.test(label);
 }
 
@@ -249,6 +249,7 @@ function boundedDetail(text: string, filter: boolean) {
 
 export type ProxyDiagnostic = {
   status?: number;
+  hasParam?: boolean;
   message?: string;
   code?: string;
   type?: string;
@@ -330,6 +331,9 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
           candidates.add(
             Object.freeze({
               status,
+              ...((readStringField(error, "param") ?? readStringField(record, "param")) && {
+                hasParam: true,
+              }),
               message: message && boundedDetail(message, true),
               code: code && truncateUtf16Safe(code, 256),
               type: type && truncateUtf16Safe(type, 256),
