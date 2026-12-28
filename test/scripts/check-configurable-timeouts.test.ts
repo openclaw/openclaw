@@ -4098,3 +4098,110 @@ it("distinguishes an observed request promise from a discarded timeout notificat
   expect.soft(findings).toEqual(expected(true));
   expect(warnings).toEqual(expected(false));
 });
+
+it("keeps a cancellation timer advisory only when its own finally clears it before suspension", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const start = (clock = "setTimeout") => `${clock}(() => gate.abort(), 5000)`;
+  const arm = `if (enabled) handle = ${start()};`;
+  const clear = "clearTimeout(handle);";
+  const protect = (setup: string, cleanup = clear) => `try { ${setup} } finally { ${cleanup} }`;
+  const cases = [
+    ["conditional-install", protect(arm + " prepare();"), false],
+    ["adjacent-install", arm + " " + protect("prepare();"), false],
+    [
+      "conditional-value",
+      `const timer = enabled ? ${start()} : undefined; ` +
+        protect("prepare();", "clearTimeout(timer);"),
+      false,
+    ],
+    ["try-return", protect(arm + " if (done) return work(); throw error;"), false],
+    [
+      "catch-throw",
+      `try { ${arm} work(); } catch (error) { throw error; } finally { ${clear} }`,
+      false,
+    ],
+    ["await-after-clear", protect(arm, clear + " await work();"), false],
+    ["await-before-arm", protect("await ready(); " + arm), false],
+    [
+      "qualified",
+      protect(
+        `if (enabled) handle = ${start("window.setTimeout")};`,
+        "window.clearTimeout(handle);",
+      ),
+      false,
+      "window.setTimeout",
+    ],
+    [
+      "node-alias",
+      protect(
+        `if (enabled) handle = ${start("schedule")};`,
+        "const saved = handle; cancel(saved);",
+      ),
+      false,
+      "schedule",
+    ],
+    [
+      "safe-alias",
+      protect(`if (enabled) handle = ${start("safe")};`, "globalThis.clearTimeout(handle);"),
+      false,
+      "safe",
+    ],
+    [
+      "clear-alias",
+      "const stop = globalThis.clearTimeout; " + protect(arm, "stop(handle);"),
+      false,
+    ],
+    ["await-in-try", protect(arm + " await work();"), true],
+    [
+      "await-in-catch",
+      `try { ${arm} work(); } catch (error) { await recover(error); } finally { ${clear} }`,
+      true,
+    ],
+    ["await-in-finally", protect(arm, "await work(); " + clear), true],
+    ["yield-in-try", protect(arm + " yield work();"), true],
+    ["async-dispose", protect("await using resource = open(); " + arm), true],
+    ["conditional-clear", protect(arm, "if (done) " + clear), true],
+    ["unrelated-handle", protect(arm, "clearTimeout(other);"), true],
+    ["shadowed-handle", protect(arm, "const handle = other; " + clear), true],
+    ["overwritten-handle", protect(arm + " handle = other;"), true],
+    ["stale-copy", "const saved = handle; " + protect(arm, "clearTimeout(saved);"), true],
+    ["wrong-api", protect(arm, "other.clearTimeout(handle);"), true],
+    ["shadowed-clear", "const clearTimeout = record; " + protect(arm), true],
+    ["destructured-overwrite", protect(arm + " [handle] = [other];"), true],
+    [
+      "closure-overwrite",
+      "const replace = () => { handle = other; }; " + protect(arm + " replace();"),
+      true,
+    ],
+    ["skipped-finally", arm + " if (done) return; " + protect("work();"), true],
+    ["cleanup-return", protect(arm, "if (done) return; " + clear), true],
+    ["cleanup-throw", protect(arm, "if (done) throw error; " + clear), true],
+    ["fallible-prefix", protect(arm, "notify(); " + clear), true],
+    ["deferred-clear", protect(arm, "queueMicrotask(() => clearTimeout(handle));"), true],
+    ["deferred-arm", protect("queueMicrotask(() => { " + arm + " });"), true],
+    ["repeated-arm", protect(`while (more()) { ${arm} }`), true],
+  ] as const;
+  const expected: [string[], string[]] = [[], []];
+  for (const [name, body, blocks, clock = "setTimeout"] of cases) {
+    const file = `src/${name}.ts`;
+    write(
+      file,
+      [
+        'import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";',
+        'import { setSafeTimeout as safe } from "./utils/timer-delay.js";',
+        `async function${name === "yield-in-try" ? "*" : ""} setup(enabled, done, other) {`,
+        "  const gate = new AbortController(); let handle;",
+        body,
+        "}",
+      ].join("\n"),
+    );
+    expected[blocks ? 0 : 1].push(`${file}:5 fixed ${clock}: 5000`);
+  }
+  const advisories: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    advisories.push(message),
+  );
+  expect.soft(findings.toSorted()).toEqual(expected[0].toSorted());
+  expect(advisories.toSorted()).toEqual(expected[1].toSorted());
+});

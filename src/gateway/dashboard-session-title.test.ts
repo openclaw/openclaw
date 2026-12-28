@@ -92,6 +92,9 @@ function mockSessionUpdate(
     await beforeCommit?.();
     options.assertCommitAllowed?.();
     options.workerGuard?.source?.();
+    if (patch) {
+      options.workerGuard?.assertMutationAllowed?.();
+    }
     const result = patch ? { ...current, ...patch } : current;
     mocks.load.mockReturnValue(result);
     return result;
@@ -965,6 +968,88 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it.each(["cold import", "late result", "late rejection"] as const)(
+    "settles the pending title before an uncooperative %s finishes",
+    async (stage) => {
+      vi.useFakeTimers();
+      const started = createDeferredCore();
+      const late = createDeferredCore<string>();
+      if (stage === "cold import") {
+        vi.doMock("../auto-reply/reply/conversation-label-generator.js", async () => {
+          started.resolve();
+          await late.promise;
+          return { generateConversationLabelWithFallback: mocks.generate };
+        });
+      } else {
+        mocks.generate.mockImplementationOnce(() => {
+          started.resolve();
+          return late.promise;
+        });
+      }
+      const params = { ...titleParams(), cfg: { ...cfg, timeouts: { "session-title": 1_000 } } };
+      const fallback = vi.fn();
+      const settled = vi.fn();
+      const naming = maybeGenerateDashboardSessionTitle({
+        ...params,
+        retryAfter: Promise.resolve(),
+        onFallback: fallback,
+      }).then(settled);
+      try {
+        await awaitGateBeforeSettlement(started.promise, naming, "title did not enter generation");
+        await vi.advanceTimersByTimeAsync(999);
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
+        expectCalls(0, settled, mocks.patch);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(false);
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        expect(mocks.load()).toEqual({ ...baseEntry, titleFallbackReady: true });
+        await vi.advanceTimersByTimeAsync(250);
+      } finally {
+        if (stage === "late rejection") {
+          late.reject(new Error("late model failure"));
+        } else {
+          late.resolve("Too late");
+        }
+        await naming;
+        await nextTurn();
+        if (stage === "cold import") {
+          vi.doMock("../auto-reply/reply/conversation-label-generator.js", () => ({
+            generateConversationLabelWithFallback: mocks.generate,
+          }));
+        }
+      }
+      expectCalls(stage === "cold import" ? 0 : 1, mocks.generate);
+      expectCalls(1, mocks.patch, fallback);
+      expect(mocks.load()).toEqual({ ...baseEntry, titleFallbackReady: true });
+    },
+  );
+
+  it.each(["unknown receipt", "after commit"] as const)(
+    "does not turn a late %s error into a fallback write",
+    async (stage) => {
+      vi.useFakeTimers();
+      const failure = new Error(stage);
+      const patch = mocks.patch.getMockImplementation()!;
+      mocks.patch.mockImplementationOnce(async (...args) => {
+        if (stage === "after commit") {
+          await patch(...args);
+        }
+        vi.advanceTimersByTime(1_010);
+        throw failure;
+      });
+      await expect(
+        maybeGenerateDashboardSessionTitle({
+          ...titleParams(),
+          cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        }),
+      ).rejects.toBe(failure);
+      expectCalls(1, mocks.generate, mocks.patch);
+      expect(mocks.load()).toEqual(
+        stage === "after commit" ? { ...baseEntry, displayName: "Release Planning" } : baseEntry,
+      );
+    },
+  );
+
   it.each([
     ["Release Planning", undefined],
     [null, undefined],
@@ -1264,7 +1349,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     ["fallback", 500, 5_500],
     ["background owner", 60_000, 65_000],
   ] as const)(
-    "persists a late title after the worktree caller stops waiting (%s, configured %s)",
+    "keeps the worktree read independent of the title owner (%s, configured %s)",
     async (outcome, configured, waitMs) => {
       vi.useFakeTimers();
       const naming = pendingLabel();
@@ -1276,9 +1361,12 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const accepted = createDeferredCore();
       const commit = createDeferredCore();
       if (backgroundFirst) {
-        mockSessionUpdate(baseEntry, () => {
+        const save = mocks.patch.getMockImplementation()!;
+        mocks.patch.mockImplementationOnce(async (...args) => {
+          const result = await save(...args);
           accepted.resolve();
-          return commit.promise;
+          await commit.promise;
+          return result;
         });
       }
       const original = backgroundFirst ? maybeGenerateDashboardSessionTitle(params) : undefined;
@@ -1296,9 +1384,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       await vi.advanceTimersByTimeAsync(waitMs - 1);
       expect(onError).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
-      await expect(worktree).resolves.toBeUndefined();
-      expect(onError).toHaveBeenCalledOnce();
-      expect(mocks.patch).toHaveBeenCalledTimes(backgroundFirst ? 1 : 0);
+      const worktreeTitle = await worktree;
+      const errorsAtRead = onError.mock.calls.length;
+      const patchesAtRead = mocks.patch.mock.calls.length;
       if (backgroundFirst) {
         commit.resolve();
       } else if (outcome !== "fallback") {
@@ -1308,6 +1396,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }
       await expect(background).resolves.toBe(backgroundFirst);
       await vi.advanceTimersByTimeAsync(0);
+      expect(worktreeTitle).toBe(backgroundFirst ? "Release Planning" : undefined);
+      expect(errorsAtRead).toBe(outcome === "fallback" ? 0 : 1);
+      expect(patchesAtRead).toBe(outcome === "generated" ? 0 : 1);
 
       expect(mocks.load().displayName).toBe(
         outcome !== "fallback" ? "Release Planning" : undefined,

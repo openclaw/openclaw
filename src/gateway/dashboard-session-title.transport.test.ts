@@ -1,14 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
+import { isCrustaceanSlug } from "../agents/session-slug.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import * as sqliteAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import * as clientVoice from "../talk/client-voice-session.js";
 import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runtime.test-support.js";
@@ -579,6 +582,79 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       }
     });
   });
+
+  it.each([
+    ["dashboard:late-writer", 1_010, "excerpt"],
+    ["ios-late-writer", 1_010, "slug"],
+    ["dashboard:late-receipt", 999, "model"],
+  ] as const)(
+    "prepares %s at 999 ms and admits at %i ms: %s",
+    async (suffix, admitAt, expected) => {
+      await withTitleProvider(
+        () => {
+          vi.advanceTimersByTime(999);
+          return "Invoice follow-up";
+        },
+        async ({ cfg, storePath, requests }) => {
+          const scope = { agentId: "main", sessionKey: `agent:main:${suffix}`, storePath };
+          const entry = { sessionId: "invoice", updatedAt: 1 };
+          await replaceSessionEntry(scope, entry);
+          vi.useFakeTimers({ toFake: ["performance"] });
+          const validations: number[] = [];
+          const commits: number[] = [];
+          const create = sqliteAdmission.createSqliteWorkerOperationAdmission;
+          using probe = vi.spyOn(sqliteAdmission, "createSqliteWorkerOperationAdmission");
+          probe.mockImplementation((admit, attachment, prepare) =>
+            create(
+              (request, grant) => {
+                const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+                if (isRecord(publication) && publication.kind === "session-entry-patch-validated") {
+                  if (!validations.length) {
+                    expect(performance.now()).toBe(999);
+                    vi.advanceTimersByTime(admitAt - 999);
+                  }
+                  validations.push(performance.now());
+                }
+                admit(request, grant);
+                if (isRecord(publication) && publication.kind === "session-entry-patch-validated") {
+                  vi.advanceTimersByTime(1_010 - performance.now());
+                }
+                if (isRecord(publication) && publication.kind === "session-entry-patch-committed") {
+                  commits.push(performance.now());
+                }
+              },
+              attachment,
+              prepare,
+            ),
+          );
+          try {
+            const result = await maybeGenerateDashboardSessionTitle({
+              ...scope,
+              cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+              sessionId: entry.sessionId,
+              userMessage: "Please review the invoice",
+            });
+            const saved = loadSessionEntry(scope);
+            expect(requests).toHaveLength(1);
+            expect(saved?.updatedAt).toBe(1);
+            expect(saved?.titleFallbackReady).toBe(expected === "excerpt" ? true : undefined);
+            if (expected === "slug") {
+              expect(isCrustaceanSlug(saved?.displayName ?? "")).toBe(true);
+            } else {
+              expect(saved?.displayName).toBe(
+                expected === "model" ? "Invoice follow-up" : undefined,
+              );
+            }
+            expect(result).toBe(expected !== "excerpt");
+            expect(validations).toEqual(expected === "model" ? [999] : [1_010, 1_010]);
+            expect(commits).toEqual([1_010]);
+          } finally {
+            vi.useRealTimers();
+          }
+        },
+      );
+    },
+  );
 
   it("persists usable titles through the dashboard owner", async () => {
     let raw = "";

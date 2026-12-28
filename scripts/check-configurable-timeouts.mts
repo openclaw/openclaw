@@ -1580,6 +1580,22 @@ function fixedTimeouts(
       return;
     }
     const object = resolveObjectInitializer(owner);
+    if (key === undefined || key === "clearTimeout" || key === "setTimeout") {
+      const { value: target, binding } = reference(owner);
+      const clock =
+        unboundName(target, "globalThis") ||
+        unboundName(target, "window") ||
+        unboundName(target, "global")
+          ? ""
+          : binding && /^(?:node:)?timers$/u.test(imports.get(binding)?.module ?? "")
+            ? "timers."
+            : undefined;
+      if (clock !== undefined) {
+        for (const member of key ? [key] : ["clearTimeout", "setTimeout"]) {
+          replacedGlobals.add(clock + member);
+        }
+      }
+    }
     if (key === undefined || key === "Promise" || key === "AbortController" || key === "Error") {
       const target = reference(owner).value;
       if (unboundName(target, "globalThis") || unboundName(target, "global")) {
@@ -2028,7 +2044,7 @@ function fixedTimeouts(
       }
     }
   }
-  function reference(expression: ts.Expression, preserveImport = true) {
+  function reference(expression: ts.Expression, preserveImport = true, initialized = false) {
     let value = unwrapExpression(expression);
     const seen = new Set<ts.Node>();
     while (ts.isIdentifier(value)) {
@@ -2039,6 +2055,12 @@ function fixedTimeouts(
       const binding = declarations?.length === 1 ? declarations[0]!.resolve() : undefined;
       if (!binding || seen.has(binding) || reassigned.has(binding)) {
         break;
+      }
+      if (initialized) {
+        const declaration = ts.isBindingElement(binding) ? binding.parent.parent : binding;
+        if (ts.isVariableDeclaration(declaration) && !initializedBefore(declaration, value)) {
+          break;
+        }
       }
       if (
         (preserveImport && imports.has(binding)) ||
@@ -2053,9 +2075,9 @@ function fixedTimeouts(
     }
     return { value };
   }
-  function importedMember(node: ts.Expression) {
+  function importedMember(node: ts.Expression, initialized = false) {
     const receiver = ts.isPropertyAccessExpression(node) ? node.expression : node;
-    const binding = ts.isIdentifier(receiver) && reference(receiver).binding;
+    const binding = ts.isIdentifier(receiver) && reference(receiver, true, initialized).binding;
     const origin = binding && imports.get(binding);
     if (
       !origin ||
@@ -2196,6 +2218,7 @@ function fixedTimeouts(
   }
   const listeners = new Map<ts.Expression, ts.CallExpression[]>();
   const controlPoints = new Map<ts.Node, ts.Node[]>();
+  const asyncDisposals = new Set<ts.Node>();
   const suspends = (node: ts.Node) =>
     ts.isAwaitExpression(node) ||
     ts.isYieldExpression(node) ||
@@ -2693,6 +2716,170 @@ function fixedTimeouts(
       uninterrupted(call, after)
     );
   }
+  function initializedBefore(declaration: ts.VariableDeclaration, read: ts.Expression) {
+    const scope = declaration.parent.parent.parent;
+    return (
+      (ts.isBlock(scope) || ts.isSourceFile(scope)) &&
+      declaration.end <= read.pos &&
+      scope.end >= read.end &&
+      functionOwner(declaration) === functionOwner(read)
+    );
+  }
+  function timerFinalizer(statement: ts.Statement) {
+    let adjacent = true;
+    let current = statement;
+    while (true) {
+      const parent = current.parent;
+      if (ts.isIfStatement(parent)) {
+        current = parent;
+        continue;
+      }
+      if (!ts.isBlock(parent) && !ts.isSourceFile(parent)) {
+        break;
+      }
+      if (adjacent) {
+        const next = parent.statements[parent.statements.indexOf(current) + 1];
+        if (next && ts.isTryStatement(next) && next.finallyBlock) {
+          return next.finallyBlock;
+        }
+        adjacent = parent.statements.length === 1;
+      }
+      if (ts.isSourceFile(parent)) {
+        break;
+      }
+      if (ts.isTryStatement(parent.parent) && parent.parent.tryBlock === parent) {
+        return parent.parent.finallyBlock;
+      }
+      current = parent;
+    }
+    return undefined;
+  }
+  function clearsTimer(expression: ts.Expression, timer: ts.CallExpression) {
+    const { value } = reference(expression, true, true);
+    const browserTimer =
+      ts.isPropertyAccessExpression(timer.expression) &&
+      unboundName(timer.expression.expression, "window");
+    if (importedMember(value, true) === "timers.clearTimeout") {
+      return !browserTimer && !replacedGlobal("timers.clearTimeout");
+    }
+    if (replacedGlobal("clearTimeout")) {
+      return false;
+    }
+    return (
+      (!browserTimer && unboundName(value, "clearTimeout")) ||
+      (ts.isPropertyAccessExpression(value) &&
+        value.name.text === "clearTimeout" &&
+        unboundName(value.expression, browserTimer ? "window" : "globalThis"))
+    );
+  }
+  function clearedDuringSetup(timer: ts.CallExpression, api: string) {
+    const branch = timer.parent;
+    const value = ts.isConditionalExpression(branch) && branch.condition !== timer ? branch : timer;
+    const write = value.parent;
+    const handle =
+      ts.isVariableDeclaration(write) && write.initializer === value
+        ? write.name
+        : ts.isBinaryExpression(write) &&
+            write.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            write.right === value &&
+            ts.isExpressionStatement(write.parent)
+          ? write.left
+          : undefined;
+    if (!handle || !ts.isIdentifier(handle)) {
+      return false;
+    }
+    const declaredAt = (name: ts.Identifier) =>
+      checker.getSymbolAtLocation(name)?.valueDeclaration?.resolve();
+    const symbol = checker.getSymbolAtLocation(handle);
+    const binding = symbol?.valueDeclaration?.resolve();
+    const owner = functionOwner(timer);
+    if (
+      !symbol ||
+      !binding ||
+      replacedGlobal(api === "timers.setTimeout" ? api : "setTimeout") ||
+      !ts.isVariableDeclaration(binding) ||
+      !ts.isVariableDeclarationList(binding.parent) ||
+      !ts.isVariableStatement(binding.parent.parent) ||
+      binding.parent.flags & ts.NodeFlags.Using ||
+      (binding !== write &&
+        (!(binding.parent.flags & ts.NodeFlags.Let) || !initializedBefore(binding, timer))) ||
+      (binding === write && binding.parent.declarations.length !== 1) ||
+      ("asteriskToken" in owner && owner.asteriskToken)
+    ) {
+      return false;
+    }
+    const statement = binding === write ? binding.parent.parent : write.parent;
+    const cleanup = ts.isStatement(statement) && timerFinalizer(statement);
+    if (
+      !cleanup ||
+      [...asyncDisposals].some(
+        (scope) =>
+          scope.end >= timer.end && scope.end <= cleanup.pos && functionOwner(scope) === owner,
+      ) ||
+      controlPoints
+        .get(owner)
+        ?.some((point) => suspends(point) && point.end >= timer.end && point.pos < cleanup.pos)
+    ) {
+      return false;
+    }
+    const handles = new Set<ts.Node>([binding]);
+    const reads = new Set<ts.Node>([binding.name, handle]);
+    function readsHandle(input?: ts.Expression) {
+      const arg = input && unwrapExpression(input);
+      const decl = arg && ts.isIdentifier(arg) && declaredAt(arg);
+      if (!arg || !decl || !handles.has(decl)) {
+        return false;
+      }
+      reads.add(arg);
+      return true;
+    }
+    for (const step of cleanup.statements) {
+      if (
+        ts.isVariableStatement(step) &&
+        step.declarationList.flags & ts.NodeFlags.Const &&
+        !(step.declarationList.flags & ts.NodeFlags.Using) &&
+        step.declarationList.declarations.every(
+          (decl) =>
+            ts.isIdentifier(decl.name) && readsHandle(decl.initializer) && handles.add(decl),
+        )
+      ) {
+        continue;
+      }
+      const call = ts.isExpressionStatement(step) && unwrapExpression(step.expression);
+      if (
+        !call ||
+        !ts.isCallExpression(call) ||
+        call.flags & ts.NodeFlags.OptionalChain ||
+        !clearsTimer(call.expression, timer) ||
+        call.arguments.length !== 1 ||
+        !readsHandle(call.arguments[0])
+      ) {
+        return false;
+      }
+      const references = checker.getReferencesToSymbolInFile(source.fileName, symbol);
+      return (
+        references.length > 0 &&
+        references.every((ref) => {
+          const use = ref.resolve();
+          if (!use) {
+            return false;
+          }
+          if (reads.has(use)) {
+            return true;
+          }
+          const reset = use.parent;
+          return (
+            ts.isBinaryExpression(reset) &&
+            reset.left === use &&
+            ts.isExpressionStatement(reset.parent) &&
+            reset.parent.parent === cleanup &&
+            reset.pos >= call.end
+          );
+        })
+      );
+    }
+    return false;
+  }
   function enforcesDeadline(
     node: ts.CallExpression | ts.NewExpression,
     receiver: ReturnType<typeof deadlineReceiver>,
@@ -2932,6 +3119,9 @@ function fixedTimeouts(
     return [];
   }
   function collectWrites(node: ts.Node): void {
+    if (ts.isVariableDeclarationList(node) && (ts.NodeFlags.AwaitUsing & ~node.flags) === 0) {
+      asyncDisposals.add(blockOf(node));
+    }
     if (suspends(node) || ts.isReturnStatement(node) || ts.isThrowStatement(node)) {
       const owner = functionOwner(node);
       const points = controlPoints.get(owner) ?? [];
@@ -3157,7 +3347,7 @@ function fixedTimeouts(
             !checker.getSymbolAtLocation(target)?.declarations?.length);
         const intent = timerIntent(callbackIdentity(node.arguments[0]));
         if (intent !== "delay") {
-          checkArgument(1, !clock || intent === "possible");
+          checkArgument(1, !clock || intent === "possible" || clearedDuringSetup(node, api));
         }
       }
     }
