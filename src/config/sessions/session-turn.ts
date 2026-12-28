@@ -22,7 +22,7 @@ import type {
   SessionTranscriptTurnMessageAppend,
   SessionTranscriptTurnWriteContext,
 } from "./session-accessor.types.js";
-import { sessionActorWriteKeys } from "./session-actor-command.js";
+import { sessionActorWriteKeys, transcriptWriteKeys } from "./session-actor-command.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
@@ -586,7 +586,7 @@ export async function appendSessionTurnInWorker(
       ) {
         return run();
       }
-      const chatKeys = sessionActorWriteKeys(scope.sessionKey, plan);
+      const chatKeys = transcriptWriteKeys(scope.sessionKey, plan.options.expectedSessionId);
       return runOpenClawAgentWriteAdmission(
         {
           ...database,

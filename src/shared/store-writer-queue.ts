@@ -196,11 +196,14 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
           }
           break;
         }
-        if (!pending.resolving && ![...keys].some((key) => heldKeys.has(key) || blocked.has(key))) {
-          task = pending;
+        if (pending.resolveKeys) {
+          if (!pending.resolving) {
+            task = pending;
+          }
           break;
         }
-        if (pending.resolveKeys) {
+        if (![...keys].some((key) => heldKeys.has(key) || blocked.has(key))) {
+          task = pending;
           break;
         }
         for (const key of keys) {
@@ -307,7 +310,7 @@ export async function runQueuedStoreWrite<T>(params: {
     resolveKeys &&
     (async () => {
       const resolved = await resolveKeys();
-      keys = resolved?.length ? new Set(resolved) : undefined;
+      keys = resolved?.length ? new Set([...(keys ?? []), ...resolved]) : undefined;
       return keys;
     });
   if (params.reentrant === true && isActiveStoreWriter(params.queues, params.storePath, keys)) {

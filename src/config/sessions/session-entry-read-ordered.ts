@@ -190,16 +190,13 @@ export function createAdmittedSessionEntryCohortReader(params: {
                 }
               },
               signal,
-              captured.runtimeTarget
+              captured.runtimeTarget || captured.replyInitializationSessionKey
                 ? undefined
                 : [
                     params.sessionKey,
                     ...captured.sessionKeys,
                     ...expected.sessions.map(({ sessionKey }) => sessionKey),
                     ...(captured.lifecycleSessionKey ? [captured.lifecycleSessionKey] : []),
-                    ...(captured.replyInitializationSessionKey
-                      ? [captured.replyInitializationSessionKey]
-                      : []),
                     ...(captured.transcript ? [captured.transcript.sessionKey] : []),
                   ],
               params.generation.postgresWriter,

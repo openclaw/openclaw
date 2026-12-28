@@ -385,9 +385,7 @@ export function applySessionTurn<T>(
           ),
         { messages: input.options.messages.length },
         false,
-        input.custody || input.options.initialSessionEntry || input.options.resolveRuntimeTarget
-          ? undefined
-          : sessionActorWriteKeys(input.sessionKey, input),
+        sessionActorWriteKeys(input.sessionKey, input),
       ),
     () => selectedPostimage,
   );

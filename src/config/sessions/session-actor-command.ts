@@ -19,6 +19,9 @@ export function sessionActorCommandKeys(
   if ("turn" in input && input.turn) {
     return sessionActorWriteKeys(sessionKey, input.turn);
   }
+  if ("append" in input && input.append?.initialization) {
+    return [];
+  }
   const sessionId =
     "append" in input && input.append
       ? input.append.input.scope.sessionId
@@ -32,7 +35,7 @@ export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan
   if (!turn) {
     return [sessionKey];
   }
-  if (turn.custody) {
+  if (turn.custody || turn.options.initialSessionEntry || turn.options.resolveRuntimeTarget) {
     return [];
   }
   const keys = new Set([
