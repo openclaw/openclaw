@@ -10,7 +10,11 @@ import {
   chatQueueMovableSegments,
   isMovableChatQueueItem,
 } from "../../../lib/chat/chat-queue-order.ts";
-import type { ChatQueueItem, ChatQueueDisplayItem } from "../../../lib/chat/chat-types.ts";
+import type {
+  ChatQueueItem,
+  ChatQueueDisplayItem,
+  HumanMention,
+} from "../../../lib/chat/chat-types.ts";
 import { updateHumanMentions, type HumanMentionInput } from "../../../lib/chat/human-mentions.ts";
 import { formatSenderLabel } from "../../../lib/chat/sender-label.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
@@ -68,6 +72,10 @@ const QUEUE_ROW_CONTROL_SELECTOR = "a, button, input, select, textarea";
 const QUEUE_DRAG_SCROLL_EDGE = 24;
 const QUEUE_DRAG_SCROLL_MAX_SPEED = 12;
 const queueMentionInputs = new WeakMap<HTMLTextAreaElement, HumanMentionInput>();
+const queueMentionHistory = new WeakMap<
+  HTMLTextAreaElement,
+  { text: string; mentions: readonly HumanMention[] }[]
+>();
 function QueueWaitingIcon() {
   return (
     <StrokeIcon aria-hidden="true">
@@ -142,8 +150,13 @@ function fitQueueEditInput(textarea: HTMLTextAreaElement): void {
   textarea.style.overflowY = textarea.scrollHeight > maxHeight ? "auto" : "hidden";
 }
 
-function mountQueueEditInput(element: HTMLTextAreaElement, value: string): void {
+function mountQueueEditInput(
+  element: HTMLTextAreaElement,
+  value: string,
+  mentions: readonly HumanMention[] = [],
+): void {
   element.value = value;
+  queueMentionHistory.set(element, [{ text: value, mentions }]);
   queueMicrotask(() => {
     if (element.isConnected) {
       fitQueueEditInput(element);
@@ -599,7 +612,8 @@ function ChatQueueItem(rowProps: {
           rows="1"
           ref={[
             elementRef(queueEditor.bind),
-            (element) => mountQueueEditInput(element, edit()?.editingText ?? item().text),
+            (element) =>
+              mountQueueEditInput(element, edit()?.editingText ?? item().text, mentions()),
             liveValue(() => edit()?.editingText ?? item().text, fitQueueEditInput),
           ]}
           aria-label={t("chat.queue.editQueuedMessage")}
@@ -614,21 +628,21 @@ function ChatQueueItem(rowProps: {
           onInput={(event) => {
             const textarea = event.currentTarget;
             fitQueueEditInput(textarea);
-            const currentMentions = mentions();
-            if (currentMentions?.length) {
-              edit()?.onEditChange?.(
-                textarea.value,
-                updateHumanMentions(
-                  mentionText(),
-                  textarea.value,
-                  currentMentions,
-                  queueMentionInputs.get(textarea),
-                ),
-              );
-            } else {
-              edit()?.onEditChange?.(textarea.value);
-            }
+            const input = queueMentionInputs.get(textarea);
             queueMentionInputs.delete(textarea);
+            const history = queueMentionHistory.get(textarea) ?? [];
+            const replayed = input?.inputType.startsWith("history")
+              ? history.findLast((entry) => entry.text === textarea.value)?.mentions
+              : undefined;
+            const currentMentions = mentions() ?? [];
+            const nextMentions =
+              replayed ??
+              (currentMentions.length
+                ? updateHumanMentions(mentionText(), textarea.value, currentMentions, input)
+                : []);
+            history.push({ text: textarea.value, mentions: nextMentions });
+            queueMentionHistory.set(textarea, history);
+            edit()?.onEditChange?.(textarea.value, nextMentions);
           }}
           onKeyDown={(event) =>
             handleQueueEditKeydown(event, edit(), rowProps.controls.sendShortcut)
@@ -687,7 +701,11 @@ function ChatQueueItem(rowProps: {
                 label={t("chat.mentions.remove")}
                 onClick={() => {
                   edit()?.onEditChange?.(mentionText(), []);
-                  focusComposerInput(queueEditor.read(), { preventScroll: true });
+                  const editor = queueEditor.read();
+                  if (editor) {
+                    queueMentionHistory.set(editor, [{ text: mentionText(), mentions: [] }]);
+                  }
+                  focusComposerInput(editor, { preventScroll: true });
                 }}
               />
             ) : null}
