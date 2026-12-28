@@ -4,6 +4,7 @@ import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { commitSessionTurnInGroup } from "./session-turn-group.js";
 
+// mock-isolation: grouping is tested without a database worker; the real worker is covered by session-transcript-lock.worker.test.ts.
 vi.mock("./session-entry-patch.js", () => ({ runSessionEntryWorkerOperation: vi.fn() }));
 
 const operation = vi.mocked(runSessionEntryWorkerOperation);

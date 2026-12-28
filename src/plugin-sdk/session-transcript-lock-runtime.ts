@@ -8,13 +8,11 @@ import {
   type TranscriptMessageAppendResult,
   type TranscriptUpdatePayload,
 } from "../config/sessions/session-accessor.js";
-import { publishTranscriptUpdate } from "../config/sessions/session-accessor.sqlite-events.js";
-import { readCommittedTranscriptMessageSequence } from "../config/sessions/session-accessor.sqlite-transcript-sequences.js";
-import { appendExpectedSessionTranscriptTurn } from "../config/sessions/session-accessor.sqlite-transcript-turn.js";
-import type {
-  LockedTranscriptMessageAppendOptions,
-  SessionTranscriptWriteScope,
-} from "../config/sessions/session-accessor.types.js";
+import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
+import {
+  appendSessionTranscriptMirrorTurn,
+  type SessionTranscriptMirrorTurn,
+} from "../config/sessions/session-transcript-mirror-turn.js";
 import { assertLegacyTranscriptPreparation } from "../config/sessions/session-transcript-preparation.js";
 import { withOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { warnSessionTranscriptPreparationDeprecation } from "../plugins/compat/session-transcript-preparation-deprecation.js";
@@ -181,18 +179,7 @@ export async function withProjectedSessionTranscriptWriteLock<
 }
 
 export type SessionTranscriptMirrorBatchParams<TMessage = unknown> =
-  InternalSessionTranscriptWriteLockParams & {
-    assertCurrent?: () => void;
-    cwd?: string;
-    messages: readonly unknown[];
-    onCommitted: (
-      receipt: TranscriptMessageAppendResult<TMessage> & {
-        lifecycleRevision?: string;
-        messageSeq?: number;
-      },
-    ) => TranscriptUpdatePayload | undefined;
-    onPublishError: (error: unknown) => void;
-  };
+  InternalSessionTranscriptWriteLockParams & SessionTranscriptMirrorTurn<TMessage>;
 
 export async function appendSessionTranscriptMirrorBatch(
   params: SessionTranscriptMirrorBatchParams,
@@ -202,38 +189,8 @@ export async function appendSessionTranscriptMirrorBatch(
   const target = await resolveSessionTranscriptRuntimeTarget(requested, config, {
     keyFormat: "agent-qualified",
   });
-  const scope: SessionTranscriptWriteScope = withOwnedSessionTranscriptWriterFence({
-    ...requested,
-    ...target,
-  });
-  const turn = await appendExpectedSessionTranscriptTurn(scope, {
-    groupCommit: true,
-    assertCurrent,
-    config,
-    cwd,
-    expectedLifecycleRevision: scope.expectedLifecycleRevision,
-    expectedOwner: scope.expectedOwner,
-    expectedSessionId: target.sessionId,
-    expectedWriterRunId: scope.expectedWriterRunId,
-    keyFormat: "agent-qualified",
-    messages: messages.map((message) => ({ message, idempotencyLookup: "scan" as const })),
-    onMessageCommitted: (receipt, acceptCompletion, committed) =>
-      acceptCompletion(async () => {
-        const update = onCommitted({
-          ...receipt,
-          lifecycleRevision: committed?.sessionEntry?.lifecycleRevision,
-          messageSeq: readCommittedTranscriptMessageSequence(receipt),
-        });
-        if (update) {
-          await publishTranscriptUpdate(scope, update).catch(onPublishError);
-        }
-      }),
-    sessionFile: target.sessionKey,
-  }).catch((error: unknown) => {
-    if (error instanceof Error && error.name === "TranscriptTurnAdmissionConflictError") {
-      return undefined;
-    }
-    throw error;
-  });
-  return turn !== undefined && !turn.rejectedReason;
+  return appendSessionTranscriptMirrorTurn(
+    withOwnedSessionTranscriptWriterFence({ ...requested, ...target }),
+    { assertCurrent, config, cwd, messages, onCommitted, onPublishError },
+  );
 }
