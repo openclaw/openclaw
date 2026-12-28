@@ -104,6 +104,23 @@ describe("config cli integration", () => {
     },
   );
 
+  it("preserves the saved Gateway port for inherited dev repairs", async () => {
+    vi.stubEnv("OPENCLAW_PROFILE", "dev");
+    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    try {
+      const mcp = { servers: { docs: { command: "echo", disabled: true } } };
+      await withConfig(JSON.stringify({ gateway: { port: 19442 }, mcp }), async () => {
+        await reject(run("validate", "--json"));
+        const failure = JSON.parse(logs[0] ?? "");
+        expect(failure.issues[0].message).toContain('"openclaw doctor --fix"');
+        expect(failure.repairHint).toContain("openclaw doctor --fix");
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     [".openclaw-work", "openclaw --profile work doctor --fix"],
     ["custom-state", "openclaw doctor --fix"],

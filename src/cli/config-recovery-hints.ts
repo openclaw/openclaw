@@ -13,7 +13,10 @@ export function formatSnapshotRecoveryCommand(
   const fileProfile = pickConfigEnvValues(collectConfigRuntimeEnvVars(snapshot.sourceConfig), [
     "OPENCLAW_PROFILE",
   ]).OPENCLAW_PROFILE;
-  return formatConfigRecoveryCommand(command, process.env, fileProfile);
+  return formatConfigRecoveryCommand(command, process.env, {
+    profile: fileProfile,
+    port: snapshot.sourceConfig.gateway?.port,
+  });
 }
 
 export function formatConfigSourceRepairHint(

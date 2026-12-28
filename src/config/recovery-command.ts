@@ -1,20 +1,16 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { formatRecoveryCommand } from "../cli/command-format.js";
-import { resolveEnvironmentKey } from "../shared/environment-key.js";
-import {
-  appliedConfigEnvOwnership,
-  findCaseInsensitiveEnvKey,
-  shouldReplayConfigSelection,
-} from "./config-env-ownership.js";
+import { callerValue, shouldReplayConfigSelection } from "./config-env-ownership.js";
 
-const snapshotTarget = new AsyncLocalStorage<{ profile: string; replay: boolean }>();
+type RecoveryTarget = {
+  profile: string;
+  replay: boolean;
+  envPort?: string;
+  savedPort?: number;
+  container?: string;
+};
 
-function callerValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
-  const owned = appliedConfigEnvOwnership.get(resolveEnvironmentKey(env));
-  const actual =
-    owned && process.platform === "win32" ? findCaseInsensitiveEnvKey(owned, key) : key;
-  return actual && owned?.[actual] === env[key] ? undefined : env[key];
-}
+const snapshotTarget = new AsyncLocalStorage<RecoveryTarget>();
 
 function selectedProfile(env: NodeJS.ProcessEnv): string {
   const profile = env.OPENCLAW_CONFIG_PATH?.trim()
@@ -23,25 +19,34 @@ function selectedProfile(env: NodeJS.ProcessEnv): string {
   return profile?.trim() ?? "";
 }
 
-export function withConfigReadProfile<T>(env: NodeJS.ProcessEnv, read: () => T): T {
-  return snapshotTarget.run(
-    { profile: selectedProfile(env), replay: shouldReplayConfigSelection(env) },
-    read,
-  );
+function recoveryTarget(env: NodeJS.ProcessEnv): RecoveryTarget {
+  return {
+    profile: selectedProfile(env),
+    replay: shouldReplayConfigSelection(env),
+    envPort: env.OPENCLAW_GATEWAY_PORT?.trim(),
+    container: callerValue(env, "OPENCLAW_CONTAINER_HINT"),
+  };
+}
+
+export function captureConfigReadTarget(env: NodeJS.ProcessEnv) {
+  const target = recoveryTarget(env);
+  return <T>(savedPort: number | undefined, validate: () => T): T =>
+    snapshotTarget.run({ ...target, savedPort }, validate);
 }
 
 export function formatConfigRecoveryCommand(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
-  fileProfile?: string,
+  file?: { profile?: string; port?: number },
 ): string {
-  const target = snapshotTarget.getStore();
-  const profile = target?.profile ?? selectedProfile(env);
+  const target = snapshotTarget.getStore() ?? recoveryTarget(env);
+  const replay =
+    target.replay ||
+    (target.profile === "dev" && !target.envPort && (target.savedPort ?? file?.port) !== undefined);
   return formatRecoveryCommand(command, {
-    OPENCLAW_PROFILE:
-      (target?.replay ?? shouldReplayConfigSelection(env))
-        ? undefined
-        : profile || (env.OPENCLAW_PROFILE?.trim() || fileProfile ? "default" : undefined),
-    OPENCLAW_CONTAINER_HINT: callerValue(env, "OPENCLAW_CONTAINER_HINT"),
+    OPENCLAW_PROFILE: replay
+      ? undefined
+      : target.profile || (env.OPENCLAW_PROFILE?.trim() || file?.profile ? "default" : undefined),
+    OPENCLAW_CONTAINER_HINT: target.container,
   });
 }

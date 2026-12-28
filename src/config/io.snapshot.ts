@@ -60,7 +60,7 @@ import { warnIfConfigFromFuture } from "./io.warnings.js";
 import { captureConfigFileWritePathProof } from "./io.write-safety.js";
 import { materializeRuntimeConfig } from "./materialize.js";
 import { ConfigMutationConflictError } from "./mutation-conflict.js";
-import { withConfigReadProfile } from "./recovery-command.js";
+import { captureConfigReadTarget } from "./recovery-command.js";
 import type { ConfigFileSnapshot, LegacyConfigIssue, OpenClawConfig } from "./types.js";
 import {
   composeConfigWriteAssertions,
@@ -87,8 +87,7 @@ export async function readConfigFileSnapshotInternal(
   options: InternalReadOptions = {},
   sourceRaw?: string,
 ): Promise<ReadConfigFileSnapshotInternalResult> {
-  const read = () =>
-    withConfigReadProfile(context.deps.env, () => readConfigSnapshot(context, options, sourceRaw));
+  const read = () => readConfigSnapshot(context, options, sourceRaw);
   return await (context.deps.observe ? read() : withArtifactPreservingStateReads(read));
 }
 
@@ -239,6 +238,7 @@ async function readConfigSnapshot(
       });
     }
 
+    const withReadTarget = captureConfigReadTarget(deps.env);
     const readResolution = await deps.measure("config.snapshot.read.env", () => {
       assertReadCurrent();
       return captureConfigReadEnvMutation(
@@ -276,7 +276,10 @@ async function readConfigSnapshot(
     };
     const { deferredPluginMigrations, validated } = await deps.measure(
       "config.snapshot.read.validate",
-      () => prepareConfigSnapshotValidation(validationRequest),
+      () =>
+        withReadTarget(fallbackSourceConfig.gateway?.port, () =>
+          prepareConfigSnapshotValidation(validationRequest),
+        ),
     );
     const snapshotSource = () => ({
       path: configPath,

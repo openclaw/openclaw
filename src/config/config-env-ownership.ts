@@ -27,10 +27,25 @@ export function recordConfigDotEnvSelection(
           dotEnvSelection.set(target, { ...dotEnvSelection.get(target), [path]: env[path] });
         }
       }
-    } else if (pathKeys.includes(name) || name === "OPENCLAW_GATEWAY_PORT") {
+    } else if (
+      pathKeys.includes(name) ||
+      name === "OPENCLAW_GATEWAY_PORT" ||
+      name === "OPENCLAW_CONTAINER_HINT"
+    ) {
       dotEnvSelection.set(target, { ...dotEnvSelection.get(target), [name]: env[key] });
     }
   }
+}
+
+export function callerValue(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const target = resolveEnvironmentKey(env);
+  const owned = appliedConfigEnvOwnership.get(target);
+  const actual =
+    owned && process.platform === "win32" ? findCaseInsensitiveEnvKey(owned, key) : key;
+  const value = env[key];
+  return (actual && owned?.[actual] === value) || dotEnvSelection.get(target)?.[key] === value
+    ? undefined
+    : value;
 }
 
 export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {

@@ -62,6 +62,19 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     },
   );
 
+  it.each([undefined, "forwarded"])(
+    "ignores dotenv container hints after dispatch (%s)",
+    (hint) => {
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", hint);
+      writeHomeFile(".openclaw/.env", "OPENCLAW_CONTAINER_HINT=stale\n");
+      loadCliDotEnv();
+      expect(process.env.OPENCLAW_CONTAINER_HINT).toBe(hint ?? "stale");
+      expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe(
+        hint ? "openclaw --container forwarded doctor --fix" : "openclaw doctor --fix",
+      );
+    },
+  );
+
   it("replays a dotenv profile with an inherited default state directory", () => {
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));
