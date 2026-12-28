@@ -669,7 +669,8 @@ it.each(["event", "reconnect", "media", "media-cli", "failed", "held"])(
     await check(1, 4);
     const split = via === "reconnect" || via.startsWith("media") ? true : undefined;
     if (via === "failed" || via === "held") {
-      v.props.queue = [{ id: via, text: "Retained message", createdAt: 1, sendState: via }];
+      const row = { id: via, text: "Retained message", createdAt: 1, sendState: via } as const;
+      v.props.queue = [row, { ...row, id: "cmd", text: "/compact", localCommandName: "compact" }];
     }
     for (const ready of [false, true]) {
       request.mockImplementation(catalogClient(ready, ready, split).request);

@@ -164,9 +164,8 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
         currentProps.canSend &&
         !(context().visibleDraft || currentProps.runActive || currentProps.startupStatus) &&
         !currentProps.queue.some(
-          ({ id, sendState, localCommandName, offlineTarget }) =>
-            !currentProps.pausedQueueIds?.has(id) &&
-            (sendState === "failed" ? localCommandName || offlineTarget : sendState !== "held"),
+          ({ id, sendState }) =>
+            sendState !== "failed" && sendState !== "held" && !currentProps.pausedQueueIds?.has(id),
         ),
       predictions: readPredictionSource(),
       commands: currentProps.getSkillCommands?.(),
