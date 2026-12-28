@@ -6,6 +6,12 @@ import {
 } from "@openclaw/llm-core/event-stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  bedrockModel,
+  mockStream,
+  startEvent,
+  streamBedrockForTest,
+} from "../extensions/amazon-bedrock/test-api.js";
+import {
   installRealOtelSdkTestHarness,
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
@@ -27,6 +33,7 @@ import {
   failTransportStream,
   finalizeTransportStream,
 } from "../packages/ai/src/transports/transport-stream-shared.js";
+import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activity.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
@@ -1958,6 +1965,90 @@ it.each(
         ? { first: undefined, generation: undefined, bound: buffered === 2 && !partial ? 55 : 60 }
         : { first: 70, generation: 30, bound: undefined },
     );
+  },
+);
+
+it.each(["open eof", "sealed eof", "transport error", "invalid", "unsealed", "accepted"] as const)(
+  "native Bedrock resolves tool previews at validation: %s",
+  async (mode) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const { signal } = new AbortController();
+    const times = [20, 30, 60, 80, 100];
+    const stopClock = onLlmRequestActivity(signal, () =>
+      clock.mockReturnValue(start + (times.shift() ?? 100)),
+    );
+    const model = bedrockModel();
+    const input = mode === "invalid" || mode === "open eof" ? '{"q":"unfinished' : '{"q":"ready"}';
+    const interrupted = mode.endsWith("eof") || mode === "transport error";
+    const valid = mode === "accepted";
+    mockStream([
+      startEvent,
+      {
+        contentBlockStart: {
+          contentBlockIndex: 0,
+          start: { toolUse: { toolUseId: "call", name: "read" } },
+        },
+      },
+      { contentBlockDelta: { contentBlockIndex: 0, delta: { toolUse: { input } } } },
+      ...(mode === "unsealed" || mode === "open eof"
+        ? []
+        : [{ contentBlockStop: { contentBlockIndex: 0 } }]),
+      ...(mode === "transport error"
+        ? [{ modelStreamErrorException: new Error("wire interrupted") }]
+        : interrupted
+          ? []
+          : [{ messageStop: { stopReason: "tool_use" } }]),
+    ]);
+    try {
+      const call = wrapStreamFnWithDiagnosticModelCallEvents(
+        (_model, context, options) =>
+          streamBedrockForTest(model, context, { ...options, region: "us-east-1" }),
+        {
+          runId: "bedrock",
+          provider: model.provider,
+          model: model.id,
+          api: model.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "model-call",
+        },
+      );
+      const stream = await call(
+        model,
+        { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+        { signal },
+      );
+      const previews = [];
+      const accepted = [];
+      for await (const event of stream) {
+        if (event.type === "toolcall_delta") {
+          previews.push(event.delta);
+        }
+        if (event.type === "toolcall_end") {
+          accepted.push(event.toolCall.arguments);
+        }
+      }
+      const reply = await stream.result();
+      expect(previews).toEqual([input]);
+      expect(accepted).toEqual(valid ? [{ q: "ready" }] : []);
+      expect(reply.stopReason, reply.errorMessage).toBe(valid ? "toolUse" : "error");
+      expect(reply.content).toMatchObject(
+        valid ? [{ type: "toolCall", arguments: { q: "ready" } }] : [],
+      );
+      if (mode.endsWith("eof")) {
+        expect(reply.errorMessage).toContain("before messageStop");
+      }
+      if (mode === "invalid") {
+        expect(reply.errorCode).toBe("malformed_tool_call_arguments");
+      }
+      expect(await exportedTiming()).toEqual({
+        first: valid ? 60 : undefined,
+        generation: valid ? 40 : undefined,
+        bound: interrupted ? 60 : undefined,
+      });
+    } finally {
+      stopClock();
+    }
   },
 );
 

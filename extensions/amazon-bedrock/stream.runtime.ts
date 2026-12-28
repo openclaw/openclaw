@@ -146,15 +146,15 @@ function streamBedrock(
     const refusalBuffer = usesClaude5RequestContract(model)
       ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
       : undefined;
-    const eventSink =
-      refusalBuffer ??
-      (transport
-        ? {
-            push(event: AssistantMessageEvent) {
-              stream.push("delta" in event ? { ...event, buffered: true } : event);
-            },
-          }
-        : stream);
+    const toolAcceptance: { confirmed?: boolean } = {};
+    const eventSink = refusalBuffer ?? {
+      push(event: AssistantMessageEvent) {
+        stream.push(
+          transport && "delta" in event ? { ...event, buffered: true } : event,
+          event.type === "toolcall_delta" ? { toolAcceptance } : undefined,
+        );
+      },
+    };
     const toolArgumentPreviewSchedules: ToolArgumentPreviewSchedules = new WeakMap();
     const redactedReasoningChunks = new Map<number, Uint8Array[]>();
     const pendingToolCallEnds: PendingBedrockToolCall[] = [];
@@ -338,6 +338,7 @@ function streamBedrock(
     }
 
     function flushPendingBedrockToolCalls(): void {
+      toolAcceptance.confirmed = false;
       if (blocks.some((block) => block.type === "toolCall" && block.index !== undefined)) {
         throw new Error("Provider completed stream with an incomplete tool call");
       }
@@ -346,6 +347,7 @@ function streamBedrock(
         (block) =>
           block.partialJson && block.partialJson.length > 0 ? block.partialJson : block.arguments,
       );
+      toolAcceptance.confirmed = true;
       for (const toolCall of pendingToolCallEnds) {
         delete toolCall.block.partialJson;
         eventSink.push({
