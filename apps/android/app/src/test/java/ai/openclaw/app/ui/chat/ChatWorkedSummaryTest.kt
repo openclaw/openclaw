@@ -169,10 +169,11 @@ class ChatWorkedSummaryTest {
         messages[2].copy(id = "work-2", timestampMs = 4000, turnBoundary = true),
         message("final-2", "assistant", 9000),
       )
-    val timeline =
-      prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
-    assertEquals(listOf("message:final-2", "worked:final-2", "message:final-1", "worked:final-1"), timeline.items.map(::chatTimelineItemKey))
-    assertEquals(listOf(5000L, 2000L), timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().map { it.durationMs })
+    val prepared = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main")
+    val timeline = prepared.buildTimeline(0, emptyList(), null)
+    assertEquals(listOf("message:final-2", "tools:work-2", "message:final-1", "tools:work-1"), timeline.items.map(::chatTimelineItemKey))
+    assertTrue(timeline.items.none { it is ChatTimelineItem.WorkedSummary })
+    assertEquals(listOf(5000L, 2000L), prepared.workSpans.asReversed().map { it.durationMs })
   }
 
   @Test fun emptyBoundaryCarrierMovesToVisibleRowWithoutChangingCanonicalMessage() {
@@ -338,7 +339,16 @@ class ChatWorkedSummaryTest {
     val timeline = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
     assertTrue(timeline.items.any { it is ChatTimelineItem.SystemDivider })
     assertTrue(timeline.items.any { it is ChatTimelineItem.Message && it.message.id == "commentary" })
-    assertEquals(1, timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().size)
+    assertTrue(timeline.items.none { it is ChatTimelineItem.WorkedSummary })
+    assertEquals(
+      "ok",
+      timeline.items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity.result,
+    )
   }
 
   @Test fun channelSessionsKeepTheirCanonicalTranscriptExposed() {
@@ -362,10 +372,11 @@ class ChatWorkedSummaryTest {
       listOf(messages.first().copy(runId = "run"), messages[2].copy(runId = "run")) +
         message("steer", "user", 4000).copy(steerTargetRunId = "run") +
         message("continued", "assistant", 5000) + messages.last().copy(runId = "run")
-    val timeline =
-      prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
-    assertEquals(listOf("message:final", "worked:final", "message:steer", "worked:steer", "message:user"), timeline.items.map(::chatTimelineItemKey))
-    assertEquals(listOf(136000L, 139000L), timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().map { it.durationMs })
+    val prepared = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main")
+    val timeline = prepared.buildTimeline(0, emptyList(), null)
+    assertEquals(listOf("message:final", "worked:final", "message:steer", "tools:user", "message:user"), timeline.items.map(::chatTimelineItemKey))
+    assertEquals(listOf(136000L), timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().map { it.durationMs })
+    assertEquals(listOf(136000L, 139000L), prepared.workSpans.asReversed().map { it.durationMs })
   }
 
   @Test fun liveContentWithoutARunningChainExposesOnlyTheLatestSteeredTurn() {
@@ -458,22 +469,16 @@ class ChatWorkedSummaryTest {
         ),
       )
 
-    val timeline = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+    val prepared = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main")
+    val timeline = prepared.buildTimeline(0, emptyList(), null)
     assertEquals(
-      listOf("system-notice:model-fallback:56100:3", "message:final", "worked:final", "message:user"),
+      listOf("system-notice:model-fallback:56100:3", "message:final", "tools:user", "message:user"),
       timeline.items.map(::chatTimelineItemKey),
     )
     val notice = timeline.items.first() as ChatTimelineItem.SystemNotice
     assertEquals("Model switched from google/gemini-4-neon to acp-antigravity/gemini-4-neon (rate_limit).", notice.body)
-    assertEquals(
-      "Worked for 55s",
-      workedSummaryLabel(
-        timeline.items
-          .filterIsInstance<ChatTimelineItem.WorkedSummary>()
-          .single()
-          .durationMs,
-      ),
-    )
+    assertTrue(timeline.items.none { it is ChatTimelineItem.WorkedSummary })
+    assertEquals(55000L, prepared.workSpans.single().durationMs)
   }
 
   @Test fun channelFinalDeliveryMirrorRemainsVisibleAssistantMessageAndBlankModelFallbackIsOmitted() {

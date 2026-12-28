@@ -186,7 +186,7 @@ internal fun PreparedChatHistory.buildTimeline(
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
   val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
   val waitingForSubagents = subagentRunning && !latestTurnLive
-  val prefix =
+  val sourceItems =
     buildList {
       // reverseLayout: index 0 renders bottom-most; queued commands are the newest user input.
       questions.asReversed().forEach { prompt -> add(ChatTimelineItem.QuestionPrompt(prompt)) }
@@ -196,8 +196,29 @@ internal fun PreparedChatHistory.buildTimeline(
       if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
       if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
+      var rowIndex = rows.lastIndex
+      var spanIndex = workSpans.lastIndex
+      while (rowIndex >= 0) {
+        val span = workSpans.getOrNull(spanIndex)
+        if (span != null && rowIndex == span.endExclusive - 1) {
+          val live =
+            (span.inLatestTurn && latestTurnLive) || (span.inLatestRunChain && pendingRunCount > 0) ||
+              activeRunId?.let { (span.runLastTurnIndexes[it] ?: -1) >= span.turnIndex } == true
+          if (live || span.workRowIndexes.all { rows[it] is ChatTimelineItem.ToolActivity }) {
+            for (index in rowIndex downTo span.start) add(rows[index])
+          } else {
+            span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
+            if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
+            add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
+          }
+          rowIndex = span.start - 1
+          spanIndex--
+        } else {
+          add(rows[rowIndex--])
+        }
+      }
     }
-  val items = projectToolActivity(prefix, pendingToolCalls, pendingRunCount, latestTurnLive, activeRunId, expandedWorkKeys)
+  val items = projectToolActivity(sourceItems, pendingToolCalls)
   val latestUserIndex = items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 }
   val latestContentIndex = 0.takeIf { items.isNotEmpty() }
   // In reverseLayout, index 0 is bottom-most. Keep the latest prompt as a stable

@@ -788,16 +788,10 @@ class ChatCompletedWorkLayoutTest {
       val worked = composeRule.onNode(workedMatcher)
       capture("$id-collapsed")
       composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
+      worked.assertDoesNotExist()
       if (kind == "clear" || kind == "live-clear") {
-        if (composeRule.onAllNodes(workedMatcher).fetchSemanticsNodes().isNotEmpty()) {
-          worked.performClick()
-          composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
-          capture("$id-empty-expanded")
-          worked.performClick()
-        }
-        assertions.checkSucceeds { worked.assertDoesNotExist() }
+        composeRule.onNodeWithText(nativeString("Tool activity")).assertDoesNotExist()
       } else {
-        worked.assertIsDisplayed().performClick()
         val activity = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
         activity.performClick()
         if (failed) {
@@ -810,6 +804,24 @@ class ChatCompletedWorkLayoutTest {
         composeRule.onNodeWithText("Final answer retained.").assertIsDisplayed()
       }
     }
+    val source =
+      Json
+        .parseToJsonElement(HISTORY)
+        .jsonObject
+        .getValue("messages")
+        .jsonArray
+    val commandCall = source[2].jsonObject.let { JsonObject(it + ("content" to JsonArray(it.getValue("content").jsonArray.filter { part -> part.jsonObject["type"]?.jsonPrimitive?.content == "toolCall" }))) }
+    showToolResults(listOf(source[0].jsonObject, commandCall, source[3].jsonObject, source[4].jsonObject), activity = Json.parseToJsonElement("""[{"messageId":"work-result","items":[{"itemId":"tool:check-dashboard","toolCallId":"check-dashboard","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","commandBearing":true}]}]""").jsonArray)
+    val toolOnlyWorked = composeRule.onNode(hasText(nativeString("Worked for \$duration", "4s")) and hasClickAction())
+    capture("tool-only-command-collapsed")
+    toolOnlyWorked.assertDoesNotExist()
+    val direct = composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction())
+    direct.assertIsDisplayed().assert(hasText("Ran commands"))
+    direct.performClick()
+    composeRule.onNode(hasText(COMMAND) and hasClickAction()).performClick()
+    composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
+    composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+    capture("tool-only-command-output")
   }
 
   @Test
@@ -869,8 +881,9 @@ class ChatCompletedWorkLayoutTest {
     assertions.checkSucceeds {
       composeRule.onNodeWithText(FIRST_FINAL).assertIsDisplayed()
       composeRule.onNodeWithText(SECOND_FINAL).assertIsDisplayed()
-      composeRule.onNode(hasText(nativeString("Worked for \$duration", "2s")) and hasClickAction()).assertIsDisplayed()
-      composeRule.onNode(hasText(nativeString("Worked for \$duration", "5s")) and hasClickAction()).assertIsDisplayed()
+      composeRule.onNode(hasText(nativeString("Worked for \$duration", "2s")) and hasClickAction()).assertDoesNotExist()
+      composeRule.onNode(hasText(nativeString("Worked for \$duration", "5s")) and hasClickAction()).assertDoesNotExist()
+      assertEquals(2, composeRule.onAllNodes(hasText(nativeString("Tool activity")) and hasClickAction()).fetchSemanticsNodes().size)
     }
   }
 
