@@ -21,11 +21,11 @@ import type {
   CronStoredJob,
   CronTriggerEvalOutcome,
 } from "../types.js";
+import { resetFailureNotificationDelivery } from "./failure-alert-state.js";
 import {
   finalizeAutomationChecks,
   failureNotificationDeliveryFromJobState,
   finalizeCronFailureNotifications,
-  resetFailureNotificationDelivery,
   resolveFailureIncident,
   resolveFailureAlert,
 } from "./failure-alerts.js";

@@ -3,7 +3,7 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
-import { reserveRenewalNotice } from "../service/failure-alerts.js";
+import { reserveRenewalNotice, retireRenewalAlert } from "../service/failure-alert-state.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
@@ -228,24 +228,27 @@ export function recordCronFailureAlertOutcomeInWorker(
         updateCronRuntimeRow(db, input.storeKey, job);
         return { outcome: { job } };
       }
-      // Reserve in the same transaction as the pending receipt. A private
-      // outcome may have arrived since the transport started.
       const reserved =
         reserveRenewalAtMs !== undefined &&
         incident &&
         renewal &&
         notificationId &&
         reserveRenewalNotice(incident, renewal, notificationId, reserveRenewalAtMs);
-      job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;
-      job.state.lastFailureNotificationDeliveryStatus = reserved ? "unknown" : outcome.status;
-      job.state.lastFailureNotificationDeliveryError = outcome.error;
+      const ownerPostSuppressed = reserveRenewalAtMs !== undefined && !reserved;
+      if (ownerPostSuppressed && outcome.status === "not-requested") {
+        // No delivery started. Only the earlier private reservation should
+        // block a retry, and its lookup can still fail.
+        retireRenewalAlert(job);
+      } else {
+        job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;
+        job.state.lastFailureNotificationDeliveryStatus = reserved ? "unknown" : outcome.status;
+        job.state.lastFailureNotificationDeliveryError = outcome.error;
+      }
       updateCronRuntimeRow(db, input.storeKey, job);
       return {
         outcome: {
           job,
-          ...(reserveRenewalAtMs !== undefined && !reserved
-            ? { ownerPostSuppressed: true as const }
-            : {}),
+          ...(ownerPostSuppressed ? { ownerPostSuppressed: true as const } : {}),
         },
       };
     },

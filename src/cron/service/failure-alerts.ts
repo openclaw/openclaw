@@ -58,6 +58,12 @@ import {
   mergeCronFailureAlert,
   sameFailureAlertRecipient,
 } from "./delivery-merge.js";
+import {
+  type FailureAlertIncident,
+  inFailureAlertCooldown,
+  renewalInCooldown,
+  reserveRenewalNotice,
+} from "./failure-alert-state.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
@@ -73,7 +79,6 @@ const DEFAULT_FAILURE_ALERT_COOLDOWN_MS = 60 * 60_000;
 const REJECTED_API_KEY_HINT =
   "Check or replace the provider’s API key under Models in the OpenClaw app.";
 const ONE_TIME_RUN_ENDED = "This one-time run has ended.";
-const SAME_FAILURE_REMINDER_MS = 24 * 60 * 60_000;
 const REPAIR_SIGNATURE = "owner-repair";
 const PARENT_UNAVAILABLE_TRIGGER_ERROR = formatCronScriptFailure(
   "trigger",
@@ -530,9 +535,7 @@ export function retargetFailureDelivery(
   return { ...result, delivery: { ...delivery, failureDestination } };
 }
 
-type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
 type FailureAlertSignal = Required<Pick<FailureAlertIncident, "scope" | "signature">>;
-type RenewalAlert = NonNullable<FailureAlertIncident["renewalAlert"]>;
 
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
@@ -748,57 +751,6 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
     signature: streak ? `${incident.signature}~${streak}` : incident.signature,
     scope: current?.scope === "run" ? "run" : incident.scope,
   };
-}
-
-function inFailureAlertCooldown(
-  now: number,
-  lastAlert: number | undefined,
-  sameFailure: boolean,
-  cooldownMs: number,
-) {
-  const quietMs = sameFailure ? Math.max(SAME_FAILURE_REMINDER_MS, cooldownMs) : cooldownMs;
-  return lastAlert !== undefined && lastAlert <= now && now - lastAlert < quietMs;
-}
-
-function renewalInCooldown(
-  incident: FailureAlertIncident | undefined,
-  notice: RenewalAlert,
-  now: number,
-) {
-  // Different failures share the configured interval. A matching scope and
-  // signature have a longer window. Terminal notices have no cooldown.
-  const { cooldownMs } = notice;
-  return (
-    cooldownMs !== undefined &&
-    Object.values(incident?.renewalOutcomes ?? {}).some((prior) =>
-      inFailureAlertCooldown(now, prior.atMs, prior.signature === notice.signature, cooldownMs),
-    )
-  );
-}
-
-export function reserveRenewalNotice(
-  incident: FailureAlertIncident,
-  notice: RenewalAlert,
-  id: string,
-  now: number,
-): boolean {
-  const prior = incident.renewalOutcomes?.[notice.scope];
-  // A refused inline write can still reach its owner through the same alert's fallback.
-  if (prior?.id === id) {
-    return true;
-  }
-  if (renewalInCooldown(incident, notice, now)) {
-    return false;
-  }
-  const outcomes = (incident.renewalOutcomes ??= {});
-  outcomes[notice.scope] = { id, atMs: now, signature: notice.signature };
-  return true;
-}
-
-export function resetFailureNotificationDelivery(job: CronJob): void {
-  job.state.lastFailureNotificationDelivered = undefined;
-  job.state.lastFailureNotificationDeliveryStatus = "not-requested";
-  job.state.lastFailureNotificationDeliveryError = undefined;
 }
 
 function requestFailureNotification(
@@ -1060,7 +1012,6 @@ function maybeEmitFailureAlert(
         cooldownMs: terminal ? undefined : cooldownMs,
       }
     : undefined;
-  const ownerNoticeInCooldown = ownerIncident && renewalInCooldown(prior, ownerIncident, now);
   if (
     !alertConfig ||
     (!terminal && params.consecutiveCount < alertConfig.after) ||
@@ -1142,7 +1093,7 @@ function maybeEmitFailureAlert(
     // For renewal, the resolved failure destination takes precedence.
     (!missingCreatorChannel || (alertConfig.mode === "announce" && !alertConfig.alternateRoute)) &&
     canRequestOwnerRepair(params.job, alertConfig, terminal);
-  if (ownerConversation && ownerNoticeInCooldown) {
+  if (ownerConversation && ownerIncident && renewalInCooldown(prior, ownerIncident, now)) {
     return;
   }
   const repairPending = prior?.signature?.split("~")[0] === REPAIR_SIGNATURE;
@@ -1216,9 +1167,7 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...sessionNotice,
-    ...(ownerNoticeInCooldown || (transportOnly && !params.hadPotentialSideEffects)
-      ? { skipSessionFallback: true }
-      : {}),
+    ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload,
     ...(missingCreatorChannel && alertConfig.mode === "webhook"

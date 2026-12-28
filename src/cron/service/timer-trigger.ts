@@ -16,7 +16,7 @@ import type {
   CronRunStatus,
   CronTriggerEvalOutcome,
 } from "../types.js";
-import { resetFailureNotificationDelivery } from "./failure-alerts.js";
+import { retireRenewalAlert } from "./failure-alert-state.js";
 import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
@@ -53,9 +53,7 @@ export function applyTriggerEvaluationState(
     // The underlying agent can still be blocked. A late trigger rejection
     // must not post a reminder after the condition has recovered.
     if (incident?.renewalAlert?.scope === "trigger") {
-      delete incident.renewalAlert;
-      job.state.lastFailureAlertAtMs = undefined;
-      resetFailureNotificationDelivery(job);
+      retireRenewalAlert(job);
     }
   }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;

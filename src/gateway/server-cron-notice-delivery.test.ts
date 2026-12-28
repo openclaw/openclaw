@@ -643,8 +643,6 @@ async function createConditionalRenewalFixture(
     await fire(next, advance);
     await waitForGatewayRootWorkIdle({});
     if (typeof route === "string") {
-      // The Gateway awaits transport settlement. A queued owner write has
-      // its own receipt and can still be pending when that work exits.
       const post = enqueue.mock.results[postIndex];
       if (post) {
         await expect(post.value).resolves.toEqual({ ok: true });
@@ -1124,6 +1122,106 @@ it.each([
     await expectOnlyNextQuestion();
   }
 });
+
+it.each([
+  ["webhook", "before"],
+  ["webhook", "after"],
+  ["last", "before"],
+  ["last", "after"],
+] as const)(
+  "rechecks a pending reminder for %s when lookup fails %s settlement",
+  async (route, timing) => {
+    const { context, job, enqueue, send } = await createRenewalAlertFixture();
+    const external = route === "webhook";
+    const url = "https://example.invalid/threshold";
+    await context.cron.update(job.id, {
+      failureAlert: external
+        ? { after: 2, mode: "webhook", to: url }
+        : { after: 2, channel: "last" },
+    });
+    const pending = Promise.withResolvers<never>();
+    const release = Promise.withResolvers<void>();
+    using lookup = vi
+      .spyOn(sessionStore, "loadGatewaySessionEntryReadOnlyInWorker")
+      .mockImplementationOnce(() => pending.promise);
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => {
+      await release.promise;
+      return {
+        response: new Response(null, { status: 400 }),
+        finalUrl: url,
+        release: async () => {},
+      };
+    });
+    if (!external) {
+      const deliver = expectDefined(send.getMockImplementation(), "Gateway alert transport");
+      send.mockImplementationOnce(async (params) => {
+        await release.promise;
+        await deliver(params);
+      });
+    }
+    const state = () => expectDefined(context.cron.getJob(job.id), "current job").state;
+    const run = async () => {
+      expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    };
+    await run();
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    try {
+      const prior = state().failureAlertIncident?.renewalOutcomes?.run;
+      expect(prior?.id).toBeTruthy();
+      await run();
+      await vi.waitFor(() => expect(external ? webhook : send).toHaveBeenCalledOnce());
+      expect(state().lastFailureNotificationDeliveryStatus).toBe("unknown");
+      expect(state().failureAlertIncident?.renewalOutcomes?.run).toEqual(prior);
+      if (timing === "before") {
+        pending.reject(new Error("owner lookup failed"));
+        await vi.waitFor(() =>
+          expect(state().failureAlertIncident?.renewalOutcomes?.run).toBeUndefined(),
+        );
+      }
+      release.resolve();
+      const alert = send.mock.results[0]?.value;
+      if (external) {
+        await expect(alert).rejects.toThrow("HTTP 400");
+      } else {
+        await expect(alert).resolves.toBeUndefined();
+      }
+      if (timing === "after") {
+        expect(state().failureAlertIncident?.renewalOutcomes?.run).toEqual(prior);
+        expect(state().lastFailureNotificationDeliveryStatus).toBe(
+          external ? "not-delivered" : "not-requested",
+        );
+        if (external) {
+          expect(state().lastFailureNotificationDeliveryError).toContain("HTTP 400");
+        } else {
+          expect(state().lastFailureAlertAtMs).toBeUndefined();
+        }
+      }
+    } finally {
+      pending.reject(new Error("owner lookup failed"));
+      release.resolve();
+      await waitForGatewayRootWorkIdle({});
+    }
+    if (timing === "after") {
+      expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual([]);
+      expect(state().failureAlertIncident?.renewalOutcomes?.run).toBeUndefined();
+      await run();
+      await waitForGatewayRootWorkIdle({});
+    }
+    expect(enqueue).toHaveBeenCalledTimes(external ? 1 : 0);
+    if (external) {
+      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+    }
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    await vi.waitFor(() => expect(state().lastFailureNotificationDeliveryStatus).toBe("delivered"));
+    expect(state().failureAlertIncident?.renewalOutcomes?.run?.id).toBe(
+      state().lastFailureNotificationId,
+    );
+    await run();
+    await waitForGatewayRootWorkIdle({});
+    expect(send).toHaveBeenCalledTimes(timing === "after" ? 2 : 1);
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+  },
+);
 
 it.each([false, true])(
   "settles a late private renewal post only for its own incident (recovered = %s)",
