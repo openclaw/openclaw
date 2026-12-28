@@ -460,14 +460,15 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
-          const previous =
-            source.retained ??
-            generations.findLast(
-              (generation) =>
-                generation.identity === plan.identity &&
-                generation.origin === source.relativePath &&
-                generation.contextKey === params.sandboxRuntime!.contextKey,
-            );
+          const previous = source.retentionUnavailable
+            ? undefined
+            : (source.retained ??
+              generations.findLast(
+                (generation) =>
+                  generation.identity === plan.identity &&
+                  generation.origin === source.relativePath &&
+                  generation.contextKey === params.sandboxRuntime!.contextKey,
+              ));
           const usage = previous && (await readSyncedSkillGeneration(targetSkillsDir, previous));
           const retainedAdmission =
             previous && usage && params.sandboxRuntime.backend

@@ -44,6 +44,7 @@ export type BundledSandboxSkillSource = {
   packageRoot: string;
   relativePath: string;
   retained?: SyncedSkillGeneration;
+  retentionUnavailable?: true;
 } & (
   | {
       kind: "ready";
@@ -163,18 +164,26 @@ export async function prepareBundledSandboxSkillSources(
   } catch {
     // Existing discovered slots can report pending; absence cannot grant authority.
   }
-  const coldGenerations = new Map<SkillEntry, SyncedSkillGeneration>();
+  const coldGenerations = new Map<SkillEntry, SyncedSkillGeneration | null>();
   const currentBundledRoot =
     retained?.bundledRoot && (await fs.realpath(retained.bundledRoot).catch(() => undefined));
   if (retained && manifest && currentBundledRoot === path.join(packageRoot, "skills")) {
     const claimed = new Set(entries.map((entry) => entry.skill.name));
-    for (const generation of retained.generations.toReversed()) {
+    // Prefer the producer-matched revision. A different retained revision can
+    // explain a requested slot's unavailability, never authorize its old bytes.
+    const candidates = retained.generations
+      .toReversed()
+      .toSorted(
+        (a, b) =>
+          Number(manifest.skills[b.origin]?.revision === b.sourceRevision) -
+          Number(manifest.skills[a.origin]?.revision === a.sourceRevision),
+      );
+    for (const generation of candidates) {
       const record = manifest.skills[generation.origin];
       if (
         (generation.origin.startsWith("custodian-skills/") && !retained.custodianAllowed) ||
         claimed.has(generation.skillName) ||
-        record?.name !== generation.skillName ||
-        record.revision !== generation.sourceRevision
+        record?.name !== generation.skillName
       ) {
         continue;
       }
@@ -235,7 +244,10 @@ export async function prepareBundledSandboxSkillSources(
           continue;
         }
         declared.push(retainedEntry);
-        coldGenerations.set(retainedEntry, generation);
+        coldGenerations.set(
+          retainedEntry,
+          record.revision === generation.sourceRevision ? generation : null,
+        );
         claimed.add(generation.skillName);
       } catch {
         // Retained bytes are inert unless both their whole tree and current slot qualify.
@@ -289,7 +301,11 @@ export async function prepareBundledSandboxSkillSources(
     kind: "pending",
     packageRoot,
     relativePath,
-    ...(coldGenerations.has(entry) ? { retained: coldGenerations.get(entry)! } : {}),
+    ...(coldGenerations.has(entry)
+      ? coldGenerations.get(entry) === null
+        ? { retentionUnavailable: true as const }
+        : { retained: coldGenerations.get(entry)! }
+      : {}),
     reason:
       "Packaged skill runtime identity is unavailable. Repair this OpenClaw installation before upgrading its sandbox skills.",
   });

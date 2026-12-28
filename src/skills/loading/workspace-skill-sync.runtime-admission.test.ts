@@ -639,3 +639,33 @@ it("does not restore a missing packaged slot when the selected bundled root chan
     }),
   ).toEqual(new Map());
 });
+
+it("reports a current missing slot without admitting a different retained revision", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const [original] = await f.sync();
+  await fs.writeFile(
+    path.join(f.skill, "helper.mjs"),
+    "new source without publication to this scope",
+  );
+  await f.publish();
+  await fs.rm(path.join(f.skill, "SKILL.md"));
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  f.admission.mockClear();
+  expect(await f.sync()).toEqual([]);
+  expect(f.pending).toHaveBeenCalledWith(
+    expect.stringContaining("Repair this OpenClaw installation"),
+    "demo",
+  );
+  expect(f.admission).not.toHaveBeenCalled();
+  expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
+  f.pending.mockClear();
+  expect(await f.sync([])).toEqual([]);
+  expect(f.pending).not.toHaveBeenCalled();
+});

@@ -84,7 +84,13 @@ container's PATH, install packages, enable network access, or restart an active 
 A stopped sandbox keeps a previously qualified, still-authorized skill selection until its next
 sandboxed turn can qualify an update. Reading a prompt alone never starts the container.
 If no qualified selection exists, OpenClaw reports that the runtime is pending instead of
-advertising a helper it cannot execute. Resume a sandboxed turn to qualify it.
+advertising a helper it cannot execute. Other ready skills remain available, with a recovery
+notice for each pending helper. Resume a sandboxed turn to qualify it.
+
+A narrower session selection hides a helper for that turn without deleting files still used by
+another authorized session. Removing it from the global bundled allowlist or disabling its
+skill configuration revokes its sandbox copies. A missing source can retain an older selection
+only when the current package identity, selection policy, and recorded runtime still qualify.
 
 Custom image settings remain operator-owned. Supply Node or Bun in that image. If the packaged
 runtime cannot run in an older default sandbox, preserve data you need, build the current default
