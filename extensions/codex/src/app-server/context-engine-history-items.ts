@@ -21,12 +21,22 @@ const FRAGMENT_PREFIX =
 const FRAGMENT_SUFFIX = "\n</quoted_history_fragment>";
 const FRAME_BYTES = Buffer.byteLength(FRAGMENT_PREFIX + FRAGMENT_SUFFIX);
 const PAYLOAD_BYTES = 8192 - FRAME_BYTES;
-const HISTORY_OVERFLOW =
-  "Selected history or restored attachments exceed their rendered allowance. Start a new conversation with a smaller attachment.";
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
 type PromptBudget = NonNullable<
   Parameters<typeof assembleHarnessContextEngine>[0]["promptBudget"]
 > & { contextTokens: number };
+
+export class CodexHistoryOverflowError extends CodexContextAttachmentError {
+  constructor(
+    category: "history_text" | "tool_result" | "attachment_text" | "image",
+    attemptedChars: number,
+    maxChars: number,
+  ) {
+    super(
+      `Selected history or restored attachments exceed their rendered allowance (category=${category} attemptedChars=${attemptedChars} maxChars=${maxChars}).`,
+    );
+  }
+}
 
 export function reserveCodexHistoryBudget(promptBudget: PromptBudget | undefined) {
   if (!promptBudget) {
@@ -119,10 +129,15 @@ export async function buildCodexSelectedHistoryItems(params: {
         params.prepareFileContext !== undefined,
     });
     const separator = hasMessage ? "\n\n" : "";
-    const remaining = maxChars - used - separator.length - label.length - body.length;
-    if (body && remaining < 0) {
-      throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
+    const bodyEnd = used + separator.length + label.length + body.length;
+    if (body && bodyEnd > maxChars) {
+      throw new CodexHistoryOverflowError(
+        message.role === "toolResult" ? "tool_result" : "history_text",
+        bodyEnd,
+        maxChars,
+      );
     }
+    const remaining = maxChars - bodyEnd;
     const files =
       message.role === "user" || message.role === "assistant"
         ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
@@ -132,9 +147,14 @@ export async function buildCodexSelectedHistoryItems(params: {
       continue;
     }
     const quoted = neutralizeCodexExplicitMentionSigils(separator + label + text);
-    used += quoted.length + measureCodexContextImageChars(files?.images ?? []);
+    const textEnd = used + quoted.length;
+    used = textEnd + measureCodexContextImageChars(files?.images ?? []);
     if (used > maxChars) {
-      throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
+      throw new CodexHistoryOverflowError(
+        files?.text && textEnd > maxChars ? "attachment_text" : "image",
+        used,
+        maxChars,
+      );
     }
     pending.push(quoted);
     hasMessage = true;

@@ -1,6 +1,9 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { CodexAppServerUnsafeSubscriptionError } from "./attempt-client-cleanup.js";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
+import { CodexHistoryOverflowError } from "./context-engine-history-items.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { activateCodexAttemptTurn } from "./run-attempt-active-turn.js";
@@ -209,7 +212,19 @@ export async function runCodexAppServerAttempt(
       runtime.nativeExecutionPolicy.release();
     }
   } catch (error) {
-    throw codexPrewriteRejectionCause(error);
+    const cause = codexPrewriteRejectionCause(error);
+    const failure = cause instanceof CodexAppServerUnsafeSubscriptionError ? cause.cause : cause;
+    if (failure instanceof CodexHistoryOverflowError) {
+      throw new AgentHarnessPreflightError(failure.message, {
+        cause,
+        summaryAsTitle: true,
+        userMessage:
+          params.continuation || params.pluginRuntimeRefreshMessages || params.fallbackReason
+            ? "The saved chat history is too large to continue. Check what already ran, then send /new and ask for any remaining work."
+            : "Your request did not start because the saved chat history is too large. Send /new to start a new session, then resend your request.",
+      });
+    }
+    throw cause;
   } finally {
     try {
       connection.cancellation.dispose();
