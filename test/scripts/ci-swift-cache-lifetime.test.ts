@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -11,6 +11,7 @@ import {
   runWorkflowCommand,
   type WorkflowStep,
 } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
 const job = readCiWorkflow().jobs["macos-swift"];
 const steps: WorkflowStep[] = job.steps;
@@ -23,13 +24,27 @@ const metadata = step("Record Swift build input timestamps");
 const buildSave = step("Save Swift build directory cache");
 const saves = [packageSave, metadata, buildSave];
 
-function runClockStep(owner: WorkflowStep, now: number, context: Context = {}) {
+function runClockStep(
+  owner: WorkflowStep,
+  now: number,
+  context: Context = {},
+  nativeRecorder = false,
+) {
   const cwd = temps.make("swift-cache-budget-");
   const output = path.join(cwd, "output");
   if (owner === metadata) {
     mkdirSync(path.join(cwd, "apps/macos/.build"), { recursive: true });
     mkdirSync(path.join(cwd, ".ci-harness"));
-    symlinkSync(path.resolve("scripts"), path.join(cwd, ".ci-harness/scripts"), "dir");
+    const scripts = path.join(cwd, ".ci-harness/scripts");
+    if (nativeRecorder) {
+      symlinkSync(path.resolve("scripts"), scripts, "dir");
+    } else {
+      mkdirSync(scripts);
+      writeFileSync(
+        path.join(scripts, "swift-build-cache-metadata.mjs"),
+        'if (process.argv.slice(2).join(" ") !== "record") process.exit(2);',
+      );
+    }
   }
   const code = owner.run!.replace(
     "<<'PYTHON'",
@@ -46,6 +61,9 @@ function runClockStep(owner: WorkflowStep, now: number, context: Context = {}) {
     env: { ...process.env, ...env, GITHUB_OUTPUT: output },
   });
   expect(result.status, result.stderr).toBe(0);
+  if (nativeRecorder) {
+    expect(result.stdout).toContain("record: 0 verified input timestamps");
+  }
   return readWorkflowOutputs(output);
 }
 
@@ -141,6 +159,14 @@ it.each([
     if (limit) {
       expect(evaluateWorkflow(buildSave["timeout-minutes"], workflowContext(after))).toBe(limit);
     }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "records metadata before writing the remaining save budget",
+  (context) => {
+    requireSwiftCacheToolchain(context);
+    expect(runClockStep(metadata, 1200, { cutoff: "1300" }, true).minutes).toBe("1");
   },
 );
 

@@ -317,8 +317,6 @@ function processInputs(posix, root, directory, mode, profile) {
 }
 
 function knownRestoreMiss(cache) {
-  // A fresh checkout can miss without a compiler. Give every present or
-  // indeterminate artifact to the descriptor-based cache reader.
   const options = { throwIfNoEntry: false };
   try {
     if (fs.lstatSync(path.join(cache, metadataName.toString()), options)) {

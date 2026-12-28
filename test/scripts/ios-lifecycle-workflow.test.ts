@@ -16,6 +16,7 @@ import {
 } from "../../scripts/lib/ci-ios-smoke-plan.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { evaluateWorkflowExpression } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
 type Command = {
   tool: string;
@@ -204,7 +205,8 @@ exec '${pythonExecutable}' "$@"
 }
 
 describe.skipIf(process.platform === "win32")("iOS Access simulator workflow", () => {
-  it("restores a verified iOS input from the staged workflow helpers before the main-tier build", () => {
+  it("restores a verified iOS input from the staged workflow helpers before the main-tier build", (context) => {
+    requireSwiftCacheToolchain(context);
     const source = "apps/ios/Sources/CacheFixture.swift";
     const { result, commands } = runSimulatorStep(
       "cached",

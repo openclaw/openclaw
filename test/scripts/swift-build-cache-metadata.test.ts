@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const script = path.resolve("scripts/swift-build-cache-metadata.mjs");
@@ -60,7 +61,9 @@ function fixture(profile: "macos" | "ios" = "macos") {
   return { root, at, input, source, metadata, run };
 }
 
-describe.skipIf(process.platform === "win32")("Swift build-cache input metadata", () => {
+describe.skipIf(process.platform === "win32")("native Swift build-cache input metadata", () => {
+  beforeEach((context) => requireSwiftCacheToolchain(context, resolveTestNodeExecPath()));
+
   it("reuses unchanged iOS and shared inputs while invalidating changed source and generated version settings", () => {
     const { input, run } = fixture("ios");
     const unchanged = [
@@ -198,13 +201,16 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     run("restore");
     expectTimes(checkoutTime, external);
   });
+});
 
-  it("lets absent metadata or a reset build directory invalidate without a compiler", () => {
+it.skipIf(process.platform === "win32")(
+  "lets absent metadata or a reset build directory invalidate without a compiler",
+  () => {
     const { root, source, metadata, run } = fixture();
     const compilerFree = { ...process.env, PATH: root };
     expect(run("restore", compilerFree)).toContain("no valid input metadata");
     fs.rmSync(path.dirname(metadata), { recursive: true });
     expect(run("restore", compilerFree)).toContain("no build-cache metadata");
     expectTimes(originalTime, source);
-  });
-});
+  },
+);
