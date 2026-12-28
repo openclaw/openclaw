@@ -32,23 +32,24 @@ func TestSourceNetwork(t *testing.T) {
 	}
 }
 
-func openViewerFixture(t *testing.T) (context.Context, *websocket.Conn, net.Conn) {
+func listenLoopback(t *testing.T) *net.TCPListener {
 	t.Helper()
-	listen := func() *net.TCPListener {
-		t.Helper()
-		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { l.Close() })
-		return l
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	viewer, backend := listen(), listen()
-	deadline := time.Now().Add(5 * time.Second)
-	backend.SetDeadline(deadline)
-	go serveViewer(viewer, backend.Addr().String())
+	t.Cleanup(func() { listener.Close() })
+	return listener
+}
 
-	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+func connectViewer(t *testing.T, viewer *net.TCPListener, backend string) (context.Context, *websocket.Conn) {
+	t.Helper()
+	server := newViewerServer(backend)
+	if server.ReadHeaderTimeout != 3*time.Second {
+		t.Fatalf("viewer handshake deadline = %v; want 3s", server.ReadHeaderTimeout)
+	}
+	go server.Serve(viewer)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
 	client, _, err := websocket.Dial(ctx, "ws://"+viewer.Addr().String()+"/websockify", &websocket.DialOptions{
 		HTTPHeader:   http.Header{"Cookie": {"openclaw_observer_fixture=ui-state"}},
@@ -58,6 +59,15 @@ func openViewerFixture(t *testing.T) (context.Context, *websocket.Conn, net.Conn
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.CloseNow() })
+	return ctx, client
+}
+
+func openViewerFixture(t *testing.T) (context.Context, *websocket.Conn, net.Conn) {
+	t.Helper()
+	viewer, backend := listenLoopback(t), listenLoopback(t)
+	ctx, client := connectViewer(t, viewer, backend.Addr().String())
+	deadline, _ := ctx.Deadline()
+	backend.SetDeadline(deadline)
 	const payload = "fixture frame"
 	if err := client.Write(ctx, websocket.MessageBinary, []byte(payload)); err != nil {
 		t.Fatal(err)
@@ -93,5 +103,15 @@ func TestBackendEOFClosesViewerNormally(t *testing.T) {
 	peer.Close()
 	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Fatalf("VNC backend EOF closed viewer with %v; want normal close", err)
+	}
+}
+
+func TestViewerReportsUnavailableBackend(t *testing.T) {
+	viewer, backend := listenLoopback(t), listenLoopback(t)
+	address := backend.Addr().String()
+	backend.Close()
+	ctx, client := connectViewer(t, viewer, address)
+	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusInternalError {
+		t.Fatalf("unavailable VNC backend closed viewer with %v; want internal error", err)
 	}
 }

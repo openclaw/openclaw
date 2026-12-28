@@ -151,8 +151,6 @@ function requestJson(baseUrl, requestPath, init = {}) {
 
 async function verifyObserver(params) {
   const { chromium } = await import("playwright-core");
-  // The observer uses the same installed Chromium in its own profile. Its loopback
-  // must be the Gateway's to follow the normal one-time-ticket bootstrap.
   const { stdout: container } = await docker([
     "run",
     "-d",
@@ -191,7 +189,23 @@ async function verifyObserver(params) {
     try {
       const page = await browser.contexts()[0].newPage();
       await page.setViewportSize({ width: 1500, height: 1000 });
-      // Issue the short-lived ticket after the observer is ready to navigate.
+      // Playwright's close event omits the status. Keep the real socket and its
+      // immediate prototype, which noVNC inspects when attaching the channel.
+      await page.addInitScript(() => {
+        window.WebSocket = new Proxy(WebSocket, {
+          construct(target, args) {
+            const socket = Reflect.construct(target, args);
+            socket.addEventListener(
+              "close",
+              ({ wasClean, code }) => {
+                document.documentElement.dataset.viewerClose = `${wasClean}:${code}`;
+              },
+              { once: true },
+            );
+            return socket;
+          },
+        });
+      });
       const noVncUrl = (await resolveSandboxContext(params))?.browser?.noVncUrl;
       assert(noVncUrl, "headed sandbox did not issue an observer URL");
       await page
@@ -216,28 +230,10 @@ async function verifyObserver(params) {
           return pixel && [pixel[0], pixel[1], pixel[2]].join(",") === expected;
         }, rgb);
       await waitForPixel("21,129,202");
-      // An initial frame can arrive while noVNC's connecting overlay still covers
-      // the canvas. A real pointer click waits for the canvas to receive input.
       await page.locator("#noVNC_container canvas").click({ position: { x: 250, y: 250 } });
       await page.keyboard.press("q");
       await waitForPixel("210,81,34");
-      await page.locator("#noVNC_disconnect_button").evaluate((button) => {
-        // Playwright's close event omits the status. Observe the native CloseEvent
-        // on the socket the viewer closes, then let noVNC disconnect normally.
-        const close = WebSocket.prototype.close;
-        WebSocket.prototype.close = function (...args) {
-          WebSocket.prototype.close = close;
-          this.addEventListener(
-            "close",
-            ({ wasClean, code }) => {
-              document.documentElement.dataset.viewerClose = `${wasClean}:${code}`;
-            },
-            { once: true },
-          );
-          return close.apply(this, args);
-        };
-        button.click();
-      });
+      await page.locator("#noVNC_disconnect_button").evaluate((button) => button.click());
       await page.waitForFunction(() => document.documentElement.dataset.viewerClose, undefined, {
         timeout: 10_000,
       });

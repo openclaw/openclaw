@@ -1,5 +1,3 @@
-// The browser sidecar keeps Chromium and x11vnc on loopback. Its two listeners
-// expose authenticated CDP and the noVNC web client on their configured ports.
 package main
 
 import (
@@ -71,8 +69,6 @@ func (relay cdpRelay) handle(client net.Conn) {
 		return
 	}
 
-	// Chromium owns the HTTP connection after admission, including upgrades.
-	// Replay the original bytes, including any data read ahead of the headers.
 	client.SetReadDeadline(time.Now().Add(headerTimeout))
 	var prefix bytes.Buffer
 	headers := io.TeeReader(io.LimitReader(client, maxCDPHeaderBytes), &prefix)
@@ -92,13 +88,12 @@ func (relay cdpRelay) handle(client net.Conn) {
 	bridge(client, relay.upstream, io.MultiReader(&prefix, client))
 }
 
-func bridge(client net.Conn, address string, fromClient io.Reader) {
+func bridge(client net.Conn, address string, fromClient io.Reader) error {
 	upstream, err := net.DialTimeout("tcp4", address, headerTimeout)
 	if err != nil {
-		return
+		return err
 	}
 	defer upstream.Close()
-	// EOF in either direction closes both endpoints and wakes the opposite copy.
 	done := make(chan struct{}, 1)
 	go func() {
 		io.Copy(client, upstream)
@@ -109,6 +104,7 @@ func bridge(client net.Conn, address string, fromClient io.Reader) {
 		done <- struct{}{}
 	}()
 	<-done
+	return nil
 }
 
 func serveCDP(listener net.Listener, upstream string) error {
@@ -134,7 +130,7 @@ func serveCDP(listener net.Listener, upstream string) error {
 	}
 }
 
-func serveViewer(listener net.Listener, upstream string) error {
+func newViewerServer(upstream string) *http.Server {
 	assets := http.FileServer(http.Dir("/usr/share/novnc"))
 	options := websocket.AcceptOptions{
 		Subprotocols: []string{"binary"},
@@ -142,7 +138,7 @@ func serveViewer(listener net.Listener, upstream string) error {
 		// x11vnc authenticates the RFB session for every client.
 		InsecureSkipVerify: true,
 	}
-	return http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			assets.ServeHTTP(w, r)
 			return
@@ -153,11 +149,17 @@ func serveViewer(listener net.Listener, upstream string) error {
 		}
 		client := websocket.NetConn(r.Context(), socket, websocket.MessageBinary)
 		defer client.Close()
-		bridge(client, upstream, client)
+		if err := bridge(client, upstream, client); err != nil {
+			socket.Close(websocket.StatusInternalError, "Failed to connect to downstream server")
+			return
+		}
 		// NetConn.Close cancels pending reads. Finish the WebSocket handshake
 		// first so an idle viewer sees a normal close when x11vnc disconnects.
 		socket.Close(websocket.StatusNormalClosure, "")
-	}))
+	})
+	// websockify allowed three seconds for the viewer's first bytes. Bound the
+	// HTTP handshake here without timing out the established VNC stream.
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second}
 }
 
 func run(args []string) error {
@@ -174,7 +176,7 @@ func run(args []string) error {
 	case "cdp":
 		return serveCDP(listener, upstream)
 	case "viewer":
-		return serveViewer(listener, upstream)
+		return newViewerServer(upstream).Serve(listener)
 	default:
 		return fmt.Errorf("unknown relay mode %q", args[0])
 	}
