@@ -579,7 +579,7 @@ it.each([
   );
 });
 
-it("names a scheduled iOS opening at expiry without using its late reply", async () => {
+it.each(["reply", "transcript"])("names an iOS opening at %s expiry", async (stage) => {
   await withTitle(
     {
       sessionKey: "agent:main:ios-first-chat",
@@ -594,11 +594,15 @@ it("names a scheduled iOS opening at expiry without using its late reply", async
       const delivered = await reply("The release checklist is ready");
       const turn = createDeferredCore<readonly DeliveredChatSendReply[]>();
       const prepared = createDeferredCore();
+      const release = createDeferredCore();
       const read = transcript.readSessionTitleFieldsFromTranscriptAsync;
       using reader = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
       reader.mockImplementation(async (...args) => {
         const result = await read(...args);
         prepared.resolve();
+        if (stage === "transcript") {
+          await release.promise;
+        }
         return result;
       });
       using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
@@ -626,6 +630,7 @@ it("names a scheduled iOS opening at expiry without using its late reply", async
         const name = loadSessionEntry(scope)?.displayName;
         expect.soft(isCrustaceanSlug(name ?? "")).toBe(true);
         await vi.advanceTimersByTimeAsync(250);
+        release.resolve();
         turn.resolve(delivered);
         await vi.advanceTimersByTimeAsync(0);
         const current = loadSessionEntry(scope);
@@ -636,6 +641,7 @@ it("names a scheduled iOS opening at expiry without using its late reply", async
         expect(reader).toHaveBeenCalledOnce();
         expect(write).toHaveBeenCalledOnce();
       } finally {
+        release.resolve();
         turn.resolve(delivered);
         vi.useRealTimers();
       }

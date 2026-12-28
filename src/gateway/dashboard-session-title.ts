@@ -638,9 +638,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   };
 
   const run = async (markStarted: (started?: boolean) => void) => {
+    const expected = params.expectedOccurrence ?? params.entry;
     const readTarget = async () => {
       const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-      const expected = params.expectedOccurrence ?? params.entry;
       return current?.sessionId === params.sessionId &&
         (!expected || isSameSessionOccurrence(current, expected)) &&
         !hasExplicitSessionName(current)
@@ -661,6 +661,31 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     if (!entry) {
       return false;
     }
+    const deferred = Boolean(params.openingReply);
+    const replyOnly = deferred && !params.userMessage.trim();
+    const openingSource = (
+      target: SessionEntry,
+      skillCommands?: SkillCommandSpec[],
+      transcriptText = "",
+    ) => {
+      const worktreeSource = replyOnly
+        ? null
+        : resolveSessionTitleSource(target.pendingWorktree?.titleSource ?? "", skillCommands);
+      if (worktreeSource) {
+        return deferred &&
+          transcriptText &&
+          worktreeSource !== transcriptText &&
+          !worktreeSource.startsWith(`${transcriptText}\n`)
+          ? transcriptText
+          : worktreeSource;
+      }
+      return transcriptText &&
+        resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands) !== transcriptText
+        ? transcriptText
+        : resolveSessionTitleSource(params.userMessage, skillCommands);
+    };
+    const canFallBack = (target: SessionEntry, source?: string | null) =>
+      dashboard || (native && Boolean(source === undefined ? openingSource(target) : source));
     const warnFallback = (error: unknown) => {
       sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
     };
@@ -669,10 +694,10 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       const write = trackAsyncWork(() =>
         runWithRetainedGatewayRootWork(async () => {
           const target = entry === ABSOLUTE_DEADLINE_EXPIRED ? await initialRead : entry;
-          if (!target) {
+          if (!target || !canFallBack(target)) {
             return;
           }
-          if (target.titleFallbackReady) {
+          if (dashboard && target.titleFallbackReady) {
             if (sessionTitleRequests.get(requestTarget) === owner) {
               markStarted(false);
             }
@@ -688,7 +713,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
             sessionTitleRequests.isPending(requestTarget)
           ) {
             markStarted(false);
-          } else if (stored === "fallback") {
+          } else if (stored) {
             params.onTitleStateChanged?.();
           }
         }),
@@ -701,12 +726,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       }
     };
     if (entry === ABSOLUTE_DEADLINE_EXPIRED) {
-      if (dashboard && initialRead) {
+      if (initialRead && (dashboard || (native && expected))) {
         await startFallback();
       }
       return false;
     }
-    const deferred = Boolean(params.openingReply);
     let fallback: Promise<void> | undefined;
     const publishFallback = (beforeRetry = false) => {
       const work = (fallback ??= startFallback());
@@ -725,6 +749,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       }
       return (await persistTitle(entry, title)) === "title";
     };
+    const finishExpired = (source?: string | null) =>
+      canFallBack(entry, source) ? finish(null) : false;
     if (deferred && dashboard) {
       await publishFallback();
     } else {
@@ -743,7 +769,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       monotonicNow,
     );
     if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
-      return dashboard ? await finish(null) : false;
+      return await finishExpired();
     }
     const transcriptScope = {
       agentId: params.agentId,
@@ -752,7 +778,6 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       sessionKey,
       storePath: params.storePath,
     };
-    const replyOnly = deferred && !params.userMessage.trim();
     const transcript = replyOnly
       ? null
       : await awaitWithinDeadline(
@@ -761,37 +786,20 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           monotonicNow,
         );
     if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
-      return dashboard ? await finish(null) : false;
+      return await finishExpired(openingSource(entry, skillCommands));
     }
     assertMemoryCurrent();
-    const transcriptText = transcript?.firstUserMessage ?? "";
-    const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
-    const worktreeSource = replyOnly
-      ? null
-      : resolveSessionTitleSource(entry.pendingWorktree?.titleSource ?? "", skillCommands);
-    const sourceText =
-      (deferred &&
-      transcriptText &&
-      worktreeSource &&
-      worktreeSource !== transcriptText &&
-      !worktreeSource.startsWith(`${transcriptText}\n`)
-        ? transcriptText
-        : worktreeSource) ??
-      (!transcriptText || (currentText && currentText === transcriptText)
-        ? resolveSessionTitleSource(params.userMessage, skillCommands)
-        : transcriptText);
+    const sourceText = openingSource(entry, skillCommands, transcript?.firstUserMessage ?? "");
     if (!sourceText && !deferred) {
       return false;
     }
 
-    const finishExpiredNative = (source: string | null | void) =>
-      native && Boolean(source) ? finish(null) : false;
     let titleSource = sourceText ?? "";
     const openingReply = params.openingReply;
     if (openingReply) {
       const reply = await awaitWithinDeadline(() => openingReply, deadline, monotonicNow);
       if (reply === ABSOLUTE_DEADLINE_EXPIRED) {
-        return await finishExpiredNative(sourceText);
+        return await finishExpired(sourceText);
       }
       if (!reply && (dashboard || !sourceText)) {
         return false;
@@ -802,7 +810,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         monotonicNow,
       );
       if (current === ABSOLUTE_DEADLINE_EXPIRED) {
-        return await finishExpiredNative(sourceText || reply);
+        return await finishExpired(sourceText || reply || null);
       }
       if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
         return false;
@@ -848,7 +856,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         const runInGenerationContext = AsyncLocalStorage.snapshot();
         const acquisition = sourceAcquisition();
         if (acquisition?.waitMs === 0) {
-          return await finishExpiredNative(titleSource);
+          return native && (await finishExpired(titleSource));
         }
         const pending = await withSource((source) => {
           params.commitGuard?.();

@@ -463,45 +463,114 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   );
 
   it.each([
-    ["skill commands", "dashboard:chat-1", true],
-    ["transcript", "dashboard:chat-1", true],
-    ["skill commands", "discussion:chat-1", false],
-    ["transcript", "ios-chat-1", false],
+    ["skill commands", "dashboard:chat-1", "Help me plan the release", "excerpt", undefined],
+    ["transcript", "dashboard:chat-1", "Help me plan the release", "excerpt", undefined],
+    ["skill commands", "discussion:chat-1", "Help me plan the release", "none", undefined],
+    ["transcript", "ios-chat-1", "Help me plan the release", "slug", undefined],
+    ["skill commands", "node-device", "Review this", "slug", undefined],
+    ["initial read", "ios-chat-1", "Review this", "slug", undefined],
+    ["skill commands", "ios-chat-1", "/topic Review this", "none", undefined],
+    ["transcript", "ios-chat-1", "/topic Review this", "slug", undefined],
+    ["transcript", "node-device", "/skill missing Review this", "none", undefined],
+    ["initial read", "node-device", INTERNAL_WAKE_TRANSCRIPT_PROMPTS.cron, "none", undefined],
+    ["skill commands", "ios-chat-1", "/status", "slug", "Accepted worktree intent"],
+    ["initial read", "ios-chat-1", "/status", "none", "/unsupported"],
+    ["skill commands", "node-device", "", "none", "Unrelated worktree intent"],
   ] as const)(
-    "expires %s preparation for %s without accepting its late result",
-    async (stage, target, fallbackReady) => {
+    "expires %s preparation for %s with %j: %s (worktree: %s)",
+    async (stage, target, userMessage, fallback, titleSource) => {
       vi.useFakeTimers();
-      const late = createDeferredCore<[] | { firstUserMessage: string }>();
-      const preparation = stage === "skill commands" ? mocks.prepareSkills : mocks.readTranscript;
-      preparation.mockReturnValueOnce(late.promise);
+      const entry = {
+        ...baseEntry,
+        ...(stage === "initial read" ? { lifecycleRevision: "admitted" } : {}),
+        ...(titleSource ? { pendingWorktree: { titleSource } } : {}),
+      };
+      const commands = [{ name: "topic", skillName: "topic", description: "Discuss a topic" }];
+      const late = createDeferredCore<
+        typeof commands | SessionEntry | { firstUserMessage: string }
+      >();
+      const reply = createDeferredCore<string>();
+      const notify = vi.fn();
       const params = {
-        ...titleParams(),
+        ...titleParams(entry),
+        ...(stage === "initial read" ? { entry: undefined, expectedOccurrence: entry } : {}),
+        onTitleStateChanged: notify,
         sessionKey: `agent:main:${target}`,
         cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        userMessage,
+        openingReply: userMessage ? undefined : reply.promise,
       };
+      mocks.prepareSkills.mockResolvedValue(commands);
+      mockSessionUpdate(entry);
+      const preparation = {
+        "initial read": mocks.load,
+        "skill commands": mocks.prepareSkills,
+        transcript: mocks.readTranscript,
+      }[stage];
+      preparation.mockReturnValueOnce(late.promise);
       const naming = maybeGenerateSessionTitle(params);
+      const writesNow = fallback === "slug" && stage !== "initial read";
+      let name: string | undefined;
       try {
         await vi.advanceTimersByTimeAsync(1_000);
         expect(preparation).toHaveBeenCalledOnce();
-        await expect(Promise.race([naming, Promise.resolve("still pending")])).resolves.toBe(false);
-        expect(sessionTitleRequests.get(params)).toBeUndefined();
-        expect(mocks.load()).toEqual(
-          fallbackReady ? { ...baseEntry, titleFallbackReady: true } : baseEntry,
+        await expect(Promise.race([naming, Promise.resolve("still pending")])).resolves.toBe(
+          writesNow,
         );
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        expect(mocks.patch).toHaveBeenCalledTimes(writesNow || fallback === "excerpt" ? 1 : 0);
+        const current = mocks.load();
+        name = current.displayName;
+        expect(isCrustaceanSlug(name ?? "")).toBe(writesNow);
+        expect(current).toEqual({
+          ...entry,
+          ...(writesNow ? { displayName: name } : {}),
+          ...(fallback === "excerpt" ? { titleFallbackReady: true } : {}),
+        });
       } finally {
         late.resolve(
-          stage === "skill commands" ? [] : { firstUserMessage: "Discarded transcript" },
+          stage === "initial read"
+            ? entry
+            : stage === "skill commands"
+              ? commands
+              : { firstUserMessage: "Discarded transcript" },
         );
+        reply.resolve("Discarded reply");
         await naming;
         await vi.advanceTimersByTimeAsync(0);
       }
+      expectCalls(2, mocks.load);
+      expect(mocks.prepareSkills).toHaveBeenCalledTimes(stage === "initial read" ? 0 : 1);
+      expect(mocks.readTranscript).toHaveBeenCalledTimes(stage === "transcript" ? 1 : 0);
       expect(mocks.generate).not.toHaveBeenCalled();
-      expect(mocks.patch).toHaveBeenCalledTimes(fallbackReady ? 1 : 0);
-      expect(mocks.load().displayName).toBeUndefined();
-
-      await expect(maybeGenerateSessionTitle(params)).resolves.toBe(true);
-      expect(mocks.generate).toHaveBeenCalledOnce();
-      expect(mocks.load().displayName).toBe("Release Planning");
+      expect(mocks.patch).toHaveBeenCalledTimes(fallback === "none" ? 0 : 1);
+      if (stage === "initial read") {
+        expect(notify).toHaveBeenCalledTimes(fallback === "slug" ? 1 : 0);
+      }
+      const stored = mocks.load();
+      if (fallback === "slug") {
+        expect(isCrustaceanSlug(stored.displayName)).toBe(true);
+        if (writesNow) {
+          expect(stored.displayName).toBe(name);
+        }
+        expect(stored).toEqual({ ...entry, displayName: stored.displayName });
+        await expect(maybeGenerateSessionTitle(params)).resolves.toBe(false);
+        expect(mocks.generate).not.toHaveBeenCalled();
+      } else {
+        expect(stored.displayName).toBeUndefined();
+        expect(stored).toEqual(
+          fallback === "excerpt" ? { ...entry, titleFallbackReady: true } : entry,
+        );
+        const retry = {
+          ...params,
+          userMessage:
+            userMessage === "/topic Review this" ? userMessage : "Help me plan the release",
+          openingReply: undefined,
+        };
+        await expect(maybeGenerateSessionTitle(retry)).resolves.toBe(true);
+        expect(mocks.generate).toHaveBeenCalledOnce();
+        expect(mocks.load().displayName).toBe("Release Planning");
+      }
     },
   );
 
@@ -519,6 +588,8 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     ["custody lost", "dashboard:chat-1", false],
     ["source unavailable", "dashboard:chat-1", false],
     ["untitled", "ios-chat-1", false],
+    ["id-only reset", "ios-chat-1", false],
+    ["reset", "ios-chat-1", false],
     ["untitled", "discussion:chat-1", false],
   ] as const)(
     "reconciles an expired first session read (%s, %s)",
@@ -543,7 +614,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
               ...baseEntry,
               ...(scenario === "named" ? { label: "Saved name" } : {}),
               ...(scenario === "replacement" ? { sessionId: "replaced" } : {}),
-              ...(scenario === "reset" ? { lifecycleRevision: "reset" } : {}),
+              ...(["reset", "id-only reset"].includes(scenario)
+                ? { lifecycleRevision: "reset" }
+                : {}),
               ...(scenario === "already published" ? { titleFallbackReady: true as const } : {}),
             };
       mocks.load.mockReturnValueOnce(initial.promise).mockReturnValue(row);
