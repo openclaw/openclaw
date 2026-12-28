@@ -368,6 +368,22 @@ describe("Workboard gateway lifecycle sync", () => {
     expect((await read())?.status).toBe("review");
   });
 
+  it("still hands off a finished session when the saved claim has no expiry", async () => {
+    store = createWorkboardSqliteTestStore({
+      beforeCardWrite: (_key, { card }) => {
+        delete card.metadata?.claim?.expiresAt;
+      },
+    });
+    const sessionKey = "agent:worker:legacy";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker" });
+    await sweep([lifecycleSession(sessionKey, "done", claimed.updatedAt + 1)]);
+    await expect(read()).resolves.toMatchObject({
+      status: "review",
+      metadata: { attempts: [{ status: "succeeded" }] },
+    });
+  });
+
   it("settles a running execution without reopening a manually completed card", async () => {
     const sessionKey = "agent:main:done";
     const { card, read, sweep } = await linked({
@@ -563,7 +579,11 @@ describe("Workboard gateway lifecycle sync", () => {
         ],
       });
 
-      expect((await store.get(card.id))?.status).toBe(ambiguous ? "running" : "review");
+      const recovered = await store.get(card.id);
+      expect(recovered?.status).toBe("running");
+      expect(recovered?.sessionKey).toBe(
+        ambiguous ? undefined : `agent:alpha:${acceptedSessionKey}`,
+      );
     },
   );
 
@@ -898,18 +918,18 @@ describe("Workboard prepared launch restart recovery", () => {
     expect((await read())?.status).toBe("review");
   });
 
-  it("accepts a prepared launch from an explicit terminal session snapshot", async () => {
+  it("accepts a prepared launch without settling a claimed worker between turns", async () => {
     const launch = (await read())?.metadata?.automation?.launch;
     if (launch?.phase !== "prepared") {
       throw new Error("expected prepared launch");
     }
     await sweep([lifecycleSession(canonicalSessionKey, "done", launch.preparedAt + 1)]);
     await expect(read()).resolves.toMatchObject({
-      status: "review",
+      status: "running",
       sessionKey: canonicalSessionKey,
       metadata: {
         automation: { launch: { phase: "accepted", acceptedSessionKey: canonicalSessionKey } },
-        attempts: [{ status: "succeeded" }],
+        attempts: [{ status: "running" }],
       },
     });
   });

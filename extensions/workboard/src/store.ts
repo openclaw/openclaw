@@ -314,8 +314,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
         if (
           input.turnEnded &&
           card.status === "running" &&
-          (association?.runId || (cardSessionKey(card) && launch?.phase !== "prepared")) &&
-          card.metadata?.claim &&
+          card.metadata?.claim?.expiresAt &&
           !isWorkboardClaimReclaimable(card.metadata.claim, input.now)
         ) {
           targetStatus = "running";
