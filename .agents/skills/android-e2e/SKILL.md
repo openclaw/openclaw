@@ -26,7 +26,7 @@ Values used below. Shell variables do not persist between separate commands, so 
    avd=<avd>
    port=5580
    serial="emulator-$port"
-   [ -x "$adb" ] && ! lsof -nP -iTCP:"$port" -iTCP:"$((port + 1))" -sTCP:LISTEN >/dev/null && ! "$adb" devices | grep -qw "$serial" &&
+   [ -x "$adb" ] && ! lsof -nP -iTCP:"$port" -iTCP:"$((port + 1))" -sTCP:LISTEN >/dev/null && devices=$(perl -e 'alarm shift; exec @ARGV' 5 "$adb" devices) && ! printf '%s\n' "$devices" | grep -qw "$serial" &&
      { "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -read-only -no-snapshot -no-window -no-audio -no-boot-anim >"${TMPDIR:-/tmp}/android-e2e-emu-$port.log" 2>&1 </dev/null & emulator_pid=$!; } &&
      for try in $(seq 60); do
        kill -0 "$emulator_pid" || break
