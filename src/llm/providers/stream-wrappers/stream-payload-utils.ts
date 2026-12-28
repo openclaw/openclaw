@@ -29,6 +29,7 @@ export const observePayloadCopies = Symbol("observePayloadCopies");
 
 type CopyPolicy = {
   preserveCopiedClear?: boolean;
+  normalizeReplay?: (payload: Record<string, unknown>) => void;
   [observePayloadCopies]?: () => {
     copies: WeakMap<object, object>;
     issued(input: Record<string, unknown>): void;
@@ -71,6 +72,9 @@ export function streamWithPayloadPatch(
               edited &&
               patchOptions?.[copiedEffortClears]?.get(edited) === replacement
             ) {
+              // Configuration can install a new history after the first provider pass.
+              // Normalize that history without regenerating the cleared effort.
+              copyPolicy.normalizeReplay?.(replacement);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
               patchPayload(replacement);

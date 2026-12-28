@@ -163,6 +163,8 @@ function wrapMiMoStream({
     // An explicit switch can enable replay on an off turn. It does not
     // authorize generating an effort the user never selected.
     const replayEnabled = configuredSwitch ?? (configuredType === "enabled" || enabled);
+    const normalizeReplay = (payload: Record<string, unknown>) =>
+      normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
     const hint = mapped ?? (level === "max" || level === "xhigh" ? "max" : "high");
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =
@@ -176,7 +178,7 @@ function wrapMiMoStream({
         if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
           payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
-        normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
+        normalizeReplay(payload);
         const selected = override && payload.reasoning_effort === override ? override : generated;
         if (selected) {
           payload.reasoning_effort = selected;
@@ -200,7 +202,7 @@ function wrapMiMoStream({
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: true },
+      { preserveCopiedClear: true, normalizeReplay },
     );
   };
 }

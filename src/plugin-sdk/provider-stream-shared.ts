@@ -781,29 +781,30 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       (typeof params.thinkingLevel === "function"
         ? params.thinkingLevel(model)
         : params.thinkingLevel);
+    const enabled = !isDisabledDeepSeekV4ThinkingLevel(thinkingLevel);
+    const normalizeReplay = (payload: Record<string, unknown>) =>
+      normalizeOpenAICompatibleReasoningReplay(payload, {
+        thinkingEnabled: enabled,
+        shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
+      });
     return streamWithPayloadPatch(
       underlying,
       model,
       context,
       options,
       (payload) => {
-        if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
+        if (enabled) {
+          payload.thinking = { type: "enabled" };
+          payload.reasoning_effort = resolveReasoningEffort(thinkingLevel);
+        } else {
           payload.thinking = { type: "disabled" };
           delete payload.reasoning_effort;
           delete payload.reasoning;
-          normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: false });
-          return;
         }
-
-        payload.thinking = { type: "enabled" };
-        payload.reasoning_effort = resolveReasoningEffort(thinkingLevel);
-        normalizeOpenAICompatibleReasoningReplay(payload, {
-          thinkingEnabled: true,
-          shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
-        });
+        normalizeReplay(payload);
       },
       undefined,
-      { preserveCopiedClear: params.preserveCopiedClear },
+      { preserveCopiedClear: params.preserveCopiedClear, normalizeReplay },
     );
   };
 }

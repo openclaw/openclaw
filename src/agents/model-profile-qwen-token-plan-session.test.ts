@@ -312,6 +312,48 @@ const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
+it.each([
+  ["deepseek", "deepseek-v4-pro"],
+  ["xiaomi", "mimo-v2.5"],
+] as const)("normalizes configured replay on a copied clear for %s/%s", async (providerId, id) => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id,
+    provider: providerId,
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+    compat: highOnly,
+  });
+  const assistant = {
+    role: "assistant",
+    content: "",
+    tool_calls: [{ id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }],
+  };
+  const extraParams = { extra_body: { ...clearEffort, messages: [assistant] } };
+  const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: "high",
+    extraParams,
+    streamFn: createOpenAICompletionsTransportStreamFn(),
+  });
+  assert(wrapped);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+  const completion = captureCompletion(model, "high");
+  for (const detached of [false, true]) {
+    const replay = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return detached ? structuredClone(input) : { ...input };
+    });
+    expect(replay).toMatchObject({
+      ...clearEffort,
+      messages: [{ ...assistant, reasoning_content: "" }],
+    });
+    expect(assistant).not.toHaveProperty("reasoning_content");
+  }
+});
+
 it("runs replacement cleanup for a plugin that only reconciles effort edits", async () => {
   const model = makeProviderModelFixture<"openai-completions">({
     id: "custom-chat",
