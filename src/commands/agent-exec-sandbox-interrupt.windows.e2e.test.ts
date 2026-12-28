@@ -8,7 +8,7 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import {
-  remainingInvocation,
+  recordInvocationCleanup,
   witnessInvocation,
 } from "./agent-exec-cleanup-directory.test-support.js";
 import { observeExecCleanup } from "./agent-exec-cleanup-qualification.js";
@@ -33,7 +33,7 @@ async function within<T>(result: Promise<T>, ms: number, phase: string): Promise
 
 it.runIf(process.platform === "win32")(
   "waits for slow sandbox disposal after attached Ctrl+C on Windows",
-  async ({ onTestFinished }) => {
+  async ({ onTestFinished, task }) => {
     const dirs = createTempDirTracker();
     const root = dirs.make("agent-exec-ctrl-c-");
     let terminalOpen = false;
@@ -159,14 +159,7 @@ it.runIf(process.platform === "win32")(
           const worker = Number(disposal[1]!.split(" ").at(-1));
           expect(worker).not.toBe(terminal.pid);
           expect(isPidDefinitelyDead(worker)).toBe(true);
-          console.info(
-            "[agent-exec-cleanup-receipt]",
-            JSON.stringify({
-              version: 1,
-              ...observed.receipt(),
-              remaining: await remainingInvocation(witness),
-            }),
-          );
+          await recordInvocationCleanup(task.meta, observed, witness);
           await expect(fs.stat(path.join(temp, active[0]!))).rejects.toMatchObject({
             code: "ENOENT",
           });

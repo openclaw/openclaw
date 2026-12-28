@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
+  recordInvocationCleanup,
   remainingInvocation,
   witnessInvocation,
 } from "./agent-exec-cleanup-directory.test-support.js";
@@ -13,6 +14,19 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
+
+const transportCase = process.env.OPENCLAW_TEST_EXEC_REPORT_CONTROL;
+if (transportCase === "pass" || transportCase === "fail" || transportCase === "early") {
+  it("carries the post-body cleanup receipt through the JSON reporter", async ({ task }) => {
+    // Run only in the explicit reporter control. Exercise a real failed assertion
+    // both before and after metadata is assigned, under the normal test wrapper.
+    const observed = observeExecCleanup("0123456789ab");
+    observed.consume("OCX-0123456789ab:drained/none/unknown!");
+    expect(transportCase, "early reporter control").not.toBe("early");
+    await recordInvocationCleanup(task.meta, observed);
+    expect(transportCase, "post-body reporter control").toBe("pass");
+  });
+}
 
 it("collects only known producer fields across split ConPTY chunks", () => {
   const nonce = "ab1234567890";

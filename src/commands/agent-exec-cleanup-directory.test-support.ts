@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
+import type { observeExecCleanup } from "./agent-exec-cleanup-qualification.js";
 
 const missing = (error: unknown) => hasErrnoCode(error, "ENOENT");
 async function physical(file: string, directory: boolean) {
@@ -121,4 +122,20 @@ export async function remainingInvocation(witness?: Witness) {
   } catch {
     return { status: "unverified" };
   }
+}
+
+export async function recordInvocationCleanup(
+  meta: object,
+  observed: ReturnType<typeof observeExecCleanup>,
+  witness?: Witness,
+) {
+  // JsonReporter carries this exact assertion's metadata even if E2E console
+  // output is silent or the following directory-removal assertion fails.
+  Object.assign(meta, {
+    agentExecCleanup: {
+      version: 1,
+      ...observed.receipt(),
+      remaining: await remainingInvocation(witness),
+    },
+  });
 }
