@@ -1005,7 +1005,18 @@ function dataTransform(callee: ts.Expression, checker: Checker) {
   return undefined;
 }
 
-type OptionsForm = "options" | "entries" | "json";
+type OptionsForm = "options" | "spread" | "entries" | "json";
+
+function isObjectForm(form: OptionsForm) {
+  return form === "options" || form === "spread";
+}
+
+function isLogicalAnd(node: ts.Expression): node is ts.BinaryExpression {
+  return (
+    ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  );
+}
+
 type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
 type EntryLiteral = string | number | boolean | null | undefined;
 const unknownEntry = Symbol("unknown entry");
@@ -1137,10 +1148,10 @@ function inputForm(
   if (form === "entries" && method === "entries") {
     return "options";
   }
-  if (form === "options" && method === "fromEntries") {
+  if (isObjectForm(form) && method === "fromEntries") {
     return "entries";
   }
-  if (form === "options" && transform === "parse" && isNullish(node.arguments?.[1], checker)) {
+  if (isObjectForm(form) && transform === "parse" && isNullish(node.arguments?.[1], checker)) {
     return "json";
   }
   if (form === "json" && transform === "stringify") {
@@ -1565,6 +1576,26 @@ function fixedTimeouts(
     }
     return unknownEntry;
   }
+  function spreadTruth(value: ts.Expression): boolean | undefined {
+    const node = unwrapExpression(value);
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+      const operand = spreadTruth(node.operand);
+      return operand === undefined ? undefined : !operand;
+    }
+    if (isLogicalAnd(node)) {
+      const left = spreadTruth(node.left);
+      if (left === false) {
+        return false;
+      }
+      const right = spreadTruth(node.right);
+      return right === false ? false : left && right;
+    }
+    if (ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node)) {
+      return true;
+    }
+    const literal = entryLiteral(node);
+    return literal === unknownEntry ? undefined : Boolean(literal);
+  }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
@@ -1600,7 +1631,36 @@ function fixedTimeouts(
         }
       }
     }
-    if (seen.has(node)) {
+    function collectBranches(
+      test: ts.Expression,
+      whenTrue: ts.Expression,
+      whenFalse?: ts.Expression,
+    ) {
+      const truth = form === "spread" ? spreadTruth(test) : undefined;
+      const left = truth === undefined ? new Map(keys) : keys;
+      if (truth !== false) {
+        collectOptions(whenTrue, left, new Set(seen), deadlineKeys, include, form);
+      }
+      if (truth !== true && whenFalse) {
+        collectOptions(whenFalse, keys, new Set(seen), deadlineKeys, include, form);
+      }
+      if (left !== keys) {
+        for (const key of new Set([...left.keys(), ...keys.keys()])) {
+          const right = keys.get(key);
+          keys.set(key, left.get(key) === right ? right : undefined);
+        }
+      }
+    }
+    if (
+      seen.has(node) ||
+      (form === "spread" &&
+        (ts.isPrefixUnaryExpression(node) ||
+          ts.isPostfixUnaryExpression(node) ||
+          ts.isTypeOfExpression(node) ||
+          ts.isDeleteExpression(node) ||
+          ts.isTemplateExpression(node) ||
+          (ts.isBinaryExpression(node) && ts.isBitwiseOperatorOrHigher(node.operatorToken.kind))))
+    ) {
       return;
     }
     seen.add(node);
@@ -1608,7 +1668,7 @@ function fixedTimeouts(
       const initializer = resolveObjectInitializer(node);
       if (initializer) {
         for (const [key, history] of writes.get(initializer) ?? []) {
-          if (form !== "options" || include?.(key) === false) {
+          if (!isObjectForm(form) || include?.(key) === false) {
             continue;
           }
           const block = blockOf(node);
@@ -1706,7 +1766,7 @@ function fixedTimeouts(
           "entries",
         );
       } else if (
-        form !== "options" ||
+        !isObjectForm(form) ||
         !["keys", "values", "entries"].includes(objectMethod(node.expression, checker) ?? "")
       ) {
         uncertain();
@@ -1714,13 +1774,9 @@ function fixedTimeouts(
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
     } else if (ts.isConditionalExpression(node)) {
-      const left = new Map(keys);
-      const right = new Map(keys);
-      collectOptions(node.whenTrue, left, new Set(seen), deadlineKeys, include, form);
-      collectOptions(node.whenFalse, right, new Set(seen), deadlineKeys, include, form);
-      for (const key of new Set([...left.keys(), ...right.keys()])) {
-        keys.set(key, left.get(key) === right.get(key) ? left.get(key) : undefined);
-      }
+      collectBranches(node.condition, node.whenTrue, node.whenFalse);
+    } else if (form === "spread" && isLogicalAnd(node)) {
+      collectBranches(node.left, node.right);
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
@@ -1736,10 +1792,10 @@ function fixedTimeouts(
           collectProperty(key, pair);
         }
       }
-    } else if (form === "options" && ts.isObjectLiteralExpression(node)) {
+    } else if (isObjectForm(form) && ts.isObjectLiteralExpression(node)) {
       for (const property of node.properties.toReversed()) {
         if (ts.isSpreadAssignment(property)) {
-          collectOptions(property.expression, keys, seen, deadlineKeys, include, form);
+          collectOptions(property.expression, keys, seen, deadlineKeys, include, "spread");
         } else {
           const name = optionName(property.name);
           if (name === null) {
@@ -1750,7 +1806,7 @@ function fixedTimeouts(
         }
       }
     } else if (
-      form !== "options" ||
+      !isObjectForm(form) ||
       (!ts.isArrayLiteralExpression(node) &&
         !ts.isLiteralExpression(node) &&
         !ts.isVoidExpression(node) &&

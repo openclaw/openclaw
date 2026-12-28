@@ -2393,6 +2393,9 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
 it("only blocks final timeout options after ordered spreads", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
+  const afterFixed = (spread: string) => `axios.get(url, { timeout: 5000, ...(${spread}) });`;
+  const outer = "timeout: 5000";
+  const inner = "timeout: 7000";
   const cases = [
     [
       "function required(overrides: { timeout: number }) { axios.get(url, { timeout: 5000, ...overrides }); }",
@@ -2450,6 +2453,35 @@ it("only blocks final timeout options after ordered spreads", async () => {
       'axios.get(url, { timeout: 6800, ...Object.fromEntries([["headers", headers]].filter(keep)) });',
       ["timeout: 6800"],
       [],
+    ],
+    [afterFixed("token !== undefined && { headers }"), [outer], []],
+    [afterFixed("flag && { timeout: configured }"), [], [outer]],
+    [afterFixed("flag && overrides"), [], [outer]],
+    [afterFixed("overrides || { headers }"), [], [outer]],
+    [afterFixed("flag && { timeout: 7000 }"), [inner], [outer]],
+    [afterFixed("flag ? overrides : { headers }"), [], [outer]],
+    [afterFixed("flag ? token !== undefined : nested && { headers }"), [outer], []],
+    [afterFixed("flag && (nested ? { headers } : { timeout: configured })"), [], [outer]],
+    [afterFixed("flag ? typeof token : !nested"), [outer], []],
+    [afterFixed("false && { timeout: 7000 }"), [outer], []],
+    [afterFixed("true && { timeout: 7000 }"), [inner], [outer]],
+    [afterFixed("0 ? { timeout: 7000 } : { headers }"), [outer], []],
+    [afterFixed('"" && overrides'), [outer], []],
+    [afterFixed("null && overrides"), [outer], []],
+    [afterFixed("true ? { headers } : { timeout: 7000 }"), [outer], []],
+    [afterFixed("!true && { timeout: 7000 }"), [outer], []],
+    [afterFixed("false && flag && { timeout: 7000 }"), [outer], []],
+    ["axios.get(url, { ...(flag && { timeout: 7000 }), timeout: 5000 });", [outer], [inner]],
+    [
+      'axios.get(url, { timeout: 5000, ...Object.fromEntries(flag && [["timeout", 7000]]) });',
+      [],
+      [outer],
+    ],
+    ["axios.get(url, { timeout: 5000, ...JSON.parse(flag && payload) });", [], [outer]],
+    [
+      "new GatewayClient({ requestTimeoutMs: 6000, connectChallengeTimeoutMs: 6100, ...(flag && { connectChallengeTimeoutMs: configured }) });",
+      ["requestTimeoutMs: 6000"],
+      ["connectChallengeTimeoutMs: 6100"],
     ],
   ] as const;
   const file = "src/ordered.ts";
