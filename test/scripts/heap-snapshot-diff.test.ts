@@ -214,6 +214,42 @@ it("rejects missing or malformed run-tool snapshots without disclosing their con
   }
 });
 
+it("reads owner paths across dense node, edge and string column pages", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const data = JSON.parse(snapshot([[1, "root", 0]]));
+  const owner = 14000;
+  const weakEdges = 22000;
+  data.strings = Array(66000).fill("");
+  const agent = data.strings.push("AgentSession") - 1;
+  const marker = data.strings.push("openclaw.beforeToolCallWrapped") - 1;
+  data.nodes = [0, 0, 1, 0, weakEdges + 1];
+  for (let index = 1; index < owner; index++) {
+    data.nodes.push(1, 0, index + 1, 0, 0);
+  }
+  data.nodes.push(0, agent, owner + 1, 64, 1, 0, 0, owner + 2, 32, 1);
+  data.edges = [];
+  for (let edge = 0; edge < weakEdges; edge++) {
+    data.edges.push(1, 0, 0);
+  }
+  data.edges.push(0, 0, owner * 5, 0, 0, (owner + 1) * 5, 0, marker, 0);
+  data.snapshot.node_count = owner + 2;
+  data.snapshot.edge_count = weakEdges + 3;
+  writeFileSync(file, JSON.stringify(data));
+  const report = JSON.parse(
+    execFileSync(process.execPath, ["scripts/perf/run-tool-retention-counts.mjs", file], {
+      encoding: "utf8",
+    }),
+  );
+  expect(report).toMatchObject({
+    nodes: owner + 2,
+    snapshotShallowMiB: 96 / 1048576,
+    toolMetadataMarkerKeys: 1,
+    strongReachableToolsExcludingEphemerons: 1,
+    toolRootPathKnownOwners: [{ owners: ["AgentSession"], tools: 1 }],
+  });
+});
+
 it("validates the whole saved JSON document across array batches and property order", () => {
   const directory = tempDirs.make("run-tool-retention-");
   const file = path.join(directory, "settled.heapsnapshot");

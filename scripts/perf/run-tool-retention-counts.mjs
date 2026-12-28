@@ -25,6 +25,30 @@ const properties = new Set([
   "onRateLimitWait",
 ]);
 
+// A dense edge table can exceed V8's backing-store limit for one Array.
+// Fixed-size pages keep snapshot offsets directly addressable across batches.
+const pageSize = 65536;
+class SnapshotColumn {
+  pages = [];
+  length = 0;
+
+  append(entries) {
+    let page = this.pages.at(-1);
+    for (const entry of entries) {
+      if (!page || page.length === pageSize) {
+        page = [];
+        this.pages.push(page);
+      }
+      page.push(entry);
+    }
+    this.length += entries.length;
+  }
+
+  at(index) {
+    return this.pages[Math.floor(index / pageSize)]?.[index % pageSize];
+  }
+}
+
 // V8 puts the large columns in top-level arrays. Parse batches of whole elements
 // and parse the outer document with array references so order and JSON errors
 // stay observable without constructing one enormous JavaScript string.
@@ -43,9 +67,7 @@ async function readSnapshot(file) {
     if (!entries.length && (!final || values.length)) {
       throw new Error("Missing array element");
     }
-    for (const entry of entries) {
-      values.push(entry);
-    }
+    values.append(entries);
     batch = [];
     batchLength = 0;
   }
@@ -75,7 +97,7 @@ async function readSnapshot(file) {
       } else if (char === "[" || char === "{") {
         if (char === "[" && depth === 1) {
           outer.push(chunk.slice(start, index), "[" + arrays.length + "]");
-          values = [];
+          values = new SnapshotColumn();
           arrays.push(values);
           start = index + 1;
         }
@@ -134,17 +156,17 @@ function summarize({ snapshot: { meta }, nodes, edges, strings }) {
     throw new Error("Missing heap snapshot columns");
   }
   const kind = (node) =>
-    meta.node_types[nodeFields.type][nodes[node * nodeWidth + nodeFields.type]];
-  const name = (node) => strings[nodes[node * nodeWidth + nodeFields.name]];
+    meta.node_types[nodeFields.type][nodes.at(node * nodeWidth + nodeFields.type)];
+  const name = (node) => strings.at(nodes.at(node * nodeWidth + nodeFields.name));
   const edgeKind = (edge) =>
-    meta.edge_types[edgeFields.type][edges[edge * edgeWidth + edgeFields.type]];
-  const target = (edge) => Math.floor(edges[edge * edgeWidth + edgeFields.to_node] / nodeWidth);
-  const label = (edge) => strings[edges[edge * edgeWidth + edgeFields.name_or_index]];
+    meta.edge_types[edgeFields.type][edges.at(edge * edgeWidth + edgeFields.type)];
+  const target = (edge) => Math.floor(edges.at(edge * edgeWidth + edgeFields.to_node) / nodeWidth);
+  const label = (edge) => strings.at(edges.at(edge * edgeWidth + edgeFields.name_or_index));
   const starts = new Uint32Array(count + 1);
   let shallowBytes = 0;
   for (let node = 0; node < count; node++) {
-    starts[node + 1] = starts[node] + nodes[node * nodeWidth + nodeFields.edge_count];
-    shallowBytes += nodes[node * nodeWidth + nodeFields.self_size];
+    starts[node + 1] = starts[node] + nodes.at(node * nodeWidth + nodeFields.edge_count);
+    shallowBytes += nodes.at(node * nodeWidth + nodeFields.self_size);
   }
   const tools = new Set();
   const markers = new Set();
