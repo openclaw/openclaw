@@ -14,6 +14,7 @@ import {
   createDiscordVoiceOccupancyWatcher,
   listDiscordVoiceParticipantStates,
 } from "./participant-context.js";
+import type { DiscordVoiceTranscriptCapture } from "./recording-types.js";
 import {
   logVoiceVerbose,
   type VoiceGuildLifecycle,
@@ -300,6 +301,20 @@ export class DiscordVoiceManager {
 
   startTranscriptsCapture(target: { guildId: string; channelId: string }) {
     return this.join(target, { captureOnly: true });
+  }
+
+  drainTranscriptsCapture(
+    target: { guildId: string; channelId: string },
+    capture: DiscordVoiceTranscriptCapture,
+  ): Promise<unknown> | undefined {
+    const entry = this.sessions.get(target.guildId);
+    if (entry?.channelId !== target.channelId) {
+      return undefined;
+    }
+    const realtime = entry.realtimeLifecycle;
+    return realtime.status === "starting" || realtime.status === "active"
+      ? realtime.instance.drainRecording(capture)
+      : undefined;
   }
 
   async stopTranscriptsCapture(target: { guildId: string; channelId: string }): Promise<void> {

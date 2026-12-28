@@ -167,7 +167,12 @@ export class DiscordRealtimeRecording {
   }
 
   transcript(text: string, candidates: readonly DiscordRealtimeRecordingInput[]): void {
-    if (this.stopped || !this.capture?.isCurrent() || !this.params.isCurrent()) {
+    if (
+      this.stopped ||
+      !this.capture?.isCurrent() ||
+      this.capture.stopping ||
+      !this.params.isCurrent()
+    ) {
       return;
     }
     const bytes = Buffer.byteLength(text);
@@ -210,6 +215,10 @@ export class DiscordRealtimeRecording {
     }
     this.finishCompletion = createDeferred<void>();
     return this.finishCompletion.promise;
+  }
+
+  finishFor(capture: DiscordVoiceTranscriptCapture): void | Promise<void> {
+    return this.capture === capture ? this.finish() : undefined;
   }
 
   close(): void {

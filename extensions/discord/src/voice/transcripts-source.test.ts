@@ -19,6 +19,7 @@ describe("discordVoiceTranscriptsSourceProvider", () => {
       resolveAccessTarget: vi.fn(async () => undefined),
       startTranscriptsCapture: vi.fn(async () => ({ ok: true, message: "joined" })),
       stopTranscriptsCapture: vi.fn(async () => {}),
+      drainTranscriptsCapture: vi.fn(() => undefined),
       hasRealtimeCapture: vi.fn(() => false),
       watchChannelOccupancy: vi.fn(() => vi.fn()),
       ...params.manager,
@@ -95,6 +96,50 @@ describe("discordVoiceTranscriptsSourceProvider", () => {
       release.resolve();
       stopRelease.resolve();
       await starting;
+      reader.close();
+    }
+  });
+
+  it("drains before retiring a stopped capture and stops attributing new audio", async () => {
+    const drained = createDeferred<void>();
+    const stopTranscriptsCapture = vi.fn(async () => {});
+    registerManager({
+      accountId: "drain-test",
+      manager: { drainTranscriptsCapture: vi.fn(() => drained.promise), stopTranscriptsCapture },
+    });
+    const source = { accountId: "drain-test", guildId: "guild", channelId: "voice" };
+    const reader = bindDiscordCaptureReceipts(source, managers.get("drain-test")!);
+    const onUtterance = vi.fn();
+    const onStatus = vi.fn();
+    try {
+      await discordVoiceTranscriptsSourceProvider.start!({
+        session: {
+          sessionId: "drain",
+          source: { providerId: "discord-voice", ...source },
+          startedAt: new Date().toISOString(),
+        },
+        onUtterance,
+        onStatus,
+      });
+      const clock = new BigInt64Array(reader.state);
+      const capture = reader.resolve(Atomics.load(clock, 0))!;
+      const stopping = discordVoiceTranscriptsSourceProvider.stop!({
+        sessionId: "drain",
+        source: { providerId: "discord-voice", ...source },
+      });
+      expect(Atomics.load(clock, 0)).toBe(0n);
+      expect(capture.isCurrent()).toBe(true);
+      await capture.onUtterance({ sessionId: "drain", final: true, text: "Received." });
+      expect(onUtterance).toHaveBeenCalledOnce();
+      expect(onStatus).not.toHaveBeenCalled();
+      expect(stopTranscriptsCapture).not.toHaveBeenCalled();
+      drained.resolve();
+      await expect(stopping).resolves.toMatchObject({ ok: true });
+      expect(capture.isCurrent()).toBe(false);
+      expect(onStatus).toHaveBeenCalledOnce();
+      expect(stopTranscriptsCapture).toHaveBeenCalledOnce();
+    } finally {
+      drained.resolve();
       reader.close();
     }
   });

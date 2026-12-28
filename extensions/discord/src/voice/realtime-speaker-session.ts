@@ -88,7 +88,7 @@ export class DiscordRealtimeSpeakerSession {
   private retiredForIdle = false;
   private recordingDrainRequested = false;
   private assistantIsClosed = false;
-  private readonly assistantClosed = createDeferred<void>();
+  private assistantClosed = createDeferred<void>();
   private readonly recording: DiscordRealtimeRecording;
   private lifecycle: {
     status: "inactive" | "starting" | "active" | "closing" | "stopped";
@@ -549,6 +549,17 @@ export class DiscordRealtimeSpeakerSession {
     }
   }
 
+  /** Explicit transcripts stop reuses the leave drain while the conversation stays open. */
+  drainRecording(capture: DiscordVoiceTranscriptCapture): Promise<unknown> | undefined {
+    const recording = this.recording.finishFor(capture);
+    this.assistantClosed.resolve();
+    if (!this.isStopped()) {
+      this.assistantClosed = createDeferred<void>();
+    }
+    const assistant = this.assistantTail;
+    return recording || assistant ? Promise.all([recording, assistant]) : undefined;
+  }
+
   drain(): void {
     this.inputOpen = false;
     for (const capture of this.captures) {
@@ -734,7 +745,7 @@ export class DiscordRealtimeSpeakerSession {
     const observedCapture = hint ? hint.capture : this.responseCapture;
     const sameCapture = observedCapture === undefined || observedCapture === this.recordingOrigin;
     const capture = bound ? bound.capture : sameCapture ? this.recordingOrigin : null;
-    if (!capture?.isCurrent()) {
+    if (!capture?.isCurrent() || capture.stopping) {
       return;
     }
     const bytes = Buffer.byteLength(trimmed);
@@ -748,9 +759,10 @@ export class DiscordRealtimeSpeakerSession {
     }
     this.assistantPending += 1;
     this.assistantBytes += bytes;
+    const released = this.assistantClosed.promise;
     const publish = async () => {
       if (input && !input.complete) {
-        await Promise.race([input.whenComplete(), this.assistantClosed.promise]);
+        await Promise.race([input.whenComplete(), released]);
       }
       const question = input && this.questionReady.get(input);
       if (input?.complete && input.unavailable && question) {
@@ -758,7 +770,7 @@ export class DiscordRealtimeSpeakerSession {
         try {
           await Promise.race([
             question.promise,
-            this.assistantClosed.promise,
+            released,
             new Promise<void>((resolve) => {
               timer = setTimeout(resolve, 500);
             }),

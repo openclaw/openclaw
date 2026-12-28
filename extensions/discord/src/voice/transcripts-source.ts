@@ -31,6 +31,10 @@ type DiscordTranscriptsManager = {
   >;
   startTranscriptsCapture: (target: CaptureTarget) => Promise<VoiceOperationResult>;
   stopTranscriptsCapture: (target: CaptureTarget) => Promise<void>;
+  drainTranscriptsCapture: (
+    target: CaptureTarget,
+    capture: CaptureRegistration,
+  ) => Promise<unknown> | undefined;
   hasRealtimeCapture: (target: CaptureTarget) => boolean;
   watchChannelOccupancy: (
     target: CaptureTarget,
@@ -92,7 +96,8 @@ function publishCaptureEpoch(key: string): void {
   const capture = captures.get(key);
   for (const reader of TRANSCRIPTS_STATE.captureEpochReaders.get(key) ?? []) {
     const currentManager = managersByAccountId.get(reader.source.accountId) === reader.manager;
-    Atomics.store(reader.clock, 0, currentManager ? (capture?.recordingEpoch ?? 0n) : 0n);
+    const epoch = currentManager && !capture?.stopping ? capture?.recordingEpoch : undefined;
+    Atomics.store(reader.clock, 0, epoch ?? 0n);
   }
 }
 
@@ -578,10 +583,20 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     if (capture?.sessionId !== request.sessionId) {
       return { ok: false, error: "Transcripts session is not active in this voice channel." };
     }
-    captures.delete(key);
+    capture.stopping = true;
     publishCaptureEpoch(key);
-    notifyCaptureRetired(capture);
-    await managersByAccountId.get(accountId)?.stopTranscriptsCapture(source);
+    // Retirement makes the transcripts runtime reject writes, so received finals drain first.
+    const draining = managersByAccountId.get(accountId)?.drainTranscriptsCapture(source, capture);
+    if (draining) {
+      await draining;
+    }
+    // A replacement or repeated stop may have retired this capture while it drained.
+    if (captures.get(key) === capture) {
+      captures.delete(key);
+      publishCaptureEpoch(key);
+      notifyCaptureRetired(capture);
+      await managersByAccountId.get(accountId)?.stopTranscriptsCapture(source);
+    }
     return { ok: true, sessionId: request.sessionId, stoppedAt: new Date().toISOString() };
   },
   async status(source) {

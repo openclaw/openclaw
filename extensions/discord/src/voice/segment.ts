@@ -105,7 +105,7 @@ export async function processDiscordVoiceSegment(
     );
     return { status: "empty", conversationAuthorized };
   }
-  if (recording?.capture.isCurrent()) {
+  if (recording?.capture.isCurrent() && !recording.capture.stopping) {
     await publishRecordingUtterance(
       recording.capture,
       entry,
