@@ -9551,10 +9551,13 @@ test "$package_manager" = "pnpm@12.1.0"
   });
 
   it.each(["", "release-runners"])(
-    "sizes npm dependency checks separately from the build (group=%s)",
+    "sizes npm source, dependency, and package checks independently (group=%s)",
     (releaseRunnerGroup) => {
       const dependencies = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_dependencies_npm");
-      const build = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "prepare_openclaw_npm");
+      const source = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_openclaw_npm_stage");
+      const packageJobs = ["prepare_openclaw_npm", "check_sdk_npm", "check_contents_npm"].map(
+        (job) => workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, job),
+      );
       const runner = (labels: string) =>
         releaseRunnerGroup ? { group: releaseRunnerGroup, labels } : labels;
       for (const [runnerBackend, useGithubHostedRunners, label] of [
@@ -9562,12 +9565,21 @@ test "$package_manager" = "pnpm@12.1.0"
         ["boat", true, "ubuntu-24.04"],
         ["github", false, "ubuntu-24.04"],
         ["blacksmith", false, "blacksmith-8vcpu-ubuntu-2404"],
+        ["blacksmith", true, "ubuntu-24.04"],
       ] as const) {
         const context = { runnerBackend, releaseRunnerGroup, useGithubHostedRunners };
         expect(evaluateWorkflowRunner(dependencies["runs-on"], context)).toEqual(runner(label));
-        expect(evaluateWorkflowRunner(build["runs-on"], context)).toEqual(
-          runner(label === "boat-large" ? "boat-xlarge" : label),
-        );
+        const packageRunner = runner(label === "boat-large" ? "boat-xlarge" : label);
+        for (const stage of ["guards", "types", "lint-core", "lint-extensions", "lintformat"]) {
+          const selected = evaluateWorkflowRunner(source["runs-on"], {
+            ...context,
+            matrix: { stage },
+          });
+          expect(selected).toEqual(stage === "lintformat" ? runner(label) : packageRunner);
+        }
+        for (const job of packageJobs) {
+          expect(evaluateWorkflowRunner(job["runs-on"], context)).toEqual(packageRunner);
+        }
       }
     },
   );
