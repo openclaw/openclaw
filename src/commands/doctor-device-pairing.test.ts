@@ -265,7 +265,7 @@ describe("collectDevicePairingHealthFindings", () => {
         "reconnect with shared gateway auth from a client that requests all of its gateway scopes [operator.read]",
       ]);
       expect(message).not.toContain("openclaw devices rotate");
-      expect(message).not.toContain("openclaw tui");
+      expect(message).toContain("Do not use openclaw tui for this");
     });
   });
 
@@ -321,24 +321,28 @@ describe("collectDevicePairingHealthFindings", () => {
       name: "narrower than an admin token",
       cached: ["operator.read"],
       gateway: ["operator.admin", "operator.read", "operator.write"],
-      reconnect:
-        "[operator.admin, operator.read, operator.write], such as openclaw tui. A command that requests fewer scopes",
+      rotate: false,
+      reconnect: "[operator.admin, operator.read, operator.write], such as openclaw tui.",
     },
     {
       name: "narrower than a token without admin",
       cached: ["operator.read"],
       gateway: ["operator.read", "operator.write"],
-      reconnect: "[operator.read, operator.write]. A command that requests fewer scopes",
+      rotate: false,
+      reconnect:
+        "[operator.read, operator.write]. Do not use openclaw tui for this, because it requests operator.admin and can add that access.",
     },
     {
       name: "broader than the gateway token",
       cached: ["operator.admin"],
       gateway: ["operator.read"],
-      reconnect: "[operator.read]. A command that requests fewer scopes",
+      rotate: true,
+      reconnect:
+        "[operator.read]. Do not use openclaw tui for this, because it requests operator.admin and can add that access.",
     },
   ])(
-    "recommends rotating before a full-scope reconnect when cached scopes are $name",
-    async ({ cached, gateway, reconnect }) => {
+    "gives a recovery that clears the warning when cached scopes are $name",
+    async ({ cached, gateway, rotate, reconnect }) => {
       const { deviceId, findings } = await collectWithCachedScopes({
         role: "operator",
         cached,
@@ -348,13 +352,44 @@ describe("collectDevicePairingHealthFindings", () => {
       expect(findings).toHaveLength(1);
       expect(findings[0]?.requirement).toBe("local-scopes-mismatch");
       const fixHint = findings[0]?.fixHint ?? "";
-      expect(fixHint).toContain(
-        `Rotate the token with openclaw devices rotate --device ${deviceId} --role operator. Then, before running other commands on this device, reconnect`,
+      expect(fixHint).toBe(
+        `${
+          rotate
+            ? `Rotate the token with openclaw devices rotate --device ${deviceId} --role operator. Then, reconnect`
+            : "To refresh it, reconnect"
+        } with shared gateway auth from a client that requests all of its gateway scopes ${reconnect}`,
       );
-      expect(fixHint).toContain(reconnect);
       expect(findings[0]?.message).toContain(fixHint);
     },
   );
+
+  it("leaves a legacy node token with operator scopes to its paired-record repair", async () => {
+    let deviceId = "";
+    await withState(async () => {
+      ({ deviceId } = loadOrCreateDeviceIdentity());
+      await seedDeviceAuthToken({ deviceId, role: "node", token: "cached-token", scopes: [] });
+      callGatewayMock.mockResolvedValue({
+        pending: [],
+        paired: [
+          pairedDevice({
+            deviceId,
+            roles: ["node"],
+            scopes: [],
+            tokens: [{ role: "node", scopes: ["operator.read"], createdAtMs: 1 }],
+          }),
+        ],
+      });
+
+      const findings = await collect("local", true);
+
+      expect(findings).toEqual([
+        expect.objectContaining({
+          requirement: "token-outside-approved-scope",
+          fixHint: `Rotate it with openclaw devices rotate --device ${deviceId} --role node --no-scopes.`,
+        }),
+      ]);
+    });
+  });
 
   it.each([
     {

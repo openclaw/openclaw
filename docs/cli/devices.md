@@ -156,9 +156,9 @@ A browser can show a code for you to approve. This does not verify who the perso
 
 - **Pending request:** review it as described above. It does not mean that existing access is broken.
 - **Missing scopes, missing token, or changed identity:** run the command that Doctor prints. For missing scopes, reconnect the device, review the new request, and approve it.
-- **Old local token:** before you run other commands on the device, reconnect with the Gateway token or password from a client that uses all the scopes Doctor lists. For a device with `operator.admin`, `openclaw tui` does this. The first client to connect sets the saved scopes, so a read-only command would save too few.
-- **Local scopes that differ from the Gateway:** rotate the token with the command that Doctor prints, then reconnect as for an old local token. Reconnecting without rotating does not change the saved scopes.
-- **Old node token with operator scopes:** run this as an administrator, then restart the node:
+- **Old local token:** reconnect with the Gateway token or password from a client that uses all the scopes Doctor lists. For a device with `operator.admin`, `openclaw tui` does this. Do not use `openclaw tui` for a device without `operator.admin`: it requests `operator.admin`, and the Gateway can add that access. A read-only command saves only the scopes it uses, so it does not clear the warning.
+- **Local scopes that differ from the Gateway:** if the saved scopes are narrower, reconnect as for an old local token. The reconnect adds the missing scopes to the saved list. If the saved scopes include access that the Gateway token does not have, first rotate the token with the command that Doctor prints, then reconnect.
+- **Old node token with operator scopes:** a normal rotation keeps the operator scopes, and the Gateway refuses it. Run this as an administrator, then restart the node:
 
   ```bash
   openclaw devices rotate --device <deviceId> --role node --no-scopes

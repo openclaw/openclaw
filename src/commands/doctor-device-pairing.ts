@@ -113,18 +113,33 @@ function formatReconnectHint(role: string, gatewayScopes: string[]): string {
   if (role !== "operator") {
     return "reconnect this device with shared gateway auth to refresh it";
   }
+  const tui = formatCliArgs(["openclaw", "tui"]);
+  // The TUI requests operator.admin. On a device without it, the Gateway can add that access.
   const example = gatewayScopes.includes("operator.admin")
-    ? `, such as ${formatCliArgs(["openclaw", "tui"])}`
-    : "";
-  return `before running other commands on this device, reconnect with shared gateway auth from a client that requests all of its gateway scopes [${formatValues(gatewayScopes)}]${example}. A command that requests fewer scopes would cache only those`;
+    ? `, such as ${tui}`
+    : `. Do not use ${tui} for this, because it requests operator.admin and can add that access`;
+  return `reconnect with shared gateway auth from a client that requests all of its gateway scopes [${formatValues(gatewayScopes)}]${example}`;
 }
 
-function scopesGrantSameAccess(role: string, left: string[], right: string[]): boolean {
-  return (
-    left.join("\n") === right.join("\n") ||
-    (roleScopesAllow({ role, requestedScopes: left, allowedScopes: right }) &&
-      roleScopesAllow({ role, requestedScopes: right, allowedScopes: left }))
-  );
+// Legacy node tokens can keep operator scopes. Ordinary rotation keeps them and the Gateway
+// refuses it, so only an explicitly empty scope list repairs the token (#143599).
+function formatTokenOutsideBaselineRepair(
+  device: DoctorPairedDevice,
+  role: string,
+  token: DeviceAuthTokenSummary,
+): string | undefined {
+  if (
+    token.scopes.length === 0 ||
+    roleScopesAllow({
+      role,
+      requestedScopes: token.scopes,
+      allowedScopes: resolveApprovedScopes(device),
+    })
+  ) {
+    return undefined;
+  }
+  const rotateCommand = formatRotateCommand(device.deviceId, role);
+  return role === "node" ? `${rotateCommand} --no-scopes` : rotateCommand;
 }
 
 function describeDevice(params: {
@@ -257,15 +272,8 @@ function collectPairedRecordFindings(snapshot: DoctorPairingSnapshot): HealthFin
         });
         continue;
       }
-      if (
-        token.scopes.length > 0 &&
-        !roleScopesAllow({
-          role,
-          requestedScopes: token.scopes,
-          allowedScopes: approvedScopes,
-        })
-      ) {
-        const recoveryCommand = role === "node" ? `${rotateCommand} --no-scopes` : rotateCommand;
+      const recoveryCommand = formatTokenOutsideBaselineRepair(device, role, token);
+      if (recoveryCommand) {
         findings.push({
           ...finding,
           target: role ? `${device.deviceId}:${role}` : device.deviceId,
@@ -347,6 +355,11 @@ async function collectLocalDeviceAuthFindings(
       });
       continue;
     }
+    if (formatTokenOutsideBaselineRepair(paired, role, pairedToken)) {
+      // The paired-record finding already gives the repair for this token. Rotation without
+      // that repair would fail, and the local cache refreshes after the repaired token connects.
+      continue;
+    }
     const pairedScopes = normalizeDeviceAuthScopes(pairedToken.scopes);
     const reconnectHint = formatReconnectHint(role, pairedScopes);
     const gatewayIssuedAtMs = pairedToken.rotatedAtMs ?? pairedToken.createdAtMs;
@@ -361,12 +374,24 @@ async function collectLocalDeviceAuthFindings(
       continue;
     }
     const cachedScopes = normalizeDeviceAuthScopes(entry.scopes);
-    if (!scopesGrantSameAccess(role, cachedScopes, pairedScopes)) {
-      const fixHint = `Rotate the token with ${formatRotateCommand(paired.deviceId, role)}. Then, ${reconnectHint}.`;
+    const cachedWithinGateway =
+      cachedScopes.join("\n") === pairedScopes.join("\n") ||
+      roleScopesAllow({ role, requestedScopes: cachedScopes, allowedScopes: pairedScopes });
+    const cachedCoversGateway = roleScopesAllow({
+      role,
+      requestedScopes: pairedScopes,
+      allowedScopes: cachedScopes,
+    });
+    if (!cachedWithinGateway || !cachedCoversGateway) {
+      // A shared-auth reconnect adds the reported scopes to the cached list for the same token.
+      // It cannot remove cached scopes, so a wider cache needs a new token first.
+      const fixHint = cachedWithinGateway
+        ? `To refresh it, ${reconnectHint}.`
+        : `Rotate the token with ${formatRotateCommand(paired.deviceId, role)}. Then, ${reconnectHint}.`;
       findings.push({
         ...finding,
         requirement: "local-scopes-mismatch",
-        message: `Local cached ${role} device scopes for ${deviceLabel} differ from the gateway record. Cached scopes [${formatValues(cachedScopes)}], gateway scopes [${formatValues(pairedScopes)}]. Reconnecting alone keeps the cached scopes while the token is unchanged. ${fixHint}`,
+        message: `Local cached ${role} device scopes for ${deviceLabel} differ from the gateway record. Cached scopes [${formatValues(cachedScopes)}], gateway scopes [${formatValues(pairedScopes)}]. ${fixHint}`,
         fixHint,
       });
     }
