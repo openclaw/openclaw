@@ -56,3 +56,48 @@ it("resumes saving the reading position after an offline change and clears it af
   expect(saved.has("card-reading-position")).toBe(false);
   body.remove();
 });
+
+it("clears a reading position dismissed while offline before the next card opens", () => {
+  let connected = true;
+  const saved = new Map<string, string>();
+  const assertCurrent = () => {
+    if (!connected) {
+      throw new Error("The plugin recovery account has changed. Reopen this view.");
+    }
+  };
+  const getStorage = (): ControlUiHost["recoveryStorage"] =>
+    connected
+      ? {
+          version: 1,
+          assertCurrent,
+          getItem: (key) => {
+            assertCurrent();
+            return saved.get(key) ?? null;
+          },
+          setItem: (key, value) => {
+            assertCurrent();
+            saved.set(key, value);
+          },
+          removeItem: (key) => {
+            assertCurrent();
+            saved.delete(key);
+          },
+        }
+      : null;
+  const body = document.createElement("div");
+  document.body.append(body);
+  Object.defineProperty(body, "clientHeight", { value: 400 });
+  const first = { detailTab: "overview" } as WorkboardUiState;
+  const reading = cardReadingPosition(getStorage, "card-1", first);
+  reading.update(body, undefined, "activity", "todo");
+  connected = false;
+  reading.clear();
+  expect(saved.has("card-reading-position")).toBe(true);
+
+  connected = true;
+  const next = { detailTab: "overview" } as WorkboardUiState;
+  cardReadingPosition(getStorage, "card-1", next);
+  expect(saved.has("card-reading-position")).toBe(false);
+  expect(next.detailTab).toBe("overview");
+  body.remove();
+});

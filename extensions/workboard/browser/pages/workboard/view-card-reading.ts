@@ -4,6 +4,7 @@ import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 
 type ReadingTab = WorkboardUiState["detailTab"];
 const slot = "card-reading-position";
+const pendingClears = new WeakSet<object>();
 
 export function cardReadingPosition(
   getStorage: (() => ControlUiHost["recoveryStorage"]) | undefined,
@@ -15,6 +16,10 @@ export function cardReadingPosition(
   let previous: string | null = null;
   try {
     storage = getStorage?.();
+    if (storage && getStorage && pendingClears.has(getStorage)) {
+      storage.removeItem(slot);
+      pendingClears.delete(getStorage);
+    }
     previous = storage?.getItem(slot) ?? null;
     const value: unknown = previous && JSON.parse(previous);
     if (isRecord(value) && value.scope === scope) {
@@ -87,8 +92,12 @@ export function cardReadingPosition(
       }
     },
     clear() {
+      const target = currentStorage();
+      if (!target && getStorage) {
+        pendingClears.add(getStorage);
+      }
       try {
-        currentStorage()?.removeItem(slot);
+        target?.removeItem(slot);
       } catch {}
       storage = undefined;
     },
