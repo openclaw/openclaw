@@ -1,0 +1,295 @@
+#!/usr/bin/env node
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
+
+const owners = new Set([
+  "AsyncContextFrame",
+  "Timeout",
+  "TCP",
+  "AgentSession",
+  "assertCurrent",
+  "executeTool",
+  "executeCodeModeTool",
+  "prepareSystemPromptUpdate",
+  "rejectClosedToolExecutionValidation",
+  "onRateLimitWait",
+  "nextCallId",
+  "resolveActiveContextEnginePluginId",
+]);
+const properties = new Set([
+  "validate",
+  "toolCallId",
+  "continuation",
+  "runId",
+  "requestId",
+  "onRateLimitWait",
+]);
+
+// V8 puts the large columns in top-level arrays. Parse batches of whole elements
+// and parse the outer document with array references so order and JSON errors
+// stay observable without constructing one enormous JavaScript string.
+async function readSnapshot(file) {
+  const arrays = [];
+  const outer = [];
+  let batch = [];
+  let batchLength = 0;
+  let values;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  function finishBatch(last, final) {
+    batch.push(last);
+    const entries = JSON.parse("[" + batch.join("") + "]");
+    if (!entries.length && (!final || values.length)) {
+      throw new Error("Missing array element");
+    }
+    for (const entry of entries) {
+      values.push(entry);
+    }
+    batch = [];
+    batchLength = 0;
+  }
+  const stream = Readable.toWeb(createReadStream(file)).pipeThrough(
+    new TextDecoderStream("utf-8", { fatal: true, ignoreBOM: true }),
+  );
+  for await (const chunk of stream) {
+    // Runs of formatting whitespace carry no data between JSON tokens. Keep one
+    // separator so very long padding is bounded and adjacent numbers stay distinct.
+    if (!quoted && /^[ \n\r\t]+$/u.test(chunk)) {
+      (values ? batch : outer).push(" ");
+      continue;
+    }
+    let start = 0;
+    for (let index = 0; index < chunk.length; index++) {
+      const char = chunk[index];
+      if (quoted) {
+        if (escaped) {
+          escaped = false;
+        } else if (char === "\\") {
+          escaped = true;
+        } else if (char === '"') {
+          quoted = false;
+        }
+      } else if (char === '"') {
+        quoted = true;
+      } else if (char === "[" || char === "{") {
+        if (char === "[" && depth === 1) {
+          outer.push(chunk.slice(start, index), "[" + arrays.length + "]");
+          values = [];
+          arrays.push(values);
+          start = index + 1;
+        }
+        depth++;
+      } else if (char === "]" || char === "}") {
+        if (char === "]" && depth === 2 && values) {
+          finishBatch(chunk.slice(start, index), true);
+          values = undefined;
+          start = index + 1;
+        }
+        depth--;
+      } else if (
+        char === "," &&
+        depth === 2 &&
+        values &&
+        batchLength + index - start >= 1024 * 1024
+      ) {
+        finishBatch(chunk.slice(start, index), false);
+        start = index + 1;
+      }
+    }
+    const tail = chunk.slice(start);
+    if (values) {
+      batch.push(tail);
+      batchLength += tail.length;
+    } else {
+      outer.push(tail);
+    }
+  }
+  if (values) {
+    throw new Error("Incomplete heap snapshot array");
+  }
+  const data = JSON.parse(outer.join(""));
+  for (const [key, ref] of Object.entries(data)) {
+    if (Array.isArray(ref)) {
+      data[key] = arrays[ref[0]];
+    }
+  }
+  return data;
+}
+
+function summarize({ snapshot: { meta }, nodes, edges, strings }) {
+  const nodeWidth = meta.node_fields.length;
+  const edgeWidth = meta.edge_fields.length;
+  const columns = (fields) => Object.fromEntries(fields.map((field, offset) => [field, offset]));
+  const nodeFields = columns(meta.node_fields);
+  const edgeFields = columns(meta.edge_fields);
+  const count = Math.floor(nodes.length / nodeWidth);
+  if (
+    !count ||
+    !["type", "name", "edge_count", "self_size"].every((field) =>
+      Object.hasOwn(nodeFields, field),
+    ) ||
+    !["type", "name_or_index", "to_node"].every((field) => Object.hasOwn(edgeFields, field))
+  ) {
+    throw new Error("Missing heap snapshot columns");
+  }
+  const kind = (node) =>
+    meta.node_types[nodeFields.type][nodes[node * nodeWidth + nodeFields.type]];
+  const name = (node) => strings[nodes[node * nodeWidth + nodeFields.name]];
+  const edgeKind = (edge) =>
+    meta.edge_types[edgeFields.type][edges[edge * edgeWidth + edgeFields.type]];
+  const target = (edge) => Math.floor(edges[edge * edgeWidth + edgeFields.to_node] / nodeWidth);
+  const label = (edge) => strings[edges[edge * edgeWidth + edgeFields.name_or_index]];
+  const starts = new Uint32Array(count + 1);
+  let shallowBytes = 0;
+  for (let node = 0; node < count; node++) {
+    starts[node + 1] = starts[node] + nodes[node * nodeWidth + nodeFields.edge_count];
+    shallowBytes += nodes[node * nodeWidth + nodeFields.self_size];
+  }
+  const tools = new Set();
+  const markers = new Set();
+  const knownTypes = {};
+  let liveValidatorStores = 0;
+  let closedValidationScopes = 0;
+  let attemptsWithContinuation = 0;
+  let modelTransportScopes = 0;
+  let liveModelTransportCallbacks = 0;
+  for (let node = 0; node < count; node++) {
+    const type = kind(node);
+    if ((type === "object" || type === "closure") && owners.has(name(node))) {
+      const key = `${type}:${name(node)}`;
+      knownTypes[key] = (knownTypes[key] ?? 0) + 1;
+    }
+    if (type !== "object") {
+      continue;
+    }
+    const fields = new Map();
+    for (let edge = starts[node]; edge < starts[node + 1]; edge++) {
+      if (edgeKind(edge) !== "property") {
+        continue;
+      }
+      const field = label(edge);
+      if (field.includes("openclaw.beforeToolCallWrapped")) {
+        tools.add(node);
+        markers.add(target(edge));
+      }
+      if (properties.has(field)) {
+        fields.set(field, target(edge));
+      }
+    }
+    const validate = fields.get("validate");
+    if (fields.has("toolCallId") && kind(validate) === "closure") {
+      if (name(validate) === "rejectClosedToolExecutionValidation") {
+        closedValidationScopes++;
+      } else {
+        liveValidatorStores++;
+      }
+    }
+    if (fields.has("runId") && kind(fields.get("continuation")) === "object") {
+      attemptsWithContinuation++;
+    }
+    if (fields.has("requestId") && fields.has("onRateLimitWait")) {
+      modelTransportScopes++;
+      if (kind(fields.get("onRateLimitWait")) === "closure") {
+        liveModelTransportCallbacks++;
+      }
+    }
+  }
+  const paths = toolPaths({ count, starts, edgeKind, target, label, name }, tools);
+  return {
+    nodes: count,
+    snapshotShallowMiB: shallowBytes / 1048576,
+    wrappedToolObjects: tools.size,
+    toolMetadataMarkerKeys: markers.size,
+    validationScopeFrames: liveValidatorStores + closedValidationScopes,
+    liveValidatorStores,
+    closedValidationScopes,
+    modelTransportScopes,
+    liveModelTransportCallbacks,
+    attemptsWithContinuation,
+    knownTypes,
+    ...paths,
+    notes: [
+      "Tool markers can be shared by multiple wrapped views; counts are distinct objects and keys.",
+      "Validator/attempt counts identify property shapes, not an exhaustive run-owner census.",
+      "Paths contain only reviewed known owners from one shortest strong root path; omitted labels are not printed.",
+      "Snapshot shallow size is not RSS or the pre-snapshot forced-GC heap measurement.",
+    ],
+  };
+}
+
+function toolPaths({ count, starts, edgeKind, target, label, name }, tools) {
+  const parents = new Uint32Array(count).fill(count);
+  const queue = new Uint32Array(count);
+  parents[0] = 0;
+  let write = 1;
+  let found = 0;
+  for (let read = 0; read < write && found < tools.size; read++) {
+    const node = queue[read];
+    for (let edge = starts[node]; edge < starts[node + 1]; edge++) {
+      const child = target(edge);
+      const type = edgeKind(edge);
+      if (type === "weak" || type === "shortcut" || parents[child] !== count) {
+        continue;
+      }
+      // Element and hidden edges carry an integer index, never a string ID.
+      if (type !== "element" && type !== "hidden" && label(edge).includes("part of key")) {
+        continue;
+      }
+      parents[child] = node;
+      queue[write++] = child;
+      if (tools.has(child)) {
+        found++;
+      }
+    }
+  }
+  const frames = new Set();
+  const paths = new Map();
+  for (const tool of tools) {
+    if (tool === 0 || parents[tool] === count) {
+      continue;
+    }
+    const trail = [];
+    for (let node = tool; ; node = parents[node]) {
+      const label = name(node);
+      if (label === "AsyncContextFrame") {
+        frames.add(node);
+      }
+      if (owners.has(label)) {
+        trail.push(label);
+      }
+      if (node === 0) {
+        break;
+      }
+    }
+    trail.reverse();
+    const key = JSON.stringify(trail);
+    const group = paths.get(key);
+    if (group) {
+      group.tools++;
+    } else {
+      paths.set(key, { owners: trail, tools: 1 });
+    }
+  }
+  return {
+    strongReachableToolsExcludingEphemerons: found,
+    toolRetainingAsyncContextFramesOnSelectedPaths: frames.size,
+    toolRootPathKnownOwners: [...paths.values()].sort((left, right) => right.tools - left.tools),
+  };
+}
+
+if (process.argv.length !== 3) {
+  console.error("Usage: node scripts/perf/run-tool-retention-counts.mjs settled.heapsnapshot");
+  process.exitCode = 1;
+} else {
+  try {
+    console.log(JSON.stringify(summarize(await readSnapshot(process.argv[2])), null, 2));
+  } catch {
+    // Parser errors can quote arbitrary snapshot strings.
+    console.error("Could not read the V8 heap snapshot. Check the file path and snapshot format.");
+    process.exitCode = 1;
+  }
+}
+if (process.exitCode) {
+  console.error("[run-tool-retention-counts] FAILED (exit 1)");
+}

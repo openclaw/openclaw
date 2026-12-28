@@ -124,6 +124,140 @@ function run(
   );
 }
 
+it("counts run tools by property shape and the first shortest strong owner path", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const marker = "synthetic-only Symbol(openclaw.beforeToolCallWrapped)";
+  const ephemeron = "synthetic-only part of key in WeakMap";
+  const tool = (id: number): FixtureNode => [id, "synthetic-only tool", 10, [[0, 11, marker]]];
+  for (const firstOwner of [1, 2]) {
+    const roots: Edges = [
+      ...refs(firstOwner, 3 - firstOwner),
+      [1, 6],
+      [2, 7],
+      [3, 8, ephemeron],
+      [4, 9, ephemeron],
+      [5, 10, ephemeron],
+    ];
+    writeFileSync(
+      file,
+      snapshot([
+        [0, "root", 0, roots],
+        [1, "AsyncContextFrame", 0, refs(3, 4)],
+        [2, "AgentSession", 0, refs(3, 5)],
+        ...Array.from({ length: 8 }, (_, index) => tool(index + 3)),
+        [11, "synthetic-only marker target", 0],
+        [12, "assertCurrent", 0, [], "closure"],
+        [13, "rejectClosedToolExecutionValidation", 0, [], "closure"],
+        [14, "live", 0, properties({ 12: "validate", 11: "toolCallId" })],
+        [15, "closed", 0, properties({ 13: "validate", 11: "toolCallId" })],
+        [16, "attempt", 0, properties({ 1: "runId", 11: "continuation" })],
+        [17, "active", 0, properties({ 12: "onRateLimitWait", 11: "requestId" })],
+        [18, "inactive", 0, properties({ 11: "onRateLimitWait", 12: "requestId" })],
+        [19, "false marker", 0, [[3, 11, marker]]],
+      ]),
+    );
+    const output = execFileSync(
+      process.execPath,
+      ["scripts/perf/run-tool-retention-counts.mjs", file],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: directory },
+      },
+    );
+    expect(output).not.toContain("synthetic-only");
+    const report = JSON.parse(output);
+    expect(report).toMatchObject({
+      nodes: 20,
+      snapshotShallowMiB: 80 / 1048576,
+      wrappedToolObjects: 8,
+      toolMetadataMarkerKeys: 1,
+      validationScopeFrames: 2,
+      liveValidatorStores: 1,
+      closedValidationScopes: 1,
+      attemptsWithContinuation: 1,
+      modelTransportScopes: 2,
+      liveModelTransportCallbacks: 1,
+      strongReachableToolsExcludingEphemerons: 5,
+      toolRetainingAsyncContextFramesOnSelectedPaths: 1,
+      knownTypes: {
+        "object:AsyncContextFrame": 1,
+        "object:AgentSession": 1,
+        "closure:assertCurrent": 1,
+        "closure:rejectClosedToolExecutionValidation": 1,
+      },
+    });
+    const first = firstOwner === 1 ? "AsyncContextFrame" : "AgentSession";
+    const second = firstOwner === 1 ? "AgentSession" : "AsyncContextFrame";
+    expect(report.toolRootPathKnownOwners).toEqual([
+      { owners: [first], tools: 2 },
+      { owners: [], tools: 2 },
+      { owners: [second], tools: 1 },
+    ]);
+  }
+});
+
+it("rejects missing or malformed run-tool snapshots without disclosing their contents", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  writeFileSync(file, '{"synthetic-only invalid snapshot": "nodes"');
+  for (const args of [[], [file, file], [path.join(directory, "absent")], [file]]) {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/run-tool-retention-counts.mjs", ...args],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("FAILED (exit 1)");
+    expect(result.stderr).not.toContain("synthetic-only");
+  }
+});
+
+it("validates the whole saved JSON document across array batches and property order", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const data = JSON.parse(snapshot([[1, "root", 32]]));
+  // The island of escaped punctuation is inside a string at the batch boundary.
+  const padding = 'synthetic-only ], {" \\ 🦞'.repeat(64000);
+  const reordered = JSON.stringify({
+    strings: [...data.strings, padding, "last"],
+    metadata: [{ nested: ["unused", "format"] }],
+    edges: data.edges,
+    nodes: data.nodes,
+    snapshot: data.snapshot,
+  });
+  const run = (contents: string | Buffer) => {
+    writeFileSync(file, contents);
+    return spawnSync(process.execPath, ["scripts/perf/run-tool-retention-counts.mjs", file], {
+      encoding: "utf8",
+    });
+  };
+  const valid = run(reordered);
+  expect(valid.status).toBe(0);
+  expect(JSON.parse(valid.stdout)).toMatchObject({
+    nodes: 1,
+    snapshotShallowMiB: 32 / 1048576,
+    wrappedToolObjects: 0,
+  });
+  expect(valid.stdout).not.toContain("synthetic-only");
+  for (const invalid of [
+    reordered.slice(0, -1),
+    reordered.replace(',"last"]', ",]"),
+    reordered.replace('"unused","format"', '"unused" "format"'),
+    Buffer.concat([
+      Buffer.from('{"invalid":"'),
+      Buffer.from([0xff]),
+      Buffer.from('",' + reordered.slice(1)),
+    ]),
+  ]) {
+    const failed = run(invalid);
+    expect(failed.status).toBe(1);
+    expect(failed.stdout).toBe("");
+    expect(failed.stderr).not.toContain("synthetic-only");
+  }
+});
+
 function retained(id: number, name: string, bytes: number, edge?: string) {
   return {
     id,
