@@ -1,18 +1,30 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
+import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { inspectNativeModelCatalog } from "./harness-catalog.js";
 import { createAcpAgentHarness } from "./harness.js";
+import {
+  ownerAgentScript,
+  promptJson,
+  type RuntimeHandle,
+  withProcessRuntime,
+} from "./runtime-process.test-support.js";
+
+vi.mock("./harness-attempt.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness-attempt.js")>()),
+  runAcpHarnessAttempt: vi.fn(),
+}));
 
 vi.mock("./harness-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./harness-catalog.js")>()),
   inspectNativeModelCatalog: vi.fn(),
 }));
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const catalogInput = {
   config: {},
   agentId: "main",
@@ -22,11 +34,18 @@ const catalogInput = {
 };
 
 afterEach(() => {
+  vi.mocked(runAcpHarnessAttempt).mockReset();
   vi.mocked(inspectNativeModelCatalog).mockReset();
   vi.unstubAllEnvs();
 });
 
-function createHarness(agent: "vibe" | "antigravity", pluginConfig: Record<string, unknown>) {
+function createHarness(
+  agent: "vibe" | "antigravity",
+  pluginConfig: Record<string, unknown>,
+  getRuntime: Parameters<typeof createAcpAgentHarness>[0]["getRuntime"] = async () => {
+    throw new Error("catalog inspection must not start a runtime");
+  },
+) {
   return createAcpAgentHarness({
     agent,
     label: agent,
@@ -37,9 +56,7 @@ function createHarness(agent: "vibe" | "antigravity", pluginConfig: Record<strin
       pluginConfig,
       runtime: createPluginRuntimeMock(),
     }),
-    getRuntime: async () => {
-      throw new Error("catalog inspection must not start a runtime");
-    },
+    getRuntime,
   });
 }
 
@@ -56,40 +73,119 @@ it("reports a Vibe sign-in failure only for the Vibe runtime", async () => {
 });
 
 it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured"] as const)(
-  "resolves the current launch after installing the native CLI (%s)",
+  "refreshes the catalog without replacing an execution launch (%s)",
   async (initial) => {
-    const dir = fs.realpathSync(tempDirs.make("openclaw-acpx-catalog-refresh-"));
-    vi.stubEnv("PATH", dir);
-    const writeExecutable = (name: string) => {
-      const file = path.join(dir, name);
-      fs.writeFileSync(file, `#!${process.execPath}\nprocess.exit(1);\n`, { mode: 0o755 });
-      return file;
-    };
-    const existing = initial === "missing" ? undefined : writeExecutable("agy_acp_server.par");
-    const harness = createHarness(
-      "antigravity",
-      initial === "configured" ? { agents: { antigravity: { command: existing } } } : {},
-    );
-    const entries = [{ provider: "acp-antigravity", id: "fixture-model", name: "Fixture Model" }];
-    const inspect = vi.mocked(inspectNativeModelCatalog).mockResolvedValue(entries);
-    const input = { ...catalogInput, workspaceDir: dir };
+    await withProcessRuntime(
+      "acpx-catalog-refresh",
+      async ({ runtime, state, directory, store }) => {
+        const bin = path.join(state.root, "bin");
+        fs.mkdirSync(bin);
+        vi.stubEnv("PATH", bin);
+        const writeExecutable = (name: string) => {
+          const file = path.join(bin, name);
+          fs.writeFileSync(
+            file,
+            `#!${process.execPath}\nif (process.argv.includes("--version")) process.exit(1);\nprocess.argv = [process.execPath, ${JSON.stringify(ownerAgentScript)}, ${JSON.stringify(directory)}];\nimport(${JSON.stringify(pathToFileURL(ownerAgentScript).href)});\n`,
+            { mode: 0o755 },
+          );
+          return file;
+        };
+        const existing = initial === "missing" ? undefined : writeExecutable("agy_acp_server.par");
+        const harness = createHarness(
+          "antigravity",
+          initial === "configured" ? { agents: { antigravity: { command: existing } } } : {},
+          async () => runtime,
+        );
+        const handles: RuntimeHandle[] = [];
+        const histories: string[][] = [];
+        vi.mocked(runAcpHarnessAttempt).mockImplementation(async ({ input, agent, command }) => {
+          const handle = await runtime.ensureSession({
+            sessionKey: "catalog-conversation",
+            agentId: "main",
+            agent,
+            agentCommand: command,
+            mode: "persistent",
+          });
+          handles.push(handle);
+          histories.push((await promptJson(runtime, handle, input.prompt)).history);
+          return {
+            terminal: { kind: "ok" },
+            sessionIdUsed: input.sessionId,
+            messagesSnapshot: [],
+            assistantTexts: [],
+            toolMetas: [],
+            lastAssistant: undefined,
+            didSendViaMessagingTool: false,
+            messagingToolSentTexts: [],
+            messagingToolSentMediaUrls: [],
+            messagingToolSentTargets: [],
+            cloudCodeAssistFormatError: false,
+            replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+            itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
+          };
+        });
+        const turn = (prompt: string) =>
+          harness.runAttempt({
+            workspaceDir: state.workspaceDir,
+            sessionId: "catalog-conversation",
+            prompt,
+          } as AgentHarnessAttemptParamsV2);
+        const entries = [{ provider: "acp-antigravity", id: "fixture-model", name: "Fixture Model" }];
+        const inspect = vi.mocked(inspectNativeModelCatalog).mockResolvedValue(entries);
+        const input = { ...catalogInput, workspaceDir: state.workspaceDir };
 
-    await expect(harness.loadModelCatalog?.(input)).resolves.toMatchObject({
-      entries: initial === "missing" ? [] : entries,
-    });
-    inspect.mockClear();
-    const agy = writeExecutable("agy");
+        await expect(harness.loadModelCatalog?.(input)).resolves.toMatchObject({
+          entries: initial === "missing" ? [] : entries,
+        });
+        if (initial === "missing") {
+          await expect(turn("before installation")).rejects.toThrow("is not installed");
+        } else {
+          await turn("before installation");
+        }
+        inspect.mockClear();
+        const agy = writeExecutable("agy");
+        inspect.mockRejectedValueOnce(
+          Object.assign(new Error("Authentication required"), { name: "RequestError", code: -32000 }),
+        );
+        await expect(harness.loadModelCatalog?.(input)).resolves.toMatchObject({
+          entries: [],
+          outcomes: [{ provider: "acp-antigravity", status: "auth-rejected" }],
+        });
+        await turn("after installation");
+        inspect.mockClear();
 
-    await expect(harness.loadModelCatalog?.(input)).resolves.toMatchObject({
-      entries,
-      outcomes: [{ provider: "acp-antigravity", status: "ready" }],
-    });
-    expect(inspect).toHaveBeenCalledExactlyOnceWith(
-      "antigravity",
-      expect.objectContaining({
-        agentCommand: initial === "configured" ? [existing] : [agy, "acp"],
-      }),
-      expect.any(Function),
+        await expect(harness.loadModelCatalog?.(input)).resolves.toMatchObject({
+          entries,
+          outcomes: [{ provider: "acp-antigravity", status: "ready" }],
+        });
+        expect(inspect).toHaveBeenCalledExactlyOnceWith(
+          "antigravity",
+          expect.objectContaining({
+            agentCommand: initial === "configured" ? [existing] : [agy, "acp"],
+          }),
+          expect.any(Function),
+        );
+        await turn("after sign-in");
+        expect(histories.at(-1)).toEqual(
+          initial === "missing"
+            ? ["after installation", "after sign-in"]
+            : ["before installation", "after installation", "after sign-in"],
+        );
+        const first = handles[0]!;
+        for (const handle of handles) {
+          expect(handle.backendSessionId).toBe(first.backendSessionId);
+          expect(handle.acpxRecordId).toBe(first.acpxRecordId);
+        }
+        expect((await store.load(first.acpxRecordId!))?.acpSessionId).toBe(first.backendSessionId);
+        expect(vi.mocked(runAcpHarnessAttempt).mock.calls.at(-1)?.[0].command).toEqual(
+          initial === "missing"
+            ? [agy, "acp"]
+            : process.platform === "linux" && initial === "fallback"
+              ? [existing, "--uid="]
+              : [existing],
+        );
+      },
+      { agent: "antigravity" },
     );
   },
 );

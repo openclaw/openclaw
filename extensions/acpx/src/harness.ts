@@ -244,7 +244,15 @@ export function createAcpAgentHarness(params: {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
   const contained = params.agent === "antigravity";
-  const inspectAgent = () => createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
+  let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
+  const inspectAgent = () => {
+    const registry = agentRegistry ?? createAcpxAgentRegistry(params.api.pluginConfig);
+    const inspection = registry.inspect(params.agent);
+    if (inspection?.launch.kind === "installed") {
+      agentRegistry = registry;
+    }
+    return inspection;
+  };
   const runtimeFor = (workspaceDir?: string) =>
     params.getRuntime({
       config: params.api.config,
@@ -409,7 +417,7 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { entries: [] };
       }
-      const inspection = inspectAgent();
+      const inspection = createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
       if (inspection?.launch.kind !== "installed") {
         return { entries: [] };
       }
