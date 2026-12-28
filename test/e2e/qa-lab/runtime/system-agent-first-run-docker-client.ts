@@ -86,7 +86,7 @@ function renderCommandTemplate(template: string, vars: Record<string, string>): 
 const FAKE_PLANNER_REPLY = "Fake Claude planner selected an inference-backed typed setup.";
 const PACKAGED_CLI_TIMEOUT_MS = 60_000;
 const INFERENCE_PROBE_PROMPT = "Reply with the single word OK";
-const EXPECTED_PERSISTED_MODEL = "anthropic/claude-opus-5";
+const EXPECTED_PERSISTED_MODEL = "anthropic/claude-opus-5-6";
 const GUIDED_SETUP_INTERRUPTION = "first-run fixture interrupted before setup apply";
 const DISCORD_CREDENTIAL_ENV = ["DISCORD", "BOT", "TOKEN"].join("_");
 const DISCORD_CREDENTIAL_FIXTURE = ["openclaw", "discord", "fixture"].join("-");
