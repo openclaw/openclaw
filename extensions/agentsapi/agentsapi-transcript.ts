@@ -226,9 +226,6 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
         };
       }
       if (stored) {
-        // Visibility belongs to the original execution turn, not a later
-        // reconciliation. Keep only those stored fields; strict append must
-        // still compare the reconstructed message content and tool payload.
         attributedMessage = { ...attributedMessage };
         for (const field of ["display", "excludeFromContext"] as const) {
           if (Object.hasOwn(stored, field)) {

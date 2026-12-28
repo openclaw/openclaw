@@ -1052,9 +1052,6 @@ export async function runAcpHarnessAttempt(params: {
     const findRequest = async (requestId?: string) => {
       const find = () => entries.findLast((entry) => isAcpRequest(entry, requestId));
       const kept = find();
-      // A successful private reply is navigation-only in model history. Its
-      // request key and usage are still needed to resume the native session.
-      // Do not mistake the matching user message for an interrupted request.
       const hiddenCheckpoint =
         (!kept ||
           (requestId !== undefined && kept.type === "message" && kept.message.role === "user")) &&
@@ -1087,8 +1084,6 @@ export async function runAcpHarnessAttempt(params: {
         partial = false;
       }
       if (hiddenCheckpoint) {
-        // Only the checkpoint is read from the raw branch. Replay and prompt
-        // construction continue to consume the model-context projection.
         const raw = await SessionManager.openAsync(
           transcript,
           input.workspaceDir,
