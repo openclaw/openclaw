@@ -45,7 +45,7 @@ it("groups wiki pages by kind and surfaces claims, questions, and contradictions
       updatedAt: "2026-04-09T08:00:00.000Z",
       claims: [{ text: "He prefers compact, inspectable systems." }],
     },
-    "# Mariano\rPrefers short summaries.\rMore notes.",
+    "---\r\r# Mariano\rPrefers short summaries.\rMore notes.",
   );
 
   await fs.writeFile(entity, (await fs.readFile(entity, "utf8")).replaceAll("\n", "\r"));

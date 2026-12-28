@@ -135,15 +135,43 @@ describe("wiki query page reads", () => {
     },
   );
 
-  it("keeps CR-only Markdown between thematic breaks searchable and readable", async () => {
+  it.each([
+    ["\r# Report\r\r", "status", "\r"],
+    ["\r# Report\r", "status", "\r"],
+    ["\r# Report\r\r", "id", "\r"],
+    ["\r# Report\r\r", "title", "\r"],
+    ["", "status", "\r\r# Report\r"],
+  ])("keeps Markdown between CR thematic breaks (%j, %s, %j)", async (before, key, after) => {
     const { get, search, targetPath, relativePath } = await createReadVault();
-    await fs.writeFile(targetPath, "---\r\r# Report\r\rCopperleaf is ready.\r\r---\r");
-    await expect(get(relativePath, 5, 1)).resolves.toMatchObject({
-      content: "Copperleaf is ready.",
+    const text = key + ": Copperleaf is ready.";
+    await fs.writeFile(targetPath, "---\r" + before + text + after + "\r---\r");
+    await expect(get(relativePath)).resolves.toMatchObject({
+      content: expect.stringContaining(text),
     });
     await expect(search("Copperleaf")).resolves.toMatchObject([
-      { path: relativePath, snippet: "Copperleaf is ready." },
+      { path: relativePath, snippet: text },
     ]);
+  });
+
+  it.each(["# import\rstatus: active", "\r# Report\r\rtitle: Copperleaf\rstatus: ready\r"])(
+    "keeps CR sections without wiki identity in the body (%j)",
+    async (section) => {
+      const { get, targetPath, relativePath } = await createReadVault();
+      const raw = "---\r" + section + "\r---\rBody";
+      await fs.writeFile(targetPath, raw);
+      await expect(get(relativePath)).resolves.toMatchObject({
+        content: raw.replaceAll("\r", "\n"),
+      });
+    },
+  );
+
+  it("reads a CR wiki header with a leading YAML comment", async () => {
+    const { get, targetPath, relativePath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      "---\r\r# Metadata\r\rid: source.report\rtitle: Report\rstatus: active\r\r---\rBody",
+    );
+    await expect(get(relativePath)).resolves.toMatchObject({ title: "Report", content: "Body" });
   });
 
   it.each(["\r\n", "\r", "\n"])(

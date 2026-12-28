@@ -3,6 +3,8 @@ import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import YAML, { type Document, type Scalar, type ScalarTag } from "yaml";
 
 const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+const CR_FRONTMATTER_PATTERN =
+  /^\uFEFF?---(?:\r\n|\r(?!\n)|\n)([\s\S]*?)(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/;
 const NUMERIC_FRONTMATTER_TAGS = new Set(["tag:yaml.org,2002:int", "tag:yaml.org,2002:float"]);
 type FrontmatterNumericSource = { value: number; source: string };
 
@@ -15,12 +17,22 @@ export function matchWikiFrontmatter(content: string) {
   if (match && (!/\r(?!\n)/.test(match[1]!) || YAML.parseDocument(match[1]!).errors.length === 0)) {
     return match;
   }
-  const normalized = content.replace(/\r(?!\n)/g, "\n").match(FRONTMATTER_PATTERN);
-  if (!normalized) {
+  const candidate = content.match(CR_FRONTMATTER_PATTERN);
+  if (!candidate) {
     return match;
   }
-  const doc = YAML.parseDocument(normalized[1]!);
-  return doc.errors.length === 0 && YAML.isMap(doc.contents) ? normalized : match;
+  const source = candidate[1]!.replace(/\r(?!\n)/g, "\n");
+  const doc = YAML.parseDocument(source);
+  if (doc.errors.length || !YAML.isMap(doc.contents)) {
+    return match;
+  }
+  // Thematic breaks can enclose prose that parses as YAML. Extend CR-only
+  // detection to identifiable wiki pages, leaving untyped notes as Markdown.
+  const id = doc.get("id");
+  if (typeof id !== "string" || !id.trim() || !(doc.has("pageType") || doc.has("title"))) {
+    return match;
+  }
+  return [candidate[0], source] as const;
 }
 
 export function renderWikiFrontmatter(
