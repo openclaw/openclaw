@@ -19,6 +19,10 @@ import { expectedProfileThinking } from "../../test/helpers/expected-thinking-se
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import type { Model } from "../llm/types.js";
+import {
+  streamWithOpenAICompatibleReasoningPatch,
+  streamWithPayloadPatch,
+} from "../plugin-sdk/provider-stream-shared.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -32,7 +36,7 @@ import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { resolveThinkingSelection } from "./model-thinking-default.js";
 import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
-import type { ThinkingLevel } from "./runtime/index.js";
+import type { StreamFn, ThinkingLevel } from "./runtime/index.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
@@ -54,6 +58,8 @@ registerAgentSessionLoopTestLifecycle();
 
 beforeAll(async () => {
   providers = await registerProviderPlugins(
+    await loadBundledProviderPlugin("deepseek"),
+    await loadBundledProviderPlugin("opencode-go"),
     await loadBundledProviderPlugin("kimi"),
     await loadBundledProviderPlugin("qwen"),
     await loadBundledProviderPlugin("xiaomi"),
@@ -86,6 +92,55 @@ function captureRequests() {
     );
   });
   return requests;
+}
+
+function captureCompletion(model: Model, reasoning: ThinkingLevel | undefined) {
+  const requests: Request[] = [];
+  const host = captureHost(requests, model.id);
+  async function send(
+    stream: StreamFn,
+    onPayload?: NonNullable<Parameters<StreamFn>[2]>["onPayload"],
+  ): Promise<unknown> {
+    const response = await runWithAiTransportHost(host, () =>
+      stream(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
+        { apiKey: "fixture", reasoning, onPayload },
+      ),
+    );
+    expect((await response.result()).stopReason).toBe("stop");
+    expect(requests).toHaveLength(1);
+    const request = requests.shift();
+    assert(request);
+    return request.json();
+  }
+  async function sendCopies(stream: StreamFn) {
+    const copy = await send(stream, (body) => {
+      assert(body && typeof body === "object");
+      return { ...body };
+    });
+    assert(copy && typeof copy === "object");
+    expect(await send(stream, async (body) => structuredClone(body))).toEqual(copy);
+    const annotated = await send(stream, async (body) => {
+      assert(body && typeof body === "object");
+      return { ...body, note: "added" };
+    });
+    expect(annotated).toEqual({ ...copy, note: "added" });
+    return copy;
+  }
+  async function checkBudgetAfterMessageEdit(stream: StreamFn, original: unknown) {
+    assert(original && typeof original === "object" && "messages" in original);
+    assert(Array.isArray(original.messages));
+    const added = { role: "user", content: "added" };
+    const edited = await send(stream, (body) => {
+      assert(
+        body && typeof body === "object" && "messages" in body && Array.isArray(body.messages),
+      );
+      return { ...body, messages: [...body.messages, added] };
+    });
+    expect(edited).toEqual({ ...original, messages: [...original.messages, added] });
+  }
+  return { host, send, sendCopies, checkBudgetAfterMessageEdit };
 }
 
 it.each([
@@ -239,11 +294,13 @@ const highAndMax = { supportedReasoningEfforts: ["high", "max"] };
 const noEfforts = { supportedReasoningEfforts: [] };
 const disabledMax = { ...maxOnly, supportsReasoningEffort: false };
 const disabledSwitch = { thinking: { type: "disabled" } };
+const nativeSwitch = { thinkingFormat: "qwen" as const };
 const binaryTemplate = {
   thinkingFormat: "qwen-chat-template" as const,
   supportsReasoningEffort: false,
 };
 const templateOff = { chat_template_kwargs: { enable_thinking: false } };
+const templateWithClear = { chat_template_kwargs: { language: "en" }, reasoning_effort: null };
 const templateOn = { chat_template_kwargs: { enable_thinking: true } };
 const templateOnCamel = { chatTemplateKwargs: templateOn.chat_template_kwargs };
 const lowAndHigh = { supportsReasoningEffort: true, supportedReasoningEfforts: ["low", "high"] };
@@ -253,12 +310,501 @@ const disabledTemplate = { ...binaryTemplate, ...disabledDefault };
 const offOrLow = { supportedReasoningEfforts: ["none", "low"] };
 const scalarOff = { reasoning_effort: "none" };
 const clearEffort = { reasoning_effort: null };
+const budget = { thinking_budget: 512 };
+const budgetWithClear = { ...budget, ...clearEffort };
+const selectedLanguageTemplate = (enabled: boolean) => ({
+  chat_template_kwargs: { language: "en", enable_thinking: enabled, preserve_thinking: true },
+  ...clearEffort,
+});
 const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
 const clearedOff = { ...disabledSwitch, ...clearEffort };
 const switchWithClear = { enable_thinking: false, ...clearEffort };
+const partialWithEffort = { ...clearEffort, chat_template_kwargs: { reasoning_effort: "high" } };
+const disabledWithEffort = {
+  ...clearEffort,
+  chat_template_kwargs: { enable_thinking: false, reasoning_effort: "high" },
+};
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown>) {
+  return captureConfiguredTemplate(level, { extra_body: structuredClone(body) });
+}
+
+function captureConfiguredTemplate(
+  level: "off" | "high",
+  extraParams: Record<string, unknown>,
+  compat: Model<"openai-completions">["compat"] = binaryTemplate,
+  route = { id: "qwen4-max", provider: "qwen" },
+) {
+  const model = makeProviderModelFixture<"openai-completions">({
+    ...route,
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+    compat,
+  });
+  const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: level,
+    extraParams,
+    streamFn: createOpenAICompletionsTransportStreamFn(),
+  });
+  assert(wrapped);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+  const completion = captureCompletion(model, level);
+  return { completion, stream, extraParams };
+}
+
+it.each([
+  [{ reasoning: { effort: "high" } }, {}],
+  [{ reasoningEffort: "high" }, {}],
+  [
+    { reasoning: { effort: "high", exclude: true }, reasoningEffort: "high" },
+    { reasoning: { exclude: true } },
+  ],
+  [{ reasoning: { exclude: true } }, { reasoning: { exclude: true } }],
+] as const)("cleans alternate Qwen generation fields on copies of %j", async (fields, retained) => {
+  const body = { ...clearEffort, ...fields };
+  const { completion, stream, extraParams } = captureQwenTemplate("high", body);
+  const direct = await completion.send(stream);
+  expect(direct).toMatchObject({ ...body, ...templateOn });
+  const clean = captureQwenTemplate("high", { ...clearEffort, ...retained });
+  const expected = await clean.completion.send(clean.stream);
+  expect(expected).toMatchObject({ ...templateOn, ...clearEffort, ...retained });
+  expect(await completion.sendCopies(stream)).toEqual(expected);
+  expect(extraParams.extra_body).toEqual(body);
+});
+
+it.each(["qwen", "qwen-chat-template"] as const)(
+  "keeps Token Plan Kimi cleanup on a copied clear with %s",
+  async (thinkingFormat) => {
+    const body = { ...clearEffort, ...disabledSwitch };
+    const { completion, stream } = captureConfiguredTemplate(
+      "high",
+      { extra_body: body },
+      { ...binaryTemplate, thinkingFormat },
+      { provider: "qwen-token-plan", id: "kimi-k2.5" },
+    );
+    const direct = await completion.send(stream);
+    expect(direct).toMatchObject(body);
+    expect(direct).toMatchObject(
+      thinkingFormat === "qwen" ? { enable_thinking: true } : templateOn,
+    );
+    assert(direct && typeof direct === "object");
+    const expected = { ...direct };
+    Reflect.deleteProperty(expected, "thinking");
+    expect(await completion.sendCopies(stream)).toEqual(expected);
+    expect(await completion.send(stream)).toEqual(direct);
+  },
+);
+
+it.each([
+  ["high", "chat_template_kwargs", false],
+  ["off", "chatTemplateKwargs", true],
+] as const)(
+  "keeps the configured Qwen switch at %s when a copy adds a template argument via %s",
+  async (level, source, enabled) => {
+    const { completion, stream } = captureConfiguredTemplate(level, {
+      extra_body: clearEffort,
+      [source]: { enable_thinking: enabled },
+    });
+    const direct = await completion.send(stream);
+    assert(direct && typeof direct === "object");
+    const configured = { enable_thinking: enabled, preserve_thinking: true };
+    expect(direct).toMatchObject({ ...clearEffort, chat_template_kwargs: configured });
+    const edited = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+      const template = input.chat_template_kwargs;
+      assert(template && typeof template === "object");
+      return { ...input, chat_template_kwargs: { ...template, language: "fr" } };
+    });
+    expect(edited).toEqual({ ...direct, chat_template_kwargs: { ...configured, language: "fr" } });
+    expect(await completion.send(stream)).toEqual(direct);
+  },
+);
+
+it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
+  "isolates annotated Qwen template settings across requests via %s",
+  async (source) => {
+    const settings = { language: "en" };
+    const note = Symbol("annotation");
+    const template = { note, settings, alias: settings };
+    const params =
+      source === "extra_body"
+        ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
+        : { extra_body: { ...clearEffort }, [source]: template };
+    const { completion, stream } = captureConfiguredTemplate("high", params);
+    const edited = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object");
+      const current: unknown = Reflect.get(input, "chat_template_kwargs");
+      assert(current && typeof current === "object");
+      expect(current).toHaveProperty("note", note);
+      const local: unknown = Reflect.get(current, "settings");
+      assert(local && typeof local === "object");
+      Object.assign(local, { language: "fr" });
+      return { ...input };
+    });
+    expect(edited).toHaveProperty("chat_template_kwargs.alias.language", "fr");
+    expect(settings.language).toBe("en");
+    const direct = await completion.send(stream);
+    expect(direct).toHaveProperty("reasoning_effort", null);
+    expect(direct).toHaveProperty("chat_template_kwargs.settings.language", "en");
+    expect(direct).not.toHaveProperty("chat_template_kwargs.note");
+  },
+);
+
+it.each([false, null, undefined])(
+  "keeps a copied nested clear when High maps to Off with switch=%s",
+  async (enabled) => {
+    const body = {
+      ...clearEffort,
+      chat_template_kwargs: {
+        ...clearEffort,
+        ...(enabled !== undefined && { enable_thinking: enabled }),
+        preserve_thinking: false,
+      },
+    };
+    const { completion, stream } = captureConfiguredTemplate(
+      "high",
+      { extra_body: body },
+      clearTemplateEffort,
+    );
+    const copy = await completion.sendCopies(stream);
+    expect(copy).toHaveProperty("reasoning_effort", null);
+    expect(copy).toHaveProperty("chat_template_kwargs", {
+      enable_thinking: false,
+      preserve_thinking: false,
+      reasoning_effort: null,
+    });
+  },
+);
+
+it.each([undefined, true, false, null])(
+  "applies the replay default independently of a cleared template switch with replay=%s",
+  async (replay) => {
+    const template = {
+      enable_thinking: null,
+      ...(replay !== undefined && { preserve_thinking: replay }),
+    };
+    const body = { ...clearEffort, chat_template_kwargs: template };
+    const { completion, stream, extraParams } = captureQwenTemplate("high", body);
+    const direct = await completion.send(stream);
+    assert(direct && typeof direct === "object");
+    expect(direct).toHaveProperty("chat_template_kwargs", template);
+    expect(await completion.sendCopies(stream)).toEqual({
+      ...direct,
+      chat_template_kwargs: { preserve_thinking: true, ...template },
+    });
+    expect(extraParams.extra_body).toEqual(body);
+  },
+);
+
+it.each([
+  ["high", false],
+  ["off", false],
+  ["off", null],
+  ["off", true],
+] as const)("keeps a copied nested effort clear at %s with switch=%s", async (level, enabled) => {
+  const body = {
+    ...clearEffort,
+    chat_template_kwargs: { enable_thinking: enabled, preserve_thinking: false, ...clearEffort },
+  };
+  const { completion, stream, extraParams } = captureQwenTemplate(level, body);
+  const direct = await completion.send(stream);
+  expect(direct).toMatchObject(body);
+  expect(await completion.sendCopies(stream)).toEqual(direct);
+  expect(extraParams.extra_body).toEqual(body);
+});
+
+it.each(["off", "high"] as const)(
+  "preserves a null template switch and filters copied effort at %s",
+  async (level) => {
+    const template = { enable_thinking: null, preserve_thinking: false };
+    const body = {
+      ...clearEffort,
+      chat_template_kwargs: { ...template, reasoning_effort: "high" },
+    };
+    const { completion, stream, extraParams } = captureQwenTemplate(level, body);
+    const direct = await completion.send(stream);
+    assert(direct && typeof direct === "object");
+    expect(direct).toMatchObject(body);
+    expect(await completion.sendCopies(stream)).toEqual({
+      ...direct,
+      chat_template_kwargs: level === "off" ? template : body.chat_template_kwargs,
+    });
+    expect(extraParams.extra_body).toEqual(body);
+  },
+);
+
+it.each([
+  ["off", clearEffort, false],
+  ["high", clearEffort, true],
+  ["off", templateWithClear, undefined],
+  ["high", templateWithClear, undefined],
+  ["off", partialWithEffort, undefined],
+  ["off", disabledWithEffort, false],
+  ["high", disabledWithEffort, false],
+  ["high", { ...templateOff, ...clearEffort }, false],
+] as const)(
+  "keeps an in-place Qwen switch deletion at %s with %j",
+  async (level, body, expected) => {
+    const { completion, stream, extraParams } = captureQwenTemplate(level, body);
+    if (body === disabledWithEffort || body === partialWithEffort) {
+      const payload = await completion.send(stream);
+      expect(payload).toHaveProperty("reasoning_effort", null);
+      expect(payload).toHaveProperty(
+        "chat_template_kwargs",
+        body === partialWithEffort
+          ? partialWithEffort.chat_template_kwargs
+          : disabledWithEffort.chat_template_kwargs,
+      );
+      assert(payload && typeof payload === "object");
+      expect(await completion.sendCopies(stream)).toEqual({
+        ...payload,
+        chat_template_kwargs: { enable_thinking: false, preserve_thinking: true },
+      });
+      if (body === partialWithEffort) {
+        const withoutRoot = await completion.send(stream, (input) => {
+          assert(input && typeof input === "object");
+          Reflect.deleteProperty(input, "reasoning_effort");
+          return input;
+        });
+        expect(withoutRoot).not.toHaveProperty("reasoning_effort");
+        expect(withoutRoot).toHaveProperty(
+          "chat_template_kwargs",
+          partialWithEffort.chat_template_kwargs,
+        );
+      }
+      const enabled = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const template = input.chat_template_kwargs;
+        assert(template && typeof template === "object");
+        Object.assign(template, { enable_thinking: true });
+        return input;
+      });
+      expect(enabled).toMatchObject({
+        reasoning_effort: null,
+        chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" },
+      });
+    }
+    const removed = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+      const template = input.chat_template_kwargs;
+      assert(template && typeof template === "object");
+      if (expected === undefined) {
+        expect(template).not.toHaveProperty("enable_thinking");
+      } else {
+        expect(template).toHaveProperty("enable_thinking", expected);
+      }
+      Reflect.deleteProperty(template, "enable_thinking");
+      return input;
+    });
+    expect(removed).toHaveProperty("reasoning_effort", null);
+    expect(removed).not.toHaveProperty("chat_template_kwargs.enable_thinking");
+    if (body === templateWithClear) {
+      const edited = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const template = input.chat_template_kwargs;
+        assert(template && typeof template === "object");
+        Object.assign(template, { language: "fr" });
+        return { ...input, chat_template_kwargs: {} };
+      });
+      expect(edited).toHaveProperty("chat_template_kwargs.language", "fr");
+      expect(await completion.send(stream)).toHaveProperty("chat_template_kwargs.language", "en");
+    }
+    expect(extraParams.extra_body).toEqual(body);
+    const direct = await completion.send(stream);
+    if ("chat_template_kwargs" in body) {
+      expect(direct).toHaveProperty("chat_template_kwargs", body.chat_template_kwargs);
+    } else {
+      expect(direct).toHaveProperty("chat_template_kwargs.enable_thinking", expected);
+    }
+  },
+);
+
+it.each([
+  ["deepseek", "deepseek-v4-pro", "high", undefined, "enabled"],
+  ["deepseek", "deepseek-v4-pro", "off", undefined, "disabled"],
+  ["deepseek", "deepseek-v4-pro", "off", "enabled", "disabled"],
+  ["deepseek", "deepseek-v4-pro", "high", "disabled", "enabled"],
+  ["xiaomi", "mimo-v2.5", "high", undefined, "enabled"],
+  ["xiaomi", "mimo-v2.5", "off", "enabled", "enabled"],
+  ["xiaomi", "mimo-v2.5", "high", "disabled", "disabled"],
+] as const)(
+  "normalizes configured replay on a copied clear for %s/%s at %s with switch %s",
+  async (providerId, id, level, configured, expected) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: highOnly,
+    });
+    const assistant = {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } },
+      ],
+    };
+    const extraParams = {
+      extra_body: {
+        ...clearEffort,
+        ...(configured && { thinking: { type: configured } }),
+        messages: [
+          expected === "disabled" ? { ...assistant, reasoning_content: "prior" } : assistant,
+        ],
+      },
+    };
+    const initial = structuredClone(extraParams);
+    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      extraParams,
+      streamFn: createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const completion = captureCompletion(model, level);
+    const replacement = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return { ...input, reasoning_effort: "low" };
+    });
+    assert(replacement && typeof replacement === "object");
+    expect(replacement).toMatchObject({ thinking: { type: expected } });
+    const routed = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object");
+      return { ...input, model: "alternate-model" };
+    });
+    expect(routed).toEqual({ ...replacement, model: "alternate-model" });
+    for (const detached of [false, true]) {
+      const replay = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return detached ? structuredClone(input) : { ...input };
+      });
+      expect(replay).toEqual({
+        ...replacement,
+        ...clearEffort,
+        messages: [expected === "enabled" ? { ...assistant, reasoning_content: "" } : assistant],
+      });
+      expect(extraParams).toEqual(initial);
+    }
+  },
+);
+
+it("copies template arrays without requiring an iterator", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    baseUrl: "https://example.invalid/v1",
+  });
+  const values = ["one", "two"];
+  Object.setPrototypeOf(values, null);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(
+    createOpenAICompletionsTransportStreamFn(),
+    [{ extra_body: { ...clearEffort, chat_template_kwargs: { values } } }],
+  );
+  expect(await captureCompletion(model, "high").send(stream)).toMatchObject({
+    ...clearEffort,
+    chat_template_kwargs: { values: ["one", "two"] },
+  });
+});
+
+it("runs a standalone reasoning patch on a replacement even if it contains null", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const transport = createOpenAICompletionsTransportStreamFn();
+  const wrapped: StreamFn = (requestModel, context, options) =>
+    streamWithOpenAICompatibleReasoningPatch(
+      transport,
+      requestModel,
+      context,
+      options,
+      (payload) => {
+        payload.reasoning_effort = "high";
+      },
+      () => assert.fail("a standalone replacement has no configured clear"),
+    );
+  const result = await captureCompletion(model, "high").send(wrapped, (input) => {
+    assert(input && typeof input === "object");
+    return { ...input, reasoning_effort: null };
+  });
+  expect(result).toMatchObject({ reasoning_effort: "high" });
+});
+
+it("runs replacement cleanup for a plugin that only reconciles effort edits", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const transport = createOpenAICompletionsTransportStreamFn();
+  const wrapped: StreamFn = (requestModel, context, options) =>
+    streamWithPayloadPatch(
+      transport,
+      requestModel,
+      context,
+      options,
+      (payload) => {
+        delete payload.tool_choice;
+      },
+      (payload, restore) => {
+        if (payload.reasoning_effort !== null) {
+          restore();
+        }
+      },
+    );
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [
+    { extra_body: clearEffort },
+  ]);
+  const completion = captureCompletion(model, "high");
+  const result = await completion.send(stream, (input) => {
+    assert(input && typeof input === "object");
+    return { ...input, tool_choice: "required" };
+  });
+  expect(result).toMatchObject(clearEffort);
+  expect(result).not.toHaveProperty("tool_choice");
+
+  const seen: unknown[] = [];
+  const edited = await completion.send(stream, (input) => {
+    assert(input && typeof input === "object");
+    const copy: Record<string, unknown> = {
+      ...input,
+      reasoning_effort: "low",
+      tool_choice: "required",
+    };
+    // oxlint-disable-next-line unicorn/no-thenable -- The getter detects a second probe before configuration.
+    return Object.defineProperty(copy, "then", {
+      get() {
+        seen.push(copy.reasoning_effort);
+        if (seen.length > 1 && copy.reasoning_effort !== null) {
+          return () => {
+            throw new Error("Hook result was checked twice before configuration");
+          };
+        }
+        return undefined;
+      },
+    });
+  });
+  expect(seen.filter((effort) => effort === "low")).toEqual(["low"]);
+  expect(edited).toMatchObject(clearEffort);
+  expect(edited).not.toHaveProperty("tool_choice");
+});
 
 it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
   "uses the unpinned MiMo request on a restricted account at %s and restores max on return",
@@ -359,7 +905,68 @@ it.each([
     { ...templateOff, reasoning: { exclude: true } },
     undefined,
   ],
+  ["qwen", "qwen3.7-plus", "high", {}, budgetWithClear, budget, undefined],
+  ["qwen", "qwen3.7-plus", "high", nativeSwitch, budgetWithClear, budget, undefined],
+  ["qwen", "qwen3.8-flash", "high", nativeSwitch, budgetWithClear, budget, undefined],
+  ["qwen", "qwen3.8-flash", "high", {}, budgetWithClear, budget, undefined],
+  ["qwen", "qwen4-max", "high", binaryTemplate, budgetWithClear, budgetWithClear, null],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    { thinkingFormat: "qwen" },
+    switchWithClear,
+    switchWithClear,
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateOff, ...clearEffort },
+    templateOff,
+    null,
+  ],
+  ["qwen", "qwen4-max", "high", binaryTemplate, templateWithClear, templateWithClear, null],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateWithClear, enable_thinking: false },
+    { ...templateWithClear, enable_thinking: false },
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateOn, ...clearEffort },
+    templateOn,
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...clearEffort, chat_template_kwargs: { enable_thinking: true, preserve_thinking: false } },
+    { chat_template_kwargs: { enable_thinking: true, preserve_thinking: false } },
+    null,
+  ],
+  ["qwen", "qwen4-max", "off", binaryTemplate, templateWithClear, templateWithClear, null],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "off",
+    binaryTemplate,
+    { ...templateWithClear, ...budget },
+    { ...templateWithClear, ...budget },
+    null,
+  ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5-pro", "high", highOnly, explicitMax, {}, "high"],
@@ -489,9 +1096,8 @@ it.each([
     const config = {
       agents: { entries: { worker: { params: { ...templateParams, extraBody } } } },
     };
-    const requests: Request[] = [];
-    const host = captureHost(requests, id);
-    const send = host.plugin.wrapSimpleCompletionStream({
+    const completion = captureCompletion(model, reasoning);
+    const stream = completion.host.plugin.wrapSimpleCompletionStream({
       provider: providerId,
       config,
       context: {
@@ -504,22 +1110,39 @@ it.each([
           streamSimpleOpenAICompletions(model, context, options),
       },
     });
-    assert(send);
-    const response = await runWithAiTransportHost(host, () =>
-      send(
-        model,
-        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning },
-      ),
-    );
-    expect((await response.result()).stopReason).toBe("stop");
-    expect(requests).toHaveLength(1);
-    const body: unknown = await requests[0]!.json();
+    assert(stream);
+    const body = await completion.send(stream);
     expect(body).toMatchObject(expected);
     if (effort === undefined) {
       expect(body).not.toHaveProperty("reasoning_effort");
     } else {
       expect(body).toHaveProperty("reasoning_effort", effort);
+    }
+    if ("reasoning_effort" in extraBody && extraBody.reasoning_effort === null) {
+      const copy = await completion.sendCopies(stream);
+      if ("thinking_budget" in extraBody && compat === nativeSwitch) {
+        await completion.checkBudgetAfterMessageEdit(stream, body);
+      }
+      if (
+        providerId === "qwen" &&
+        compat === binaryTemplate &&
+        "chat_template_kwargs" in expected
+      ) {
+        assert(body && typeof body === "object");
+        expect(body).toHaveProperty("chat_template_kwargs", expected.chat_template_kwargs);
+        const normalized = {
+          ...body,
+          chat_template_kwargs: {
+            preserve_thinking: true,
+            enable_thinking: reasoning === "high",
+            ...expected.chat_template_kwargs,
+          },
+        };
+        Reflect.deleteProperty(normalized, "enable_thinking");
+        expect(copy).toEqual(normalized);
+      } else {
+        expect(copy).toEqual(body);
+      }
     }
   },
 );
@@ -546,6 +1169,8 @@ it.each([
     templateOn,
   ],
   ["zai", "glm-5.4", "off", "extra_body", {}, { thinking: explicitThinking }],
+  ["zai", "glm-5.2", "off", "extra_body", {}, { ...clearEffort, thinking: explicitThinking }],
+  ["xiaomi", "mimo-v2.5", "off", "extraBody", {}, { ...clearEffort, thinking: explicitThinking }],
   ["zai", "glm-5.2", "high", "extra_body", binaryTemplate, clearTemplate],
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
@@ -577,7 +1202,110 @@ it.each([
     { ...templateOff, ...clearEffort },
   ],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", highOnly, clearEffort, undefined, clearedOff],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    "extra_body",
+    qwenUpper,
+    clearEffort,
+    undefined,
+    { reasoning_effort: "xhigh" },
+  ],
+  [
+    "qwen-token-plan",
+    "qwen3.8-max",
+    "high",
+    "extraBody",
+    qwenUpper,
+    clearEffort,
+    undefined,
+    { reasoning_effort: "xhigh" },
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "high",
+    "extra_body",
+    highOnly,
+    clearEffort,
+    undefined,
+    { reasoning_effort: "high" },
+  ],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extraBody",
+    noEfforts,
+    clearEffort,
+    undefined,
+    { enable_thinking: true },
+  ],
+  ["deepseek", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
+  ["opencode-go", "deepseek-v4-pro", "high", "extra_body", highOnly, clearEffort],
+  ["opencode-go", "deepseek-v4-flash", "high", "extraBody", highOnly, clearEffort],
+  ["opencode-go", "deepseek-v4.1-flash", "off", "extra_body", highOnly, clearEffort],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extra_body",
+    binaryTemplate,
+    templateWithClear,
+    undefined,
+    undefined,
+    selectedLanguageTemplate(true),
+  ],
+  [
+    "qwen",
+    "qwen4-max",
+    "off",
+    "extra_body",
+    binaryTemplate,
+    templateWithClear,
+    undefined,
+    undefined,
+    selectedLanguageTemplate(false),
+  ],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extra_body",
+    { ...binaryTemplate, ...highAsOff },
+    templateWithClear,
+    undefined,
+    { ...templateOff, ...clearEffort },
+  ],
+  [
+    "qwen",
+    "qwen3.8-flash",
+    "high",
+    "extraBody",
+    binaryTemplate,
+    { chat_template_kwargs: { enable_thinking: null }, ...clearEffort },
+    undefined,
+    undefined,
+    { chat_template_kwargs: { enable_thinking: null, preserve_thinking: true } },
+  ],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
+  ["qwen", "qwen3.7-plus", "high", "extra_body", {}, budgetWithClear, undefined, budget],
+  ["qwen", "qwen3.7-plus", "high", "extra_body", nativeSwitch, budgetWithClear, undefined, budget],
+  ["qwen", "qwen3.8-flash", "high", "extra_body", nativeSwitch, budgetWithClear, undefined, budget],
+  ["qwen-token-plan", "qwen4-max", "high", "extraBody", binaryTemplate, budgetWithClear],
+  ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extraBody",
+    binaryTemplate,
+    { ...templateOff, ...clearEffort },
+    undefined,
+    undefined,
+    { chat_template_kwargs: { enable_thinking: false, preserve_thinking: true } },
+  ],
   ["xiaomi", "mimo-v2.5", "high", "extra_body", highOnly, clearEffort],
   ["zai", "glm-5.3", "off", "extraBody", binaryTemplate, clearTemplate],
   ["xiaomi", "mimo-v2.5", "off", "extra_body", binaryTemplate, clearTemplate],
@@ -611,6 +1339,7 @@ it.each([
     body,
     thinkingLevelMap?: typeof hiddenUpper,
     expected: Record<string, unknown> = body,
+    copyOverrides?: Record<string, unknown>,
   ) => {
     const model = makeProviderModelFixture<"openai-completions">({
       id,
@@ -631,19 +1360,136 @@ it.each([
       streamFn: createOpenAICompletionsTransportStreamFn(),
     });
     assert(wrapped);
-    const send = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-    const requests: Request[] = [];
-    const response = await runWithAiTransportHost(captureHost(requests, model.id), () =>
-      send(
-        model,
-        { messages: [{ role: "user", content: "hello", timestamp: 1 }] },
-        { apiKey: "fixture", reasoning },
-      ),
-    );
-    expect((await response.result()).stopReason).toBe("stop");
-    expect(requests).toHaveLength(1);
-    const payload: unknown = await requests[0]!.json();
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const completion = captureCompletion(model, reasoning);
+    const payload = await completion.send(stream);
     expect(payload).toMatchObject(expected);
+    if (compat === binaryTemplate && body === templateWithClear) {
+      expect(payload).toHaveProperty(
+        "chat_template_kwargs",
+        templateWithClear.chat_template_kwargs,
+      );
+    }
+    if ("reasoning_effort" in body && body.reasoning_effort === null) {
+      assert(payload && typeof payload === "object");
+      expect(await completion.sendCopies(stream)).toEqual({ ...payload, ...copyOverrides });
+      if ("thinking_budget" in body) {
+        if (compat === binaryTemplate) {
+          expect(payload).toHaveProperty("reasoning_effort", null);
+        } else {
+          expect(payload).not.toHaveProperty("reasoning_effort");
+          await completion.checkBudgetAfterMessageEdit(stream, payload);
+        }
+      }
+      if ((providerId === "deepseek" || providerId === "opencode-go") && reasoning === "high") {
+        for (const [options, expectedEffort] of [
+          [{ exclude: true }, null],
+          [{ exclude: false }, null],
+          [{ exclude: true, enabled: false }, "high"],
+          [{ exclude: true, effort: "low" }, "high"],
+          [{ exclude: true, max_tokens: 128 }, "high"],
+        ] as const) {
+          const edited = await completion.send(stream, (input) => {
+            assert(input && typeof input === "object");
+            return { ...input, reasoning: options };
+          });
+          expect(edited).toMatchObject({
+            reasoning_effort: expectedEffort,
+            reasoning: options,
+            thinking: { type: "enabled" },
+          });
+        }
+      }
+      if (providerId === "deepseek") {
+        const plain = await completion.send(stream, (input) => {
+          const copy = structuredClone(input);
+          assert(
+            copy && typeof copy === "object" && "messages" in copy && Array.isArray(copy.messages),
+          );
+          for (const item of copy.messages) {
+            Object.setPrototypeOf(item, null);
+          }
+          return copy;
+        });
+        expect(plain).toEqual(payload);
+        const stamped = await completion.send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return { ...input, note: new Date(0) };
+        });
+        expect(stamped).toEqual({ ...payload, note: new Date(0).toISOString() });
+        for (const edit of [false, true]) {
+          const annotated = await completion.send(stream, (input) => {
+            const copy = structuredClone(input);
+            assert(
+              copy &&
+                typeof copy === "object" &&
+                "messages" in copy &&
+                Array.isArray(copy.messages),
+            );
+            const first: unknown = copy.messages[0];
+            assert(first && typeof first === "object");
+            Object.assign(copy, { [Symbol("trace")]: new Date(0) });
+            Object.assign(copy.messages, { trace: new Date(0) });
+            Object.assign(first, { [Symbol("annotation")]: new Date(0), note: Symbol("note") });
+            Object.defineProperty(first, "trace", {
+              get() {
+                throw new Error("Non-enumerable message metadata was read");
+              },
+            });
+            if (edit) {
+              Object.assign(first, { content: "edited" });
+            }
+            return copy;
+          });
+          if (edit) {
+            expect(annotated).toMatchObject({
+              messages: [{ content: "edited" }],
+              reasoning_effort: "high",
+            });
+          } else {
+            expect(annotated).toEqual(payload);
+          }
+        }
+        for (const effort of ["low", undefined]) {
+          const edited = await completion.send(stream, (input) => {
+            assert(input && typeof input === "object");
+            const next = { ...input, reasoning_effort: effort };
+            if (!effort) {
+              Reflect.deleteProperty(next, "reasoning_effort");
+            }
+            return next;
+          });
+          expect(edited).toHaveProperty("reasoning_effort", "high");
+        }
+        for (const mutate of [false, true]) {
+          const replay = await completion.send(stream, (input) => {
+            assert(input && typeof input === "object");
+            const messages = [{ role: "assistant", content: "prior" }];
+            if (mutate) {
+              Object.assign(input, { messages });
+            }
+            return { ...input, messages };
+          });
+          expect(replay).toMatchObject({
+            messages: [{ role: "assistant", content: "prior", reasoning_content: "" }],
+            reasoning_effort: "high",
+          });
+        }
+      }
+      if (providerId === "qwen" || providerId === "qwen-token-plan") {
+        for (const mutate of [false, true]) {
+          const conflicting = await completion.send(stream, (input) => {
+            assert(input && typeof input === "object");
+            const conflict = { effort: "high" };
+            if (mutate) {
+              Object.assign(input, { reasoning: conflict });
+            }
+            return { ...input, reasoning: conflict };
+          });
+          expect(conflicting).not.toHaveProperty("reasoning");
+        }
+      }
+    }
     if (!("reasoning_effort" in expected)) {
       expect(payload).not.toHaveProperty("reasoning_effort");
     }
