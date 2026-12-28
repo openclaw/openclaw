@@ -22,7 +22,12 @@ class FileReader extends Reader {
     const bytes = Buffer.alloc(length);
     let position = 0;
     while (position < length) {
-      const { bytesRead } = await this.file.read(bytes, position, length - position, offset + position);
+      const { bytesRead } = await this.file.read(
+        bytes,
+        position,
+        length - position,
+        offset + position,
+      );
       if (!bytesRead) {
         throw new Error("unexpected end of dependency evidence archive");
       }
@@ -104,7 +109,9 @@ async function archiveTree(path) {
             write(chunk) {
               length += chunk.length;
               if (length > entry.uncompressedSize || length > MAX_FILE_BYTES) {
-                throw new Error(`oversized dependency evidence archive entry: ${JSON.stringify(name)}`);
+                throw new Error(
+                  `oversized dependency evidence archive entry: ${JSON.stringify(name)}`,
+                );
               }
               digest.update(chunk);
             },

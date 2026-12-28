@@ -7953,7 +7953,9 @@ NODE
     });
     expect(usage.status).toBe(2);
     expect(usage.stdout).toBe("");
-    expect(usage.stderr).toBe("usage: compare-release-evidence-zip.mjs <source.zip> <existing.zip>\n");
+    expect(usage.stderr).toBe(
+      "usage: compare-release-evidence-zip.mjs <source.zip> <existing.zip>\n",
+    );
     expectTextToIncludeAll(orchestration, [
       "find dependency-evidence -type f -exec touch -t 198001010000",
       'attach_or_verify_release_asset "${asset_path}" "${asset_name}" zip-tree',
@@ -7975,10 +7977,14 @@ NODE
         encodeFileName: (name) => iconv.encode(name, "cp437"),
       }),
     );
-    const result = spawnSync(testNodeExecPath, ["scripts/compare-release-evidence-zip.mjs", ...paths], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: tempDir },
-    });
+    const result = spawnSync(
+      testNodeExecPath,
+      ["scripts/compare-release-evidence-zip.mjs", ...paths],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: tempDir },
+      },
+    );
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
