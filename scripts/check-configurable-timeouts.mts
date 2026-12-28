@@ -962,11 +962,12 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
   return hits;
 }
 
-function objectMethod(callee: ts.Expression) {
+function objectMethod(callee: ts.Expression, checker: Checker) {
   const node = unwrapExpression(callee);
   return ts.isPropertyAccessExpression(node) &&
     ts.isIdentifier(node.expression) &&
-    node.expression.text === "Object"
+    node.expression.text === "Object" &&
+    !checker.getSymbolAtLocation(node.expression)
     ? node.name.text
     : undefined;
 }
@@ -1009,6 +1010,21 @@ type KeyFilter = (key: string) => boolean;
 
 function intersectKeys(first?: KeyFilter, second?: KeyFilter): KeyFilter | undefined {
   return first && second ? (key) => first(key) && second(key) : (first ?? second);
+}
+
+function literalKey(value: ts.Expression) {
+  const key = unwrapExpression(value);
+  return ts.isStringLiteral(key) ||
+    ts.isNoSubstitutionTemplateLiteral(key) ||
+    ts.isNumericLiteral(key)
+    ? key.text
+    : undefined;
+}
+
+function optionName(name: ts.PropertyName) {
+  return ts.isComputedPropertyName(name)
+    ? (literalKey(name.expression) ?? null)
+    : getPropertyNameText(name);
 }
 
 function optionValue(property: ts.Node) {
@@ -1096,8 +1112,8 @@ function inputForm(
   form: OptionsForm,
   checker: Checker,
   namedList: (name: ts.Identifier) => ts.ArrayLiteralExpression | undefined,
-): OptionsForm | KeyFilter | undefined {
-  const method = objectMethod(node.expression);
+): OptionsForm | { plain: boolean; include: KeyFilter; open?: boolean } | undefined {
+  const method = objectMethod(node.expression, checker);
   const transform = ts.isCallExpression(node) && dataTransform(node.expression, checker);
   if (
     method === "freeze" ||
@@ -1120,33 +1136,25 @@ function inputForm(
   }
   if (form === "json" && transform === "stringify") {
     const data = node.arguments?.[0] && unwrapExpression(node.arguments[0]);
-    if (
-      !data ||
-      !ts.isObjectLiteralExpression(data) ||
-      !data.properties.every((property) => {
+    const plain =
+      data !== undefined &&
+      ts.isObjectLiteralExpression(data) &&
+      data.properties.every((property) => {
         if (!ts.isPropertyAssignment(property) && !ts.isShorthandPropertyAssignment(property)) {
           return false;
         }
-        const name = getPropertyNameText(property.name);
+        const name = optionName(property.name);
         return name !== null && name !== "toJSON" && name !== "__proto__";
-      })
-    ) {
-      return undefined;
-    }
+      });
     const argument = node.arguments?.[1];
     if (isNullish(argument, checker)) {
-      return () => true;
+      return { plain, include: () => true };
     }
     const value = argument && unwrapExpression(argument);
     const list = value && ts.isIdentifier(value) ? namedList(value) : value;
     if (list && ts.isArrayLiteralExpression(list)) {
-      const keys = new Set(
-        list.elements
-          .map(unwrapExpression)
-          .filter((key) => ts.isStringLiteral(key) || ts.isNoSubstitutionTemplateLiteral(key))
-          .map((key) => key.text),
-      );
-      return (key) => keys.has(key);
+      const keys = new Set(list.elements.map(literalKey));
+      return { plain, include: (key) => keys.has(key), open: keys.has(undefined) };
     }
   }
   return undefined;
@@ -1346,30 +1354,24 @@ function fixedTimeouts(
   if (constants.size) {
     excludeAmbiguousBindings(source);
   }
-  function hasJsonValue(value: ts.Expression | undefined): boolean {
+  function omittedJsonProperty(value: ts.Expression | undefined): boolean {
     const seen = new Set<ts.Expression>();
     let node = value && unwrapExpression(value);
-    while (node && !seen.has(node)) {
+    while (node && ts.isIdentifier(node) && !seen.has(node)) {
       seen.add(node);
-      if (ts.isIdentifier(node) && !isNullish(node, checker)) {
-        node = resolveObjectInitializer(node);
-      } else if (
-        ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
-      ) {
-        node = unwrapExpression(node.right);
-      } else {
-        return (
-          ts.isNumericLiteral(node) ||
-          ts.isStringLiteral(node) ||
-          node.kind === ts.SyntaxKind.TrueKeyword ||
-          node.kind === ts.SyntaxKind.FalseKeyword ||
-          node.kind === ts.SyntaxKind.NullKeyword ||
-          fixedValue(node) !== undefined
-        );
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? checker.getShorthandAssignmentValueSymbol(node.parent)
+        : checker.getSymbolAtLocation(node);
+      const declaration = symbol?.valueDeclaration?.resolve();
+      if (isNullish(node, checker) || (declaration && ts.isFunctionDeclaration(declaration))) {
+        return true;
       }
+      node = resolveObjectInitializer(node);
     }
-    return false;
+    return (
+      node !== undefined &&
+      (ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isVoidExpression(node))
+    );
   }
   let lists: ReturnType<typeof namedJsonLists> | undefined;
   const namedList = (name: ts.Identifier) =>
@@ -1486,11 +1488,18 @@ function fixedTimeouts(
     value: ts.Expression,
     keys: Map<string, ts.Expression | undefined>,
     seen: Set<ts.Node>,
-    deadlineKeys: readonly string[],
+    deadlineKeys: { possible: readonly string[]; blocking: readonly string[] },
     include?: KeyFilter,
     form: OptionsForm = "options",
   ) {
     const node = unwrapExpression(value);
+    function uncertain(filter = include) {
+      for (const key of deadlineKeys.possible) {
+        if (!keys.has(key) && (!filter || filter(key))) {
+          keys.set(key, undefined);
+        }
+      }
+    }
     if (seen.has(node)) {
       return;
     }
@@ -1499,7 +1508,7 @@ function fixedTimeouts(
       const initializer = resolveObjectInitializer(node);
       if (initializer) {
         for (const [key, history] of writes.get(initializer) ?? []) {
-          if (form !== "options" || keys.has(key) || (include && !include(key))) {
+          if (form !== "options" || (include && !include(key))) {
             continue;
           }
           const block = blockOf(node);
@@ -1510,9 +1519,15 @@ function fixedTimeouts(
           if (!last) {
             continue;
           }
+          if (keys.has(key)) {
+            if (keys.get(key) === undefined) {
+              uncertainWrites.set(last, key);
+            }
+            continue;
+          }
           const direct = last.parent.parent === block && last.end < node.pos;
           keys.set(key, direct ? last.right : undefined);
-          if (direct && deadlineKeys.includes(key)) {
+          if (direct && deadlineKeys.blocking.includes(key)) {
             appliedWrites.set(last, key);
           } else {
             for (const write of possible) {
@@ -1520,40 +1535,58 @@ function fixedTimeouts(
             }
           }
         }
-        collectOptions(initializer, keys, seen, deadlineKeys, include, form);
+        if (initializer === node) {
+          uncertain();
+        } else {
+          collectOptions(initializer, keys, seen, deadlineKeys, include, form);
+        }
+      } else if (!isNullish(node, checker)) {
+        uncertain();
       }
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const first = node.arguments?.[0];
       const input = first && inputForm(node, form, checker, namedList);
-      if (first && typeof input === "function") {
+      if (first && typeof input === "object") {
+        const selected = input.open ? include : intersectKeys(input.include, include);
+        if (!input.plain) {
+          uncertain(selected);
+          return;
+        }
         const serialized = new Map(keys);
         collectOptions(
           first,
           serialized,
           new Set(seen),
-          deadlineKeys,
-          intersectKeys(input, include),
+          { ...deadlineKeys, blocking: deadlineKeys.blocking.filter(input.include) },
+          selected,
           "options",
         );
         for (const [key, propertyValue] of serialized) {
-          if (hasJsonValue(propertyValue)) {
+          if (!omittedJsonProperty(propertyValue)) {
             keys.set(key, propertyValue);
           }
         }
       } else if (first && typeof input === "string") {
         collectOptions(first, keys, seen, deadlineKeys, include, input);
       } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
-        const filter =
-          node.expression.name.text === "filter" ? entryFilter(first, checker) : undefined;
-        const keep = typeof filter === "function" ? filter : undefined;
+        const filtering = node.expression.name.text === "filter";
+        const filter = filtering && entryFilter(first, checker);
+        if (!filtering) {
+          uncertain();
+        }
         collectOptions(
           node.expression.expression,
-          keep ? keys : new Map(keys),
+          filtering ? keys : new Map(keys),
           new Set(seen),
-          filter ? deadlineKeys : [],
-          intersectKeys(keep, include),
+          filter ? deadlineKeys : { ...deadlineKeys, blocking: [] },
+          intersectKeys(typeof filter === "function" ? filter : undefined, include),
           "entries",
         );
+      } else if (
+        form !== "options" ||
+        !["keys", "values", "entries"].includes(objectMethod(node.expression, checker) ?? "")
+      ) {
+        uncertain();
       }
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
@@ -1562,10 +1595,8 @@ function fixedTimeouts(
       const right = new Map(keys);
       collectOptions(node.whenTrue, left, new Set(seen), deadlineKeys, include, form);
       collectOptions(node.whenFalse, right, new Set(seen), deadlineKeys, include, form);
-      for (const [key, propertyValue] of left) {
-        if (right.has(key)) {
-          keys.set(key, hasJsonValue(right.get(key)) ? propertyValue : undefined);
-        }
+      for (const key of new Set([...left.keys(), ...right.keys()])) {
+        keys.set(key, left.get(key) === right.get(key) ? left.get(key) : undefined);
       }
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
@@ -1574,15 +1605,15 @@ function fixedTimeouts(
           continue;
         }
         const pair = unwrapExpression(element);
-        const key = ts.isArrayLiteralExpression(pair) ? pair.elements[0] : undefined;
-        if (
-          key &&
-          ts.isStringLiteral(key) &&
-          !keys.has(key.text) &&
-          (!include || include(key.text))
-        ) {
-          keys.set(key.text, optionValue(pair));
-          (deadlineKeys.includes(key.text) ? requestProperties : otherProperties).add(pair);
+        const first = ts.isArrayLiteralExpression(pair) && pair.elements[0];
+        const key = first ? literalKey(first) : undefined;
+        if (key === undefined) {
+          uncertain();
+        } else if (keys.has(key)) {
+          otherProperties.add(pair);
+        } else if (!include || include(key)) {
+          keys.set(key, optionValue(pair));
+          (deadlineKeys.blocking.includes(key) ? requestProperties : otherProperties).add(pair);
         }
       }
     } else if (form === "options" && ts.isObjectLiteralExpression(node)) {
@@ -1590,15 +1621,29 @@ function fixedTimeouts(
         if (ts.isSpreadAssignment(property)) {
           collectOptions(property.expression, keys, seen, deadlineKeys, include, form);
         } else {
-          const name = getPropertyNameText(property.name);
-          if (name && keys.has(name)) {
+          const name = optionName(property.name);
+          if (name === null) {
+            uncertain();
+          } else if (keys.has(name)) {
             otherProperties.add(property);
           } else if (name && (!include || include(name))) {
             keys.set(name, optionValue(property));
-            (deadlineKeys.includes(name) ? requestProperties : otherProperties).add(property);
+            (deadlineKeys.blocking.includes(name) ? requestProperties : otherProperties).add(
+              property,
+            );
           }
         }
       }
+    } else if (
+      form !== "options" ||
+      (!ts.isArrayLiteralExpression(node) &&
+        !ts.isLiteralExpression(node) &&
+        !ts.isVoidExpression(node) &&
+        node.kind !== ts.SyntaxKind.NullKeyword &&
+        node.kind !== ts.SyntaxKind.FalseKeyword &&
+        node.kind !== ts.SyntaxKind.TrueKeyword)
+    ) {
+      uncertain();
     }
   }
   for (const statement of source.statements) {
@@ -2172,7 +2217,8 @@ function fixedTimeouts(
             ? ["requestTimeoutMs", "connectChallengeTimeoutMs", "preauthHandshakeTimeoutMs"]
             : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
-        collectOptions(argument, new Map(), new Set(), slots.includes(position) ? keys : []);
+        const fields = slots.includes(position) ? keys : [];
+        collectOptions(argument, new Map(), new Set(), { possible: fields, blocking: fields });
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -2213,10 +2259,8 @@ function fixedTimeouts(
         return;
       }
       const name = ts.isArrayLiteralExpression(node)
-        ? node.elements[0] && ts.isStringLiteral(node.elements[0])
-          ? node.elements[0].text
-          : undefined
-        : getPropertyNameText(node.name);
+        ? node.elements[0] && literalKey(node.elements[0])
+        : optionName(node.name);
       if (name && deadlineField.test(name)) {
         check(name, optionValue(node), advisory);
       }

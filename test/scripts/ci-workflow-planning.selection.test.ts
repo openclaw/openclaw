@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -843,6 +843,61 @@ describe("release fast lane", () => {
   });
 });
 
+function runHostedRatchets(
+  outputs: Record<string, string>,
+  options: { wrongBase?: boolean; failCommand?: boolean } = {},
+) {
+  const job = readCiWorkflow().jobs["checks-baseline-ratchets"];
+  const headSha = "b".repeat(40);
+  const context = { ...planningContext("pull_request", outputs), headSha };
+  if (!evaluateWorkflowCondition(job.if, context)) {
+    return [];
+  }
+  const step = requiredWorkflowStep(job.steps, "Run baseline ratchets");
+  const root = tempDirs.make("ci-hosted-ratchets-");
+  installCollectChecks(root);
+  copyFileSync("package.json", path.join(root, "package.json"));
+  symlinkSync(path.resolve("scripts"), path.join(root, "scripts"), "junction");
+  const base = "a".repeat(40);
+  const result = runWorkflowShellScript(
+    `git() {
+      case "$*" in
+        "cat-file -e refs/remotes/origin/ci-ratchet-base^{commit}") return 0 ;;
+        "cat-file -p HEAD") printf 'parent %s\\nparent %s\\n' "$MERGE_BASE" "$MERGE_HEAD" ;;
+        "rev-parse refs/remotes/origin/ci-ratchet-base") echo "$PREPARED_BASE" ;;
+        *) return 1 ;;
+      esac
+    }
+    pnpm() { printf 'CHECK %s\\n' "$*"; return "$CHECK_EXIT"; }
+    ${step.run}`,
+    {
+      cwd: root,
+      linuxWorkflow: true,
+      env: {
+        ...process.env,
+        ...Object.fromEntries(
+          Object.entries(step.env).map(([key, expr]) => [
+            key,
+            String(evaluateWorkflowExpression(expr, context) ?? ""),
+          ]),
+        ),
+        RATCHET_BASE_REF: "",
+        MERGE_HEAD: headSha,
+        MERGE_BASE: base,
+        PREPARED_BASE: options.wrongBase ? "d".repeat(40) : base,
+        CHECK_EXIT: options.failCommand ? "1" : "0",
+      },
+    },
+  );
+  expect(result.status, result.stderr).toBe(options.wrongBase || options.failCommand ? 1 : 0);
+  if (options.wrongBase) {
+    expect(result.stderr).toContain("merge base does not match the prepared preflight base");
+  }
+  return [...result.stdout.matchAll(/^CHECK (.*)$/gmu)].map((match) => match[1]);
+}
+
+const preparedRatchetArgs = "--base refs/remotes/origin/ci-ratchet-base --no-merge-base";
+
 describe("ci workflow guards", () => {
   describe("conditional check families", () => {
     it.each([
@@ -878,7 +933,8 @@ describe("ci workflow guards", () => {
           },
         });
         expect(result.status, result.stderr).toBe(0);
-        expect(readWorkflowOutputs(outputPath)).toMatchObject({
+        const outputs = readWorkflowOutputs(outputPath);
+        expect(outputs).toMatchObject({
           run_baseline_ratchets: String(ratchets),
           run_node: "false",
           run_checks_fast_core: "false",
@@ -886,6 +942,18 @@ describe("ci workflow guards", () => {
           run_checks_node_core_dist: "false",
           run_checks_node_core_nondist: "false",
         });
+        expect(runHostedRatchets(outputs)).toEqual(
+          ratchets ? [`check:configurable-timeouts ${preparedRatchetArgs}`] : [],
+        );
+        if (file === "apps/ios/Sources/SessionKey.swift") {
+          expect(runHostedRatchets(outputs, { wrongBase: true })).toEqual([]);
+          expect(runHostedRatchets(outputs, { failCommand: true })).toEqual([
+            `check:configurable-timeouts ${preparedRatchetArgs}`,
+          ]);
+          expect(runHostedRatchets({ ...outputs, run_node: "" })).toEqual([
+            `check:baseline-ratchets ${preparedRatchetArgs}`,
+          ]);
+        }
       },
     );
 
@@ -1137,6 +1205,12 @@ describe("ci workflow guards", () => {
           ),
         ).toEqual([]);
         expect(manifest.outputs.run_baseline_ratchets).toBe(String(baselineRatchets));
+        if (baselineRatchets) {
+          expect(manifest.outputs.run_node).toBe("true");
+          expect(runHostedRatchets(manifest.outputs)).toEqual([
+            `check:baseline-ratchets ${preparedRatchetArgs}`,
+          ]);
+        }
         expect(manifest.outputs.run_plugin_contracts_shards).toBe("false");
         expect(manifest.outputs.run_channel_contracts_shards).toBe("false");
         expect(

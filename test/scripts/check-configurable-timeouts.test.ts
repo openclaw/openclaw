@@ -2390,6 +2390,86 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   }
 });
 
+it("only blocks final timeout options after ordered spreads", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    [
+      "function required(overrides: { timeout: number }) { axios.get(url, { timeout: 5000, ...overrides }); }",
+      [],
+      ["timeout: 5000"],
+    ],
+    [
+      "function optional(overrides: { timeout?: number }) { axios.get(url, { timeout: 5100, ...overrides }); }",
+      [],
+      ["timeout: 5100"],
+    ],
+    ["axios.get(url, { timeout: 5200, ...loadOptions() });", [], ["timeout: 5200"]],
+    [
+      "const defaults = { timeout: 5300 }; axios.get(url, { ...defaults, ...Object.freeze({ ...input }) });",
+      [],
+      ["timeout: 5300"],
+    ],
+    [
+      "axios.get(url, { timeout: 5400, ...(flag ? { timeout: configured } : {}) });",
+      [],
+      ["timeout: 5400"],
+    ],
+    ['axios.get(url, Object.fromEntries([["timeout", 5500], ...entries]));', [], ["timeout: 5500"]],
+    ["axios.get(url, { timeout: 5600, ...{ timeout: configured } });", [], ["timeout: 5600"]],
+    ["axios.get(url, { ...input, timeout: 5700 });", ["timeout: 5700"], []],
+    ["axios.get(url, { timeout: 5800, ...{ headers } });", ["timeout: 5800"], []],
+    [
+      'axios.get(url, { timeout: 5900, ...Object.fromEntries(entries.filter(([k]) => k !== "timeout")) });',
+      ["timeout: 5900"],
+      [],
+    ],
+    [
+      "new GatewayClient({ requestTimeoutMs: 6000, connectChallengeTimeoutMs: 6100, ...input, preauthHandshakeTimeoutMs: 6200 });",
+      ["preauthHandshakeTimeoutMs: 6200"],
+      ["requestTimeoutMs: 6000", "connectChallengeTimeoutMs: 6100"],
+    ],
+    ["axios.get(url, { timeout: 6300, ...{ [key]: value } });", [], ["timeout: 6300"]],
+    ['axios.get(url, { timeout: 6400, ...{ ["headers"]: value } });', ["timeout: 6400"], []],
+    [
+      "const assigned = {}; assigned.timeout = 6500; axios.get(url, { ...assigned, ...input });",
+      [],
+      ["timeout: 6500"],
+    ],
+    [
+      `axios.get(url, { timeout: 6600, ...JSON.parse('{"timeout":9600}') });`,
+      [],
+      ["timeout: 6600"],
+    ],
+    [
+      "axios.get(url, { timeout: 6700, ...JSON.parse(JSON.stringify({ timeout: configured }, [field])) });",
+      [],
+      ["timeout: 6700"],
+    ],
+    [
+      'axios.get(url, { timeout: 6800, ...Object.fromEntries([["headers", headers]].filter(keep)) });',
+      ["timeout: 6800"],
+      [],
+    ],
+  ] as const;
+  const file = "src/ordered.ts";
+  write(
+    file,
+    [
+      'import axios from "axios"; import {GatewayClient} from "openclaw/plugin-sdk/gateway-runtime";',
+      ...cases.map(([source]) => source),
+    ].join("\n"),
+  );
+  const advisories: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    advisories.push(message),
+  );
+  const expected = (column: 1 | 2) =>
+    cases.flatMap((row, i) => row[column].map((key) => file + ":" + (i + 2) + " fixed " + key));
+  expect.soft(findings).toEqual(expected(1));
+  expect(advisories).toEqual(expected(2));
+});
+
 it("rejects new fixed runtime deadlines but permits defaults, delays and existing debt", async () => {
   const { root, write: writeFixture, git } = timeoutFixture();
   const write = (file: string, source: string) => {
@@ -2787,6 +2867,9 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
         "src/serialized.ts:5 fixed timeout: 5400",
         "src/serialized.ts:6 fixed timeout: 5500",
         "src/serialized.ts:9 fixed timeoutMs: 5800",
+        "src/partial.ts:1 fixed timeoutMs: 3500",
+        "src/serialized.ts:11 fixed timeoutMs: 6000",
+        "src/serialized.ts:13 fixed timeoutMs: 6300",
         "src/serialized.ts:11 fixed timeoutMs: 6100",
       ]),
     );
@@ -2854,7 +2937,6 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/kept.ts:5 fixed timeoutMs: 4300",
     "src/kept.ts:6 fixed timeoutMs: 4400",
     "src/local-options.ts:1 fixed timeoutMs: 1300",
-    "src/partial.ts:1 fixed timeoutMs: 3500",
     "src/partial.ts:2 fixed timeoutMs: 3600",
     "src/removed.ts:3 fixed timeoutMs: 2800",
     "src/roundtrip.ts:1 fixed timeoutMs: 2500",
@@ -2864,9 +2946,7 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/serialized.ts:2 fixed timeout: 5100",
     "src/serialized.ts:8 fixed timeoutMs: 5000",
     "src/serialized.ts:9 fixed timeout: 5700",
-    "src/serialized.ts:11 fixed timeoutMs: 6000",
     "src/serialized.ts:12 fixed timeoutMs: 6200",
-    "src/serialized.ts:13 fixed timeoutMs: 6300",
     "src/spread.ts:1 fixed timeoutMs: 5000",
     "src/tuples.ts:1 fixed timeoutMs: 3700",
     "src/tuples.ts:3 fixed timeoutMs: 3900",

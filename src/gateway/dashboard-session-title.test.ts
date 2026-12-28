@@ -704,7 +704,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         if (outcome === "new occurrence") {
           mocks.load.mockReturnValue({ ...baseEntry, lifecycleRevision: "next" });
         }
-        next = maybeGenerateDashboardSessionTitle(params);
+        next = maybeGenerateDashboardSessionTitle({ ...params, entry: mocks.load() });
         await label.started;
         const newOwner = sessionTitleRequests.get(params);
         expect(newOwner).toBeDefined();

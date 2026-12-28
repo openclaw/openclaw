@@ -348,12 +348,20 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey, trackTitle: params.trackTitle };
   const titleEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry ?? entry;
-  const admittedOccurrence =
-    titleEntry?.sessionId === admittedSessionId
-      ? { sessionId: admittedSessionId, lifecycleRevision: titleEntry.lifecycleRevision }
-      : undefined;
+  const titleScope = {
+    agentId,
+    cfg,
+    context,
+    sessionKey,
+    storePath,
+    admittedSessionId,
+    admittedOccurrence: titleEntry && {
+      sessionId: titleEntry.sessionId,
+      lifecycleRevision: titleEntry.lifecycleRevision,
+    },
+    trackTitle: params.trackTitle,
+  };
   const titleInput = userTurn.titleInput;
   if (titleInput) {
     void titleInput.then(({ anchor, message }) => {
@@ -381,15 +389,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       scheduleChatDashboardSessionTitle(
         {
           ...titleScope,
-          admittedSessionId: anchor.sessionId,
-          expectedOccurrence:
-            anchor.sessionId === admittedSessionId &&
-            anchor.agentId === agentId &&
-            (anchor.storePath === storePath || anchor.storePath === session.sessionTarget.storePath)
-              ? admittedOccurrence
-              : undefined,
+          recordedInputStorePath: session.sessionTarget.storePath,
           confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
-          storePath: anchor.storePath,
           request: { rawMessage, normalizedAttachments },
         },
         titleTurn.promise,
@@ -398,13 +399,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     });
   } else if (titleInput !== null) {
     scheduleChatDashboardSessionTitle(
-      {
-        ...titleScope,
-        admittedSessionId,
-        expectedOccurrence: admittedOccurrence,
-        storePath,
-        request,
-      },
+      { ...titleScope, request },
       titleTurn.promise,
       userTurnRecorder.getAdmissionReceipt(),
     );

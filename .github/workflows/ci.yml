@@ -3286,6 +3286,7 @@ jobs:
       - name: Run baseline ratchets
         timeout-minutes: 12
         env:
+          RATCHET_RUN_NODE: ${{ needs.preflight.outputs.run_node }}
           RATCHET_PR_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
         shell: bash
         run: |
@@ -3321,7 +3322,9 @@ jobs:
           fi
           source .ci-harness/scripts/ci-collect-checks.sh
           prepare_ratchet_base_args "$base_ref"
-          if has_package_script check:baseline-ratchets; then
+          if [[ -n "${RATCHET_PR_HEAD_SHA:-}" && "${RATCHET_RUN_NODE:-}" == "false" ]]; then
+            run_check configurable-timeouts pnpm check:configurable-timeouts "${ratchet_base_args[@]}"
+          elif has_package_script check:baseline-ratchets; then
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.

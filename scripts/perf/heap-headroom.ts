@@ -30,7 +30,6 @@ const rounds = integer(values.rounds, "--rounds", 25);
 const iterations = integer(values.iterations, "--iterations", 1000);
 const workerCount = integer(values.workers, "--workers", 32);
 const root = resolve(values["source-root"]);
-const recordCoerce = "packages/normalization-core/src/record-coerce.ts";
 const files = [
   "src/infra/gc-observer.ts",
   "extensions/diagnostics-prometheus/src/service-memory.ts",
@@ -39,7 +38,6 @@ const files = [
   "packages/normalization-core/src/number-coercion.ts",
   "packages/normalization-core/src/string-coerce.ts",
   "src/infra/worker-memory.ts",
-  ...(existsSync(resolve(root, recordCoerce)) ? [recordCoerce] : []),
 ] as const;
 const hashes = Object.fromEntries(
   await Promise.all(

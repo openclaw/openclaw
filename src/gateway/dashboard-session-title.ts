@@ -634,7 +634,10 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
   const run = async (markStarted: (started?: boolean) => void) => {
     const readTarget = async () => {
       const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
-      return current?.sessionId === params.sessionId && !hasExplicitSessionName(current)
+      const expected = params.expectedOccurrence ?? params.entry;
+      return current?.sessionId === params.sessionId &&
+        (!expected || isSameSessionOccurrence(current, expected)) &&
+        !hasExplicitSessionName(current)
         ? current
         : undefined;
     };
@@ -660,13 +663,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       const write = trackAsyncWork(() =>
         runWithRetainedGatewayRootWork(async () => {
           const target = entry === ABSOLUTE_DEADLINE_EXPIRED ? await initialRead : entry;
-          const expected = params.expectedOccurrence ?? params.entry;
-          if (
-            !target ||
-            (entry === ABSOLUTE_DEADLINE_EXPIRED &&
-              expected &&
-              !isSameSessionOccurrence(target, expected))
-          ) {
+          if (!target) {
             return;
           }
           if (target.titleFallbackReady) {
