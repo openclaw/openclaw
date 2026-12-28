@@ -136,7 +136,12 @@ function classifyFailoverClassificationFromMessage(
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+  if (
+    requestBodyTooLarge &&
+    /\b(?:(?:unknown|unsupported) parameter|unrecognized request arguments?|extra inputs are not permitted)\b/i.test(
+      raw,
+    )
+  ) {
     return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>

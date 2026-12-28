@@ -200,7 +200,7 @@ describe("failover classification", () => {
   const echo = JSON.stringify(outage);
   const wrappedInvalid = JSON.stringify({ error: invalid });
   const diagnostic = "Provider detail. ".repeat(40);
-  const unlisted = "Unrecognized request argument supplied: 'temporarily unavailable'";
+  const rejectedArgument = "Unrecognized request argument supplied: 'temporarily unavailable'";
   type Layout = {
     name: string;
     fields: Record<string, unknown>;
@@ -220,8 +220,21 @@ describe("failover classification", () => {
       fields: { ...invalid, error: outage },
       formatOnMain: types,
     },
-    { name: "unlisted wording", fields: { message: unlisted } },
-    { name: "outage, unlisted wording", fields: { ...outage, message: unlisted }, lifted: true },
+    { name: "rejected argument", fields: { message: rejectedArgument } },
+    { name: "outage, rejected argument", fields: { ...outage, message: rejectedArgument } },
+    {
+      name: "outage, rejected arguments",
+      fields: { ...outage, message: "Unrecognized request arguments supplied: logprobs, seed" },
+    },
+    {
+      name: "outage, extra input",
+      fields: { ...outage, message: "logprobs: Extra inputs are not permitted" },
+    },
+    {
+      name: "outage, unlisted wording",
+      fields: { ...outage, message: "The 'logprobs' option was not accepted" },
+      lifted: true,
+    },
     ...["param", "detail", "body"].map((key) => ({
       name: `outage echoed in ${key}`,
       fields: { [key]: echo },
