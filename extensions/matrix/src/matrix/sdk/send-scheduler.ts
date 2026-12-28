@@ -9,12 +9,9 @@ import type { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js
 import {
   captureMatrixSendContext,
   type MatrixSendCurrentnessCheck,
+  MatrixUnsentPlaintextError,
   withMatrixSendCurrentness,
 } from "./send-currentness.js";
-
-// The SDK records the rejection on the pending event. Only this refusal
-// proves that the local echo never reached the network.
-export class MatrixUnsentPlaintextError extends Error {}
 
 type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }

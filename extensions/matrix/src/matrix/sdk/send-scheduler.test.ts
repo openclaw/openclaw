@@ -406,7 +406,7 @@ const encryptedImage = {
   },
 };
 
-it.each(["room state", "crypto memory", "dispatch callback", "crypto at dispatch"] as const)(
+it.each(["room state", "crypto memory", "SDK", "dispatch", "crypto at dispatch"] as const)(
   "stops a queued plaintext send when %s enables encryption",
   async (source) => {
     const client = createTestClient();
@@ -426,11 +426,14 @@ it.each(["room state", "crypto memory", "dispatch callback", "crypto at dispatch
       const { crypto, room, encryption } = await createCryptoRoom(client.sdk, "plaintext");
       room.updateMyMembership("join");
       client.setSync("SYNCING");
+      const encryptEvent = crypto.encryptEvent.bind(crypto);
       const encrypt = vi.spyOn(crypto, "encryptEvent");
+      const alreadyEncrypted = source === "SDK";
+      const original = { ...image };
       const pending = Promise.allSettled([
         client.sdk.sendTextMessage("!other:example.org", "first"),
-        client.sendMessage(room.roomId, image, "txn", async () => {
-          if (source === "dispatch callback") {
+        client.sendMessage(room.roomId, original, "txn", async () => {
+          if (source === "dispatch") {
             room.currentState.setStateEvents([encryption]);
           } else if (source === "crypto at dispatch") {
             await crypto.onCryptoEvent(room, encryption);
@@ -441,8 +444,13 @@ it.each(["room state", "crypto memory", "dispatch callback", "crypto at dispatch
         await expect.poll(() => room.getEventForTxnId("txn")?.status).toBe(EventStatus.QUEUED);
         if (source === "room state") {
           room.currentState.setStateEvents([encryption]);
-        } else if (source === "crypto memory") {
+        } else if (source === "crypto memory" || alreadyEncrypted) {
           await crypto.onCryptoEvent(room, encryption);
+          if (alreadyEncrypted) {
+            await crypto.encryptEvent(message(), room);
+            encrypt.mockClear();
+            vi.spyOn(crypto, "isEncryptionEnabledInRoom").mockResolvedValueOnce(false);
+          }
         }
         client.setSync("RECONNECTING");
       } finally {
@@ -454,19 +462,25 @@ it.each(["room state", "crypto memory", "dispatch callback", "crypto at dispatch
       expect(refused.reason).toMatchObject({
         message: expect.stringContaining("encryption changed"),
       });
-      expect(encrypt).not.toHaveBeenCalled();
+      expect(encrypt).toHaveBeenCalledTimes(alreadyEncrypted ? 1 : 0);
       expect(puts).toHaveLength(1);
       const pendingEvent = room.getEventForTxnId("txn");
+      expect(pendingEvent?.isEncrypted()).toBe(alreadyEncrypted);
       expect(pendingEvent?.status).toBe(EventStatus.NOT_SENT);
       client.setSync("SYNCING");
-      if (source === "room state" || source === "dispatch callback") {
+      if (source === "room state" || source === "dispatch") {
         await crypto.onCryptoEvent(room, encryption);
       }
+      encrypt.mockImplementationOnce((event, target) => {
+        expect(event.getContent()).toEqual(encryptedImage);
+        return encryptEvent(event, target);
+      });
       const retry = () => client.sendMessage(room.roomId, encryptedImage, "txn");
       await expect(retry()).resolves.toBe("$later");
       await expect(retry()).resolves.toBe("$later");
       expect(room.getEventForTxnId("txn")).toBe(pendingEvent);
-      expect(encrypt).toHaveBeenCalledTimes(1);
+      expect(encrypt).toHaveBeenCalledTimes(alreadyEncrypted ? 2 : 1);
+      expect(original).toEqual(image);
       expect(pendingEvent?.getContent()).toEqual(encryptedImage);
       expect(puts).toHaveLength(2);
       expect(puts[1]).toContain("/rooms/!first:example.org/send/m.room.encrypted/txn");

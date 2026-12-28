@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+export class MatrixUnsentPlaintextError extends Error {}
+
 export type MatrixSendCurrentnessCheck = (phase?: "encrypted-retry" | "dispatch") => void;
 
 type MatrixPlaintextCheck = {

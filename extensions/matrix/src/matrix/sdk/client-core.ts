@@ -1,3 +1,4 @@
+import type { RoomMessageEventContent } from "matrix-js-sdk/lib/@types/events.js";
 import { EventType, MatrixError, MsgType, Preset } from "matrix-js-sdk/lib/matrix.js";
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
@@ -11,10 +12,10 @@ import { noop } from "./logger.js";
 import type { MatrixMessageWireDispatch } from "./message-wire-dispatch.js";
 import {
   captureMatrixSendContext,
+  MatrixUnsentPlaintextError,
   withMatrixSendCurrentness,
   withoutMatrixSendCurrentness,
 } from "./send-currentness.js";
-import { MatrixUnsentPlaintextError } from "./send-scheduler.js";
 import type { HttpMethod, QueryParams } from "./transport.js";
 import type { MatrixRawEvent, MatrixRelationsPage, MessageEventContent } from "./types.js";
 
@@ -206,12 +207,17 @@ export abstract class MatrixClientCore extends MatrixClientBase {
               if (existing.status === EventStatus.NOT_SENT && room) {
                 // Reuse the SDK's transaction and local echo. Only a refused first
                 // preparation may switch to a freshly encrypted attachment.
-                const replace =
-                  existing.error instanceof MatrixUnsentPlaintextError && !existing.isEncrypted();
+                const replace = existing.error instanceof MatrixUnsentPlaintextError;
                 const payload: MessageEventContent = replace ? content : existing.getContent();
                 const resent = await this.withPreparedRoom(roomId, payload, () => {
                   if (replace) {
-                    existing.event.content = content;
+                    const clear = existing.getOriginalContent();
+                    const fresh = Object.getOwnPropertyDescriptors(content);
+                    for (const key of Object.keys(clear)) {
+                      delete clear[key];
+                    }
+                    existing.event.type = existing.getType();
+                    existing.event.content = Object.defineProperties(clear, fresh);
                   }
                   return this.client.resendEvent(existing, room);
                 });
@@ -223,7 +229,11 @@ export abstract class MatrixClientCore extends MatrixClientBase {
             }
           }
           const sent = await this.withPreparedRoom(roomId, content, () =>
-            this.client.sendMessage(roomId, content as never, wireTransactionId),
+            this.client.sendMessage(
+              roomId,
+              { ...content } as RoomMessageEventContent,
+              wireTransactionId,
+            ),
           );
           return sent.event_id;
         },
