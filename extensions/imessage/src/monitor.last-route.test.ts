@@ -1,4 +1,5 @@
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
@@ -499,7 +500,7 @@ describe("iMessage monitor last-route updates", () => {
       try {
         if (outcome === "defers") {
           await withinTest(Promise.race([release.promise, watching]), signal);
-          await new Promise<void>((resolve) => setImmediate(resolve));
+          await setImmediate();
           expect(returned).toBe(false);
           const turn =
             dispatchReplyWithBufferedBlockDispatcherMock.mock.calls.at(-1)?.[0].replyOptions
@@ -772,7 +773,7 @@ describe("iMessage monitor last-route updates", () => {
       });
     try {
       await withinTest(reaping.promise, signal);
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await setImmediate();
       expect(finished).toBe(false);
       expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
     } finally {
@@ -1278,7 +1279,7 @@ describe("iMessage monitor last-route updates", () => {
       });
     try {
       await withinTest(Promise.race([persisted.promise, watching]), signal);
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await setImmediate();
       expect(returned).toBe(false);
     } finally {
       resume.resolve();

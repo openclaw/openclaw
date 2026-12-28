@@ -220,9 +220,9 @@ export function createChannelIngressDrainOwner<
 
   const isStopped = () => disposed || options.abortSignal?.aborted === true;
 
-  // Joined monitors keep custody until these writes settle. Dispatch abort
-  // must not cut off the bounded retries midway through a batch adoption.
-  const adoptionLifetime = options.joinAdoptionWrites
+  // Once a batch starts committing, its remaining claims must finish together.
+  // Joining writes on stop alone must not prolong an ordinary claim's retry sleep.
+  const batchLifetime = options.joinAdoptionWrites
     ? { abortSignal: undefined, isStopped: () => disposed }
     : undefined;
   const retry = createIngressRetryPolicy(queue);
@@ -373,7 +373,7 @@ export function createChannelIngressDrainOwner<
               Buffer.compare(Buffer.from(left.id), Buffer.from(right.id)),
           );
       },
-      onAdopted: async () => {
+      onAdopted: async (batch) => {
         if (state.guillotined) {
           throw new IngressAdoptionLostError("guillotined");
         }
@@ -388,7 +388,8 @@ export function createChannelIngressDrainOwner<
         }
         state.phase = "adopted";
         clearStallTimer(state);
-        await state.settleOnce(() => completeClaimWithRetry(state.claim, adoptionLifetime));
+        const lifetime = batch?.priorClaimAdopted ? batchLifetime : undefined;
+        await state.settleOnce(() => completeClaimWithRetry(state.claim, lifetime));
       },
       onDeferred: () => {
         if (state.phase !== "dispatching") {

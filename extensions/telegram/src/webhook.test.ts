@@ -1103,10 +1103,9 @@ describe("startTelegramWebhook", () => {
     try {
       await retryScheduled.promise;
       await started.stop();
-      const attemptsAfterStop = completeAttempts;
-      await vi.advanceTimersByTimeAsync(400);
-
-      expect(completeAttempts).toBe(attemptsAfterStop);
+      expect(completeAttempts).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_001);
+      expect(completeAttempts).toBe(1);
     } finally {
       await started.stop();
     }

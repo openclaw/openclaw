@@ -7,7 +7,8 @@ export type ChannelIngressDispatchLifecycle = {
     includeRetryBackoff?: boolean;
   }) => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
   assertDispatchable?: () => void;
-  onAdopted: () => void | Promise<void>;
+  // Only fan-in knows a preceding claim has finished adoption for this same reply.
+  onAdopted: (batch?: { priorClaimAdopted: true }) => void | Promise<void>;
   onDeferred: () => void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;

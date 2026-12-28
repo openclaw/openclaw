@@ -264,13 +264,14 @@ export function fanInChannelIngressLifecycles(
       targets,
     );
   const failAll = (error: unknown) => settleOnce(() => failEach(lifecycles, error));
-  const adoptAll = async () => {
+  const adoptAll: ChannelIngressLifecycle["onAdopted"] = async (batch) => {
     // One reply takes custody of the whole batch. Keep the writes ordered,
     // but don't let shutdown of a later claim cancel an already adopted turn.
     retireClaimCancellation?.();
     for (const [index, lifecycle] of lifecycles.entries()) {
       try {
-        await lifecycle.onAdopted();
+        // A nested batch inherits the outer prefix, even for its first claim.
+        await lifecycle.onAdopted(index === 0 ? batch : { priorClaimAdopted: true });
       } catch (error) {
         await Promise.allSettled([settleOnce(() => failEach(lifecycles.slice(index), error))]);
         throw error;
@@ -308,9 +309,9 @@ export function fanInChannelIngressLifecycles(
           throw error;
         }
       },
-      onAdopted: async () => {
+      onAdopted: async (batch) => {
         handedOff = true;
-        await adoptAll();
+        await adoptAll(batch);
       },
       onDeferred: () => {
         handedOff = true;

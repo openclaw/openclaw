@@ -13,10 +13,6 @@ export function setAvailablePrivateApiMethods(rpcMethods: string[]): void {
   });
 }
 
-type ChatDbMessage = Required<
-  Pick<IMessagePayload, "id" | "guid" | "sender" | "text" | "created_at">
->;
-
 export function withChatDb<T>(dbPath: string, run: (database: DatabaseSync) => T): T {
   const database = new DatabaseSync(dbPath);
   try {
@@ -31,9 +27,11 @@ export function createChatDbMessage(
   guid: string,
   text: string,
   createdAt = new Date().toISOString(),
-): ChatDbMessage {
+) {
   return { id, guid, sender: DEFAULT_SENDER, text, created_at: createdAt };
 }
+
+type ChatDbMessage = ReturnType<typeof createChatDbMessage>;
 
 const CHAT_DB_SCHEMA = "CREATE TABLE message (guid TEXT, sender TEXT, text TEXT, created_at TEXT);";
 const CHAT_DB_INSERT =

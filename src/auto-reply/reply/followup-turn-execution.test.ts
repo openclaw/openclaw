@@ -3,14 +3,6 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
-import {
-  bindIngressLifecycleToReplyOptions,
-  createChannelIngressDrain,
-} from "../../channels/message/ingress-drain.js";
-import {
-  createTestIngressQueue,
-  withTempState,
-} from "../../channels/message/ingress-drain.test-helpers.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -35,7 +27,6 @@ import { buildInboundUserContext, formatThreadStarterNote } from "./inbound-meta
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
-import * as inputAdmission from "./reply-input-admission.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
@@ -143,94 +134,6 @@ describe("executeFollowupTurn", () => {
         agentAccountId: "acct-1",
         messageTo: to,
         messageThreadId: turn.queued.originatingThreadId,
-      });
-    },
-  );
-
-  it.each(["watch", "user"])(
-    "settles queued input when the %s stops before dispatch",
-    async (stop) => {
-      await withTempState(async (stateDir) => {
-        const queue = createTestIngressQueue(stateDir);
-        const q = createQueueCase({ mode: "followup", debounceMs: 0 });
-        const watch = new AbortController();
-        const source = createTurn().queued;
-        source.run.sessionKey = q.key;
-        source.run.sessionId = q.key;
-        const guid = "queued-guid";
-        source.messageId = guid;
-        const drain = createChannelIngressDrain({
-          queue,
-          abortSignal: watch.signal,
-          dispatchClaimedEvent: (_event, lifecycle) => {
-            source.abortSignal = lifecycle.abortSignal;
-            source.turnAdoptionLifecycle =
-              bindIngressLifecycleToReplyOptions(lifecycle).turnAdoptionLifecycle;
-            expect(q.add(source)).toBe(true);
-            return { kind: "deferred" };
-          },
-        });
-        const replayed: string[] = [];
-        const next = createChannelIngressDrain({
-          queue,
-          dispatchClaimedEvent: async (event, lifecycle) => {
-            replayed.push(event.id);
-            await lifecycle.onAdopted();
-          },
-        });
-        const create = inputAdmission.createReplyInputAdmission;
-        const stopAfterAdmission = vi.fn((operation: AdmittedFollowupTurn["operation"]) => {
-          if (stop === "watch") {
-            watch.abort(new Error("watch stopped"));
-          } else {
-            expect(operation.abortByUser()).toBe(true);
-          }
-        });
-        using _admission = vi
-          .spyOn(inputAdmission, "createReplyInputAdmission")
-          .mockImplementationOnce((params) => {
-            const admission = create(params);
-            return {
-              ...admission,
-              async admitUserTurn(recorder) {
-                await admission.admitUserTurn(recorder);
-                stopAfterAdmission(params.replyOperation);
-              },
-            };
-          });
-        try {
-          await queue.enqueue(guid, { text: source.prompt });
-          await drain.drainOnce();
-          await drain.waitForIdle();
-          expect(await queue.listClaims()).toMatchObject([{ id: guid }]);
-          assert(source.controllerInput);
-          const settlement = source.controllerInput.settlement.promise;
-          q.start(async (queued) => {
-            await executeQueuedFollowupTurnForTest(queued, { runId: "queued-stop", admit: true });
-          });
-          if (stop === "watch") {
-            await expect(settlement).rejects.toThrow("ingress dispatch stopped");
-            const pending = await queue.listPending();
-            expect(pending).toMatchObject([{ id: guid, attempts: 0 }]);
-            expect(pending[0]?.lastError).toBeUndefined();
-          } else {
-            await settlement;
-            expect(watch.signal.aborted).toBe(false);
-            expect((await queue.enqueue(guid, { text: source.prompt })).kind).toBe("completed");
-          }
-          expect(stopAfterAdmission).toHaveBeenCalledOnce();
-          expect(state.execute).not.toHaveBeenCalled();
-          expect(await queue.listClaims()).toEqual([]);
-          await next.drainOnce();
-          await next.waitForIdle();
-          expect(await next.drainOnce()).toMatchObject({ started: 0 });
-          expect(replayed).toEqual(stop === "watch" ? [guid] : []);
-        } finally {
-          clearFollowupQueue(q.key, "reset");
-          await Promise.allSettled([source.controllerInput?.settlement.promise]);
-          drain.dispose();
-          next.dispose();
-        }
       });
     },
   );

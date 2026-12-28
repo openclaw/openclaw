@@ -83,6 +83,18 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     }
   });
 
+  it("protects retries only after an earlier claim in the same batch was adopted", async () => {
+    const first = createLifecycle();
+    const next = createLifecycle();
+    const last = createLifecycle();
+    const nested = fanInChannelIngressLifecycles([next, last]);
+    await fanInChannelIngressLifecycles([first, nested.lifecycle]).settle();
+
+    expect(first.onAdopted).toHaveBeenCalledWith(undefined);
+    expect(next.onAdopted).toHaveBeenCalledWith({ priorClaimAdopted: true });
+    expect(last.onAdopted).toHaveBeenCalledWith({ priorClaimAdopted: true });
+  });
+
   it("keeps deferred batches cancellable until adoption starts", async () => {
     const stop = new AbortController();
     const sources = [

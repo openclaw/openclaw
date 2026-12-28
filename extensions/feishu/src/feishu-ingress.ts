@@ -343,9 +343,9 @@ export function createFeishuDurableIngress(options: FeishuIngressOptions) {
           lifecycle.onDeferred();
           handoff.resolve();
         },
-        onAdopted: async () => {
+        onAdopted: async (...args) => {
           try {
-            await lifecycle.onAdopted();
+            await lifecycle.onAdopted(...args);
           } finally {
             handoff.resolve();
           }

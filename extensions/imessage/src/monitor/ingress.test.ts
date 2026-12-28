@@ -218,7 +218,7 @@ describe("iMessage durable ingress", () => {
       }
     } finally {
       watch.abort();
-      await Promise.allSettled(sources.map((source) => source.onCancelled?.()));
+      await Promise.allSettled(sources.map(async (source) => await source.onCancelled?.()));
     }
   });
 
