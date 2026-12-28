@@ -67,6 +67,10 @@ function skillYamlTags(tags) {
       return {
         ...tag,
         test: /^(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?))?)$/,
+        // PyYAML permits an empty fractional part; yaml's constructor requires a digit.
+        // Normalize only that spelling, preserving the timestamp type and constructor.
+        resolve: (value) =>
+          tag.resolve(value.replace(/\.(?=[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?)?$)/, ".0")),
       };
     }
     return tag;

@@ -72,6 +72,22 @@ describe("detached skill-creator CLI", () => {
     ['name: valid\ndescription: "Unclosed quote', false, "Invalid YAML"],
     ["name: '  '\ndescription: useful", false, "Name must not be empty"],
     ["name: valid\ndescription: >-", false, "Description must not be empty"],
+    ...[
+      "2026-01-05T12:34:56.Z",
+      "2026-01-05T12:34:56.",
+      "2026-01-05 12:34:56. +02:30",
+      "!!timestamp 2026-01-05T12:34:56.Z",
+      "2026-01-05T12:34:56.125Z",
+    ].map((timestamp): [string, boolean, string] => [
+      `name: valid\ndescription: useful\nmetadata: {created: ${timestamp}}`,
+      true,
+      "valid",
+    ]),
+    [
+      "name: valid\ndescription: useful\nmetadata: {created: !!timestamp 2026-01-05T12:34:56.invalidZ}",
+      false,
+      "Invalid YAML",
+    ],
     [
       "name: valid\ndescription: invoke\nversion: 1.0.0\nuser-invocable: true\ndisable-model-invocation: true\ncommand-dispatch: tool\ncommand-tool: example\ncommand-arg-mode: raw",
       true,
@@ -108,6 +124,9 @@ describe("detached skill-creator CLI", () => {
     ["2026-1-5 1:02:3", true],
     ["!!str 08", true],
     ['"2026-01-05"', true],
+    ["2026-01-05T12:34:56.Z", false],
+    ['"2026-01-05T12:34:56.Z"', true],
+    ["!!str 2026-01-05T12:34:56.Z", true],
   ])("preserves the typed scalar boundary for %s", (scalar, valid) => {
     const { manifest, run } = fixture();
     fs.writeFileSync(manifest, `---\nname: sample\ndescription: ${scalar}\n---\n`);
@@ -167,7 +186,7 @@ describe("detached skill-creator CLI", () => {
     }
     const result = run("package", source);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(artifact);
+    expect(result.stdout).toContain(fs.realpathSync(artifact));
     const zip = await JSZip.loadAsync(fs.readFileSync(artifact), { checkCRC32: true });
     const names = ["my-skill/SKILL.md", "my-skill/alpha-before", "my-skill/alpha/script"];
     if (process.platform !== "win32") {
