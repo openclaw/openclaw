@@ -725,6 +725,25 @@ it("projects equal-root policy names from the nested published host root", async
   ).resolves.toEqual(["/sandbox/published.txt"]);
 });
 
+it.each(["absent", "empty", "incomplete"] as const)(
+  "keeps host ancestor policy names when the nested skills publication is %s",
+  async (state) => {
+    await seedLocal(".openclaw/settings.json", "{}");
+    backend.remoteAgentWorkspaceDir = "/agent";
+    Object.assign(backend, { skillsWorkspacePublication: () => state });
+    bridge = createBridge({
+      agentWorkspaceDir: local(".openclaw"),
+      skillsWorkspaceDir: agentDir(),
+      workspaceAccess: "rw",
+    });
+    const request = { filePath: "/sandbox/.openclaw", recursive: true, copyScope: {} };
+    const paths = await bridge.copySourceAdmission.resolvePolicyPaths(request);
+    expect(paths[0]).toBe(request.filePath);
+    expect(paths).toContain("/agent");
+    await expect(bridge.copySourceAdmission.resolvePolicyPaths(request)).resolves.toEqual(paths);
+  },
+);
+
 it("includes enclosing mirror roots in copy policy names", async () => {
   const nestedAgent = path.join(workspaceDir, "agent");
   backend.remoteAgentWorkspaceDir = "/agent";
