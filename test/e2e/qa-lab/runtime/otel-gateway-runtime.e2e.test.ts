@@ -309,7 +309,7 @@ test("exports linked success, recovery and MCP tool spans from real qa-channel r
       { id: "qa-mcp-parent", kind: "direct" },
     );
     expect(parents).toHaveLength(1);
-    const { tool, request } = await waitFor(
+    const { tool: toolSpan, request: requestSpan } = await waitFor(
       () => {
         const spans = activeReceiver.capturedSpans;
         const tool = spans.find(
@@ -328,10 +328,10 @@ test("exports linked success, recovery and MCP tool spans from real qa-channel r
       45_000,
       () => activeReceiver.recentTraceSummary(),
     );
-    expect(tool.spanId).toBeTruthy();
-    expect(request.traceId).toBe(tool.traceId);
-    expect(request.parentSpanId).toBe(tool.spanId);
-    expect(parents).toEqual([`00-${request.traceId}-${request.spanId}-01`]);
+    expect(toolSpan.spanId).toBeTruthy();
+    expect(requestSpan.traceId).toBe(toolSpan.traceId);
+    expect(requestSpan.parentSpanId).toBe(toolSpan.spanId);
+    expect(parents).toEqual([`00-${requestSpan.traceId}-${requestSpan.spanId}-01`]);
     const exportedBodies = Object.values(activeReceiver.capturedBodyText).flat().join("\n");
     expect(exportedBodies).not.toContain("qa-plugin-usage-secret-sentinel");
   } finally {
