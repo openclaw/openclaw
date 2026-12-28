@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { createUpdateHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
 import { listSessionEntryKeysReadOnly } from "../config/sessions/session-accessor.js";
 import { publishSessionEntryCacheInvalidation } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import { attachSessionEntrySnapshots } from "../config/sessions/session-entry-snapshot-values.js";
@@ -28,6 +29,7 @@ import {
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { agentEngineInput } from "../state/openclaw-agent-db-engine.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
+import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -148,6 +150,20 @@ export async function repairReservedIncognitoSessionKeys(params: {
     throw new ReservedIncognitoSessionKeyRepairError(
       "Reserved-incognito session-key repair could not inspect every agent database. Resolve the reported Doctor database warnings, then retry openclaw doctor --fix.",
     );
+  }
+  const isHeldFormer = createUpdateHeldFormerDatabaseMatcher(params.cfg, params.env);
+  if (
+    pendingKeys.size > 0 &&
+    listOpenClawRegisteredAgentDatabases({
+      env: params.env,
+      includeIncompatibleSchemaVersions: true,
+    }).some((row) => isHeldFormer(row.path))
+  ) {
+    note(
+      '- Reserved-incognito session keys were left unchanged while a former agent database is skipped. Run "openclaw doctor --fix".',
+      "Session SQLite",
+    );
+    return { found: 0, repaired: 0 };
   }
   if (!params.apply) {
     return { found: pendingKeys.size, repaired: 0 };

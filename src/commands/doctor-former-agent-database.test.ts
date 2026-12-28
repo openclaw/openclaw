@@ -7,6 +7,7 @@ import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combi
 import {
   createHeldFormerDatabaseMatcher,
   createUpdateHeldFormerDatabaseMatcher,
+  hasArchivedSessionKey,
 } from "../config/sessions/held-former-database.js";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
@@ -1007,6 +1008,65 @@ it("says why a hidden former database cannot be archived yet", async () => {
       OPENCLAW_UPDATE_IN_PROGRESS: "1",
     });
     expect(result.warnings.join("\n")).toContain("It cannot be archived yet");
+  });
+});
+
+it("keeps a restored session list of an archived database out of discovery", async () => {
+  await withFormerStore(async ({ former }) => {
+    await repair();
+    const held = createHeldFormerDatabaseMatcher(config({ scribe: {} }), { ...process.env });
+    expect(held(former)).toBe(true);
+  });
+});
+
+it("remembers that an archived database holds main chats", async () => {
+  await withFormerStore(async ({ former }) => {
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:main:archived" });
+    await repair();
+    expect(hasArchivedSessionKey({ ...process.env }, "main")).toBe(true);
+    expect(hasArchivedSessionKey({ ...process.env }, "other")).toBe(false);
+  });
+});
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "warns during an update when another registration cannot be inspected",
+  async () => {
+    await withFormerStore(async ({ stateDir }) => {
+      const locked = path.join(stateDir, "old-profile");
+      seedClaim({
+        databaseAgentId: "scribe",
+        databasePath: path.join(locked, "agents", "retired", "agent", "openclaw-agent.sqlite"),
+        key: "agent:scribe:old",
+      });
+      await closeOpenClawAgentDatabasesAsync();
+      fs.chmodSync(locked, 0o000);
+      try {
+        const result = await archive(config({ scribe: {} }), { OPENCLAW_UPDATE_IN_PROGRESS: "1" });
+        expect(result.warnings.join("\n")).toContain("chats are not shown");
+      } finally {
+        fs.chmodSync(locked, 0o700);
+      }
+    });
+  },
+);
+
+it("restores an archived list selected by a state-relative store path", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const list = path.join(stateDir, "agents", "former", "sessions", "sessions.json");
+    fs.mkdirSync(path.dirname(list), { recursive: true });
+    fs.writeFileSync(
+      list,
+      JSON.stringify({ "agent:scribe:listed": { sessionId: "listed", updatedAt: Date.now() } }),
+    );
+    await repair();
+    await runDoctorSessionSqlite({
+      cfg: config({ scribe: {} }),
+      env: { ...process.env },
+      mode: "restore",
+      store: path.join("agents", "former", "sessions", "sessions.json"),
+      agent: "Scribe",
+    });
+    expect(fs.existsSync(list)).toBe(true);
   });
 });
 

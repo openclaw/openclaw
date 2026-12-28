@@ -1,7 +1,9 @@
+import fs from "node:fs";
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../../agents/agent-roster.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
+import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
@@ -34,6 +36,59 @@ function isInsideDirectory(directory: string, pathname: string) {
   }
 }
 
+function isArchivedFormerDatabase(
+  agentIds: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+  databasePath: string,
+) {
+  const agentDirectory = path.dirname(databasePath);
+  const folderDirectory = path.dirname(agentDirectory);
+  const directory = normalizeAgentId(path.basename(folderDirectory));
+  return (
+    !agentIds.has(directory) &&
+    directory !== "main" &&
+    path.basename(agentDirectory) === "agent" &&
+    path.dirname(folderDirectory) === path.join(resolveStateDir(env), "agents") &&
+    !fs.existsSync(databasePath) &&
+    fs.existsSync(path.join(folderDirectory, "database-archive"))
+  );
+}
+
+export function hasArchivedSessionKey(env: NodeJS.ProcessEnv, agentId: string): boolean {
+  const agentsDirectory = path.join(resolveStateDir(env), "agents");
+  return listNames(agentsDirectory).some((folder) => {
+    const archive = path.join(agentsDirectory, folder, "database-archive");
+    return listNames(archive).some((version) => {
+      const databasePath = path.join(archive, version, "agent", "openclaw-agent.sqlite");
+      if (!fs.existsSync(databasePath)) {
+        return false;
+      }
+      try {
+        const database = openNodeSqliteDatabase(databasePath, { readOnly: true });
+        try {
+          return (
+            database
+              .prepare("SELECT 1 FROM session_nodes WHERE session_key LIKE ? LIMIT 1")
+              .get(`agent:${agentId}:%`) !== undefined
+          );
+        } finally {
+          database.close();
+        }
+      } catch {
+        return true;
+      }
+    });
+  });
+}
+
+function listNames(directory: string): string[] {
+  try {
+    return fs.readdirSync(directory);
+  } catch {
+    return [];
+  }
+}
+
 export function createHeldFormerDatabaseMatcher(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -60,8 +115,10 @@ export function createHeldFormerDatabaseMatcher(
       )
     );
   });
+  const isArchived = (databasePath: string) =>
+    isArchivedFormerDatabase(agentIds, env, databasePath);
   if (former.length === 0) {
-    return () => false;
+    return isArchived;
   }
   const configured = resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env });
   const overrides = ["OPENCLAW_AGENT_DIR", "PI_CODING_AGENT_DIR"].flatMap((name) => {
@@ -74,7 +131,7 @@ export function createHeldFormerDatabaseMatcher(
       !overrides.some((directory) => isInsideDirectory(directory, row.path)),
   );
   return (databasePath: string) =>
-    held.some((row) => isSameReadableDatabase(row.path, databasePath));
+    held.some((row) => isSameReadableDatabase(row.path, databasePath)) || isArchived(databasePath);
 }
 
 export function createUpdateHeldFormerDatabaseMatcher(

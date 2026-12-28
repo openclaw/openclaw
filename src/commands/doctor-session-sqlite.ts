@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
+import { resolveStateDir } from "../config/paths.js";
 import {
   resolveTrajectoryPath,
   resolveTrajectoryPointerPath,
@@ -53,6 +55,7 @@ import {
   readSqliteEntryCount,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
+import { resolveUserPath } from "../utils.js";
 import { prepareActiveSqliteTranscriptSettlement } from "./doctor-session-sqlite-active.js";
 import {
   archiveImportedLegacySessionStores,
@@ -205,8 +208,10 @@ export async function runDoctorSessionSqlite(
     const { listArchivedFormerStoreTargets } = await import("./doctor-former-agent-database.js");
     const archived = listArchivedFormerStoreTargets(env).filter(
       (target) =>
-        (!options.agent || options.agent === target.agentId) &&
-        (!options.store || path.resolve(options.store) === target.storePath),
+        (!options.agent || normalizeAgentId(options.agent) === target.agentId) &&
+        (!options.store ||
+          path.resolve(resolveStateDir(env), resolveUserPath(options.store, env)) ===
+            target.storePath),
     );
     return restoreDoctorSessionSqliteTargets({
       env,

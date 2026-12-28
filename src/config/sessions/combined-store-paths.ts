@@ -138,6 +138,36 @@ function discoveryReadOptions(discovery?: GatewaySessionStoreDiscovery) {
     : {};
 }
 
+const publishedMatchers = new WeakMap<
+  object,
+  WeakMap<OpenClawConfig, (databasePath: string) => boolean>
+>();
+
+function publishedHeldFormerMatcher(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  registeredDatabases: Parameters<typeof createHeldFormerDatabaseMatcher>[2],
+  snapshot: object | undefined,
+) {
+  const cached = snapshot && publishedMatchers.get(snapshot)?.get(cfg);
+  if (cached) {
+    return cached;
+  }
+  const matches = createHeldFormerDatabaseMatcher(cfg, env, registeredDatabases);
+  if (!snapshot) {
+    return matches;
+  }
+  const results = new Map<string, boolean>();
+  const published = (databasePath: string) => {
+    const known = results.get(databasePath) ?? matches(databasePath);
+    results.set(databasePath, known);
+    return known;
+  };
+  const byConfig = publishedMatchers.get(snapshot) ?? new WeakMap();
+  publishedMatchers.set(snapshot, byConfig.set(cfg, published));
+  return published;
+}
+
 export function gatewayDiscoveryReadOptions(
   cfg: OpenClawConfig,
   discovery?: GatewaySessionStoreDiscovery,
@@ -145,10 +175,11 @@ export function gatewayDiscoveryReadOptions(
   const excluded = createGatewayRetainedStoreMatcher(cfg, discovery);
   const unavailable = discovery?.recoveryExclusions;
   const { env, registeredDatabases } = discoveryReadOptions(discovery);
-  const isHeldFormer = createHeldFormerDatabaseMatcher(
+  const isHeldFormer = publishedHeldFormerMatcher(
     cfg,
     env ?? process.env,
     registeredDatabases,
+    discovery?.snapshot,
   );
   return {
     ...discoveryReadOptions(discovery),

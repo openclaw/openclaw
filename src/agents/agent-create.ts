@@ -13,6 +13,7 @@ import {
   withConfigMutationExclusive,
 } from "../config/config.js";
 import type { ReadConfigFileSnapshotForWriteResult } from "../config/io.js";
+import { hasArchivedSessionKey } from "../config/sessions/held-former-database.js";
 import type { LegacyMainSessionMigrationOutcome } from "../config/sessions/legacy-main-session-migration.contract.js";
 import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
@@ -215,6 +216,13 @@ async function evaluateMainCreationGate(
   });
   const provenClean = migration.outcomes.every((outcome) => outcome.kind === "no-legacy-rows");
   const blocked = migration.armed ? !migration.ledgerComplete : !provenClean;
+  if (!blocked && hasArchivedSessionKey(process.env, BOOTSTRAP_AGENT_ID)) {
+    return createError(
+      "legacy-session-migration-required",
+      'Cannot create agent "main": an archived former agent database still holds its chats. Move that archive out of the state directory, then retry.',
+      agentId,
+    );
+  }
   if (blocked) {
     const details = migration.outcomes.map(describeLegacySessionOutcome).join("; ");
     return createError(

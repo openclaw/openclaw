@@ -618,7 +618,12 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
   if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
     const isHeld = createHeldFormerDatabaseMatcher(cfg, env);
     for (const candidate of candidates.filter((entry) => isHeld(entry.path))) {
-      const holder = findHolder(cfg, env, candidate);
+      let holder: string | undefined;
+      try {
+        holder = findHolder(cfg, env, candidate);
+      } catch (error) {
+        holder = `it could not be checked: ${formatErrorMessage(error)}`;
+      }
       warnings.push(
         `Former agent database ${candidate.path} belongs to agent ${candidate.agentId}; its chats are not shown. ${
           holder
