@@ -48,12 +48,14 @@ export type OpenClawPluginHttpRouteUpgradeHandler = (
   req: IncomingMessage,
   socket: Duplex,
   head: Buffer,
+  onAccepted?: () => void,
 ) => Promise<boolean | void> | boolean | void;
 
 export type OpenClawPluginHttpRouteParams = {
   path: string;
   handler: OpenClawPluginHttpRouteHandler;
   handleUpgrade?: OpenClawPluginHttpRouteUpgradeHandler;
+  reportsUpgradeAcceptance?: boolean;
   auth: OpenClawPluginHttpRouteAuth;
   match?: OpenClawPluginHttpRouteMatch;
   gatewayRuntimeScopeSurface?: OpenClawPluginGatewayRuntimeScopeSurface;

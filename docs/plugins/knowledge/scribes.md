@@ -282,23 +282,26 @@ days are missed too.
 
 ## Start a scribe
 
-Select **Set up…**, **Copy memories…**, or **Turn on…**, choose options, and
-start. Running a scribe once needs `operator.write`. An ongoing scribe is an
-automation, so starting or changing one needs `operator.admin`; without it, the
-dialog only offers **Once**.
+Choose **Set up…**, **Copy memories…**, or **Turn on…**. **Once** requires
+`operator.write` and reports in `Scribe · <title>`. Starting or changing an
+ongoing automation requires `operator.admin`. Viewing it grants no ownership or
+private access.
 
-The dialog's **Prompt** area shows the text the scribe gets. Expand it to edit it.
-After an edit, changing a choice no longer updates the prompt. **Use generated
-prompt**, or switching between once and ongoing, discards your edits.
+Editing **Prompt** stops option changes from updating it. **Use generated
+prompt** or switching modes discards edits.
 
-A once scribe works in a session titled `Scribe · <title>` and reports back
-there. An ongoing scribe is an automation named `Knowledge scribe · <title>`. Starting
-it also requests a first run, and each run gets a new session. Open one from
-**Recent runs** to read what it did. Ongoing scribes also appear on the
-Automations page.
+Starting `Knowledge scribe · <title>` requests its first run. Each run opens a
+fresh session under **Recent runs**. Manage the job in **Automations**.
 
-On a shared Gateway, viewing a scribe does not transfer its ownership or private
-access.
+### Keep caught up
+
+Choose **The beginning** for ongoing chat learning that continues in batches, then wakes on activity.
+The schedule checks for missed work. Existing jobs keep their instructions and
+schedule until you choose **Keep caught up**. Review the replacement first.
+
+Each batch bills your model without a daily cap. The scribe estimates remaining
+work from recent runs. **Disable** pauses learning. Provider limits or three
+unsuccessful batches pause it automatically. Check the reason before **Enable**.
 
 <a id="example-prompt" />
 
@@ -320,17 +323,15 @@ Steps:
 ...
 ```
 
-Use **Change…** next to **Schedule** to change when it runs. Learn from chat
-history and the source scribes (Granola, Mail, Notion, Slack) also have
-**Change…** next to **Settings** to change what they read. Edit the
-run message on the Automations page to change anything else.
+Use **Change…** beside **Schedule** for timing or **Settings** for sources
+(chat history, Granola, Mail, Notion, Slack). Edit other instructions in **Automations**.
 
 <a id="updates-the-page-makes-on-its-own" />
 
 ## After updating OpenClaw
 
-When an administrator opens the Scribes tab, unedited run messages are brought up
-to date. Your schedule and disabled state are kept.
+Opening **Scribes** as an administrator updates unedited instructions without
+changing schedules, enabling jobs, or opting into **Keep caught up**.
 
 A run message you edited is never replaced on its own. If it uses outdated
 wording, the scribe shows **New run instructions** and offers **Replace with
@@ -375,13 +376,13 @@ Each run ends its reply with a status line, such as
 
 Per-run targets:
 
-| Scribe                  | Scheduled run                                                     | One-time run          |
-| ----------------------- | ----------------------------------------------------------------- | --------------------- |
-| Learn from chat history | All time with inventory support: 8 chats, oldest unreviewed first | Every pending chat    |
-| Learn from Granola      | 4 meetings                                                        | Every pending meeting |
-| Learn from Mail         | 10 threads, oldest change first; triages at most 80               | Every listed thread   |
-| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40                    | Every listed page     |
-| Learn from Slack        | 6 channels with new messages, oldest checkpoint first             | Every channel         |
+| Scribe                  | Scheduled run                                                 | One-time run          |
+| ----------------------- | ------------------------------------------------------------- | --------------------- |
+| Learn from chat history | The beginning with inventory support: up to 8 chats per batch | Every pending chat    |
+| Learn from Granola      | 4 meetings                                                    | Every pending meeting |
+| Learn from Mail         | 10 threads, oldest change first; triages at most 80           | Every listed thread   |
+| Learn from Notion       | 8 pages, oldest edit first; fetches at most 40                | Every listed page     |
+| Learn from Slack        | 6 channels with new messages, oldest checkpoint first         | Every channel         |
 
 A Granola run reports `needs attention` when it left meetings pending and ingested
 none. A meeting stays pending while it is being recorded or its transcript is not

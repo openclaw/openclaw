@@ -33,7 +33,6 @@ type QueuedPublication = {
   consume: (read: SessionRowReadView) => unknown;
   options: SessionRowPreparationOptions | undefined;
   coalesceKey?: string;
-  sessionKey?: string;
   onError?: (error: unknown) => void;
   lifecycleLimited?: boolean;
   mainThreadTask?: string;
@@ -336,7 +335,6 @@ function createPublicationOwner(projection: SessionRowProjection) {
             consume,
             options,
             coalesceKey: fullCoalesceKey,
-            sessionKey,
             onError,
             lifecycleLimited,
             mainThreadTask,

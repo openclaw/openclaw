@@ -278,6 +278,46 @@ describe("cron tool creator cap", () => {
     );
   });
 
+  it.each([
+    [["gateway_exec"], "visible"],
+    [["exec", "read"], "visible"],
+    [["read", "calendar__list"], undefined],
+    [["group:fs"], undefined],
+    [["*"], undefined],
+  ] as const)(
+    "limits an owner's fresh grant to visible tools only when they cover %j",
+    (toolsAllow, toolScope) => {
+      const creatorToolAllowlist = capture([gatewayExecAlias(testTool("exec")), testTool("read")]);
+      const plan = planCronJobUpdatePatch({
+        patch: { payload: { toolsAllow } },
+        currentJob: { payload: agentPayload },
+        creatorToolAllowlist,
+        creatorAuthorityComplete: false,
+        refreshCreatorAuthority: true,
+      });
+      expect(plan).toEqual({ kind: "needs-creator-authority", toolScope });
+    },
+  );
+
+  it("still resolves stream execution authority when all requested tools are visible", () => {
+    expect(
+      planCronJobUpdatePatch({
+        patch: {
+          schedule: { kind: "stream", command: ["node", "events.mjs"] },
+          payload: { toolsAllow: ["read"] },
+        },
+        currentJob: {
+          enabled: true,
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload: agentPayload,
+        },
+        creatorToolAllowlist: ["read"],
+        creatorAuthorityComplete: false,
+        refreshCreatorAuthority: true,
+      }),
+    ).toStrictEqual({ kind: "needs-creator-authority" });
+  });
+
   it("treats an alias-name finite request as already covered by creator authority", () => {
     const alias = gatewayExecAlias(testTool("exec"));
     const creator = capture([alias]);
