@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installPrivateUpdateHandoffStore } from "../../../test/helpers/private-update-handoff-store.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
+import { createOAuthRefreshCredential } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -51,12 +52,20 @@ type Turn = {
   model?: string;
   /** What a channel reports after it transcribed the turn itself. */
   preflight?: { marked?: number };
+  /** The turn is a command, so it is answered without a model request. */
+  command?: boolean;
 };
 type Mode = "original" | "with-transcript";
 type Options = {
   /** `null` leaves the reply model without the Ogg option. */
   mode?: Mode | null;
   otherMode?: Mode;
+  /** The operator stores the reply provider's key as an environment SecretRef. */
+  envKey?: boolean;
+  /** The reply provider also has a usable OAuth sign-in. */
+  oauth?: boolean;
+  /** Collects the answers to command turns. */
+  replies?: unknown[];
   channelModel?: boolean;
   /** The opted-in provider rejects requests, so the same turn falls back to the other one. */
   fallback?: boolean;
@@ -91,6 +100,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
       // The fast reply path skips media understanding, which this entry must exercise.
       env: {
         OPENAI_API_KEY: undefined,
+        TURN_AUDIO_KEY: "synthetic-env-key",
         OPENCLAW_ALLOW_SLOW_REPLY_TESTS: "1",
         OPENCLAW_TEST_FAST: undefined,
       },
@@ -181,7 +191,14 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           },
           models: {
             providers: {
-              optin: provider("optin", options.mode === undefined ? "original" : options.mode),
+              optin: {
+                ...provider("optin", options.mode === undefined ? "original" : options.mode),
+                ...(options.envKey
+                  ? {
+                      apiKey: { source: "env" as const, provider: "default", id: "TURN_AUDIO_KEY" },
+                    }
+                  : {}),
+              },
               other: options.textOnly
                 ? {
                     ...provider("other", null),
@@ -264,6 +281,17 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             },
           });
           setActivePluginRegistry(registry);
+        }
+        if (options.oauth) {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              "optin:default": createOAuthRefreshCredential({
+                provider: "optin",
+                expires: Date.now() + 3_600_000,
+              }),
+            },
+          });
         }
         await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg);
@@ -366,7 +394,12 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             sent.push((await received()).find((body) => body.includes(text)) ?? "");
             continue;
           }
-          await getReplyFromConfig(context, {}, cfg);
+          const reply = await getReplyFromConfig(context, {}, cfg);
+          if (turn.command) {
+            options.replies?.push(reply);
+            sent.push(bodies.at(-1) ?? "");
+            continue;
+          }
           // A turn can still be queued behind the previous one and run after the call returns.
           await vi.waitFor(() => expect(bodies.length).toBeGreaterThan(0), 30_000);
           if (options.cliFallback) {
@@ -431,6 +464,30 @@ describe("channel voice notes from the reply entry to the provider request", () 
     expect(voice).not.toContain("synthetic note");
     expect(runs).toHaveLength(stt);
     expect(originals(followUp!)).toEqual([]);
+  });
+
+  it.each(["original", "with-transcript"] as const)(
+    "sends the original in %s mode when the operator's key is an environment reference",
+    async (mode) => {
+      const authorizations: string[] = [];
+      const [voice] = await converse(note, { mode, envKey: true, authorizations });
+      expect(originals(voice!)).toEqual([original(0)]);
+      expect(authorizations).toContain("Bearer synthetic-env-key");
+    },
+  );
+
+  it("runs a spoken command when the session signs in with OAuth", async () => {
+    const replies: unknown[] = [];
+    const runs: string[] = [];
+    const [, command] = await converse([{ text: "hello" }, { text: "", notes: 1, command: true }], {
+      oauth: true,
+      script: 'printf "/status"',
+      replies,
+      runs,
+    });
+    expect(runs).toHaveLength(1);
+    expect(command).toBe("");
+    expect(JSON.stringify(replies)).toContain("optin/voice");
   });
 
   it("sends the original of a note without a caption", async () => {

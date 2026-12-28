@@ -297,8 +297,9 @@ export function recordingCredentialBinding(target: {
 }
 
 /**
- * Who receives an original recording: the configured route, account, and the credential the model
- * auth owner resolves for it. Undefined when any of them cannot be established.
+ * Who receives an original recording: the configured route, account, and the operator's static API
+ * key. This runs before the reply is admitted, so it only reads. Undefined when any of them cannot
+ * be established.
  */
 export async function captureConfiguredRecordingDestination(target: {
   config: OpenClawConfig;
@@ -313,27 +314,10 @@ export async function captureConfiguredRecordingDestination(target: {
   if (!api || !baseUrl) {
     return undefined;
   }
-  let authStore;
-  if (profileId) {
-    const { ensureAuthProfileStoreAsync } = await import("./auth-profiles/store-runtime.js");
-    authStore = await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false });
-  }
-  const { resolveApiKeyForProviderCore } = await import("./model-auth.js");
-  const auth = await resolveApiKeyForProviderCore({
-    provider,
-    cfg: config,
-    agentDir,
-    profileId,
-    store: authStore,
-    modelId: model,
-    modelApi: api,
-    modelBaseUrl: baseUrl,
-  });
-  // A profile the turn did not select is another account.
+  const { readStaticRecordingCredential } = await import("./recording-static-credential.js");
+  const auth = await readStaticRecordingCredential({ config, agentDir, provider, profileId });
   const credential =
-    auth.profileId === profileId
-      ? recordingCredentialBinding({ config, provider, modelId: model, apiKey: auth.apiKey })
-      : undefined;
+    auth && recordingCredentialBinding({ config, provider, modelId: model, apiKey: auth.apiKey });
   if (!credential) {
     return undefined;
   }
@@ -343,7 +327,7 @@ export async function captureConfiguredRecordingDestination(target: {
     model,
     runtime: OPENCLAW_AGENT_RUNTIME_ID,
     profileId,
-    auth: { authStore, cfg: config, agentDir },
+    auth: { authStore: auth.authStore, cfg: config, agentDir },
     api,
     baseUrl,
   });

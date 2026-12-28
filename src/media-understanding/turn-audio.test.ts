@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { createOAuthRefreshCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
+import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
 import { deferTranscriptionForOriginalAudio } from "../auto-reply/reply/get-reply-turn-audio.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -9,6 +11,13 @@ import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcri
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { mediaModels } from "./media-config.test-support.js";
 import { grantTurnAudio, resolveApprovedTurnAudio, resolveTurnAudio } from "./turn-audio.js";
+
+const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("../agents/auth-profiles/oauth-provider-operations.js", async (importActual) => ({
+  ...(await importActual<typeof import("../agents/auth-profiles/oauth-provider-operations.js")>()),
+  canRefreshOAuthCredential: async () => true,
+  refreshOAuthCredential: refresh,
+}));
 
 const clip = { path: "/inbound/note.ogg", contentType: "audio/ogg; codecs=opus" };
 
@@ -233,5 +242,52 @@ it.each([
         opts: undefined,
       }),
     ).resolves.toBe(skip);
+  });
+});
+
+// Preprocessing and queue intake run before the reply is admitted, so neither may spend a credential.
+it.each([
+  { name: "an expired selected", expires: -60_000, selected: true },
+  { name: "an expired unselected", expires: -60_000, selected: false },
+  { name: "a usable selected", expires: 3_600_000, selected: true },
+])("keeps early transcription and refreshes nothing for $name OAuth profile", async (scenario) => {
+  refresh.mockReset().mockImplementation(async (credential: object) => ({
+    ...credential,
+    expires: Date.now() + 3_600_000,
+  }));
+  await withOpenClawTestState({ label: "turn-audio-oauth" }, async (state) => {
+    const stored = createOAuthRefreshCredential({
+      provider: "optin",
+      expires: Date.now() + scenario.expires,
+    });
+    await state.writeAuthProfiles({ version: 1, profiles: { "optin:default": stored } });
+    const file = path.join(state.root, "note.ogg");
+    await fs.writeFile(file, "OggS");
+    const cfg = approvedConfig();
+    Object.assign(cfg.models!.providers!.optin!, { agentRuntime: { id: "openclaw" } });
+    const profileId = scenario.selected ? "optin:default" : undefined;
+    await expect(
+      deferTranscriptionForOriginalAudio({
+        cfg,
+        ctx: { media: [{ ...clip, path: file, workspaceDir: state.root }] },
+        agentId: "main",
+        agentDir: state.agentDir(),
+        sessionKey: "agent:main:main",
+        sessionEntry: profileId
+          ? { sessionId: "s", updatedAt: 1, authProfileOverride: profileId }
+          : undefined,
+        provider: "optin",
+        model: "voice",
+        defaultProvider: "optin",
+        aliasIndex: { byAlias: new Map(), byKey: new Map() },
+        opts: undefined,
+      }),
+    ).resolves.toBe(false);
+    const attempt = grantAttempt(cfg, { agentDir: state.agentDir(), profileId });
+    await expectOriginals({ ...attempt, resolvedApiKey: stored.access }, 0);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(loadPersistedAuthProfileStore(state.agentDir())?.profiles["optin:default"]).toEqual(
+      stored,
+    );
   });
 });
