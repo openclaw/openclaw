@@ -82,16 +82,27 @@ export async function createMatrixDraftController(params: {
       };
       try {
         if (eventId) {
-          return (await api.editMessageMatrix(roomId, eventId, text, options))
-            ? eventId
-            : undefined;
+          if (await api.editMessageMatrix(roomId, eventId, text, options)) {
+            return eventId;
+          }
+          logVerboseMessage(
+            `matrix: grouped tool progress edit rejected for ${eventId}; posting a fresh notice`,
+          );
         }
-        return (
+        const sentMessageId = (
           await api.sendSingleTextMessageMatrix(roomId, text, {
             ...options,
             replyToId: draftReplyToId,
           })
         ).messageId;
+        if (eventId && typeof client.redactEvent === "function") {
+          await client.redactEvent(roomId, eventId).catch((err: unknown) => {
+            logVerboseMessage(
+              `matrix: failed redacting stale grouped tool notice ${eventId}: ${String(err)}`,
+            );
+          });
+        }
+        return sentMessageId;
       } catch (err) {
         logVerboseMessage(`matrix: grouped tool progress delivery failed: ${String(err)}`);
         return undefined;

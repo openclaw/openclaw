@@ -164,9 +164,10 @@ describe("matrix monitor handler reply presentation", () => {
   });
 
   it("edits one quiet event for repeated DM tools, never folding ordinary replies or full output into it", async () => {
+    const redactEvent = vi.fn(async () => {});
     const ctx = {
       cfg: { channels: { matrix: {} } },
-      client: {} as MatrixClient,
+      client: { redactEvent } as unknown as MatrixClient,
       roomId: "!room:example.org",
       accountId: "ops",
       streaming: "partial" as const,
@@ -220,12 +221,17 @@ describe("matrix monitor handler reply presentation", () => {
     await tool("f", "lookup", "running");
     await dispatcher.deliverReply({ text: "Still checking." }, { kind: "tool" });
     await tool("f", "lookup", "done");
-    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(4);
+    expect(sendSingleTextMessageMatrixMock).toHaveBeenCalledTimes(5);
+    expect(
+      sendSingleTextMessageMatrixMock.mock.calls.some(([, text]) =>
+        /Search.*× 1 · 1 done/i.test(text),
+      ),
+    ).toBe(true);
+    expect(redactEvent).toHaveBeenCalledWith(ctx.roomId, "$draft1");
     await dispatcher.deliverReply({ text: "The answer" }, { kind: "final" });
     draftController.finishToolGroups();
     expect(sendMessageMatrixMock.mock.calls.map((c) => c[1])).toEqual([
       "Read: distinct diagnostic",
-      "search",
       "lookup",
       "Still checking.",
       "The answer",
