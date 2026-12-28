@@ -41,12 +41,8 @@ export function prepareChatMessageRecovery(
       : typeof row.content === "string"
         ? 1
         : 0;
-    segments.push({
-      itemId: fallback.itemId,
-      end,
-      startLine: fallback.startLine,
-      endLine: fallback.endLine,
-    });
+    const { itemId, startLine, endLine } = fallback;
+    segments.push({ itemId, end, startLine, endLine });
   }
   const candidate = { ...clean, __openclaw: { ...metadata, recovery: { current, segments } } };
   const parts = readChatMessageRecovery(candidate)?.parts;

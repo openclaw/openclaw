@@ -129,20 +129,24 @@ it("round trips whole progress blocks before text, tools and Canvas", async () =
     const tool = { type: "toolCall", id: "call", name: "exec", arguments: { command: "example" } };
     const canvas = { type: "canvas", preview: { viewId: "example-canvas" } };
     const mixed = [...notes, tool, { type: "text", text: "Unsigned context" }, canvas, final];
-    const both = [
-      { itemId: "first", end: 2 },
-      { itemId: "second", end: 3 },
-    ];
+    const both = ["first", "second"].map((itemId, i) => ({ itemId, end: i + 2 }));
     const last = [text("Last progress", "last")];
-    const metadata = { runId: "synthetic-run" };
-    for (const { id, content, segments } of [
+    const mirror = { mirrorOrigin: "mirror" };
+    const sources = [
+      { __openclaw: { runId: "synthetic-run" } },
+      { idempotencyKey: "synthetic-run" },
+      { idempotencyKey: "synthetic-run", __openclaw: mirror },
+      { api: "cli", idempotencyKey: "cli-assistant:synthetic-run", __openclaw: mirror },
+    ];
+    for (const [index, { id, content, segments }] of [
       { id: "last-only", content: last, segments: [{ itemId: "last", end: 1 }] },
       { id: "mixed", content: [...notes, final], segments: both },
       { id: "tool-canvas", content: mixed, segments: both },
-    ]) {
-      await replaceMessages(scope, [{ id, role: "assistant", content, __openclaw: metadata }]);
+      { id: "cli", content: [...notes, final], segments: both },
+    ].entries()) {
+      await replaceMessages(scope, [{ id, role: "assistant", content, ...sources[index] }]);
       const message = saved(await read(id));
-      expect(identity(message)?.runId).toBe(metadata.runId);
+      expect(identity(message)?.runId).toBe(index === 2 ? null : "synthetic-run");
       const blocks = message.content;
       expect(blocks).toEqual(saved(await read(id, undefined, false)).content);
       expect(proof(message)).toMatchObject({ current: true, segments });
@@ -152,7 +156,7 @@ it("round trips whole progress blocks before text, tools and Canvas", async () =
       }
       const parts = expectDefined(readChatMessageRecovery(message)?.parts, "decoded parts");
       const ranges = [...new Set([...segments.map((s) => s.end), blocks.length])];
-      expect(parts.every((part) => identity(part)?.runId === metadata.runId)).toBe(true);
+      expect(parts.every((part) => identity(part)?.runId === identity(message)?.runId)).toBe(true);
       expect(parts.map((part) => asOptionalRecord(part)?.content)).toEqual(
         ranges.map((end, i) => blocks.slice(ranges[i - 1] ?? 0, end)),
       );
@@ -204,8 +208,7 @@ it("drops stale, off-branch, reset and forged receipts at publication", async ()
       .mockImplementationOnce((target, selection, signal, onRead) =>
         original(target, selection, signal, (facts) => {
           const mark = expectDefined(facts.watermark, "watermark");
-          const watermark = { ...mark, maxSeq: (mark.maxSeq ?? 0) + 1 };
-          onRead?.({ ...facts, watermark });
+          onRead?.({ ...facts, watermark: { ...mark, maxSeq: (mark.maxSeq ?? 0) + 1 } });
         }),
       );
     expect(await current()).toBeUndefined();

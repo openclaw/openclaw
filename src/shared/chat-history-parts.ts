@@ -1,3 +1,4 @@
+import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asSafeIntegerInRange as integer } from "@openclaw/normalization-core/number-coercion";
 import { asNonArrayRecord as record } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -31,16 +32,16 @@ export function readChatMessageRecovery(
     const item = normalizeOptionalString(record(first.openclawStreamFallback).itemId);
     const tail = { ...message, content: content.slice(1) };
     const matches = item && typeof text === "string" && record(content[0]).text === text;
-    return matches && phase?.(tail) === "final_answer"
-      ? { ...result, parts: [first, tail] }
-      : result;
+    const final = matches && phase?.(tail) === "final_answer";
+    return final ? { ...result, parts: [first, tail] } : result;
   }
   if (!Array.isArray(segments) || !segments.length) {
     return undefined;
   }
   const parts: unknown[] = [];
   const seen = new Set<string>();
-  const { id, seq, transcriptPosition, runId } = meta;
+  const { id, seq, transcriptPosition } = meta;
+  const runId = readSessionMessageIdentity(row)?.runId ?? undefined;
   const base = { role, timestamp, __openclaw: { id, seq, transcriptPosition, runId } };
   let start = 0;
   for (const value of segments) {
