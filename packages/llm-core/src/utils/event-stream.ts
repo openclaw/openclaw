@@ -95,6 +95,7 @@ export function updateAssistantTextPrefix(
   event: Record<string, unknown>,
   length: number,
   liveRange?: number[],
+  confirmsLive?: (sourceEnd: number, outputEnd: number) => boolean,
 ) {
   const times = assistantEventTimes.get(event);
   if (times?.firstTextLength === undefined) {
@@ -117,6 +118,11 @@ export function updateAssistantTextPrefix(
         break;
       }
       if (end > start) {
+        if (!live && confirmsLive && !confirmsLive(part.end, end)) {
+          markBuffered(event);
+          assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
+          return;
+        }
         live = { first: part.first, snapshotsSeen: part.snapshotsSeen, end, previous: live };
       }
     }

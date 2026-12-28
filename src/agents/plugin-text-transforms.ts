@@ -273,9 +273,29 @@ function transformAssistantEventText(
       liveRange.push(next.delta.length);
     }
     const prefix = length !== undefined ? { length, liveRange } : undefined;
-    next.delta = applyPluginTextReplacements(next.delta, replacements, undefined, prefix);
+    const source = next.delta;
+    const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
+    next.delta = rewritten;
     if (prefix) {
-      updateAssistantTextPrefix(next, prefix.length, prefix.liveRange);
+      updateAssistantTextPrefix(
+        next,
+        prefix.length,
+        prefix.liveRange,
+        liveRange
+          ? (sourceEnd, outputEnd) => {
+              if (sourceEnd === source.length) {
+                return true;
+              }
+              const early = projectSnapshotText(
+                source.slice(0, sourceEnd),
+                replacements,
+                undefined,
+                "settled",
+              );
+              return early?.startsWith(rewritten.slice(0, outputEnd)) ?? false;
+            }
+          : undefined,
+      );
     }
   }
   if (next.type === "text_end" && typeof next.content === "string") {

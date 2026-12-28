@@ -1095,9 +1095,16 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
       "regex both",
       "first live removed",
       "two live removed",
+      "context lookahead",
+      "context negative lookahead",
+      "context standalone",
+      "context lookbehind",
     ] as const
   )
-    .filter((prefix) => schedule === "queued" || !prefix.endsWith("both"))
+    .filter(
+      (prefix) =>
+        schedule === "queued" || (!prefix.endsWith("both") && !prefix.startsWith("context")),
+    )
     .flatMap((prefix) =>
       (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
     ),
@@ -1123,8 +1130,26 @@ it.each(replaySchedules)(
     };
     const hiddenLive =
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
+    const context = prefix.startsWith("context");
     const output = [
       { from: "DRAFTy", to: "" },
+      ...(context
+        ? [
+            { from: "DRAFTx", to: "" },
+            {
+              from:
+                prefix === "context lookahead"
+                  ? /A(?=B)/
+                  : prefix === "context negative lookahead"
+                    ? /A(?!$)/
+                    : prefix === "context lookbehind"
+                      ? /(?<=A)B/
+                      : /A/,
+              to: "X",
+            },
+            { from: /[AB]/g, to: "" },
+          ]
+        : []),
       ...(hiddenLive ? [{ from: /[XY]/g, to: "" }] : []),
       ...(prefix === "removed" ? [{ from: "DRAFTx", to: "" }] : []),
       ...(prefix.endsWith("both")
@@ -1169,7 +1194,10 @@ it.each(replaySchedules)(
       content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
     });
     const prior = item("prior", "DRAFTy");
-    const final = item("next", prefix === "replaced" || hiddenLive ? "Ready" : "DRAFTxReady");
+    const final = item(
+      "next",
+      context ? "DRAFTxAB" : prefix === "replaced" || hiddenLive ? "Ready" : "DRAFTxReady",
+    );
     async function* wire() {
       now = start + 20;
       yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
@@ -1179,7 +1207,12 @@ it.each(replaySchedules)(
         [40, "DRAFT"],
         [50, "x"],
         ...Array.from(hiddenLive, (char, index) => [60 + index * 5, char] as const),
-        [hiddenLive ? 70 : 60, "Ready"],
+        ...(context
+          ? ([
+              [60, "A"],
+              [70, "B"],
+            ] as const)
+          : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),
       ] as const) {
         now = start + at;
         yield {
@@ -1211,14 +1244,29 @@ it.each(replaySchedules)(
     source.push({ type: "done", reason: "stop", message }, terminalAt);
     source.end(message);
     while (await readThroughDelta()) {}
-    const combined =
-      prefix === "rewrite both" ? "Changed" : prefix.endsWith("both") ? "" : undefined;
+    const combined = context
+      ? "X"
+      : prefix === "rewrite both"
+        ? "Changed"
+        : prefix.endsWith("both")
+          ? ""
+          : undefined;
     expect.soft(seen.join("")).toBe(combined ?? (prefix === "removed" ? "Ready" : "DRAFTxReady"));
     expect((await stream.result()).content).toMatchObject([
       { type: "text", text: "" },
       { type: "text", text: combined ?? (prefix === "retained" ? "DRAFTxReady" : "Ready") },
     ]);
     const timing = await exportedTiming();
+    if (context) {
+      expect(timing).toEqual(
+        prefix === "context standalone"
+          ? { bound: undefined, first: 60, generation: 40 }
+          : prefix === "context lookbehind"
+            ? { bound: undefined, first: 70, generation: 30 }
+            : { bound: 70, first: undefined, generation: undefined },
+      );
+      return;
+    }
     if (hiddenLive) {
       expect(timing).toEqual({ bound: undefined, first: 70, generation: 30 });
       return;
