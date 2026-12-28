@@ -229,7 +229,13 @@ class MainActivityLifecycleTest {
 
   @Test
   @Config(shadows = [StartupApplication::class])
-  fun previousReaderUsesTheCachedConversationAndItsAgentInsteadOfMain() {
+  fun previousReaderUsesTheCachedConversationAndItsAgentInsteadOfMain() = checkPreviousConversation(cached = true)
+
+  @Test
+  @Config(shadows = [StartupApplication::class])
+  fun previousReaderUsesTheVerifiedCurrentChatBeforeItsListIsCached() = checkPreviousConversation(cached = false)
+
+  private fun checkPreviousConversation(cached: Boolean) {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val gateway = "manual|harbor.example.test|443"
     val session = "agent:scout:dashboard:reef"
@@ -243,13 +249,20 @@ class MainActivityLifecycleTest {
       runBlocking {
         cache.saveLastDefaultAgentId(gateway, "main")
         cache.saveSessions(gateway, "main", listOf(ChatSessionEntry("agent:main:dashboard:reef", 100L)))
-        cache.saveSessions(gateway, "scout", listOf(ChatSessionEntry(session, 50L)))
+        if (cached) cache.saveSessions(gateway, "scout", listOf(ChatSessionEntry(session, 50L)))
       }
       val runtime = NodeRuntime(app, app.prefs, cache)
       bindNodeRuntimeTestFixture(app, runtime)
       val model = MainViewModel(app, app.prefs, SavedStateHandle())
       val models = ViewModelStore().apply { put("cached", model) }
       try {
+        if (!cached) {
+          model.setForeground(true)
+          assertTrue(waitUntil { model.runtimeInitialized.value })
+          runtime.chat.switchSession(session, "scout", rememberSelection = false)
+          assertTrue(waitUntil { model.captureChatShareOwner() == owner })
+          assertTrue(runBlocking { cache.loadSessionOwners(gateway).none { it.key == session } })
+        }
         val saved = previousReader("$gateway|scout|$session")
         val restored = model.viewModelScope.launch { model.restorePreviousChatReader(saved) }
         assertTrue(waitUntil { restored.isCompleted })

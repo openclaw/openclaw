@@ -1898,7 +1898,8 @@ class MainViewModel internal constructor(
     val main = runtime.mainSessionKey.value
     val mainOwner = resolveAgentIdFromMainSessionKey(main)?.let { ChatComposerOwner(gateway, it, main) }
     val owner =
-      mainOwner?.takeIf(previous::matches)
+      currentChatComposerOwner()?.takeIf(previous::matches)
+        ?: mainOwner?.takeIf(previous::matches)
         ?: runCatchingCancellable { runtime.cachedChatOwners(gateway).singleOrNull(previous::matches) }.getOrNull()
         ?: return
     val reader = previous.forOwner(owner) ?: return

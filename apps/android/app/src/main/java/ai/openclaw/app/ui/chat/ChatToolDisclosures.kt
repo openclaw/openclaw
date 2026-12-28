@@ -34,7 +34,7 @@ internal class ChatToolDetails(
 ) {
   var openResults by mutableStateOf(results)
   val extents = mutableMapOf<String, Int>()
-  var showAllHeight = 0
+  var showAllHeight: Int? = null
 }
 
 internal data class ChatToolDisclosure(
@@ -57,17 +57,19 @@ internal data class ChatToolDisclosure(
 
   fun Modifier.measureShowAllHeight(spacing: Int = 0): Modifier = onSizeChanged { details.showAllHeight = it.height + spacing }
 
-  fun showAllHeight(count: Int): Int = if (count > limit) details.showAllHeight else 0
+  fun showAllHeight(count: Int): Int? = if (count > limit) details.showAllHeight else 0
 
-  fun heightAfter(
+  fun offsetChange(
     group: ChatTimelineItem.ToolActivity,
     boundary: String,
+    savedHeight: Int?,
   ): Int {
     val index = group.tools.indexOfLast { it.key == boundary }
     val button = showAllHeight(group.tools.size)
-    if (index < 0) return button
-    var height = button
-    for (i in index + 1 until minOf(limit, group.tools.size)) height += details.extents[group.tools[i].key] ?: return button
+    val delta = if (button != null && savedHeight != null) button - savedHeight else 0
+    if (index < 0) return delta
+    var height = delta
+    for (i in index + 1 until minOf(limit, group.tools.size)) height += details.extents[group.tools[i].key] ?: return delta
     return height
   }
 }

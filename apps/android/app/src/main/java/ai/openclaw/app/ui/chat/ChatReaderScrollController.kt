@@ -56,8 +56,9 @@ internal data class ChatReaderState(
   val readingWindowSize: Int = 0,
   val readingToolLimit: Int = 0,
   val readingToolBoundary: String? = null,
-  val readingTextTail: Int? = null,
+  val readingTailHeight: Int? = null,
   val readingTextRun: Int = -1,
+  val pendingToolResults: Int = 0,
 )
 
 internal fun chatReaderOwnerKey(parts: List<String>): String = parts.joinToString("") { "${it.length}:$it" }
@@ -70,12 +71,12 @@ internal fun createChatReaderStateSaver(
   save = { state ->
     val history = state.readingItemKey?.let { timeline() }
     val item =
-      if (state.readingItemVersion == null && state.readingItemCanonicalVersion == null) {
+      if (state.pendingToolResults == 0 && state.readingItemVersion == null && state.readingItemCanonicalVersion == null) {
         history?.items?.firstOrNull { chatTimelineItemKey(it) == state.readingItemKey }
       } else {
         null
       }
-    listOf(
+    listOfNotNull(
       state.ownerSessionKey != null,
       state.ownerSessionKey.orEmpty(),
       state.initialized,
@@ -94,8 +95,9 @@ internal fun createChatReaderStateSaver(
       state.readingWindowSize.takeIf { it > 0 } ?: history?.historyMessageCount ?: 0,
       state.readingToolLimit,
       state.readingToolBoundary.orEmpty(),
-      state.readingTextTail ?: -1,
+      state.readingTailHeight ?: -1,
       state.readingTextRun,
+      state.pendingToolResults.takeIf { it > 0 },
     )
   },
   restore = { saved ->
@@ -116,8 +118,9 @@ internal fun createChatReaderStateSaver(
         readingWindowSize = (saved.getOrNull(15) as? Int)?.coerceAtLeast(0) ?: 0,
         readingToolLimit = (saved.getOrNull(16) as? Int)?.coerceAtLeast(0) ?: 0,
         readingToolBoundary = (saved.getOrNull(17) as? String)?.takeIf(String::isNotEmpty),
-        readingTextTail = (saved.getOrNull(18) as? Int)?.takeIf { it >= 0 },
+        readingTailHeight = (saved.getOrNull(18) as? Int)?.takeIf { it >= 0 },
         readingTextRun = saved.getOrNull(19) as? Int ?: -1,
+        pendingToolResults = (saved.getOrNull(20) as? Int)?.coerceAtLeast(0) ?: 0,
       )
     val owner = if (saved.size == 13) legacySessionKey else expectedSessionKey
     when {
@@ -293,7 +296,7 @@ internal fun rememberChatReaderScrollController(
         restoring = false
         restoringLiveEdge = false
         manualCachePosition = null
-        readerState = readerState.copy(followTarget = null, hasNewerContent = true)
+        readerState = readerState.copy(followTarget = null, hasNewerContent = true, pendingToolResults = 0)
       }
     }
 
@@ -323,7 +326,7 @@ internal fun rememberChatReaderScrollController(
             manualCachePosition = null
             restoring = false
             restoringLiveEdge = false
-            readerState = readerState.copy(followTarget = null)
+            readerState = readerState.copy(followTarget = null, pendingToolResults = 0)
             // Bring-into-view also emits UserInput; do not cancel its own reveal.
             navigation.cancelAutomatic()
           }
@@ -364,9 +367,7 @@ internal fun rememberChatReaderScrollController(
     (timeline.items.getOrNull(readingIndex) as? ChatTimelineItem.ToolActivity)?.let { group ->
       val disclosure = expandedTools[group]
       val limit = disclosure?.limit ?: group.restoredToolLimit(readerState.readingToolLimit, readerState.readingToolBoundary)
-      val pending =
-        previousReader != null && readerState === previousReader.state && disclosure?.openResults?.isEmpty() == true &&
-          previousReader.pendingResults(group, limit).isNotEmpty()
+      val pending = disclosure?.openResults?.isEmpty() == true && readerState.pendingResults(group, limit).isNotEmpty()
       if (limit > 0 && (disclosure == null || pending)) group to limit else null
     }
   LaunchedEffect(ownerKey, timeline, restoring, historyLoading, historyFromCache, olderPagesLoaded, windowRevision, canLoadOlder, olderComplete, olderRestoreFailed, reopenTools) {
@@ -390,7 +391,7 @@ internal fun rememberChatReaderScrollController(
     if (reopenTools != null) {
       val (group, limit) = reopenTools
       if (expandedTools[group] == null) expandedTools[group] = limit
-      if (previousReader != null && readerState === previousReader.state) previousReader.restoreResults(group, checkNotNull(expandedTools[group]))
+      readerState = readerState.restoreResults(group, checkNotNull(expandedTools[group]))
       return@LaunchedEffect
     }
     if (readingIndex < 0 && onRevealReadingItem(readerState)) return@LaunchedEffect
@@ -400,7 +401,7 @@ internal fun rememberChatReaderScrollController(
       var offset = readerState.readingOffset
       navigation
         .launch(this, automatic = true) {
-          val savedTail = readerState.readingTextTail
+          val savedTail = readerState.readingTailHeight
           if (row is ChatTimelineItem.Message && (row.hasImages() || (historyFromCache && savedTail != null))) {
             listState.scrollToItem(target)
             val key = chatTimelineItemKey(row)
@@ -413,11 +414,11 @@ internal fun rememberChatReaderScrollController(
           val boundary = readerState.readingToolBoundary
           if (row is ChatTimelineItem.ToolActivity && boundary != null) {
             listState.scrollToItem(target)
-            offset += expandedTools[row]?.heightAfter(row, boundary) ?: 0
+            offset += expandedTools[row]?.offsetChange(row, boundary, savedTail) ?: 0
           }
           listState.scrollToItem(target, offset)
         }.join()
-      if (historyFromCache || !restoring) return@LaunchedEffect
+      if (historyFromCache || !restoring || (historyLoading && readerState.pendingToolResults > 0)) return@LaunchedEffect
       val first = listState.firstVisibleItemIndex
       val clamped = !listState.canScrollForward && (first < target || (first == target && listState.firstVisibleItemScrollOffset < offset))
       if (!clamped || onRestoreOlderHistory == null) {
@@ -732,11 +733,12 @@ private fun ChatReaderState.withReadingPosition(
   val toolLimit = disclosure?.limit ?: 0
   return copy(
     readingItemKey = item?.let(::chatTimelineItemKey),
-    readingTextTail = textTail,
+    readingTailHeight = disclosure?.showAllHeight(tools.size) ?: textTail,
     readingTextRun = textRun,
     readingToolLimit = toolLimit,
     readingToolBoundary = tools.getOrNull(minOf(toolLimit, tools.size) - 1)?.key,
-    readingOffset = offset - (disclosure?.showAllHeight(tools.size) ?: 0),
+    readingOffset = offset,
+    pendingToolResults = 0,
     readingItemVersion = null,
     readingItemCanonicalVersion = null,
     readingWindowSize = 0,

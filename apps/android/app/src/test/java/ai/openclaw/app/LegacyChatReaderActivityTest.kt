@@ -16,10 +16,12 @@ import ai.openclaw.app.ui.chat.chatReaderOwnerKey
 import ai.openclaw.app.ui.chat.chatTimelineItemKey
 import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.rememberChatReaderScrollController
+import ai.openclaw.app.ui.chat.restoreResults
 import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -73,7 +75,12 @@ class LegacyChatReaderActivityTest {
   }
 
   @Test
-  fun previousResultsReopenWhenLiveHistoryCompletesTheCachedGroup() {
+  fun previousResultsReopenWhenLiveHistoryCompletesTheCachedGroup() = checkPreviousResults(recreate = false)
+
+  @Test
+  fun previousResultsSurviveRecreationBeforeLiveHistoryArrives() = checkPreviousResults(recreate = true)
+
+  private fun checkPreviousResults(recreate: Boolean) {
     val owner = ChatComposerOwner("gateway", "scout", "agent:scout:reading")
     val previous = checkNotNull(oldToolGroup(true, true).forOwner(owner))
     val tools =
@@ -93,9 +100,9 @@ class LegacyChatReaderActivityTest {
     var cached by mutableStateOf(true)
     val partial = history(1)
     val full = history(2)
-    val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
-    try {
-      activity.get().setContent {
+
+    fun ComponentActivity.showResults(initial: PreviousChatReader?) {
+      setContent {
         val timeline = if (cached) partial else full
         reader =
           rememberChatReaderScrollController(
@@ -104,7 +111,7 @@ class LegacyChatReaderActivityTest {
             historyLoading = false,
             historyFromCache = cached,
             ownerKey = checkNotNull(previous.state.ownerSessionKey),
-            previousReader = previous,
+            previousReader = initial,
           )
         LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
           items(timeline.items, key = ::chatTimelineItemKey) { item ->
@@ -113,9 +120,22 @@ class LegacyChatReaderActivityTest {
         }
       }
       advanceFrames()
+    }
+
+    var activity = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      activity.get().showResults(previous)
       val first = partial.items.first() as ChatTimelineItem.ToolActivity
       assertEquals(previous.state.readingItemKey, chatTimelineItemKey(first))
       assertEquals(emptySet<Pair<String, String?>>(), checkNotNull(reader.expandedTools[first]).openResults)
+      if (recreate) {
+        val saved = Bundle()
+        activity.pause().stop().saveInstanceState(saved)
+        activity.destroy()
+        activity = Robolectric.buildActivity(ComponentActivity::class.java).setup(saved)
+        activity.get().showResults(null)
+        assertEquals(emptySet<Pair<String, String?>>(), checkNotNull(reader.expandedTools[first]).openResults)
+      }
       cached = false
       advanceFrames()
       val both = full.items.first() as ChatTimelineItem.ToolActivity
@@ -128,15 +148,71 @@ class LegacyChatReaderActivityTest {
   }
 
   @Test
+  fun rawPreviewOffsetAlreadyIncludesTheShowAllButton() {
+    val tools =
+      (1..21).map { index ->
+        ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("call-$index", "read", "report", "done", false))
+      }
+    val messages = listOf(ChatMessage(id = "source", role = "assistant", content = tools, timestampMs = 5L))
+    val timeline = prepareChatHistory(messages, "reading", "main").buildTimeline(0, emptyList(), null)
+    val group = timeline.items.single() as ChatTimelineItem.ToolActivity
+
+    fun ComponentActivity.showPreview(measureButton: Boolean) {
+      setContent {
+        reader = rememberChatReaderScrollController(session, timeline, historyLoading = false)
+        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+          items(timeline.items, key = ::chatTimelineItemKey) {
+            Column {
+              BasicText("Reports", modifier = Modifier.height(480.dp))
+              reader.expandedTools[group]?.let { disclosure ->
+                val button = if (measureButton) with(disclosure) { Modifier.measureShowAllHeight() } else Modifier
+                BasicText("Show all 21 tools", modifier = button.height(48.dp))
+              }
+            }
+          }
+        }
+      }
+      advanceFrames()
+    }
+
+    val state = Bundle()
+    val first = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    try {
+      first.get().showPreview(measureButton = false)
+      reader.expandedTools[group] = 20
+      advanceFrames()
+      reader.navigation.launch(first.get().lifecycleScope) { reader.listState.scrollToItem(0, 83) }
+      advanceFrames()
+      first.pause().stop().saveInstanceState(state)
+    } finally {
+      first.destroy()
+    }
+    val saved = checkNotNull(readerSnapshot(state))
+    assertEquals(20, saved.size)
+    assertEquals(83, saved[12])
+    assertEquals(20, saved[16])
+    assertEquals(group.tools[19].key, saved[17])
+    assertEquals(-1, saved[18])
+    val restored = Robolectric.buildActivity(ComponentActivity::class.java).setup(state)
+    try {
+      restored.get().showPreview(measureButton = true)
+      assertEquals(20, checkNotNull(reader.expandedTools[group]).limit)
+      assertEquals(83, reader.listState.firstVisibleItemScrollOffset)
+    } finally {
+      restored.pause().stop().destroy()
+    }
+  }
+
+  @Test
   fun anOldGroupReopensOnlyTheResultsItCanIdentify() {
     val calls = listOf("first", "second").map { ChatTimelineTool(it, ChatToolActivity(it, "read", "report", "done", false)) }
     val group = ChatTimelineItem.ToolActivity("reports", calls)
     val disclosure = ChatToolDisclosure(null, null, 20, null)
-    val partial = oldToolGroup(true, false)
-    assertEquals(20, partial.state.readingToolLimit)
+    val partial = oldToolGroup(true, false).state
+    assertEquals(20, partial.readingToolLimit)
     partial.restoreResults(group, disclosure)
     assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)
-    val open = oldToolGroup(true)
+    val open = oldToolGroup(true).state
     open.restoreResults(group, disclosure)
     open.restoreResults(group.copy(key = "other", disclosureKey = "other", tools = calls.take(1)), disclosure)
     assertEquals(emptySet<Pair<String, String?>>(), disclosure.openResults)
