@@ -2257,6 +2257,68 @@ it.each(
 );
 
 it.each(
+  (["length", "stop"] as const).flatMap((reason) =>
+    [false, true].flatMap((resultOnly) =>
+      ["async", "ordinary", "replaced"].map((mode) => ({ reason, resultOnly, mode })),
+    ),
+  ),
+)(
+  "SDK retained preview: $reason $mode result=$resultOnly",
+  async ({ reason, resultOnly, mode }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const source = createAssistantMessageEventStream();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
+      runId: "sdk",
+      provider: openRouterModel.provider,
+      model: openRouterModel.id,
+      api: openRouterModel.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model-call",
+    })(openRouterModel, { messages: [] });
+    const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: { q: "ready" } };
+    const retained = {
+      ...tool,
+      ...(mode !== "ordinary" ? { async: true as const } : {}),
+      id: mode === "replaced" ? "other" : "call",
+    };
+    const partial = makeAssistantMessageFixture({ content: [tool] });
+    clock.mockReturnValue(start + 60);
+    source.push({
+      type: "toolcall_delta",
+      contentIndex: 0,
+      partial,
+      delta: JSON.stringify(tool.arguments),
+    });
+    clock.mockReturnValue(start + 80);
+    source.push({ type: "text_delta", contentIndex: 1, delta: "ready" });
+    clock.mockReturnValue(start + 100);
+    const message = makeAssistantMessageFixture({
+      stopReason: reason,
+      content: [retained, { type: "text", text: "ready" }],
+    });
+    if (!resultOnly) {
+      source.push({ type: "done", reason, message });
+    }
+    source.end(message);
+    const deltas = [];
+    for await (const event of stream) {
+      if (event.type === "text_delta") {
+        deltas.push(event.delta);
+      }
+    }
+    expect(deltas).toEqual(["ready"]);
+    expect((await stream.result()).content).toEqual([retained, { type: "text", text: "ready" }]);
+    const first = mode === "async" ? 60 : 80;
+    expect(await exportedTiming()).toEqual({
+      first,
+      generation: (resultOnly ? 80 : 100) - first,
+      bound: undefined,
+    });
+  },
+);
+
+it.each(
   (["sdk", "managed"] as const).flatMap((profile) =>
     [
       "STOP",

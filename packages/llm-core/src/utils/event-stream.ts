@@ -594,7 +594,8 @@ export class AssistantMessageEventStream
         retained?.type === "toolCall" &&
         retained.id === pending.id &&
         (result?.stopReason === "toolUse" ||
-          (result?.stopReason === "stop" && retained.async === true));
+          ((result?.stopReason === "stop" || result?.stopReason === "length") &&
+            retained.async === true));
     }
     this.pendingTools = undefined;
   }
