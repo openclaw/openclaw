@@ -1218,8 +1218,12 @@ it.for([
       await entered.waitBefore(attempt, "Startup never attempted B", signal);
       expect(preparation).toHaveBeenCalledOnce();
       {
+        const memoryFailure =
+          workerExit && !("clear" in scenario)
+            ? Object.assign(new Error("PRIVATE_WORKER"), { code: "ERR_WORKER_OUT_OF_MEMORY" })
+            : undefined;
         using terminate = workerExit
-          ? captureCommandWorker("session.pendingInputs.mutate")
+          ? captureCommandWorker("session.pendingInputs.mutate", memoryFailure)
           : undefined;
         let stopped: Promise<number> | undefined;
         using _ = refusePendingInputCommit({
@@ -1246,7 +1250,18 @@ it.for([
               })
             : stopRecoveringInput(fixture, respond, "idle-stop");
         if (terminate) {
-          await expect(request).rejects.toThrow();
+          await expect(request).rejects.toSatisfy((error: unknown) => {
+            const shape = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
+            expect(shape.retryable).toBe(false);
+            expect(shape.message).not.toContain("PRIVATE_WORKER");
+            expect(shape.message).toMatch(/may still run/i);
+            if (memoryFailure) {
+              expect(shape.message).toMatch(/storage worker ran out of memory.*operator/i);
+            } else {
+              expect(shape.message).not.toMatch(/out of memory/i);
+            }
+            return true;
+          });
           await expectDefined(stopped, "Stop did not reach the worker commit");
         } else {
           await expect(request).rejects.toThrow(/idle write refused/);
@@ -1263,10 +1278,23 @@ it.for([
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       expect(delays).toEqual([250]);
       expect(clock).toHaveBeenCalled();
+      const owner = fixture.context.agentDatabaseStartup;
+      const prepare = owner.waitForAgentPreparation;
+      const resumed = createDeferred();
+      using replay = vi
+        .spyOn(owner, "waitForAgentPreparation")
+        .mockImplementationOnce((...args) => {
+          const work = prepare(...args);
+          resumed.resolve(expectDefined(work, "Expected a pending recovery"));
+          return work;
+        });
       wake.resolve();
-      await vi.waitFor(() =>
-        expect(fixture.context.agentDatabaseStartup?.hasPendingAgents).toBe(false),
+      await withinTest(resumed.promise, signal);
+      expect(replay).toHaveBeenCalledWith(
+        fixture.scope.agentId,
+        expect.objectContaining({ forInput: true, sessionKey: fixture.scope.sessionKey }),
       );
+      expect(owner.hasPendingAgents).toBe(false);
       await fixture.finishDispatch();
       expect(sent()).toEqual([runId, later]);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);

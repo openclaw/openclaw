@@ -7,6 +7,7 @@ import {
   hasSqliteWorkerOutcomeUnknown,
   isSqliteWorkerError,
   SqliteWorkerError,
+  wrapSqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
@@ -573,9 +574,10 @@ export async function preparePendingInputStore(
             if (!retired) {
               throw error;
             }
-            throw new SqliteWorkerError(
+            throw wrapSqliteWorkerError(
               "Database worker stopped without saving the cancellation",
               "unavailable",
+              hasSqliteWorkerOutcomeUnknown(settlement.error) ? undefined : settlement.error,
             );
           });
         })(),

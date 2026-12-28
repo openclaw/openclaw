@@ -120,7 +120,7 @@ export function errorShapeFromError(
   if (queuedStop) {
     const diagnosis =
       storageFailure === "session_actor_reconciliation" || storageFailure === "unavailable"
-        ? findMaskedStorageDiagnosis(queuedStop, candidates)
+        ? findMaskedStorageDiagnosis(candidates)
         : storageFailure;
     const guidance =
       diagnosis === "SQLITE_FULL" && outcomeUnknown

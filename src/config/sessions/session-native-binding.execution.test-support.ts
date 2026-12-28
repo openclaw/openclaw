@@ -54,7 +54,7 @@ export function observeNativeCommit(module: typeof admission, observe = () => {}
   return committed;
 }
 
-export function captureCommandWorker(type: string) {
+export function captureCommandWorker(type: string, failure?: Error) {
   let terminate: (() => Promise<number>) | undefined;
   const workerPrototype: {
     postMessage: (
@@ -71,7 +71,12 @@ export function captureCommandWorker(type: string) {
     if (isRecord(message) && message.type === "execute" && message.input instanceof Uint8Array) {
       const command: unknown = deserialize(message.input);
       if (isRecord(command) && command.type === type) {
-        terminate = () => this.terminate();
+        terminate = () => {
+          if (failure) {
+            this.emit("error", failure);
+          }
+          return this.terminate();
+        };
       }
     }
     return posted.apply(this, args);
