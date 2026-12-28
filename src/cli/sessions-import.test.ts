@@ -243,7 +243,7 @@ describe("sessions import CLI", () => {
       if (expectedHost) {
         mocks.callGateway.mockResolvedValueOnce(imported);
       }
-      await run(`sessions import ${catalogId} thread ${expectedHost ? "--agent work " : ""}--json`);
+      await run(`sessions import ${catalogId} thread ${expectedHost ? "--agent Work " : ""}--json`);
       if (expectedHost) {
         expect(mocks.callGateway).toHaveBeenNthCalledWith(
           1,
@@ -275,6 +275,8 @@ describe("sessions import CLI", () => {
     "sessions import --all --limit 0",
     "sessions import --all --source-home home",
     "sessions import claude thread --catalog codex",
+    "sessions import claude thread --host gateway:local --agent team/ops --dry-run --json",
+    "sessions --agent team/ops import --all --json",
   ])("rejects invalid selection: %s", async (args) => {
     await expect(run(args)).rejects.toBeInstanceOf(ExpectedCliError);
     expect(mocks.callGateway).not.toHaveBeenCalled();
