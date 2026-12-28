@@ -20,7 +20,7 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["@novnc/novnc@1.7.0", "patches/@novnc__novnc@1.7.0.patch"],
   ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
-  ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
+  ["baileys@7.0.1", "patches/baileys@7.0.1.patch"],
   ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
   ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
 ]);

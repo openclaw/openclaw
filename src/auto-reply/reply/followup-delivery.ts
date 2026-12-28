@@ -242,7 +242,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
-  const unchangedSent = await omitRewrittenSentMedia(result);
+  const unchangedSent = await omitRewrittenSentMedia(result, sourcePayloads);
   let payloads = preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,

@@ -18,7 +18,9 @@ async function connect() {
   ws.emitMessage({ type: "res", id: connectFrame.id, ok: true, payload });
   await vi.advanceTimersByTimeAsync(0);
   expect(client.connected).toBe(true);
-  return { client, ws };
+  const requestMethods = () =>
+    ws.sent.map((raw) => JSON.parse(raw).method).filter((method) => method !== "health.ping");
+  return { client, ws, requestMethods };
 }
 
 it.each([
@@ -26,7 +28,7 @@ it.each([
   { timeoutMs: 30_000, expectedTimeoutMs: 10_000 },
   { timeoutMs: 1_500, expectedTimeoutMs: 1_500 },
 ])("bounds the first Talk catalog response wait: %j", async ({ timeoutMs, expectedTimeoutMs }) => {
-  const { client, ws } = await connect();
+  const { client, requestMethods } = await connect();
   const settled = vi.fn();
   const result = client.request("talk.catalog", {}, { timeoutMs }).catch((error: unknown) => {
     settled();
@@ -37,13 +39,13 @@ it.each([
   await vi.advanceTimersByTimeAsync(1);
   expect(await result).toMatchObject({ code: "CLIENT_TIMEOUT" });
   expect(settled).toHaveBeenCalledOnce();
-  expect(ws.sent.filter((raw) => JSON.parse(raw).method !== "health")).toHaveLength(2);
+  expect(requestMethods()).toEqual(["connect", "talk.catalog"]);
 });
 
 it.each(["ready", "clock", "abort", "disconnect", "stop", "timeout"] as const)(
   "bounds Talk catalog warming retries through %s",
   async (outcome) => {
-    const { client, ws } = await connect();
+    const { client, ws, requestMethods } = await connect();
     const abort = new AbortController();
     const params = { sessionKey: "agent:main:voice", model: "synthetic-voice" };
     const result = client.request("talk.catalog", params, { signal: abort.signal }).then(
@@ -92,7 +94,7 @@ it.each(["ready", "clock", "abort", "disconnect", "stop", "timeout"] as const)(
       });
     }
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(ws.sent.filter((raw) => JSON.parse(raw).method !== "health")).toHaveLength(3);
+    expect(requestMethods()).toEqual(["connect", "talk.catalog", "talk.catalog"]);
   },
 );
 

@@ -476,12 +476,19 @@ export async function runExecProcess({
     stopFailure?: unknown,
     observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
-    secretEgressGrant?.revoke();
     let finalOutcome = outcome;
     session.finalizing = true;
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
-        finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
+        finalOutcome = await settleHostExecDescendants(
+          session,
+          managedRun,
+          outcome,
+          opts.warnings,
+          secretEgressGrant?.revoke,
+        );
+      } else {
+        secretEgressGrant?.revoke();
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
@@ -548,6 +555,9 @@ export async function runExecProcess({
     if (opts.sandbox) {
       if (!opts.sandbox.buildExecSpec) {
         throw new Error("sandbox backend does not provide buildExecSpec");
+      }
+      if (opts.sandbox.ready) {
+        await opts.sandbox.ready(startupSignal);
       }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);

@@ -8,6 +8,7 @@ import {
 } from "../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { applyConfigEnvVars } from "../config/config-env-vars.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
 import {
@@ -150,6 +151,20 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
+it("preserves the configured Gateway layout when a hook contributes a conflicting selector", async () => {
+  const startup: NodeJS.ProcessEnv = {};
+  applyConfigEnvVars({ env: { vars: { PYTHONPLATLIBDIR: "lib64" } } }, startup);
+  vi.stubEnv("PYTHONPLATLIBDIR", startup.PYTHONPLATLIBDIR);
+  installResolveExecEnvHook({ PYTHONPLATLIBDIR: "lib", PLUGIN_SAFE: "yes" });
+  const tool = createTestExecTool({ host: "gateway" });
+  await tool.execute("saved-layout", { command: "echo ready", yieldMs: 120_000 });
+  expect(mocks.gatewayParams[0]?.requestedEnv).not.toHaveProperty("PYTHONPLATLIBDIR");
+  expect(mocks.spawnInputs[0]?.env).toMatchObject({
+    PYTHONPLATLIBDIR: "lib64",
+    PLUGIN_SAFE: "yes",
+  });
+});
+
 it("merges filtered plugin env into gateway execution and approval-visible requested env", async () => {
   vi.stubEnv("DOCKER_CONFIG", "/operator/docker");
   installResolveExecEnvHook({
@@ -157,6 +172,7 @@ it("merges filtered plugin env into gateway execution and approval-visible reque
     DOCKER_CONFIG: "/plugin/docker",
     PLUGIN_SAFE: "yes",
     PATH: "/tmp/plugin-bin",
+    pythonplatlibdir: "lib64",
     NODE_OPTIONS: "--require /tmp/hook.js",
     OPENCLAW_CLI: "0",
     "bad-key": "bad",

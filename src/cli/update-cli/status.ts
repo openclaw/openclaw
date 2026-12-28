@@ -18,6 +18,7 @@ import { validateConfigObjectRaw } from "../../config/validation-core.js";
 import {
   auditGatewayServiceConfig,
   reportableDefinitionError,
+  SERVICE_AUDIT_CODES,
   type ServiceDefinitionDrift,
 } from "../../daemon/service-audit.js";
 import { resolveGatewayService } from "../../daemon/service.js";
@@ -66,7 +67,7 @@ import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
-  const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, checkTimeoutMs ?? 0));
+  const timeoutMs = resolveSafeTimeoutDelayMs(Math.max(30_000, (checkTimeoutMs ?? 0) + 10_000));
   const scope = new AsyncWorkScope();
   const timer = setTimeout(
     () => scope.beginClose(new Error(`Update status timed out after ${timeoutMs / 1000} seconds`)),
@@ -105,6 +106,8 @@ async function inspectUpdateStatus(
   };
   const deadline = performance.now() + timeoutMs;
   const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
+  const checkBudgetMs = () =>
+    Math.min(checkTimeoutMs ?? Infinity, Math.max(remainingMs() - 8000, remainingMs() / 2));
   const inspect = async <T>(
     section: string,
     operation: () => T | Promise<T>,
@@ -216,7 +219,7 @@ async function inspectUpdateStatus(
     () =>
       checkUpdateStatus({
         root,
-        timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+        timeoutMs: checkBudgetMs(),
         signal,
         fetchGit: true,
         useDetachedDevUpstream: configChannel === "dev",
@@ -247,7 +250,7 @@ async function inspectUpdateStatus(
                   root: git.root,
                   sha: currentSha,
                   channel: gitTargetChannel,
-                  timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+                  timeoutMs: checkBudgetMs(),
                 }),
             ),
           undefined,
@@ -340,11 +343,15 @@ async function inspectUpdateStatus(
       : undefined;
     if (audit) {
       const definitionError = reportableDefinitionError(audit);
+      const hostShutdownLimit = audit.issues.find(
+        (issue) => issue.code === SERVICE_AUDIT_CODES.systemdUserManagerStopTimeout,
+      );
       serviceDefinition = {
         drift: audit.definitionDrift ?? [],
         warnings: [
           ...(audit.definitionDrift ?? []).map((fact) => fact.message),
           ...(definitionError ? [definitionError] : []),
+          ...(hostShutdownLimit ? [hostShutdownLimit.message] : []),
         ].map(safeMessage),
       };
     }

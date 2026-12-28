@@ -143,12 +143,15 @@ internal class NodeRuntimeGatewayTestFixture(
 
   suspend fun awaitWire() {
     val endpoint = checkNotNull(connectedEndpoint)
-    coroutineScope {
-      val barrier = async { session.requestForEndpoint(endpoint.stableId, "health", "{}") }
-      await { barrier.isCompleted }
-      barrier.await()
-    }
+    whilePumping { session.requestForEndpoint(endpoint.stableId, "health", "{}") }
   }
+
+  suspend fun <T> whilePumping(call: suspend () -> T): T =
+    coroutineScope {
+      val result = async { call() }
+      await { result.isCompleted }
+      result.await()
+    }
 
   suspend fun await(condition: () -> Boolean) {
     withTimeout(5_000) {

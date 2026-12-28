@@ -15,6 +15,10 @@ export type AuthorityAccepted = {
 export const UPGRADE_REQUIRES_HTTPS = "Use an HTTPS Discovery address to upgrade remote access.";
 
 const setupFailures = {
+  upgrade_account_mismatch:
+    "This OpenClaw ID doesn't own this claw. Sign in with the one that does.",
+  upgrade_profile_conflict:
+    "This OpenClaw ID doesn't match your profile here. Upgrade on the computer that runs this claw instead.",
   linked_elsewhere: "This OpenClaw ID belongs to someone else on this Gateway. Sign in with yours.",
   profile_linked: "Your profile already uses a different OpenClaw ID. Sign in with that one.",
   account_unconfirmed: "Confirm that this OpenClaw ID is yours before it becomes the owner.",

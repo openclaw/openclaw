@@ -9,12 +9,15 @@ import UIKit
 struct AgentWorkspaceFilesScreen: View {
     let agentId: String
     let headerSidebarAction: OpenClawSidebarHeaderAction?
+    var usesSideRail = false
 
     var body: some View {
         ZStack {
             OpenClawProBackground()
             VStack(alignment: .leading, spacing: 0) {
-                OpenClawSidebarRevealContent(action: self.headerSidebarAction) { headerSidebarAction in
+                OpenClawSidebarRevealContent(action: self.usesSideRail ? nil : self
+                    .headerSidebarAction)
+                { headerSidebarAction in
                     OpenClawAdaptiveHeaderRow(
                         title: "Files",
                         subtitle: .verbatim(self.agentId),
@@ -31,7 +34,13 @@ struct AgentWorkspaceFilesScreen: View {
             }
         }
         .navigationTitle("Files")
+        .navigationSubtitle(Text(verbatim: self.usesSideRail ? self.agentId : ""))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if self.usesSideRail, let headerSidebarAction {
+                OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
+            }
+        }
     }
 
     static func displayName(forPath path: String) -> String {

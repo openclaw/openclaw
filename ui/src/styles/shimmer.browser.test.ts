@@ -183,7 +183,7 @@ fixture.describe("Control UI shimmer", () => {
       });
     },
   );
-  it("shimmers only running tool narration without moving its layout", async () => {
+  it("brightens only running tool narration without moving its layout", async () => {
     const row = (modifier: string, part: string) =>
       `<div><button class="chat-inline-disclosure chat-tool-msg-summary chat-tool-row ${modifier}"><span class="chat-tool-disclosure__content"><span class="${part} ${modifier ? "text-shimmer" : ""}">Search sessions for release notes</span></span></button></div>`;
     const headline = (modifier: string) =>
@@ -209,14 +209,14 @@ fixture.describe("Control UI shimmer", () => {
           .locator(".chat-tool-disclosure__content > span")
           .evaluateAll((elements) =>
             elements.map((element) => [
-              getComputedStyle(element).animationName.includes("text-shimmer"),
-              getComputedStyle(element).webkitTextFillColor === "rgba(0, 0, 0, 0)",
+              getComputedStyle(element).webkitTextFillColor ===
+                getComputedStyle(document.body).color,
               element.getBoundingClientRect().width,
               element.getBoundingClientRect().height,
             ]),
           );
       const active = await read();
-      expect(active.map(([shimmer]) => shimmer)).toEqual([
+      expect(active.map(([bright]) => bright)).toEqual([
         true,
         false,
         true,
@@ -226,24 +226,13 @@ fixture.describe("Control UI shimmer", () => {
         true,
         false,
       ]);
-      expect(active.map(([, transparent]) => transparent)).toEqual(
-        active.map(([shimmer]) => shimmer),
-      );
-      const dimensions = active.map((state) => state.slice(2));
+      const dimensions = active.map((state) => state.slice(1));
       expect(dimensions.filter((_, index) => index % 2 === 0)).toEqual(
         dimensions.filter((_, index) => index % 2 === 1),
       );
-      for (const media of [
-        { reducedMotion: "reduce" },
-        { reducedMotion: "no-preference", forcedColors: "active" },
-      ] as const) {
-        await page.emulateMedia(media);
-        const quiet = await read();
-        expect(quiet.some(([shimmer, transparent]) => shimmer || transparent)).toBe(false);
-      }
     });
   });
-  it("aligns intrinsic typing stacks and shimmers only active text, including names", async () => {
+  it("aligns intrinsic typing stacks without moving active text", async () => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       for (const count of [1, 2, 5]) {
         await page.setContent(
@@ -267,7 +256,6 @@ fixture.describe("Control UI shimmer", () => {
               (e) => getComputedStyle(e).animationName,
             ),
             draftAnimation: getComputedStyle(element("#draft")).animationName,
-            nameFill: getComputedStyle(element(".agent-chat__typing-name")).webkitTextFillColor,
             avatarAnimations: element(".agent-chat__typing-person").getAnimations({ subtree: true })
               .length,
           };
@@ -276,9 +264,8 @@ fixture.describe("Control UI shimmer", () => {
           offset: 0,
           gap: 8,
           width: 20 + (count - 1) * 14,
-          animated: ["text-shimmer", "text-shimmer", "text-shimmer"],
+          animated: ["none", "none", "none"],
           draftAnimation: "none",
-          nameFill: "rgba(0, 0, 0, 0)",
           avatarAnimations: 0,
         });
       }
@@ -302,21 +289,7 @@ fixture.describe("Control UI shimmer", () => {
       }
     });
   });
-  it("keeps the gradient on a row whose own styles reset its background", async () => {
-    await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
-      await page.setContent(
-        styleDocument(
-          readStyles("styles/base", "styles/chat/tool-cards"),
-          `<code class="chat-tool-row__cmd text-shimmer"><span>pnpm check</span></code>`,
-        ),
-      );
-      const image = await page
-        .locator(".chat-tool-row__cmd")
-        .evaluate((element) => getComputedStyle(element).backgroundImage);
-      expect(image).toContain("linear-gradient");
-    });
-  });
-  it("runs both sweeps on paint or compositor properties and stops them in forced colors", async () => {
+  it("sweeps only placeholders, on compositor properties, and stops in forced colors", async () => {
     await withBrowserPage(fixture.page({ reducedMotion: "no-preference" }), async (page) => {
       await page.setContent(
         styleDocument(
@@ -351,9 +324,9 @@ fixture.describe("Control UI shimmer", () => {
           };
         });
       expect(await read()).toMatchObject({
-        text: "text-shimmer",
+        text: "none",
         block: "shimmer",
-        textProperties: ["backgroundPositionX", "backgroundPositionY"],
+        textProperties: [],
         blockProperties: ["transform"],
       });
       await page.emulateMedia({ forcedColors: "active" });

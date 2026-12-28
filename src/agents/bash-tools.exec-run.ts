@@ -20,7 +20,10 @@ import { captureExecRequestProcessOwnership } from "../infra/exec-request-contex
 import { resolveExecSafeBinRuntimePolicy } from "../infra/exec-safe-bin-runtime-policy.js";
 import { logInfo } from "../logger.js";
 import { parseAgentSessionKey, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { isSecretEgressProxyActive } from "../secrets/egress-proxy/registry.js";
+import {
+  isSecretEgressProxyActive,
+  secretEgressProxyRestrictsTraffic,
+} from "../secrets/egress-proxy/registry.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
 import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
@@ -86,8 +89,13 @@ import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-ca
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
+import { ToolInputError } from "./tools/common.js";
 import type { AgentToolWithMeta } from "./tools/common.js";
-import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
+import {
+  describeMissingSshAccess,
+  listDeniedSshNodes,
+  resolveAgentSshNodes,
+} from "./tools/ssh-nodes.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -162,7 +170,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     agentId,
     resolveHostForParams: (params) => resolveExecHost(params, defaults),
   });
-  const tool: AgentToolWithMeta<typeof execSchema, ExecToolDetails> = {
+  const tool: AgentToolWithMeta<ReturnType<typeof createExecSchema>, ExecToolDetails> = {
     name: "exec",
     ...shellExecRepeatIdentity(() => tool.parameters),
     label: "exec",
@@ -441,9 +449,21 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const subagentExecution = await resolveSubagentExecution();
         signal?.throwIfAborted();
         const storeBindings = storeEnv.secretEgressBindings ?? [];
+        const skipsSecretEgress =
+          secretEgressEnabled && host === "gateway" && params.secretProxy === false;
+        if (skipsSecretEgress) {
+          if (secretEgressProxyRestrictsTraffic()) {
+            throw new ToolInputError(
+              "exec secretProxy=false is not available: secrets.egressProxy.allowedHosts limits where commands may connect. Run the command without secretProxy.",
+            );
+          }
+          warnings.push(
+            "Secret proxy off for this command: it skips OpenClaw's secret egress proxy and gets no protected stored secrets.",
+          );
+        }
+        const useSecretEgress = secretEgressEnabled && host === "gateway" && !skipsSecretEgress;
         const durable =
-          startsService && host === "gateway" && params.pty !== true && !secretEgressEnabled;
-        const useSecretEgress = secretEgressEnabled && host === "gateway";
+          startsService && host === "gateway" && params.pty !== true && !useSecretEgress;
         const secretEgressBindings = useSecretEgress ? storeBindings : undefined;
         if (useSecretEgress && !defaults?.operationalRunInstance) {
           throw new Error("Secret egress proxy requires an admitted agent run instance");
@@ -526,8 +546,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
               workdir,
               executionContext,
               sshNodes,
+              missingSshAccess: defaults?.participationRoot
+                ? undefined
+                : describeMissingSshAccess(defaults?.config, agentId),
               requestedNode: params.node?.trim(),
               boundNode: defaults?.node?.trim(),
+              deniedSshNodes: listDeniedSshNodes(defaults?.config?.gateway?.nodes?.ssh, sshNodes),
               foregroundWarnings: foregroundFallbackWarning ? [foregroundFallbackWarning] : [],
               processContinuationAvailable: false,
               notifyOnExit,
@@ -827,7 +851,10 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           sandbox ? containerWorkdir : run.session.cwd,
           !sandbox && process.platform === "win32" ? "powershell" : "posix",
         );
-        if (host === "gateway" && sshNodes && Object.keys(sshNodes).length) {
+        const hasSavedSshMachines =
+          !defaults?.participationRoot &&
+          Object.keys(defaults?.config?.gateway?.nodes?.ssh ?? {}).length > 0;
+        if (host === "gateway" && hasSavedSshMachines) {
           toolResult.details.host = host;
           const output = toolResult.content[0];
           if (output?.type === "text") {

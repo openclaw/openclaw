@@ -46,6 +46,7 @@ import type { SilentReplyPromptMode } from "../system-prompt.types.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../tool-fs-policy.js";
 import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
+import { escapeCliFileReferences } from "./session-history.js";
 import { formatTomlConfigOverride } from "./toml-inline.js";
 
 const CLI_IMAGE_SWEEP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -54,6 +55,10 @@ const lastCliImageRootSweepMs = new Map<string, number>();
 
 export function isClaudeCliBackendId(providerId: string): boolean {
   return normalizeOptionalLowercaseString(providerId) === "claude-cli";
+}
+
+export function isBundledClaudeCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return backend.pluginId === "anthropic" && isClaudeCliBackendId(backend.id);
 }
 
 export function resolveCliRunQueueKey(params: {
@@ -421,13 +426,14 @@ export async function prepareCliPromptImagePayload(
     imageTurnKey?: string;
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
+    escapeFileReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
   imagePaths?: string[];
   images?: ImageContent[];
 }> {
-  let prompt = params.prompt;
+  let prompt = params.escapeFileReferences ? escapeCliFileReferences(params.prompt) : params.prompt;
   const hydrated = params.preparedImages ? undefined : await hydrateCliPromptImages(params);
   const resolvedImages = params.preparedImages ?? hydrated?.images ?? [];
   if (hydrated?.failureDescription) {
@@ -525,16 +531,17 @@ export function buildCliArgs(params: {
     }
     args.push(params.backend.resumeAtArg, params.resumeAt);
   }
-  if (params.promptArg !== undefined) {
+  const promptArg = params.promptArg ?? (args.includes("{prompt}") ? "" : undefined);
+  if (promptArg !== undefined) {
     let replacedPromptPlaceholder = false;
     for (let i = 0; i < args.length; i += 1) {
       if (args[i] === "{prompt}") {
-        args[i] = params.promptArg;
+        args[i] = promptArg;
         replacedPromptPlaceholder = true;
       }
     }
     if (!replacedPromptPlaceholder) {
-      args.push(params.promptArg);
+      args.push(promptArg);
     }
   }
   const imageArg = params.backend.imageArg;

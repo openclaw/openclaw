@@ -3,6 +3,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
 import type { GatewayNodesConfig } from "../../../../src/config/types.gateway.ts";
 import { formatHostForUrl } from "../../../../src/infra/net/hostname.ts";
+import { allowsSshMachine } from "../../../../src/shared/ssh-nodes.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -11,7 +13,7 @@ import { LearnMoreLink } from "../../components/solid/settings-ui.tsx";
 import type { RuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
-import { DeviceDisclosure } from "./view-shared.tsx";
+import { DeviceDisclosure, readAllowedSshMachines, resolveConfigAgents } from "./view-shared.tsx";
 
 export type Machine = NonNullable<GatewayNodesConfig["ssh"]>[string] & { name: string };
 export const SSH_HELP = "https://docs.openclaw.ai/nodes/node-exec#ssh-machines";
@@ -188,12 +190,22 @@ export function SshMachineForm(props: {
 }
 
 export function SshNodeEntry(props: {
+  basePath?: string;
   onEdit?: (machine: Machine) => void;
   name: string;
   config?: RuntimeConfigCapability;
   saved: Record<string, unknown> | null;
 }) {
   const entry = createMemo(() => machineIn(props.saved ?? {}, props.name));
+  const needsAccess = createMemo(() => {
+    const agents = resolveConfigAgents(props.saved);
+    const allows = (agent?: Record<string, unknown>) =>
+      allowsSshMachine(readAllowedSshMachines(props.saved, agent), props.name);
+    return (
+      entry() !== undefined &&
+      !(agents.length === 0 ? allows() : agents.some(({ record }) => allows(record)))
+    );
+  });
   const [error, setError] = createSignal("");
   async function remove(machine: Machine, button: HTMLButtonElement) {
     const confirmed = await showConfirmDialog({
@@ -220,13 +232,22 @@ export function SshNodeEntry(props: {
           entry()
             ? `SSH · ${entry()!.user}@${formatHostForUrl(entry()!.host)}${entry()!.port === 22 ? "" : ":" + entry()!.port}`
             : "SSH",
+          ...(needsAccess() ? [t("devices.ssh.noAccess")] : []),
         ]}
       >
         <Show when={entry()}>
           {(item) => (
             <>
               <span class="settings-row__desc">
-                {t("devices.ssh.example", { name: item().name })}
+                <Show
+                  when={needsAccess()}
+                  fallback={t("devices.ssh.example", { name: item().name })}
+                >
+                  {t("devices.ssh.accessHint")}{" "}
+                  <a href={pathForRoute("agents", props.basePath)}>
+                    {t("devices.ssh.accessAction")}
+                  </a>
+                </Show>
               </span>
               <div class="device-entry__actions">
                 <button class="btn" onClick={() => props.onEdit?.(item())}>

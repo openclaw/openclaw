@@ -5,7 +5,7 @@ import type { ExecAsk, ExecSecurity } from "../infra/exec-approvals.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import * as execHostShared from "./bash-tools.exec-host-shared.js";
 import type { ExecMachine } from "./bash-tools.exec-ssh.js";
-import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
+import { describeMissingSshAccess, resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 export type NodeGatewayDispatchAuthority =
   | "current-policy"
@@ -34,7 +34,13 @@ export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
       !resolveSshNodeCommands(config).includes("system.run")
     ) {
       throw execHostShared.execDeniedError(
-        "exec denied: SSH destination or command access changed",
+        [
+          "exec denied: SSH destination or command access changed",
+          describeMissingSshAccess(config, params.request.agentId),
+        ]
+          .filter(Boolean)
+          .join(". "),
+        { deniedReason: "ssh-access-changed" },
       );
     }
   }

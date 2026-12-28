@@ -112,7 +112,8 @@ extension OpenClawChatViewModel {
     /// Keep visible model metadata on the same exact-then-alias read path.
     public func currentSessionEntry() -> OpenClawChatSessionEntry? {
         if let draft = self.newChatDraft, draft.key == self.sessionKey { return draft.entry }
-        let roster = self.indexedSessionRoster()
+        _ = self.openSessionRowRevision
+        let roster = self.indexedSessionRoster(observesRows: false)
         let index = roster.index.exact[self.sessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
         return index.map { roster.rows[$0] }
     }

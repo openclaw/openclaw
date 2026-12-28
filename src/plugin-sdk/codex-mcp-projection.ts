@@ -14,6 +14,7 @@ import type {
 } from "../agents/tools/cron-tool.types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 
+export { resolveHarnessRecordingReader as resolveCodexRecordingReader } from "../agents/harness/host-private-capabilities.js";
 export { pinExecToolTarget, retargetProcessFollowUp };
 export { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 export { resolveBootstrapFilesForPreparation } from "../agents/bootstrap-files.js";

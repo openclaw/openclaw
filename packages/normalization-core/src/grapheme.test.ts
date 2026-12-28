@@ -13,6 +13,21 @@ describe("findGraphemeChunkEnd", () => {
 });
 
 describe("long text work volume", () => {
+  it("skips a single ASCII separator without segmentation", () => {
+    const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    try {
+      expect(skipWhitespaceGraphemes("a b", 1)).toBe(2);
+      expect(skipWhitespaceGraphemes("a\nb", 1, 1)).toBe(2);
+      expect(segment).not.toHaveBeenCalled();
+    } finally {
+      segment.mockRestore();
+    }
+    expect(skipWhitespaceGraphemes("a b", 1, 0)).toBe(1);
+    expect(skipWhitespaceGraphemes("a  b", 1)).toBe(3);
+    expect(skipWhitespaceGraphemes("a\r\nb", 1, 1)).toBe(3);
+    expect(skipWhitespaceGraphemes("a\r\nb", 2)).toBe(2);
+  });
+
   it("segments a bounded window per chunk, not the remaining text", () => {
     const text = `${"a".repeat(3990)} `.repeat(300);
     const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");

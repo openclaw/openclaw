@@ -34,7 +34,8 @@ async function openConnection(scenario: ControlUiMockGatewayScenario) {
   await page.getByRole("button", { name: "Connect a device" }).click();
   const request = await gateway.waitForRequest("device.pair.setupCode");
   expect(request.params).toEqual({ includeQr: false, joinUrl: true });
-  const dialog = page.locator('openclaw-modal-dialog[label="Connect a device"]');
+  const dialog = page.getByRole("dialog", { name: "Connect a device", exact: true });
+  await dialog.waitFor();
   return { page, gateway, dialog };
 }
 

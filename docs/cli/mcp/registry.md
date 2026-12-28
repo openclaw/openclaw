@@ -35,11 +35,21 @@ openclaw mcp probe memory
 | `mcp tools <name> [--include csv] [--exclude csv] [--clear]` | Choose which tools agents can see.                                                               |
 | `mcp login <name>`, `mcp logout <name>`                      | Sign in or out with [OAuth](/cli/mcp/transports#oauth-workflow). Logout keeps the server.        |
 | `mcp reload`                                                 | Reset MCP connections in the current CLI process only. It does not affect the Gateway.           |
-| `mcp unset <name>`                                           | Remove a server.                                                                                 |
+| `mcp unset <name> [--json]`                                  | Remove a server. `--json` prints the removed name and config path.                               |
 
 **While the Gateway runs,** `probe`, `doctor --probe`, and `configure --probe` do not
 work, and `add` needs `--no-probe`. Stop the Gateway to test a server. The other
 commands work.
+
+`mcp unset <name> --json` prints one object on success and exits 0:
+
+```json
+{ "ok": true, "name": "browse", "path": "/home/user/.openclaw/openclaw.json", "removed": true }
+```
+
+If the server is unknown or the config write is rejected, it prints the
+[CLI failure envelope](/cli#json-failures) and exits nonzero. Without `--json`, it
+prints a plain-text confirmation.
 
 #### `add` and `configure` options
 

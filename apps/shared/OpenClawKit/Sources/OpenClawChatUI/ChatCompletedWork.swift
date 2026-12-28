@@ -27,6 +27,27 @@ extension ChatTranscriptRow {
         }
     }
 
+    #if os(iOS)
+    /// Removes progress updates before rows are grouped, so one never bounds or joins the work around it.
+    /// A row the reader still sees stays, and counts as work only while its reasoning is shown.
+    static func hidingProgressUpdates(
+        in rows: [Self],
+        options: OpenClawChatDisplayOptions,
+        activeRunIDs: Set<String> = []) -> [Self]
+    {
+        rows.compactMap { row in
+            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyProgressUpdates
+            else { return row }
+            // A row that ended its run or resumed the turn still bounds the work on each side of it.
+            if !message.endsRunInFailure, !message.resumesProjectedTurn,
+               !options.isMessageVisible(message, activeRunIDs: activeRunIDs) { return nil }
+            message.presentationHidesWork = !options.contains(.reasoning) ||
+                !ChatMessageVisibleText.hasReasoning(in: message)
+            return .message(message)
+        }
+    }
+    #endif
+
     private var startsWorkTurn: Bool {
         if case let .historyDivider(divider) = self, case .projectMove = divider.kind { return true }
         return self.startsTurn
@@ -743,7 +764,10 @@ extension OpenClawChatMessage {
 
     /// A tool call or result, or a reasoning step: what makes a fold worth showing.
     fileprivate var recordsWork: Bool {
-        ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
+        #if os(iOS)
+        if self.presentationHidesWork { return false }
+        #endif
+        return ["tool", "toolresult", "tool_result"].contains(self.role.lowercased()) ||
             self.content.contains(where: \.isWorkContent)
     }
 

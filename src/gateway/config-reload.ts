@@ -1090,6 +1090,7 @@ export function startGatewayConfigReloader(
                   : {}),
                 expectedSourceDigests: params.expectedSourceDigests,
                 reloadGroups: params.reloadGroups,
+                metadata: params.metadata,
               },
               onRuntimeCommitted: () => {
                 committed = true;

@@ -170,16 +170,26 @@ export function matchesSystemPromptModel(
   );
 }
 
-function sameSystemPromptRoute(previous: unknown, current: string): boolean {
+function sameSystemPromptRoute(
+  previous: unknown,
+  current: string,
+  ignoreAudience = false,
+): boolean {
   if (previous === current) {
     return true;
   }
   const before = parseSystemPromptRouteKey(previous);
   const after = before && parseSystemPromptRouteKey(current);
+  const read = (route: SystemPromptRoute, part: SystemPromptRoutePart) =>
+    ignoreAudience && part === "surface"
+      ? String(route.surface).replace(/:shared$/u, "")
+      : route[part];
   return Boolean(
     before &&
     after &&
-    SYSTEM_PROMPT_ROUTE_PARTS.every((part) => part === null || before[part] === after[part]),
+    SYSTEM_PROMPT_ROUTE_PARTS.every(
+      (part) => part === null || read(before, part) === read(after, part),
+    ),
   );
 }
 
@@ -299,6 +309,7 @@ function findSessionToolSurface(params: SavedToolScope) {
           toolPolicy: params.toolPolicy,
           tools: pin.tools,
           unresolvedToolNames: pin.unresolvedToolNames,
+          missingToolIdentities: pin.missingToolIdentities,
           reservedNodeNames: pin.reservedNodeNames,
           publicationListing: pin.publicationListing,
           requesterMcpListingKey: pin.requesterMcpListingKey,
@@ -375,7 +386,7 @@ export function readSessionToolSnapshot(params: ToolScope) {
       modelChanged,
     };
   }
-  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey);
+  const sameRoute = !modelChanged && sameSystemPromptRoute(pin.routeKey, params.routeKey, true);
   const requesterChanged =
     params.requesterMcpListingKey !== undefined &&
     params.requesterMcpListingKey !== pin.requesterMcpListingKey;
@@ -390,12 +401,16 @@ export function readSessionToolSnapshot(params: ToolScope) {
 }
 
 function savedToolBindings(
-  pin: Pick<ToolSurface, "tools" | "unresolvedToolNames" | "reservedNodeNames">,
+  pin: Pick<
+    ToolSurface,
+    "tools" | "unresolvedToolNames" | "reservedNodeNames" | "missingToolIdentities"
+  >,
   sameRoute: boolean,
 ) {
   let bindings: Map<string, string | undefined> | undefined;
   for (const name of pin.unresolvedToolNames ?? []) {
-    (bindings ??= new Map()).set(name, undefined);
+    const identity = sameRoute ? pin.missingToolIdentities?.[name] : undefined;
+    (bindings ??= new Map()).set(name, typeof identity === "string" ? identity : undefined);
   }
   for (const name of pin.reservedNodeNames ?? []) {
     (bindings ??= new Map()).set(name, reservedMcpIdentity);
@@ -606,7 +621,8 @@ export function prepareSessionToolSurface(
       }
       const mcp = getPluginToolMeta(tool)?.mcp;
       const returning = mcp
-        ? params.legacyRefusalAliases?.has(tool.name) ||
+        ? Object.values(known?.missingToolIdentities ?? {}).includes(identity) ||
+          params.legacyRefusalAliases?.has(tool.name) ||
           unverified?.some((name) => {
             const candidate = (attempt: number) =>
               safeToolNameCandidate({
@@ -657,7 +673,7 @@ export function prepareSessionToolSurface(
         if (current) {
           pinned.push({ ...describeSessionToolDefinition(current), name });
           (rebound ??= new Set()).add(current);
-        } else {
+        } else if (snapshot.pin?.missingToolIdentities?.[name] !== identity) {
           pinned.push(unavailable(name, identity));
         }
       }
@@ -729,7 +745,13 @@ export function prepareSessionToolSurface(
     const reservedNodeNames = unresolvedToolNames?.filter(
       (name) => bindings?.get(name) !== undefined && !isUnverifiedMcpName(name),
     );
+    const listed = new Set(pinned.map((tool) => tool.name));
+    const missing = [...unresolved].flatMap((name) => {
+      const id = bindings?.get(name);
+      return id && id !== reservedMcpIdentity && !listed.has(name) ? [[name, id] as const] : [];
+    });
     params.state.pendingToolSurface = {
+      missingToolIdentities: missing.length ? Object.fromEntries(missing) : undefined,
       routeKey: params.routeKey,
       historyId,
       toolPolicy: params.toolPolicy,
@@ -1016,6 +1038,7 @@ export async function persistSessionSystemPrompt(
               toolPolicy: toolSurface.toolPolicy,
               tools: toolSurface.tools,
               unresolvedToolNames: toolSurface.unresolvedToolNames,
+              missingToolIdentities: toolSurface.missingToolIdentities,
               reservedNodeNames: toolSurface.reservedNodeNames,
               publicationListing: toolSurface.publicationListing,
               requesterMcpListingKey: toolSurface.requesterMcpListingKey,

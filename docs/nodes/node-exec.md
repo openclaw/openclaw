@@ -61,7 +61,8 @@ It does not copy your workspace or keep a shell open between calls.
 1. On the computer running OpenClaw, make sure its service account can sign in with an SSH key without a password prompt. Use a real host name or IP address. OpenClaw uses an isolated SSH configuration, so aliases from your personal SSH config do not apply.
 2. Verify the host key with the person who manages the machine. Add the verified key to the service account's `known_hosts`. If a key changes, verify the replacement before updating that file.
 3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `gateway.nodes.ssh`.
-4. Open **Systems → Command center** to see the machine alongside paired devices. SSH connects on demand. It does not report live measurements or host a full OpenClaw worker.
+4. Give agents access. An agent can use the machine only if its [`allowMachines` setting](#allow-agents-to-use-ssh-machines) names it or allows all machines. If **Devices** shows **No agent can use it yet**, open **Settings → Agents**, choose an agent, then open **Tools → SSH machines**.
+5. Open **Systems → Command center** to see the machine alongside paired devices. SSH connects on demand. It does not report live measurements or host a full OpenClaw worker.
 
 In the Control UI, admins can type `/devices` in a new or existing chat and choose a saved SSH machine.
 For example, type `Check disk space on /devices` and choose **Lab**. OpenClaw adds the machine name to your request. The agent chooses the command target. The workspace and the chat's saved settings stay the same.
@@ -70,25 +71,59 @@ To use Lab for the whole chat, send `/exec host=node node=ssh:Lab` on its own. T
 
 SSH supports foreground commands without environment overrides or a terminal. Unknown or unavailable targets never fall back to local execution.
 
-In **Settings → Agents**, choose the agent and open **Tools → SSH machines**. **All saved machines** includes machines you add later. Choose **Selected only** and turn on the machines the agent can use. Leave all switches off to allow none. Command and approval rules still apply.
+### Allow agents to use SSH machines
 
-For example, selecting only `Lab` saves this list in the agent’s existing exec settings:
+Access is required and is off by default. Set `allowMachines` for all agents, for one agent, or both:
+
+| Key                                            | Type       | Default | Applies to                                                      |
+| ---------------------------------------------- | ---------- | ------- | --------------------------------------------------------------- |
+| `tools.exec.allowMachines`                     | `string[]` | unset   | Every agent without its own `allowMachines`                     |
+| `agents.entries.<id>.tools.exec.allowMachines` | `string[]` | unset   | That agent. Replaces the value for all agents, never adds to it |
+
+| Value               | Machines allowed                                                      |
+| ------------------- | --------------------------------------------------------------------- |
+| unset               | For one agent, the value for all agents. When that is unset too, none |
+| `[]`                | None                                                                  |
+| `["Lab", "Office"]` | Only those machines. Names are case-sensitive                         |
+| `["*"]`             | Every saved machine, including ones you save later                    |
+
+This example lets every agent use every saved machine, except `research`, which can use only `Lab`:
 
 ```json5
 {
+  tools: { exec: { allowMachines: ["*"] } },
   agents: {
     entries: {
+      main: {},
       research: { tools: { exec: { allowMachines: ["Lab"] } } },
     },
   },
 }
 ```
 
-Names are case-sensitive. Use `[]` to allow no saved machines. Update the list if you rename a machine. A missing or disallowed name stops the command before a connection opens.
+To set the value for all agents from the CLI:
 
-This list controls only the saved destinations in `exec`. An agent with unrestricted local shell access can still use other programs available to that account.
+```bash
+openclaw config set tools.exec.allowMachines '["*"]' --strict-json
+```
 
-Full access runs SSH commands directly. When approval is required, it applies to one call, and a paired device's saved approvals do not count. If SSH times out, check the remote machine before retrying because the command may still be running.
+If agents that used SSH before an update now report no access to saved SSH machines, neither setting is set. Doctor and updates do not grant access for you. Run the command above to allow every saved machine again, or list the machines each agent needs.
+
+In **Tools → SSH machines**, **Use default** follows the value for all agents, **All saved machines** saves `["*"]`, and **Selected only** saves the machines you turn on. Update lists when you rename a machine. A missing or disallowed name stops the command before a connection opens.
+
+`allowMachines` covers only saved SSH machines in `exec`. It does not restrict [paired nodes](#exec-node-binding). An agent with unrestricted local shell access can still use other programs available to that account.
+
+### Command approval on SSH machines
+
+An allowed machine still follows the agent's [exec mode](/tools/exec):
+
+| Mode                | SSH commands                                                        |
+| ------------------- | ------------------------------------------------------------------- |
+| `deny`, `allowlist` | Blocked. Allowlist entries never match SSH commands                 |
+| `ask`, `auto`       | A person must approve each command. Automatic review does not apply |
+| `full`              | Run directly                                                        |
+
+Stricter exec approval settings on the Gateway still apply. A paired device's saved approvals do not count. If SSH times out, check the remote machine before retrying because the command may still be running.
 
 ## Channel and subagent context
 

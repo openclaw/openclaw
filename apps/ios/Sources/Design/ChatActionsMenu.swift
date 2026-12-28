@@ -98,6 +98,7 @@ struct ChatActionsMenu: View {
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .tint(.primary)
+        .openClawToolbarHitTarget()
         .accessibilityLabel("Chat actions")
         .glassEffect(.regular.interactive(), in: Circle())
         .alert(self.editorTitle, isPresented: self.editorBinding) {

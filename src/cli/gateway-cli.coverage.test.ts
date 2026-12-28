@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Command } from "commander";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEmptyCostUsageTotals } from "../infra/session-cost-usage-totals.js";
@@ -11,6 +11,8 @@ import type { CostUsageSummary } from "../infra/session-cost-usage.js";
 import { resetLogger } from "../logging/logger.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { writeFixtureJsonSync } from "./cli-fixtures.test-support.js";
+import { createStatusWithSecretListener } from "./daemon-cli/status-secret-listener.test-support.js";
+import * as statusGather from "./daemon-cli/status.gather.js";
 import { registerGatewayCli } from "./gateway-cli.js";
 
 type DiscoveredBeacon = Awaited<
@@ -450,6 +452,26 @@ describe("gateway-cli coverage", () => {
     },
   );
 
+  it.each([8, 9, 11])("reports omitted types for a stability summary of %i types", async (size) => {
+    const byType = Object.fromEntries(Array.from({ length: size }, (_, i) => [`event.${i}`, 1]));
+    callGateway.mockResolvedValue({
+      count: size,
+      capacity: 500,
+      dropped: 0,
+      events: [],
+      summary: { byType },
+    });
+    await runGatewayCommand(["stability"]);
+    const types = runtimeLogs.find((line) => line.includes("Types:"));
+    expect(types?.match(/event\.\d+=1/g)).toHaveLength(8);
+    expect(types).not.toContain("event.8=1");
+    if (size > 8) {
+      expect(types).toContain(`+${size - 8} more`);
+    } else {
+      expect(types).not.toContain("more");
+    }
+  });
+
   it("prints the latest stability bundle without calling Gateway", async () => {
     const tempDir = tempDirs.make("openclaw-gateway-cli-bundle-");
     const bundleDir = path.join(tempDir, "logs", "stability");
@@ -557,6 +579,10 @@ describe("gateway-cli coverage", () => {
     "writes %s export with service-owned snapshots (timeout=%i, JSON=%s)",
     async (command, timeoutMs, json) => {
       callGateway.mockResolvedValue({ ok: true, source: "serving-gateway" });
+      const gatherSpy = vi
+        .spyOn(statusGather, "gatherDaemonStatus")
+        .mockResolvedValue(createStatusWithSecretListener());
+      onTestFinished(() => gatherSpy.mockRestore());
       const tempDir = tempDirs.make("openclaw-gateway-cli-support-");
       const outputPath = path.join(tempDir, "diagnostics.zip");
       await withEnvAsync(
@@ -582,6 +608,13 @@ describe("gateway-cli coverage", () => {
         );
       }
       const zip = await JSZip.loadAsync(fs.readFileSync(outputPath));
+      const entries = await Promise.all(
+        Object.values(zip.files)
+          .filter((entry) => !entry.dir)
+          .map((entry) => entry.async("string")),
+      );
+      expect(entries.join("\n")).toContain("server --password ***");
+      expect(entries.join("\n")).not.toMatch(/fixture-(?:head|tail)/u);
       const capabilities = zip.file("runtime/gateway-capabilities.json");
       if (!capabilities) {
         throw new Error("Diagnostics export is missing Gateway capabilities");

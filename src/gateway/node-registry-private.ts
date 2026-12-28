@@ -87,6 +87,7 @@ export type NodeWorkerSupervisorTransport = {
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
   isConnected?(nodeId: string): boolean;
+  isHostingDisabled?(nodeId: string): boolean;
   getIssue?(nodeId: string): NodeRunnerInventoryIssue | undefined;
   getBundleStatus?(nodeId: string): NodeWorkerBundleStatusObservation | undefined;
   acceptBundleStatus?(
@@ -459,6 +460,14 @@ export function registerNodeRegistryPrivateRuntime(
       isConnected: (nodeId) => {
         const node = context.getNode(nodeId);
         return Boolean(node && node.client.invalidated !== true);
+      },
+      isHostingDisabled: (nodeId) => {
+        const node = context.getNode(nodeId);
+        return Boolean(
+          node &&
+          node.client.invalidated !== true &&
+          state.runnerInventoryByConn.get(node.connId)?.workerHost?.enabled === false,
+        );
       },
       getIssue: (nodeId) => {
         const node = context.getNode(nodeId);

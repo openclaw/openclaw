@@ -348,12 +348,22 @@ it.each([
 });
 
 it("emits legacy, full and compact feature catalogs through the hello response", async () => {
-  const sendHello = async (helloFeatureCatalogRevision?: string, caps?: string[]) => {
+  const sendHello = async (
+    helloFeatureCatalogRevision?: string,
+    caps?: string[],
+    browser = false,
+  ) => {
     const base = createFailedHelloContext(async () => {});
     const context = {
       ...base,
       helloFeatureCatalogRevision,
-      connectParams: { ...base.connectParams, caps },
+      connectParams: {
+        ...base.connectParams,
+        caps,
+        ...(browser
+          ? { client: { ...base.connectParams.client, id: "openclaw-control-ui", mode: "webchat" } }
+          : {}),
+      },
       handler: { ...base.handler, gatewayMethods: ["chat.history"], events: ["chat"] },
     };
     const state = {
@@ -381,6 +391,9 @@ it("emits legacy, full and compact feature catalogs through the hello response",
     return payload;
   };
   const legacy = await sendHello();
+  const parts = "session-reply-parts-v1";
+  expect((await sendHello("", [parts])).features.capabilities).not.toContain(parts);
+  expect((await sendHello("", [parts], true)).features.capabilities).toContain(parts);
   const full = await sendHello("");
   const { catalogRevision, ...legacyFeatures } = full.features;
   expect(catalogRevision).toMatch(/^[A-Za-z0-9_-]{43}$/);

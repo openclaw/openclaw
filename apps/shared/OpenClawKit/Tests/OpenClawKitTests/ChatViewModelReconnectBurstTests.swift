@@ -163,6 +163,20 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 }
 
 struct ChatViewModelReconnectBurstTests {
+    @Test @MainActor func `a failed foreground catch-up stays pending until history applies`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.needsForegroundCatchUp = true
+        transport.reset(holdingHistory: false, failingHistory: true)
+        await vm.resumeFromForeground().value
+        #expect(vm.needsForegroundCatchUp)
+
+        transport.reset(holdingHistory: false)
+        await vm.resumeFromForeground().value
+        #expect(!vm.needsForegroundCatchUp)
+    }
+
     @Test @MainActor func `repeated healthy polls do not notify health readers`() async {
         let transport = ReconnectBurstTransport()
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -178,6 +192,19 @@ struct ChatViewModelReconnectBurstTests {
         let didNotify = notified.withLock { $0 }
         #expect(vm.healthOK)
         #expect(!didNotify)
+    }
+
+    @Test @MainActor func `ticks check health only while the chat is unhealthy`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.handleTransportEvent(.health(ok: true))
+        await vm.handleTransportEvent(.tick)?.value
+        #expect(!transport.requests.contains("health"))
+
+        vm.handleTransportEvent(.health(ok: false))
+        await vm.handleTransportEvent(.tick)?.value
+        #expect(transport.requests.contains("health"))
     }
 
     @Test @MainActor func `flapping reconnects recover history before one catalog refresh`() async {

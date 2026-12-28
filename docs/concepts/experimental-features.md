@@ -25,11 +25,11 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 ## Control UI Labs
 
-Open **Settings → Labs** to switch experiments on or off. A change saves to the Gateway config and applies without a restart.
+**Settings → Labs** saves changes to Gateway config without a restart.
 
 Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
-- **Audio recordings** is off by default. Turn it on to [send mic clips](/web/control-ui/chat#send-a-recording) to compatible models. When off, the mic dictates text; you can still upload files and play recordings.
+- **Audio recordings** (off by default) replaces dictation with [mic clips](/web/control-ui/chat#send-a-recording) and lets agents use `read` to send accessible WAV or MP3 recordings by path to the selected audio-capable model. File drops and playback work either way.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
 
 These features have left Labs:
@@ -92,7 +92,7 @@ OpenClaw stores tool IDs, scores, and timestamps in the agent's database, plus r
 
 ## Decision assistance
 
-Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Use the Labs switch or set:
+Decision assistance enables [group participation](/concepts/decision-models#group-participation) and filters optional lookups in the built-in OpenClaw runtime. Use the Labs switch or set:
 
 ```json5
 {
@@ -114,7 +114,7 @@ The explicit `decision_evaluate` tool does not depend on this switch.
 
 ### Conversational tool filtering
 
-Before the primary model request, the filter asks the Decision model whether the latest message needs tools. If it clearly does not, OpenClaw omits optional tools for that turn. It never grants a denied tool or removes a required one, and the next turn starts from the normal tool set.
+When a plugin can look up context before a reply, the Decision model can skip that optional lookup for a message like “Thanks.” The assistant can still call any tool the turn allows. Tool restrictions and approvals still apply.
 
 <Warning>
 **Upgrade behavior:** a saved `decisionAssistance: true` also opts in to automatic Decision features added later. To stop them, turn the switch off or clear the agent’s Decision model.
@@ -130,7 +130,7 @@ Before the primary model request, the filter asks the Decision model whether the
 | That text plus hook text              | 8,000 characters |
 | Time (not configurable)               | 500 ms           |
 
-A timeout, error, uncertain answer, or oversized request keeps the normal tools. The filter can be wrong, so a request that needs an optional tool can occasionally lose it. DEBUG logging shows each decision.
+A timeout, error, uncertain answer, or oversized request leaves optional lookups enabled. DEBUG logging shows each decision.
 
 ## OpenClaw ID remote access
 
@@ -160,7 +160,7 @@ No service URL has a production default yet. The Gateway reports `unconfigured` 
 ### Turn on remote access
 
 1. Open the account menu (your avatar, bottom left).
-   - **v2:** choose **Set up remote access**, then sign in. If setup can't start yet, OpenClaw says why first.
+   - **v2:** choose **Set up remote access**, then sign in. If setup can't start, OpenClaw says why.
    - **v1** (`protocol: "v1"`): choose **Sign in with OpenClaw ID**, then **Turn on remote access**. If setup asks for a **Link code**, get one from **Add a claw** at `https://claws.<loaderDomain>/link`.
 2. Choose a name. The address is `<name>-<account tag>.<loaderDomain>`.
 3. Save the recovery kit (`OCK1-…` on v1, `OCK2-…` on v2) and confirm that you saved it. The kit never leaves the browser.
@@ -172,7 +172,7 @@ Through a personal sign-in, setup also tries to [link OpenClaw ID to your profil
 
 The Gateway log records who ran each step (`openclaw-id: remote access …`).
 
-New setups use v2 unless you [select v1](/gateway/config-gateway#openclaw-id-protocol). V2 setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. Upgrades and resets need a local connection. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
+New setups use v2 unless you [select v1](/gateway/config-gateway#openclaw-id-protocol). V2 setup needs HTTPS or localhost and refuses an OpenClaw ID linked to another profile. [Upgrades](/cli/id#upgrade-remote-access) work the same way. Resets must be local. Without a personal sign-in, [connect over SSH](/gateway/remote#set-up-openclaw-id-over-ssh).
 
 ### Sign in with OpenClaw ID
 
@@ -263,7 +263,7 @@ If you upgrade from 2026.12.1, `openclaw update` or `openclaw doctor --fix` remo
 
 ### Join a v2 claw
 
-1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If you're already signed in, check the account shown before you continue.
+1. Open the invitation link in the browser you want to use and continue with the invited OpenClaw ID. If already signed in, check the account shown first.
 2. Compare both groups of four characters with the owner.
 3. Wait for the owner to check your account and role in **People → Remote access** and approve. An invitation or sign-in alone gives no access.
 
@@ -271,10 +271,12 @@ Under **Your devices**:
 
 - Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
+- [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
-- Removing a device also removes the devices it approved. Removing an owner device, which you must do from a different owner device, also disconnects its linked tool node, but not separately invited nodes.
+- Removing a device also removes the devices it approved and, for an owner device, its linked tool node. Separately invited nodes stay. Remove owner devices from another owner device.
+- [Expiry](/gateway/config-gateway#openclaw-id-protocol) removes only the idle device and its linked tool node. If you no longer trust an expired device, remove any others you don't trust.
 
-Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that depended on your old access does not restart by itself. If the owner invites you again while you are a member, approval adds the new device and applies the new invitation's role.
+Signing out closes the dashboard but keeps the device approved. After a role change, sign in again. After removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation; work that used your old access doesn't resume automatically. If you're invited again while a member, approval adds the new device and applies the new role.
 
 ### Invite someone who already has a profile
 
@@ -298,7 +300,7 @@ If status reports `keys_missing` or `key_mismatch`, for example after a restore 
 
 ### Owner alerts
 
-Owners get an alert for sign-in requests, join requests, recovery-kit uses, and refused keys. It appears in **Notifications**, through Web Push, and as a chat app direct message to the linked owner. You can approve only on an owner device. See [OpenClaw ID owner alerts](/web/notifications#openclaw-id-owner-alerts).
+Owners get an [alert](/web/notifications#openclaw-id-owner-alerts) for sign-in requests, join requests, recovery-kit uses, and refused keys: in **Notifications**, Web Push, and a chat app direct message to the linked owner. You can approve only on an owner device.
 
 ### Membership
 

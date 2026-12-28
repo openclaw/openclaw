@@ -40,7 +40,7 @@ async function eligibleMembers(record: StoredClaw, owner: OpenClawIdAuthority) {
   return members.filter((row) => allowed.has(row.role));
 }
 
-function registeredOwner(record: StoredClaw | undefined) {
+export function registeredOwner(record: StoredClaw | undefined) {
   return record?.binding &&
     record.discovery.published_binding_seq === record.binding.body.binding_seq
     ? record.discovery.owner_account_id

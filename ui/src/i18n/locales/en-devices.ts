@@ -18,7 +18,11 @@ const enDevices = {
       pair: "Pair a device",
       use: "Use SSH",
       description:
-        "Let agents run commands over SSH without installing OpenClaw on the other computer.",
+        "Let agents run commands over SSH without installing OpenClaw on the other computer. After saving, choose which agents can use it.",
+      noAccess: "No agent can use it yet",
+      accessHint:
+        "Agents need permission to use this machine. Choose an agent, then open Tools → SSH machines.",
+      accessAction: "Choose an agent",
       name: "Machine name",
       example: "Try asking “How much disk space is left on {name}?”",
       host: "Host name or IP address",

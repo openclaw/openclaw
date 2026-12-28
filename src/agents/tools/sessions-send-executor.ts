@@ -56,7 +56,10 @@ import {
   resolveSessionToolContext,
   resolveVisibleSessionReference,
 } from "./sessions-helpers.js";
-import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
+import {
+  prepareSessionsSendCommunication,
+  THREAD_TARGET_REFUSAL,
+} from "./sessions-send-communication.js";
 import { dispatchSessionsSendFollowup } from "./sessions-send-followup.js";
 import { sendFailure } from "./sessions-send-helpers.js";
 import {
@@ -387,11 +390,7 @@ export async function executeSessionsSend(
     cfg.tools?.sessions?.allowThreadTargets !== true &&
     resolveSessionThreadInfo(resolvedKey).threadId
   ) {
-    return sendFailure(
-      "error",
-      "sessions_send cannot target a thread session for inter-agent coordination. Use the parent channel session key instead, or enable tools.sessions.allowThreadTargets.",
-      unresolvedDisplayKey,
-    );
+    return sendFailure("error", THREAD_TARGET_REFUSAL, unresolvedDisplayKey, runId);
   }
   const authorizationTargetKey =
     isLiteralUnscopedMainTarget &&

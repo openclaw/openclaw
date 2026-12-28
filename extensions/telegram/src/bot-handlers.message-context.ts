@@ -2,6 +2,7 @@ import type { Message } from "grammy/types";
 import { resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { formatMediaPlaceholderText } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native";
+import { isAbortRequestText } from "openclaw/plugin-sdk/command-primitives-runtime";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -18,6 +19,7 @@ import type {
   TelegramMessageContextOptions,
   TelegramPromptContextEntry,
 } from "./bot-message-context.types.js";
+import { resolveTelegramUpdateReceivedAtSeconds } from "./bot-processing-outcome.js";
 import { projectTelegramCommandText } from "./bot/body-helpers.js";
 import {
   buildSenderName,
@@ -99,6 +101,18 @@ export const latestPromptContextAmbientWatermark = (
   ...watermarks: Array<TelegramAmbientTranscriptWatermark | undefined>
 ): TelegramAmbientTranscriptWatermark | undefined =>
   watermarks.findLast((watermark) => watermark !== undefined);
+
+export function resolveTelegramCallbackMessageStamp(params: {
+  callbackId: string;
+  text: string;
+  update: unknown;
+  botUsername?: string;
+}): { messageId: string; date: number } {
+  const date = resolveTelegramUpdateReceivedAtSeconds(params.update);
+  return isAbortRequestText(params.text, { botUsername: params.botUsername })
+    ? { messageId: `callback:${params.callbackId}`, date: date - 1 }
+    : { messageId: params.callbackId, date };
+}
 
 export function buildSyntheticTextMessage(params: {
   base: Message.ServiceMessage;

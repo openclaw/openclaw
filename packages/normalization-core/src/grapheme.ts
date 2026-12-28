@@ -43,6 +43,17 @@ export function createGraphemeChunkEndFinder(text: string) {
   return graphemeChunkEndFinder(text, true);
 }
 
+function isAsciiGraphemeBoundary(text: string, offset: number): boolean {
+  const before = text.charCodeAt(offset - 1);
+  const after = text.charCodeAt(offset);
+  return (
+    Number.isInteger(offset) &&
+    before <= 0x7f &&
+    after <= 0x7f &&
+    !(before === 0x0d && after === 0x0a)
+  );
+}
+
 function graphemeChunkEndFinder(text: string, reuse: boolean) {
   let lastBoundary: number | undefined = 0;
   let indexed: ReturnType<typeof indexGraphemeBoundaries> | undefined;
@@ -59,14 +70,7 @@ function graphemeChunkEndFinder(text: string, reuse: boolean) {
       return preferred;
     }
 
-    const before = text.charCodeAt(preferred - 1);
-    const after = text.charCodeAt(preferred);
-    if (
-      Number.isInteger(preferred) &&
-      before <= 0x7f &&
-      after <= 0x7f &&
-      !(before === 0x0d && after === 0x0a)
-    ) {
+    if (isAsciiGraphemeBoundary(text, preferred)) {
       lastBoundary = preferred;
       return preferred;
     }
@@ -119,6 +123,14 @@ export function skipWhitespaceGraphemes(
 ): number {
   if (!/\s/u.test(text.charAt(start))) {
     return start;
+  }
+  if (
+    maxGraphemes > 0 &&
+    isAsciiGraphemeBoundary(text, start) &&
+    isAsciiGraphemeBoundary(text, start + 1) &&
+    !/\s/u.test(text.charAt(start + 1))
+  ) {
+    return start + 1;
   }
   const lead = Math.min(start, 2);
   const owner = getGraphemeSegmenter()

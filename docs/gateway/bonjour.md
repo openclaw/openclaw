@@ -59,7 +59,7 @@ In the Tailscale admin console:
 
 ### Gateway listener security
 
-The gateway port (default `18789`) binds to loopback by default. For Tailnet-only access, set `gateway.bind: "tailnet"` in `~/.openclaw/openclaw.json`, restart the gateway, and keep auth enabled.
+On regular hosts, the gateway port (default `18789`) binds to loopback by default. For Tailnet-only access, set `gateway.bind: "tailnet"` in `~/.openclaw/openclaw.json`, restart the gateway, and keep auth enabled.
 
 <a id="what-advertises" />
 <a id="service-types" />

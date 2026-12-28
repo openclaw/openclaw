@@ -87,6 +87,7 @@ export type AuthProbeStatus =
 
 export type AuthProbeReasonCode =
   | "excluded_by_auth_order"
+  | "usage_limit_reached"
   | keyof typeof ELIGIBILITY_PROBE_ERRORS
   | "no_model";
 
@@ -761,10 +762,12 @@ export async function runAuthProbes(
             const buildResult = (
               status: AuthProbeResult["status"],
               error?: string,
+              reasonCode?: AuthProbeReasonCode,
             ): AuthProbeResult =>
               buildProbeResult(target, {
                 status,
                 ...(error ? { error } : {}),
+                ...(reasonCode ? { reasonCode } : {}),
                 ...(latencyMs !== undefined ? { latencyMs } : {}),
               });
             try {
@@ -843,18 +846,23 @@ export async function runAuthProbes(
               return buildResult("ok");
             } catch (err) {
               const described = describeFailoverError(err);
+              let reasonCode: AuthProbeReasonCode | undefined;
               if (
                 described.reason === "rate_limit" &&
                 err instanceof IsolatedCompletionError &&
                 err.cause
               ) {
                 await target.recovery?.recordSharedLimit(err.cause);
+                if (err.cause.errorType === "usage_limit_reached") {
+                  reasonCode = err.cause.errorType;
+                }
               }
               return buildResult(
                 described.reason
                   ? (PROBE_STATUS_BY_FAILOVER_REASON[described.reason] ?? "unknown")
                   : "unknown",
                 redactAuthProbeError(described.message),
+                reasonCode,
               );
             } finally {
               await work.settle(async () => {

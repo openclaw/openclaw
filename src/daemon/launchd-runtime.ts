@@ -44,6 +44,7 @@ import {
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import {
   ServiceInspectionError,
+  ServiceOwnershipRefusalError,
   type ServiceInspectionReason,
 } from "./service-inspection-error.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
@@ -290,6 +291,23 @@ export async function readLoadedLaunchAgentState(
       environment,
     },
   };
+}
+
+export async function assertNotMacAppLoginItem(env: GatewayServiceEnv, preferLoaded = false) {
+  const label = process.platform === "darwin" ? resolveLaunchAgentLabel(env) : "";
+  if (label.toLowerCase() !== "ai.openclaw.mac") {
+    return;
+  }
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const loaded = await probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`, 5_000);
+  const jobs = [
+    await readLaunchAgentProgramArgumentsFromFile(plistPath).catch(ignoreNonCleanupCommandError),
+    "programArguments" in loaded ? loaded : null,
+  ].slice(preferLoaded && "programArguments" in loaded ? 1 : 0);
+  if (jobs.some((job) => job?.programArguments?.at(-1)?.endsWith("/Contents/MacOS/OpenClaw"))) {
+    const message = `The OpenClaw app uses ${plistPath} for Launch at Login, so the "mac" profile cannot use it for a Gateway service. The login item was not changed. Use another profile name.`;
+    throw new ServiceOwnershipRefusalError("launchd-system-owned", message);
+  }
 }
 
 export async function readCorrespondingLaunchAgentCommand(

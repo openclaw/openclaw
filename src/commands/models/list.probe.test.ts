@@ -3,6 +3,7 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { IsolatedCompletionError } from "../../agents/isolated-completion-error.js";
 import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -100,6 +101,19 @@ it("reports failover reasons through probe results", async () => {
     mocks.runner.mockRejectedValueOnce({ name: "FailoverError", reason, message: "probe failed" });
     const report = await probe.runAuthProbes(probeInput({}, { profileIds: ["openai:profile"] }));
     expect(report.results).toMatchObject([{ status: expected, error: "probe failed" }]);
+  }
+});
+
+it("distinguishes plan exhaustion from an ordinary 429", async () => {
+  for (const errorType of ["usage_limit_reached", undefined]) {
+    mocks.runner.mockRejectedValueOnce(
+      new IsolatedCompletionError("output-rejected", "HTTP 429", {
+        cause: { status: 429, errorType },
+      }),
+    );
+    const report = await probe.runAuthProbes(probeInput({}, { profileIds: ["openai:profile"] }));
+    expect(report.results).toMatchObject([{ status: "rate_limit" }]);
+    expect(report.results[0]?.reasonCode).toBe(errorType);
   }
 });
 

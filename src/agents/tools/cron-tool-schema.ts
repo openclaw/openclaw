@@ -498,7 +498,12 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         ...(management || !options?.agentSessionKey?.trim()
           ? { agentId: nullableStringSchema("Agent id, or null to clear it") }
           : {}),
-        description: Type.Optional(Type.String({ description: "Human description" })),
+        description: Type.Optional(
+          Type.String({
+            description:
+              "Why the user wants this and what would make it pointless, or that it is ongoing. Update it when either changes.",
+          }),
+        ),
         deleteAfterRun: Type.Optional(
           Type.Boolean({
             description:
@@ -590,7 +595,15 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
       ...(options?.selfRemoveOnly && options.activeRun
-        ? { checks: Type.Optional(AutomationChecksSchema) }
+        ? {
+            checks: Type.Optional(AutomationChecksSchema),
+            stop: Type.Optional(
+              Type.Boolean({
+                description:
+                  "record_result: turn this repeating automation off after this run because its goal is met or can no longer be met.",
+              }),
+            ),
+          }
         : {}),
       in: Type.Optional(
         Type.String({
@@ -639,7 +652,16 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       "in",
       "runId",
       ...(options.activeRun
-        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary", "checks"]
+        ? [
+            "content",
+            "expectedRevision",
+            "offset",
+            "maxChars",
+            "outcome",
+            "summary",
+            "stop",
+            "checks",
+          ]
         : []),
     ]);
   }

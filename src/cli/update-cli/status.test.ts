@@ -69,11 +69,8 @@ vi.mock("../../gateway/call.js", async (importOriginal) => ({
 vi.mock("../../daemon/service.js", () => ({
   resolveGatewayService: () => ({ readCommand: service.readCommand }),
 }));
-// mock-isolation: The service audit reads host unit files; only its pure report decision stays real.
 vi.mock("../../daemon/service-audit.js", async (importOriginal) => ({
-  reportableDefinitionError: (
-    await importOriginal<typeof import("../../daemon/service-audit.js")>()
-  ).reportableDefinitionError,
+  ...(await importOriginal<typeof import("../../daemon/service-audit.js")>()),
   auditGatewayServiceConfig: service.audit,
 }));
 vi.mock("../../daemon/runtime-paths.js", () => ({
@@ -454,6 +451,36 @@ it.each([
     expectOutput(drift[0]!.message);
   }
 });
+
+it.each([false, true])(
+  "reports the host shutdown limit without service drift (JSON: %s)",
+  async (json) => {
+    const message = "Host shutdown or reboot limits the Gateway drain to 5s.";
+    const unrelated = "Agent exec isolation is unavailable.";
+    service.readCommand.mockResolvedValue({ programArguments: ["/fixture/gateway"] });
+    service.audit.mockResolvedValue({
+      ok: false,
+      issues: [
+        { code: "systemd-exec-delegation", repair: "host", message: unrelated },
+        {
+          code: "systemd-user-manager-stop-timeout",
+          repair: "host",
+          message: `\x1b[31m${message}\x1b[0m`,
+        },
+      ],
+    });
+
+    await updateStatus({ json });
+
+    expect(service.audit).toHaveBeenCalledOnce();
+    if (json) {
+      expect(jsonResult().serviceDefinition).toEqual({ drift: [], warnings: [message] });
+    } else {
+      expect(outputText().split(`Warning: ${message}`)).toHaveLength(2);
+      expect(outputText()).not.toContain(unrelated);
+    }
+  },
+);
 
 it.each(["late failure", "already reported", "not applicable"] as const)(
   "reports refused restart recovery inspection once (%s)",

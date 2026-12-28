@@ -61,19 +61,28 @@ What changes:
 
 To upgrade:
 
-1. On the Gateway computer, open the Control UI in Chrome 160 or later. Allow the
-   sign-in popup.
-2. Choose **Upgrade remote access** in the sidebar or account menu.
+1. Open the Control UI in a [supported browser](/web/control-ui#browser-requirements), on
+   the Gateway computer or as an admin through a
+   [personal sign-in](/concepts/experimental-features#turn-on-remote-access) such as
+   Tailscale. An older browser may finish the upgrade but then can't connect to the claw's
+   address. On another device, including a phone, the page must use HTTPS.
+2. Choose **Upgrade remote access** in the sidebar or account menu. On a phone, open the
+   sidebar first.
 3. Choose the members to invite back, and check their roles.
-4. Sign in with the owner account and save the new recovery kit.
+4. Sign in with the OpenClaw ID that owns the claw, and save the new recovery kit.
 5. Compare the address and kit ID with the downloaded file name. If either differs,
    cancel.
 6. Confirm within two minutes. If the time runs out, choose **Sign in again** and
    keep the kit you saved.
-7. Open the address on each device and sign in. Compare the codes before you approve
+7. If you upgraded through a personal sign-in, choose **Open your address** and connect
+   that browser with the new kit. Approve and invite people there, in **Access**. If that
+   browser can't connect, open the address in a supported browser, sign in, and choose
+   **Use your recovery kit**.
+8. Open the address on each device and sign in. Compare the codes before you approve
    each browser.
-8. Review paused automations before you turn them back on. Assign roles to the
-   remaining members in **Reconnect people**, which stays in the account menu.
+9. Review paused automations before you turn them back on, from the Gateway computer or an
+   approved device. On the Gateway computer, assign roles to the remaining members in
+   **Reconnect people**, which stays in the account menu.
 
 You can cancel until the switch. If you see **Sign in to cancel**, sign in with the
 owner account to discard the old attempt.
@@ -84,6 +93,26 @@ switch, check `openclaw id status`. If the upgrade is offered again, start over.
 
 For a new claw, choose **Set up remote access** instead. If setup stops after you
 confirm, reopen the Control UI and sign in again. Keep the kit you saved.
+
+## Use a recovery kit
+
+On a v2 claw, a recovery kit sets up a browser without waiting for approval.
+
+If a browser loses its saved keys, open the claw's address in it, choose
+**Use your recovery kit**, and sign in:
+
+- The browser keeps its name and its place under **Your devices**.
+- Its old keys, any replies in progress and the subagents they started stop. Its other
+  background work, schedules and saved publishing continue.
+- If you cleared its website data, it's added as a new device instead. Remove the old one.
+  At your device limit, remove it first.
+
+If someone else used your kit, removing the device isn't enough, because the kit still
+works:
+
+- **Members:** replace or clear the kit, then remove the device, or ask the owner to do
+  both.
+- **Owners:** [reset all remote access](#reset-all-remote-access).
 
 ## Reset all remote access
 

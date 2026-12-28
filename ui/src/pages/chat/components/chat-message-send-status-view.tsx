@@ -74,33 +74,28 @@ export function ChatSendStatus(props: {
   );
   const needsReview = () => props.status?.state === "failed" || props.status?.state === "held";
   const reconnecting = () => isChatSendReconnecting(props.status?.state, props.actions.connected);
+  const restoring = () => props.actions.connected === true && props.status?.reconciling;
   const retry = () =>
     needsReview() ? (action()?.onAction ?? props.actions.onRetryQueuedMessage) : undefined;
   const discard = () =>
-    needsReview() || reconnecting() || props.status?.state === "submitting"
+    !restoring() && (needsReview() || reconnecting() || props.status?.state === "submitting")
       ? action()
         ? action()?.onDiscard
         : props.actions.onDiscardQueuedMessage
       : undefined;
   const label = (state: NonNullable<SendStatus>["state"]) => {
-    switch (state) {
-      case "failed":
-        return t("chat.queue.notSent");
-      case "held":
-        return t("chat.queue.states.needsReview");
-      case "waiting-model":
-      case "submitting":
-      case "waiting-idle":
-      case "sending":
-        return t("chat.queue.states.waitingToSend");
-      case "waiting-reconnect":
-        return t(
-          reconnecting()
-            ? "chat.queue.states.waitingForReconnect"
-            : "chat.queue.states.waitingToSend",
-        );
+    if (restoring()) {
+      return t("connection.restoring");
     }
-    return state satisfies never;
+    if (state === "failed") {
+      return t("chat.queue.notSent");
+    }
+    if (state === "held") {
+      return t("chat.queue.states.needsReview");
+    }
+    return t(
+      reconnecting() ? "chat.queue.states.waitingForReconnect" : "chat.queue.states.waitingToSend",
+    );
   };
   return (
     <Show when={(slow() || needsReview() || reconnecting()) && props.status}>

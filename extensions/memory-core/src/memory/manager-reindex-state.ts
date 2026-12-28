@@ -286,7 +286,14 @@ function resolveConfigurationIndexIdentityState(
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta);
   if (contentIdentity.status !== "valid") {
-    return contentIdentity;
+    return contentIdentity.code === "scope" &&
+      meta.scopeHash &&
+      resolveConfigurationIndexIdentityState(
+        { ...params, configuredScopeHash: meta.scopeHash },
+        meta,
+      ).status === "valid"
+      ? { ...contentIdentity, scopeOnly: true }
+      : contentIdentity;
   }
   // A provider can start honoring a previously ignored setting without
   // changing its cache key. The persisted width still describes the old vectors.
@@ -304,6 +311,14 @@ function resolveConfigurationIndexIdentityState(
     return configuredIndexMismatch("vector_dims", "index vector dimensions are missing");
   }
   return { status: "valid" };
+}
+
+export function isScopeOnlyMismatch(identity: MemoryIndexIdentityState): boolean {
+  return (
+    identity.status === "mismatched" &&
+    identity.owner === "configuration" &&
+    identity.scopeOnly === true
+  );
 }
 
 export function canRepairIndexConfiguration(

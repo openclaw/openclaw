@@ -553,6 +553,35 @@ struct RootTabsPresentationTests {
         #expect(RootTabs.sidebarWidth(containerWidth: 402, isDrawerLayout: true) == 340)
     }
 
+    @Test func `drawer beside the vertical bar fills the closed duo`() {
+        #expect(RootTabs.sidebarWidth(containerWidth: 466, isDrawerLayout: true, fillsWindow: true) == 466)
+    }
+
+    @Test(arguments: [
+        (CGFloat(951), false, CGFloat(476)),
+        (951, true, nil),
+        (1366, false, 683),
+        (1366, true, 523),
+    ] as [(CGFloat, Bool, CGFloat?)])
+    func `artifact opens beside the chat when both stay readable`(
+        window: CGFloat,
+        isSidebarPresented: Bool,
+        pane: CGFloat?)
+    {
+        let layout = RootArtifactLayout(
+            containerWidth: window,
+            sidebarWidth: RootTabs.sidebarWidth(containerWidth: window, isDrawerLayout: false),
+            layoutMode: .split)
+        let showsPane = layout.showsPane(isArtifactPresented: true, isSidebarPresented: isSidebarPresented)
+        #expect((showsPane ? layout.paneWidth(isSidebarPresented: isSidebarPresented) : nil) == pane)
+        #expect(!layout.showsPane(isArtifactPresented: false, isSidebarPresented: isSidebarPresented))
+    }
+
+    @Test func `artifact covers a window that shows one screen at a time`() {
+        let layout = RootArtifactLayout(containerWidth: 669, sidebarWidth: 340, layoutMode: .drawer)
+        #expect(!layout.showsPane(isArtifactPresented: true, isSidebarPresented: false))
+    }
+
     @Test func `sidebar session accessibility names pin and unread state`() {
         #expect(RootSidebar.sessionAccessibilityValue(isPinned: false, isUnread: false).isEmpty)
         #expect(RootSidebar.sessionAccessibilityValue(isPinned: true, isUnread: false) == "Pinned")
@@ -840,6 +869,20 @@ struct RootTabsPresentationTests {
         #expect(RootTabs.pinnedSidebarPages(from: "chat,bogus").isEmpty)
         #expect(!RootTabs.pinnedSidebarPages(from: "chat,overview").contains(.chat))
         #expect(!RootTabs.pinnableSidebarPages.contains(.chat))
+    }
+
+    @Test func `side rail shows only the pages that fit below the bar's buttons`() {
+        func pages(menuButtonTop: CGFloat?, bottom: CGFloat = 636) -> [RootTabs.SidebarDestination] {
+            RootSideRail.pages(
+                pinned: [.sessions, .cron, .usage],
+                menuButtonTop: menuButtonTop,
+                bottom: bottom)
+        }
+
+        #expect(pages(menuButtonTop: 179) == [.chat, .sessions, .cron, .usage])
+        #expect(pages(menuButtonTop: 269) == [.chat, .sessions])
+        #expect(pages(menuButtonTop: 179, bottom: 360).isEmpty)
+        #expect(pages(menuButtonTop: nil).isEmpty)
     }
 
     @Test func `drawer content follows reveal and dismiss drag`() {
