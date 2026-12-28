@@ -22,7 +22,6 @@ export class TelegramCallbackProcessingError extends Error {
   }
 }
 
-/** The tap was refused until a Gateway restart, and its sender is being told to tap again. */
 export class TelegramCallbackRestartRequiredError extends Error {
   constructor(cause: unknown) {
     super("Button tap refused until the Gateway restarts", { cause });

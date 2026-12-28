@@ -53,6 +53,7 @@ import type {
   TelegramInboundPipeline,
 } from "./bot-handlers.types.js";
 import {
+  createTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
@@ -241,22 +242,24 @@ export function createTelegramCallbackRouter({
     }
 
     let sendRestartNotice: (() => Promise<unknown>) | undefined;
-    // Only a tap whose sender is told may stop retrying. The send is not awaited: it can
-    // wait for the group budget, and the next tap must not wait with it.
-    const settleFailure = (cause: unknown): unknown => {
+    const settleAfterRestartNotice = (cause: unknown): boolean => {
       if (!isTelegramSessionRestartRequiredError(cause)) {
-        return cause;
+        return false;
       }
-      if (!sendRestartNotice) {
+      const participant = sendRestartNotice
+        ? createTelegramSpooledReplayDeferredParticipant(`restart-notice:${callback.id}`)
+        : null;
+      if (!sendRestartNotice || !participant) {
         logVerbose("telegram: restart notice not sent (sender or forum topic unconfirmed)");
-        return cause;
+        return false;
       }
-      void withTelegramApiErrorLogging({
-        operation: "sendMessage",
-        runtime,
-        fn: sendRestartNotice,
-      }).catch(() => {});
-      return new TelegramCallbackRestartRequiredError(cause);
+      void sendRestartNotice()
+        .then(
+          () => new TelegramCallbackRestartRequiredError(cause),
+          (sendError: unknown) => sendError,
+        )
+        .then((error) => participant.settle({ kind: "failed-retryable", error }));
+      return true;
     };
 
     try {
@@ -408,11 +411,12 @@ export function createTelegramCallbackRouter({
       if (!senderIngress) {
         return;
       }
-      // A failed getChat reads as "not a forum" but leaves no cached flag.
+      const forumFlag =
+        callbackMessage.chat.type === "supergroup" ? getCachedTelegramForumFlag(chatId) : false;
       const topicUnresolved =
-        callbackMessage.chat.type === "supergroup" &&
-        callbackMessage.message_thread_id !== undefined &&
-        getCachedTelegramForumFlag(chatId) === undefined;
+        callbackMessage.message_thread_id === undefined
+          ? callbackMessage.date === 0 && forumFlag !== false
+          : forumFlag === undefined;
       if (!topicUnresolved) {
         sendRestartNotice = () => actions.replyToCallbackChat(RESTART_REQUIRED_TEXT);
       }
@@ -835,13 +839,16 @@ export function createTelegramCallbackRouter({
           return;
         }
         runtime.error?.(danger(`callback handler failed: ${String(err)}`));
-        throw settleFailure(err.cause);
+        if (settleAfterRestartNotice(err.cause)) {
+          return;
+        }
+        throw err.cause;
       }
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
-      if (isTelegramSpooledReplayUpdate(ctx.update)) {
+      if (!settleAfterRestartNotice(err) && isTelegramSpooledReplayUpdate(ctx.update)) {
         recordTelegramMessageProcessingResult({
           kind: "failed-retryable",
-          error: settleFailure(err),
+          error: err,
         });
       }
     }

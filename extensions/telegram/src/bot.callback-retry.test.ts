@@ -139,10 +139,42 @@ it.each([
 });
 
 it.each([
-  { name: "sends the restart notice to the topic that getChat resolves", chatId: -1004201 },
-  { name: "keeps a refused tap for retry when its topic is unknown", chatId: -1004202 },
-])("$name", async ({ chatId }) => {
-  const topicKnown = chatId === -1004201;
+  {
+    name: "fails a refused tap for good once its restart notice reaches the resolved topic",
+    chatId: -1004201,
+    message: { message_thread_id: 42 },
+    sendError: undefined,
+    reason: "session-restart-required",
+    sent: { message_thread_id: 42 },
+  },
+  {
+    name: "keeps a refused tap for retry when Telegram does not accept the notice",
+    chatId: -1004202,
+    message: { message_thread_id: 42 },
+    sendError: new Error("503: Service Unavailable"),
+    reason: undefined,
+    sent: { message_thread_id: 42 },
+  },
+  {
+    name: "fails a refused tap for good when the notice can never be delivered",
+    chatId: -1004203,
+    message: { message_thread_id: 42 },
+    sendError: new Error("403: Forbidden: bot was kicked from the supergroup chat"),
+    reason: "recipient-unreachable",
+    sent: { message_thread_id: 42 },
+  },
+  {
+    name: "keeps a refused tap for retry when the forum lookup fails",
+    chatId: -1004204,
+    message: { message_thread_id: 42 },
+    lookupFails: true,
+  },
+  {
+    name: "keeps a refused tap for retry when an inaccessible forum card has no topic",
+    chatId: -1004205,
+    message: { date: 0 },
+  },
+])("$name", async ({ chatId, message, lookupFails, sendError, reason, sent }) => {
   getLoadConfigMock().mockReturnValue(
     makeTelegramConfig({
       groupPolicy: "open",
@@ -150,10 +182,13 @@ it.each([
       execApprovals: { enabled: true, approvers: ["9"] },
     }),
   );
-  if (topicKnown) {
-    getChatSpy.mockResolvedValue({ id: chatId, type: "supergroup", is_forum: true });
-  } else {
+  if (lookupFails) {
     getChatSpy.mockRejectedValue(new Error("getChat failed"));
+  } else {
+    getChatSpy.mockResolvedValue({ id: chatId, type: "supergroup", is_forum: true });
+  }
+  if (sendError) {
+    sendMessageSpy.mockRejectedValue(sendError);
   }
   const refusal = Object.assign(new Error("Session access facts are unavailable"), {
     name: "SessionSharingAuthorityUnknownError",
@@ -164,22 +199,30 @@ it.each([
     token: "tok",
     botInfo: telegramBotInfoForTest,
   });
-  const failure: unknown = await getOnHandler("callback_query")(
-    createTelegramCallbackContext({
-      id: "restart-required",
-      data: "tga1:e:o:req-1",
-      message: { chat: { id: chatId, type: "supergroup" }, message_thread_id: 42 },
-    }),
-  ).catch((error: unknown) => error);
+  const context = createTelegramCallbackContext({
+    id: "restart-required",
+    data: "tga1:e:o:req-1",
+    message: { chat: { id: chatId, type: "supergroup" }, ...message },
+  });
+  const update = { update_id: 405, callback_query: context.callbackQuery };
+  const failure: unknown = await runWithTelegramSpooledReplayUpdate(update, () =>
+    getOnHandler("callback_query")({ ...context, update }),
+  ).then(
+    async ({ deferredWork }) => {
+      const result = await deferredWork?.task;
+      return result?.kind === "failed-retryable" ? result.error : result;
+    },
+    (error: unknown) => error,
+  );
 
   expect(getChatSpy).toHaveBeenCalledWith(chatId);
+  expect(sendMessageSpy.mock.calls).toEqual(
+    sent ? [[chatId, expect.stringContaining("tap the button again"), sent]] : [],
+  );
   expect(
     resolveTelegramIngressNonRetryableFailure(new TelegramCallbackProcessingError(failure))?.reason,
-  ).toBe(topicKnown ? "session-restart-required" : undefined);
-  expect(sendMessageSpy.mock.calls).toEqual(
-    topicKnown
-      ? [[chatId, expect.stringContaining("tap the button again"), { message_thread_id: 42 }]]
-      : [],
-  );
-  expect(failure === refusal).toBe(!topicKnown);
+  ).toBe(reason);
+  if (reason !== "session-restart-required") {
+    expect(failure).toBe(sendError ?? refusal);
+  }
 });

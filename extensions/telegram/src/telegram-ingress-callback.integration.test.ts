@@ -567,7 +567,7 @@ it.each(["none", "middleware", "handler"] as const)(
   },
 );
 
-it("fails refused approval taps at once and tells a delegated approver to tap again", async () => {
+it("lets the next approval tap run during a restart notice and fails each tap once its notice is delivered", async () => {
   const stateDir = sessionDirs.make();
   const env = captureEnv(["OPENCLAW_STATE_DIR"]);
   process.env.OPENCLAW_STATE_DIR = stateDir;
@@ -582,7 +582,7 @@ it("fails refused approval taps at once and tells a delegated approver to tap ag
   );
   let heldSend: ServerResponse | undefined;
   fixture.handleRequest = (method, _fields, response) => {
-    if (method !== "sendMessage") {
+    if (method !== "sendMessage" || heldSend) {
       return false;
     }
     heldSend = response;
@@ -639,25 +639,37 @@ it("fails refused approval taps at once and tells a delegated approver to tap ag
         },
       });
     }
-    await monitor.waitForIdle();
-    await vi.waitFor(() => expect(heldSend).toBeDefined(), { interval: 10 });
-
+    await vi.waitFor(() => expect(heldSend).toBeDefined(), { timeout: 5_000, interval: 10 });
+    await vi.waitFor(() => expect(resolveApproval).toHaveBeenCalledTimes(2), {
+      timeout: 5_000,
+      interval: 10,
+    });
     expect(resolveApproval.mock.calls.map(([request]) => request.decision)).toEqual([
       "allow-once",
       "deny",
     ]);
     const queue = openTelegramIngressQueue({ stateDir });
+    expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+
+    heldSend?.end(JSON.stringify({ ok: true, result: { message_id: 81 } }));
+    await monitor.waitForIdle();
+    await monitor.waitForDeferredClaims();
     expect(await queue.listPending({ limit: "all" })).toEqual([]);
     expect(await queue.listFailed?.({ limit: "all" })).toMatchObject([
       { reason: "session-restart-required" },
       { reason: "session-restart-required" },
     ]);
-    expect(fixture.requests.find(({ method }) => method === "sendMessage")?.fields).toMatchObject({
+    const notice = {
       chat_id: 111,
       text: expect.stringMatching(/Restart the Gateway, then tap the button again/),
-    });
+    };
+    expect(
+      fixture.requests.filter(({ method }) => method === "sendMessage").map(({ fields }) => fields),
+    ).toMatchObject([notice, notice]);
   } finally {
-    heldSend?.end(JSON.stringify({ ok: true, result: { message_id: 81 } }));
+    if (heldSend && !heldSend.writableEnded) {
+      heldSend.end(JSON.stringify({ ok: true, result: { message_id: 81 } }));
+    }
     await monitor?.stop();
     await Promise.all(menuSyncs);
     menuSyncs.clear();
