@@ -794,6 +794,12 @@ export async function syncWorkspaceSkills(params: {
             ? { runtime: runtimeState(committedGenerations) }
             : {}),
           destinations: Object.fromEntries([
+            // A cancelled copy must retain established ordinary slots for the
+            // next sync. New allocations remain uncommitted until publication.
+            ...[...priorOrdinaryPlans].map((plan) => [
+              plan.identity,
+              path.basename(plan.destinationPath!),
+            ]),
             ...preservedLegacyDestinations,
             ...plans
               .filter((plan) => pendingRuntimePlans.has(plan.identity) && plan.destinationPath)

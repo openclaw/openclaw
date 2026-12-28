@@ -1293,6 +1293,30 @@ it.each([
     expect(settled.find((row) => row.skillName === ordinaryName)!.readPath).toBe(ordinaryPath);
     expect(await fs.readdir(path.dirname(ordinaryPath))).toEqual(["SKILL.md"]);
     expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
+
+    // Once retirement frees the bare name, an interrupted checkpoint must keep
+    // the established ordinary suffix for callers still using its returned path.
+    const dispatch = refresh.syncSkillsFilesystem;
+    const cancelled = new Error("Cancelled after the durable in-progress checkpoint.");
+    const interruption = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation(async (request, ...args) => {
+        const result = await dispatch(request, ...args);
+        if (request.operation === "manifest") {
+          throw cancelled;
+        }
+        return result;
+      });
+    await expect(f.sync(selected)).rejects.toBe(cancelled);
+    interruption.mockRestore();
+    const checkpoint = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(checkpoint.skillsVersion).toBe(-1);
+    expect(checkpoint.sourceVersion).toBe(-1);
+    const resumed = await f.sync(selected);
+    expect(resumed.find((row) => row.skillName === ordinaryName)!.readPath).toBe(ordinaryPath);
+    expect(await fs.readFile(ordinaryPath, "utf8")).toBe(ordinaryDocument);
   },
 );
 
