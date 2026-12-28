@@ -456,6 +456,7 @@ export async function resolveTelegramInboundBody(params: {
     nativeCommandBody,
     executableSource,
     ...(audioTranscribedMediaIndex !== undefined ? { audioTranscribedMediaIndex } : {}),
+    Transcript: preflightTranscript,
     stickerCacheHit,
     locationData: nonTextBody?.kind === "location" ? nonTextBody.location : undefined,
   };

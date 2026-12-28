@@ -279,6 +279,18 @@ it("renders terminal control bytes in journal fallback source metadata inertly",
   expectText(stdout, ["Log source: journal", "Service Unit: openclaw.service", "line"]);
 });
 
+it.each([
+  ["--timeout", "abc", "--json"],
+  ["--follow", "--timeout", ""],
+  ["--follow", "--timeout", "   "],
+  ["--timeout", "0"],
+])("rejects invalid timeouts before reading config or logs (%#)", async (...args) => {
+  await expect(runFailure(args)).rejects.toThrow("Invalid --timeout");
+  expect(readGatewayDispatchConfig).not.toHaveBeenCalled();
+  expect(callGatewayFromCli).not.toHaveBeenCalled();
+  expect(readConfiguredLogTail).not.toHaveBeenCalled();
+});
+
 it("rejects combining --local-time with --utc", async () => {
   const flags = ["--local-time", "--utc"];
   const failure = await runLogsCli(["logs", ...flags]).catch((error: unknown) => error);

@@ -35,7 +35,10 @@ import * as registry from "./template-registry-async.js";
 
 // mock-isolation: real Git, state, leases and scheduling; portable filesystem clone backend.
 vi.mock("./filesystem-backend.js", () => ({ detectWorktreeFilesystemBackend: vi.fn() }));
-const initializeRepository = useManagedWorktreeTestRepository();
+const initializeRepository = useManagedWorktreeTestRepository(async (repo) => {
+  await git(repo, "config", "maintenance.auto", "false");
+  await git(repo, "config", "gc.auto", "0");
+});
 const roots = useWorktreeStateRoots();
 
 async function fixture() {
@@ -45,8 +48,6 @@ async function fixture() {
   await fs.mkdir(path.join(root, "state"), { recursive: true });
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
-  await git(repo, "config", "maintenance.auto", "false");
-  await git(repo, "config", "gc.auto", "0");
   const config: OpenClawConfig = {};
   setRuntimeConfigSnapshot(config, config);
   const backend = createCopyWorktreeBackend();
@@ -418,7 +419,7 @@ async function treeSnapshot(root: string) {
   return entries.toSorted();
 }
 
-it("clones a stale sandbox template into the exact tree of the session commit", async () => {
+async function prewarmedSandboxFixture() {
   const f = await sandboxFixture();
   {
     using _ = await f.send(await f.createSession("a"));
@@ -426,6 +427,11 @@ it("clones a stale sandbox template into the exact tree of the session commit", 
   await f.pass();
   await f.pass();
   const session = await f.createSession("b");
+  return { f, session };
+}
+
+it("clones a stale sandbox template into the exact tree of the session commit", async () => {
+  const { f, session } = await prewarmedSandboxFixture();
   const workspace = session.workspaceDir;
   await fs.writeFile(path.join(workspace, "README.md"), "changed\r\nlines\n");
   await fs.rm(path.join(workspace, ".gitignore"));
@@ -453,13 +459,7 @@ it("clones a stale sandbox template into the exact tree of the session commit", 
 });
 
 it("clones a ready sandbox template when the session changed a dependency input", async () => {
-  const f = await sandboxFixture();
-  {
-    using _ = await f.send(await f.createSession("a"));
-  }
-  await f.pass();
-  await f.pass();
-  const session = await f.createSession("b");
+  const { f, session } = await prewarmedSandboxFixture();
   await fs.mkdir(path.join(session.workspaceDir, "extra"));
   await fs.writeFile(path.join(session.workspaceDir, "extra/package.json"), "{}\n");
   const clone = vi.mocked(f.backend.cloneTemplate);
@@ -477,13 +477,7 @@ it("clones a ready sandbox template when the session changed a dependency input"
 });
 
 it("does not clone a sandbox template across a .gitattributes change", async () => {
-  const f = await sandboxFixture();
-  {
-    using _ = await f.send(await f.createSession("a"));
-  }
-  await f.pass();
-  await f.pass();
-  const session = await f.createSession("b");
+  const { f, session } = await prewarmedSandboxFixture();
   await fs.writeFile(path.join(session.workspaceDir, ".gitattributes"), "*.md text eol=crlf\n");
   await git(session.workspaceDir, "add", ".gitattributes");
   await git(session.workspaceDir, "commit", "-m", "line endings");
@@ -949,6 +943,23 @@ it("keeps the failed discovery deadline when a successful create registers a new
   const f = await fixture();
   await f.create("seed");
   expect(recentWorktreeTemplates(process.env).size).toBe(1);
+  await expectDiscoveryCooldownAfterFailure(f, f.create);
+});
+
+it("keeps the failed discovery deadline for a source template restored after restart", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("previous");
+  const recipes = recentWorktreeTemplates(process.env);
+  expect(recipes.size).toBe(1);
+  recipes.clear();
+
+  await expectDiscoveryCooldownAfterFailure(f, f.createSession);
+});
+
+async function expectDiscoveryCooldownAfterFailure(
+  f: Awaited<ReturnType<typeof fixture>>,
+  create: (name: string) => Promise<unknown>,
+) {
   f.tick(31_000);
   const retryAt = Date.now() + 120_000;
   const origin = path.join(f.root, "remote.git");
@@ -961,7 +972,7 @@ it("keeps the failed discovery deadline when a successful create registers a new
     await fs.rename(offline, origin);
   }
 
-  await f.create("resumed");
+  await create("resumed");
   expect(recentWorktreeTemplates(process.env).size).toBe(1);
   const tip = await f.advance("after recovery\n");
   const observed: string[] = [];
@@ -976,7 +987,7 @@ it("keeps the failed discovery deadline when a successful create registers a new
   f.tick(1);
   await f.pass();
   expect(observed).toEqual([tip]);
-});
+}
 
 it("bounds discovery to recent successful creates, idle admission and a repository cooldown", async () => {
   const f = await fixture();

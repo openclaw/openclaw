@@ -1,10 +1,11 @@
+import { readProcessClockNs } from "./process-clock.js";
 import {
   SOURCE_FENCE_ACCEPTED,
   SOURCE_FENCE_READY,
   type SqliteSourceFenceGrant,
   type SqliteSourceFenceIdentity,
 } from "./sqlite-source-fence-contract.js";
-import { readSqliteWorkerMonotonicNs, SqliteWorkerError } from "./sqlite-worker-contract.js";
+import { SqliteWorkerError } from "./sqlite-worker-contract.js";
 import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerAdmissionFactory,
@@ -58,7 +59,7 @@ export function createSqliteSourceFenceAdmission(options: {
       }
       if (
         Atomics.load(decision, 0) === SOURCE_FENCE_REVOKED ||
-        readSqliteWorkerMonotonicNs() >= options.deadlineNs
+        readProcessClockNs() >= options.deadlineNs
       ) {
         throw new SqliteWorkerError("SQLite source fence authority expired", "closed");
       }
@@ -103,7 +104,7 @@ export function createSqliteSourceFenceAdmission(options: {
         Atomics.store(
           new BigInt64Array(attachment.remainingNs),
           0,
-          options.deadlineNs - readSqliteWorkerMonotonicNs(),
+          options.deadlineNs - readProcessClockNs(),
         );
         if (
           !grant(() => {

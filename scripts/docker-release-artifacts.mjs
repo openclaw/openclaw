@@ -422,6 +422,28 @@ export function sealDockerRelease({
     isDockerReleaseArtifactName(artifactName, context.sourceSha),
     "Invalid Docker preparation artifact name.",
   );
+  requireValue(
+    POSITIVE_INTEGER.test(String(checkRunId)),
+    "Missing Docker seal check-run identity.",
+  );
+  const currentAttemptJobs = jobsForAttempt(
+    context.repository,
+    context.producer.runId,
+    context.producer.runAttempt,
+    readApi,
+  );
+  const sealJobs = currentAttemptJobs.filter(
+    (job) =>
+      job.check_run_url ===
+      `https://api.github.com/repos/${context.repository}/check-runs/${checkRunId}`,
+  );
+  requireValue(
+    sealJobs.length === 1 &&
+      (sealJobs[0].name === SEAL_JOB_NAME || sealJobs[0].name.endsWith(` / ${SEAL_JOB_NAME}`)),
+    "Cannot resolve the exact Docker seal job.",
+  );
+  const sealJob = sealJobs[0];
+  const invocationPrefix = sealJob.name.slice(0, -SEAL_JOB_NAME.length);
   const architectures = ARCHITECTURES.map((architecture) => {
     const metadata = readJson(path.join(metadataDirectory, `${architecture}.json`));
     for (const key of Object.keys(context).filter((contextKey) => contextKey !== "producer")) {
@@ -440,15 +462,19 @@ export function sealDockerRelease({
       `Docker ${architecture} producer mismatch.`,
     );
     requireValue(metadata.architecture === architecture, "Docker architecture metadata mismatch.");
-    const expectedJobName = `Prepare Docker images (${architecture})`;
-    const producerJobs = jobsForAttempt(
-      context.repository,
-      context.producer.runId,
-      metadata.producer.runAttempt,
-      readApi,
-    ).filter(
+    const expectedJobName = `${invocationPrefix}Prepare Docker images (${architecture})`;
+    const attemptJobs =
+      metadata.producer.runAttempt === context.producer.runAttempt
+        ? currentAttemptJobs
+        : jobsForAttempt(
+            context.repository,
+            context.producer.runId,
+            metadata.producer.runAttempt,
+            readApi,
+          );
+    const producerJobs = attemptJobs.filter(
       (job) =>
-        (job.name === expectedJobName || job.name.endsWith(` / ${expectedJobName}`)) &&
+        job.name === expectedJobName &&
         String(job.run_id) === context.producer.runId &&
         String(job.run_attempt) === metadata.producer.runAttempt &&
         job.status === "completed" &&
@@ -478,28 +504,9 @@ export function sealDockerRelease({
       images: metadata.images,
     };
   });
-  requireValue(
-    POSITIVE_INTEGER.test(String(checkRunId)),
-    "Missing Docker seal check-run identity.",
-  );
-  const jobs = jobsForAttempt(
-    context.repository,
-    context.producer.runId,
-    context.producer.runAttempt,
-    readApi,
-  ).filter(
-    (job) =>
-      job.check_run_url ===
-      `https://api.github.com/repos/${context.repository}/check-runs/${checkRunId}`,
-  );
-  requireValue(
-    jobs.length === 1 &&
-      (jobs[0].name === SEAL_JOB_NAME || jobs[0].name.endsWith(` / ${SEAL_JOB_NAME}`)),
-    "Cannot resolve the exact Docker seal job.",
-  );
   const manifest = {
     ...context,
-    producer: { ...context.producer, jobId: String(jobs[0].id), jobName: jobs[0].name },
+    producer: { ...context.producer, jobId: String(sealJob.id), jobName: sealJob.name },
     artifactName,
     architectures,
   };

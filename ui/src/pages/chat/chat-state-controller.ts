@@ -26,6 +26,7 @@ import {
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
+import { goalEditDrafts } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -41,11 +42,6 @@ import {
 } from "./render-lifecycle.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
-
-const goalEditDrafts = new WeakMap<
-  ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
->();
 
 type ChatRenderLifecycleScope = Set<() => void>;
 
@@ -268,7 +264,7 @@ export function createChatState<TState extends ChatPageHost>(
           schedulePendingScroll(false);
         }
       });
-      const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
+      const releaseStateEffects = presentation.subscribeNonText(() => publishStateEffects("run"));
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
         const captions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
@@ -536,9 +532,9 @@ export function createChatState<TState extends ChatPageHost>(
     }
   }
 
-  function publishStateEffects(): void {
+  function publishStateEffects(source: "composer" | "run" = "composer"): void {
     abortStalePrivateDraftReview();
-    composerPersistence.persistChangedState();
+    composerPersistence.persistChangedState(source);
     const draft = composerDraft.read();
     if (
       !publishedDraft ||

@@ -16,6 +16,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   runWorkflowCommand,
   runWorkflowShellScript,
@@ -23,6 +24,7 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
+import { commitFixture } from "./frozen-target-fixture.test-support.js";
 
 const {
   tempDirs,
@@ -84,6 +86,59 @@ it("skips UI inventories while planning a Node-only PR", () => {
   expect(manifest.outputs.run_ui_tests).toBe("false");
   expect(manifest.outputs.run_ui_e2e).toBe("false");
 });
+
+it.each([
+  { eventName: "pull_request", hasTests: false },
+  { eventName: "schedule", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: true },
+  { eventName: "pull_request", hasTests: true },
+] as const)(
+  "plans the target's Python skill suite for $eventName (tests=$hasTests)",
+  ({ eventName, hasTests }) => {
+    const root = tempDirs.make("ci-skill-suite-");
+    const skills = path.join(root, "skills", "remaining");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "helper.py"), "");
+    if (hasTests) {
+      writeFileSync(path.join(skills, "test_helper.py"), "");
+    }
+    const { git, sha } = commitFixture(root);
+    git("sparse-checkout", "set", "--cone", "visible");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "test_untracked.py"), "");
+
+    const preflight = readCiWorkflow().jobs.preflight.steps;
+    const output = path.join(root, "checkout.out");
+    const checkout = runWorkflowShellScript(
+      requiredWorkflowStep(preflight, "Resolve checkout SHA").run,
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      },
+    );
+    expect(checkout.status, checkout.stderr).toBe(0);
+    const fact = readWorkflowOutputs(output);
+    expect(fact).toEqual({ sha, has_skills_python_tests: String(hasTests) });
+    const capability = requiredWorkflowStep(preflight, "Build CI manifest").env
+      .OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS;
+    const result = runBundledManifest({
+      changedPaths: ["skills/ported/SKILL.md"],
+      eventName,
+      scopeEnv: {
+        OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: String(
+          evaluateWorkflow(capability, {
+            steps: { checkout_ref: { outputs: fact } },
+          }),
+        ),
+      },
+    });
+    expect(result.outputs.run_skills_python_job).toBe(String(hasTests));
+    expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(
+      hasTests ? ["skills"] : [],
+    );
+  },
+);
 
 describe("PostgreSQL conformance selection", () => {
   it.each([
@@ -1832,7 +1887,7 @@ describe("ci workflow guards", () => {
                 ciShape: "main",
                 includeAndroid: true,
                 steps: {
-                  checkout_ref: { outputs: { sha } },
+                  checkout_ref: { outputs: { sha, has_skills_python_tests: "false" } },
                   diff_base: { outputs: { sha } },
                   release_correction_base: { outputs: {} },
                   historical_target: { outputs: {} },
@@ -1898,6 +1953,7 @@ describe("ci workflow guards", () => {
       expect(readJsonOutput(qualified.outputs, "checks_node_core_nondist_matrix").include).toEqual([
         expect.objectContaining({ test_runtime_policy: "bun-all" }),
       ]);
+      expect(qualified.outputs.run_skills_python_job).toBe("false");
       expect(qualified.outputs.docs_only).toBe("false");
       expect(qualified.outputs.docs_changed).toBe("true");
     }

@@ -497,7 +497,9 @@ if (command === "seal-vm" || command === "seal-runner") {
       throw new Error("Boat granted less than thirteen hours; runner was not registered.");
     }
   } else {
-    throw new Error("Boat VM identity is unconfirmed; inspect the task lease before retrying.");
+    throw new Error(
+      `Boat VM identity is unconfirmed (warmup=${acquired.error?.code || acquired.signal || acquired.status}, inspect=${inspected.error?.code || inspected.signal || inspected.status}); inspect the task lease before retrying.`,
+    );
   }
   if (acquired.error || acquired.status !== 0) {
     throw new Error("Boat warmup failed after acquiring its VM; cleanup is required.");
@@ -533,8 +535,14 @@ if (command === "seal-vm" || command === "seal-runner") {
     output("runner", runnerReceipt(readFileSync(receiptPath, "utf8")));
   }
   if (result.error || result.status !== 0) {
+    let stage;
+    for (const match of result.stderr?.matchAll(
+      /^actions runner setup stage=(bootstrap|registration-token|release-metadata|archive-download|checksum|extraction|configure|service-start)\r?$/gm,
+    ) ?? []) {
+      stage = match[1];
+    }
     throw new Error(
-      `Boat runner registration failed (${result.error?.code || result.signal || result.status}); cleanup is required.`,
+      `Boat runner registration failed (${result.error?.code || result.signal || result.status})${stage ? ` during ${stage}` : ""}; cleanup is required.`,
     );
   }
   if (!existsSync(receiptPath)) {

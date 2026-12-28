@@ -6,9 +6,7 @@ read_when:
 title: Yuanbao
 ---
 
-Tencent Yuanbao is Tencent's AI assistant platform. The community-maintained `openclaw-plugin-yuanbao` plugin connects Yuanbao bots to OpenClaw over WebSocket for direct messages and group chats.
-
-**Status:** production-ready for bot DMs and group chats. WebSocket is the only supported connection mode. This plugin is maintained by the Tencent Yuanbao team as an external catalog entry, not by core OpenClaw; the config/behavior details below (beyond install and the generic CLI surface) come from the plugin's own docs and are not verified against OpenClaw core source.
+The external `openclaw-plugin-yuanbao` plugin connects bots on Yuanbao, Tencent's AI assistant platform, to OpenClaw for direct messages and group chats. The Tencent Yuanbao team maintains it. The settings below come from the plugin's own documentation and can change with the plugin.
 
 ## Quick start
 
@@ -19,7 +17,7 @@ Requires OpenClaw 2026.4.10 or above. Check with `openclaw --version`; upgrade w
   ```bash
   openclaw channels add --channel yuanbao --token "appKey:appSecret"
   ```
-  `--token` uses colon-separated `appKey:appSecret`. Get these from the Yuanbao app by creating a bot in your application settings.
+  Get the key and secret from the Yuanbao app by creating a bot in your application settings.
   </Step>
 
   <Step title="Verify the channel">
@@ -99,18 +97,6 @@ Restrict DMs to specific users:
 }
 ```
 
-Disable the @mention requirement in groups:
-
-```json5
-{
-  channels: {
-    yuanbao: {
-      requireMention: false,
-    },
-  },
-}
-```
-
 Outbound delivery tuning:
 
 ```json5
@@ -139,7 +125,7 @@ Set `outboundQueueStrategy: "immediate"` to send each chunk without buffering.
 | `/restart` | Restart OpenClaw            |
 | `/compact` | Compact the session context |
 
-Yuanbao supports native slash-command menus; commands sync to the platform automatically when the gateway starts.
+These commands also appear in Yuanbao's command menu after the Gateway starts.
 
 ## Troubleshooting
 
@@ -197,88 +183,6 @@ Yuanbao supports native slash-command menus; commands sync to the platform autom
 
 `defaultAccount` and the other shared account keys follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
-### Message limits
-
-- `maxChars`: single message max character count (default `3000`)
-- `mediaMaxMb`: media upload/download limit (default `20` MB)
-- `overflowPolicy`: behavior when a message exceeds the limit, `"split"` (default) or `"stop"`
-
-### Streaming
-
-Yuanbao supports block-level streaming output; the bot sends text in chunks as it generates.
-
-```json5
-{
-  channels: {
-    yuanbao: {
-      disableBlockStreaming: false, // block streaming enabled (default)
-    },
-  },
-}
-```
-
-Set `disableBlockStreaming: true` to send the complete reply in one message.
-
-### Group chat history context
-
-```json5
-{
-  channels: {
-    yuanbao: {
-      historyLimit: 100, // default: 100, set 0 to disable
-    },
-  },
-}
-```
-
-Controls how many historical messages are included in the AI context for group chats.
-
-### Reply-to mode
-
-```json5
-{
-  channels: {
-    yuanbao: {
-      replyToMode: "first", // "off" | "first" | "all" (default: "first")
-    },
-  },
-}
-```
-
-| Value   | Behavior                                                 |
-| ------- | -------------------------------------------------------- |
-| `off`   | No quote reply                                           |
-| `first` | Quote only the first reply per inbound message (default) |
-| `all`   | Quote every reply                                        |
-
-### Markdown hint injection
-
-By default, the bot injects a system-prompt instruction to prevent the model from wrapping the entire reply in a markdown code block.
-
-```json5
-{
-  channels: {
-    yuanbao: {
-      markdownHintEnabled: true, // default: true
-    },
-  },
-}
-```
-
-### Debug mode
-
-```json5
-{
-  channels: {
-    yuanbao: {
-      debugBotIds: ["bot_user_id_1", "bot_user_id_2"],
-    },
-  },
-}
-```
-
-Enables unsanitized log output for the listed bot IDs.
-
 ### Multi-agent routing
 
 Use `bindings` to route Yuanbao DMs or groups to different agents:
@@ -321,34 +225,41 @@ Use `bindings` to route Yuanbao DMs or groups to different agents:
 - `match.peer.kind`: `"direct"` (DM) or `"group"` (group chat)
 - `match.peer.id`: user ID or group code
 
+<a id="message-limits" />
+<a id="streaming" />
+<a id="group-chat-history-context" />
+<a id="reply-to-mode" />
+<a id="markdown-hint-injection" />
+<a id="debug-mode" />
+
 ## Configuration reference
 
 Full configuration: [Gateway configuration](/gateway/configuration)
 
-| Setting                                    | Description                                       | Default                                |
-| ------------------------------------------ | ------------------------------------------------- | -------------------------------------- |
-| `channels.yuanbao.enabled`                 | Enable/disable the channel                        | `true`                                 |
-| `channels.yuanbao.defaultAccount`          | Default account for outbound routing              | `default`                              |
-| `channels.yuanbao.accounts.<id>.appKey`    | App Key (signing + ticket generation)             | -                                      |
-| `channels.yuanbao.accounts.<id>.appSecret` | App Secret (signing)                              | -                                      |
-| `channels.yuanbao.accounts.<id>.token`     | Pre-signed token (skips automatic ticket signing) | -                                      |
-| `channels.yuanbao.accounts.<id>.name`      | Account display name                              | -                                      |
-| `channels.yuanbao.accounts.<id>.enabled`   | Enable/disable a specific account                 | `true`                                 |
-| `channels.yuanbao.dm.policy`               | DM policy                                         | `open`                                 |
-| `channels.yuanbao.dm.allowFrom`            | DM allowlist (user ID list)                       | -                                      |
-| `channels.yuanbao.requireMention`          | Require @mention in groups                        | `true`                                 |
-| `channels.yuanbao.overflowPolicy`          | Long message handling (`split` or `stop`)         | `split`                                |
-| `channels.yuanbao.replyToMode`             | Group reply-to strategy (`off`, `first`, `all`)   | `first`                                |
-| `channels.yuanbao.outboundQueueStrategy`   | Outbound strategy (`merge-text` or `immediate`)   | `merge-text`                           |
-| `channels.yuanbao.minChars`                | Merge-text: min chars to trigger send             | `2800`                                 |
-| `channels.yuanbao.maxChars`                | Merge-text: max chars per message                 | `3000`                                 |
-| `channels.yuanbao.idleMs`                  | Merge-text: idle timeout before auto-flush (ms)   | `5000`                                 |
-| `channels.yuanbao.mediaMaxMb`              | Media size limit (MB)                             | `20`                                   |
-| `channels.yuanbao.historyLimit`            | Group chat history context entries                | `100`                                  |
-| `channels.yuanbao.disableBlockStreaming`   | Disable block-level streaming output              | `false`                                |
-| `channels.yuanbao.fallbackReply`           | Fallback reply when the model returns no content  | `暂时无法解答，你可以换个问题问问我哦` |
-| `channels.yuanbao.markdownHintEnabled`     | Inject markdown anti-wrapping instructions        | `true`                                 |
-| `channels.yuanbao.debugBotIds`             | Debug allowlist bot IDs (unsanitized logs)        | `[]`                                   |
+| Setting                                    | Description                                                             | Default                                |
+| ------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------- |
+| `channels.yuanbao.enabled`                 | Enable/disable the channel                                              | `true`                                 |
+| `channels.yuanbao.defaultAccount`          | Default account for outbound routing                                    | `default`                              |
+| `channels.yuanbao.accounts.<id>.appKey`    | App Key (signing + ticket generation)                                   | -                                      |
+| `channels.yuanbao.accounts.<id>.appSecret` | App Secret (signing)                                                    | -                                      |
+| `channels.yuanbao.accounts.<id>.token`     | Pre-signed token (skips automatic ticket signing)                       | -                                      |
+| `channels.yuanbao.accounts.<id>.name`      | Account display name                                                    | -                                      |
+| `channels.yuanbao.accounts.<id>.enabled`   | Enable/disable a specific account                                       | `true`                                 |
+| `channels.yuanbao.dm.policy`               | DM policy                                                               | `open`                                 |
+| `channels.yuanbao.dm.allowFrom`            | DM allowlist (user ID list)                                             | -                                      |
+| `channels.yuanbao.requireMention`          | Require @mention in groups                                              | `true`                                 |
+| `channels.yuanbao.overflowPolicy`          | Long message handling (`split` or `stop`)                               | `split`                                |
+| `channels.yuanbao.replyToMode`             | Quote no reply, the first reply, or every reply (`off`, `first`, `all`) | `first`                                |
+| `channels.yuanbao.outboundQueueStrategy`   | Outbound strategy (`merge-text` or `immediate`)                         | `merge-text`                           |
+| `channels.yuanbao.minChars`                | Merge-text: min chars to trigger send                                   | `2800`                                 |
+| `channels.yuanbao.maxChars`                | Merge-text: max chars per message                                       | `3000`                                 |
+| `channels.yuanbao.idleMs`                  | Merge-text: idle timeout before auto-flush (ms)                         | `5000`                                 |
+| `channels.yuanbao.mediaMaxMb`              | Media size limit (MB)                                                   | `20`                                   |
+| `channels.yuanbao.historyLimit`            | Group messages kept as context; `0` disables                            | `100`                                  |
+| `channels.yuanbao.disableBlockStreaming`   | Send the full reply in one message instead of chunks                    | `false`                                |
+| `channels.yuanbao.fallbackReply`           | Fallback reply when the model returns no content                        | `暂时无法解答，你可以换个问题问问我哦` |
+| `channels.yuanbao.markdownHintEnabled`     | Tell the model not to wrap replies in a code block                      | `true`                                 |
+| `channels.yuanbao.debugBotIds`             | Debug allowlist bot IDs (unsanitized logs)                              | `[]`                                   |
 
 ## Supported message types
 

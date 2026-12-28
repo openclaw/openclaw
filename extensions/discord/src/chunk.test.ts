@@ -119,7 +119,6 @@ describe("chunkDiscordText", () => {
     const chunks = split(text, { maxChars: cap, maxLines: 50 });
 
     expect(chunks).toEqual([`\`${"a".repeat(cap - 12)}\``, `\`${family}${"Z".repeat(300)}\``]);
-    expect(chunks[0]).not.toContain("\u200D");
   });
 
   it.each([
@@ -171,6 +170,7 @@ describe("chunkDiscordText", () => {
 
   it.each([
     { text: "`aaaa``b`", maxChars: 6, maxLines: 17 },
+    { text: "``a```abcdefg``", maxChars: 7, maxLines: 17 },
     { text: "`\naaaa\r\nbbbb `", maxChars: 6, maxLines: 17 },
     { text: "```aa`\r\n``b```", maxChars: 9, maxLines: 2 },
   ])("preserves rendered inline content at $maxChars chars and $maxLines lines", (options) => {

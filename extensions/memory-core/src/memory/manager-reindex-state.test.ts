@@ -316,6 +316,13 @@ describe("memory reindex state", () => {
       code,
       owner: "configuration",
     });
+    const mixed = createIdentityParams({
+      ...params,
+      configuredSources: ["memory", "sessions"],
+      configuredScopeHash: "added-folder",
+    });
+    const state = resolveMemoryIndexIdentityState(mixed);
+    expect(canRepairIndexConfiguration(state, mixed.meta)).toBe(false);
   });
 
   it("retains the primary provider identity when its model is empty", () => {
@@ -363,6 +370,7 @@ describe("memory reindex state", () => {
       reason: "index scope changed",
       code: "scope",
       owner: "configuration",
+      scopeOnly: true,
     });
     expect(resolveMemoryIndexIdentityState({ ...params, vectorReady: true })).toEqual({
       status: "mismatched",
@@ -456,7 +464,13 @@ describe("memory reindex state", () => {
         meta: createMeta({ scopeHash: firstScopeHash }),
         configuredScopeHash: secondScopeHash,
       }),
-    ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
+    ).toMatchObject({ status: "mismatched", code: "scope", scopeOnly: true });
+    expect(
+      identity({
+        meta: createMeta({ scopeHash: firstScopeHash, chunkTokens: 1 }),
+        configuredScopeHash: secondScopeHash,
+      }),
+    ).not.toHaveProperty("scopeOnly");
   });
 
   it("keeps the default scope and invalidates it only for opted-in exclusions", () => {
@@ -528,8 +542,9 @@ describe("memory reindex state", () => {
     );
   });
 
-  it("marks identity dirty when configured sources add sessions", () => {
-    expect(identity({ configuredSources: ["memory", "sessions"] })).toMatchObject({
+  it("can add sessions to notes but cannot reuse notes for a sessions-only index", () => {
+    expect(identity({ configuredSources: ["memory", "sessions"] })).toEqual({ status: "valid" });
+    expect(identity({ configuredSources: ["sessions"] })).toMatchObject({
       status: "mismatched",
       code: "sources",
       owner: "configuration",

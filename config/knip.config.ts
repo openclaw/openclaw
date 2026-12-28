@@ -40,6 +40,7 @@ const repositoryScriptEntries = [
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
+  "scripts/ci-xcodebuild.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -115,6 +116,7 @@ const repositoryScriptEntries = [
   "scripts/generate-control-ui-validators.mts!",
   // providers:names:gen/check project manifest provider names for server and clients.
   "scripts/generate-provider-display-names.mts!",
+  "scripts/generate-provider-service-failures.mts!",
   // Immutable activation and release deployment launch this packaged entry by path.
   "gateway-prewarm.mjs!",
   "apps/linux/scripts/test-runtime-boundary.mjs!",
@@ -133,6 +135,8 @@ const repositoryScriptEntries = [
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
+  // PR CI Sweeper runs this report from a one-file sparse checkout.
+  "scripts/ci-failure-clusters.mjs!",
   "scripts/ci-test-observations.mjs!",
   "scripts/ci-adaptive-select.mjs!",
   "scripts/ci-adaptive-evaluate.mjs!",
@@ -166,6 +170,7 @@ const repositoryScriptEntries = [
   ".github/workflows/openclaw-release-publish.yml!",
   // Release validation imports shared policy from its trusted workflow checkout.
   ".github/workflows/full-release-validation.yml!",
+  ".github/actions/prepare-testbox-shell/preserve-command-cwd.mjs!",
   // setup-node-env invokes this helper from composite-action YAML.
   ".github/actions/setup-node-env/dependency-fingerprint.mjs!",
   ".github/actions/setup-node-env/seed-bun-from-image.mjs!",
@@ -377,6 +382,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/run-with-pty.mjs!",
   "scripts/e2e/lib/sandbox-browser-sidecar/scenario.mjs!",
   "scripts/e2e/lib/session-cold-storage/client.mjs!",
+  // GNU tar launches this gzip filter by filename from the update fixture directory.
+  "scripts/e2e/lib/update-fixture-gzip.mjs!",
   // abandoned-update.sh invokes the upgrade ledger assertions through Node.
   "scripts/e2e/lib/upgrade-survivor/abandoned-update.mjs!",
   // backup-rollback.sh invokes capture and verification through this CLI.
@@ -869,6 +876,7 @@ const rootEntries = [
   // Native applications load these JavaScript assets directly rather than through Node imports.
   "apps/android/app/src/main/assets/katex/katex.min.js!",
   "apps/android/app/src/main/assets/katex/renderer.js!",
+  "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
   "apps/linux/ui/main.js!",
@@ -1586,10 +1594,7 @@ const config = {
       "test/fixtures/codex-app-server.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/azure-speech`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace([
-      // Invoked by the plugin's release packaging hook.
-      "scripts/package-cleaners.mjs!",
-    ]),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/beam`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/browser`]: bundledPluginWorkspace([
       // Core and plugin-SDK facades resolve these shipped Browser surfaces by basename.
       "browser-control-auth.ts!",
@@ -1771,6 +1776,7 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/stencil`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),

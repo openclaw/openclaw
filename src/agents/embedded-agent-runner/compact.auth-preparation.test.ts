@@ -25,7 +25,7 @@ const { compactEmbeddedAgentSession, compactEmbeddedAgentSessionDirect } =
   await loadCompactHooksHarness();
 const [
   { upsertSessionEntryCore },
-  { ensureAuthProfileStoreWithoutExternalProfiles },
+  { applyAuthHeaderOverride, ensureAuthProfileStoreWithoutExternalProfiles },
   { AsyncWorkScope },
   { prepareProviderRuntimeAuth },
   { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot },
@@ -124,6 +124,42 @@ it.each(["lookup", "hook", "allowed"] as const)(
     }
   },
 );
+
+it("keeps the configured credential for compaction when a provider only quotes prices", async () => {
+  const baseParams = await prepareCompactionParams();
+  getApiKeyForModelMock.mockResolvedValue({
+    apiKey: "lookup-fixture-key",
+    mode: "api-key",
+    source: "compaction auth fixture",
+  });
+  vi.mocked(prepareProviderRuntimeAuth).mockResolvedValueOnce({
+    apiKey: "lookup-fixture-key",
+    exchanged: false,
+    fallbackPricing: {
+      provider: "openai",
+      modelId: "gpt-primary",
+      baseUrl: "https://provider.example/v1",
+      rates: { input: 1 },
+    },
+  });
+  vi.mocked(applyAuthHeaderOverride).mockClear();
+  const config = {};
+  const result = await runOwnedCompaction(() =>
+    compactEmbeddedAgentSessionDirect({
+      ...baseParams,
+      provider: "openai",
+      model: "gpt-primary",
+      trigger: "budget",
+      config,
+    }),
+  );
+  expect(result.ok).toBe(true);
+  expect(applyAuthHeaderOverride).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    expect.objectContaining({ apiKey: "lookup-fixture-key" }),
+    config,
+  );
+});
 
 it.each([false, true])(
   "retains sandbox placement through queued engine preparation (revoked=%s)",

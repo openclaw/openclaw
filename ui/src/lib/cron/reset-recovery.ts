@@ -30,6 +30,7 @@ type Reauthorization = {
 };
 
 type Recovery = {
+  loaded?: boolean;
   jobs: SuspendedAutomation[];
   busy: boolean;
   error?: "load" | "restore";
@@ -136,6 +137,7 @@ function createRecovery(gateway: ApplicationGateway) {
         publish({
           ...state,
           jobs: reviewed,
+          loaded: true,
           error: state.error === "restore" ? "restore" : undefined,
         });
       }

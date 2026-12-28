@@ -141,6 +141,7 @@ export function registerAgentRunContext(
   }
   existing.completionSource ??= context.completionSource;
   existing.execSourceRunId ??= context.execSourceRunId;
+  existing.resumesRunId ??= context.resumesRunId;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
@@ -157,6 +158,7 @@ export function registerAgentRunContext(
   existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
+    "webchatCompactionNotices",
     "projectSessionActive",
     "projectSessionLifecycle",
     "projectSessionMessages",

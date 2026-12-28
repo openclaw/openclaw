@@ -7,10 +7,8 @@ import {
   type SessionTranscriptTurnPersistOptions,
 } from "../../config/sessions/session-accessor.js";
 import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
-import type { SessionLifecycleRevisionExpectation } from "../../config/sessions/session-transcript-turn-lifecycle.types.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcript-message-equality.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   attachSessionTranscriptRunId,
@@ -59,11 +57,16 @@ function resolveInjectedAssistantContent(params: {
   return [{ type: "text", text: `${labelPrefix}${params.message}` }];
 }
 
-export async function appendInjectedAssistantMessageToTranscript(params: {
+type InjectedTranscriptAppendOptions = Pick<
+  SessionTranscriptTurnPersistOptions,
+  | "assertCurrent"
+  | "config"
+  | "expectedSessionId"
+  | "expectedLifecycleRevision"
+  | "onMessageCommitted"
+> & {
   storePath: string | undefined;
   sessionId: string;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
   sessionKey: string;
   agentId?: string;
   message: string;
@@ -84,10 +87,11 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   humanMentions?: readonly HumanMention[];
   notificationHash?: string;
   literal?: true;
-  assertCurrent?: () => void;
-  config?: OpenClawConfig;
-  onMessageCommitted?: SessionTranscriptTurnPersistOptions["onMessageCommitted"];
-}): Promise<GatewayInjectedTranscriptAppendResult> {
+};
+
+export async function appendInjectedAssistantMessageToTranscript(
+  params: InjectedTranscriptAppendOptions,
+): Promise<GatewayInjectedTranscriptAppendResult> {
   if (!params.sessionKey.trim() || !params.sessionId.trim() || !params.storePath) {
     return { ok: false, error: "transcript identity not resolved" };
   }
@@ -173,14 +177,15 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     sessionKey: params.sessionKey,
     ...(params.agentId ? { agentId: params.agentId } : {}),
   };
+  const { config, expectedLifecycleRevision } = params;
   try {
     if (params.abortMeta?.producerSettled) {
       const result = await appendAbortedSessionTranscriptPartial(scope, {
         runId: params.abortMeta.runId,
         message: messageBody,
-        expectedLifecycleRevision: params.expectedLifecycleRevision,
+        expectedLifecycleRevision,
         now,
-        config: params.config,
+        config,
       });
       if (!result.ok) {
         return { ok: false, error: result.error.code };
@@ -202,7 +207,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
     const turn = await persistSessionTranscriptTurn(scope, {
       ...(params.assertCurrent ? { assertCurrent: params.assertCurrent } : {}),
       expectedSessionId: params.expectedSessionId,
-      expectedLifecycleRevision: params.expectedLifecycleRevision,
+      expectedLifecycleRevision,
       updateMode: "inline",
       onMessageCommitted: commandMessage
         ? (receipt, accept, committed) => {
@@ -221,7 +226,7 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
         : params.onMessageCommitted,
       ...(params.abortMeta ? { runId: params.abortMeta.runId } : {}),
       touchSessionEntry: true,
-      ...(params.config ? { config: params.config } : {}),
+      ...(config ? { config } : {}),
       messages: [
         {
           ...(params.notificationHash || commandMessage

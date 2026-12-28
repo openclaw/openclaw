@@ -63,7 +63,7 @@ export type MemorySearchWorkerInput =
       | { kind: "keyword"; query: MemoryKeywordWorkerQuery; includeIndexState?: boolean }
       | { kind: "vector"; query: MemoryVectorWorkerQuery }
       | { kind: "indexed-quotations"; candidates: readonly QuotationCandidate[] }
-      | { kind: "index-state" }
+      | { kind: "index-state"; checkTriggers?: boolean }
       | { kind: "admission" }
       | { kind: "status"; query: MemoryStatusQuery }
       | { kind: "vector-load"; extensionPath?: string }
@@ -86,7 +86,10 @@ export type MemorySearchWorkerOutput =
   | MemoryOriginReadOutput
   | { kind: "prewarm" }
   | { kind: "presence"; present: boolean }
-  | { kind: "index-state"; state: ReturnType<typeof readMemoryRetrievalIndexState> }
+  | {
+      kind: "index-state";
+      state: ReturnType<typeof readMemoryRetrievalIndexState> & { hasTriggers?: boolean };
+    }
   | { kind: "admission"; admission: MemoryDatabaseAdmission }
   | { kind: "status"; snapshot: ReturnType<typeof collectMemoryStatusSnapshot> }
   | { kind: "vector-load"; result: Awaited<ReturnType<typeof loadSqliteVecExtension>> }
@@ -270,7 +273,23 @@ serveWorkerTasks(async (input): Promise<MemorySearchWorkerOutput> => {
       };
     }
     if (request.kind === "index-state") {
-      return { kind: "index-state", state: readMemoryRetrievalIndexState(db) };
+      const state = readMemoryRetrievalIndexState(db);
+      if (request.checkTriggers && state.hasIndexedChunks) {
+        const metadata = getNodeSqliteKysely<{
+          memory_index_chunk_recall_metadata: { triggers: string | null };
+        }>(db);
+        const hasTriggers =
+          executeSqliteQuerySync(
+            db,
+            metadata
+              .selectFrom("memory_index_chunk_recall_metadata")
+              .select("triggers")
+              .where("triggers", "is not", null)
+              .limit(1),
+          ).rows.length > 0;
+        return { kind: "index-state", state: { ...state, hasTriggers } };
+      }
+      return { kind: "index-state", state };
     }
     if (request.kind === "curated") {
       const provenanceRepairPending =

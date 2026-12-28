@@ -21,6 +21,7 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { sessionMutationForbiddenError } from "../session-mutation-authorization-error.js";
 import { sessionsFilesHandlers } from "./sessions-files.js";
 import {
+  allowFileNameSearchToFinish,
   assistantToolCall,
   TEXT_PREVIEW_FIXTURES,
   useSqliteSession,
@@ -144,7 +145,7 @@ describe("sessions.files RPC handlers", () => {
     writeWorkspace("src/unique.txt", "visible");
     writeWorkspace("src/original.txt", "linked");
     fs.linkSync(workspacePath("src/original.txt"), workspacePath("ui/hardlink.txt"));
-    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    using _ = allowFileNameSearchToFinish();
     const paths = [
       "unique.txt",
       "missing.txt",
@@ -293,7 +294,7 @@ describe("sessions.files RPC handlers", () => {
   });
 
   it("stops the bare-name search when authority changes after the first directory read", async () => {
-    await filesystemWorker.resolveFilesystemPathPair([workspaceRoot, workspaceRoot]);
+    using _ = allowFileNameSearchToFinish();
     const run = filesystemWorker.runFsSafeFilesystemTask;
     let directories = 0;
     using worker = vi.spyOn(filesystemWorker, "runFsSafeFilesystemTask");
@@ -559,13 +560,19 @@ describe("sessions.files RPC handlers", () => {
     const [event] = events;
     expect(event?.operation).toBe("sessions.files.list");
     expect(Object.keys(event?.phaseDurationsMs ?? {}).toSorted()).toEqual([
+      "detail.touchedFiles",
+      "detail.workspaceAccess",
+      "detail.workspaceList",
       "load",
       "read",
       "root",
       "scopedRead",
       "send",
     ]);
-    const slowest = Object.entries(event!.phaseDurationsMs).toSorted(([, a], [, b]) => b - a)[0];
+    expect(event!.phaseDurationsMs["detail.workspaceList"]).toBeGreaterThanOrEqual(50);
+    const slowest = Object.entries(event!.phaseDurationsMs)
+      .filter(([phase]) => !phase.startsWith("detail."))
+      .toSorted(([, a], [, b]) => b - a)[0];
     expect(slowest?.[0]).toBe("read");
     expect(slowest?.[1]).toBeGreaterThanOrEqual(50);
   });
@@ -1104,11 +1111,7 @@ describe("sessions.files preview formats", () => {
 });
 
 describe("sessions.files touched-file folds", () => {
-  function page(
-    cursor: string,
-    events: ReturnType<typeof visibleMessageEvent>[] = [],
-    hasMore = false,
-  ) {
+  function page(cursor: string, events: ReturnType<typeof visibleMessageEvent>[], hasMore = false) {
     return { kind: "page", cursor, events, hasMore, serializedBytes: 100 };
   }
   const listTouched = () => files.ok("list");

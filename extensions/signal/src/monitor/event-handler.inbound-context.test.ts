@@ -2,6 +2,7 @@ import { expectChannelInboundContextContract as expectInboundContextContract } f
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelGroupToolsPolicy } from "openclaw/plugin-sdk/channel-policy";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
+import { isControlCommandMessage } from "openclaw/plugin-sdk/command-detection";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
@@ -65,6 +66,11 @@ const {
 const approvalReactionMocks = vi.hoisted(() => ({
   maybeResolveSignalApprovalReaction: vi.fn(async () => false),
 }));
+
+vi.mock("openclaw/plugin-sdk/command-detection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/command-detection")>();
+  return { ...actual, isControlCommandMessage: vi.fn(actual.isControlCommandMessage) };
+});
 
 vi.mock("../send.js", () => ({
   sendMessageSignal: vi.fn(),
@@ -418,6 +424,7 @@ describe("signal createSignalEventHandler inbound context", () => {
     vi.useRealTimers();
     resetSignalReplyAuthorsForTests();
     delete capture.ctx;
+    vi.mocked(isControlCommandMessage).mockClear();
     sendTypingMock.mockReset().mockResolvedValue(true);
     sendReadReceiptMock.mockReset().mockResolvedValue(true);
     sendReactionSignalMock.mockReset().mockResolvedValue({ ok: true });
@@ -428,6 +435,203 @@ describe("signal createSignalEventHandler inbound context", () => {
     logVerboseMock.mockClear();
     shouldLogVerboseMock.mockReset().mockReturnValue(false);
     approvalReactionMocks.maybeResolveSignalApprovalReaction.mockReset().mockResolvedValue(false);
+  });
+
+  it.each([
+    ["BOLD", "**Friday**"],
+    ["ITALIC", "_Friday_"],
+    ["STRIKETHROUGH", "~~Friday~~"],
+    ["MONOSPACE", "`Friday`"],
+    ["SPOILER", "||Friday||"],
+  ])("keeps native %s in agent text while native replies stay plain", async (style, expected) => {
+    const handler = createTestHandler({ cfg: createDirectConfig() });
+    await handler(
+      createSignalReceiveEvent({
+        sourceNumber: "+15550002222",
+        timestamp: 1700000000001,
+        dataMessage: { message: "Friday", textStyles: [{ start: 0, length: 6, style }] },
+      }),
+    );
+    const context = requireCapturedContext();
+    expect(context.BodyForAgent).toBe(expected);
+    expect(context.CommandBody).toBe("Friday");
+    expect(context.RawBody).toBe("Friday");
+    await expect(
+      resolveSignalReplyContextWithPersistence({
+        accountId: "default",
+        to: "+15550002222",
+        replyToId: "1700000000001",
+      }),
+    ).resolves.toEqual({ author: "+15550002222", body: "Friday" });
+  });
+
+  it.each([
+    [
+      "abcd",
+      ["BOLD", "ITALIC", "STRIKETHROUGH", "SPOILER", "MONOSPACE"].map((style) => ({
+        start: 0,
+        length: 4,
+        style,
+      })),
+      "**_~~||`abcd`||~~_**",
+    ],
+    [
+      "abcd",
+      ["MONOSPACE", "SPOILER", "STRIKETHROUGH", "ITALIC", "BOLD"].map((style) => ({
+        start: 0,
+        length: 4,
+        style,
+      })),
+      "**_~~||`abcd`||~~_**",
+    ],
+    ["First\n\nSecond", [{ start: 0, length: 13, style: "BOLD" }], "**First\n\nSecond**"],
+    ["See f(x) now", [{ start: 5, length: 3, style: "BOLD" }], "See f**(x)** now"],
+    [
+      "1. Draft\n5. Send Friday",
+      [{ start: 17, length: 6, style: "BOLD" }],
+      "1. Draft\n5. Send **Friday**",
+    ],
+    [
+      "abcd",
+      [
+        { start: 0, length: 2, style: "BOLD" },
+        { start: 2, length: 2, style: "ITALIC" },
+      ],
+      "**ab**_cd_",
+    ],
+    [
+      "abcd",
+      [
+        { start: 0, length: 4, style: "BOLD" },
+        { start: 1, length: 2, style: "ITALIC" },
+      ],
+      "**a_bc_d**",
+    ],
+    [
+      "abcd",
+      [
+        { start: 0, length: 3, style: "BOLD" },
+        { start: 1, length: 3, style: "ITALIC" },
+      ],
+      "**a_bc**d_",
+    ],
+    ["😀 hi", [{ start: 3, length: 2, style: "SPOILER" }], "😀 ||hi||"],
+    ["  Friday  ", [{ start: 0, length: 10, style: "BOLD" }], "**Friday**"],
+    ["x`y", [{ start: 0, length: 3, style: "MONOSPACE" }], "``x`y``"],
+    ["`x`", [{ start: 0, length: 3, style: "MONOSPACE" }], "`` `x` ``"],
+    ["a\nb", [{ start: 0, length: 3, style: "MONOSPACE" }], "`a\nb`"],
+    ["~Friday~", [{ start: 1, length: 6, style: "STRIKETHROUGH" }], "~~~Friday~~~"],
+    [
+      "Friday",
+      [
+        { start: -1, length: 2, style: "BOLD" },
+        { start: 0, length: 7, style: "BOLD" },
+        { start: 0.5, length: 2, style: "BOLD" },
+        { start: 0, length: 6, style: "UNKNOWN" },
+      ],
+      "Friday",
+    ],
+  ])(
+    "keeps readable style boundaries without rewriting literal text: %s",
+    async (message, textStyles, formatted) => {
+      const handler = createTestHandler();
+      await handler(createSignalReceiveEvent({ dataMessage: { message, textStyles } }));
+      const context = requireCapturedContext();
+      expect(context.BodyForAgent).toBe(formatted);
+      expect(context.RawBody).toBe(message.trim());
+      expect(context.CommandBody).toBe(message.trim());
+      expect(context.BodyForCommands).toBe(message.trim());
+    },
+  );
+
+  it("keeps a styled command authorized and passes only plain text to command detection", async () => {
+    const handler = createTestHandler({ cfg: createDirectConfig() });
+    await handler(
+      createSignalReceiveEvent({
+        dataMessage: { message: "/status", textStyles: [{ start: 0, length: 7, style: "BOLD" }] },
+      }),
+    );
+    const context = requireCapturedContext();
+    expect(context.BodyForAgent).toBe("**/status**");
+    expect(context.RawBody).toBe("/status");
+    expect(context.CommandBody).toBe("/status");
+    expect(context.BodyForCommands).toBe("/status");
+    expect(context.CommandAuthorized).toBe(true);
+    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
+    expect(isControlCommandMessage).toHaveBeenCalledWith("/status", expect.anything());
+    expect(
+      vi.mocked(isControlCommandMessage).mock.calls.every(([text]) => text === "/status"),
+    ).toBe(true);
+    expect(
+      vi.mocked(isControlCommandMessage).mock.results.some((result) => result.value === true),
+    ).toBe(true);
+  });
+
+  it("admits a styled native mention and shifts a style spanning its expansion", async () => {
+    const cfg = createGroupAllowlistConfig({
+      signal: { groups: { "*": { requireMention: true } } },
+    });
+    const handler = createTestHandler({ cfg, accountUuid: "22222222-2222-4222-8222-222222222222" });
+    await handler(
+      createSignalReceiveEvent({
+        dataMessage: {
+          message: "￼ hi",
+          groupInfo: { groupId: "g1", groupName: "Test Group" },
+          mentions: [{ start: 0, length: 1, uuid: "22222222-2222-4222-8222-222222222222" }],
+          textStyles: [
+            { start: 0, length: 4, style: "BOLD" },
+            { start: 0, length: 1, style: "ITALIC" },
+          ],
+        },
+      }),
+    );
+    const plain = "@22222222-2222-4222-8222-222222222222 hi";
+    const context = requireCapturedContext();
+    expect(context.WasMentioned).toBe(true);
+    expect(context.BodyForAgent).toBe("**_@22222222-2222-4222-8222-222222222222_ hi**");
+    expect(context.CommandBody).toBe(plain);
+    expect(context.RawBody).toBe(plain);
+  });
+
+  it("retains native styles in held group history without changing native quote text", async () => {
+    const groupHistories = new Map();
+    const handler = createTestHandler({
+      cfg: {
+        messages: { inbound: { debounceMs: 0 }, groupChat: { mentionPatterns: ["@bot"] } },
+        channels: {
+          signal: {
+            groupPolicy: "open",
+            groupAllowFrom: ["*"],
+            groups: { "*": { requireMention: true } },
+          },
+        },
+      },
+      groupHistories,
+      historyLimit: 5,
+    });
+    await handler(
+      createSignalReceiveEvent({
+        dataMessage: {
+          message: "Friday",
+          groupInfo: { groupId: "g1" },
+          textStyles: [{ start: 0, length: 6, style: "STRIKETHROUGH" }],
+        },
+      }),
+    );
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    expect(groupHistories.get("g1")?.[0]?.body).toBe("~~Friday~~");
+    await receiveGroupMessage(handler, "@bot next", {}, { timestamp: 1700000000001 });
+    expect(requireCapturedContext().InboundHistory).toContainEqual(
+      expect.objectContaining({ body: "~~Friday~~" }),
+    );
+    expect(requireCapturedContext().CommandBody).toBe("@bot next");
+    await expect(
+      resolveSignalReplyContextWithPersistence({
+        accountId: "default",
+        to: "group:g1",
+        replyToId: "1700000000000",
+      }),
+    ).resolves.toEqual({ author: "+15550001111", body: "Friday" });
   });
 
   it("uses editMessage.targetSentTimestamp as the native reply target", async () => {
@@ -857,49 +1061,63 @@ describe("signal createSignalEventHandler inbound context", () => {
     );
   });
 
-  it("checks approval reactions before dropping defaultTo-only senders at the generic access gate", async () => {
-    approvalReactionMocks.maybeResolveSignalApprovalReaction.mockResolvedValueOnce(true);
-    const cfg = {
-      messages: { inbound: { debounceMs: 0 } },
-      channels: {
-        signal: {
-          dmPolicy: "allowlist",
-          allowFrom: [],
-          defaultTo: "+15550001111",
+  it.each(["allowlist", "pairing"] as const)(
+    "checks %s approval reactions during a store-read failure",
+    async (dmPolicy) => {
+      approvalReactionMocks.maybeResolveSignalApprovalReaction.mockResolvedValueOnce(true);
+      const cfg = {
+        messages: { inbound: { debounceMs: 0 } },
+        channels: {
+          signal: {
+            dmPolicy,
+            allowFrom: [],
+            defaultTo: "+15550001111",
+          },
         },
-      },
-    };
-    const handler = createTestHandler({
-      cfg: cfg as OpenClawConfig,
-      dmPolicy: "allowlist",
-      allowFrom: [],
-      reactionMode: "all",
-    });
+      };
+      const runtime = createPluginRuntimeMock();
+      const ingress = runtime.channel.inbound.ingress;
+      const createResolver = ingress.createResolver;
+      vi.spyOn(ingress, "createResolver").mockImplementation((params) =>
+        createResolver({
+          ...params,
+          readStoreAllowFrom: async () => {
+            throw new Error("approval list unavailable");
+          },
+        }),
+      );
+      const handler = createSignalEventHandler(
+        createBaseSignalEventHandlerDeps(
+          { cfg: cfg as OpenClawConfig, dmPolicy, allowFrom: [], reactionMode: "all" },
+          runtime,
+        ),
+      );
 
-    await handler(
-      createSignalReceiveEvent({
-        reactionMessage: {
-          emoji: "👍",
+      await handler(
+        createSignalReceiveEvent({
+          reactionMessage: {
+            emoji: "👍",
+            targetAuthor: "+15550009999",
+            targetSentTimestamp: 1700000000000,
+          },
+        }),
+      );
+
+      expect(approvalReactionMocks.maybeResolveSignalApprovalReaction).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cfg,
+          accountId: "default",
+          conversationKey: "+15550001111",
+          messageId: "1700000000000",
+          reactionKey: "👍",
+          actorId: "+15550001111",
           targetAuthor: "+15550009999",
-          targetSentTimestamp: 1700000000000,
-        },
-      }),
-    );
-
-    expect(approvalReactionMocks.maybeResolveSignalApprovalReaction).toHaveBeenCalledWith(
-      expect.objectContaining({
-        cfg,
-        accountId: "default",
-        conversationKey: "+15550001111",
-        messageId: "1700000000000",
-        reactionKey: "👍",
-        actorId: "+15550001111",
-        targetAuthor: "+15550009999",
-      }),
-    );
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
-    expect(enqueueSystemEventMock).not.toHaveBeenCalled();
-  });
+        }),
+      );
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect(enqueueSystemEventMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["allowlist", "allowlist_quote"] as const)(
     "renders quote-only native mentions subject to %s visibility",

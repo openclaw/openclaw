@@ -5,13 +5,9 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Compilable } from "kysely";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { acquireStateDatabaseSchemaLease } from "../../infra/gateway-state-owner.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, requireNodeSqlite } from "../../infra/node-sqlite.js";
@@ -321,14 +317,7 @@ it("lets foreground writes settle while archive pruning scans physical usage", a
   });
   const work = fixture.prune();
   void work.catch(scanning.reject);
-  await withinTest(
-    awaitGateBeforeSettlement(
-      scanning.promise,
-      work,
-      "Archive pruning did not reach its usage scan",
-    ),
-    signal,
-  );
+  await waitForGate(scanning.promise, work, "Archive pruning did not reach its usage scan", signal);
   const foreground = own(
     replaceSessionEntry(
       { sessionKey: "agent:main:foreground", storePath: fixture.storePath },

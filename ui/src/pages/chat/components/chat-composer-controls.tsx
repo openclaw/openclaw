@@ -28,6 +28,7 @@ const MicrophoneMenu = lazy(() => import("./chat-composer-microphone-menu.tsx"),
 });
 
 const MICROPHONE_HOVER_DELAY_MS = 250;
+const STOP_AFTER_SEND_GUARD_MS = 700;
 const microphoneHoverStyle = {
   "--chat-microphone-reveal-delay": `${MICROPHONE_HOVER_DELAY_MS}ms`,
 };
@@ -104,8 +105,12 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   );
 }
 
-type ComposerVoiceButtonProps = {
+export type ComposerRecordingProps = {
   recordingControls?: ChatAttachmentControlsProps;
+  recording?: { supported: boolean; revision: string };
+};
+
+type ComposerVoiceButtonProps = ComposerRecordingProps & {
   connected: boolean;
   disabled?: boolean;
   readDictation?: () => ComposerDictationOwner;
@@ -122,15 +127,19 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
     const source = props.recordingControls?.uploadConfig;
     return source && projectApplicationConfig(source);
   });
-  const record = () => {
+  const record = createMemo(() => {
     const controls = props.recordingControls;
+    const settings = config()?.read();
     return controls &&
       !controls.imagesOnly &&
       !controls.suggestionComposer &&
-      config()?.read().audioRecordingsEnabled
-      ? controls
+      settings?.audioRecordingsEnabled &&
+      settings.uploadsEnabled &&
+      props.recording?.supported &&
+      props.recording.revision
+      ? { controls, revision: props.recording.revision }
       : undefined;
-  };
+  });
   const label = () =>
     active()
       ? t(
@@ -170,12 +179,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
             !active() &&
             (!props.connected ||
               props.disabled ||
-              Boolean(
-                record() &&
-                (config()?.read().uploadsEnabled === false ||
-                  record()?.disabled ||
-                  record()?.cameraActive === false),
-              ))
+              record()?.controls.disabled ||
+              record()?.controls.cameraActive === false)
           }
           aria-disabled={finalizing() ? "true" : "false"}
           aria-label={label()}
@@ -211,19 +216,6 @@ export function ComposerDictationSendAction(props: {
   };
   return (
     <Show when={props.readDictation().active}>
-      {props.readDictation().connecting ? null : (
-        <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
-          {props.readDictation().recordingAudio
-            ? t(
-                props.readDictation().finalizing
-                  ? "chat.composer.preparingAttachments"
-                  : "chat.composer.recordingAudio",
-              )
-            : props.readDictation().finalizing
-              ? t("chat.composer.dictationFinalizing")
-              : t("chat.composer.dictationListening")}
-        </span>
-      )}
       <openclaw-tooltip prop:content={t("chat.runControls.send")}>
         <button
           class="chat-send-btn chat-send-btn--send chat-send-btn--dictation-commit"
@@ -244,7 +236,9 @@ export function ComposerDictationSendAction(props: {
 }
 
 export function renderChatAbortActionSolid(
-  props: Pick<ChatRunControlsProps, "canStop" | "onAbort">,
+  props: Pick<ChatRunControlsProps, "canStop" | "onAbort"> & {
+    shouldIgnoreClick?: (event: MouseEvent) => boolean;
+  },
 ) {
   const label = () => t("chat.runControls.stop");
   return (
@@ -256,7 +250,11 @@ export function renderChatAbortActionSolid(
           </span>
           <button
             class="chat-send-btn chat-send-btn--stop"
-            onClick={() => props.onAbort?.()}
+            onClick={(event: MouseEvent) => {
+              if (!props.shouldIgnoreClick?.(event)) {
+                props.onAbort?.();
+              }
+            }}
             disabled={!props.onAbort}
             aria-label={label()}
           >
@@ -308,10 +306,14 @@ export function ComposerTalkStartButton(props: { onStart: () => void }) {
 }
 
 export function renderChatPrimaryActionsSolid(
-  props: ChatRunControlsProps & { recordingControls?: ChatAttachmentControlsProps },
+  props: ChatRunControlsProps & ComposerRecordingProps,
 ) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
+  const hasComposedContent = () =>
+    Boolean(props.draft.trim() || props.hasAttachments || props.preparingAttachments);
+  const sending = () =>
+    props.sending &&
+    (Boolean(props.suggestionComposer) || props.recalling || !hasComposedContent());
   const labels = () =>
     props.suggestionComposer
       ? (["chat.sessionSuggestions.suggest", "chat.sessionSuggestions.suggestMessage"] as const)
@@ -329,18 +331,29 @@ export function renderChatPrimaryActionsSolid(
   const voiceErrored = () => props.voiceStatus === "error";
   const cameraLabel = () =>
     t(props.voiceVideoEnabled ? "chat.composer.turnCameraOff" : "chat.composer.turnCameraOn");
+  let pointerSentAt = -Infinity;
+  const noteSendClick = (event: MouseEvent) => {
+    pointerSentAt = event.detail > 0 ? performance.now() : -Infinity;
+  };
+  const ignoreStopAfterPointerSend = (event: MouseEvent) =>
+    event.detail > 0 && performance.now() - pointerSentAt < STOP_AFTER_SEND_GUARD_MS;
+
   const sendDisabledReason = () =>
     props.canSend && canSubmitBeforeChatHistory(props.draft) ? null : props.submitDisabledReason;
-  const sendBusy = () => props.sending || Boolean(sendDisabledReason() && props.submitPending);
+  const sendBusy = () => sending() || Boolean(sendDisabledReason() && props.submitPending);
   const sendStatus = () =>
     sendDisabledReason() ??
-    (props.sending
+    (sending()
       ? t("chat.composer.sendingMessage")
       : hasComposedContent()
         ? null
         : t("chat.composer.emptyHint"));
   const hasSendableContent = () =>
-    hasComposedContent() && props.canSend && !props.sending && !sendDisabledReason();
+    hasComposedContent() &&
+    props.canSend &&
+    !props.recalling &&
+    !sending() &&
+    !sendDisabledReason();
   const showShortcutTooltip = () =>
     !isMobileBrowserPlatform() && !props.preparingAttachments && sendStatus() == null;
   const SendAction = () => (
@@ -379,9 +392,12 @@ export function renderChatPrimaryActionsSolid(
         </span>
       </Show>
       <button
-        class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": props.sending }]}
-        onClick={(event) => props.onSend(event)}
-        disabled={props.recalling || !hasSendableContent()}
+        class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": sending() }]}
+        onClick={(event) => {
+          noteSendClick(event);
+          props.onSend(event);
+        }}
+        disabled={!hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
           sendBusy() || (props.videoPreparationStatus?.busy ?? props.preparingAttachments)
@@ -442,8 +458,8 @@ export function renderChatPrimaryActionsSolid(
         ) : (
           <SendAction />
         )
-      ) : props.canStop && !hasSendableContent() ? (
-        <AbortAction {...props} />
+      ) : props.canStop && !hasComposedContent() ? (
+        <AbortAction {...props} shouldIgnoreClick={ignoreStopAfterPointerSend} />
       ) : showIdleTalk() ? (
         <ComposerTalkStartButton onStart={() => props.onToggleVoice?.()} />
       ) : (
@@ -458,6 +474,7 @@ export function renderChatPrimaryActionsSolid(
           connected={props.connected}
           readDictation={props.readDictation}
           recordingControls={props.recordingControls}
+          recording={props.recording}
           onDirectDictationStart={props.onDirectDictationStart}
           microphonePicker={microphonePicker}
           disabled={props.voiceActive || !props.readDictation}
@@ -495,9 +512,9 @@ export function renderChatPrimaryActionsSolid(
       </Show>
       <Show
         when={
-          props.waitingForState &&
           props.canStop &&
-          hasSendableContent() &&
+          hasComposedContent() &&
+          (props.waitingForState || !hasSendableContent()) &&
           !props.voiceActive &&
           !props.readDictation?.()?.active
         }

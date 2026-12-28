@@ -964,6 +964,7 @@ console.log(JSON.stringify(projectDependencyInputs([
     const { root, files, write, key } = dependencyIdentityFixture();
     const first = key();
     write("src/page.ts", "export const page = 2;");
+    write("packages/example/src-extra/native.ts", "export const native = 2;");
     expect(key()).toBe(first);
     for (const [name, value] of Object.entries(files)) {
       if (name === "src/page.ts") {

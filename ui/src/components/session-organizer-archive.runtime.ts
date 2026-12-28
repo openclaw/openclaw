@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../api/types.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
+import { beginControlUiInteraction } from "../app/interaction-timing.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
@@ -481,6 +482,7 @@ export function archiveConfirmedSessionsWithUndo(
   if (pending.length === 0) {
     return;
   }
+  const archiveTiming = beginControlUiInteraction("session_edit");
   const accepted = pending.map(({ row }) => row);
   const single = accepted.length === 1 && !accepted[0]!.archiveGuard ? accepted[0] : undefined;
   holdArchiveForUndo({
@@ -499,6 +501,7 @@ export function archiveConfirmedSessionsWithUndo(
       }
     },
   });
+  archiveTiming?.finish("ok");
   return "completed";
 }
 

@@ -335,7 +335,11 @@ export function buildBootstrapContextFiles(
   const budget = opts?.profileBudget;
   let remainingProfileChars = budget?.defaults.totalMaxChars ?? 0;
   const result: EmbeddedContextFile[] = [];
-  for (const file of files) {
+  // The shared AGENTS.md gets leftover budget, so it never displaces the agent's own files.
+  const budgetOrder = files.toSorted(
+    (a, b) => Number(a.sharedAgents ?? false) - Number(b.sharedAgents ?? false),
+  );
+  for (const file of budgetOrder) {
     if (remainingTotalChars <= 0) {
       break;
     }
@@ -366,6 +370,7 @@ export function buildBootstrapContextFiles(
         path: pathValue,
         content,
         ...(includePersonalUser && file.personalUser ? { personalUser: file.personalUser } : {}),
+        ...(file.sharedAgents ? { sharedAgents: file.sharedAgents } : {}),
       });
     };
     const fileBudget =

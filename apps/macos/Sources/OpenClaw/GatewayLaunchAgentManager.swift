@@ -35,10 +35,7 @@ enum GatewayLaunchAgentManager {
                   GatewayLaunchAgentManager.bundledRuntimeReplacementError(
                       appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
             else { return false }
-            let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
-            let build = package.deletingLastPathComponent().lastPathComponent
-            let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")
-            guard !build.hasPrefix("."), package.path == releases.appendingPathComponent("\(build)/openclaw").path,
+            guard let package = GatewayLaunchAgentManager.selectedReleasePackage(stateDirectory: stateDirectory),
                   entry == package.appendingPathComponent("openclaw.mjs").path
             else { return false }
 
@@ -596,7 +593,16 @@ enum GatewayLaunchAgentManager {
         return prefix.dropLast() + [slot.path]
     }
 
-    private static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
+    static func selectedReleasePackage(stateDirectory: URL) -> URL? {
+        let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
+        let build = package.deletingLastPathComponent().lastPathComponent
+        let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")
+        guard !build.hasPrefix("."), package.path == releases.appendingPathComponent("\(build)/openclaw").path
+        else { return nil }
+        return package
+    }
+
+    static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
         guard let executable = prefix.first,
               ["node", "bun"].contains(URL(fileURLWithPath: executable).lastPathComponent)
         else { return nil }

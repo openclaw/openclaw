@@ -9,6 +9,7 @@ export const SESSION_SEARCH_SNIPPET_TOKENS = 48;
 export const SESSION_SEARCH_MATCH_MARKERS = { start: "\u0001", end: "A" } as const;
 export const SESSION_SEARCH_SNIPPET_MAX_CHARS = 500;
 export const SESSION_SEARCH_COLD_FILTER_BATCH_SIZE = 1_024;
+export const SESSION_SEARCH_SCAN_WINDOW = 2_000;
 const SEARCH_LIMIT_MAX = 25;
 const SEARCH_QUERY_MAX_CHARS = 4096;
 
@@ -179,4 +180,23 @@ export function compareSessionTranscriptSearchHits(
     left.sessionKey.localeCompare(right.sessionKey) ||
     (left.messageId ?? "").localeCompare(right.messageId ?? "")
   );
+}
+
+export function takeSessionSpreadSearchHits<Hit>(
+  ordered: readonly Hit[],
+  limit: number,
+  sessionOf: (hit: Hit) => unknown,
+): Hit[] {
+  const seen = new Map<unknown, number>();
+  return ordered
+    .map((hit, index) => {
+      const session = sessionOf(hit);
+      const repeat = seen.get(session) ?? 0;
+      seen.set(session, repeat + 1);
+      return { hit, index, repeat };
+    })
+    .toSorted((left, right) => left.repeat - right.repeat || left.index - right.index)
+    .slice(0, limit)
+    .toSorted((left, right) => left.index - right.index)
+    .map(({ hit }) => hit);
 }

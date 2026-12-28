@@ -1,6 +1,14 @@
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import {
+  prioritizeChatReconnect,
+  queueBackgroundRead,
+} from "../../app/connection-bootstrap-reconnect.test-support.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
+import { extractText } from "../../lib/chat/message-extract.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
@@ -8,6 +16,8 @@ import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
+import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
+import { readRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { syncChatSending } from "./chat-send-state.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
@@ -22,6 +32,220 @@ const pending = () =>
 
 const first = "agent:main:main:thread:$Ab";
 const second = "agent:main:main:thread:$ab";
+
+it("holds optional reconnect reads until the recovered answer is painted", async () => {
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 0;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    const id = ++nextFrame;
+    frames.set(id, callback);
+    return id;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+  const paintFrame = () => {
+    const pendingFrames = [...frames.values()];
+    frames.clear();
+    for (const callback of pendingFrames) {
+      callback(performance.now());
+    }
+  };
+  const history = createDeferred<ChatHistoryResult>();
+  const host = makeChatHost({
+    connected: false,
+    currentSessionId: "train",
+    chatQueue: [{ ...pending(), sendAttempts: 1, sessionId: "train" }],
+    requestHandlers: {
+      "chat.startup": history.promise,
+      "chat.history": history.promise,
+      "chat.send": { runId: "run-next", status: "ok" },
+    },
+  });
+  admitAndSubscribe(host);
+  const client = host.client!;
+  const coordinator = prioritizeChatReconnect(host, client, {
+    replyRunId: () => reconnectChatRunId(host),
+  });
+  host.connected = true;
+  host.connectionEpoch += 1;
+  coordinator.synchronize({ client, connected: true });
+  const reconcile = () => {
+    reconcileRetainedReconnectReply(host);
+    coordinator.reconcileReply(host);
+  };
+  host.transcriptLoadingChanged = reconcile;
+  onTestFinished(subscribeChatOutboxQueue(host, reconcile));
+  const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
+  const reading = loadChatHistory(host, { startup: true });
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(inventory).not.toHaveBeenCalled();
+  history.resolve({
+    messages: [
+      {
+        role: "user",
+        content: "Next message",
+        __openclaw: { id: "input", seq: 1, idempotencyKey: "run-next:user" },
+      },
+      {
+        role: "assistant",
+        content: "Recovered answer",
+        stopReason: "stop",
+        __openclaw: { id: "answer", seq: 2, runId: "run-next", runTerminal: true },
+      },
+    ],
+    sessionInfo: {
+      key: host.sessionKey,
+      kind: "direct",
+      sessionId: "train",
+      updatedAt: 2,
+      status: "done",
+      hasActiveRun: false,
+      lastRunId: "run-next",
+    },
+  });
+  await reading;
+  expect(host.chatMessages.map(extractText)).toContain("Recovered answer");
+  expect(requestCalls(host.request, "chat.history")).toHaveLength(0);
+  expect(inventory).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(frames.size).toBeGreaterThan(0));
+  paintFrame();
+  expect(inventory).not.toHaveBeenCalled();
+  paintFrame();
+  await background;
+  expect(inventory).toHaveBeenCalledOnce();
+}, 15_000);
+
+it.each(["id", "sequence", "wrong key", "wrong role", "uncommitted"] as const)(
+  "keeps the foreground reply when history alone retires the input: %s",
+  async (proof) => {
+    const sessionKey = "agent:main:main";
+    const sessionId = "train";
+    const runId = "run-next";
+    const committed = proof === "id" || proof === "sequence";
+    const host = makeChatHost({
+      connected: false,
+      sessionKey,
+      currentSessionId: sessionId,
+      chatQueue: [{ ...pending(), sendAttempts: 1, sessionId }],
+      requestHandlers: {
+        "chat.startup": {
+          messages: [
+            {
+              role: proof === "wrong role" ? "assistant" : "user",
+              content: "Next message",
+              __openclaw: {
+                idempotencyKey: proof === "wrong key" ? "another:user" : runId + ":user",
+                ...(proof === "sequence"
+                  ? { seq: 3 }
+                  : proof === "uncommitted"
+                    ? {}
+                    : { id: "input" }),
+              },
+            },
+          ],
+          sessionInfo: { key: sessionKey, sessionId, kind: "direct", updatedAt: 1 },
+        },
+      },
+    });
+    admitAndSubscribe(host);
+    const client = host.client!;
+    const coordinator = prioritizeChatReconnect(host, client, {
+      sessionKey,
+      replyRunId: () => reconnectChatRunId(host),
+    });
+    host.connected = true;
+    host.connectionEpoch += 1;
+    coordinator.synchronize({ client, connected: true });
+    const reconcile = () => coordinator.reconcileReply(host);
+    onTestFinished(subscribeChatOutboxQueue(host, reconcile));
+    host.transcriptLoadingChanged = reconcile;
+    const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
+    await loadChatHistory(host, { startup: true, deferBranches: true });
+    expect(requestCalls(host.request, "chat.startup")).toHaveLength(1);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expect(host.chatQueue).toHaveLength(committed ? 0 : 1);
+    expect(inventory).not.toHaveBeenCalled();
+    expect(readRetainedReconnectReply(host)?.runId).toBe(committed ? runId : undefined);
+    coordinator.setForegroundRoute(null);
+    await background;
+    expect(inventory).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps the reply hold when a recovered in-flight run consumes the sending row", async () => {
+  const sessionKey = "agent:main:main";
+  const sessionId = "train";
+  const runId = "run-next";
+  const history = createDeferred<ChatHistoryResult>();
+  const ack = createDeferred<{ status: "in_flight"; runId: string }>();
+  const host = makeChatHost({
+    connected: false,
+    currentSessionId: sessionId,
+    sessionKey,
+    chatQueue: [{ ...pending(), sendAttempts: 1, sessionId }],
+    requestHandlers: {
+      "chat.startup": history.promise,
+      "chat.history": history.promise,
+      "chat.send": () => ack.promise,
+    },
+  });
+  admitAndSubscribe(host);
+  const client = host.client!;
+  const coordinator = prioritizeChatReconnect(host, client, {
+    sessionKey,
+    replyRunId: () => reconnectChatRunId(host),
+  });
+  host.connected = true;
+  host.connectionEpoch += 1;
+  coordinator.synchronize({ client, connected: true });
+  const reconcile = () => {
+    reconcileRetainedReconnectReply(host);
+    coordinator.reconcileReply(host);
+  };
+  host.transcriptLoadingChanged = reconcile;
+  onTestFinished(subscribeChatOutboxQueue(host, reconcile));
+  const { read: inventory, background } = queueBackgroundRead(coordinator, "inventory");
+  const reading = loadChatHistory(host, { startup: true });
+  const replay = resumeStoredChatOutboxes(host);
+  const consumed: ChatHistoryResult = {
+    messages: [
+      {
+        role: "user",
+        content: "Next message",
+        __openclaw: { id: "input", seq: 1, idempotencyKey: runId + ":user" },
+      },
+    ],
+    inFlightRun: { runId, text: "" },
+    sessionInfo: {
+      key: sessionKey,
+      sessionId,
+      kind: "direct",
+      updatedAt: 2,
+      status: "running",
+      hasActiveRun: true,
+      activeRunIds: [runId],
+    },
+    inputReceipts: [{ runId, state: "consumed", consumedByEventId: "input" }],
+  };
+  try {
+    await vi.waitFor(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    history.resolve(consumed);
+    await reading;
+    expect(host.chatQueue).toHaveLength(0);
+    expect(inventory).not.toHaveBeenCalled();
+    ack.resolve({ runId, status: "in_flight" });
+    await replay;
+    expect(reconnectChatRunId(host)).toBe(runId);
+    expect(inventory).not.toHaveBeenCalled();
+    coordinator.setForegroundRoute(null);
+    await background;
+    expect(inventory).toHaveBeenCalledOnce();
+  } finally {
+    history.resolve(consumed);
+    ack.resolve({ runId, status: "in_flight" });
+    await Promise.all([reading, replay]);
+  }
+});
 
 it.each(["resume", "account change", "navigation", "discard"] as const)(
   "waits for the pane's outbox after recovery becomes ready: %s",
@@ -52,8 +276,7 @@ it.each(["resume", "account change", "navigation", "discard"] as const)(
     host.connected = true;
     host.connectionEpoch += 1;
     coordinator.synchronize({ client, connected: true });
-    const read = vi.fn(async () => {});
-    const background = coordinator.run("inventory", read, { background: true });
+    const { read, background } = queueBackgroundRead(coordinator, "inventory");
     syncChatSending(host);
     expect(host.chatQueue).toEqual([]);
     expect(read).not.toHaveBeenCalled();
@@ -95,6 +318,66 @@ it.each(["resume", "account change", "navigation", "discard"] as const)(
       expect(read).toHaveBeenCalledOnce();
     }
     await background;
+  },
+);
+
+it("starts the foreground route ahead of an older sendable sibling in the same bucket", async () => {
+  const host = makeChatHost({
+    sessionKey: first,
+    connected: false,
+    chatQueue: [
+      queued("peer", "Other message", 1, "waiting-reconnect", {
+        routingSessionKey: second,
+        sendRunId: "run-peer",
+        sendAttempts: 0,
+      }),
+      { ...pending(), routingSessionKey: first, sendAttempts: 0 },
+    ],
+    requestHandlers: {
+      "chat.history": ({ sessionKey }: { sessionKey: string }) => idleChatHistory(sessionKey),
+      "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => ({
+        runId: idempotencyKey,
+        status: "ok",
+        messageSeq: 1,
+      }),
+    },
+  });
+  admitAndSubscribe(host);
+  expect(listStoredChatOutboxes(host)).toHaveLength(1);
+  expect(reconnectChatRunId(host)).toBe("run-next");
+  const coordinator = createConnectionBootstrapCoordinator();
+  onTestFinished(() => coordinator.reset());
+  const client = host.client!;
+  coordinator.setForegroundRoute(first);
+  coordinator.setForegroundPane(host, {
+    client,
+    sessionKey: first,
+    ready: true,
+    replyRunId: () => reconnectChatRunId(host),
+    unattemptedSend: (id) => id === "run-next",
+  });
+  coordinator.prioritizeReconnect(client);
+  host.connected = true;
+  host.connectionEpoch += 1;
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { sessionKey: first, idempotencyKey: "run-next" },
+    { sessionKey: second, idempotencyKey: "run-peer" },
+  ]);
+});
+
+it.each(["waiting-idle", "waiting-reconnect"] as const)(
+  "keeps the active direct turn ahead of its %s follow-up",
+  (sendState) => {
+    const host = makeChatHost({ chatQueue: [{ ...pending(), sendState, sendAttempts: 0 }] });
+    const row = {
+      key: host.sessionKey,
+      kind: "direct" as const,
+      hasActiveRun: true,
+      activeRunIds: ["other-tab"],
+    };
+    expect(reconnectChatRunId(host, row)).toBe("other-tab");
+    expect(reconnectChatRunId(host, { ...row, hasActiveRun: false })).toBe("run-next");
   },
 );
 
@@ -168,8 +451,7 @@ it("keeps background reads behind an acknowledged outbox send without blocking S
   host.connected = true;
   host.connectionEpoch += 1;
   coordinator.synchronize({ client, connected: true });
-  const read = vi.fn(async () => {});
-  const background = coordinator.run("inventory", read, { background: true });
+  const { read, background } = queueBackgroundRead(coordinator, "inventory");
   await resumeStoredChatOutboxes(host);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
   expect(host.chatQueue).toEqual([]);
@@ -323,8 +605,7 @@ it.each(["waiting-idle", "waiting-reconnect"] as const)(
     });
     coordinator.prioritizeReconnect(client);
     coordinator.synchronize({ client, connected: true });
-    const read = vi.fn(async () => {});
-    const refresh = coordinator.run("roster", read, { background: true });
+    const { read, background: refresh } = queueBackgroundRead(coordinator, "roster");
     expect(read).not.toHaveBeenCalled();
     row.hasActiveRun = false;
     coordinator.reconcileReply(host);

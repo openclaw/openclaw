@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { ensureOpenClawAgentSchema } from "../state/openclaw-agent-db-schema.js";
+import { getOpenClawStatePredecessorSchema } from "../state/openclaw-state-schema-runtime.js";
 import { dumpGitBackupDatabase, restoreGitBackupDirectory } from "./git-backup-codec.js";
 import { expectDatabaseRows } from "./git-backup.test-support.js";
 import { createGlobalDatabase } from "./local-repository.schema.test-support.js";
@@ -164,4 +165,18 @@ it("refuses schema entries that carry statements past the first", async () => {
   await expect(restore({ role: "global" })).rejects.toThrow(/not a single SQL statement/u);
   await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
   expectDatabaseRows(bystanderPath, { "SELECT value FROM marks": [] });
+});
+
+it("restores a schema-41 global backup into the current state schema catalog", async () => {
+  withDatabase(sourcePath, (source) =>
+    source.exec(`${getOpenClawStatePredecessorSchema(41)}\nPRAGMA user_version = 41;
+      INSERT INTO schema_meta(meta_key, role, schema_version, created_at, updated_at)
+        VALUES ('primary', 'global', 41, 1, 1);`),
+  );
+  await dump({ role: "global" });
+  await restore({ role: "global" });
+  expectDatabaseRows(targetPath, {
+    "PRAGMA user_version": [{ user_version: 41 }],
+    "PRAGMA integrity_check": [{ integrity_check: "ok" }],
+  });
 });

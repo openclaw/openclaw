@@ -332,6 +332,15 @@ the worker inventory reuses its fresh current analysis for comparison counts.
 Changed snapshots retain both full analyses and historical-cache validation.
 Frozen targets without the aggregate command retain their original commands.
 
+For per-file count ratchets, `--prune` lowers existing allowances and removes
+entries that reach zero. CI and local checks reject unused allowances and
+growth beyond the effective allowance. Where the checker counts the base
+commit, that count can cover inherited excess in both the source and a
+proposed baseline. Review any increase in a saved allowance even when CI
+passes. Pruning never absorbs inherited excess. If the base commit predates
+the baseline, pruning initializes it only when the working tree also lacks
+the file.
+
 `pnpm check:session-identity-ratchet` rejects growth in identity comparisons and
 pins outside the session-store owner. Direct `null`/`undefined` presence checks
 do not compare identities and are excluded; adjacent comparisons between IDs
@@ -346,14 +355,16 @@ behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
 On pull requests to `main`, pushes to `main`, and scheduled runs on `main`,
-CI reports new and existing findings as warnings in the job summary. This
-applies to the per-file limits for assertions, session identity, provider
-branches, UI calls, docs and timeouts, as well as mock factories, SQLite
-inventory growth, config entry counts, environment names and updater size.
-Local checks, including staged checks and pruning, keep their usual enforcement.
-The pre-commit check warns about an existing config count mismatch when both
-the config hash and the budget file match `HEAD`. Local `pnpm config:docs:check`
-and release verification still reject that mismatch.
+each selected check also reports differences from the saved per-file limits
+in the CI job summary.
+Violations of the per-file limits still fail the job. CI also rejects growth
+in main-thread SQLite calls or any SQLite dialect group, new mock factory
+violations, expanded mock baselines and unused mock allowances.
+Environment name counts and config entry counts must match their saved budgets
+exactly, including when counts drop. The pre-commit config check enforces
+the same rule even when the hash and budget files match `HEAD`.
+The updater size check fails whenever production lines exceed the saved
+budget, even if the base already exceeds it.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 
@@ -429,7 +440,19 @@ the reported source, tooling and dependency inputs before comparing separate run
 
 ### Config baseline count ratchet
 
-`pnpm config:docs:check` rejects undocumented config-surface growth and corrupt or stale count snapshots. When a reviewed product change intentionally adds schema paths, run `pnpm config:docs:gen`, inspect the core/channel/plugin count deltas and generated SHA-256 files, and commit the conscious baseline bump with the schema, help, labels, migration, and tests. Do not hand-edit the counts file to bypass the ratchet.
+Run `pnpm config:docs:gen` to refresh the schema hashes and lower the core,
+channel and plugin budgets where entries disappeared. If a count grows, the
+command keeps its existing ceiling, reports the increase and exits with an
+error. Review the added paths before raising a budget.
+
+For an approved increase to 5,647 plugin entries, for example, run
+`pnpm config:docs:gen --accept-growth=plugin:5647`. Repeat the flag for each
+approved increase in the same command. Each count must match the measured
+total. Explain the increase in the PR and commit the generated counts and
+hashes with the schema, help, labels, migration and tests.
+
+Run `pnpm config:docs:check` to verify the result. If the counts file is missing
+or invalid, restore it from version control before regenerating.
 
 Config authors must also tier new leaves for Settings. Add `advanced: false` or
 `advanced: true` at the leaf, or place the key beneath an ancestor whose tier
@@ -547,7 +570,7 @@ without downloading pnpm again. These archives do not replace the frozen-lockfil
 dependency install.
 
 With `install-bun: "true"`, `setup-node-env` can also reuse the original pinned
-Bun 1.4.4 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
+Bun 1.5.0 ZIPs from `/opt/crabbox/toolchain-archives` on Linux glibc x64.
 It authenticates a private copy before extracting a fresh job-private `bun`
 and `bunx`, then publishes their directory after the Node PATH entry.
 The baseline archive is the default; the optimized x64 archive requires AVX

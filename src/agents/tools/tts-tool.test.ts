@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -12,6 +8,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import * as ttsRuntime from "../../tts/tts.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { getCoreTtsToolResultMediaUrls } from "./tts-tool-result-provenance.js";
 import { createTtsTool } from "./tts-tool.js";
 
@@ -39,7 +36,7 @@ describe("createTtsTool", () => {
   it("ends stopped callers while retaining bounded synthesis and cleanup", async () => {
     const synthesis = createDeferred<typeof speechResult>();
     const cleanup = createDeferred();
-    const started = createDeferred();
+    const started = createTestCheckpoint();
     const caller = new AsyncWorkScope();
     const controllers = Array.from({ length: 8 }, () => new AbortController());
     const reason = new Error("turn stopped");
@@ -65,11 +62,7 @@ describe("createTtsTool", () => {
         ),
     );
     try {
-      await awaitGateBeforeSettlement(
-        started.promise,
-        Promise.race(calls),
-        "Speech settled before all producers started",
-      );
+      await started.waitBefore(Promise.race(calls), "Speech settled before all producers started");
       controllers.forEach((controller) => controller.abort(reason));
       const drained = caller.drain();
       await nextEventLoopTurn();

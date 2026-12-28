@@ -20,6 +20,7 @@ import {
   isControlUiVersionedPublicAsset,
 } from "../src/gateway/control-ui-root-assets.ts";
 import { selectControlUiRoutePreloads } from "../src/gateway/control-ui-route-preloads.ts";
+import { CONTROL_UI_THEME_BOOT } from "../src/shared/control-ui-theme-boot.ts";
 import { shouldPrecompressControlUiAsset } from "./config/control-ui-asset-compression.ts";
 import {
   collectControlUiBootAssets,
@@ -340,6 +341,7 @@ export function resolveSourcePackageAliasesForVite(): ControlUiViteAlias[] {
     sourcePackageAlias("normalization-core", "grapheme"),
     sourcePackageAlias("normalization-core", "json-coercion"),
     sourcePackageAlias("normalization-core", "json-schema"),
+    sourcePackageAlias("normalization-core", "markdown-escape"),
     sourcePackageAlias("normalization-core", "markdown-plain-text"),
     sourcePackageAlias("normalization-core", "number-coercion"),
     sourcePackageAlias("normalization-core", "phone-presentation"),
@@ -662,7 +664,9 @@ function compactControlUiDocument(html: string): string {
       return;
     }
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
-      node.value = " ";
+      node.value = /^(?:head|svg|g|defs|linearGradient)$/u.test(node.parentNode?.nodeName ?? "")
+        ? ""
+        : " ";
     }
     if ("content" in node) {
       compactIndentation(node.content);
@@ -679,9 +683,13 @@ function controlUiBuildOutputPlugin(
   buildInfo: ControlUiBuildInfo,
   copiedInputs: Set<string>,
 ): Plugin {
+  const themeAsset = `assets/theme-boot-${createHash("sha256").update(CONTROL_UI_THEME_BOOT).digest("hex").slice(0, 12)}.js`;
   let publicDir: string | false = false;
   return {
     name: "control-ui-build-output",
+    buildStart() {
+      this.emitFile({ type: "asset", fileName: themeAsset, source: CONTROL_UI_THEME_BOOT });
+    },
     apply: "build",
     configResolved(config) {
       publicDir = (config.build.copyPublicDir && config.publicDir) || false;
@@ -692,10 +700,9 @@ function controlUiBuildOutputPlugin(
     transformIndexHtml: {
       order: "post",
       handler(html) {
-        const marked = html.replace(
-          /<script\b(?![^>]*\bdata-cfasync\s*=)/giu,
-          '<script data-cfasync="false"',
-        );
+        const marked = html
+          .replace("/theme-boot.js", "/" + themeAsset)
+          .replace(/<script\b(?![^>]*\bdata-cfasync\s*=)/giu, '<script data-cfasync="false"');
         const nonblocking = marked.replace(
           /<link\b(?=[^>]*\brel="stylesheet")[^>]*>/gu,
           (link) =>
@@ -965,6 +972,10 @@ export default function controlUiViteConfig(
       {
         name: "control-ui-dev-stubs",
         configureServer(server) {
+          server.middlewares.use("/theme-boot.js", (_req, res) => {
+            res.setHeader("Content-Type", "text/javascript");
+            res.end(CONTROL_UI_THEME_BOOT);
+          });
           if (devGateway) {
             return;
           }

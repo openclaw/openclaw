@@ -72,9 +72,22 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
       addressed,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
+  const { ThreadStarterBody, ThreadHistoryBodyForReusedSession, ThreadHistoryBody } =
+    prepared.ctxPayload;
+  const queuedBody =
+    ThreadStarterBody ?? ThreadHistoryBodyForReusedSession?.body ?? ThreadHistoryBody;
   let releaseDeferred: (() => void) | undefined;
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
+    queuedThreadStarter:
+      prepared.readQueuedThreadStarter && queuedBody !== undefined
+        ? {
+            body: queuedBody,
+            history: !ThreadStarterBody,
+            label: prepared.ctxPayload.ThreadLabel,
+            read: prepared.readQueuedThreadStarter,
+          }
+        : undefined,
     onDeferred: () => {
       const accepted = upstreamLifecycle.onDeferred?.();
       if (accepted !== false) {
@@ -161,6 +174,9 @@ async function dispatchSlackMessageWithSetup(
         ...payload,
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
+    }
+    if (await progress.adoptProgressDraft(incomingPayload, info)) {
+      return { visibleReplySent: true };
     }
     if (
       info.kind === "final" &&
@@ -461,6 +477,8 @@ async function dispatchSlackMessageWithSetup(
         onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
+        adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+          progress.adoptProgressDraft(payload, { kind: "final", adoptProgressDraft: adopt }),
         onReasoningStream: async (payload) => {
           const visible = await progress.pushReasoningProgress(payload);
           if (statusReactionsEnabled) {

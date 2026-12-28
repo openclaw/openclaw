@@ -17,6 +17,8 @@ import type { LocalWorkspaceManifestInput } from "../gateway/worker-environments
 import type { WorkerPlacementConflictBinding } from "../gateway/worker-environments/placement-read-projection.types.js";
 import type { WorkspaceJournalReadCommand } from "../gateway/worker-environments/placement-workspace-journal.types.js";
 import type { DevicePairingReadCommand } from "../infra/device-pairing-read.types.js";
+import type { PostgresStatementBatch } from "../infra/diagnostic-process-types.js";
+import type { PostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
 import type { ConversationRef } from "../infra/outbound/session-binding.types.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -255,6 +257,7 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
+  postgresTrace?: PostgresTrace;
   context: SqliteWorkerStateContext;
   databasePath: string;
   location: string;
@@ -309,6 +312,7 @@ export type OpenClawStateReadReply = (
       error: OpenClawStateWorkerErrorPayload | undefined;
     }
 ) & {
+  postgres?: PostgresStatementBatch & { startedAt: number; durationMs: number };
   nativeCleanupFailure?: { error: OpenClawStateWorkerErrorPayload | undefined };
 };
 

@@ -17,17 +17,63 @@ export type SessionActorEntryReference = Pick<
   "target" | "entry" | "writeToken"
 >;
 
+type HotStateArrayField = "dependencySessionIds" | "participants" | "members";
+
+const HOT_STATE_ARRAY_FIELDS: readonly HotStateArrayField[] = [
+  "dependencySessionIds",
+  "participants",
+  "members",
+];
+
+type WireSessionActorHotState = Omit<SessionActorHotState, "target" | HotStateArrayField> & {
+  target?: SessionActorHotState["target"];
+  dependencySessionIds?: SessionActorHotState["dependencySessionIds"];
+  participants?: SessionActorHotState["participants"];
+  members?: SessionActorHotState["members"];
+};
+
 type CommittedOutcome<Value> = Extract<SessionActorOutcome<Value>, { kind: "committed" }>;
 
 export type SessionActorCommittedWireOutcome<Value> = Omit<CommittedOutcome<Value>, "receipt"> & {
   receipt: Omit<SessionActorReceipt, "postimage"> & {
-    postimage: Omit<SessionActorHotState, "target"> & { target?: SessionActorHotState["target"] };
+    postimage: WireSessionActorHotState;
     entryReference?: true;
     entryDelta?: { values: [string, unknown][]; removed: string[] };
     entryMetadataReferences?: number[];
     appendMessageReference?: number;
+    unchangedPostimageFields?: HotStateArrayField[];
   };
 };
+
+function isSessionActorHotState(
+  reference: SessionActorEntryReference | undefined,
+): reference is SessionActorHotState {
+  return reference !== undefined && "transcript" in reference;
+}
+
+function projectUnchangedHotStateFields(
+  after: SessionActorHotState,
+  before: SessionActorHotState,
+): { postimage: WireSessionActorHotState; unchangedFields?: HotStateArrayField[] } {
+  const postimage: WireSessionActorHotState = {
+    ...after,
+    target: undefined,
+    entry: undefined,
+  };
+  let unchangedFields: HotStateArrayField[] | undefined;
+  for (const field of HOT_STATE_ARRAY_FIELDS) {
+    const beforeValue = before[field];
+    const afterValue = after[field];
+    if (
+      beforeValue === afterValue ||
+      (beforeValue.length === afterValue.length && isDeepStrictEqual(beforeValue, afterValue))
+    ) {
+      delete postimage[field];
+      (unchangedFields ??= []).push(field);
+    }
+  }
+  return { postimage, unchangedFields };
+}
 
 export function projectSessionActorCommittedOutcome<
   Value extends SessionActorPhaseResults[SessionActorPhase],
@@ -35,6 +81,7 @@ export function projectSessionActorCommittedOutcome<
   outcome: CommittedOutcome<Value>,
   reference: SessionActorEntryReference | undefined,
   reusePreparedAppendMessage?: true,
+  useHotStateReference?: true,
 ): SessionActorCommittedWireOutcome<Value> {
   const { receipt }: CommittedOutcome<Value> & SessionActorCommittedWireOutcome<Value> = outcome;
   if (reusePreparedAppendMessage) {
@@ -87,6 +134,10 @@ export function projectSessionActorCommittedOutcome<
       }),
     };
   });
+  const projectedHotState =
+    useHotStateReference && isSessionActorHotState(reference)
+      ? projectUnchangedHotStateFields(receipt.postimage, reference)
+      : { postimage: { ...receipt.postimage, target: undefined, entry: undefined } };
   return {
     ...outcome,
     receipt: {
@@ -95,7 +146,10 @@ export function projectSessionActorCommittedOutcome<
       ...(entryDelta ? { entryDelta } : {}),
       entryMetadata,
       ...(entryMetadataReferences ? { entryMetadataReferences } : {}),
-      postimage: { ...receipt.postimage, target: undefined, entry: undefined },
+      ...(projectedHotState.unchangedFields
+        ? { unchangedPostimageFields: projectedHotState.unchangedFields }
+        : {}),
+      postimage: projectedHotState.postimage,
     },
   };
 }
@@ -113,6 +167,15 @@ export function restoreSessionActorCommittedOutcome<Value>(
     }
     row.event.message = preparedAppendMessage;
     delete receipt.appendMessageReference;
+  }
+  if (receipt.unchangedPostimageFields !== undefined) {
+    if (!isSessionActorHotState(reference)) {
+      throw new Error("Session actor receipt hot state reference is unavailable");
+    }
+    for (const field of receipt.unchangedPostimageFields) {
+      Reflect.set(receipt.postimage, field, reference[field]);
+    }
+    delete receipt.unchangedPostimageFields;
   }
   if (receipt.entryReference !== undefined) {
     if (!reference) {

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { loadavg } from "node:os";
@@ -26,7 +26,7 @@ import {
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
-import { stressAnswerMessages } from "./team-shape-restart-report.ts";
+import { measureFirstChat, requestTeamShapeRpc as rpc } from "./team-shape-first-chat.ts";
 
 const { values } = parseArgs({
   options: {
@@ -45,6 +45,7 @@ const { values } = parseArgs({
     revision: { type: "string" },
     "start-at": { type: "string" },
     "mutation-ms": { type: "string", default: "0" },
+    variants: { type: "string" },
   },
 });
 const integer = (raw: string, label: string, min = 1) =>
@@ -65,6 +66,9 @@ if (values["cpu-prof"] && !coldBurst) {
   throw new Error("--cpu-prof requires --cold-burst, --archive-title-burst, or --first-chat");
 }
 const searchAllocation = values["search-allocation"];
+if (values.variants && (coldBurst || searchAllocation)) {
+  throw new Error("--variants selects list variants and cannot run with burst or allocation modes");
+}
 const clientCount = integer(values.clients ?? (coldBurst ? "65" : "35"), "--clients");
 const pollMs = integer(values["poll-ms"], "--poll-ms", 0);
 const mutationMs = integer(values["mutation-ms"], "--mutation-ms", 0);
@@ -101,13 +105,6 @@ const summarize = (numbers: number[]) => {
     max: sorted.at(-1),
   };
 };
-async function rpc(client: (typeof clients)[number], method: string, params: unknown) {
-  const response = await client.request(method, params, 60_000);
-  if (!response.ok) {
-    throw new Error(`${method}: ${JSON.stringify(response.error)}`);
-  }
-  return response.payload;
-}
 async function connect() {
   const client = createGatewayWsClient({ url: `ws://127.0.0.1:${port}` });
   clients.push(client);
@@ -178,102 +175,6 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     void cleanup().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
   });
-}
-async function measureFirstChat(keys: string[], started: number) {
-  const sessionKey = keys.find((key) => key.startsWith("agent:main:dashboard:"));
-  if (!sessionKey) {
-    throw new Error("First chat requires a visible dashboard session in the team-stress fixture");
-  }
-  const client = clients[0]!;
-  const elapsed = () => performance.now() - started;
-  const openingMs = elapsed();
-  const opened = await rpc(client, "chat.history", { sessionKey, limit: 20 });
-  if (
-    !isRecord(opened) ||
-    !Array.isArray(opened.messages) ||
-    !isRecord(opened.sessionInfo) ||
-    opened.sessionInfo.key !== sessionKey ||
-    !opened.sessionId
-  ) {
-    throw new Error("Could not open the selected session");
-  }
-  const openedMs = elapsed();
-  const id = randomUUID();
-  const ack = await rpc(client, "chat.send", {
-    sessionKey,
-    message: `INPUT_${id}`,
-    idempotencyKey: id,
-  });
-  const acknowledgedMs = elapsed();
-  if (!isRecord(ack) || typeof ack.runId !== "string") {
-    throw new Error("Expected a chat.send run ID");
-  }
-  let durableMs: number | undefined;
-  let historyRetries = 0;
-  while (elapsed() - acknowledgedMs < 60_000) {
-    const response = await client.request(
-      "chat.history",
-      {
-        sessionKey,
-        limit: 20,
-        inputRunIds: [ack.runId],
-      },
-      60_000,
-    );
-    if (!response.ok) {
-      const error = response.error;
-      if (
-        isRecord(error) &&
-        error.code === "UNAVAILABLE" &&
-        error.retryable === true &&
-        typeof error.retryAfterMs === "number" &&
-        error.retryAfterMs > 0 &&
-        elapsed() - acknowledgedMs + error.retryAfterMs < 60_000
-      ) {
-        historyRetries++;
-        await delay(error.retryAfterMs);
-        continue;
-      }
-      throw new Error(`chat.history: ${JSON.stringify(error)}`);
-    }
-    const page = response.payload;
-    if (
-      !isRecord(page) ||
-      page.sessionId !== opened.sessionId ||
-      !Array.isArray(page.inputReceipts)
-    ) {
-      throw new Error("Session changed or input receipts missing during first chat");
-    }
-    const receipt: unknown = page.inputReceipts.find(
-      (item: unknown) => isRecord(item) && item.runId === ack.runId,
-    );
-    if (
-      isRecord(receipt) &&
-      !receipt.cancelled &&
-      (receipt.state === "pending" || receipt.state === "consumed")
-    ) {
-      durableMs ??= elapsed();
-      if (
-        receipt.state === "consumed" &&
-        isRecord(page.pendingInputs) &&
-        page.pendingInputs.total === 0 &&
-        isRecord(page.sessionInfo) &&
-        page.sessionInfo.hasActiveRun === false &&
-        stressAnswerMessages(page, id).length === 1
-      ) {
-        return {
-          openingMs,
-          openedMs,
-          acknowledgedMs,
-          durableMs,
-          settledMs: elapsed(),
-          historyRetries,
-        };
-      }
-    }
-    await delay(25);
-  }
-  throw new Error("First chat did not settle with a consumed input and one persisted reply");
 }
 async function measure() {
   let fixture: unknown;
@@ -686,7 +587,9 @@ if (isMainThread) {
     if (!selection || (firstChat && !equalSelection)) {
       throw new Error("Cold burst returned inconsistent session selections");
     }
-    const chat = firstChat ? await measureFirstChat(selection.keys, processStarted) : undefined;
+    const chat = firstChat
+      ? await measureFirstChat(clients[0]!, selection.keys, processStarted)
+      : undefined;
     if (clientFailure) {
       throw clientFailure;
     }
@@ -752,9 +655,36 @@ if (isMainThread) {
     );
     return;
   }
-  const variants: Array<{ name: string; params: SessionsListParams }> = [
+  const allVariants: Array<{ name: string; params: SessionsListParams; stateless?: boolean }> = [
     { name: "sidebar", params: { rowMode: "sidebar", source: "sidebar" } },
+    {
+      name: "sidebar-agent",
+      params: {
+        rowMode: "sidebar",
+        source: "sidebar",
+        archived: false,
+        includeGlobal: true,
+        includeUnknown: true,
+        configuredAgentsOnly: true,
+        agentId: "main",
+      },
+    },
     { name: "general", params: { source: "sessions-page" } },
+    {
+      name: "active-search",
+      // Mirrors the agent sessions_list tool: one cursorless full read per call.
+      stateless: true,
+      params: {
+        activeOnly: true,
+        archived: "all",
+        includeGlobal: true,
+        includeUnknown: true,
+        excludeSubagents: true,
+        ownerId: "team-shape-profile-0",
+        search: "team-shape",
+        limit: 100,
+      },
+    },
     {
       name: "runtime-search",
       params: { source: "sessions-page", search: "openclaw", archived: "all" },
@@ -794,6 +724,16 @@ if (isMainThread) {
       },
     },
   ];
+  const selectedVariants = values.variants?.split(",").map((name) => name.trim());
+  const variants = selectedVariants
+    ? selectedVariants.map((name) => {
+        const variant = allVariants.find((candidate) => candidate.name === name);
+        if (!variant) {
+          throw new Error(`--variants: unknown variant ${name}`);
+        }
+        return variant;
+      })
+    : allVariants;
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
@@ -880,7 +820,11 @@ if (isMainThread) {
                 limit,
                 archived: "all",
                 ...variant.params,
-                ifRowsRevision: revisions.has(client) ? `delta:${revisions.get(client)}` : "",
+                ...(variant.stateless
+                  ? {}
+                  : {
+                      ifRowsRevision: revisions.has(client) ? `delta:${revisions.get(client)}` : "",
+                    }),
               });
               if (
                 !isRecord(result) ||
@@ -892,7 +836,8 @@ if (isMainThread) {
               if (
                 variant.name === "runtime-search"
                   ? result.count !== 0 || result.totalCount !== 0
-                  : result.count === 0 || result.totalCount === 0
+                  : variant.name !== "active-search" &&
+                    (result.count === 0 || result.totalCount === 0)
               ) {
                 throw new Error(`${variant.name}: unexpected fixture result counts`);
               }

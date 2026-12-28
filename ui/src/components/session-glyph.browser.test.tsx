@@ -156,11 +156,11 @@ describe.skipIf(!hasBrowserLayout)("sidebar glyph geometry", () => {
     },
   );
 
-  it("pauses the paired trace while queued", () => {
+  it("stills the paired trace while queued", () => {
     const { container } = mountSolid(() => (
       <SessionGlyph content={undefined} running queued ring="pair" />
     ));
     const run = container.querySelector(".session-glyph__trace-run")!;
-    expect(getComputedStyle(run).animationPlayState).toBe("paused");
+    expect(getComputedStyle(run).animationName).toBe("none");
   });
 });

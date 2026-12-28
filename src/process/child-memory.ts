@@ -98,6 +98,7 @@ const owner = resolveGlobalSingleton(
     total: HostExecMemoryUsage;
     timer?: NodeJS.Timeout;
     timerDue?: number;
+    rankDue?: number;
     sampling: boolean;
     assessmentPending: boolean;
   } => ({
@@ -131,7 +132,7 @@ function shareReads<T>(read: (pid: number) => Promise<T>): (pid: number) => Prom
 }
 
 function createCensus(forceExact = false): Census {
-  const readStatus = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
+  const readStatus = async (pid: number): Promise<SampledMemory | undefined> => {
     const status = await readSmallKernelFile(`/proc/${pid}/status`);
     if (!status.includes(rssField)) {
       return undefined;
@@ -141,46 +142,50 @@ function createCensus(forceExact = false): Census {
       swapBytes: readStatusNumber(status, swapField) * 1024,
       exact: false,
     };
-  });
-  const readRollup = shareReads(async (pid: number): Promise<SampledMemory | undefined> => {
-    try {
-      const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
-      if (rollup.includes(pssField)) {
-        return {
-          memoryBytes: readStatusNumber(rollup, pssField) * 1024,
-          swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
-          exact: true,
-        };
-      }
-    } catch {}
-    return undefined;
-  });
-  const exactMemory = shareReads(async (pid: number): Promise<SampledMemory> => {
-    const rollup = await readRollup(pid);
-    if (rollup) {
-      return rollup;
+  };
+  const readRollup = async (pid: number): Promise<SampledMemory | undefined> => {
+    const rollup = await readSmallKernelFile(`/proc/${pid}/smaps_rollup`);
+    if (rollup.includes(pssField)) {
+      return {
+        memoryBytes: readStatusNumber(rollup, pssField) * 1024,
+        swapBytes: readStatusNumber(rollup, swapPssField) * 1024,
+        exact: true,
+      };
     }
-    const status = await readStatus(pid);
-    return status ? { ...status, exact: true } : { memoryBytes: 0, swapBytes: 0, exact: true };
-  });
+    return undefined;
+  };
   const memory = shareReads(async (pid: number): Promise<SampledMemory> => {
     const budget = owner.budget;
+    let status: SampledMemory | undefined;
     if (!forceExact && budget && !nearBudget(owner.total, budget)) {
       try {
-        const status = await readStatus(pid);
-        if (status && !nearBudget(status, budget)) {
-          return status;
-        }
-        return await exactMemory(pid);
+        status = await readStatus(pid);
       } catch (statusError) {
-        const rollup = await readRollup(pid);
+        const rollup = await readRollup(pid).catch(() => undefined);
         if (rollup) {
           return rollup;
         }
         throw statusError;
       }
+      if (status && !nearBudget(status, budget)) {
+        return status;
+      }
     }
-    return await exactMemory(pid);
+    try {
+      const rollup = await readRollup(pid);
+      if (rollup) {
+        return rollup;
+      }
+    } catch (error) {
+      if (status && hasErrnoCode(error, "ENOENT")) {
+        return status;
+      }
+      if (hasErrnoCode(error, "ESRCH")) {
+        status = undefined;
+      }
+    }
+    status ??= await readStatus(pid);
+    return status ? { ...status, exact: true } : { memoryBytes: 0, swapBytes: 0, exact: true };
   });
   return { memory, children: shareReads(readChildren) };
 }
@@ -266,13 +271,14 @@ async function readTreeMemory(
       break;
     }
     try {
-      pids.set(pid, await census.memory(pid));
+      const children = await census.children(pid);
       if (stopped()) {
         break;
       }
-      for (const child of await census.children(pid)) {
+      for (const child of children) {
         seen.add(child);
       }
+      pids.set(pid, await census.memory(pid));
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ESRCH")) {
         throw error;
@@ -364,8 +370,13 @@ function assess() {
     if (!budget) {
       return;
     }
+    const rankDue = owner.rankDue;
+    owner.rankDue = undefined;
     const { total } = owner;
     if (!nearBudget(total, budget)) {
+      if (rankDue !== undefined) {
+        schedule();
+      }
       return;
     }
     const isApproximateWatch = (watch: Watch) => {
@@ -449,7 +460,7 @@ function assess() {
         (watch) => Number.isFinite(watch.due) && !watch.confirmFailed,
       );
       let needsRankConfirmation = false;
-      if (confirmedDimension && idleApproximate.length > 0) {
+      if (confirmedDimension && (rankDue === undefined || performance.now() < rankDue)) {
         let confirmedWinner: Watch | undefined;
         let confirmedLargest = 0;
         for (const watch of owner.watches) {
@@ -459,12 +470,20 @@ function assess() {
             confirmedWinner = watch;
           }
         }
-        needsRankConfirmation = idleApproximate.some(
+        needsRankConfirmation = approximateWatches.some(
           (watch) =>
-            watch !== confirmedWinner && watch.usage[confirmedDimension] > confirmedLargest,
+            !watch.confirmFailed &&
+            watch !== confirmedWinner &&
+            watch.usage[confirmedDimension] > confirmedLargest,
         );
       }
       if (!confirmedDimension || needsRankConfirmation) {
+        if (needsRankConfirmation) {
+          // An in-flight tree can still win. Give it one sampling interval, without
+          // extending the deadline on every peer update or starting a second read.
+          owner.rankDue = rankDue ?? performance.now() + 1000;
+          schedule(owner.rankDue);
+        }
         confirmApproximate(idleApproximate);
         return;
       }
@@ -498,7 +517,7 @@ function assess() {
 }
 
 function nextDue() {
-  let due = Infinity;
+  let due = owner.rankDue ?? Infinity;
   for (const watch of owner.watches) {
     due = Math.min(due, watch.due);
   }
@@ -532,6 +551,9 @@ function sample() {
   owner.timer = undefined;
   owner.timerDue = undefined;
   owner.sampling = true;
+  if (owner.rankDue !== undefined && owner.rankDue <= performance.now()) {
+    assess();
+  }
   const due = Array.from(owner.watches).filter((watch) => watch.due <= performance.now() + 999);
   const census = createCensus(false);
   for (const watch of due) {
@@ -611,6 +633,9 @@ export function watchHostExecMemory(
   return () => {
     if (owner.watches.delete(watch)) {
       replaceSnapshot(watch, emptySnapshot);
+      if (owner.rankDue !== undefined) {
+        assess();
+      }
       if (watch.due === owner.timerDue || !owner.watches.size) {
         schedule();
       }
