@@ -1147,7 +1147,9 @@ it.each(["async", "sync"] as const)(
   "keeps the view when two saves outside the context follow each other through the %s append",
   async (api) => {
     const { dir, scope } = await createSessionScope("stale-view-two-excluded");
-    const first = SessionManager.open(scope).appendMessage(makeUserMessage("first", 1));
+    const appendBefore = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+    const first = await appendBefore(makeUserMessage("first", 1));
     await withSelectedTranscriptReader(
       scope,
       async () => {
@@ -1158,7 +1160,7 @@ it.each(["async", "sync"] as const)(
         });
         const appendOther = (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
           SessionManager.open(scope).appendMessage(message);
-        const other = appendOther(buildAssistantMessage("from another writer"));
+        const other = await appendBefore(buildAssistantMessage("from another writer"));
         const readAsync = reloads.readCommittedSessionManagerReload;
         const readSync = reloadKernel.readSessionManagerReload;
         let later: string | undefined;
@@ -1181,6 +1183,52 @@ it.each(["async", "sync"] as const)(
         expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other]);
         const next = await manager.appendMessageAsync(buildAssistantMessage("next"));
         expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, next]);
+      },
+      true,
+    );
+  },
+);
+
+it.each(["async", "sync"] as const)(
+  "keeps a save outside the context when no earlier message fits the view through the %s append",
+  async (api) => {
+    const { dir, scope } = await createSessionScope("stale-view-empty-window");
+    const appendOther = (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      SessionManager.open(scope).appendMessage(message);
+    const appendBefore = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+      await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+    await appendBefore(makeUserMessage("x".repeat(8 * 1024), 1));
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = SessionManager.openBounded(scope, {
+          cwd: dir,
+          maxBytes: 4 * 1024,
+          maxEvents: 20,
+        });
+        await appendBefore(buildAssistantMessage("y".repeat(8 * 1024)));
+        const readAsync = reloads.readCommittedSessionManagerReload;
+        const readSync = reloadKernel.readSessionManagerReload;
+        let later: string | undefined;
+        using asyncReload = vi
+          .spyOn(reloads, "readCommittedSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readAsync(...args);
+          });
+        using syncReload = vi
+          .spyOn(reloadKernel, "readSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readSync(...args);
+          });
+        const mirror = excludedMessage("mirror");
+        await (api === "sync" ? manager.appendMessage(mirror) : manager.appendMessageAsync(mirror));
+        expect(api === "sync" ? syncReload : asyncReload).toHaveBeenCalledOnce();
+        expect(manager.getAppendParentId()).toBe(later);
+        expect(manager.getBranch()).toEqual([]);
+        const next = await manager.appendMessageAsync(buildAssistantMessage("next"));
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([next]);
       },
       true,
     );
