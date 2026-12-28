@@ -92,9 +92,12 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
     fallback models. That can send your conversation to another provider with different
     costs. Use `/model status` to see which model you selected and which one answered.
 
+    If you pin a CLI model or runtime in chat, OpenClaw stays on that CLI. Choosing the
+    configured primary by name with `/model` can clear the model pin. If the primary uses
+    a CLI and you haven't pinned the runtime, OpenClaw can then try the configured fallbacks.
+
     To disable model fallback in that agent's chats, set `agents.entries.<agentId>.model.fallbacks`
-    to `[]`. If you select a CLI backend in chat, OpenClaw stays on that CLI. See
-    [Model failover](/concepts/model-failover#selection-source-policy).
+    to `[]`. See [Model failover](/concepts/model-failover#selection-source-policy).
 
   </Accordion>
 
@@ -142,8 +145,9 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
     - With `openclaw agent --model`, the error names the agent and setting, for example
       `Model override "provider/model" is not allowed for agent "main" by agents.defaults.modelPolicy.allow.`
 
-    Use `/models` to find an allowed model. To allow the one you tried, add it or a wildcard
-    such as `"provider/*"` to the list named in the error. An empty list allows any model.
+    Use `/models` to find an allowed model. To allow the one you tried, follow the error's
+    `Add` instruction. Put the model or a wildcard such as `"provider/*"` in the
+    `modelPolicy.allow` list it names. An empty list allows any model.
 
   </Accordion>
 
