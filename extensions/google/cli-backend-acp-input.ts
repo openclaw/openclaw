@@ -3,6 +3,7 @@ import type {
   CliBackendInputSession,
   CliBackendInputSessionStdin,
 } from "openclaw/plugin-sdk/cli-backend";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const ACP_PROTOCOL_VERSION = 1;
 const DROPPED_FLAGS = new Set(["--prompt", "-p", "--output-format", "-o"]);
@@ -13,10 +14,6 @@ type GeminiAcpTurn = {
   resumeSessionId?: string;
   model?: string;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
 
 function readFlag(arg: string, flags: ReadonlySet<string>): { matched: boolean; value?: string } {
   const equals = arg.indexOf("=");
