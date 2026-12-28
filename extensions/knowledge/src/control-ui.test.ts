@@ -911,7 +911,7 @@ it.each([false, true])(
       valid: true,
       metadata: index ? { superseded_by: currentId } : existing ? {} : { supersedes: originals[0] },
     }));
-    mount(
+    const { update } = mount(
       [],
       [],
       { record: currentId },
@@ -946,6 +946,15 @@ it.each([false, true])(
       ).toEqual([bodies[0], bodies[2], bodies[1]]),
     );
     expect(document.querySelector<HTMLElement>(".knowledge-versions")!.hidden).toBe(false);
+    update({ record: originals[1]! });
+    await vi.waitFor(() =>
+      expect(document.querySelector(".knowledge-version-viewing button")?.textContent).toBe(
+        bodies[2],
+      ),
+    );
+    expect(
+      [...document.querySelectorAll(".knowledge-version button")].map((node) => node.textContent),
+    ).toEqual([bodies[0], bodies[2], bodies[1]]);
   },
 );
 

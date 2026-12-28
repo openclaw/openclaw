@@ -73,19 +73,22 @@ export function claimVersions(
     }
     const chain: Version[] = [],
       visited = new Set<string>();
+    const ordered = [...found.values()].toSorted(
+      (a, b) => (a.recordedAt ?? "").localeCompare(b.recordedAt ?? "") || a.id.localeCompare(b.id),
+    );
     const visit = (version: Version) => {
       if (visited.has(version.id)) {
         return;
       }
       visited.add(version.id);
-      for (const earlier of found.values()) {
+      for (const earlier of ordered) {
         if (earlier.metadata?.superseded_by === version.id) {
           visit(earlier);
         }
       }
       chain.push(version);
     };
-    for (const version of found.values()) {
+    for (const version of ordered) {
       visit(version);
     }
     versions.hidden = found.size < 2;
