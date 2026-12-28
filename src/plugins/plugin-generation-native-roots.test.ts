@@ -152,7 +152,28 @@ it("retires a capture shared by separately evaluated loaders after its last borr
         PluginInventoryRetiredError,
       );
       expect(second.nativeAdmissionStateFor(invocation)).toBe(admitted);
-      expect((await retirePluginCache(invocation)).failures).toEqual([]);
+      const closing = createDeferredCore<void>();
+      const finish = createDeferredCore<void>();
+      admitted.inspectionNativeEsm = {
+        workspaces: new Set(),
+        sources: new Map(),
+        async dispose() {
+          closing.resolve();
+          await finish.promise;
+        },
+      };
+      await using newCaller = createPluginCache();
+      const invocationClosed = retirePluginCache(invocation);
+      try {
+        await closing.promise;
+        expect(() => first.inheritPluginNativeAdmissions(invocation, newCaller)).toThrow(
+          PluginInventoryRetiredError,
+        );
+        expect(newCaller.sourceAdmissions).toBeUndefined();
+      } finally {
+        finish.resolve();
+      }
+      expect((await invocationClosed).failures).toEqual([]);
       expect(admitted.borrowers.size).toBe(0);
       expect(admitted.pins.size).toBe(0);
       expect(admitted.roots.size).toBe(0);
