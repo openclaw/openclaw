@@ -20,6 +20,7 @@ const context = {
 it("keeps recovery separate from allocation and uses each token for its owner", () => {
   const recover = step("Recover earlier Boat allocations");
   expect(recover.if).toBe("inputs.operation == 'recover'");
+  expect(recover["continue-on-error"]).toBeUndefined();
   expect(recover.env?.BOAT_WORKFLOW_TOKEN).toBe("${{ github.token }}");
   expect(recover.env?.JOB_CONTEXT).toBe("${{ toJSON(job) }}");
   expect(recover.env?.BOAT_RUNNER_GROUP).toBe("${{ inputs.runner-group }}");

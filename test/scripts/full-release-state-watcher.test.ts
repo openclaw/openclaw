@@ -192,6 +192,10 @@ it("passes matching role and same-run receipts to the existing lifecycle owner",
     "runner-group": "${{ vars.BOAT_RELEASE_RUNNER_GROUP }}",
   });
   expect(provision.steps.indexOf(recovery)).toBeLessThan(provision.steps.indexOf(setup));
+  expect(recovery.uses).toBe(setup.uses);
+  expect(recovery.if).toBeUndefined();
+  expect(recovery["continue-on-error"]).toBeUndefined();
+  expect(setup.if).toBeUndefined();
   expect(setup.with).toMatchObject({
     operation: "provision",
     "runner-token": "${{ steps.recovery.outputs.token }}",

@@ -274,12 +274,11 @@ linuxRunnerTest.each([
   ["private only", [{ ...runnerGroup, allows_public_repositories: false }]],
   ["invisible", [{ ...runnerGroup, name: "another" }]],
   ["ambiguous", [runnerGroup, runnerGroup]],
-] as const)("stops before provisioning if group access is invalid (%s)", (_, groups) => {
+] as const)("fails recovery if group access is invalid (%s)", (_, groups) => {
   const f = fixture();
   const result = f.run("recover", { FIXTURE_GROUPS: JSON.stringify(groups) });
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Boat runner group");
-  expect(f.calls().some((args) => args[0] === "warmup")).toBe(false);
 });
 
 linuxRunnerTest.each(["", "unreadable", "{}"])(

@@ -448,10 +448,13 @@ revision used by both callers. Update that allowlist entry together with both
 caller pins. The watcher checks out the caller's pinned tooling and admitted
 verifier.
 
-After reconciling earlier attempts, the hosted recovery step checks the runner
-group against the workflow that defines the job. If GitHub cannot confirm access,
-the job stops before creating a VM. Check the group's repository access and
-the exact watcher revision or nightly branch before retrying.
+Target resolution admits the release source. It does not reserve runners.
+For each new allocation the hosted recovery step first reconciles earlier
+attempts, then checks whether GitHub can schedule the job on the runner group.
+If GitHub cannot confirm access, provisioning stops before creating a VM.
+Check the group's repository access and the exact watcher revision or nightly
+branch. If the lookup failed during an outage, retry provisioning when GitHub
+recovers. The release plan and any existing child checks stay in place.
 
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
