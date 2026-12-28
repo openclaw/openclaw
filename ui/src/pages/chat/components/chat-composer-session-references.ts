@@ -1,12 +1,15 @@
 import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import { normalizeSessionSearchText } from "../../../../../src/shared/session-search-text.ts";
-import type { GatewaySessionRow } from "../../../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../../../api/types.ts";
 import type { ApplicationContext } from "../../../app/context.ts";
 import { formatComposerSessionLink } from "../../../lib/chat/composer-session-link.ts";
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
-import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
+import {
+  SESSION_SEARCH_SCOPE,
+  type SessionListOptions,
+} from "../../../lib/sessions/session-requests.ts";
 
 const SESSION_TOKEN =
   /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
@@ -22,12 +25,20 @@ export type ComposerSuggestion = {
 };
 
 export type SessionReferenceSource = {
-  application: Pick<ApplicationContext, "basePath" | "sessions">;
+  application: Pick<ApplicationContext, "basePath"> & {
+    sessions: {
+      state: { result: Pick<SessionsListResult, "sessions"> | null };
+      list: (
+        options: SessionListOptions,
+      ) => Promise<Pick<SessionsListResult, "sessions" | "totalCount"> | null>;
+    };
+  };
   currentKey?: () => string;
 };
 
 export function findSessionTarget(value: string, caret: number) {
-  const match = SESSION_TOKEN.exec(value.slice(0, caret));
+  const before = value.slice(0, caret);
+  const match = SESSION_TOKEN.exec(before);
   if (!match || value.trimStart().startsWith("/")) {
     return null;
   }
@@ -36,13 +47,11 @@ export function findSessionTarget(value: string, caret: number) {
     return null; // "#" typed in front of a number, as in "#123"
   }
   const start = caret - query.length - 1;
-  return findMarkdownCodeRegions(value).some((code) => start >= code.start && start < code.end)
+  // Closing the last backtick run also finds the inline code that is still being typed.
+  const closed = before + (/`+(?=[^`]*$)/u.exec(before)?.[0] ?? "");
+  return findMarkdownCodeRegions(closed).some((code) => start >= code.start && start < code.end)
     ? null
     : { start, end: caret, query, session: true };
-}
-
-function uniqueRows(rows: readonly GatewaySessionRow[]) {
-  return [...new Map(rows.map((row) => [row.key, row])).values()];
 }
 
 export function createSessionReferences(
@@ -58,14 +67,18 @@ export function createSessionReferences(
     revision += 1;
   }
 
-  function present(
-    { application, currentKey }: SessionReferenceSource,
-    rows: readonly GatewaySessionRow[],
-    search: string,
-  ) {
+  function present({ application, currentKey }: SessionReferenceSource, search: string) {
     const current = currentKey?.();
-    return rows
-      .filter((row) => !areUiSessionKeysEquivalent(row.key, current))
+    const loaded = application.sessions.state.result?.sessions ?? [];
+    const rows = new Map([...found, ...loaded].map((row) => [row.key, row]));
+    return filterVisibleSessionRows([...rows.values()], { agentId: "", defaultAgentId: "" })
+      .filter(
+        (row) =>
+          !areUiSessionKeysEquivalent(row.key, current) &&
+          [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
+            normalizeSessionSearchText(title).includes(search),
+          ),
+      )
       .map((row) => {
         const title = resolveSessionDisplayName(row.key, row);
         return { row, title, exact: Number(normalizeSessionSearchText(title) === search) };
@@ -86,36 +99,35 @@ export function createSessionReferences(
       if (!active || (query && !search)) {
         return [];
       }
-      const loaded = active.application.sessions.state.result?.sessions ?? [];
-      const matches = filterVisibleSessionRows(uniqueRows([...found, ...loaded]), {
-        agentId: "",
-        defaultAgentId: "",
-      }).filter((row) =>
-        [resolveSessionDisplayName(row.key, row), row.label, row.subject].some((title) =>
-          normalizeSessionSearchText(title).includes(search),
-        ),
-      );
       if (search) {
         const requested = revision;
-        timer = setTimeout(() => {
-          void active.application.sessions
-            .list({
-              ...SESSION_SEARCH_SCOPE,
-              search,
-              searchTitlesOnly: true,
-              limit: CANDIDATE_LIMIT,
-            })
-            .then((result) => {
-              if (!result || revision !== requested) {
-                return;
-              }
-              found = result.sessions;
-              publish(present(active, uniqueRows([...found, ...matches]), search));
-            })
-            .catch(() => undefined);
-        }, SEARCH_DELAY_MS);
+        const load = async (limit: number): Promise<void> => {
+          const result = await active.application.sessions.list({
+            ...SESSION_SEARCH_SCOPE,
+            search,
+            searchTitlesOnly: true,
+            limit,
+          });
+          if (!result || revision !== requested) {
+            return;
+          }
+          found = result.sessions;
+          const items = present(active, search);
+          publish(items);
+          // The Gateway cuts by recency, so an older session with exactly this title can be missing.
+          // One or two letters match too much to load it all.
+          const total = result.totalCount ?? 0;
+          const exact = items.some(({ name }) => normalizeSessionSearchText(name) === search);
+          if (search.length > 2 && limit === CANDIDATE_LIMIT && total > limit && !exact) {
+            await load(total);
+          }
+        };
+        timer = setTimeout(
+          () => void load(CANDIDATE_LIMIT).catch(() => undefined),
+          SEARCH_DELAY_MS,
+        );
       }
-      return present(active, matches, search);
+      return present(active, search);
     },
     reset() {
       cancel();

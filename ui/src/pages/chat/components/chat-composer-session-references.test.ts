@@ -6,17 +6,26 @@ import {
   type SessionReferenceSource,
 } from "./chat-composer-session-references.ts";
 
-const row = (id: string, label: string, extra: Partial<GatewaySessionRow> = {}) =>
-  // SAFETY: The reference list reads only these row fields.
-  ({ key: `agent:main:dashboard:${id}`, label, kind: "direct", ...extra }) as GatewaySessionRow;
+const row = (
+  id: string,
+  label: string,
+  extra: Partial<GatewaySessionRow> = {},
+): GatewaySessionRow => ({
+  key: `agent:main:dashboard:${id}`,
+  label,
+  kind: "direct",
+  updatedAt: 0,
+  ...extra,
+});
 
-function setup(loaded: GatewaySessionRow[], list = vi.fn()) {
+type SessionList = SessionReferenceSource["application"]["sessions"]["list"];
+
+function setup(loaded: GatewaySessionRow[], list = vi.fn<SessionList>()) {
   const publish = vi.fn();
-  // SAFETY: The source uses only the loaded rows, the list request and the base path.
   const application = {
     basePath: "/ui",
     sessions: { state: { result: { sessions: loaded } }, list },
-  } as unknown as SessionReferenceSource["application"];
+  };
   const currentKey = () => "agent:main:dashboard:current";
   return {
     list,
@@ -51,6 +60,8 @@ describe("findSessionTarget", () => {
     "https://example.com/#rel",
     "/new #rel",
     "```\n#rel",
+    "Use `text #rel",
+    "Use ``a ` b #rel",
     "[#rel](/chat?session=a)",
   ])("stays closed for %j", (value) => {
     expect(findSessionTarget(value, value.length)).toBeNull();
@@ -122,6 +133,33 @@ describe("createSessionReferences", () => {
     const names = publish.mock.lastCall?.[0].map((item: { name: string }) => item.name);
     expect(names).toHaveLength(12);
     expect(names.slice(0, 3)).toEqual(["Release", "Release 12", "Release 11"]);
+  });
+
+  it("replaces earlier search rows with the new answer", async () => {
+    const list = vi
+      .fn<SessionList>()
+      .mockResolvedValueOnce({ sessions: [row("a", "Release old"), row("b", "Release gone")] })
+      .mockResolvedValueOnce({ sessions: [row("a", "Release new")] });
+    const { references, publish } = setup([], list);
+    references.suggest("rel");
+    await vi.runAllTimersAsync();
+    expect(references.suggest("rele")).toHaveLength(2);
+    await vi.runAllTimersAsync();
+    expect(publish.mock.lastCall?.[0]).toMatchObject([{ name: "Release new" }]);
+  });
+
+  it("asks for the rest when a cut-off answer lacks the exact title", async () => {
+    const all = Array.from({ length: 25 }, (_, i) => row(`${i}`, `Release ${i}`, { updatedAt: 9 }));
+    all.push(row("old", "Release"));
+    const list = vi.fn<SessionList>(async ({ limit }) => ({
+      sessions: all.slice(0, limit),
+      totalCount: all.length,
+    }));
+    const { references, publish } = setup([], list);
+    references.suggest("release");
+    await vi.runAllTimersAsync();
+    expect(list.mock.calls.map(([options]) => options.limit)).toEqual([25, 26]);
+    expect(publish.mock.lastCall?.[0][0]).toMatchObject({ name: "Release" });
   });
 
   it("drops an answer that arrives after the list closed", async () => {
