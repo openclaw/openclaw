@@ -176,7 +176,7 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
-    if (item && canReuseCurrentSessionId && item.sessionId === sessionId && expectedLeafEntryId) {
+    if (item && expectedLeafEntryId && item.sessionId === sessionId && canReuseCurrentSessionId) {
       submittedChatLeaves.set(item, expectedLeafEntryId);
     }
     payload = await client.request(

@@ -146,10 +146,10 @@ export function scheduleStoredChatOutboxRetry(
     key,
     delayMs,
     (owner) => {
-      const saved = projectedPrompts.get(getChatHistoryLoadState(owner));
+      const onRoute = guard?.matchesSession?.(owner.sessionKey);
+      const saved = onRoute && projectedPrompts.get(getChatHistoryLoadState(owner));
       if (
         saved &&
-        guard?.matchesSession?.(owner.sessionKey) &&
         saved.item.sessionId === owner.currentSessionId &&
         saved.leaf === owner.chatDisplayedLeafEntryId &&
         saved.prompt === owner.chatMessages.at(-1)

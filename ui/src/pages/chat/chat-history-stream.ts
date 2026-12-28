@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
@@ -83,11 +84,7 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
 }
 
 export const receivedTails = new WeakMap<object, unknown>();
-type PromptReceipt = {
-  item: ChatState["chatQueue"][number];
-  leaf: string | null;
-  prompt: unknown;
-};
+type PromptReceipt = { item: ChatQueueItem; leaf: string | null; prompt: unknown };
 export const projectedPrompts = new WeakMap<object, PromptReceipt>();
 
 export function applyHistoryRun(

@@ -1,5 +1,6 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { sameTranscriptIdentity } from "../../../../packages/gateway-client/src/session-projection-message-identity.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
@@ -145,6 +146,7 @@ function reconcileProjectedInput(
   state: ChatPageHost,
   event: NonNullable<ReturnType<typeof readSessionChangedEvent>>,
   incoming?: NonNullable<ReturnType<typeof readSessionMessageIdentity>>,
+  previous: ReturnType<typeof readSessionMessageIdentity> = null,
 ): boolean {
   const sending = state.chatQueue[0];
   const runId = state.chatRunId ?? sending?.sendRunId;
@@ -214,14 +216,14 @@ function reconcileProjectedInput(
   if (state.chatDisplayedLeafEntryId === input.id) {
     return true;
   }
-  const followsHistory =
-    sending &&
-    submittedChatLeaves.get(sending) === accepted.activeLeafEntryId &&
-    receivedTails.get(accepted) === state.chatMessages.at(-2);
+  const submitted = sending && submittedChatLeaves.get(sending) === accepted.activeLeafEntryId;
+  const saved = submitted ? readSessionMessageIdentity(receivedTails.get(accepted)) : null;
+  const adjacent = saved?.sequence === input.sequence - 1 && previous?.sequence === saved.sequence;
+  const anchor = adjacent && sameTranscriptIdentity(saved, previous);
   return Boolean(
     incoming &&
     accepted.activeLeafEntryId === state.chatDisplayedLeafEntryId &&
-    advanceProjectedInputLeaf(state, input.id, undefined, followsHistory),
+    advanceProjectedInputLeaf(state, input.id, undefined, anchor ? saved.id : undefined),
   );
 }
 
@@ -322,7 +324,7 @@ function handleSessionMessageEvent(
   if (matchesChat) {
     const item = state.chatQueue[0];
     const input = message?.role === "user" && message;
-    if (load && item && input && reconcileProjectedInput(state, event, input)) {
+    if (load && item && input && reconcileProjectedInput(state, event, input, previous)) {
       projectedPrompts.set(load, { item, leaf: input.id, prompt: state.chatMessages.at(-1) });
       state.pendingSessionMessageReloadSessionKey = event.key;
       return true;
