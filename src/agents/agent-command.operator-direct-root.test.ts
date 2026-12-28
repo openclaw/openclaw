@@ -1,4 +1,3 @@
-/** Tests the direct chat type a local operator's root session records at creation. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -16,11 +15,8 @@ import {
 import { buildCommandAttemptToolContext } from "./command/attempt-tool-context.js";
 import { createMessageTool } from "./tools/message-tool-execution.js";
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 
-// Runs one local command turn the way `openclaw agent exec` does: a fresh
-// session id with no key, so the command creates its explicit root row.
 async function runLocalRoot(operatorDirectRoot?: boolean) {
   const sessionId = randomUUID();
   let senderIsOwner: boolean | undefined;

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -169,11 +170,13 @@ describe("registerTelegramNativeCommands /login", () => {
   });
 
   it("releases the chat lane only after structured device-code delivery", async () => {
+    const noteDelivered = createDeferred<void>();
     const allowDeviceCode = createDeferred<void>();
     const finishLogin = createDeferred<void>();
     let loginCompleted = false;
     const loginFlow = vi.fn<TelegramLoginFlow>(async (params) => {
       await params.prompter.note("Preparing Codex login…");
+      noteDelivered.resolve();
       await allowDeviceCode.promise;
       assert(params.prompter.deviceCode, "expected structured device-code delivery");
       await params.prompter.deviceCode({
@@ -192,21 +195,26 @@ describe("registerTelegramNativeCommands /login", () => {
     const handlerTask = handler(ownerContext()).then(() => {
       handlerReturned = true;
     });
-    await vi.waitFor(() => expect(messages(sendMessage)).toContain("Preparing Codex login…"));
-    expect(handlerReturned).toBe(false);
+    try {
+      await Promise.race([noteDelivered.promise, handlerTask]);
+      await setImmediate();
+      expect(messages(sendMessage)).toContain("Preparing Codex login…");
+      expect(handlerReturned).toBe(false);
 
-    allowDeviceCode.resolve();
-    await handlerTask;
+      allowDeviceCode.resolve();
+      await handlerTask;
 
-    expect(loginCompleted).toBe(false);
-    expectSent(
-      sendMessage,
-      expect.stringContaining("Code: <code>PENDING-CODE</code>"),
-      expect.objectContaining({ parse_mode: "HTML" }),
-    );
-    expect(messages(sendMessage)).not.toContain(completed);
-
-    finishLogin.resolve();
+      expect(loginCompleted).toBe(false);
+      expectSent(
+        sendMessage,
+        expect.stringContaining("Code: <code>PENDING-CODE</code>"),
+        expect.objectContaining({ parse_mode: "HTML" }),
+      );
+      expect(messages(sendMessage)).not.toContain(completed);
+    } finally {
+      allowDeviceCode.resolve();
+      finishLogin.resolve();
+    }
     await vi.waitFor(() => expect(loginCompleted).toBe(true));
     await vi.waitFor(() => expect(messages(sendMessage)).toContain(completed));
   });

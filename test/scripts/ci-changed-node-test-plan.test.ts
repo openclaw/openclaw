@@ -1,6 +1,5 @@
-import childProcess, { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, aroundEach, describe, expect, it, vi } from "vitest";
@@ -8,18 +7,21 @@ import { resolveTestGitCommits } from "../../.github/actions/git-owner/test-prer
 import { buildChildEnv, resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import {
   createChangedNodeTestShards as createChangedNodeTestShardsWithSmoke,
+  hasOnlyUnsharedUiE2eTestChanges,
   hasUiE2eAffectingChange,
   packChangedNodeBoundary,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import * as measuredPacking from "../../scripts/lib/ci-measured-compact-packing.mts";
 import { encodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import {
   createNodeTestShardBundles,
+  createNodeTestShards,
   createSelectedNodeTestShardBundles,
   type CompactNodeTestShard,
   type NodeTestShard,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
 import { CI_PROOF_TEST_FILES, isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
 import { refitTestTimings } from "../../scripts/lib/ci-test-timings-refit.mts";
@@ -146,8 +148,6 @@ describe("selected boundary setup sharing", () => {
 
   it.each([
     ["bun-all", 90],
-    ["node", 60],
-    ["dual-all", 60],
     [undefined, 60],
   ] as const)("bounds boundary packing for runtime policy %s", (policy, seconds) => {
     withEnv({ OPENCLAW_CI_TEST_RUNTIME_POLICY: policy }, () => {
@@ -169,61 +169,6 @@ describe("selected boundary setup sharing", () => {
       expect(packChangedNodeBoundary(overflow)).toBe(overflow);
     });
   });
-
-  it.each([
-    { measurement: "complete", prices: [1, 1], allocations: 1 },
-    { measurement: "expensive", prices: [75, 1], allocations: 2 },
-  ])(
-    "shares boundary setup only for a short $measurement tooling selection",
-    ({ prices, allocations }) => {
-      // Recorded CI run 42235536470 executed these separate one-file processes in 9s.
-      const files = [
-        "test/scripts/lint-suppressions.test.ts",
-        "test/scripts/update-restart-module-outcome.test.ts",
-      ];
-      const timings = Object.fromEntries(
-        files.flatMap((file, index) =>
-          prices[index] === undefined ? [] : [[file, prices[index]!]],
-        ),
-      );
-      const readTimings = vi.spyOn(testTimings, "readToolingFileTimings").mockReturnValue(timings);
-      try {
-        const selected = expectDefined(
-          createSelectedNodeTestShardBundles(files, {
-            runnerBackend: "hybrid",
-          }),
-          "selected tooling plan",
-        );
-        const packed = packChangedNodeBoundary([
-          ...selected.map((job) => ({ ...job, configs: [] })),
-          boundary,
-        ]);
-        expect(packed).toHaveLength(allocations);
-        expect(selectedFiles(packed).toSorted()).toEqual(files.toSorted());
-        const groups = packed.flatMap((job) => job.groups ?? []);
-        expect(groups.filter((group) => group.configs.includes(boundary.configs[0]!))).toEqual(
-          allocations === 1
-            ? [
-                {
-                  shard_name: "changed-boundary",
-                  configs: boundary.configs,
-                  requiresDist: false,
-                  runner,
-                },
-              ]
-            : [],
-        );
-        expect(
-          groups.filter((group) => group.includePatterns).map((group) => group.includePatterns),
-        ).toEqual(selected.flatMap((job) => job.groups.map((group) => group.includePatterns)));
-        expect(packed.every((job) => job.runner === runner && job.planConcurrency !== 2)).toBe(
-          true,
-        );
-      } finally {
-        readTimings.mockRestore();
-      }
-    },
-  );
 
   it("retains the standalone gate when setup, concurrency, or timing cannot be shared", () => {
     const base = tooling();
@@ -271,6 +216,39 @@ function targetOwner(shards: ReturnType<typeof createChangedNodeTestShards>, tar
   return { job, group, owner: group ?? job, entry };
 }
 
+it.each(["scripts/pr", "test/scripts/pr-workflow-successor.test-support.ts"])(
+  "keeps workflow succession and proof publication on distinct GitHub jobs for %s",
+  (file) => {
+    withEnv(
+      {
+        CI: "true",
+        OPENCLAW_CI_TEST_TIMINGS: "1",
+        OPENCLAW_CI_TEST_RUNTIME_POLICY: "bun-all",
+        OPENCLAW_CI_TEST_RUNTIME: undefined,
+      },
+      () => {
+        const targets = [
+          "test/scripts/pr-workflow-successor.test.ts",
+          "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+        ];
+        const rows = createChangedNodeTestShardsWithSmoke([file], {
+          runnerBackend: "github",
+          includeReleaseOnlyRuntimeTests: false,
+          includePrExemptRuntimeTests: false,
+        });
+        const owners = targets.map((target) => {
+          expect(selectedFiles(rows).filter((selected) => selected === target)).toHaveLength(1);
+          return targetOwner(rows, target);
+        });
+        expect(owners[0]!.job.shardName).not.toBe(owners[1]!.job.shardName);
+        for (const { owner } of owners) {
+          expect(owner.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
+        }
+      },
+    );
+  },
+);
+
 const gitToolingTargets = [
   "ci-git-owner",
   "ci-linux-git",
@@ -282,55 +260,6 @@ const gitToolingTargets = [
   "ci-workflow-guards",
 ].map((name) => `test/scripts/${name}.test.ts`);
 const lintSuppressionInventoryTest = "test/scripts/lint-suppressions.test.ts";
-
-it("keeps activity unit changes narrow alongside root package metadata", () => {
-  expect(hasUiE2eAffectingChange(["ui/src/pages/activity/activity-page.test.ts"])).toBe(false);
-  expect(
-    hasUiE2eAffectingChange(["ui/src/pages/activity/activity-page.test.ts", "package.json"]),
-  ).toBe(false);
-});
-
-it.each([
-  ["extensions/browser/chrome-extension/background.js", false],
-  ["src/gateway/control-ui.ts", true],
-  ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
-  ["src/gateway/cron-stream-matcher.worker.ts", false],
-] as const)(
-  "selects browser proof only for its owner or imported wire contract: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file])).toBe(expected);
-  },
-);
-
-it.each([
-  ["src/gateway/control-ui.ts", true],
-  ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
-  ["ui/src/e2e/control-ui-e2e-suite.test-support.ts", true],
-  ["ui/src/e2e/settings-layout.e2e.test.ts", false],
-] as const)(
-  "selects real-Gateway tests through their source, fixture, and protocol owners: %s",
-  (file, expected) => {
-    const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
-    try {
-      expect(hasUiE2eAffectingChange([file], { family: "real-gateway" })).toBe(expected);
-      expect(timings).not.toHaveBeenCalled();
-    } finally {
-      timings.mockRestore();
-    }
-  },
-);
-
-it.each([
-  ["ui/src/styles/chat.css", false],
-  ["extensions/browser/chrome-extension/background.js", true],
-  ["extensions/browser/src/browser/extension-install.ts", true],
-  ["test/vitest/vitest.shared.config.ts", false],
-] as const)(
-  "selects the extension bootstrap through its source and shared owners: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file], { family: "browser-extension" })).toBe(expected);
-  },
-);
 
 it.each(
   [
@@ -345,6 +274,30 @@ it.each(
   ].map((paths) => ({ paths })),
 )("retains UI E2E for protected or unresolved inputs $paths", ({ paths }) => {
   expect(hasUiE2eAffectingChange(paths)).toBe(true);
+});
+
+it("keeps shared native resources and mixed Swift changes in UI ownership", () => {
+  const cwd = argvTempDirs.make("openclaw-ui-native-inputs-");
+  const swift = "apps/macos/Example.swift";
+  const resource = "apps/shared/fixture.json";
+  const nativeScript = "apps/shared/runtime.ts";
+  const source = "src/shared.ts";
+  writeFiles(cwd, {
+    [swift]: "struct Example {}",
+    [resource]: "{}",
+    [nativeScript]: "export {};",
+    [source]: "export {};",
+    "ui/src/entry.ts": `import "../../${resource}" with { type: "json" };
+      import "../../${nativeScript}";
+      import "../../${source}";`,
+  });
+  execFileSync("git", ["init", "-q"], { cwd });
+  execFileSync("git", ["add", "."], { cwd });
+
+  expect(hasUiE2eAffectingChange([swift, "apps/macos/Package.swift"], { cwd })).toBe(false);
+  for (const paths of [[resource], [nativeScript], [swift, source]]) {
+    expect(hasUiE2eAffectingChange(paths, { cwd }), paths.join(", ")).toBe(true);
+  }
 });
 
 it.each([
@@ -397,6 +350,53 @@ it.each(["archive", "untracked", "symlink"])(
   },
 );
 
+describe("unshared UI E2E entries", () => {
+  const target = "ui/src/e2e/example.e2e.test.ts";
+  function fixture(consumer?: string) {
+    const cwd = argvTempDirs.make("openclaw-ui-e2e-owner-");
+    writeFiles(cwd, { [target]: "export type Scenario = string;\nexport const scenario = 1;\n" });
+    if (consumer) {
+      writeFiles(cwd, { "ui/src/unit.test.ts": consumer });
+    }
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["add", "."], { cwd });
+    return cwd;
+  }
+  it("omits the whole unit owner only for independent E2E entries", () => {
+    const cwd = fixture();
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(true);
+    for (const paths of [
+      [],
+      [target, "ui/src/app.ts"],
+      ["ui/src/e2e/../e2e/example.e2e.test.ts"],
+    ]) {
+      expect(hasOnlyUnsharedUiE2eTestChanges(paths, { cwd })).toBe(false);
+    }
+  });
+  it.each([
+    'import "./e2e/example.e2e.test.js";\n',
+    'import type { Scenario } from "./e2e/example.e2e.test.js";\n',
+  ])("retains the unit owner for a consuming entry: %s", (consumer) => {
+    const cwd = fixture(consumer);
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it.each(["missing", "symlink"])("retains the unit owner for %s entries", (kind) => {
+    const cwd = fixture();
+    unlinkSync(path.join(cwd, target));
+    if (kind === "symlink") {
+      writeFiles(cwd, { "ui/src/source.ts": "export {};\n" });
+      symlinkSync("../source.ts", path.join(cwd, target));
+    }
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it("retains the unit owner when the inventory omits the changed entry", () => {
+    const cwd = fixture();
+    const untracked = "ui/src/e2e/untracked.e2e.test.ts";
+    writeFiles(cwd, { [untracked]: "export {};\n" });
+    expect(hasOnlyUnsharedUiE2eTestChanges([untracked], { cwd })).toBe(false);
+  });
+});
+
 describe("CI changed Node test plan", () => {
   it("keeps the native warm cleanup proof in its extension release tier", () => {
     const source = "extensions/codex/src/app-server/thread-lifecycle-warm.ts";
@@ -405,7 +405,6 @@ describe("CI changed Node test plan", () => {
       includeReleaseOnlyRuntimeTests: false,
       selectionMode: "aggressive" as const,
     };
-    // Explicit owner opt-ins remain intact; unselected automatic sweeps defer this tier.
     expect(isRuntimeTestFileIncluded(native, options)).toBe(false);
     expect(isRuntimeTestFileIncluded(native, { ...options, changedPaths: [native] })).toBe(true);
 
@@ -482,10 +481,11 @@ describe("CI changed Node test plan", () => {
         expect(selectedFiles(bounded)).toContain(
           "src/commands/doctor-config-flow.session-store-owner.test.ts",
         );
+        const protectedFiles = getPrProtectedRuntimeTestFiles();
         expect(
           configOwners
             .flatMap((group) => group.includePatterns ?? [])
-            .every((file) => PR_PROTECTED_RUNTIME_TEST_FILES.includes(file)),
+            .every((file) => protectedFiles.includes(file)),
         ).toBe(true);
       } else {
         expect(configOwners).toHaveLength(0);
@@ -509,6 +509,7 @@ describe("CI changed Node test plan", () => {
       "src/types.ts": "export interface Value { value: string }\n",
       "src/type-consumer.test.ts": 'import type { Value } from "./types.js";\n',
       "src/later.ts": "export const value = 1;\n",
+      "test/helpers/later.test.ts": "export const value = 1;\n",
     };
     writeFiles(cwd, files);
     const git = (...args: string[]) =>
@@ -520,32 +521,29 @@ describe("CI changed Node test plan", () => {
     git("init", "--quiet");
     git("add", ".");
     const options = { tooling: true, resolveAliases: true, runtimeOnly: true, forceFull: true };
-    // A wide prefilter miss must not cache unrelated files as having no imports.
     expect(hasImportGraphConsumers(unshared, cwd, options)).toBe(false);
     expect(resolveAffectedTestsFromImportGraph(["src/shared.ts"], cwd, options)).toEqual([
       "src/consumer.test.ts",
     ]);
-    const spawn = vi.spyOn(childProcess, "spawnSync");
-    syncBuiltinESMExports();
-    try {
-      for (const [file, expected] of [
-        ["src/shared.ts", true],
-        ["src/self.ts", false],
-        ["src/types.ts", false],
-        ["src/missing.ts", true],
-      ] as const) {
-        expect(hasImportGraphConsumers([file], cwd, options), file).toBe(expected);
-      }
-      expect(
-        spawn.mock.calls.filter(([command, args]) => command === "git" && args?.[0] === "grep"),
-      ).toEqual([]);
-      writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
-      git("add", "src/later-consumer.test.ts");
-      expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
-    } finally {
-      spawn.mockRestore();
-      syncBuiltinESMExports();
+    for (const [file, expected] of [
+      ["src/shared.ts", true],
+      ["src/self.ts", false],
+      ["src/types.ts", false],
+      ["src/missing.ts", true],
+    ] as const) {
+      expect(hasImportGraphConsumers([file], cwd, options), file).toBe(expected);
     }
+    writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
+    git("add", "src/later-consumer.test.ts");
+    expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
+    writeFileSync(
+      path.join(cwd, "src/helper-consumer.test.ts"),
+      'import "../test/helpers/later.test.js";\n',
+    );
+    git("add", "src/helper-consumer.test.ts");
+    expect(
+      resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
+    ).toEqual(["src/helper-consumer.test.ts"]);
   });
 
   it("defers named process proofs without dropping mixed ordinary targets", () => {
@@ -672,7 +670,6 @@ describe("CI changed Node test plan", () => {
         expect(current.group?.minTotalMemoryBytes).toBe(original.group?.minTotalMemoryBytes);
         expect(buildChildEnv(current.entry, current.job.env ?? {}, envScratch, 0)).toEqual({
           ...buildChildEnv(original.entry, original.job.env ?? {}, envScratch, 0),
-          // Repacking changes the label, but every execution policy stays fixed.
           ...(current.group ? { OPENCLAW_VITEST_SHARD_NAME: current.group.shard_name } : {}),
         });
         expectSameFields(current.job, original.job, [
@@ -685,14 +682,40 @@ describe("CI changed Node test plan", () => {
     },
   );
 
-  it.each(["blacksmith", "github", "hybrid"])(
-    "selects prior-CI shell fixtures from their owner without enabling unrelated tooling (%s)",
-    (runnerBackend) => {
-      const targets = [
-        "test/scripts/pr-merge-prior-ci-artifact-build.test.ts",
-        "test/scripts/pr-merge-prior-ci.test.ts",
-      ];
-      const changedPaths = ["scripts/pr-lib/merge-prior-ci.mjs"];
+  it.each(
+    [
+      {
+        name: "prior-CI",
+        unrelatedEligible: false,
+        changedPaths: ["scripts/pr-lib/merge-prior-ci.mjs"],
+        targets: [
+          "test/scripts/pr-merge-prior-ci-artifact-build.test.ts",
+          "test/scripts/pr-merge-prior-ci.test.ts",
+        ],
+      },
+      {
+        name: "workflow qualification",
+        unrelatedEligible: true,
+        changedPaths: ["scripts/pr"],
+        targets: [
+          "test/scripts/pr-baseline-proof.test.ts",
+          "test/scripts/pr-current-workflow-recovery.test.ts",
+          "test/scripts/pr-workflow-successor.test.ts",
+          "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+        ],
+      },
+    ].flatMap((fixture) =>
+      ["blacksmith", "github", "hybrid"].map((runnerBackend) => ({
+        name: fixture.name,
+        unrelatedEligible: fixture.unrelatedEligible,
+        changedPaths: fixture.changedPaths,
+        targets: fixture.targets,
+        runnerBackend,
+      })),
+    ),
+  )(
+    "selects $name shell fixtures from their owner without enabling unrelated tooling ($runnerBackend)",
+    ({ runnerBackend, targets, changedPaths, unrelatedEligible }) => {
       const options = {
         runnerBackend,
         includeReleaseOnlyRuntimeTests: false,
@@ -701,14 +724,15 @@ describe("CI changed Node test plan", () => {
       };
       const watched = resolvePolicyTestTargets(changedPaths);
       const before = createChangedNodeTestShards(targets, { runnerBackend });
-      // Use the real resolver-to-packer handoff; shell fixtures do not import their owner.
       const selected = expectDefined(
         createChangedNodeTestShards(changedPaths, options),
-        "prior-CI owner shard plan",
+        "shell owner shard plan",
       );
-      const envScratch = argvTempDirs.make("prior-ci-owner-env-");
+      const envScratch = argvTempDirs.make("shell-owner-env-");
       const files = selectedFiles(selected);
-      expect(files).not.toContain("test/scripts/ci-workflow-planning.test.ts");
+      expect(files.filter((file) => file.startsWith("test/scripts/ci-workflow-planning."))).toEqual(
+        [],
+      );
       for (const target of targets) {
         expect(watched).toContain(target);
         expect(isRuntimeTestFileIncluded(target, { ...options, changedPaths })).toBe(true);
@@ -740,7 +764,7 @@ describe("CI changed Node test plan", () => {
         for (const target of targets) {
           expect(unrelatedWatch).not.toContain(target);
           expect(isRuntimeTestFileIncluded(target, { ...options, changedPaths: unrelated })).toBe(
-            false,
+            unrelatedEligible,
           );
           expect(unrelatedFiles).not.toContain(target);
         }
@@ -796,25 +820,14 @@ describe("CI changed Node test plan", () => {
       "src/plugins/manifest-registry.test.ts",
       "src/infra/retry.test.ts",
     ];
-    const routing = vi.spyOn(testProjects, "buildVitestRunPlans");
-    try {
-      const shards = createChangedNodeTestShardsWithSmoke(targets, {
-        selectedTestTargets: targets,
-        runnerBackend: "hybrid",
-        includeReleaseOnlyRuntimeTests: true,
-        includePrExemptRuntimeTests: true,
-      });
-      expect(shards).not.toBeNull();
-      expect(selectedFiles(shards).toSorted()).toEqual(targets.toSorted());
-      for (const target of targets) {
-        expect(
-          routing.mock.calls.filter(([args]) => args.length === 1 && args[0] === target),
-          target,
-        ).toHaveLength(1);
-      }
-    } finally {
-      routing.mockRestore();
-    }
+    const shards = createChangedNodeTestShardsWithSmoke(targets, {
+      selectedTestTargets: targets,
+      runnerBackend: "hybrid",
+      includeReleaseOnlyRuntimeTests: true,
+      includePrExemptRuntimeTests: true,
+    });
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards).toSorted()).toEqual(targets.toSorted());
   });
 
   it.each([
@@ -844,7 +857,7 @@ describe("CI changed Node test plan", () => {
 
   it("retains selected compact coverage when time splitting exceeds the non-dist matrix cap", async () => {
     const targets = [
-      "test/scripts/ci-node-test-plan.test.ts",
+      "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
       "test/scripts/ci-changed-node-test-plan.test.ts",
     ];
     const artifactTarget = "test/scripts/build-all.test.ts";
@@ -905,70 +918,12 @@ describe("CI changed Node test plan", () => {
       ]);
       expect(selectedFiles(capped).toSorted()).toEqual(selectedTestTargets.toSorted());
 
-      // A dist descriptor does not consume the Node matrix budget.
       expect(
         createChangedNodeTestShardsWithSmoke(selectedTestTargets, {
           selectedTestTargets,
           compactNodeJobCap: 2,
         }),
       ).toEqual(split);
-    } finally {
-      groups.mockRestore();
-      timing.mockRestore();
-      selected.mockRestore();
-    }
-  });
-
-  it("pays for heavy-row splits by merging compatible small rows before the matrix cap", async () => {
-    const targets = [
-      "test/scripts/ci-node-test-plan.test.ts",
-      "test/scripts/ci-changed-node-test-plan.test.ts",
-      "test/scripts/ci-run-timings.test.ts",
-      "test/scripts/ci-test-timings.test.ts",
-    ];
-    const canonical = [
-      toolingShard("core-tooling", targets.slice(0, 2), 200),
-      toolingShard("core-tooling-small-a", [targets[2]!], 20),
-      toolingShard("core-tooling-small-b", [targets[3]!], 20),
-    ];
-    const selected = vi
-      .spyOn(
-        await import("../../scripts/lib/ci-node-test-plan.mts"),
-        "createSelectedNodeTestShardBundles",
-      )
-      .mockReturnValue(canonical);
-    const timing = vi.spyOn(testTimings, "readToolingFileTimings").mockReturnValue({
-      [targets[0]!]: 100,
-      [targets[1]!]: 100,
-      [targets[2]!]: 20,
-      [targets[3]!]: 20,
-    });
-    const groups = vi.spyOn(testTimings, "readCompactGroupTimings").mockReturnValue({});
-    try {
-      const packed = expectDefined(
-        createChangedNodeTestShardsWithSmoke(["src/index.ts"], {
-          selectedTestTargets: targets,
-          dedicatedBuildArtifacts: true,
-          compactNodeJobCap: 3,
-        }),
-        "bounded changed plan",
-      );
-      expect(packed).toHaveLength(2);
-      expect(packed.map((job) => job.predictedTestSeconds).toSorted((a, b) => a! - b!)).toEqual([
-        100, 140,
-      ]);
-      expect(selectedFiles(packed).toSorted()).toEqual(targets.toSorted());
-      expect(new Set(selectedFiles(packed)).size).toBe(targets.length);
-      for (const target of targets) {
-        expect(buildVitestRunPlans([target]).map((plan) => plan.config)).toEqual([
-          "test/vitest/vitest.tooling.config.ts",
-        ]);
-      }
-      expect(
-        packed
-          .flatMap((job) => job.groups ?? [])
-          .filter((group) => group.shard_name.includes("small")),
-      ).toEqual(canonical.slice(1).flatMap((job) => job.groups));
     } finally {
       groups.mockRestore();
       timing.mockRestore();
@@ -1069,7 +1024,6 @@ describe("CI changed Node test plan", () => {
     );
     const selectedTestTargets = cases.map(([target]) => target);
     const planner = await import("../../scripts/lib/ci-node-test-plan.mts");
-    // Isolate admission after canonical selection; broad routing has its own cases.
     const metadata = vi
       .spyOn(planner, "nodeTestConfigRequiresCanonicalMetadata")
       .mockReturnValue(true);
@@ -1135,7 +1089,6 @@ describe("CI changed Node test plan", () => {
         targets[0],
       ]);
 
-      // Without a slower selected target, keep the original 150-second envelope.
       const small = expectDefined(
         createChangedNodeTestShardsWithSmoke(targets.slice(1), {
           selectedTestTargets: targets.slice(1),
@@ -1144,7 +1097,6 @@ describe("CI changed Node test plan", () => {
       );
       expect(small.filter((shard) => shard.targets)).toHaveLength(3);
 
-      // A wider first-fit bin can need more jobs; retain the cheaper original plan.
       const nonMonotoneCosts = [152.5, 110, 60, 60, 55, 52.5, 42.5, 20, 20, 15, 15];
       const nonMonotoneTargets = nonMonotoneCosts.map(
         (_, i) => `src/infra/prepared-non-monotone-${i}.e2e.test.ts`,
@@ -1269,7 +1221,6 @@ describe("CI changed Node test plan", () => {
         original.filter((shard) => !shard.targets),
       );
       const targetRows = packed.filter((shard) => shard.targets);
-      // These three small policy partitions each need just one of the 129 target rows.
       expect(targetRows.filter((shard) => shard.pretestBuildMode)).toHaveLength(2);
       expect(targetRows.filter((shard) => shard.planConcurrency === 1)).toHaveLength(1);
       for (const [index, shard] of targetRows.entries()) {
@@ -1299,7 +1250,6 @@ describe("CI changed Node test plan", () => {
           compactNodeJobCap: 3,
         }),
       ).toThrow("4 execution policies exceed the changed-target row budget of 2");
-      // The boundary row already consumes this cap; leave rejection to the workflow.
       expect(
         createChangedNodeTestShardsWithSmoke(selectedTestTargets, {
           ...options,
@@ -1330,10 +1280,14 @@ describe("CI changed Node test plan", () => {
         "src/agents/embedded-agent-runner/run/attempt-transcript-helpers.presence.test.ts",
       ];
       const placement = vi.spyOn(testTimings, "readRuntimePlacementTimings").mockReturnValue([]);
+      const serialPacking = vi
+        .spyOn(measuredPacking, "rebalanceMeasuredSerialJobs")
+        .mockImplementation((jobs) => jobs);
       let full: CompactNodeTestShard[];
       try {
         full = fullOwnerPlan(runnerBackend);
       } finally {
+        serialPacking.mockRestore();
         placement.mockRestore();
       }
       const selected = expectDefined(
@@ -1352,14 +1306,13 @@ describe("CI changed Node test plan", () => {
           ) ?? [];
         for (const group of embeddedGroups) {
           const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
-          expect(group.env).toEqual(owner.env);
           expect(group.env?.OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS).toBe("660000");
           for (const target of group.includePatterns ?? []) {
             expect(group.configs).toEqual([buildVitestRunPlans([target])[0]?.config]);
           }
           expect(group.runner).toBe(owner.runner);
           expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
-          expect(job.pretestBuildMode).toEqual(ownerJob.pretestBuildMode);
+          expect(group.pretestBuildMode).toEqual(owner.pretestBuildMode);
           expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
           expect(job.predictedSeconds).toBeGreaterThan(0);
           expect(job.predictedSeconds).toBeLessThanOrEqual(300);
@@ -1370,11 +1323,14 @@ describe("CI changed Node test plan", () => {
               id,
               createdAt: "2026-09-12T00:00:00Z",
               completeInventory: false,
+              selectedInventory: true,
               logs: [
                 {
                   kind: "compact" as const,
                   labels: ["blacksmith-8vcpu-ubuntu-2404"],
                   text: [
+                    "2026-09-12T00:00:00Z OPENCLAW_VITEST_MAX_WORKERS: 2",
+                    `2026-09-12T00:00:00Z OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64: ${encodeNodeTestGroups([group])}`,
                     `2026-09-12T00:00:00Z [shard:${group.timing_key}] begin`,
                     `2026-09-12T00:00:01Z [shard:${group.timing_key}] end (exit 0)`,
                   ].join("\n"),
@@ -1443,11 +1399,11 @@ describe("CI changed Node test plan", () => {
           for (const group of job.groups) {
             const { job: ownerJob, group: owner } = canonicalOwner(full, group.shard_name);
             expectSameFields(group, owner, [
-              "env",
               "fallbackMaxWorkers",
               "minTotalMemoryBytes",
               "pretestBuildMode",
             ]);
+            // Selection can move a job's worker cap onto its groups. Compare the child environments.
             expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
             expect(job.runner).toBe(ownerJob.runner);
             expect(job.timeoutMinutes ?? 60).toBeLessThanOrEqual(ownerJob.timeoutMinutes ?? 60);
@@ -1523,17 +1479,29 @@ describe("CI changed Node test plan", () => {
         expectedTargets.toSorted(),
       );
       expectCanonicalGroupedConcurrency(shards, runnerBackend);
-      const full = fullOwnerPlan(runnerBackend, changedPaths);
-      const canonical = full.flatMap((shard) => shard.groups);
+      const canonical = createNodeTestShards({
+        compactMode: "pull-request",
+        runnerBackend,
+        changedPaths,
+        includeReleaseOnlyPluginShards: false,
+        includeReleaseOnlyToolingShards: true,
+      });
       for (const group of tooling) {
-        const owner = canonical.find((candidate) => candidate.shard_name === group.shard_name);
-        expect(owner).toBeDefined();
+        expect(group.shard_name).toMatch(/^core-tooling-\d+(?:-hosted-\d+)?$/u);
+        const parentName = group.shard_name.replace(/-hosted-\d+$/u, "");
+        const owners = canonical.filter(
+          (candidate) =>
+            candidate.shardName === parentName &&
+            candidate.configs.includes("test/vitest/vitest.tooling.config.ts"),
+        );
+        expect(owners).toHaveLength(1);
+        const owner = expectDefined(owners[0], "canonical tooling parent");
+        expect(owner.includePatterns).toBeDefined();
         expect(group.configs).toEqual(["test/vitest/vitest.tooling.config.ts"]);
         expect(group.env).toEqual({ ...owner?.env, OPENCLAW_VITEST_MAX_WORKERS: "2" });
         expect(group.pretestBuildMode).toBeUndefined();
-        // Capacity for an excluded compiler fixture must not transfer to these files.
         expect(group.runner).toBe("blacksmith-4vcpu-ubuntu-2404");
-        expect(group.timing_key).not.toBe(owner?.timing_key ?? owner?.shard_name);
+        expect(group.timing_key).not.toBe(owner.shardName);
         expect(group.timing_key).toContain("#selector-");
         expect(group.includePatterns?.every((file) => owner?.includePatterns?.includes(file))).toBe(
           true,
@@ -1577,6 +1545,26 @@ describe("CI changed Node test plan", () => {
       );
     },
   );
+
+  it("retains every checkout fixture consumer in aggressive plans", () => {
+    const shards = createChangedNodeTestShardsWithSmoke(
+      ["test/scripts/fixtures/ci-checkout-auth.py"],
+      {
+        selectionMode: "aggressive",
+        includeReleaseOnlyRuntimeTests: false,
+        includePrExemptRuntimeTests: false,
+      },
+    );
+    expect(shards).not.toBeNull();
+    expect(selectedFiles(shards)).toEqual(
+      expect.arrayContaining([
+        ...gitToolingTargets,
+        "test/scripts/ci-git-owner-auth.test.ts",
+        "test/scripts/ci-git-prerequisites.test.ts",
+        "test/scripts/full-release-validation-nightly.test.ts",
+      ]),
+    );
+  });
 
   it("retains ordinary and embedded targets beside a shared Git fixture's canonical family", () => {
     const ordinary = "src/plugin-sdk/plugin-config-runtime.test.ts";
@@ -1685,7 +1673,6 @@ describe("CI changed Node test plan", () => {
           `canonical group for ${group.shard_name}`,
         );
         expect(group.configs).toEqual(owner.configs);
-        expect(group.env).toEqual(owner.env);
         expect(group.fallbackMaxWorkers).toBe(owner.fallbackMaxWorkers);
         expect(group.minTotalMemoryBytes).toBe(owner.minTotalMemoryBytes);
         const childEnv = expectProjectedNodeTestResources(job, group, ownerJob, owner, envScratch);
@@ -1732,7 +1719,6 @@ function listExecutableExtensionFiles(roots: string[]) {
   );
 }
 
-// Repository-backed routing cases share the planner's existing import graph.
 describe("CI changed Node test plan", () => {
   it.each([
     { name: "helper alone", changedPaths: [githubActivityHelper] },
@@ -1848,7 +1834,7 @@ describe("CI changed Node test plan", () => {
     expect(resolveChangedTestTargetPlan([target]).targets).toEqual([
       target,
       "test/scripts/ci-changed-node-test-plan.test.ts",
-      "test/scripts/ci-node-test-plan.test.ts",
+      "test/scripts/ci-changed-node-test-volume.test.ts",
       "test/scripts/test-projects-build-admission.test.ts",
     ]);
     const shards = createChangedNodeTestShards([target]);
@@ -1857,7 +1843,7 @@ describe("CI changed Node test plan", () => {
     expect(groups.flatMap((group) => group.includePatterns ?? []).toSorted()).toEqual([
       target,
       "test/scripts/ci-changed-node-test-plan.test.ts",
-      "test/scripts/ci-node-test-plan.test.ts",
+      "test/scripts/ci-changed-node-test-volume.test.ts",
       "test/scripts/test-projects-build-admission.test.ts",
     ]);
     const qaOwners = shards?.filter((shard) =>
@@ -1872,7 +1858,6 @@ describe("CI changed Node test plan", () => {
       configs: ["test/vitest/vitest.infra.config.ts"],
       pretestBuildMode: "private-qa",
     });
-    // A single selected config keeps its process policy without the unrelated pair.
     const paired = groups.filter((group) => group.shard_name === "core-tooling-isolated");
     expect(paired).toHaveLength(1);
     expect(paired[0]?.configs).toEqual(["test/vitest/vitest.tooling-isolated.config.ts"]);

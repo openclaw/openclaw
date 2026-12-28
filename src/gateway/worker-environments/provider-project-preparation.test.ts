@@ -133,6 +133,8 @@ describe("worker provider project preparation ownership", () => {
       >(async ({ assertCurrent }) => assertCurrent());
       const provider = support.createProvider({
         ...nodeProvider,
+        resolvePreparedRepositorySnapshot: async (leaseId) =>
+          leaseId === "lease-prepared-host" ? "snapshot-prepared-host" : undefined,
         supportsProjectPreparation: () => true,
         resolvePreparationTarget: () => ({ machineClass: "small", platform: "linux" }),
         provision: async (_profile, _operationId, options) => {
@@ -211,6 +213,7 @@ describe("worker provider project preparation ownership", () => {
         expect.objectContaining({
           record: expect.objectContaining({ environmentId: environment.environmentId }),
           deviceId,
+          checkpointSnapshot: { providerId: provider.id, snapshotId: "snapshot-prepared-host" },
           workspace: expect.objectContaining({
             preparationKey: preparation.key,
             cacheKey: preparation.cacheKey,

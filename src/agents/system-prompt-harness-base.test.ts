@@ -5,7 +5,6 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 
 const toolNames = ["exec", "openclaw", "sessions_spawn", "image_generate", "skill_workshop"];
 
-// The skill-workshop plugin registers the Workshop section as its tool's prompt guidance.
 let resetPlugins: (() => void) | undefined;
 beforeAll(async () => {
   resetPlugins = (await activateWorkshopPluginForTest()).reset;
@@ -21,7 +20,11 @@ function sectionBody(prompt: string, heading: string) {
 
 describe("buildAgentHarnessBasePrompt", () => {
   it("renders the regular prompt's policy sections byte for byte, without turn facts", () => {
-    const regular = buildAgentSystemPrompt({ workspaceDir: "/work", toolNames });
+    const regular = buildAgentSystemPrompt({
+      workspaceDir: "/work",
+      toolNames,
+      runtimeInfo: { channel: "webchat" },
+    });
     const base = buildAgentHarnessBasePrompt({ toolNames });
 
     for (const heading of [
@@ -34,10 +37,44 @@ describe("buildAgentHarnessBasePrompt", () => {
     ]) {
       expect(sectionBody(base, heading)).toBe(sectionBody(regular, heading));
     }
-    // These change between turns and would invalidate the pinned bytes.
     for (const turnFact of ["## Workspace", "## Runtime\n", "## Skills", "Runtime: agent="]) {
       expect(base).not.toContain(turnFact);
     }
+  });
+
+  it.each([
+    [
+      "standard",
+      ({
+        toolNames: harnessToolNames,
+        promptMode,
+        promptContribution,
+      }: Parameters<typeof buildAgentHarnessBasePrompt>[0]) =>
+        buildAgentSystemPrompt({
+          workspaceDir: "/work",
+          toolNames: [...harnessToolNames],
+          promptMode,
+          promptContribution,
+        }),
+    ],
+    ["harness", buildAgentHarnessBasePrompt],
+  ] as const)("renders shared communication guidance once in the %s full prompt", (_, build) => {
+    const guidance =
+      "Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.";
+    const providerStyle = "## Interaction Style\nProvider voice.";
+    const withOverride = {
+      toolNames,
+      promptContribution: { sectionOverrides: { interaction_style: providerStyle } },
+    };
+
+    expect(build({ toolNames }).split(guidance).length - 1).toBe(1);
+    const full = build(withOverride);
+    expect(full.split(guidance).length - 1).toBe(1);
+    expect(full).toContain(providerStyle);
+    const minimal = build({ ...withOverride, promptMode: "minimal" });
+    expect(minimal).not.toContain(guidance);
+    expect(minimal).toContain(providerStyle);
+    expect(build({ ...withOverride, promptMode: "none" })).not.toContain(guidance);
   });
 
   it("renders provider policy and gates capability guidance on the tool set", () => {
@@ -53,10 +90,12 @@ describe("buildAgentHarnessBasePrompt", () => {
     expect(withTools).not.toContain("turn-only suffix");
 
     expect(buildAgentHarnessBasePrompt({ toolNames: [] })).not.toContain("image_generate");
-    // Minimal and none prompt modes stay lean.
     const minimal = buildAgentHarnessBasePrompt({ toolNames, promptMode: "minimal" });
     expect(minimal).not.toContain("## Execution Bias");
     expect(minimal).not.toContain("## Documentation");
+    expect(sectionBody(minimal, "## Promised Work")).toBe(
+      sectionBody(withTools, "## Promised Work"),
+    );
 
     expect(buildAgentHarnessBasePrompt({ toolNames, promptMode: "none" })).toBe(
       "You are a personal assistant running inside OpenClaw.",

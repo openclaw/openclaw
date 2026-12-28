@@ -1,4 +1,3 @@
-// Qa Lab tests cover live transport cli plugin behavior.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveTelegramQaRunOptions } from "./run-options.runtime.js";

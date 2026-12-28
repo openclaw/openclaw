@@ -13,8 +13,5 @@ export const ircOutboundBaseAdapter = {
   chunker: chunkTextForOutbound,
   chunkerMode: "markdown" as const,
   textChunkLimit: 350,
-  // IRC's plain-text pass does not remove assistant scaffolding. Run the
-  // canonical delivery sanitizer first so internal tool traces are dropped
-  // before channel formatting.
   sanitizeText: ({ text }: { text: string }) => sanitizeIrcAssistantText(text),
 };

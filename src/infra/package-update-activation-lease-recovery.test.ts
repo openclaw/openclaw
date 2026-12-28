@@ -129,7 +129,6 @@ describe.skipIf(process.platform === "win32")(
           "interrupted npm stage\n",
         );
         expect(fs.readFileSync(path.join(retained, "candidate/package.json"))).toEqual(candidate);
-        // The journal records closure; the helper's inode and bytes survive archival.
         const helper = control.find((file) => file.name === "recovery.mjs")!;
         expect(fs.readFileSync(path.join(retained, "control/recovery.mjs"))).toEqual(helper.bytes);
         expect(fs.readFileSync(path.join(f.packageRoot, "package.json"))).toEqual(manifest);

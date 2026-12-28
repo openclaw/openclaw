@@ -293,7 +293,6 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     },
     {
       name: "preserves negative, infinite, and signed-zero thinking indexes",
-      // Raw JSON preserves overflowed numeric exponents and negative zero.
       frames: [
         { index: "-1e400", thinking: "L" },
         { index: "-1e400", thinking: "!" },

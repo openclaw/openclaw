@@ -77,7 +77,6 @@ it("renders portable presentations through the facade as card receipts (#95440)"
     ctx: { cfg, to: "C123", text: payload.text, payload },
   });
   assert(rendered, "Expected rendered Slack presentation payload");
-  // Core consumes the portable presentation before handing the native payload to the adapter.
   const { presentation: _presentation, ...deliveryPayload } = rendered;
 
   const result = await slackPlugin.message!.send!.payload!({

@@ -15,7 +15,6 @@ export type McpServerCatalog = {
   marketplace?: string;
   title?: string;
   icons?: McpAppIcon[];
-  /** Complete server-level guidance from the upstream initialize result. */
   instructions?: string;
   settings?: McpAppSettingsCapability;
   toolCount: number;
@@ -36,7 +35,6 @@ export type McpServerCatalog = {
   codexApprovalMode?: McpCodexToolApprovalMode;
 };
 
-/** MCP tool entry after server-name sanitization and schema normalization. */
 export type McpCatalogTool = {
   serverName: string;
   safeServerName: string;
@@ -48,12 +46,11 @@ export type McpCatalogTool = {
   appExtensions?: McpAppToolExtensions;
   uiResourceUri?: string;
   uiVisibility?: Array<"app" | "model">;
-  /** Listed by the server but excluded from OpenClaw's callable tool catalog. */
   excludedFromOpenClawCatalog?: true;
   deniedBySession?: true;
   codexAnnotations?: McpCodexToolAnnotations;
-  /** Trusted requester OAuth sign-in bootstrap; never dispatches into the server's tools. */
   oauthConnectBootstrap?: true;
+  closedWorld?: true;
 };
 
 export type McpToolCatalog = {
@@ -61,9 +58,7 @@ export type McpToolCatalog = {
   generatedAt: number;
   servers: Record<string, McpServerCatalog>;
   tools: McpCatalogTool[];
-  /** Complete raw catalog used to project policy into native MCP clients. */
   policyTools?: McpCatalogTool[];
-  /** Listed tools hidden only by the session override, retained for read-only inventory. */
   sessionDeniedTools?: McpCatalogTool[];
   diagnostics?: readonly McpToolCatalogDiagnostic[];
 };
@@ -73,4 +68,5 @@ export type McpToolCatalogDiagnostic = {
   safeServerName: string;
   launchSummary: string;
   message: string;
+  promptMessage?: string;
 };

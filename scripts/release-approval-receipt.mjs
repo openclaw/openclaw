@@ -35,8 +35,6 @@ const RECEIPT_KEYS =
     " ",
   );
 
-// Schema/policy admission belongs to the fast-track evidence owner. This
-// dependency-free receipt binds the entire admitted JSON packet as opaque data.
 function fastTrackPacketDigest(value) {
   const packet = typeof value === "string" ? JSON.parse(value) : value;
   return `sha256:${createHash("sha256")
@@ -79,15 +77,12 @@ function npmApprovals(approvals) {
   );
 }
 
-// Keep the artifact transport name stable; the authenticated payload owns its schema version.
 function releaseApprovalArtifactName({ parentRunId, parentRunAttempt }) {
   pattern(parentRunId, ID, "Parent run id");
   pattern(parentRunAttempt, ID, "Parent run attempt");
   return `openclaw-release-approval-v1-${parentRunId}-${parentRunAttempt}`;
 }
 
-// These are operator-reviewed observations, not an HTTP-status classifier.
-// A registry 404 does not establish an OIDC exchange failure.
 export function validateCorePluginDeferrals(value, { targetSha, releaseTag, npmDistTag }) {
   if (
     !Array.isArray(value) ||
@@ -244,8 +239,6 @@ export function createReleaseApprovalReceipt(env, runGhJson = api) {
     throw new Error("Release approval requires an approved npm-release environment entry.");
   }
   if (env.FAST_TRACK_REQUEST_JSON) {
-    // Environment approval may wait past the preflight's expiry check. Minting
-    // this receipt starts publication; only an existing receipt can replay it.
     const packet = JSON.parse(env.FAST_TRACK_REQUEST_JSON);
     const expiresAt = packet?.request?.expiresAt;
     if (
@@ -294,6 +287,7 @@ export function verifyReleaseApprovalReceipt({
   parentRun,
   parentJobs,
   approvals,
+  readLatestRunAttempt = () => undefined,
   artifact,
 }) {
   validateReleaseApprovalReceipt(receipt);
@@ -359,7 +353,11 @@ export function verifyReleaseApprovalReceipt({
   ) {
     throw new Error("Release approval receipt step did not complete successfully.");
   }
-  if (!npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver)) {
+  const receiptAttempt = Number(receipt.parentRunAttempt);
+  if (
+    !npmApprovals(approvals).some((entry) => entry.user?.login === receipt.approver) &&
+    (readLatestRunAttempt() ?? receiptAttempt) === receiptAttempt
+  ) {
     throw new Error("Release approval approver is not in the approved npm-release history.");
   }
   validateReleasePublishParentRun({
@@ -389,7 +387,6 @@ async function readReleaseApprovalReceipt({
   runGhJson = api,
   fetchImpl,
 }) {
-  // Programmatic consumers share the workflow input boundary with the CLI.
   const expected = {
     ...inputExpected,
     fastTrackRequest:
@@ -448,6 +445,7 @@ async function readReleaseApprovalReceipt({
     parentRun,
     parentJobs,
     approvals: runGhJson(`actions/runs/${expected.parentRunId}/approvals`),
+    readLatestRunAttempt: () => runGhJson(`actions/runs/${expected.parentRunId}`).run_attempt,
     artifact,
   });
   const approvedAt = parentJobs.jobs.find((job) => job.name === PARENT_APPROVAL_JOB).started_at;
@@ -465,8 +463,6 @@ export async function downloadReleaseApprovalReceipt(params) {
   return { receipt, artifact, ...(approvedAt === undefined ? {} : { approvedAt }) };
 }
 
-// ClawHub may finish after its parent; npm publication requires a live parent
-// even when its approval artifact already exists.
 export async function awaitParentAuthorization({
   parentRunId,
   parentRunAttempt,
@@ -578,7 +574,6 @@ async function main() {
       },
       token: env.GH_TOKEN,
     });
-    // Attestation verification must receive the downloaded bytes, including whitespace.
     bytes = receiptBytes;
     output = "parent_approval=receipt\n";
     message = `Verified release approval receipt ${artifact.name} approved by ${receipt.approver}`;

@@ -2,6 +2,8 @@ import "./server-worker-free.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { createOwnedInstance } from "../plugins/plugin-instance.test-support.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -11,8 +13,14 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { registerActiveDebugProxyCapture } from "../proxy-capture/runtime-cleanup.js";
+import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import {
+  reserveSessionControllerSource,
+  retireSessionControllerInput,
+} from "../sessions/session-controller.mailbox.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
@@ -65,6 +73,85 @@ afterEach(() => {
   resetPluginRuntimeStateForTest();
 });
 
+it("stops inputs claimed during marker persistence without stopping another Gateway", async () => {
+  const resolveGatewayContext = () => undefined;
+  const reserve = (sessionKey: string) =>
+    reserveSessionControllerSource(sessionKey, { policy: { mode: "followup" } });
+  const inputs = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+    Array.from({ length: 49 }, (_, i) => reserve(`agent:main:starting-${i}`)),
+  );
+  const other = withPluginRuntimeGatewayContextResolver(
+    () => undefined,
+    () => reserve("agent:main:starting-0"),
+  );
+  const writing = createDeferredCore();
+  const release = createDeferredCore();
+  const params = createGatewayCloseTestDeps({
+    resolveGatewayContext,
+    persistRunningSessionsForRestart: () => writing.promise,
+  });
+  const preparing = prepareGatewayClose(params, { reason: "restart", restartExpectedMs: 1500 });
+  const signals: AbortSignal[] = [];
+  const turns = withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
+    inputs.map((controllerInput, i) =>
+      withSessionTurn(
+        { sessionKey: `agent:main:starting-${i}`, sessionId: `starting-${i}`, controllerInput },
+        async (_, signal) => {
+          signals.push(signal);
+          if (signals.length === inputs.length) {
+            writing.resolve();
+          }
+          await release.promise;
+        },
+      ),
+    ),
+  );
+  try {
+    const preparation = await preparing;
+    expect(signals).toHaveLength(inputs.length);
+    expect(signals.every((signal) => isAgentRunRestartAbortReason(signal.reason))).toBe(true);
+    expect(other.abortSignal.aborted).toBe(false);
+    release.resolve();
+    await expect(completeGatewayClose(params, preparation)).resolves.toMatchObject({
+      warnings: [],
+    });
+  } finally {
+    release.resolve();
+    retireSessionControllerInput(other);
+    await Promise.all(turns);
+  }
+});
+
+it("persists restart markers through a slow writer before cancelling its turns", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  const writer = createDeferredCore();
+  const persist = vi.fn(async (signal: AbortSignal) => {
+    await writer.promise;
+    signal.throwIfAborted();
+  });
+  const cancelReceivedWork = vi.fn();
+  const params = createGatewayCloseTestDeps({
+    persistRunningSessionsForRestart: persist,
+    cancelReceivedWork,
+  });
+  const closing = runWithProcessCleanupBudget(
+    { deadline: performance.now() + 83_000, warn() {} },
+    () => closeGateway(params, { reason: "restart", restartExpectedMs: 1500 }),
+  );
+  void closing.catch(() => {});
+  try {
+    await vi.advanceTimersByTimeAsync(11_500);
+    expect(persist).toHaveBeenCalledOnce();
+    expect(cancelReceivedWork).not.toHaveBeenCalled();
+    writer.resolve();
+    await expect(closing).resolves.toMatchObject({ warnings: [] });
+    expect(cancelReceivedWork).toHaveBeenCalledOnce();
+  } finally {
+    writer.resolve();
+    await closing.catch(() => {});
+  }
+});
+
 it.each(
   ["session persistence", "subagent settlement"].flatMap((step) =>
     ["rejected", "slow", "timed out"].map((outcome) => ({ step, outcome })),
@@ -90,21 +177,21 @@ it.each(
     terminateRunningSubagentsForShutdown: marker ? undefined : settle,
   });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-  const markerOverrun = marker && outcome === "timed out";
+  const markerTimeout = marker && outcome === "timed out";
   const closing = runWithProcessCleanupBudget(
-    { deadline: performance.now() + (markerOverrun ? 85_000 : 3_000), warn() {} },
+    { deadline: performance.now() + (marker ? 85_000 : 3_000), warn() {} },
     () => closeGateway(params).catch((error: unknown) => error),
   );
   try {
     await vi.advanceTimersByTimeAsync(500);
     await vi.advanceTimersByTimeAsync(
-      markerOverrun ? 9_500 : outcome === "timed out" ? 2_500 : 1_500,
+      markerTimeout ? 74_500 : outcome === "timed out" ? 2_500 : 1_500,
     );
     committed.resolve();
     const expected =
       outcome === "rejected"
         ? "store refused"
-        : `Shutdown ${step} did not settle within ${marker ? 10_000 : 2_500}ms`;
+        : `Shutdown ${step} did not settle within ${marker ? 75_000 : 2_500}ms`;
     expect(await closing).toMatchObject(
       outcome === "slow" ? { warnings: [] } : new Error(expected),
     );
@@ -127,12 +214,8 @@ it("finalizes capture after media drains even when stopping media cleanup fails"
   const drainEntered = createDeferredCore();
   mediaCleanup.registerMediaCleanupDrain(releaseMedia.promise);
   await observeMediaDrain(drainEntered);
-  const captureEntered = createDeferredCore();
-  const releaseCapture = createDeferredCore();
-  const finalizeCapture = vi.fn(async () => {
-    captureEntered.resolve();
-    await releaseCapture.promise;
-  });
+  const captureEnteredGate = createEnteredGate();
+  const finalizeCapture = vi.fn(captureEnteredGate.wait);
   const unregisterCapture = registerActiveDebugProxyCapture(finalizeCapture);
   const registry = createEmptyPluginRegistry();
   setActivePluginRegistry(registry);
@@ -150,20 +233,20 @@ it("finalizes capture after media drains even when stopping media cleanup fails"
     return result;
   });
   try {
-    await Promise.race([drainEntered.promise, captureEntered.promise, closing]);
+    await Promise.race([drainEntered.promise, captureEnteredGate.entered, closing]);
     expect(finalizeCapture).not.toHaveBeenCalled();
     expect(closed).toBe(false);
     expect(sharedStateLifecycle.has("open")).toBe(true);
     releaseMedia.resolve();
-    await Promise.race([captureEntered.promise, closing]);
+    await Promise.race([captureEnteredGate.entered, closing]);
     expect(finalizeCapture).toHaveBeenCalledOnce();
     expect(closed).toBe(false);
-    releaseCapture.resolve();
+    captureEnteredGate.release();
     await expect(closing).resolves.toMatchObject({ warnings: ["media-cleanup"] });
     expect(sharedStateLifecycle.size).toBe(0);
   } finally {
     releaseMedia.resolve();
-    releaseCapture.resolve();
+    captureEnteredGate.release();
     await closing.catch(() => {});
     unregisterCapture();
   }

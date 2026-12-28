@@ -20,7 +20,6 @@ const EmojiSearchPanel = lazy(() => import("../../../components/emoji-search-pan
 });
 
 const QUICK_REACTIONS = ["👍", "❤️", "🎉", "👀", "🚀", "😂"] as const;
-// Shown before the search has a query; quick reactions lead so the grid extends the palette.
 const SEARCH_DEFAULTS = [
   ...QUICK_REACTIONS,
   "👎",
@@ -49,12 +48,9 @@ export function MessageReactionPicker(props: {
   activeEmoji: ReadonlySet<string>;
   placement: MessageReactionPlacement;
   class?: string;
-  /** A message's reaction summary: it replaces the add icon as this picker's trigger. */
   summary?: JSX.Element;
-  /** The summary's accessible name, and the hover content naming who reacted. */
   summaryLabel?: string;
   summaryDetails?: JSX.Element;
-  /** Existing reactions lead the palette, so any of them toggles in place. */
   reactions?: readonly MessageReactionSummary[];
   disabled?: boolean;
 }) {
@@ -62,7 +58,6 @@ export function MessageReactionPicker(props: {
   const [activated, setActivated] = createSignal(false);
   const [custom, setCustom] = createSignal(false);
   const [query, setQuery] = createSignal("");
-  // Popovers now share the document's ID namespace instead of individual shadow roots.
   const triggerId = `reaction-trigger-${++nextPickerId}`;
   let popover: PopoverHandle | undefined;
   let trigger!: HTMLButtonElement;
@@ -97,7 +92,6 @@ export function MessageReactionPicker(props: {
   };
   const search = (text: string) => {
     setQuery(text);
-    // A pasted or OS-picker emoji applies at once, including ones the shortcode catalog lacks.
     const candidate = text.trim();
     if (isReactionEmoji(candidate)) {
       select(candidate);
@@ -285,7 +279,7 @@ export function MessageReactionPicker(props: {
                     <EmojiSearchPanel
                       inputRef={(input) => {
                         searchInput = input;
-                        onSettled(focusPicker);
+                        queueMicrotask(focusPicker);
                       }}
                       query={query()}
                       onQueryChange={search}

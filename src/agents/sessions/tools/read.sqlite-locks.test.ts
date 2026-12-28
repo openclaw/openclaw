@@ -72,7 +72,6 @@ it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
       } finally {
         await broker.close();
       }
-      // Fail before opening another SQLite connection: a lost DMS lock can SIGBUS this process.
       expect(readSqliteShmPosixLocks(`${pathname}-shm`)).toEqual(shmLocks);
       expect(readMainDatabasePosixLocks(pathname)).toEqual(mainLocks);
       await runSqliteReadOnlyWorker(pathname, {

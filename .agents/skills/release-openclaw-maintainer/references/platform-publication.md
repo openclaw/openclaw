@@ -33,8 +33,17 @@ release readiness. Real publish reuses the successful notarized preflight and
 validation for the same tag/source SHA.
 
 Start the macOS validate and preflight lanes as soon as the tag and exact source
-are available. Follow the [validation owner](validation.md) for prerequisites;
-the real publish reuses the successful preflight and validation.
+are available. Follow the [validation owner](validation.md) for prerequisites.
+When capacity permits, build, sign and notarize the successor in parallel
+with an earlier stable macOS release. Preflight does not prove promotion.
+
+Before starting the successor's live publish, read back the previous stable
+macOS promotion, not a chat update. Match the successful publish run to its
+tag and source SHA, verify the release assets, and confirm the merged appcast
+on public main names that build and its published zip. Record the publish run and
+appcast merge in the handoff. If the receipt is missing or disagrees with
+live state, hold only the successor's macOS publish and reconcile with the
+previous owner. Do not replay an older promotion over a newer feed.
 
 The real publish (`openclaw-macos-publish.yml` in `openclaw/releases`) attaches
 assets to the GitHub release whether it is still a draft or public. Let the
@@ -206,14 +215,15 @@ Core has no Store credential, flight GUID, or second activation policy. Central
 workflow and publisher code require release-manager review.
 
 Land packaging's `request_store_publication` input and completion adapter before
-this core caller; an older packaging workflow rejects the new input. Enable only
-after [packaging beta support](https://github.com/openclaw/openclaw-windows-packaging/pull/246),
-[current-attempt Store artifacts](https://github.com/openclaw/openclaw-windows-packaging/pull/247),
-[packaging's request-only cutover](https://github.com/openclaw/openclaw-windows-packaging/pull/212),
-and the [central publisher](https://github.com/openclaw/releases/pull/48) plus its
-administrative setup are ready. Configure central
-protection and exclusive Store federation and revoke the old repository's Store
-federation. Cut updated protected release tooling for both core release entry
+this core caller. An older packaging workflow rejects the new input. Before
+enabling automatic requests, verify that
+[Windows packaging](https://github.com/openclaw/openclaw-windows-packaging/blob/main/docs/microsoft-store.md#activate-the-centralized-publisher)
+can publish signed beta prereleases, retains the unsigned Store bundle and witness
+for the current build attempt, and requests Store publication instead of submitting
+packages itself. Complete the
+[central publisher cutover](https://github.com/openclaw/releases/blob/main/docs/windows-store-publishing.md#administrator-cutover):
+configure central protection and exclusive Store federation and revoke packaging's
+old Store federation. Cut updated protected release tooling for both core release entry
 points; merging core alone does not update an existing frozen tooling cut.
 
 A successful core request means the packaging build was dispatched, not that a
@@ -227,6 +237,22 @@ Repeated publication reuses the original request, including failed requests.
 Recover the retained packaging run and inspect existing central requests before
 using the manual Store adapter; do not rerun the core request or blindly retry
 an ambiguous dispatch. Evidence is retained for 90 days.
+
+## Approve automated Windows Store requests
+
+Tideclaw approves every automated (`automatic: true`) `windows-store-publish.yml`
+run in `openclaw/releases`, for Gateway and Companion, without asking. Approve
+promptly: GitHub keeps only the newest pending run per product, so a run left
+waiting drops later releases. Check after each Windows release:
+
+```bash
+gh run list --repo openclaw/releases --workflow windows-store-publish.yml --status waiting
+```
+
+If Partner Center is busy, the approved run submits nothing and requests the
+release again; approve that new run after the pending submission named in the
+job summary is finished or deleted. Manual requests (`automatic: false`) still
+need operator direction.
 
 ## Windows Hub
 

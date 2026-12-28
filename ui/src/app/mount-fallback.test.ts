@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { inlineControlUiStatusSidebar } from "../../config/control-ui-status-sidebar.ts";
 import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 
@@ -107,6 +108,24 @@ describe("Control UI document shell", () => {
     win.frameElement?.remove();
   });
 
+  it("reuses the recovery sidebar artwork in the connecting frame", () => {
+    const source = new DOMParser()
+      .parseFromString(inlineControlUiStatusSidebar(html), "text/html")
+      .getElementById("openclaw-status-sidebar")!;
+    const recoverySidebar = document.importNode(source, true);
+    document.body.append(recoverySidebar);
+    const mounted = mountSolid(() => createComponent(ConnectingSplash, {}));
+    try {
+      const connectingSidebar = mounted.container.querySelector(".connect-splash__sidebar");
+      expect(connectingSidebar?.innerHTML.trim()).toBe(recoverySidebar.innerHTML.trim());
+      expect(connectingSidebar?.querySelector('[data-status-rail-item="pages"]')).not.toBeNull();
+      expect(recoverySidebar.children.length).toBe(2);
+    } finally {
+      mounted.unmount();
+      recoverySidebar.remove();
+    }
+  });
+
   it.each([
     ["/new", "", "new"],
     ["/new/?agent=main", "", "new"],
@@ -153,6 +172,45 @@ describe("Control UI document shell", () => {
     }
   });
 
+  it.for([
+    { name: "fresh Navigation API", nav: "push", hold: false },
+    { name: "fresh timing entry", timing: "navigate", hold: false },
+    { name: "fresh legacy navigation", legacy: 0, hold: false },
+    { name: "reload", nav: "reload", hold: true },
+    { name: "reload with unreadable settings", nav: "reload", settings: "{", hold: true },
+    { name: "history traversal", nav: "traverse", hold: true },
+    { name: "unknown navigation", hold: true },
+    { name: "replace/back", nav: "replace", timing: "back_forward", legacy: 2, hold: true },
+    { name: "push/back", nav: "push", timing: "back_forward", hold: true },
+    { name: "conflicting legacy traversal", timing: "navigate", legacy: 2, hold: true },
+    { name: "fresh replace", nav: "replace", timing: "navigate", legacy: 0, hold: false },
+    { name: "recovery", nav: "replace", timing: "navigate", legacy: 0, recovery: true, hold: true },
+    { name: "timing exception on reload", nav: "reload", throws: true, hold: true },
+  ])("preserves cached chat startup for $name", (test, { onTestFinished }) => {
+    const query = test.recovery ? "?openclaw_mount_recovery=1700000000000" : "";
+    const win = createIsolatedWindow("https://gateway.example.test/chat/main/saved" + query);
+    onTestFinished(() => win.frameElement?.remove());
+    const scope = "wss://gateway.example.test";
+    Object.assign(win, { navigation: test.nav && { activation: { navigationType: test.nav } } });
+    if (test.settings) {
+      win.localStorage.setItem("openclaw.control.settings.v1:" + scope, test.settings);
+    }
+    Object.assign(win.performance, {
+      navigation: test.legacy === undefined ? undefined : { type: test.legacy },
+      getEntriesByType() {
+        if (test.throws) {
+          throw new Error("Navigation timing unavailable");
+        }
+        return test.timing ? [{ type: test.timing }] : [];
+      },
+    });
+    win.localStorage.setItem("openclaw.control.bootRecord.v1:" + scope, "{}");
+    installShell(win, "__zod_globalConfig");
+    const root = win.document.documentElement;
+    expect(root.hasAttribute("data-openclaw-boot-reload")).toBe(test.hold);
+    expect(root.getAttribute("data-openclaw-warm-frame")).toBe(test.hold ? "holding" : null);
+  });
+
   it.each(["load", "error"])("activates the nonblocking entry stylesheet on %s", (eventType) => {
     const win = createIsolatedWindow();
     installShell(win, "__zod_globalConfig");
@@ -187,7 +245,6 @@ describe("Control UI mount fallback", () => {
     rendered(win);
   });
   beforeEach(() => {
-    // JSDOM's iframe timers use the host timer functions.
     vi.useFakeTimers();
   });
 
@@ -197,10 +254,10 @@ describe("Control UI mount fallback", () => {
   });
 
   it("paints Dash light before the app stylesheet loads", async () => {
-    const win = createIsolatedWindow();
+    const win = createIsolatedWindow("http://localhost:3000/");
     win.localStorage.clear();
     win.localStorage.setItem(
-      "openclaw.control.settings.v1",
+      "openclaw.control.settings.v1:ws://" + win.location.host,
       JSON.stringify({ theme: "dash", themeMode: "light" }),
     );
     installShell(win, "var THEMES = {");

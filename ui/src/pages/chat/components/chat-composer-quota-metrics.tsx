@@ -1,10 +1,9 @@
 import { For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { ProviderQuotaGroup } from "../../../lib/provider-quota-summary.ts";
+import { resetText } from "../../../lib/provider-usage-format.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 
-// Provider window labels arrive as compact data strings ("5h", "Week"); model
-// scoped labels (e.g. "Opus") pass through untranslated.
 function formatUsageWindowLabel(label: string): string {
   if (label === "5h") {
     return t("chat.composer.contextUsage.limitFiveHour");
@@ -30,22 +29,9 @@ function formatBudgetAmount(amount: number, unit: string): string {
         currency: unit.toUpperCase(),
         maximumFractionDigits: 2,
       }).format(amount);
-    } catch {
-      // Non-ISO currency codes fall through to plain unit suffix formatting.
-    }
+    } catch {}
   }
   return `${amount.toFixed(2)} ${unit}`;
-}
-
-function quotaReset(resetAt?: number): string {
-  if (resetAt === undefined) {
-    return t("usage.common.emptyValue");
-  }
-  const date = new Date(resetAt);
-  const today = new Date();
-  return date.toDateString() === today.toDateString()
-    ? date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString(undefined, { weekday: "short" });
 }
 
 function QuotaRow(props: {
@@ -106,7 +92,7 @@ export default function QuotaMetrics(props: { group: ProviderQuotaGroup }) {
               label={formatUsageWindowLabel((limit().label || "").trim())}
               usedPercent={usedPercent()}
               value={`${usedPercent()}%`}
-              reset={quotaReset(limit().resetAt)}
+              reset={resetText(limit()).date ?? t("usage.common.emptyValue")}
               index={index}
             />
           );

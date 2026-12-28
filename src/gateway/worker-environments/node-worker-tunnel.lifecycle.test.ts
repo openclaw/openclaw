@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import path from "node:path";
 import { setImmediate as nextImmediate } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,32 +7,16 @@ import {
 } from "../../../test/helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import {
-  NODE_MCP_TOOLS_CALL_COMMAND,
-  NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT,
-  NODE_WORKER_SUPERVISOR_CANCEL_COMMAND as CANCEL_LAUNCH,
-  NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND as LAUNCH,
-  NODE_WORKER_SUPERVISOR_STATUS_COMMAND as READ_STATUS,
-} from "../../infra/node-commands.js";
-import { resolveNodeWorkerLaunchToolNames } from "../../infra/node-runner-inventory.js";
+import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT } from "../../infra/node-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
-import {
-  nodeWorkerPlanHash,
-  parseNodeWorkerEnvironmentStopInput,
-  type NodeWorkerLaunchInput,
-  type NodeWorkerSupervisorReceipt,
-} from "../../worker/node-supervisor-protocol.js";
+import { parseNodeWorkerEnvironmentStopInput } from "../../worker/node-supervisor-protocol.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND as DRAIN_WORKSPACE,
   parseNodeWorkerWorkspaceExecInput,
   type NodeWorkerWorkspaceExecInput,
 } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
-import {
-  createNodeWorkerLaunchAdapter,
-  measureNodeWorkerLaunchBytes,
-} from "./node-launch-adapter.js";
 import { nodeWorkerGatewayNamespace } from "./node-worker-gateway-namespace.js";
 import {
   createManager as createTunnelManager,
@@ -43,13 +26,10 @@ import {
   withWorkspaceDrain,
   workspaceTransfer,
   workspaceReply,
-  tunnelLaunchPlan as plan,
 } from "./node-worker-tunnel.test-support.js";
-import { sameWorkerSessionTurnClaim } from "./placement-record.js";
+import { drainNodeWorkerWorkspace } from "./node-worker-workspace-drain.js";
 import { WorkerTunnelOwnerDisconnectedError } from "./tunnel-contract.js";
 
-type NodeWorkerLaunch = ReturnType<typeof createNodeWorkerLaunchAdapter>["launch"];
-type TerminalReceipt = Awaited<ReturnType<NodeWorkerLaunch>>;
 let record: ReturnType<typeof environment>;
 let nodeTransport: NodeWorkerSupervisorTransport;
 let transfer: ReturnType<typeof workspaceTransfer>;
@@ -82,41 +62,6 @@ async function expectPending(promise: Promise<unknown>) {
 const nullReply = { ok: true, payloadJSON: "null" };
 const drainReply = () => workspaceReply("/node/workspace", { stdout: "drained\n" });
 
-function receiptIdentity(input: NodeWorkerLaunchInput, planHash = "b".repeat(64)) {
-  return {
-    launchId: input.launchId,
-    planHash,
-    environmentId: input.descriptor.admission.environmentId,
-    sessionId: input.descriptor.admission.sessionId,
-    ownerEpoch: input.descriptor.admission.ownerEpoch,
-    placementGeneration: input.placementGeneration,
-    runId: input.descriptor.assignment.runId,
-  };
-}
-
-function cancelledReceipt({ input }: Parameters<NodeWorkerLaunch>[0]): TerminalReceipt {
-  return { ...receiptIdentity(input), state: "cancelled", errorText: "node worker cancelled" };
-}
-function completedReceipt(input: NodeWorkerLaunchInput, planHash?: string): TerminalReceipt {
-  return {
-    ...receiptIdentity(input, planHash),
-    state: "completed",
-    resultJson: '{"status":"completed"}',
-  };
-}
-const supervisorReply = (receipt: NodeWorkerSupervisorReceipt) => ({
-  ok: true,
-  payloadJSON: JSON.stringify(receipt),
-});
-
-function launchTurn(
-  handle: Awaited<ReturnType<ReturnType<typeof createTunnelManager>["start"]>>,
-  overrides: Partial<Parameters<typeof handle.launchTurn>[0]> = {},
-) {
-  const launchPlan = overrides.plan ?? plan();
-  return handle.launchTurn({ plan: launchPlan, turnClaim: turnClaim(launchPlan), ...overrides });
-}
-
 function workspaceTransport(
   workspace: NodeWorkerWorkspaceRuntime,
   onCommand: (request: Parameters<NodeWorkerSupervisorTransport["invoke"]>[0]) => void,
@@ -137,21 +82,42 @@ function workspaceTransport(
   } satisfies NodeWorkerSupervisorTransport;
 }
 
-function turnClaim(launchPlan = plan()) {
-  return {
-    sessionId: launchPlan.admission.sessionId,
-    claimId: "claim-1",
-    runId: launchPlan.assignment.runId,
-    placementGeneration: 4,
-    owner: {
-      kind: "worker" as const,
-      environmentId: launchPlan.admission.environmentId,
-      ownerEpoch: launchPlan.admission.ownerEpoch,
-    },
-  };
-}
-
 describe("node worker tunnel lifetime", () => {
+  it.each([
+    {
+      code: "INVALID_REQUEST",
+      disconnected: false,
+      message: /^Node workspace drain failed \(INVALID_REQUEST\)$/,
+    },
+    {
+      code: "TIMEOUT",
+      disconnected: true,
+      message: /\(TIMEOUT\); reconnect the session runner/,
+    },
+    {
+      code: undefined,
+      disconnected: true,
+      message: /\(UNAVAILABLE\); reconnect the session runner/,
+    },
+  ])("classifies a failed workspace drain for $code", async ({ code, disconnected, message }) => {
+    nodeTransport.invoke = async () => (code ? { ok: false, error: { code } } : { ok: false });
+    const failure = await drainNodeWorkerWorkspace({
+      gatewayNamespace: "gateway",
+      environmentId: record.environmentId,
+      ownerEpoch: record.ownerEpoch,
+      sessionId: "session-1",
+      timeoutMs: 1_000,
+      isAuthorized: () => true,
+      findNode: async () => ({
+        transport: nodeTransport,
+        node: (await nodeTransport.listCurrentNodes())[0]!,
+      }),
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure instanceof WorkerTunnelOwnerDisconnectedError).toBe(disconnected);
+    expect(failure).toMatchObject({ message: expect.stringMatching(message) });
+  });
+
   it("joins supported workspace drain when the node cannot stop its environment", async ({
     signal,
   }) => {
@@ -281,259 +247,6 @@ describe("node worker tunnel lifetime", () => {
     }
   });
 
-  it("bounds already-cancelling active turns at shutdown while retaining transfer settlement", async () => {
-    const records = [
-      record,
-      { ...record, environmentId: "environment-2", attachedSessionIds: ["session-2"] },
-    ];
-    const statusesEntered = createDeferred();
-    const cancellationsEntered = createDeferred();
-    const remoteRelease = createDeferred();
-    const transferRelease = createDeferred();
-    const host = await currentNodeHost();
-    host.capturedExecPolicy = true;
-    host.promptContext = 1;
-    let statusCount = 0;
-    let cancellationCount = 0;
-    nodeTransport.invoke = withWorkspaceDrain(async (request) => {
-      if (request.command === LAUNCH) {
-        const input = request.params as NodeWorkerLaunchInput;
-        request.onDispatchReady?.("launch-invoke");
-        return supervisorReply({
-          ...receiptIdentity(input, nodeWorkerPlanHash(input)),
-          state: "running",
-        });
-      }
-      if (request.command === READ_STATUS && ++statusCount === records.length) {
-        statusesEntered.resolve();
-      }
-      if (request.command === CANCEL_LAUNCH && ++cancellationCount === records.length) {
-        cancellationsEntered.resolve();
-      }
-      // The remote owner never acknowledges cancellation or environment stop.
-      await remoteRelease.promise;
-      return nullReply;
-    });
-    transfer.close = vi.fn(async () => await transferRelease.promise);
-    const closeAll = vi.fn(async () => {});
-    transfer.closeAll = closeAll;
-    const adapter = createNodeWorkerLaunchAdapter({
-      getTransport: () => nodeTransport,
-      sleep: async () => {},
-    });
-    const manager = createManager({
-      getEnvironment: (id) => records.find((entry) => entry.environmentId === id),
-      listEnvironments: () => records,
-      launchNodeWorker: adapter.launch,
-    });
-    const controllers = records.map(() => new AbortController());
-    const launchSettled = vi.fn();
-    const launches: Promise<unknown>[] = [];
-    let stopping: Promise<unknown> | undefined;
-    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-    try {
-      for (const [index, currentEnvironment] of records.entries()) {
-        const sessionId = currentEnvironment.attachedSessionIds[0]!;
-        const handle = await manager.start({
-          ...startRequest(),
-          environmentId: currentEnvironment.environmentId,
-          sessionId,
-        });
-        const launchPlan = plan();
-        launchPlan.admission.environmentId = currentEnvironment.environmentId;
-        launchPlan.admission.sessionId = sessionId;
-        launchPlan.admission.ownerEpoch = currentEnvironment.ownerEpoch;
-        launchPlan.assignment.turnId = `turn-${index + 1}`;
-        launchPlan.assignment.runId = `run-${index + 1}`;
-        launches.push(
-          launchTurn(handle, { plan: launchPlan, signal: controllers[index]!.signal }).then(
-            launchSettled,
-            (error: unknown) => {
-              launchSettled();
-              return error;
-            },
-          ),
-        );
-      }
-      await statusesEntered.promise;
-      for (const controller of controllers) {
-        controller.abort(new Error("active turn cancelled before restart"));
-      }
-      await cancellationsEntered.promise;
-      manager.beginClose();
-      const stopSettled = vi.fn();
-      stopping = manager.stopAll().then(stopSettled, (error: unknown) => {
-        stopSettled();
-        return error;
-      });
-      await vi.advanceTimersByTimeAsync(5_000);
-      expect(launchSettled).toHaveBeenCalledTimes(2);
-      expect(transfer.close).toHaveBeenCalledTimes(2);
-      expect(stopSettled).not.toHaveBeenCalled();
-      expect(closeAll).not.toHaveBeenCalled();
-      transferRelease.resolve();
-      expect(await stopping).toBeInstanceOf(WorkerTunnelOwnerDisconnectedError);
-      expect(closeAll).toHaveBeenCalledOnce();
-    } finally {
-      transferRelease.resolve();
-      await vi.advanceTimersByTimeAsync(30_000);
-      remoteRelease.resolve();
-      await Promise.allSettled([...launches, ...(stopping ? [stopping] : [])]);
-      vi.useRealTimers();
-    }
-  });
-
-  it("negotiates local MCP only for a paired host approved to invoke MCP", async () => {
-    const node = (await nodeTransport.listCurrentNodes())[0]!;
-    const manager = createManager();
-    const handle = await manager.start(startRequest());
-    nodeTransport.listCurrentNodes = async () => [
-      { ...node, commands: [NODE_MCP_TOOLS_CALL_COMMAND] },
-    ];
-    await expect(handle.supportsLocalMcp!()).resolves.toBe(false);
-    node.workerHost.localMcp = true;
-    await expect(handle.supportsLocalMcp!()).resolves.toBe(true);
-    nodeTransport.listCurrentNodes = async () => [{ ...node, commands: [] }];
-    await expect(handle.supportsLocalMcp!()).resolves.toBe(false);
-  });
-
-  it("reads the current destination's launch vocabulary with a legacy fallback while offline", async () => {
-    const host = await currentNodeHost();
-    let currentTransport: NodeWorkerSupervisorTransport | undefined = nodeTransport;
-    const manager = createManager({ getTransport: () => currentTransport });
-    const handle = await manager.start(startRequest());
-    const legacy = resolveNodeWorkerLaunchToolNames(host);
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
-
-    for (const names of [[], ["read", "presence"]]) {
-      host.launchToolNames = names;
-      await expect(handle.readLaunchToolNames()).resolves.toEqual(names);
-    }
-
-    nodeTransport.listCurrentNodes = async () => [];
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
-    currentTransport = undefined;
-    await expect(handle.readLaunchToolNames()).resolves.toEqual(legacy);
-  });
-
-  it("revalidates the exact claim when a same-run replacement launches", async () => {
-    let currentClaim = turnClaim();
-    const authorizations: boolean[] = [];
-    const launchSizes: number[] = [];
-    const manager = createManager({
-      launchNodeWorker: vi.fn<NodeWorkerLaunch>(async (request) => {
-        authorizations.push(request.isDispatchAuthorized());
-        launchSizes.push(measureNodeWorkerLaunchBytes(request.deviceId, request.input));
-        return { ...cancelledReceipt(request), errorText: "test launch finished" };
-      }),
-      validateWorkerTurn: (claim) => sameWorkerSessionTurnClaim(claim, currentClaim),
-    });
-    const handle = await manager.start(startRequest());
-    const staleClaim = currentClaim;
-    currentClaim = { ...staleClaim, claimId: "claim-2", placementGeneration: 5 };
-
-    const launchPlan = plan();
-    const snapshot = structuredClone(launchPlan);
-    const sizes = [staleClaim, currentClaim].map((claim) =>
-      handle.measureLaunchTurn(launchPlan, claim),
-    );
-    await handle.launchTurn({ plan: launchPlan, turnClaim: staleClaim });
-    await handle.launchTurn({ plan: launchPlan, turnClaim: currentClaim });
-
-    expect(authorizations).toEqual([false, true]);
-    expect(launchSizes).toEqual(sizes);
-    expect(launchPlan).toEqual(snapshot);
-  });
-
-  it("stops an unconfirmed old launch before dispatching its replacement", async () => {
-    let currentClaim = turnClaim();
-    let firstLaunch = true;
-    const stopEntered = createDeferred();
-    const stopAck = createDeferred();
-    const invoked: string[] = [];
-    const host = await currentNodeHost();
-    host.capturedExecPolicy = true;
-    host.promptContext = 1;
-    nodeTransport.invoke = withWorkspaceDrain(async (request) => {
-      invoked.push(request.command);
-      switch (request.command) {
-        case STOP_ENVIRONMENT:
-          stopEntered.resolve();
-          await stopAck.promise;
-          return nullReply;
-        case CANCEL_LAUNCH:
-          return { ok: false, error: { code: "INVALID_REQUEST" } };
-        case READ_STATUS: {
-          const signal = request.signal;
-          if (!signal) {
-            throw new Error("expected node status signal");
-          }
-          await once(signal, "abort");
-          throw signal.reason;
-        }
-        case LAUNCH: {
-          const input = request.params as NodeWorkerLaunchInput;
-          request.onDispatchReady?.("launch-invoke");
-          const receipt = firstLaunch
-            ? { ...receiptIdentity(input, nodeWorkerPlanHash(input)), state: "running" as const }
-            : completedReceipt(input, nodeWorkerPlanHash(input));
-          firstLaunch = false;
-          return supervisorReply(receipt);
-        }
-        default:
-          throw new Error(`unexpected node command: ${request.command}`);
-      }
-    });
-    const launchAdapter = createNodeWorkerLaunchAdapter({
-      getTransport: () => nodeTransport,
-      sleep: async () => {},
-    });
-    const manager = createManager({
-      launchNodeWorker: launchAdapter.launch,
-      validateWorkerTurn: (claim) => sameWorkerSessionTurnClaim(claim, currentClaim),
-    });
-    const first = await manager.start(startRequest());
-    const staleClaim = currentClaim;
-    currentClaim = { ...staleClaim, claimId: "claim-2" };
-
-    await expect(launchTurn(first, { turnClaim: staleClaim })).rejects.toThrow("authority closed");
-    expect(invoked).toEqual([]);
-
-    const controller = new AbortController();
-    const unconfirmed = launchTurn(first, {
-      turnClaim: currentClaim,
-      signal: controller.signal,
-    });
-    const unconfirmedRejection = expect(unconfirmed).rejects.toThrow(
-      "node worker launch failed and cancellation could not be confirmed",
-    );
-    await vi.waitFor(() => expect(invoked).toContain(READ_STATUS));
-    expect(invoked).toEqual([LAUNCH, READ_STATUS]);
-    controller.abort(new Error("turn cancelled"));
-    await unconfirmedRejection;
-
-    record.ownerEpoch = 3;
-    currentClaim = {
-      ...currentClaim,
-      claimId: "claim-3",
-      placementGeneration: 5,
-      owner: { kind: "worker", environmentId: record.environmentId, ownerEpoch: 3 },
-    };
-    const replacing = manager.start({ ...startRequest(), ownerEpoch: 3 });
-    await stopEntered.promise;
-    await expectPending(replacing);
-    stopAck.resolve();
-    const replacement = await replacing;
-
-    const replacementPlan = plan();
-    replacementPlan.admission.ownerEpoch = 3;
-    await expect(
-      replacement.launchTurn({ plan: replacementPlan, turnClaim: currentClaim }),
-    ).resolves.toMatchObject({ code: 0 });
-    expect(invoked).toEqual([LAUNCH, READ_STATUS, CANCEL_LAUNCH, STOP_ENVIRONMENT, LAUNCH]);
-    await manager.stop(record.environmentId, 3, "provider-destroyed");
-  });
-
   it("closes remote-exec workspaces without requiring an embedded worker lifetime command", async () => {
     record.profileSnapshot = { ...record.profileSnapshot, executionMode: "remote-exec" };
     delete (await currentNodeHost()).environmentSession;
@@ -541,15 +254,13 @@ describe("node worker tunnel lifetime", () => {
     nodeTransport.invoke = withWorkspaceDrain(invoke);
     const manager = createManager();
     const handle = await manager.start({ ...startRequest(), executionMode: "remote-exec" });
-    await expect(launchTurn(handle)).rejects.toThrow("remote-exec");
-    // Later durable changes cannot widen the retiring handle's process ownership.
     record.profileSnapshot = { ...record.profileSnapshot, executionMode: "worker-turn" };
     await handle.stop();
     expect(invoke).not.toHaveBeenCalled();
     expect(transfer.close).toHaveBeenCalledExactlyOnceWith(record.environmentId);
   });
 
-  it("reuses only an exact binding and stops a completed owner before exposing its replacement", async () => {
+  it("reuses only an exact binding and stops the prior owner before exposing its replacement", async () => {
     const stopped = createDeferred();
     const invoke = vi.fn<NodeWorkerSupervisorTransport["invoke"]>(async (request) => {
       expect(request.isDispatchAuthorized()).toBe(true);
@@ -557,15 +268,15 @@ describe("node worker tunnel lifetime", () => {
       return nullReply;
     });
     nodeTransport.invoke = withWorkspaceDrain(invoke);
-    const manager = createManager({
-      launchNodeWorker: async (request) => completedReceipt(request.input),
-    });
+    const manager = createManager();
     const first = await manager.start(startRequest());
     await expect(manager.start(startRequest())).resolves.toBe(first);
     await expect(manager.start({ ...startRequest(), sessionId: "session-other" })).rejects.toThrow(
       "binding changed",
     );
-    await expect(launchTurn(first)).resolves.toMatchObject({ code: 0 });
+    await expect(
+      manager.start({ ...startRequest(), executionMode: "remote-exec" }),
+    ).rejects.toThrow("binding changed");
     record.ownerEpoch = 3;
     const replacing = manager.start({ ...startRequest(), ownerEpoch: 3 });
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
@@ -652,7 +363,7 @@ describe("node worker tunnel lifetime", () => {
       const first = await manager.start(request);
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),
-      ).rejects.toThrow("not connected");
+      ).rejects.toThrow("The device supervisor is unavailable");
       expect(manager.status(record.environmentId)).toBe("stopped");
       await expect(
         first.runWorkspaceCommand({ argv: ["write-command"], transportRetry: "never" }),
@@ -670,51 +381,6 @@ describe("node worker tunnel lifetime", () => {
       await replacing;
       expect(manager.status(record.environmentId)).toBe("connected");
       await manager.stop(record.environmentId);
-    },
-  );
-
-  it.each(["replacement", "active"] as const)(
-    "settles the %s launch before closing cancellation authority or exposing a late handle",
-    async (mode) => {
-      const releaseLaunch = createDeferred();
-      let cancellationWasAuthorized = false;
-      const onDispatchReady = vi.fn();
-      const launchNodeWorker = vi.fn<NodeWorkerLaunch>(async (request) => {
-        request.onDispatchReady?.();
-        return new Promise<TerminalReceipt>((resolve) => {
-          request.signal?.addEventListener(
-            "abort",
-            () => {
-              cancellationWasAuthorized = request.isCancellationAuthorized();
-              const release = mode === "replacement" ? releaseLaunch.promise : Promise.resolve();
-              void release.then(() => resolve(cancelledReceipt(request)));
-            },
-            { once: true },
-          );
-        });
-      });
-      const manager = createManager({ launchNodeWorker });
-      const handle = await manager.start(startRequest());
-      const launched = launchTurn(handle, {
-        timeoutMs: 5_000,
-        onDispatchReady: mode === "active" ? onDispatchReady : undefined,
-      });
-      await vi.waitFor(() => expect(launchNodeWorker).toHaveBeenCalledOnce());
-      if (mode === "replacement") {
-        record.ownerEpoch = 3;
-        const replacement = manager.start({ ...startRequest(), ownerEpoch: 3 });
-        const stopping = manager.stop("environment-1", 3);
-        await expect(replacement).rejects.toThrow("stopped before connecting");
-        await expectPending(stopping);
-        releaseLaunch.resolve();
-        await stopping;
-      } else {
-        expect(onDispatchReady).toHaveBeenCalledOnce();
-        await handle.stop();
-        expect(cancellationWasAuthorized).toBe(true);
-      }
-      await expect(launched).resolves.toMatchObject({ code: 1, killed: true });
-      expect(manager.status("environment-1")).toBe("stopped");
     },
   );
 });
@@ -749,8 +415,6 @@ describe("attached app process lifetime", () => {
       }
     });
     const manager = createManager();
-    // This command belongs to a previous Gateway connection, so the new tunnel
-    // cannot cancel it through a locally retained invocation AbortSignal.
     const foreground = workspace.exec({
       ...identity,
       nativeProcessOwner: true,
@@ -800,7 +464,7 @@ describe("attached app process lifetime", () => {
       expect(request.isDispatchAuthorized()).toBe(true);
       request.onDispatchReady?.("attached-command");
     });
-    const createAttachedManager = () => createManager({ validateWorkerTurn: () => false });
+    const createAttachedManager = () => createManager();
     const managers = [createAttachedManager()];
     const app = [
       path.basename(process.execPath),

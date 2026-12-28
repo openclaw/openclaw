@@ -165,7 +165,6 @@ it.each([
     store: records,
     getConfig: getRuntimeConfig,
     resolveProvider: (id) => (id === provider.id ? provider : undefined),
-    // Synthetic provider/node admission, composed with the real retained lifecycle and Move owner.
     placementStore: createWorkerSessionPlacementGate(f.placements),
     waitForRetainedNode: async (node, request) => {
       expect(node).toBe("repository-node-fixture");
@@ -191,7 +190,6 @@ it.each([
       throw new Error("unexpected bootstrap");
     },
   });
-  // Only the external node transport is supplied by the local real Git/HTTP fixture.
   vi.spyOn(environments, "startTunnel").mockImplementation(f.environments.startTunnel);
   const wake = vi.spyOn(environments, "ensureRetainedRunning");
   const quiesce = vi.spyOn(f.tunnel, "quiesceWorkspace");
@@ -215,7 +213,6 @@ it.each([
     );
   }
   if (boundary === "imported") {
-    // Simulate process loss after import: no session commit and no finally rollback.
     vi.spyOn(sessionEntries, "patchSessionEntryCore").mockRejectedValueOnce(interruption);
     vi.spyOn(managedWorktrees, "rollbackPreparation").mockResolvedValueOnce(undefined);
   }

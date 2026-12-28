@@ -23,8 +23,6 @@ export type AutomaticCleanupInput = {
 
 serveWorkerTasks<UpdateStepResult | RecoveryCleanupReport | undefined, AutomaticCleanupInput>(
   async (input, _channel, control) => {
-    // The existing host admission channel rechecks the real Gateway owner before
-    // each effect. A PID, serialized run ID, or successful result is not authority.
     const assertCurrent = () => {
       control.throwIfCancelled();
       withSqliteWorkerOperationAdmission({ port: input.authority }, () =>
@@ -61,7 +59,6 @@ serveWorkerTasks<UpdateStepResult | RecoveryCleanupReport | undefined, Automatic
                   preview,
                   readConfig,
                   confirm: async () => true,
-                  // Manual retirement shares the serving owner's ordinary destination writes.
                   allowOwnedDestinationMutation: true,
                 },
                 { assertCurrent },

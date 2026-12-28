@@ -69,8 +69,6 @@ export async function promptRemoteGatewayConfig(
   }
 
   if (wantsDiscover) {
-    // Wide-area discovery is bounded and optional; manual URL entry remains the
-    // fallback so setup is usable without Bonjour or DNS-SD results.
     const wideAreaDomain = resolveWideAreaDiscoveryDomain({
       configDomain: cfg.discovery?.wideArea?.domain,
     });
@@ -143,7 +141,6 @@ export async function promptRemoteGatewayConfig(
             t("wizard.remote.directAccessTitle"),
           );
         } else {
-          // Clear the discovered endpoint so the manual prompt falls back to a safe default.
           suggestedUrl = DEFAULT_GATEWAY_URL;
         }
       } else {
@@ -167,13 +164,11 @@ export async function promptRemoteGatewayConfig(
     validate: validateGatewayWebSocketUrl,
   });
   const url = urlInput.trim() || DEFAULT_GATEWAY_URL;
-  // Equivalent spellings keep the selected transport; another endpoint clears it.
   const selectedDiscovery =
     discoveryRemote && gatewayCredentialScope(discoveryRemote.url) === gatewayCredentialScope(url)
       ? discoveryRemote
       : undefined;
 
-  // A saved secret belongs to the selected endpoint, not a newly entered URL or tunnel.
   const existingSecret =
     (!cfg.gateway?.remote?.url ||
       gatewayCredentialScope(url) === gatewayCredentialScope(cfg.gateway.remote.url)) &&
@@ -241,14 +236,12 @@ export async function promptRemoteGatewayConfig(
       }
     }
   }
-  // An explicitly absent origin means onboarding had no saved endpoint before URL seeding.
   const remoteOriginUrl =
     options && "remoteOriginUrl" in options ? options.remoteOriginUrl : cfg.gateway?.remote?.url;
   const edgeAuth =
     remoteOriginUrl && gatewayOriginScope(url) === gatewayOriginScope(remoteOriginUrl)
       ? cfg.gateway?.remote?.edgeAuth
       : undefined;
-  // A newly suggested manual tunnel can reach another host behind the same loopback URL.
   const preservedRemote =
     gatewayCredentialScope(url) === gatewayCredentialScope(remoteOriginUrl ?? "") &&
     selectedDiscovery?.transport !== "ssh"

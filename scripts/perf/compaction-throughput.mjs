@@ -1,8 +1,3 @@
-// Isolated source-Gateway scale proof. No heap/deadline overrides; fixed loopback model only.
-// Run with the selected checkout's scripts/tsx.mjs preload and --root.
-// Establish an oracle with --tag base, then require --compare-prefix on paired runs.
-// Raw summaries must match; followups allow only recorded workspace/root/clock differences.
-// Keep --worker-trace diagnostic runs separate from acceptance timing samples.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -40,7 +35,6 @@ const { values } = parseArgs({
 const root = path.resolve(process.env.COMPACTION_SCALE_ROOT ?? values.root);
 const importSource = (file) => import(pathToFileURL(path.join(root, file)).href);
 const nativeOwner = process.env.COMPACTION_SCALE_NATIVE_OWNER ?? values["native-owner"];
-// Linux process containment requires its existing built, loader-free owner; task source stays pinned.
 (
   await importSource("src/process/supervisor/inherited-process-lineage.ts")
 ).bindInheritedNativeProcessOwner(pathToFileURL(nativeOwner).href);
@@ -312,12 +306,7 @@ export function prepareSessionTranscriptHydration(...args: Parameters<typeof sca
             skills: [],
             contextPruning: { mode: "off" },
             compaction: {
-              mode: "safeguard",
-              model: "scale/fixture",
               keepRecentTokens: 2048,
-              recentTurnsPreserve: 0,
-              identifierPolicy: "off",
-              qualityGuard: { enabled: false },
               postIndexSync: "off",
               memoryFlush: { enabled: false },
               maxActiveTranscriptBytes: 1024 * 1024,

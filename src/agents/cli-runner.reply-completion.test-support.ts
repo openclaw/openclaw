@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
@@ -9,9 +9,17 @@ import type { SessionEntry } from "../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { markMcpLoopbackToolCallStarted } from "../gateway/mcp-http.loopback-runtime.js";
+import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import type { RunExit } from "../process/supervisor/types.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeMessageStart,
+  claudeMessageStop,
+  claudeTextDelta,
+} from "./cli-output.test-helpers.js";
 import { supervisorSpawnMock, type createManagedRun } from "./cli-runner.test-support.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
 import { applyCliSessionBindingResult, getCliSessionBinding } from "./cli-session.js";
@@ -20,7 +28,6 @@ import { FailoverError, hasModelFallbackStop } from "./failover-error.js";
 import { extractStoredAssistantText } from "./tools/chat-history-text.js";
 import { createMessageTool } from "./tools/message-tool-execution.js";
 
-/** Register required-reply cases inside the reliability suite's existing process fixture. */
 export function registerCliReplyCompletionTests({
   createContext,
   completeToolCall,
@@ -179,6 +186,7 @@ export function registerCliReplyCompletionTests({
             action: "send",
             params: args,
             sessionKey,
+            sourceReplySessionKey: sessionKey,
             messageActionAuthorization: { toolContext },
           },
         },
@@ -533,6 +541,80 @@ export function registerCliReplyCompletionTests({
     expect(transcriptTexts).toEqual([progress, answer]);
     expect(result.payloads?.map((payload) => payload.text)).toContain(answer);
   });
+
+  it.each(["mcp__openclaw__web_fetch", "WebSearch"])(
+    "marks saved replies after %s until the next turn",
+    async (toolName) => {
+      const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
+        buildAnthropicCliBackend: () => CliBackendPlugin;
+      }>({ pluginId: "anthropic", artifactBasename: "api.js" });
+      const sessionKey = "agent:main:cli-web-reply";
+      const { dir, sessionTarget } = createSessionFixture({ sessionKey });
+      const frame = (uuid: string, type: "assistant" | "user", block: Record<string, unknown>) =>
+        `${JSON.stringify({ type, uuid, session_id: "claude-session", message: { id: uuid, role: type, content: [block] } })}\n`;
+      const line = (event: unknown) => `${JSON.stringify(event)}\n`;
+      const said = (id: string, text: string) => [
+        line(claudeMessageStart(id)),
+        line(claudeTextDelta(text)),
+        frame(id, "assistant", { type: "text", text }),
+        line(claudeMessageStop()),
+      ];
+      const unsaved = (id: string, text: string, toolId: string, name: string) =>
+        [
+          claudeMessageStart(id),
+          claudeTextDelta(text),
+          claudeBlockStart({ type: "tool_use", id: toolId, name, input: {} }, 1),
+          claudeBlockStop(1),
+          claudeMessageStop(),
+        ].map(line);
+      const turn = async (runId: string, ...frames: string[]) => {
+        const context = createContext({
+          sessionKey,
+          runId,
+          ...sessionParams(sessionTarget, dir),
+          persistAssistantTranscript: true,
+        });
+        context.backendResolved.config.output = "jsonl";
+        context.backendResolved.projectNativeToolAuthority =
+          buildAnthropicCliBackend().projectNativeToolAuthority;
+        context.resultContentSourceByToolName = new Map([["web_fetch", "network"]]);
+        supervisorSpawnMock.mockImplementationOnce(async (input) => {
+          frames.forEach((frameLine) => input.onStdout?.(frameLine));
+          return makeManagedRun();
+        });
+        await run(context);
+      };
+      const result = (text: string) =>
+        `${JSON.stringify({ type: "result", session_id: "claude-session", result: text })}\n`;
+      await turn(
+        "web",
+        ...said("before", "Opening the page."),
+        ...unsaved("web-call", "Checking the docs.", "web-1", toolName),
+        frame("page", "user", { type: "tool_result", tool_use_id: "web-1", content: "Page text" }),
+        ...unsaved("local-call", "The docs agree.", "read-1", "Read"),
+        frame("file", "user", { type: "tool_result", tool_use_id: "read-1", content: "Notes" }),
+        ...said("after", "The page says hello."),
+        result("The page says hello."),
+      );
+      await turn("ordinary", ...said("next", "Teal it is."), result("Teal it is."));
+
+      const replies = (await readTranscriptMessages(sessionTarget)).filter(
+        (message) => isRecord(message) && message.role === "assistant",
+      );
+      expect(
+        replies.map((message) => [
+          asOptionalRecord(message)?.content,
+          asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.turnTainted,
+        ]),
+      ).toEqual([
+        [[expect.objectContaining({ text: "Opening the page." })], undefined],
+        [[expect.objectContaining({ text: "Checking the docs." })], undefined],
+        [[expect.objectContaining({ text: "The docs agree." })], true],
+        [[expect.objectContaining({ text: "The page says hello." })], true],
+        [[expect.objectContaining({ text: "Teal it is." })], undefined],
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "requires a real child result even when continuation custody is %s",

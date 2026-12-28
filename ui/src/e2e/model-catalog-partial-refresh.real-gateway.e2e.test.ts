@@ -15,6 +15,7 @@ import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { revealChatModelOption } from "../test-helpers/select-picker-e2e.ts";
 import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -110,7 +111,6 @@ suite.define(() => {
             { timeoutMs: 30_000 },
           );
         }
-        // An empty initial pending list is not a completed provider outcome.
         return catalog.refreshFailed === true && !catalog.pendingProviders?.length;
       })
       .toBe(true);
@@ -136,8 +136,11 @@ suite.define(() => {
             | { socket: WebSocket; id: string; complete: boolean; initialHistory: boolean }
             | undefined;
           page.on("websocket", (socket) => {
+            const observedFrames = new ControlUiWebSocketFrames();
+            socket.on("close", () => observedFrames.dispose());
             currentSocket = socket;
             socket.on("framesent", ({ payload }) => {
+              observedFrames.sent(payload);
               const frame = requireRecord(JSON.parse(payload.toString()));
               if (frame.type !== "req" || typeof frame.id !== "string") {
                 return;
@@ -162,7 +165,11 @@ suite.define(() => {
               }
             });
             socket.on("framereceived", ({ payload }) => {
-              const frame = requireRecord(JSON.parse(payload.toString()));
+              const observed = observedFrames.received(payload);
+              if (!observed?.complete) {
+                return;
+              }
+              const frame = requireRecord(JSON.parse(observed.text));
               if (
                 frame.type === "res" &&
                 latestDiscovery !== undefined &&
@@ -196,7 +203,7 @@ suite.define(() => {
           });
           await page.addInitScript(() => {
             localStorage.setItem(
-              "openclaw:control-ui:community-invite:v2",
+              "openclaw:control-ui:community-invite:v3",
               JSON.stringify({ dismissedAtMs: 1770000000000 }),
             );
           });
@@ -212,13 +219,10 @@ suite.define(() => {
           await waitForControlUiGatewayReady(page);
           const composer = page.locator(".agent-chat__input").first();
           const model = composer.locator("[data-chat-model-select]");
-          // Summary elements do not participate in Playwright's disabled actionability check.
           await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
           await model.click();
-          // A failed background refresh must not add chrome above a usable list.
           await revealChatModelOption(composer, "openai/gpt-5.4");
           if (route === "new") {
-            // An absent CLI group can mean discovery has not started, or a completed empty result.
             await expect
               .poll(async () => {
                 const discovery = latestDiscovery;
@@ -240,7 +244,6 @@ suite.define(() => {
                   >("openclaw-new-session-page");
                   return (await view?.updateComplete) === true;
                 });
-                // updated() can reset discovery; require the same completed request after rendering.
                 return (
                   settled && latestDiscovery === discovery && currentSocket === discovery.socket
                 );
@@ -280,7 +283,6 @@ suite.define(() => {
             });
           }
           if (route !== "new") {
-            // Model browsing is ready before history hydration unlocks effort changes.
             await expect
               .poll(async () => {
                 const history = latestHistory;

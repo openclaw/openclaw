@@ -187,7 +187,6 @@ describe.each(profiles)("validateToolArguments (%s)", (profile) => {
     const input = { counts: { first: "1" }, choice: "2", value: "00123", limit: null };
     const expected = { ...input, counts: { first: 1 }, choice: 2 };
     expect(validate(input)).toEqual(expected);
-    // A TypeBox root retains its fractional integer conversion contract.
     expect(validate({ ...input, limit: 1.5 })).toEqual({ ...expected, limit: 1 });
     const invalid = { ...input, limit: 0 };
     expect(() => validate(invalid)).toThrow(/Validation failed for tool "typed-record"/);

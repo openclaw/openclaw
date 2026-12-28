@@ -5,39 +5,54 @@ import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionHandoff
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.GatewayTalkSetupIssue
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
-import ai.openclaw.app.GatewayTalkSetupTarget
 import ai.openclaw.app.GatewayTalkSetupTargetIssue
+import ai.openclaw.app.MainActivity
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
+import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.SecurePrefs
-import ai.openclaw.app.chat.ChatActiveRunPresentation
 import ai.openclaw.app.chat.ChatCacheScope
+import ai.openclaw.app.chat.ChatCommandOutbox
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxAttachment
+import ai.openclaw.app.chat.ChatOutboxEnqueueResult
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
+import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
+import ai.openclaw.app.chat.chatDeltaPayload
+import ai.openclaw.app.chat.chatTerminalPayload
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.drainWithMainLooper
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.verbatimText
+import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.ui.BrowserNavigationRequest
 import ai.openclaw.app.ui.FoldAwareContent
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.UnifiedChatShellScreen
@@ -49,15 +64,23 @@ import ai.openclaw.app.voice.TalkModeManager
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
+import android.database.MatrixCursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -68,6 +91,8 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
+import android.webkit.MimeTypeMap
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.LocalActivity
@@ -173,6 +198,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.window.layout.DisplayFeature
 import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowInfoTrackerDecorator
@@ -180,6 +206,7 @@ import androidx.window.layout.WindowLayoutInfo
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -201,6 +228,8 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.putJsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -215,11 +244,15 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowContentResolver
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSpeechRecognizer
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.time.Duration
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -700,6 +733,32 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun confirmedBeginningStaysVisibleWhileRefreshingGatewaySettings() {
+    val releaseHistory = CompletableDeferred<Unit>()
+    var refreshing = false
+    withReaderHistory(
+      assistantCount = 1,
+      historyReply = { history ->
+        if (refreshing) releaseHistory.await()
+        JsonObject(history + ("hasMore" to JsonPrimitive(false)))
+      },
+    ) { model ->
+      val beginning = composeRule.onNodeWithText(nativeString("Beginning of conversation"))
+      beginning.assertIsDisplayed()
+      try {
+        composeRule.runOnIdle {
+          refreshing = true
+          controller.handleGatewayEvent("config.changed", "{}")
+        }
+        composeRule.waitUntil { model.chatHistoryLoading.value }
+        beginning.assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
+    }
+  }
+
+  @Test
   fun overflowingLoadedHistoryStartsAtLatestAndManualReadingOffersJump() {
     withReaderHistory(assistantCount = 24) {
       val transcript = readerTranscript()
@@ -852,7 +911,7 @@ class ChatComposerLayoutTest {
           .joinToString("\n"),
       )
       assertEquals(0, model.pendingRunCount.value)
-      assertTrue(model.chatStreamingAssistantText.value == null)
+      assertTrue(model.chatStreamingAssistant.value?.text == null)
       val beginning = readerMarkerBounds(head, speaker = "You")
       val ending = readerMarkerBounds(tail, speaker = "You")
       assertTrue(
@@ -931,6 +990,268 @@ class ChatComposerLayoutTest {
       assertTailVisible()
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
       assertEquals("Reading and Jump keep the same transcript viewport", viewport, transcript.getUnclippedBoundsInRoot())
+    }
+  }
+
+  private fun selectReaderGateway() {
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"))
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+  }
+
+  @Test
+  fun blankReplyClearsWhileFollowingAndExpiresWhileReading() {
+    selectReaderGateway()
+    val run = "reader-run"
+    val tail = "End of the preview."
+    val reply = List(24) { "Paragraph $it." }.plus(tail).joinToString("\n\n")
+    withReaderHistory(assistantCount = 1, inFlightRunId = run) { model ->
+      fun snapshot(
+        seq: Int,
+        text: String,
+      ) {
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(model.chatSessionKey.value, run, seq, text, text)) }
+      }
+      val preview = composeRule.onNodeWithText(tail, useUnmergedTree = true)
+      snapshot(1, reply)
+      preview.assertIsDisplayed()
+      snapshot(2, "")
+      preview.assertDoesNotExist()
+      snapshot(3, reply)
+      preview.assertIsDisplayed()
+      readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
+      assertReaderHeaderControl("Jump to latest")
+      snapshot(4, "")
+      preview.assertExists()
+      composeRule.mainClock.advanceTimeBy(2_100)
+      preview.assertDoesNotExist()
+    }
+  }
+
+  @Test
+  fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
+
+  @Test
+  fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
+
+  @Test
+  fun savedPreviewKeepsYourPlaceWhenItCutsOffTheSameParagraph() = checkFinishedReply(truncated = true, singleParagraph = true)
+
+  @Test
+  fun savedPreviewKeepsTheSecondCopyEvenAfterASimilarParagraph() = checkFinishedReply(truncated = true, repeated = true)
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhileAnotherRunContinues() = checkFinishedReply(otherRun = "other-device")
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyAlsoFinishes() = checkFinishedReply(send = LocalSend.FinishOther)
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhileAnotherLocalReplyStreams() = checkFinishedReply(send = LocalSend.StreamAfterFinish)
+
+  @Test
+  fun blankReplyKeepsYourPlaceWhenAnotherLocalReplyStreamsBeforeCompletion() = checkFinishedReply(send = LocalSend.StreamBeforeFinish)
+
+  @Test
+  fun jumpToLatestShowsTheOtherReplyWhileHistoryIsPending() = checkFinishedReply(send = LocalSend.JumpAfterFinish)
+
+  @Test
+  fun jumpToLatestShowsTheOtherReplyBeforeCompletion() = checkFinishedReply(send = LocalSend.JumpBeforeFinish)
+
+  @Test
+  fun anotherStreamDoesNotRestartTheBlankReplyTimeout() = checkFinishedReply(send = LocalSend.NoFinish)
+
+  @Test
+  fun blankReplyKeepsYourPlaceWhenTheSendAcknowledgementChangesItsRunId() = checkFinishedReply(send = LocalSend.Acknowledge)
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhenANewerMessageArrivesWithIt() = checkFinishedReply(newerParagraphs = 10)
+
+  @Test
+  fun finishedReplyKeepsYourPlaceWhenANewerMessageFillsTheScreen() = checkFinishedReply(newerParagraphs = 40)
+
+  private enum class LocalSend { Acknowledge, FinishOther, StreamBeforeFinish, StreamAfterFinish, JumpBeforeFinish, JumpAfterFinish, NoFinish }
+
+  private fun checkFinishedReply(
+    truncated: Boolean = false,
+    singleParagraph: Boolean = false,
+    repeated: Boolean = false,
+    otherRun: String? = null,
+    newerParagraphs: Int = 0,
+    send: LocalSend? = null,
+  ) {
+    selectReaderGateway()
+    val rekey = send == LocalSend.Acknowledge
+    val overlap = send != null && !rekey
+    val streaming = overlap && send != LocalSend.FinishOther
+    val run = "reader-run"
+    val liveId = if (rekey) "local-reader" else run
+    val secondRun = "second-local"
+    val acknowledgement = CompletableDeferred<String>()
+    val count =
+      when {
+        repeated -> 134
+        singleParagraph -> 80
+        else -> 40
+      }
+    val sentences = List(count) { "Reader sentence ${it + 1}." }
+    val continuous = singleParagraph || repeated
+    val separator = if (continuous) " " else "\n\n"
+    val paragraph = sentences.joinToString(separator)
+    val reply =
+      if (repeated) {
+        val similar = paragraph.replace(". ${sentences.last()}", "? ${sentences.last()}")
+        "$similar\n\n$paragraph\n\n$paragraph"
+      } else {
+        paragraph
+      }
+    val tail = if (truncated && !repeated) separator + "More detail about the backup. ".repeat(285) else ""
+    val live = reply + tail
+    val introduction = if (truncated && !continuous) "Read this overview first.\n\n" else ""
+    val answer = "$introduction$live\n\nThe final paragraph."
+    val preview = if (truncated) answer.take(8_000) + "\n...(truncated)..." else answer
+    val newerReply = List(newerParagraphs) { "Follow-up paragraph ${it + 1}." }
+    val finished = AtomicBoolean()
+    val releaseHistory = CompletableDeferred<Unit>()
+
+    fun message(
+      id: String,
+      text: String,
+    ) = buildJsonObject {
+      put("role", JsonPrimitive("assistant"))
+      put("runId", JsonPrimitive(id))
+      put("timestamp", JsonPrimitive(if (id == run) 1_783_555_320_000L else 1_783_555_321_000L))
+      put("content", JsonPrimitive(text))
+      if (id == run && truncated) {
+        putJsonObject("__openclaw") {
+          put("id", JsonPrimitive("saved-reply"))
+          put("truncated", JsonPrimitive(true))
+        }
+      }
+    }
+    withReaderHistory(
+      assistantCount = 12,
+      inFlightRunId = run.takeUnless { rekey },
+      sendReply = acknowledgement,
+      historyReply = { history ->
+        if (!finished.get()) {
+          history
+        } else {
+          releaseHistory.await()
+          val messages =
+            buildJsonArray {
+              history.getValue("messages").jsonArray.forEach { add(it) }
+              add(message(run, preview))
+              if (newerReply.isNotEmpty()) add(message("later-run", newerReply.joinToString("\n\n")))
+            }
+          JsonObject(history - "inFlightRun" + ("messages" to messages))
+        }
+      },
+    ) { model ->
+      val session = model.chatSessionKey.value
+      if (overlap || rekey) {
+        val local = if (overlap) secondRun else liveId
+        val owner = model.captureChatShareOwner()
+        assertTrue("The send targets the selected chat", controller.isCurrentComposerOwner(owner))
+        if (overlap) acknowledgement.complete("""{"runId":"$secondRun","status":"started"}""")
+        val sent =
+          model.viewModelScope.async(Dispatchers.IO) {
+            controller.sendMessageAwaitAcceptance("Follow up", "off", emptyList(), owner, idempotencyKey = local)
+          }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          composeRule.runOnIdle {
+            if (sent.isCompleted) assertTrue("Send admitted", runBlocking { sent.await() })
+            model.pendingRunCount.value == (if (overlap) 2 else 1) && (!overlap || sent.isCompleted)
+          }
+        }
+      }
+      composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, 1, reply, reply)) }
+      val copy = if (repeated) 2 else 0
+      composeRule.onAllNodesWithText(sentences.last(), substring = continuous, useUnmergedTree = true)[copy].assertIsDisplayed()
+      readerTranscript().performTouchInput { swipeDown(startY = height * 0.25f, endY = height * 0.75f, durationMillis = 1_000) }
+      composeRule.waitForIdle()
+      val marker = sentences[count - if (continuous) 25 else 13]
+
+      fun passage() = readerMarkerBounds(marker, substring = continuous, occurrence = copy)
+
+      val reading = passage()
+
+      fun streamOtherReply() {
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, secondRun, 1, null, "Another reply.")) }
+        composeRule.waitForIdle()
+        assertEquals("The newer stream must not displace the reader", reading, passage())
+      }
+
+      fun jumpToOtherReply() {
+        readerHeaderControl("Jump to latest").performClick()
+        composeRule.onNodeWithText("Another reply.", useUnmergedTree = true).assertIsDisplayed()
+      }
+
+      val viewport = readerTranscript().getUnclippedBoundsInRoot()
+      assertTrue("The selected sentence must be visible", reading.top >= viewport.top && reading.bottom <= viewport.bottom)
+      assertReaderHeaderControl("Jump to latest")
+      try {
+        if (otherRun != null) {
+          composeRule.runOnIdle {
+            controller.handleGatewayEvent(
+              "sessions.changed",
+              """{"session":{"key":"$session","agentId":"main","hasActiveRun":true,"activeRunIds":["$run","$otherRun"]}}""",
+            )
+          }
+        }
+        val blankSequence = if (tail.isEmpty()) 2 else 3
+        if (tail.isNotEmpty()) {
+          composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, run, 2, tail, live)) }
+          assertEquals("Keep the passage as the live reply grows", reading, passage())
+        }
+        composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, liveId, blankSequence, "", "")) }
+        composeRule.waitForIdle()
+        assertEquals("A blank snapshot must not displace the reader", reading, passage())
+        if (rekey) {
+          acknowledgement.complete("""{"runId":"$run","status":"started"}""")
+          composeRule.waitUntil(timeoutMillis = 5_000) {
+            val owner = composeRule.runOnIdle { model.chatStreamingAssistant.value?.owner }
+            owner?.runId == run
+          }
+          composeRule.waitForIdle()
+          assertEquals("The acknowledged run still owns the same reply", reading, passage())
+        }
+        if (send == LocalSend.NoFinish) {
+          composeRule.mainClock.advanceTimeBy(1_200)
+          streamOtherReply()
+          composeRule.mainClock.advanceTimeBy(900)
+          composeRule.waitForIdle()
+          composeRule.onNodeWithText(marker, useUnmergedTree = true).assertDoesNotExist()
+          jumpToOtherReply()
+          return@withReaderHistory
+        }
+        if (send == LocalSend.StreamBeforeFinish || send == LocalSend.JumpBeforeFinish) streamOtherReply()
+        if (send == LocalSend.JumpBeforeFinish) return@withReaderHistory jumpToOtherReply()
+        composeRule.runOnIdle {
+          finished.set(true)
+          controller.handleGatewayEvent("chat", chatTerminalPayload(session, run, blankSequence + 1, assistantText = answer))
+          if (send == LocalSend.FinishOther) controller.handleGatewayEvent("chat", chatTerminalPayload(session, secondRun, 1, assistantText = "Another reply."))
+        }
+        composeRule.waitUntil { composeRule.runOnIdle { model.pendingRunCount.value == if (streaming) 1 else 0 } }
+        assertEquals(if (streaming) secondRun else otherRun, model.chatSelectedActiveRunPresentation.value.runId)
+        if (send == LocalSend.StreamAfterFinish || send == LocalSend.JumpAfterFinish) streamOtherReply()
+        if (send == LocalSend.JumpAfterFinish) return@withReaderHistory jumpToOtherReply()
+        composeRule.mainClock.advanceTimeBy(3_000)
+        assertEquals("Keep the selected passage while waiting for history", reading, passage())
+      } finally {
+        releaseHistory.complete(Unit)
+      }
+      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.role == "assistant" && it.runId == run } } }
+      composeRule.waitForIdle()
+      assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
+      readerHeaderControl("Jump to latest").performClick()
+      val end =
+        when {
+          streaming -> "Another reply."
+          truncated -> "...(truncated)..."
+          else -> newerReply.lastOrNull() ?: "The final paragraph."
+        }
+      composeRule.onNodeWithText(end, substring = truncated, useUnmergedTree = true).assertIsDisplayed()
+      readerHeaderControl("Jump to latest").assertDoesNotExist()
     }
   }
 
@@ -1224,6 +1545,111 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun repeatSendTapDoesNotActivateReplacementStopOrTalk() {
+    val permission = Manifest.permission.RECORD_AUDIO
+    val permissionWasGranted = app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    shadowOf(app).grantPermissions(permission)
+    val chatVisible = mutableStateOf(true)
+    try {
+      prefs.gatewayRegistry.upsert(
+        GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+      )
+      prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+      val viewModel = showChat(useChatShell = true, chatVisible = { chatVisible.value })
+      val owner = viewModel.captureChatShareOwner()
+      val sendJob = AtomicReference<Job?>(null)
+      val aborts = ConcurrentLinkedQueue<JsonObject>()
+      val setupMessage = "Configure a Realtime Talk provider on the Gateway"
+      composeRule.runOnIdle {
+        @Suppress("UNCHECKED_CAST")
+        val readiness =
+          NodeRuntime::class.java
+            .getDeclaredField("_talkSetupReadiness")
+            .apply { isAccessible = true }
+            .get(runtime) as MutableStateFlow<GatewayTalkSetupReadiness>
+        readiness.value =
+          readiness.value.copy(
+            realtimeTalk =
+              GatewayTalkSetupState.NeedsSetup(
+                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider),
+              ),
+          )
+      }
+
+      fun finishRun(runId: String) {
+        composeRule.runOnIdle {
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"$runId","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+          )
+        }
+      }
+      withChatSendRequests(onSendJob = sendJob::set, onAbort = { aborts.add(it) }) { sent ->
+        composeRule.onNodeWithContentDescription(nativeString("Stop")).performClick()
+        composeRule.waitUntil { aborts.isNotEmpty() }
+        assertEquals("An existing run must be stoppable without a local Send", 1, aborts.size)
+        assertEquals(JsonPrimitive("android-screenshot-active-run"), aborts.single()["runId"])
+        finishRun("android-screenshot-active-run")
+        aborts.clear()
+
+        for (replacement in listOf("Stop", "Start Talk")) {
+          composerEditor().performTextReplacement("Repeat tap before $replacement")
+          val send =
+            checkNotNull(
+              composeRule
+                .onNodeWithContentDescription(nativeString("Send"))
+                .fetchSemanticsNode()
+                .config[SemanticsActions.OnClick]
+                .action,
+            )
+          var sentAt = 0L
+          composeRule.runOnIdle {
+            sentAt = SystemClock.uptimeMillis()
+            assertTrue(send())
+          }
+          awaitChatSendSettlement(viewModel, owner, sendJob, sent)
+          composerEditor().assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+          val runId =
+            sent
+              .last()
+              .getValue("idempotencyKey")
+              .jsonPrimitive.content
+          if (replacement == "Start Talk") finishRun(runId)
+          val action = composeRule.onNodeWithContentDescription(nativeString(replacement)).assertIsDisplayed().assertIsEnabled()
+          composeRule.runOnIdle {
+            ShadowSystemClock.advanceBy(Duration.ofMillis(150))
+            assertTrue("The repeat tap must occur inside the guard window", SystemClock.uptimeMillis() - sentAt < 700)
+          }
+          action.performClick()
+          composeRule.runOnIdle {
+            assertTrue("The repeat Send tap must not abort the run", aborts.isEmpty())
+            assertEquals("The repeat Send tap must not start Talk setup", null, viewModel.pendingTalkSetupMessage.value)
+            assertFalse(viewModel.talkModeEnabled.value)
+          }
+          composeRule.onNodeWithText(setupMessage).assertDoesNotExist()
+          composeRule.runOnIdle { ShadowSystemClock.advanceBy(Duration.ofMillis(700)) }
+          action.performClick()
+          if (replacement == "Stop") {
+            composeRule.waitUntil { aborts.isNotEmpty() }
+            assertEquals("A deliberate Stop must abort exactly once", 1, aborts.size)
+            assertEquals(JsonPrimitive(runId), aborts.single()["runId"])
+            finishRun(runId)
+            aborts.clear()
+          } else {
+            composeRule.onNodeWithText(setupMessage).assertIsDisplayed()
+            assertFalse(viewModel.talkModeEnabled.value)
+          }
+        }
+        assertEquals("Each draft must be sent once", 2, sent.size)
+      }
+    } finally {
+      composeRule.runOnIdle { chatVisible.value = false }
+      composeRule.waitForIdle()
+      if (!permissionWasGranted) shadowOf(app).denyPermissions(permission)
+    }
+  }
+
+  @Test
   fun physicalEnterPreservesTheDraftDuringTalkWithAnActiveRun() {
     assertPhysicalEnterDuringActiveRun(talkActive = true, expectedSends = 0)
   }
@@ -1337,7 +1763,7 @@ class ChatComposerLayoutTest {
           readiness.value.copy(
             realtimeTalk =
               GatewayTalkSetupState.NeedsSetup(
-                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider, GatewayTalkSetupTarget.REALTIME_TALK),
+                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider),
               ),
           )
       }
@@ -1399,6 +1825,75 @@ class ChatComposerLayoutTest {
     editor.performTextReplacement("")
     assertComposerControlsVisible(primaryAction = "Start Talk")
     composeRule.onNodeWithContentDescription(nativeString("Send")).assertDoesNotExist()
+  }
+
+  @Test
+  fun helperActivityStaysVisibleAfterTheParentFinishesAndClearsWhenItSettles() {
+    val viewModel = showChat(viewportHeight = { 640.dp })
+    val waiting = composeRule.onNodeWithText(nativeString("Waiting for subagents"))
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveRun":false,"activeRunIds":[],"hasActiveSubagentRun":false}}""",
+      )
+    }
+    waiting.assertDoesNotExist()
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+    }
+    waiting.assertIsDisplayed()
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
+    composeRule.runOnIdle {
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+      assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      ReflectionHelpers.callInstanceMethod<Unit>(runtime, "completeOperatorConnection")
+      assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(viewModel.chatHealthOk.value)
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
+      assertTrue(
+        viewModel.chatSessions.value
+          .single { it.key == AndroidScreenshotFixture.mainSessionKey }
+          .hasActiveSubagentRun == true,
+      )
+    }
+    waiting.assertDoesNotExist()
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "sessions.changed",
+        """{"reason":"swarm","session":{"key":"${AndroidScreenshotFixture.mainSessionKey}","hasActiveSubagentRun":true,"subagentRunState":"active"}}""",
+      )
+      controllerFlow<Boolean>("_healthOk").value = true
+    }
+    waiting.assertIsDisplayed()
   }
 
   @Test
@@ -1944,6 +2439,8 @@ class ChatComposerLayoutTest {
 
   private fun withChatSendRequests(
     onSendJob: (Job) -> Unit = {},
+    responseGate: CompletableDeferred<Unit>? = null,
+    onAbort: (JsonObject) -> Unit = {},
     assertions: (ConcurrentLinkedQueue<JsonObject>) -> Unit,
   ) {
     val sent = ConcurrentLinkedQueue<JsonObject>()
@@ -1952,10 +2449,12 @@ class ChatComposerLayoutTest {
     @Suppress("UNCHECKED_CAST")
     val originalRequest = requestField.get(controller) as suspend (String, String, String?) -> String
     val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
+      if (method == "chat.abort") onAbort(Json.parseToJsonElement(requireNotNull(params)).jsonObject)
       if (method == "chat.send") {
         val payload = Json.parseToJsonElement(requireNotNull(params)).jsonObject
         onSendJob(currentCoroutineContext().job)
         sent.add(payload)
+        responseGate?.await()
         buildJsonObject {
           put("runId", payload.getValue("idempotencyKey"))
           put("status", JsonPrimitive("started"))
@@ -1968,6 +2467,7 @@ class ChatComposerLayoutTest {
       requestField.set(controller, request)
       assertions(sent)
     } finally {
+      responseGate?.complete(Unit)
       requestField.set(controller, originalRequest)
     }
   }
@@ -2245,74 +2745,80 @@ class ChatComposerLayoutTest {
   @Test
   @Config(qualifiers = "w800dp-h800dp-mdpi")
   fun reviewMenuLoadsCurrentConversationSnapshotAndRetiresOnSessionSwitch() {
-    prefs.gatewayRegistry.upsert(
-      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Review fixture"),
-    )
-    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
-    @Suppress("UNCHECKED_CAST")
-    val diffAvailable =
-      NodeRuntime::class.java
-        .getDeclaredField("_sessionDiffAvailable")
-        .apply { isAccessible = true }
-        .get(runtime) as MutableStateFlow<Boolean>
-    diffAvailable.value = true
-    val model = showChat(viewportWidth = 720.dp, viewportHeight = { 720.dp })
-    val owner = model.captureChatShareOwner()
-    val sessionKey = controller.sessionKey.value
-    val calls = ConcurrentLinkedQueue<Pair<String, String?>>()
-    val reviewLoad = AtomicReference<Job?>()
-    val endpointField = NodeRuntime::class.java.getDeclaredField("connectedEndpoint").apply { isAccessible = true }
-    val previousEndpoint = endpointField.get(runtime)
-    val previousRequest = runtime.gatewayDataRequestOverrideForTests
-    val chatRequestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
-
-    @Suppress("UNCHECKED_CAST")
-    val previousChatRequest = chatRequestField.get(controller) as suspend (String, String, String?) -> String
-    val chatMethods = ConcurrentLinkedQueue<String>()
-    val observeChatRequest: suspend (String, String, String?) -> String = { gatewayId, method, params ->
-      chatMethods.add(method)
-      previousChatRequest(gatewayId, method, params)
-    }
-
-    fun openReview() {
-      reviewLoad.set(null)
-      composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
-      composeRule.onNodeWithText(nativeString("Review changes")).performClick()
-      // Snapshot decoding and patch preparation leave Compose for Dispatchers.Default.
-      val loading =
-        object : IdlingResource {
-          override val isIdleNow: Boolean
-            get() = reviewLoad.get()?.isCompleted == true
-
-          override fun getDiagnosticMessageIfBusy(): String = "Review snapshot requests=${calls.size} job=${reviewLoad.get()}"
+    val reviewPrefs = SecurePrefs(app, app.getSharedPreferences("chat-review-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    val liveRuntime = NodeRuntime(app, reviewPrefs, NodeRuntimeMode.Live, initialForeground = false, initialReconnectSuppressed = true)
+    val liveController = ReflectionHelpers.getField<ChatController>(liveRuntime, "chat")
+    val gateway = NodeRuntimeGatewayTestFixture(liveRuntime)
+    val mounted = mutableStateOf(true)
+    val pendingResponse = AtomicReference<CompletableDeferred<String>?>(null)
+    val releaseSessions = CompletableDeferred<Unit>()
+    val otherSession = "agent:main:review-other"
+    gateway.respond = { request ->
+      when (request.method) {
+        "chat.history" -> {
+          val key = request.params["sessionKey"]?.jsonPrimitive?.content ?: liveController.sessionKey.value
+          val id = if (key == otherSession) "review-other" else "review-current"
+          """{"sessionId":"$id","messages":[],"sessionInfo":{"key":"$key","sessionId":"$id","agentId":"main"}}"""
         }
-      composeRule.registerIdlingResource(loading)
-      try {
-        composeRule.waitForIdle()
-      } finally {
-        composeRule.unregisterIdlingResource(loading)
+
+        "sessions.list" -> {
+          releaseSessions.await()
+          val key = liveController.sessionKey.value
+          """{"sessions":[{"key":"$key","agentId":"main","displayName":"Current conversation"},{"key":"$otherSession","agentId":"main","displayName":"Other conversation"}]}"""
+        }
+
+        "chat.metadata" -> {
+          """{"commands":[]}"""
+        }
+
+        "sessions.diff" -> {
+          checkNotNull(pendingResponse.get()).await()
+        }
+
+        else -> {
+          null
+        }
       }
-      assertFalse("The review snapshot must finish normally", checkNotNull(reviewLoad.get()).isCancelled)
-      composeRule
-        .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
-        .assertIsDisplayed()
     }
     try {
-      chatRequestField.set(controller, observeChatRequest)
-      endpointField.set(
-        runtime,
-        ai.openclaw.app.gateway.GatewayEndpoint(
-          stableId = AndroidScreenshotFixture.gatewayId,
-          name = "Review fixture",
-          host = "127.0.0.1",
-          port = 18789,
-        ),
-      )
-      runtime.gatewayDataRequestOverrideForTests = { gatewayId, method, params ->
-        assertEquals(owner.gatewayStableId, gatewayId)
-        assertEquals("sessions.diff", method)
-        reviewLoad.set(currentCoroutineContext().job)
-        calls.add(method to params)
+      setApplicationRuntime(liveRuntime)
+      runBlocking {
+        gateway.connect(methods = setOf("agents.list", "chat.history", "chat.metadata", "sessions.list", "sessions.diff"))
+      }
+      val model = MainViewModel(app, reviewPrefs, SavedStateHandle())
+      viewModelStore.put("chat", model)
+      composeRule.setContent {
+        if (mounted.value) {
+          val activity = requireNotNull(LocalActivity.current)
+          SideEffect { chatActivity = activity }
+          ClawDesignTheme {
+            Box(Modifier.size(720.dp)) {
+              ChatScreen(
+                viewModel = model,
+                talkActive = false,
+                showSidebarButton = true,
+                onOpenSidebar = {},
+                onToggleTalk = {},
+                onOpenDashboard = {},
+                onOpenGatewaySettings = {},
+                onOpenProvidersModels = {},
+              )
+            }
+          }
+        }
+      }
+      drainWithMainLooper { gateway.request("sessions.list") }
+      assertFalse(model.chatSessions.value.any { it.key == otherSession })
+      drainWithMainLooper {
+        gateway.await {
+          releaseSessions.complete(Unit)
+          model.isConnected.value && model.sessionDiffAvailable.value && !model.chatHistoryLoading.value &&
+            model.chatSessions.value.any { it.key == otherSession }
+        }
+      }
+      val owner = model.captureChatShareOwner()
+      val sessionKey = liveController.sessionKey.value
+      val snapshot =
         buildJsonObject {
           put("sessionKey", JsonPrimitive(sessionKey))
           put("additions", JsonPrimitive(1))
@@ -2332,13 +2838,38 @@ class ChatComposerLayoutTest {
             },
           )
         }.toString()
+
+      fun diffRequests() = gateway.requests.filter { it.method == "sessions.diff" }
+
+      fun openReview() {
+        val response = CompletableDeferred<String>()
+        pendingResponse.set(response)
+        composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
+        composeRule.onNodeWithText(nativeString("Review changes")).performClick()
+        composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsNotEnabled()
+        drainWithMainLooper { gateway.request("sessions.diff") }
+        assertEquals(owner.gatewayStableId, diffRequests().last().gatewayId)
+        composeRule
+          .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+          .assertDoesNotExist()
+        response.complete(snapshot)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          composeRule
+            .onAllNodes(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+            .fetchSemanticsNodes()
+            .isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsEnabled()
+        composeRule
+          .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+          .assertIsDisplayed()
       }
       openReview()
       composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsDisplayed()
       composeRule.onNode(isDialog()).performTouchInput { swipeDown() }
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription(nativeString("Close review")).assertIsDisplayed()
-      val request = Json.parseToJsonElement(requireNotNull(calls.single().second)).jsonObject
+      val request = diffRequests().single().params
       assertEquals(JsonPrimitive(sessionKey), request["sessionKey"])
       assertEquals(JsonPrimitive(owner.agentId), request["agentId"])
       assertEquals(JsonPrimitive("uncommitted"), request["scope"])
@@ -2352,6 +2883,7 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithText(nativeString("To chat")).performClick()
       composeRule.waitForIdle()
       composeRule.onNode(isDialog()).assertDoesNotExist()
+      drainWithMainLooper { gateway.awaitWire() }
       composeRule.runOnIdle {
         assertEquals("Keep my draft\nreview-fixture.txt:1-1 (After | Uncommitted)\n```txt\nSnapshot from the conversation workspace\n```", model.chatComposerState.textDrafts[owner])
         assertEquals(
@@ -2359,7 +2891,7 @@ class ChatComposerLayoutTest {
           org.robolectric.shadows.ShadowToast
             .getTextOfLatestToast(),
         )
-        assertFalse("Referencing code must not send the draft", "chat.send" in chatMethods)
+        assertFalse("Referencing code must not send the draft", gateway.requests.any { it.method == "chat.send" })
       }
 
       openReview()
@@ -2375,11 +2907,19 @@ class ChatComposerLayoutTest {
       composeRule.onNode(isDialog()).assertDoesNotExist()
       composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertDoesNotExist()
       composeRule.onNodeWithText("Snapshot from the conversation workspace", substring = true).assertDoesNotExist()
-      assertEquals("Retiring review must not reload it for the next conversation", 3, calls.size)
+      drainWithMainLooper { gateway.awaitWire() }
+      assertEquals("Retiring review must not reload it for the next conversation", 3, diffRequests().size)
     } finally {
-      chatRequestField.set(controller, previousChatRequest)
-      runtime.gatewayDataRequestOverrideForTests = previousRequest
-      endpointField.set(runtime, previousEndpoint)
+      releaseSessions.complete(Unit)
+      pendingResponse.get()?.complete("{}")
+      try {
+        composeRule.runOnIdle { mounted.value = false }
+        composeRule.waitForIdle()
+        viewModelStore.clear()
+      } finally {
+        setApplicationRuntime(runtime)
+        runBlocking { gateway.close() }
+      }
     }
   }
 
@@ -3019,6 +3559,62 @@ class ChatComposerLayoutTest {
       assertTrue("Completion retires only its origin, never replacement B", fresh.isShowing)
     }
 
+  @Test
+  @Config(
+    sdk = [34],
+    qualifiers = "w1000dp-h1000dp-mdpi",
+    instrumentedPackages = ["ai.openclaw.app.AndroidScreenshotFixture"],
+  )
+  fun branchSelectionSemanticsFollowSuccessfulSwitchAndReopen() {
+    withBranchRequests { _, calls, _ ->
+      openBranchSheet(calls)
+      val original = branchRow(1)
+      val alternative = branchRow(2)
+      original.assertIsDisplayed()
+      original.assertIsNotEnabled()
+      original.assertIsSelected()
+      alternative.assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+      alternative.assertIsEnabled()
+      alternative.performClick()
+      composeRule.waitForIdle()
+      awaitBranchSwitch(calls)
+      composeRule.onNode(isDialog()).assertDoesNotExist()
+      val request = calls.single { it.method == "sessions.branches.switch" }
+      assertEquals(JsonPrimitive("android-screenshot-branch-02"), request.params["leafEntryId"])
+
+      openBranchSheet(calls)
+      branchRow(1).assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+      branchRow(1).assertIsEnabled()
+      branchRow(2).assertIsSelected()
+      branchRow(2).assertIsNotEnabled()
+      assertEquals(1, calls.count { it.method == "sessions.branches.switch" })
+    }
+  }
+
+  @Test
+  @Config(
+    sdk = [34],
+    qualifiers = "w1000dp-h1000dp-mdpi",
+    instrumentedPackages = ["ai.openclaw.app.AndroidScreenshotFixture"],
+  )
+  fun branchSelectionSemanticsRemainDistinctWhenReadOnly() {
+    withBranchRequests { model, calls, _ ->
+      composeRule.runOnIdle { runtimeScopes().value = listOf("operator.read") }
+      composeRule.waitUntil { "operator.admin" !in model.operatorScopes.value }
+      val dialog = openBranchSheet(calls)
+      val original = branchRow(1)
+      val alternative = branchRow(2)
+      original.assertIsNotEnabled()
+      alternative.assertIsNotEnabled()
+      alternative.assert(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false))
+      original.assertIsSelected()
+      composeRule.runOnIdle { dialog.onBackPressedDispatcher.onBackPressed() }
+      composeRule.waitForIdle()
+      composeRule.onNode(isDialog()).assertDoesNotExist()
+      assertEquals(0, calls.count { it.method == "sessions.branches.switch" })
+    }
+  }
+
   private fun branchRow(index: Int) = composeRule.onNode(hasText("Release plan ${index.toString().padStart(2, '0')}") and hasClickAction() and hasAnyAncestor(isDialog()))
 
   private fun branchList() = composeRule.onNode(hasScrollAction() and hasAnyAncestor(isDialog()))
@@ -3376,7 +3972,7 @@ class ChatComposerLayoutTest {
       composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_UP, nextX, nextY, nextTime, nextTime + 80) }
       composeRule.waitUntil { requests.size == 1 }
       composeRule.runOnIdle {
-        release.completeExceptionally(GatewayRequestRejected(GatewaySession.ErrorShape("FORBIDDEN", "Effort update rejected")))
+        release.completeExceptionally(GatewayRequestRejected(ErrorShape("FORBIDDEN", "Effort update rejected")))
       }
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatThinkingLevel.value == "low" && model.chatPendingSessionSettingsKeys.value.isEmpty() }
@@ -4992,8 +5588,13 @@ class ChatComposerLayoutTest {
       )
     }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
-    val newChat = composeRule.onNodeWithText(app.getString(R.string.new_chat_in_worktree))
+    val label = app.getString(R.string.new_chat_in_worktree)
+    val newChat = composeRule.onNodeWithText(label)
     newChat.assertIsDisplayed().assertIsEnabled()
+    assertEquals(
+      composeRule.onNodeWithText(nativeString("Dashboard"), useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+      composeRule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+    )
 
     for (locked in listOf(true, false)) {
       composeRule.runOnIdle {
@@ -5019,7 +5620,7 @@ class ChatComposerLayoutTest {
         assertEquals(ChatComposerSendStartResult.Unavailable, model.chatComposerState.beginSend(owner).result)
       }
 
-      release.complete(listOf(attachment))
+      release.complete(attachment)
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatComposerState.attachments.value[owner] == listOf(attachment) }
       }
@@ -5052,6 +5653,260 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithText(attachment.fileName).assertDoesNotExist()
       composerEditor().assertTextEquals(caption)
       composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
+    }
+  }
+
+  @Test
+  fun filesPickerExplainsRejectedTypeAndKeepsTheDraftForTheNextPick() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
+    val caption = "Keep this draft"
+    val directory = File(app.cacheDir, "chat-files").apply { mkdirs() }
+    val rejected = File.createTempFile("notes-", ".txt", directory)
+    val supported = File.createTempFile("sheet-", ".csv", directory)
+    val documentUri = registerComposerDocuments("ai.openclaw.test.picker-documents", listOf(rejected, supported))
+    val warning = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+
+    try {
+      supported.writeText("a,b")
+      composerEditor().performTextReplacement(caption)
+      composeRule.runOnIdle { model.chatComposerState.addAttachments(owner, listOf(existing)) }
+      pickComposerDocument(null)
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      pickComposerDocument(documentUri(rejected))
+      composeRule.waitUntil { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType) }
+      composeRule.onNodeWithText(warning).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
+      composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      pickComposerDocument(documentUri(supported))
+      composeRule.waitUntil {
+        model.chatComposerState.attachments.value[owner]
+          ?.size == 2
+      }
+      composeRule.onNodeWithText(supported.name).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      composeRule.runOnIdle {
+        val request = requireNotNull(model.chatComposerState.beginSend(owner).request)
+        try {
+          assertEquals(caption, request.message)
+          assertEquals(listOf(existing.fileName, supported.name), request.attachments.map { it.fileName })
+          assertEquals("text/csv", request.attachments.last().mimeType)
+        } finally {
+          model.chatComposerState.completeSend(request, accepted = false)
+        }
+      }
+    } finally {
+      rejected.delete()
+      supported.delete()
+    }
+  }
+
+  @Test
+  fun pickerAndShareReportUnreadableFileNameWithoutMislabelingUnsupportedFiles() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val directory =
+      java.nio.file.Files
+        .createTempDirectory(app.cacheDir.toPath(), "metadata-failure-")
+        .toFile()
+    try {
+      val pdf = File(directory, "report.pdf").apply { writeBytes(syntheticPdf()) }
+      val text = File(directory, "note.txt").apply { writeText("not a supported document") }
+      val csv = File(directory, "readable.csv").apply { writeText("a,b") }
+      val unnamed = File(directory, "unnamed.pdf")
+      val blank = File(directory, "blank.pdf")
+      val oversized = File(directory, "oversized.pdf")
+      RandomAccessFile(oversized, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
+      val uri =
+        registerComposerDocuments(
+          "ai.openclaw.test.metadata-failure",
+          listOf(pdf, text, csv, unnamed, blank, oversized),
+          displayName = { file ->
+            when (file) {
+              pdf -> throw SecurityException("name not accessible")
+              unnamed -> null
+              blank -> "  "
+              else -> file.name
+            }
+          },
+          mimeType = { "application/octet-stream" },
+        )
+      val readWarning = nativeString("Could not read the file name to determine its type. Select the file again.")
+      val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+
+      val other = nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
+
+      fun expectWarning(
+        message: String,
+        dismiss: Boolean = true,
+      ) {
+        composeRule.waitUntil { composeRule.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+        composeRule.onNodeWithText(message).assertIsDisplayed()
+        if (dismiss) {
+          composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+          composeRule.onNodeWithText(message).assertDoesNotExist()
+        }
+      }
+
+      fun share(vararg files: File) {
+        val intent =
+          Intent(Intent.ACTION_SEND_MULTIPLE)
+            .setType("application/octet-stream")
+            .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(uri)))
+        composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(intent)) }
+      }
+
+      for (unreadable in listOf(pdf, unnamed, blank)) {
+        pickComposerDocument(uri(unreadable))
+        expectWarning(readWarning)
+      }
+      pickComposerDocument(uri(text))
+      expectWarning(unsupported)
+      share(pdf, csv)
+      expectWarning(readWarning)
+      val admitted = requireNotNull(model.chatComposerState.attachments.value[owner]).single()
+      assertEquals("readable.csv", admitted.fileName)
+      assertEquals("text/csv", admitted.mimeType)
+      assertEquals("YSxi", admitted.base64)
+      share(text)
+      expectWarning(unsupported)
+      share(pdf, text)
+      expectWarning("$unsupported $readWarning")
+      share(unnamed, blank)
+      expectWarning(readWarning)
+      share(unnamed, blank, text)
+      expectWarning("$unsupported $readWarning")
+      for (unreadable in listOf(blank, pdf)) {
+        share(oversized, unreadable)
+        expectWarning("$readWarning $other")
+      }
+      share(text, oversized, pdf)
+      expectWarning("$unsupported $readWarning $other")
+      share(text, oversized)
+      expectWarning("$unsupported $other", dismiss = false)
+      pickComposerDocument(uri(unnamed))
+      expectWarning("$unsupported $readWarning $other")
+      assertEquals(listOf(admitted), model.chatComposerState.attachments.value[owner])
+    } finally {
+      directory.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun galleryStopsAfterEightAttemptsAndReportsAnOverlongPickerResult() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val attempted = ConcurrentLinkedQueue<File>()
+    val files = (1..8).map { File(app.cacheDir, "unsupported-$it.txt") } + File(app.cacheDir, "overflow.mp4")
+    val uri =
+      registerComposerDocuments("ai.openclaw.test.overlong-gallery", files) { file ->
+        attempted.add(file)
+        if (file.extension == "txt") "text/plain" else "video/mp4"
+      }
+
+    composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
+    composeRule.onNode(hasText(nativeString("Gallery")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+    val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
+    val data =
+      Intent().apply {
+        clipData =
+          ClipData.newRawUri("selection", uri(files.first())).apply {
+            files.drop(1).forEach { addItem(ClipData.Item(uri(it))) }
+          }
+      }
+    composeRule.runOnIdle {
+      assertTrue((chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(request.requestCode, Activity.RESULT_OK, data))
+    }
+    composeRule.waitUntil { composeRule.runOnIdle { owner in model.chatComposerState.attachmentNotices.value } }
+
+    assertEquals(files.take(8), attempted.toList())
+    assertTrue(
+      model.chatComposerState.attachments.value[owner]
+        .isNullOrEmpty(),
+    )
+    val unsupported = nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.")
+    composeRule.onNodeWithText("$unsupported " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")).assertIsDisplayed()
+  }
+
+  @Test
+  fun multiDocumentSharesExplainMixedOmissionsAndRecoverWithTwoCsvFiles() {
+    val model = showChatForDocumentImport()
+    val owner = model.captureChatShareOwner()
+    val directory =
+      java.nio.file.Files
+        .createTempDirectory(app.cacheDir.toPath(), "shared-documents-")
+        .toFile()
+    try {
+      val alias = "text/comma-separated-values"
+      val first = File(directory, "first.csv").apply { writeText("1,2") }
+      val second = File(directory, "second.csv").apply { writeText("3,4") }
+      val text = File(directory, "note.txt").apply { writeText("keep") }
+      val pdf = File(directory, "report.pdf")
+      RandomAccessFile(pdf, "rw").use { it.setLength(chatComposerAttachmentDecodedByteLimit("application/pdf") + 1) }
+      val documentUri =
+        registerComposerDocuments("ai.openclaw.test.shared-documents", listOf(first, second, text, pdf)) { file ->
+          if (file.extension == "csv") alias else MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension)
+        }
+
+      fun share(
+        type: String,
+        vararg files: File,
+      ): Intent =
+        Intent(Intent.ACTION_SEND_MULTIPLE)
+          .setType(type)
+          .putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(files.map(documentUri)))
+
+      fun offersOpenClaw(intent: Intent): Boolean =
+        app.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY).any {
+          it.activityInfo.packageName == app.packageName && it.activityInfo.name == MainActivity::class.java.name
+        }
+
+      val csvShare = share(alias, first, second)
+      assertTrue(offersOpenClaw(csvShare))
+      assertTrue(offersOpenClaw(share("text/x-csv")))
+      assertTrue(offersOpenClaw(share("text/x-markdown")))
+      assertFalse(offersOpenClaw(share("application/json")))
+      assertFalse(offersOpenClaw(share("text/plain")))
+
+      val caption = "Keep this draft"
+      val existing = PendingAttachment("existing", "existing.pdf", "application/pdf", "YQ==")
+      composerEditor().performTextReplacement(caption)
+      composeRule.runOnIdle {
+        model.chatComposerState.addAttachments(owner, listOf(existing))
+        assertTrue(model.handleShareLaunchIntent(share("*/*", text, pdf)))
+      }
+      val warning =
+        nativeString("Unsupported file type. Choose an image, audio file, video, PDF, DOCX, XLSX, PPTX, CSV, or Markdown file.") +
+          " " + nativeString("Other files could not be added. Check file size limits and try adding them one at a time.")
+      composeRule.waitUntil {
+        composeRule.runOnIdle { model.chatComposerState.attachmentNotices.value[owner] == setOf(ChatComposerAttachmentNotice.UnsupportedType, ChatComposerAttachmentNotice.Attachment) }
+      }
+      composeRule.onNodeWithText(warning).assertIsDisplayed()
+      composerEditor().assertTextEquals(caption)
+      assertEquals(listOf(existing), model.chatComposerState.attachments.value[owner])
+
+      composeRule.onNodeWithContentDescription(nativeString("Dismiss attachment warning")).performClick()
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+      composeRule.runOnIdle { assertTrue(model.handleShareLaunchIntent(csvShare)) }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatComposerState.attachments.value[owner]
+            .orEmpty()
+            .size == 3
+        }
+      }
+      val staged = requireNotNull(model.chatComposerState.attachments.value[owner])
+      assertEquals(existing, staged.first())
+      assertEquals(listOf("first.csv", "second.csv"), staged.drop(1).map { it.fileName })
+      assertEquals(listOf("text/csv", "text/csv"), staged.drop(1).map { it.mimeType })
+      assertEquals(listOf("MSwy", "Myw0"), staged.drop(1).map { it.base64 })
+      composerEditor().assertTextEquals(caption)
+      composeRule.onNodeWithText(warning).assertDoesNotExist()
+    } finally {
+      directory.deleteRecursively()
     }
   }
 
@@ -5450,8 +6305,13 @@ class ChatComposerLayoutTest {
 
   @Test
   fun progressCardDocksBehindIndependentComposerAndExpandsUpward() {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
     val viewModel = showChat()
     showProgressCard(viewModel, listOf("Inspect the Android layout", "Implement the attached panel", "Verify the result"))
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
 
     val card = composeRule.onNodeWithTag("chat-progress-card", useUnmergedTree = true)
     val composer = composeRule.onNodeWithTag("chat-composer-surface")
@@ -5465,6 +6325,7 @@ class ChatComposerLayoutTest {
     val composerAfter = composer.getUnclippedBoundsInRoot()
     val editorAfter = editor.getUnclippedBoundsInRoot()
     val expectedUnderlap = 18.dp
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
     assertTrue(
       "The collapsed progress card must start above the independent composer surface",
       collapsedCard.top < composerBefore.top,
@@ -5487,6 +6348,50 @@ class ChatComposerLayoutTest {
     )
     assertTrue("The progress surface must expand upward", expandedCard.top < collapsedCard.top)
     assertComposerControlsVisible()
+
+    val savedCard = viewModel.chatProgressCard.value
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent(
+        "agent",
+        """{"sessionKey":"${AndroidScreenshotFixture.mainSessionKey}","runId":"android-screenshot-active-run","seq":1,"stream":"lifecycle","data":{"phase":"end"}}""",
+      )
+    }
+    assertComposerControlsVisible(primaryAction = "Start Talk")
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+    composeRule.onNodeWithContentDescription(nativeString("Collapse progress card")).performClick()
+    composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+    assertEquals(savedCard, viewModel.chatProgressCard.value)
+
+    withChatSendRequests(responseGate = CompletableDeferred()) { requests ->
+      composerEditor().performTextReplacement("Start another task")
+      composeRule.onNodeWithContentDescription(nativeString("Send")).performClick()
+      composeRule.waitUntil {
+        composeRule.runOnIdle { requests.isNotEmpty() && viewModel.pendingRunCount.value > 0 }
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
+      assertEquals(savedCard, viewModel.chatProgressCard.value)
+      val runId =
+        requests
+          .single()
+          .getValue("idempotencyKey")
+          .jsonPrimitive
+          .content
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${controller.sessionKey.value}","runId":"$runId","seq":1,"stream":"lifecycle","data":{"phase":"start"}}""",
+        )
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertDoesNotExist()
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${controller.sessionKey.value}","runId":"$runId","seq":2,"stream":"lifecycle","data":{"phase":"end"}}""",
+        )
+      }
+      composeRule.onNodeWithContentDescription(nativeString("Paused")).assertIsDisplayed()
+      assertEquals(savedCard, viewModel.chatProgressCard.value)
+    }
   }
 
   @Test
@@ -5674,7 +6579,7 @@ class ChatComposerLayoutTest {
       .performScrollTo()
       .assertIsDisplayed()
       .assertIsNotEnabled()
-    composeRule.onNodeWithText(nativeString("Full access requires operator.admin access."), useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("You don’t have permission to turn on Full access."), useUnmergedTree = true).assertIsDisplayed()
   }
 
   @Test
@@ -5687,9 +6592,9 @@ class ChatComposerLayoutTest {
         .apply { isAccessible = true }
         .set(controller, { _: String -> false })
       NodeRuntime::class.java
-        .getDeclaredMethod("replaceGatewayCapabilities", Set::class.java)
+        .getDeclaredMethod("replaceGatewayCapabilities", Set::class.java, PersonalSessionPinAccess.Verified::class.java)
         .apply { isAccessible = true }
-        .invoke(runtime, emptySet<String>())
+        .invoke(runtime, emptySet<String>(), null)
     }
     openPermissionPicker()
     composeRule.onNodeWithText(nativeString("Update the Gateway to change session permissions.")).assertIsDisplayed()
@@ -5837,7 +6742,7 @@ class ChatComposerLayoutTest {
 
   private fun withDeferredPickerAttachment(
     caption: String,
-    assertions: (MainViewModel, PendingAttachment, CompletableDeferred<List<PendingAttachment>>) -> Unit,
+    assertions: (MainViewModel, PendingAttachment, CompletableDeferred<PendingAttachment>) -> Unit,
   ) {
     prefs.gatewayRegistry.upsert(
       GatewayRegistryEntry(
@@ -5857,13 +6762,13 @@ class ChatComposerLayoutTest {
         base64 = Base64.getEncoder().encodeToString("# Picked note".toByteArray()),
       )
     val entered = CompletableDeferred<Unit>()
-    val release = CompletableDeferred<List<PendingAttachment>>()
+    val release = CompletableDeferred<PendingAttachment>()
     composerEditor().performTextReplacement(caption)
     composeRule.onNodeWithContentDescription("Send").assertIsDisplayed().assertIsEnabled()
     try {
       composeRule.runOnIdle {
         val authorization = requireNotNull(model.chatComposerState.beginMediaAcquisition(owner))
-        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, expectedCount = 1) {
+        model.importChatComposerAttachments(owner, authorization, model.mainSessionKey.value, listOf(Uri.EMPTY)) {
           entered.complete(Unit)
           release.await()
         }
@@ -5871,7 +6776,7 @@ class ChatComposerLayoutTest {
       composeRule.waitUntil { entered.isCompleted }
       assertions(model, attachment, release)
     } finally {
-      release.complete(emptyList())
+      release.cancel()
     }
   }
 
@@ -6100,7 +7005,10 @@ class ChatComposerLayoutTest {
     displayFeatures: (() -> List<DisplayFeature>)? = null,
     additionalAssistantMessages: () -> List<String> = { emptyList() },
     onRequest: (String) -> Unit = {},
+    historyReply: suspend (JsonObject) -> JsonObject = { it },
+    sendReply: CompletableDeferred<String>? = null,
     userText: String = "Reader prompt",
+    inFlightRunId: String? = null,
     assertions: (MainViewModel) -> Unit,
   ) {
     val sessionKey = "agent:main:reader-history"
@@ -6109,6 +7017,7 @@ class ChatComposerLayoutTest {
     fun history() =
       buildJsonObject {
         put("sessionId", JsonPrimitive("reader-history"))
+        inFlightRunId?.let { runId -> put("inFlightRun", buildJsonObject { put("runId", JsonPrimitive(runId)) }) }
         put(
           "messages",
           buildJsonArray {
@@ -6122,7 +7031,7 @@ class ChatComposerLayoutTest {
             }
           },
         )
-      }.toString()
+      }
     val requestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
     @Suppress("UNCHECKED_CAST")
@@ -6130,7 +7039,8 @@ class ChatComposerLayoutTest {
     val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
       onRequest(method)
       when (method) {
-        "chat.history" -> history()
+        "chat.history" -> historyReply(history()).toString()
+        "chat.send" -> sendReply?.await() ?: originalRequest(gatewayId, method, params)
         "question.list" -> """{"questions":[]}"""
         "progressCard.get" -> """{"card":null}"""
         else -> originalRequest(gatewayId, method, params)
@@ -6152,10 +7062,16 @@ class ChatComposerLayoutTest {
         )
       composeRule.waitUntil(timeoutMillis = 5_000) {
         composeRule.runOnIdle {
+          val runReady =
+            if (inFlightRunId == null) {
+              model.pendingRunCount.value == 0
+            } else {
+              model.pendingRunCount.value == 1 && model.chatSelectedActiveRunPresentation.value.runId == inFlightRunId
+            }
           model.chatSessionKey.value == sessionKey &&
             !model.chatHistoryLoading.value && model.chatHealthOk.value &&
             model.chatMessages.value.map { message -> message.content.mapNotNull { it.text }.joinToString("\n") } == texts &&
-            model.pendingRunCount.value == 0 && model.chatStreamingAssistantText.value == null &&
+            runReady && model.chatStreamingAssistant.value?.text == null &&
             model.chatPendingToolCalls.value.isEmpty() &&
             model.chatOutboxItems.value.isEmpty() && model.chatProgressCard.value == null &&
             questionsForSession(model.chatQuestions.value, sessionKey, model.mainSessionKey.value, "main").isEmpty()
@@ -6164,8 +7080,39 @@ class ChatComposerLayoutTest {
       composeRule.waitForIdle()
       assertions(model)
     } finally {
+      sendReply?.cancel()
       requestField.set(controller, originalRequest)
     }
+  }
+
+  @Test
+  fun heldRenamesStayOutsideHistoryAndEachActionUsesItsOwnCommand() {
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"))
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    val model = showChat(viewportHeight = { 720.dp })
+    val store = ReflectionHelpers.getField<ChatCommandOutbox>(controller, "commandOutbox")
+    val gateway = AndroidScreenshotFixture.gatewayId
+    val items =
+      runBlocking(Dispatchers.IO) {
+        for ((title, reason) in listOf("Summer" to OUTBOX_RENAME_CHANGED_ERROR, "Winter" to OUTBOX_RENAME_UNVERIFIED_ERROR)) {
+          val queued = store.enqueue(gateway, model.chatSessionKey.value, "/name $title", "low", System.currentTimeMillis(), ownerAgentId = "main", idempotencyKey = title) as ChatOutboxEnqueueResult.Queued
+          assertEquals(1, store.updateStatusIfAttempt(queued.item.id, queued.item.attemptVersion, ChatOutboxStatus.Failed, 0, reason))
+        }
+        store.load(gateway)
+      }
+    composeRule.runOnIdle {
+      controllerFlow<Boolean>("_healthOk").value = false
+      controllerFlow<List<ChatOutboxItem>>("_outboxItems").value = items
+    }
+    val inHistory = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+    for (title in listOf("Summer", "Winter")) {
+      composeRule.onNode(hasText(title, substring = true) and inHistory).assertDoesNotExist()
+      composeRule.onNodeWithText(title, substring = true).performScrollTo().assertIsDisplayed()
+    }
+    composeRule.onAllNodesWithText("Retry")[1].performScrollTo().performClick()
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.any { it.id == "Winter" && it.status == ChatOutboxStatus.Queued } } }
+    composeRule.onNode(hasText("Delete") and !inHistory).performScrollTo().performClick()
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.map { it.id } == listOf("Winter") } }
   }
 
   @Test
@@ -6175,8 +7122,10 @@ class ChatComposerLayoutTest {
       assistantCount = 1,
       assistantText = { "I will keep the summary concise." },
       userText = "Summarize the release checklist.",
+      inFlightRunId = "bubble-proof-run",
       viewportHeight = { 800.dp },
     ) { model ->
+      val runId = checkNotNull(model.chatSelectedActiveRunPresentation.value.runId)
       val text = "Include the remaining review items."
       val initialMessages = model.chatMessages.value
       val queued =
@@ -6218,7 +7167,7 @@ class ChatComposerLayoutTest {
         if (actual.width > transcriptWidth + 1f || kotlin.math.abs(reference.right - actual.right) > 1f) {
           geometryFailures += "$label: user message exceeds transcript width or differs from confirmed trailing edge: $actual vs $reference"
         }
-        if (model.chatSelectedActiveRunPresentation.value.count > 0 && model.chatStreamingAssistantText.value == null) {
+        if (model.chatSelectedActiveRunPresentation.value.count > 0 && model.chatStreamingAssistant.value?.text == null) {
           val typing =
             composeRule
               .onNode(hasContentDescription("OpenClaw") and hasAnyDescendant(hasContentDescription("Working")))
@@ -6240,11 +7189,6 @@ class ChatComposerLayoutTest {
         assertEquals(800, image.height)
         File(folder, "$name.png").outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
       }
-      composeRule.runOnIdle {
-        controllerFlow<ChatActiveRunPresentation>("selectedActiveRunPresentationState").value =
-          ChatActiveRunPresentation(count = 1, runId = "bubble-proof-run", clockKey = "bubble-proof-run")
-        controllerFlow<Int>("_pendingRunCount").value = 1
-      }
       ChatOutboxStatus.entries.forEach { status ->
         composeRule.runOnIdle {
           controllerFlow<List<ChatOutboxItem>>("_outboxItems").value =
@@ -6255,10 +7199,9 @@ class ChatComposerLayoutTest {
         if (status == ChatOutboxStatus.Failed) capture("failed-and-working")
         verifyGeometry(status.name)
         if (status == ChatOutboxStatus.Failed) composeRule.onNodeWithText("Retry").assertIsDisplayed() else composeRule.onNodeWithText("Retry").assertDoesNotExist()
-        if (status == ChatOutboxStatus.Queued || status == ChatOutboxStatus.Failed) {
-          composeRule.onNodeWithText("Delete").assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText("Delete").assertDoesNotExist()
+        when (status) {
+          ChatOutboxStatus.Queued, ChatOutboxStatus.Failed, ChatOutboxStatus.Stopped -> composeRule.onNodeWithText("Delete").assertIsDisplayed()
+          ChatOutboxStatus.Sending, ChatOutboxStatus.Accepted -> composeRule.onNodeWithText("Delete").assertDoesNotExist()
         }
       }
       composeRule.runOnIdle {
@@ -6273,15 +7216,19 @@ class ChatComposerLayoutTest {
         controllerFlow<List<ChatOutboxItem>>("_outboxItems").value = emptyList()
         controllerFlow<List<ChatMessage>>("_messages").value =
           initialMessages + ChatMessage("bubble-proof-confirmed", "user", listOf(ChatMessageContent(text = text), ChatMessageContent(type = "file", fileName = "checklist.pdf")), null)
-        controllerFlow<String?>("_streamingAssistantText").value = "Two reviews remain before release."
+        controller.handleGatewayEvent(
+          "chat",
+          """{"sessionKey":"${model.chatSessionKey.value}","runId":"$runId","seq":1,"state":"delta","message":{"role":"assistant","content":[{"type":"text","text":"Two reviews remain before release."}]}}""",
+        )
       }
       composeRule.onNodeWithText("OpenClaw · Live", useUnmergedTree = true).assertIsDisplayed()
       capture("streaming")
       verifyGeometry("streaming")
       composeRule.runOnIdle {
-        controllerFlow<ChatActiveRunPresentation>("selectedActiveRunPresentationState").value = ChatActiveRunPresentation()
-        controllerFlow<Int>("_pendingRunCount").value = 0
-        controllerFlow<String?>("_streamingAssistantText").value = null
+        controller.handleGatewayEvent(
+          "agent",
+          """{"sessionKey":"${model.chatSessionKey.value}","runId":"$runId","seq":2,"stream":"lifecycle","data":{"phase":"end"}}""",
+        )
         controllerFlow<List<ChatMessage>>("_messages").value +=
           ChatMessage("bubble-proof-answer", "assistant", listOf(ChatMessageContent(text = "Two reviews remain before release.")), null)
       }
@@ -6300,18 +7247,21 @@ class ChatComposerLayoutTest {
   private fun readerMarkerBounds(
     marker: String,
     speaker: String = "OpenClaw",
+    substring: Boolean = false,
+    occurrence: Int? = null,
   ): DpRect {
+    val match = hasText(marker, substring = substring) and hasAnyAncestor(hasContentDescription(nativeString(speaker)))
     val target =
-      composeRule.onNode(
-        hasText(marker) and hasAnyAncestor(hasContentDescription(nativeString(speaker))),
-        useUnmergedTree = true,
-      )
+      if (occurrence == null) composeRule.onNode(match, useUnmergedTree = true) else composeRule.onAllNodes(match, useUnmergedTree = true)[occurrence]
     val layouts = mutableListOf<TextLayoutResult>()
     target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
     val layout = layouts.single()
-    assertEquals("The rendered marker must remain intact", marker, layout.layoutInput.text.text)
+    val text = layout.layoutInput.text.text
+    if (!substring) assertEquals("The rendered marker must remain intact", marker, text)
+    val start = text.indexOf(marker)
+    assertTrue("The rendered marker must be present", start >= 0)
     val position = target.fetchSemanticsNode().positionInRoot
-    val glyphs = marker.indices.filterNot { marker[it].isWhitespace() }.map { layout.getBoundingBox(it).translate(position) }
+    val glyphs = marker.indices.filterNot { marker[it].isWhitespace() }.map { layout.getBoundingBox(start + it).translate(position) }
     assertTrue(
       "Marker glyphs need finite positive geometry: $glyphs",
       glyphs.isNotEmpty() && glyphs.all { it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite() && it.width > 0 && it.height > 0 },
@@ -6380,6 +7330,218 @@ class ChatComposerLayoutTest {
         bounds.left >= maxOf(viewport.left, root.left) && bounds.right <= minOf(viewport.right, root.right) &&
         bounds.top >= maxOf(viewport.top, root.top) && bounds.bottom <= minOf(viewport.bottom, root.bottom),
     )
+  }
+
+  @Test
+  @Config(sdk = [31])
+  fun pendingDesktopHandoffReopensWithFreshAuthenticationWithoutResolving() {
+    showChat(viewportHeight = { 760.dp })
+    val prompt = desktopHandoffPrompt()
+    // Seed Gateway-owned state at the native presentation boundary. Parser and settlement
+    // behavior are covered through ChatController in ChatDesktopHandoffTest.
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
+    composeRule.onNode(isDialog()).assertExists()
+    composeRule.runOnIdle {
+      @Suppress("UNCHECKED_CAST")
+      val pages =
+        NodeRuntime::class.java
+          .getDeclaredField("_gatewayControlPage")
+          .apply { isAccessible = true }
+          .get(runtime) as MutableStateFlow<GatewayControlPage?>
+      pages.value = checkNotNull(pages.value).copy(connectAuth = { _, _ -> JsonObject(emptyMap()) })
+    }
+    composeRule.onNode(isDialog()).assertExists()
+    val firstViewer =
+      composeRule.runOnIdle {
+        val viewer = mountedDesktopViewer()
+        val root = checkNotNull(runtime.gatewayControlPage.value).baseUrl
+        assertTrue(viewer.webViewClient.shouldOverrideUrlLoading(viewer, BrowserNavigationRequest(root)))
+        viewer
+      }
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.onNode(hasText(nativeString("Open desktop"))).performClick()
+    composeRule.onNode(isDialog()).assertExists()
+    composeRule.runOnIdle {
+      val reopened = mountedDesktopViewer()
+      assertNotSame(firstViewer, reopened)
+      assertTrue(reopened.url.orEmpty().contains("/focus/desktop/source/desktop-proof"))
+    }
+    composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).performClick()
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.runOnIdle {
+      val retained = controller.questions.value.single()
+      assertEquals(ChatQuestionStatus.Pending, retained.status())
+      assertTrue(retained.promptOwner === prompt.promptOwner)
+    }
+  }
+
+  @Test
+  @Config(sdk = [31], qualifiers = "w900dp-h180dp-land")
+  fun pendingDesktopHandoffKeepsDesktopAndSubmitReachableInShortWindow() {
+    showChat()
+    val prompt = desktopHandoffPrompt()
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
+    composeRule.onNode(isDialog()).assertExists()
+
+    composeRule.runOnIdle {
+      val viewer = mountedDesktopViewer()
+      // Robolectric reports this WebView child as 0x0; its interop host owns the
+      // allocated native viewport. Actual WebView pixels are checked on the emulator.
+      val nativeHost = checkNotNull(viewer.parent as? View)
+      val minimumViewerHeight = with(composeRule.density) { 80.dp.toPx() }
+      assertTrue(
+        "The desktop host needs room for its 54dp controls and visible remote pixels: " +
+          "host=${nativeHost.width}x${nativeHost.height}, root=${viewer.rootView.width}x${viewer.rootView.height}",
+        nativeHost.height >= minimumViewerHeight,
+      )
+    }
+    composeRule.onNode(hasText(nativeString("Ready to recheck")) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
+    val submit = composeRule.onNode(hasText(nativeString("Submit")) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    val button = submit.getUnclippedBoundsInRoot()
+    val dialog = composeRule.onNode(isDialog()).getUnclippedBoundsInRoot()
+    assertTrue("Submit stays fully inside the short desktop dialog", button.top >= dialog.top && button.bottom <= dialog.bottom)
+    composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.runOnIdle {
+      assertEquals(
+        ChatQuestionStatus.Pending,
+        controller.questions.value
+          .single()
+          .status(),
+      )
+      assertTrue(
+        controller.questions.value
+          .single()
+          .promptOwner === prompt.promptOwner,
+      )
+    }
+  }
+
+  private fun mountedDesktopViewer(): WebView {
+    fun findViewer(view: View): WebView? {
+      if (view is WebView) return view
+      if (view is ViewGroup) {
+        for (index in 0 until view.childCount) {
+          findViewer(view.getChildAt(index))?.let { return it }
+        }
+      }
+      return null
+    }
+    return checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::findViewer))
+  }
+
+  private fun desktopHandoffPrompt(): ChatQuestionPrompt =
+    ChatQuestionPrompt(
+      Json.decodeFromString<QuestionRecord>(
+        """{
+          "id":"desktop-auth-recovery",
+          "sessionKey":"${controller.sessionKey.value}",
+          "agentId":"main",
+          "runId":"original-desktop-run",
+          "createdAtMs":1,
+          "expiresAtMs":9223372036854775807,
+          "status":"pending",
+          "questions":[{
+            "questionId":"required_action",
+            "header":"Manual step",
+            "question":"Complete the visible manual step, then return for a fresh check.",
+            "desktop":{"source":{"kind":"environment","environmentId":"desktop-proof"}},
+            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],
+            "isOther":false
+          }]
+        }""",
+      ),
+    )
+
+  private fun showChatForDocumentImport(): MainViewModel {
+    prefs.gatewayRegistry.upsert(
+      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"),
+    )
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    return showChat(viewportHeight = { 720.dp })
+  }
+
+  private fun pickComposerDocument(uri: Uri?) {
+    composeRule.onNodeWithContentDescription(nativeString("Add attachment")).performClick()
+    composeRule.onNode(hasText(nativeString("Files")) and hasClickAction() and hasAnyAncestor(isDialog())).performClick()
+    val request = checkNotNull(shadowOf(chatActivity).nextStartedActivityForResult)
+    assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+    assertEquals(listOf("*/*"), request.intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+    val data = uri?.let { Intent().setData(it) }
+    composeRule.runOnIdle {
+      assertTrue(
+        (chatActivity as ComponentActivity).activityResultRegistry.dispatchResult(
+          request.requestCode,
+          if (data == null) Activity.RESULT_CANCELED else Activity.RESULT_OK,
+          data,
+        ),
+      )
+    }
+  }
+
+  private fun registerComposerDocuments(
+    pickerAuthority: String,
+    documents: List<File>,
+    displayName: (File) -> String? = { it.name },
+    mimeType: (File) -> String? = { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.extension) },
+  ): (File) -> Uri {
+    val files = documents.associateBy { it.name }
+    val provider =
+      object : ContentProvider() {
+        private fun document(uri: Uri): File = files.getValue(requireNotNull(uri.lastPathSegment))
+
+        override fun onCreate(): Boolean = true
+
+        override fun getType(uri: Uri): String? = mimeType(document(uri))
+
+        override fun query(
+          uri: Uri,
+          projection: Array<out String>?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+          sortOrder: String?,
+        ): MatrixCursor {
+          val file = document(uri)
+          val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+          return MatrixCursor(columns).apply {
+            addRow(
+              columns.map { column ->
+                when (column) {
+                  OpenableColumns.DISPLAY_NAME -> displayName(file)
+                  OpenableColumns.SIZE -> file.length()
+                  else -> null
+                }
+              },
+            )
+          }
+        }
+
+        override fun openFile(
+          uri: Uri,
+          mode: String,
+        ): ParcelFileDescriptor = ParcelFileDescriptor.open(document(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+
+        override fun insert(
+          uri: Uri,
+          values: ContentValues?,
+        ): Uri = throw UnsupportedOperationException()
+
+        override fun delete(
+          uri: Uri,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+
+        override fun update(
+          uri: Uri,
+          values: ContentValues?,
+          selection: String?,
+          selectionArgs: Array<out String>?,
+        ): Int = throw UnsupportedOperationException()
+      }
+    provider.attachInfo(app, ProviderInfo().apply { authority = pickerAuthority })
+    ShadowContentResolver.registerProviderInternal(pickerAuthority, provider)
+    return { Uri.parse("content://$pickerAuthority/${it.name}") }
   }
 
   private fun showChat(
@@ -6458,6 +7620,7 @@ class ChatComposerLayoutTest {
                       onOpenDashboard = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,
+                      allowDesktopHandoffPresentation = true,
                       tabletopPanes = panes,
                       features = features,
                     )
@@ -6610,6 +7773,44 @@ class ChatComposerLayoutTest {
       assertTrue("Composer control must stay inside the viewport's left edge", bounds.left >= viewport.left)
       assertTrue("Composer control must stay inside the viewport's right edge", bounds.right <= viewport.right)
     }
+  }
+
+  @Test
+  fun typingInComposerDoesNotRecomposeChatScreen() {
+    showChat(viewportWidth = 360.dp, viewportHeight = { 640.dp })
+    val agents = ReflectionHelpers.getField<MutableStateFlow<List<GatewayAgentSummary>>>(runtime, "_gatewayAgents")
+    var agentListReads = 0
+    val backing = listOf(GatewayAgentSummary("main", "Atlas", null))
+    val countingAgents =
+      object : AbstractList<GatewayAgentSummary>() {
+        override val size: Int get() = backing.size
+
+        override fun get(index: Int): GatewayAgentSummary = backing[index]
+
+        override fun iterator(): Iterator<GatewayAgentSummary> {
+          agentListReads += 1
+          return backing.iterator()
+        }
+      }
+    composeRule.runOnIdle { agents.value = countingAgents }
+    composeRule.waitForIdle()
+    val readsBeforeTyping = agentListReads
+    assertTrue("Expected initial ChatScreen composition to read gatewayAgents", readsBeforeTyping > 0)
+
+    composerEditor().performTextReplacement("h")
+    composerEditor().performTextReplacement("he")
+    composerEditor().performTextReplacement("hel")
+    composerEditor().performTextReplacement("hell")
+    composerEditor().performTextReplacement("hello")
+    composeRule.waitForIdle()
+
+    composerEditor().assertTextEquals("hello")
+    assertComposerControlsVisible(primaryAction = "Send")
+    assertEquals(
+      "Typing in the composer should not recompose ChatScreen",
+      readsBeforeTyping,
+      agentListReads,
+    )
   }
 
   private fun setApplicationRuntime(value: NodeRuntime?) {

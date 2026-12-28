@@ -1,8 +1,7 @@
 import type { AgentEvent } from "../../../../packages/gateway-protocol/src/schema/agent.js";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-// Leaf contract for the tool-stream lane: the host-state shape and event
-// payload types shared by tool-stream, its status/preamble modules, and the
-// chat state owners. Keep this module import-light so the lane stays acyclic.
+import type { ContextHandoffFact } from "../../../../src/shared/context-handoff-fact.js";
+import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type {
   ChatGuardianNotice,
   ChatQueueItem,
@@ -23,7 +22,6 @@ type ChatReasoningItem = {
   itemId: string;
   text: string;
   startedAt: number;
-  /** Durable IDs survive display reindexing; source ownership can differ from the client run. */
   receipt?: { runId: string; messageId: string; persisted?: true };
 };
 
@@ -41,21 +39,21 @@ export type ToolStreamEntry = {
   args?: unknown;
   output?: string;
   liveOutput?: LiveToolOutput;
-  /** Structured result details (e.g. edit diff) captured from the result event. */
   details?: unknown;
-  /** Monotonic edit counts received while the tool arguments stream. */
   liveDiffStat?: DiffStat;
+  widgetInputPreview?: WidgetInputPreview;
+  widgetLeadingTextSeq?: number;
+  widgetInputClosed?: boolean;
+  widgetInputCompleted?: boolean;
   isError?: boolean;
   exitCode?: number;
-  /** True once a result event landed, even when the output text is empty. */
   resultReceived?: boolean;
+  retainedAfterSend?: true;
   resultTimestamp?: number;
   startedAt: number;
   receivedAt: number;
-  /** Live-only placement; durable invocation positions supersede this boundary. */
   afterUserSendId?: string;
   message: Record<string, unknown>;
-  /** Accepted output changed since the existing immutable publication snapshot. */
   messageDirty?: boolean;
 };
 
@@ -69,17 +67,28 @@ export type ProviderPolicyNotice = {
   fallbackModel?: string;
 };
 
+export function isProviderPolicyError(notice: ProviderPolicyNotice | null | undefined) {
+  return notice?.state === "blocked" || notice?.state === "unavailable";
+}
+
 export type CompactionStatus = {
   phase: "active" | "retrying" | "complete";
   runId: string | null;
   itemId?: string;
-  /** The session-operation event's unique ID, not a reusable agent run ID. */
   manualOperation?: true;
   startedAt: number | null;
   completedAt: number | null;
 };
 
+/** The switch view the run's request was sent, until a saved reply records it. */
+export type ChatContextHandoff = ContextHandoffFact & {
+  runId: string;
+  sentAt: number;
+  reason?: string;
+};
+
 export type FallbackStatus = {
+  requestedFastMode?: import("../../api/types.ts").FastMode;
   phase?: "active" | "cleared";
   selected: string;
   active: string;
@@ -91,11 +100,11 @@ export type FallbackStatus = {
 
 export type WaitingApprovalStatus = {
   runId: string;
+  observedInSnapshot?: true;
 };
 
 export type ToolStreamHost = {
   sessionKey: string;
-  /** The pane admits optional output only after its synchronous renderer is ready. */
   inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandDisclosurePolicy;
   settings?: { chatInlineCommands?: boolean };
   assistantAgentId?: string | null;
@@ -115,15 +124,15 @@ export type ToolStreamHost = {
   activityEventSeqById?: Map<string, number>;
   chatToolMessages: Record<string, unknown>[];
   guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   compactionStatus?: CompactionStatus | null;
   compactionClearTimer?: number | null;
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
+  chatContextHandoff?: ChatContextHandoff | null;
   toolStreamSyncTimer?: number | null;
-  /** Monotonic time of the last publication; idle gaps count toward the next deadline. */
   toolStreamPublishedAt?: number;
-  /** Pending publication includes membership or presentation beyond output text. */
   toolStreamStructureChanged?: boolean;
   knownAgentRunIds?: Set<string>;
   waitingApprovalStatuses?: Map<string, WaitingApprovalStatus>;

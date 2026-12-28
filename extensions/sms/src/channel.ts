@@ -227,8 +227,6 @@ type PreparedSmsAttachmentAttempt = {
   platformDispatchStarted: boolean;
 };
 
-// Core passes the same context object through lifecycle preparation and send.
-// Object identity keeps hosted bearer URLs scoped to exactly one MMS attempt.
 const preparedSmsAttachmentAttempts = new WeakMap<object, Promise<PreparedSmsAttachmentAttempt>>();
 
 function resolveSmsAttachmentAttemptToken(
@@ -316,8 +314,6 @@ const smsMessageAdapter = defineChannelMessageAdapter({
           return;
         }
         const attemptToken = resolveSmsAttachmentAttemptToken(ctx.attemptToken);
-        // The durable marker precedes Twilio's final credential fence. A typed
-        // rejection still proves the HTTP boundary was never crossed.
         if (
           !attemptToken ||
           (attemptToken.platformDispatchStarted &&

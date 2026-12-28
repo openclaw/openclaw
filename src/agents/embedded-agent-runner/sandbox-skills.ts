@@ -1,13 +1,9 @@
-/**
- * Sandboxed runs must build prompt-facing skill entries from readable in-sandbox
- * copies instead of reusing host-path snapshots.
- */
 import path from "node:path";
 import { isPathRelativeEscape } from "@openclaw/fs-safe/path";
 import { indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import { MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS } from "../../shared/sandbox-workspace-paths.js";
 import { resolveExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
-import { formatSkillsForPromptBounded } from "../../skills/loading/skill-prompt-limits.js";
+import { projectSkillsPromptCatalog } from "../../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillReadIndex } from "../../skills/runtime/skill-read-index.js";
 import { clearSkillFileHost } from "../../skills/skill-file-host.js";
 import type {
@@ -101,8 +97,6 @@ export function mapSandboxSkillEntriesForPrompt(params: {
 
 export function resolveSandboxSkillRuntimeInputs(params: {
   sandbox?: SandboxSkillRuntimeContext | null;
-  // Fallback skill discovery anchors to the configured agent workspace so
-  // snapshot and fallback paths agree.
   skillsAnchorWorkspace: string;
   skillsSnapshot?: SkillSnapshot;
 }): {
@@ -159,7 +153,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ...(sourceReadPath && sourceReadPath !== entry.skillFile ? { sourceReadPath } : {}),
       };
     });
-    // An explicit empty snapshot excludes instructions; it has no host paths to remap.
     let selectedSnapshot =
       params.skillsSnapshot &&
       !params.skillsSnapshot.prompt.trim() &&
@@ -185,19 +178,14 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       const resolvedSkills = snapshot.resolvedSkills
         ?.filter((skill) => snapshot.librarySelections?.length || usageBySkillName.has(skill.name))
         .map(mapSkill);
-      // Discovery cannot advertise host resources absent from this sandbox's delivery.
       const discoverySkills = snapshot.discoverySkills
         ?.filter((skill) => usageBySkillName.has(skill.name))
         .map(mapSkill);
       if (!resolvedSkills) {
         throw new Error("Selected skill snapshot must be hydrated before sandbox delivery.");
       }
-      selectedSnapshot = {
-        ...snapshot,
-        resolvedSkills,
-        discoverySkills,
-        prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
-      };
+      const prompt = projectSkillsPromptCatalog(snapshot.prompt, resolvedSkills);
+      selectedSnapshot = { ...snapshot, resolvedSkills, discoverySkills, prompt };
       prepareSkillReadIndex(selectedSnapshot);
     }
     return {
@@ -220,7 +208,6 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   };
 }
 
-/** Rewrites host-generated explicit skill references to the prepared runtime's exact copies. */
 export function remapSkillReferencePaths(
   text: string,
   paths?: readonly Pick<SkillUsagePath, "skillFile" | "readPath" | "sourceReadPath">[],

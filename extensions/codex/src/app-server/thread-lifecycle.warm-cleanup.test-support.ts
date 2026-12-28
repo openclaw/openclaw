@@ -46,7 +46,6 @@ export function failNextWarmPublication(error: Error) {
           ...resolved.authority,
           withCurrent: async (consume) => {
             const result = await withCurrent(consume);
-            // Fail reader release only after binding publication, not admission.
             if (
               result !== null &&
               typeof result === "object" &&

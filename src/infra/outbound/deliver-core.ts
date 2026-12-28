@@ -1,4 +1,3 @@
-// Executes normalized outbound payloads against the selected channel transport.
 import { randomUUID } from "node:crypto";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
@@ -10,7 +9,7 @@ import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { diagnosticErrorCategory } from "../diagnostic-error-metadata.js";
 import {
-  emitInternalDiagnosticEvent as emitDiagnosticEvent,
+  emitInternalDiagnosticEvent,
   type DiagnosticMessageDeliveryKind,
 } from "../diagnostic-events.js";
 import { formatErrorMessage } from "../errors.js";
@@ -32,12 +31,16 @@ import {
 import {
   OutboundAttachmentSendError,
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryResult,
   type OutboundPayloadDeliveryKind,
   type OutboundPayloadDeliveryOutcome,
   type OutboundPayloadDeliverySuppressionReason,
 } from "./deliver-types.js";
-import { createDeliveryPlacementEvidenceRecorder } from "./delivery-placement-evidence.js";
+import {
+  createDeliveryPlacementEvidenceRecorder,
+  isConcreteDeliveryMessageId,
+} from "./delivery-placement-evidence.js";
 import {
   assertStableMediaFanout,
   planOutboundMediaMessageUnits,
@@ -54,9 +57,7 @@ import { createReplyToDeliveryPolicy } from "./reply-policy.js";
 const log = createSubsystemLogger("outbound/deliver");
 
 function normalizePlatformIds(values: Array<string | undefined>): string[] {
-  return values
-    .map((value) => value?.trim())
-    .filter((id): id is string => Boolean(id && id !== "unknown" && id !== "suppressed"));
+  return values.map((value) => value?.trim()).filter(isConcreteDeliveryMessageId);
 }
 
 export async function deliverOutboundPayloadsCore(
@@ -76,14 +77,12 @@ export async function deliverOutboundPayloadsCore(
   let payloadEvidence: {
     placement: ReturnType<typeof createDeliveryPlacementEvidenceRecorder>;
     suppressionReason?: "adapter_returned_no_send" | "adapter_returned_no_identity";
-  } = { placement: createDeliveryPlacementEvidenceRecorder() };
+  } = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
   const observeDeliveryResult = (delivery: OutboundDeliveryResult): boolean => {
     payloadEvidence.placement.observe(delivery);
     if (resolveReceiptSourceId(delivery) !== undefined) {
       return true;
     }
-    // One ambiguous completion prevents the payload from claiming that every
-    // transport deliberately declined to send, regardless of callback order.
     payloadEvidence.suppressionReason =
       delivery.outcome === "not_sent"
         ? (payloadEvidence.suppressionReason ?? "adapter_returned_no_send")
@@ -150,9 +149,6 @@ export async function deliverOutboundPayloadsCore(
             : [...resultPlatformIds(delivery, { receiptOnly: true })];
         let reportedIndex: number | undefined;
         for (const receiptId of receiptIds) {
-          // One receipt part covers one progress result. Repeated parts preserve
-          // aggregate multiplicity, while one constant platform ID cannot erase
-          // other successful sends that the final receipt does not aggregate.
           const matchingIndex = takeReported((index) => {
             const result = results[index];
             return result?.channel === delivery.channel && resultPlatformIds(result).has(receiptId);
@@ -167,8 +163,6 @@ export async function deliverOutboundPayloadsCore(
           reportedIndex = takeReported((_index, reportedKey) => reportedKey === identityKey);
         }
         if (reportedIndex !== undefined) {
-          // Replace all progress covered by an aggregate receipt with the final
-          // hook-bearing object, avoiding duplicate receipt parts.
           replacements.set(reportedIndex, delivery);
         } else {
           appendResults.push(delivery);
@@ -188,8 +182,6 @@ export async function deliverOutboundPayloadsCore(
       }
       return recorded;
     } finally {
-      // Progress matching is scoped to exactly one adapter invocation. IDs such
-      // as LINE's constant "push" value can legitimately repeat later.
       reportedResults.clear();
     }
   };
@@ -208,8 +200,6 @@ export async function deliverOutboundPayloadsCore(
     const resultIndex = results.length;
     results.push(delivery);
     reportedResults.set(resultIndex, resultIdentityKey(delivery));
-    // Persist concrete platform evidence before pinning, hooks, mirroring, or
-    // another send can fail or the process can stop.
     await params.onDeliveryResult?.(delivery);
   };
   let activeSourceIndex: number | undefined;
@@ -225,8 +215,6 @@ export async function deliverOutboundPayloadsCore(
       abortSignal,
       deliveryQueueId: params.deliveryQueueId,
       onPlatformSendStart: async (route) => {
-        // Channel handlers can fan one logical payload into multiple sends.
-        // Carry its source index without polluting the persisted platform route.
         payloadSendStarted = true;
         await params.onPlatformSendStart?.(route, activeSourceIndex);
       },
@@ -244,7 +232,6 @@ export async function deliverOutboundPayloadsCore(
     }
     const adoptedTarget = baseHandler.adoptTargetFromDelivery?.({ target: preparedTarget, result });
     if (adoptedTarget?.threadId != null) {
-      // The adapter owns receipt semantics; core only carries its typed target forward.
       preparedTarget = { ...preparedTarget, threadId: adoptedTarget.threadId };
     }
   };
@@ -317,7 +304,6 @@ export async function deliverOutboundPayloadsCore(
   for (const outcome of payloadOutcomes) {
     params.onPayloadDeliveryOutcome?.(outcome);
   }
-  // Retries of one queued delivery reuse its identity, so history is written once.
   const transcriptDeliveryId =
     params.transcriptDeliveryId ??
     params.deliveryQueueId ??
@@ -328,8 +314,6 @@ export async function deliverOutboundPayloadsCore(
     payloadSummary: NormalizedOutboundPayload,
     payloadIndex: number,
   ): Promise<void> => {
-    // Post-send observers are bookkeeping only. Never turn an identified
-    // platform delivery into a retryable failure if an observer misbehaves.
     try {
       params.onDeliveredPayload?.(payloadSummary);
     } catch (error) {
@@ -347,13 +331,10 @@ export async function deliverOutboundPayloadsCore(
       threadId: preparedTarget.threadId,
     });
   };
-  // `policyKey` is a diagnostics-only fallback; never use it for hook correlation.
   const diagnosticSessionKey = params.session?.key ?? params.session?.policyKey;
   for (const [deliveryPayloadIndex, preparedEntry] of acceptedEntries.entries()) {
-    // A rejected adapter has no final return; never match its progress or
-    // suppression disposition to a later logical payload.
     reportedResults.clear();
-    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder() };
+    payloadEvidence = { placement: createDeliveryPlacementEvidenceRecorder(channel) };
     const payloadIndex = preparedEntry.sourceIndex;
     activeSourceIndex = payloadIndex;
     payloadSendStarted = false;
@@ -390,7 +371,7 @@ export async function deliverOutboundPayloadsCore(
       deliveryKind = kind;
       deliveryStartedAt = Date.now();
       deliveryPending = true;
-      emitDiagnosticEvent({
+      emitInternalDiagnosticEvent({
         type: "message.delivery.started",
         channel,
         deliveryKind,
@@ -408,7 +389,7 @@ export async function deliverOutboundPayloadsCore(
         durationMs: Date.now() - deliveryStartedAt,
         ...(diagnosticSessionKey ? { sessionKey: diagnosticSessionKey } : {}),
       };
-      emitDiagnosticEvent(
+      emitInternalDiagnosticEvent(
         typeof result === "number"
           ? { type: "message.delivery.completed", ...delivery, resultCount: result }
           : {
@@ -428,8 +409,6 @@ export async function deliverOutboundPayloadsCore(
       const renderedHandler = await getDeliveryHandler(
         buildPayloadSummary(renderedPayload).mediaUrls,
       );
-      // Preparation already normalized the post-policy payload. Normalize again
-      // only when presentation rendering creates a new transport representation.
       const normalizedEffectivePayload =
         (preparedBatch.channelNormalized !== true || renderedPayload !== payload) &&
         renderedHandler.normalizePayload
@@ -527,8 +506,6 @@ export async function deliverOutboundPayloadsCore(
         deliveredPayload = { text: fallbackText };
         deliveredSummary = { ...payloadSummary, text: fallbackText, mediaUrls: [] };
       } else {
-        // Media observers use final adapter identities, not intermediate progress
-        // results that may also remain in the reconciled delivery list.
         mediaMessageIds = {};
         const mediaUnits = planOutboundMediaMessageUnits({
           mediaUrls: payloadSummary.mediaUrls,
@@ -560,8 +537,6 @@ export async function deliverOutboundPayloadsCore(
       }
 
       const deliveredResults = results.slice(beforeCount);
-      // Retained identities prove progress, not that every physical send succeeded.
-      // The recorder remembers discarded dispositions across this entire payload.
       const incompleteReason = payloadEvidence.suppressionReason;
       if (deliveredResults.length > 0) {
         recordPayloadOutcome({
@@ -569,9 +544,8 @@ export async function deliverOutboundPayloadsCore(
           status: "sent",
           results: deliveredResults,
           ...(incompleteReason ? { incompleteReason } : {}),
-          reportedPlacement: payloadEvidence.placement.snapshot(),
+          reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
-        // A partially delivered payload cannot prove what the destination showed.
         if (!incompleteReason) {
           await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex);
         }
@@ -613,14 +587,13 @@ export async function deliverOutboundPayloadsCore(
     } catch (caughtError) {
       let err = caughtError;
       if (!payloadSendStarted) {
-        // Rendering and handler preparation cannot have dispatched this payload.
-        // Preserve earlier payload evidence when reporting its rejected handoff.
         try {
           assertOutboundHandoffCurrent(params.assertDirectAdapterHandoff);
         } catch (rejection) {
           err = rejection;
         }
       }
+      const stage = err instanceof OutboundDeliveryQueueStartError ? "queue" : "platform_send";
       const failedPayloadResults = results.slice(payloadResultStartIndex);
       adoptSuccessfulResultsSince(payloadResultStartIndex);
       if (effectivePayload && failedPayloadResults.length > 0) {
@@ -635,17 +608,13 @@ export async function deliverOutboundPayloadsCore(
         index: payloadIndex,
         status: "failed",
         error: err,
-        // A later pre-send failure cannot erase an earlier chunk's unknown result.
         sentBeforeError:
           failedPayloadResults.length > 0 ||
           payloadEvidence.suppressionReason === "adapter_returned_no_identity",
-        stage: "platform_send",
+        stage,
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
-      // A completed provider send records success before optional pin/notify
-      // bookkeeping. Reaching this fallback first means the logical payload's
-      // provider fan-out itself was incomplete, even if an earlier part sent.
       recordMessageSentEvent({
         success: false,
         content: payloadSummary.hookContent ?? payloadSummary.text,
@@ -654,14 +623,14 @@ export async function deliverOutboundPayloadsCore(
           ? { messageId: failedPayloadResults.at(-1)!.messageId }
           : {}),
       });
-      if (!params.bestEffort) {
+      if (stage === "queue" || !params.bestEffort) {
         throw err instanceof OutboundDeliveryError
           ? err
           : new OutboundDeliveryError(formatErrorMessage(err), {
               cause: err,
               results,
               payloadOutcomes,
-              stage: "platform_send",
+              stage,
             });
       }
       params.onError?.(err, payloadSummary);
@@ -670,8 +639,6 @@ export async function deliverOutboundPayloadsCore(
   return results;
 }
 
-// Records one confirmed payload in its destination conversation. Recording is
-// bookkeeping after an accepted send: failures become diagnostics, never retries.
 async function recordConfirmedTranscript(input: {
   params: DeliverOutboundPayloadsCoreParams;
   payload: ReplyPayload;
@@ -680,10 +647,6 @@ async function recordConfirmedTranscript(input: {
   threadId: string | number | null | undefined;
 }): Promise<void> {
   const { params } = input;
-  if (params.skipDestinationHistory) {
-    return;
-  }
-  // An adapter that moved the send into another thread invalidates the caller's route.
   const threadChanged =
     input.threadId != null &&
     String(input.threadId) !== String(params.transcriptRoute?.threadId ?? params.threadId);
@@ -703,6 +666,7 @@ async function recordConfirmedTranscript(input: {
       signal: params.abortSignal,
       expectedGeneration: threadChanged ? undefined : params.transcriptExpectedGeneration,
       provenance: params.transcriptProvenance,
+      displayOnly: params.transcriptDisplayOnly,
       assertCurrent: params.assertTranscriptCurrent,
       assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
       stateDir: params.transcriptStateDir,
@@ -722,7 +686,5 @@ async function recordConfirmedTranscript(input: {
   });
   try {
     params.onTranscriptDiagnostic?.(diagnostic);
-  } catch {
-    // Diagnostics cannot make a confirmed send retryable.
-  }
+  } catch {}
 }

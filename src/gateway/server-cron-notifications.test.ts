@@ -6,7 +6,13 @@ import {
 import type { CliDeps } from "../cli/deps.types.js";
 import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../cron/agent-id.js";
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../cron/execution-error-constants.js";
 import type * as deliveryTarget from "../cron/isolated-agent/delivery-target.js";
+import { setupTimeoutErrorMessage } from "../cron/service/execution-errors.js";
+import { cronNotificationJob } from "../cron/service/notification-intents.js";
 import type { CronJob } from "../cron/types.js";
 import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import {
@@ -17,6 +23,7 @@ import {
   tryBeginGatewaySuspendAdmission,
 } from "../process/gateway-work-admission.js";
 import { setActiveDegradedSecretOwners } from "../secrets/runtime-degraded-state.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 
 const mocks = vi.hoisted(() => ({
   fetchWithSsrFGuard:
@@ -68,6 +75,7 @@ vi.mock("./session-utils-store-worker.js", async (importOriginal) => ({
 
 import {
   dispatchGatewayCronFinishedNotifications,
+  sendGatewayCronWebhook,
   sendGatewayCronFailureAlert as sendGatewayCronFailureAlertBase,
 } from "./server-cron-notifications.js";
 
@@ -208,6 +216,13 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
   it.each([
     { name: "quiet trigger", status: "skipped", quietTrigger: true, notice: false },
     { name: "unstarted skip", status: "skipped", quietTrigger: false, notice: true },
+    { name: "deleted job", status: "skipped", error: CRON_QUEUED_JOB_REMOVED, notice: false },
+    {
+      name: "rescheduled job",
+      status: "skipped",
+      error: CRON_QUEUED_JOB_RESCHEDULED,
+      notice: false,
+    },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
@@ -222,7 +237,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
         status,
         completionStatus: "failed" as const,
         runAtMs,
-        error: "The payload did not run.",
+        error: "error" in admission ? admission.error : "The payload did not run.",
       };
       dispatchCompletion(job, {
         evt,
@@ -321,6 +336,15 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
     expect(mocks.sendCronAnnouncePayloadStrict).not.toHaveBeenCalled();
     expect(mocks.fetchWithSsrFGuard).not.toHaveBeenCalled();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("sends a failure alert that starts after its run's async scope closed", async () => {
+    mocks.sendCronAnnouncePayloadStrict.mockResolvedValue(sentFailureAlert());
+    const runScope = new AsyncWorkScope();
+    runScope.beginClose();
+    await runScope.run(() => sendGatewayCronFailureAlert({ job: announceJob() }));
+    expect(mocks.sendCronAnnouncePayloadStrict).toHaveBeenCalledOnce();
+    expectSettlement();
   });
 
   it("settles already-admitted cron notifications while draining rejects unrelated work", async () => {
@@ -529,16 +553,14 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       mocks.sendCronAnnouncePayloadStrict.mockImplementationOnce(
         ({
           abortSignal,
-          onDeliveryAttempt: reportDeliveryAttempt,
+          onDeliveryState,
         }: {
           abortSignal: AbortSignal;
-          onDeliveryAttempt?: (reachedRecipient: boolean) => void;
+          onDeliveryState?: (status: "delivered" | "not-delivered" | "unknown") => void;
         }) =>
           new Promise<void>(() => {
             deliverySignal = abortSignal;
-            if (recipientReached) {
-              reportDeliveryAttempt?.(true);
-            }
+            onDeliveryState?.(recipientReached ? "unknown" : "not-delivered");
             senderEntered.resolve();
           }),
       );
@@ -652,6 +674,101 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       expect(body.job.state).not.toHaveProperty("lastDiagnostics");
     },
   );
+
+  it("honors the provider details toggle for primary, completion and failure webhooks", async () => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    try {
+      for (const detail of [
+        "Failed.\n\nError details: Upstream refused this request",
+        "Failed.\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.",
+        "Upstream refused synthetic-private-reason",
+        setupTimeoutErrorMessage(),
+      ]) {
+        for (const enabled of [undefined, false]) {
+          const cfg = {
+            messages: { providerErrorDetails: { direct: false, cronWebhooks: enabled } },
+          };
+          setRuntimeConfigSnapshot(cfg);
+          const expected =
+            enabled === false && !detail.startsWith("cron: ")
+              ? detail.startsWith("Failed.")
+                ? "Failed."
+                : "Your request couldn't be completed."
+              : detail;
+          const job = createCompletionWebhookJob();
+          job.state.lastError = detail;
+          const evt = {
+            jobId: job.id,
+            action: "finished" as const,
+            status: "error" as const,
+            completionStatus: "failed" as const,
+            error: detail,
+            job,
+          };
+          mocks.fetchWithSsrFGuard.mockClear();
+          dispatchGatewayCronFinishedNotifications({ evt, job, logger: { warn: vi.fn() } });
+          await waitForFast(() => expect(mocks.fetchWithSsrFGuard).toHaveBeenCalledOnce());
+          expect(webhookRequestBody()).toMatchObject({
+            error: expected,
+            job: { state: { lastError: expected } },
+          });
+          mocks.fetchWithSsrFGuard.mockClear();
+          await sendGatewayCronWebhook({
+            event: evt,
+            job: createWebhookJob({ mode: "webhook", to: "https://example.invalid/cron" }),
+          });
+          expect(webhookRequestBody().error).toBe(expected);
+          mocks.fetchWithSsrFGuard.mockClear();
+          await sendFailureWebhook({
+            job: cronNotificationJob(job),
+            payload: { text: `Automation "job" failed\nCause: timeout\nLast error: ${detail}` },
+            resolveCronAgent: () => ({ agentId: "main", cfg }),
+          });
+          expect(webhookRequestBody().message).toBe(
+            `Automation "job" failed\nCause: timeout\nLast error: ${expected}`,
+          );
+          expect(evt.error).toBe(detail);
+          expect(job.state.lastError).toBe(detail);
+        }
+      }
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  });
+
+  it("hides every line of a multiline agent error in failure webhooks when details are off", async () => {
+    const job = createCompletionWebhookJob();
+    const guidance = [
+      "Next run: 2026-01-15 10:30 EST",
+      "Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run `openclaw configure`.",
+      "OpenClaw will check again on a later scheduled run.",
+    ];
+    await sendFailureWebhook({
+      job: cronNotificationJob(job),
+      payload: {
+        text: [
+          'Automation "job" failed',
+          "Cause: timeout",
+          "Last error: upstream unavailable",
+          "private-provider-reason",
+          ...guidance,
+        ].join("\n"),
+      },
+      resolveCronAgent: () => ({
+        agentId: "main",
+        cfg: { messages: { providerErrorDetails: { cronWebhooks: false } } },
+      }),
+    });
+    expect(webhookRequestBody().message).toBe(
+      [
+        'Automation "job" failed',
+        "Cause: timeout",
+        "Last error: Your request couldn't be completed.",
+        ...guidance,
+      ].join("\n"),
+    );
+  });
 
   it("keeps failure webhook messages stable and adds structured runAtMs", async () => {
     const job = createCompletionWebhookJob();

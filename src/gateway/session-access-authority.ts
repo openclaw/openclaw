@@ -10,6 +10,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   onOperatorRolePolicyChanged,
   resolveGatewayOperatorRoleActor,
@@ -17,6 +18,7 @@ import {
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { readPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
+import { resolveAuthenticatedPersonalGatewayProfileId } from "./server-methods/gateway-personal-caller.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { resolveSessionResourceToolPolicy } from "./session-resource-tool-policy.js";
@@ -38,14 +40,17 @@ export type GatewaySessionAccessAuthority = {
     lifecycleRevision?: string;
   }>;
   readonly sandboxRequired: boolean;
-  /** Invocation guard, including the admitted model turn when applicable. */
   assertCurrent: () => void;
-  /** Retain original actor, grant, sharing and tool policy for a viewer or accepted operation. */
   retain: () => RetainedGatewaySessionAccess;
-  /** Session resource lifetime only. Revoking one collaborator must not destroy shared state. */
   retainSession: () => RetainedGatewaySessionAccess;
-  /** Router-owned preparation hold; each service borrow has its own release. */
   release: () => void;
+};
+
+export type GatewaySessionCreatorAccess = Pick<
+  GatewaySessionAccessAuthority,
+  "target" | "assertCurrent"
+> & {
+  readonly creator: Readonly<{ profileId: string; storePath: string }>;
 };
 
 function denied(message = "Session access changed; reopen the session before continuing."): never {
@@ -71,7 +76,6 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
   }
 }
 
-/** Prepare session/profile facts through resident owners; retain the original source authority. */
 export async function prepareGatewaySessionAccessAuthority(request: {
   policy: GatewayMethodSessionAccess;
   methodOwner?: GatewayMethodOwner;
@@ -85,6 +89,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   assertPreparationCurrent?: () => void;
 }): Promise<{
   authority: GatewaySessionAccessAuthority;
+  creatorAccess?: GatewaySessionCreatorAccess;
   assertPreparationCurrent: () => void;
 }> {
   const params = { ...request, policy: { ...request.policy } };
@@ -93,7 +98,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   assertPreparationSourceCurrent?.();
   const pluginId = params.methodOwner?.kind === "plugin" ? params.methodOwner.pluginId : undefined;
   const requiredToolName = params.policy.requiredTool?.trim();
-  // Only the selected method's registered owner can supply plugin policy aliases.
   const toolMeta =
     pluginId &&
     requiredToolName &&
@@ -116,8 +120,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   ) {
     denied("This operation requires a full, non-incognito sessionKey and its matching agentId.");
   }
-  // Capture ingress facts before preparation yields. A newly selected profile or renewed grant
-  // cannot authorize an invocation admitted under a different source.
   const client = params.client;
   const initialActor = resolveGatewayOperatorRoleActor(client);
   const actor = initialActor ? { ...initialActor } : undefined;
@@ -325,13 +327,16 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           currentToolPolicy?.sandboxRequired !== toolPolicy?.sandboxRequired ||
           currentToolPolicy?.sandboxed !== toolPolicy?.sandboxed
         ) {
-          denied("The session's current tool policy does not allow this operation.");
+          denied(operatorRefusalText("tool-policy-denies", "run this operation"));
         }
         const sharing = prepareSessionSharing(
           { cfg: params.context.getRuntimeConfig(), client: policyClient },
           {
             aliases: new Set(profile?.aliases ?? []),
             sessionCap: role?.sessions.others,
+            policy: role,
+            memberAccess: (row, identity) =>
+              projection.memberAccess(row.storePath, row.storeKey, identity),
             isMember: (row, identity) =>
               projection.hasMembership(row.storePath, row.storeKey, identity),
           },
@@ -344,7 +349,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               expectedProfileId: profileId,
               isCreator: sharing.isCreator,
             })) ||
-          sharing.authorizeTarget(current)
+          sharing.authorizeTarget(current, undefined, false)
         ) {
           denied();
         }
@@ -352,7 +357,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         if (error instanceof SessionAccessPreparationPendingError) {
           throw error;
         }
-        // Restoring membership, role or an invitation later must not revive an old capture.
         actorRetired = true;
         throw error;
       }
@@ -397,16 +401,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           if (error instanceof SessionAccessPreparationPendingError) {
             if (!preparing) {
               preparing = true;
-              // Use the projection's existing preparation owner. Failure stays fenced until
-              // a later publication/request retries; it must not create a refresh loop.
               void Promise.resolve()
                 .then(async () => {
                   if (released) {
                     return;
                   }
                   await projection.prepareMembership();
-                  // A publication can invalidate facts between promise settlement and
-                  // this continuation. Let that fresh pending state schedule its successor.
                   preparing = false;
                   if (!released) {
                     check();
@@ -454,9 +454,20 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       };
     };
     assertPreparationCurrent();
-    // Services receive invocation-bound authority; only the router retains the pure preflight.
     return {
       assertPreparationCurrent,
+      ...(params.ownSessionOnly &&
+      actor?.kind === "operator" &&
+      profileId &&
+      resolveAuthenticatedPersonalGatewayProfileId(client) === profileId
+        ? {
+            creatorAccess: Object.freeze({
+              creator: Object.freeze({ profileId, storePath: original.storePath }),
+              target,
+              assertCurrent,
+            }),
+          }
+        : {}),
       authority: {
         target,
         sandboxRequired,

@@ -27,22 +27,19 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 const PROVIDER_ID = "together";
 
 const DEFAULT_TOGETHER_VIDEO_MODEL = "Wan-AI/wan2.7-t2v";
-const TOGETHER_IMAGE_TO_VIDEO_MODELS = new Set(["Wan-AI/wan2.7-i2v"]);
+const TOGETHER_WAN_MODELS = new Set([DEFAULT_TOGETHER_VIDEO_MODEL, "Wan-AI/wan2.7-i2v"]);
 const TOGETHER_VIDEO_BASE_URL = "https://api.together.xyz/v2";
 const DEFAULT_TIMEOUT_MS = 120_000;
-// Live Wan 2.7 generations have taken about 10 minutes to complete.
 const DEFAULT_OPERATION_TIMEOUT_MS = 1_200_000;
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 240;
 const TOGETHER_MIN_DURATION_SECONDS = 1;
 const TOGETHER_MAX_DURATION_SECONDS = 10;
-// Wan's documented minimum is 2s; retain OpenClaw's existing 10s ceiling.
 const TOGETHER_WAN_DURATIONS = [2, 3, 4, 5, 6, 7, 8, 9, 10] as const;
 const TOGETHER_MODEL_DURATIONS = {
   "Wan-AI/wan2.7-t2v": TOGETHER_WAN_DURATIONS,
   "Wan-AI/wan2.7-i2v": TOGETHER_WAN_DURATIONS,
 };
-// https://docs.together.ai/docs/wan2.7-quickstart#prompting-tips
 const TOGETHER_WAN_SIZES: Record<string, { resolution: string; ratio: string }> = {
   "1280x720": { resolution: "720P", ratio: "16:9" },
   "1920x1080": { resolution: "1080P", ratio: "16:9" },
@@ -137,6 +134,7 @@ export default defineSingleProviderPluginEntry({
         },
         imageToVideo: {
           enabled: true,
+          supportedImageRoles: ["first_frame"],
           maxInputImagesByModel: {
             "Wan-AI/wan2.7-i2v": 1,
           },
@@ -179,8 +177,7 @@ export default defineSingleProviderPluginEntry({
           label: "Together video generation",
         });
         const model = normalizeOptionalString(req.model) ?? DEFAULT_TOGETHER_VIDEO_MODEL;
-        const isWanModel =
-          model === DEFAULT_TOGETHER_VIDEO_MODEL || TOGETHER_IMAGE_TO_VIDEO_MODELS.has(model);
+        const isWanModel = TOGETHER_WAN_MODELS.has(model);
         const body: Record<string, unknown> = {
           model,
           prompt: req.prompt,
@@ -212,11 +209,6 @@ export default defineSingleProviderPluginEntry({
           }
         }
         if (req.inputImages?.[0]) {
-          if (!TOGETHER_IMAGE_TO_VIDEO_MODELS.has(model)) {
-            throw new Error(
-              `Together video model ${model} does not support image reference inputs. Use Wan-AI/wan2.7-i2v or omit input images.`,
-            );
-          }
           const value = resolveImageSourceUrl(
             req.inputImages[0],
             "Together reference image is missing image data.",

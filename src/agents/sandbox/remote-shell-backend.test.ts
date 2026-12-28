@@ -10,6 +10,10 @@ import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
 import {
+  CLEANUP_REMOTE_SKILLS_STAGE,
+  PUBLISH_REMOTE_SKILLS,
+} from "./remote-shell-bootstrap-python.js";
+import {
   createRemoteShellSandboxSession,
   type RemoteShellSandboxSession,
 } from "./remote-shell-transport.js";
@@ -34,6 +38,17 @@ const expectText = async (file: string, text: string) =>
   expect(await fs.readFile(file, "utf8")).toBe(text);
 const run = (backend: Awaited<ReturnType<typeof createRemoteShellSandboxBackend>>) =>
   backend.runShellCommand({ script: "true" });
+function waitForUpload(
+  gate: ReturnType<typeof createEnteredGate>,
+  operation: ReturnType<typeof run>,
+) {
+  return Promise.race([
+    gate.entered,
+    operation.then(() => {
+      throw new Error("Workspace initialization finished before reaching the upload gate");
+    }),
+  ]);
+}
 async function writeFile(file: string, text: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, text);
@@ -84,7 +99,7 @@ async function createCommandCancellationFixture(
 }
 
 describe("remote shell command cancellation", () => {
-  it.each(["acquire", "clear", "upload"] as const)(
+  it.each(["acquire", "upload", "publish"] as const)(
     "cancels during %s and joins remote work and session disposal before rejecting",
     async (phase) => {
       const { backend, session, createSession } = await createCommandCancellationFixture();
@@ -103,7 +118,7 @@ describe("remote shell command cancellation", () => {
           await work.wait();
           return session;
         });
-      } else if (phase === "clear") {
+      } else if (phase === "publish") {
         session.runCommand.mockImplementationOnce(async ({ signal }) => {
           await hold(signal);
           return emptyResult();
@@ -128,7 +143,7 @@ describe("remote shell command cancellation", () => {
         disposal.release();
         expect(await result).toMatchObject({ message: "interrupt deadline" });
         expect(session.runCommand).toHaveBeenCalledTimes(phase === "acquire" ? 0 : 1);
-        expect(session.uploadDirectory).toHaveBeenCalledTimes(phase === "upload" ? 1 : 0);
+        expect(session.uploadDirectory).toHaveBeenCalledTimes(phase === "acquire" ? 0 : 1);
         expect(session.dispose).toHaveBeenCalledOnce();
       } finally {
         work.release();
@@ -138,6 +153,46 @@ describe("remote shell command cancellation", () => {
     },
   );
 });
+
+it("releases a cancelled skills refresh when remote cleanup stalls", async () => {
+  const { backend, session } = await createCommandCancellationFixture();
+  const upload = createEnteredGate();
+  const cleanup = createEnteredGate();
+  const deadline = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+  const controller = new AbortController();
+  const until = async (gate: typeof upload, signal?: AbortSignal) => {
+    signal?.addEventListener("abort", () => gate.release(), { once: true });
+    await gate.wait();
+    signal?.throwIfAborted();
+  };
+  session.uploadDirectory.mockImplementationOnce(({ signal }) => until(upload, signal));
+  session.runCommand.mockImplementationOnce(async ({ signal }) => {
+    await until(cleanup, signal);
+    return emptyResult();
+  });
+  const cancelled = backend
+    .runShellCommand({ script: "true", signal: controller.signal })
+    .catch((error: unknown) => error);
+  try {
+    await upload.entered;
+    controller.abort(new Error("interrupt deadline"));
+    await cleanup.entered;
+    deadline.abort();
+    expect(await cancelled).toMatchObject({ message: "interrupt deadline" });
+    await run(backend);
+  } finally {
+    upload.release();
+    cleanup.release();
+    timeout.mockRestore();
+    await cancelled;
+  }
+});
+
+type CancellationFixture = Awaited<ReturnType<typeof createCommandCancellationFixture>>;
+const publishedBeforeUpload = (first: CancellationFixture, second: CancellationFixture) =>
+  first.session.runCommand.mock.invocationCallOrder[0]! <
+  second.session.uploadDirectory.mock.invocationCallOrder[0]!;
 
 describe("remote skills refresh", () => {
   it.each([
@@ -171,14 +226,15 @@ describe("remote skills refresh", () => {
       const runs = [activeRun];
       try {
         await upload.entered;
-        runs.push(run(other.backend));
-        await setImmediate();
-        expect(other.session.runCommand.mock.calls[0]?.[0].remoteCommand).toEqual(
-          shared ? undefined : expect.stringContaining("openclaw-sandbox-clear"),
-        );
+        const otherRun = run(other.backend);
+        runs.push(otherRun);
+        if (!shared) {
+          await otherRun;
+        }
         upload.release();
         await Promise.all(runs);
         expect(other.session.uploadDirectory).toHaveBeenCalledOnce();
+        expect(publishedBeforeUpload(active, other)).toBe(shared);
       } finally {
         upload.release();
         await Promise.allSettled(runs);
@@ -193,7 +249,6 @@ describe("remote skills refresh", () => {
     const following = await createCommandCancellationFixture(workspaceDir);
     const upload = createEnteredGate();
     active.session.uploadDirectory.mockImplementationOnce(upload.wait);
-    // Hold any premature clear so it cannot finish before the abort assertion.
     waiting.session.runCommand.mockImplementationOnce(async () => {
       await upload.wait();
       return emptyResult();
@@ -223,6 +278,7 @@ describe("remote skills refresh", () => {
       upload.release();
       await Promise.all(runs);
       expect(following.session.uploadDirectory).toHaveBeenCalledOnce();
+      expect(publishedBeforeUpload(active, following)).toBe(true);
     } finally {
       upload.release();
       await Promise.allSettled(runs);
@@ -365,7 +421,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         const one = run(first);
         const two = run(second);
         try {
-          await Promise.all([firstGate.entered, secondGate.entered]);
+          await Promise.all([waitForUpload(firstGate, one), waitForUpload(secondGate, two)]);
           firstGate.release();
           await one;
           const runtimeRoot = path.dirname(first.workdir);
@@ -420,6 +476,67 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         fs.stat(path.join(path.dirname(backend.workdir), "agent")),
       ).rejects.toMatchObject({ code: "ENOENT" });
     });
+
+    it("creates a private workspace root and repairs writable roots it owns", async () => {
+      const fixture = await createFixture();
+      const backend = await fixture.createBackend("first");
+      await run(backend);
+      const runtimeRoot = path.dirname(backend.workdir);
+      expect((await fs.stat(fixture.remoteRoot)).mode & 0o777).toBe(0o700);
+      await fs.chmod(fixture.remoteRoot, 0o777);
+      await fs.chmod(runtimeRoot, 0o775);
+      await fs.writeFile(path.join(backend.workdir, "full.txt"), "remote edit");
+      await run(await fixture.createBackend("second"));
+      expect((await fs.stat(fixture.remoteRoot)).mode & 0o777).toBe(0o755);
+      expect((await fs.stat(runtimeRoot)).mode & 0o777).toBe(0o755);
+      await expectText(path.join(backend.workdir, "full.txt"), "remote edit");
+    });
+
+    it.each(["writable ancestor", "linked runtime"])(
+      "refuses a remote workspace with a %s",
+      async (unsafe) => {
+        const fixture = await createFixture();
+        const backend = await fixture.createBackend("source");
+        const ancestor = path.dirname(fixture.remoteRoot);
+        if (unsafe === "writable ancestor") {
+          await fs.chmod(ancestor, 0o777);
+        } else {
+          const target = path.join(ancestor, "elsewhere");
+          await writeFile(path.join(target, "workspace", "full.txt"), "preplanted");
+          await fs.mkdir(fixture.remoteRoot);
+          await fs.symlink(target, path.dirname(backend.workdir));
+        }
+        try {
+          await expect(run(backend)).rejects.toThrow("unsafe remote sandbox workspace path");
+          expect(await fs.readdir(fixture.remoteRoot).catch(() => [])).toHaveLength(
+            unsafe === "writable ancestor" ? 0 : 1,
+          );
+        } finally {
+          await fs.chmod(ancestor, 0o700);
+        }
+      },
+    );
+
+    it("checks a concurrent publication winner before adopting it", async () => {
+      const fixture = await createFixture();
+      const publish = createEnteredGate();
+      const backend = await fixture.pausedBackend("source", publish);
+      const pending = run(backend);
+      try {
+        await waitForUpload(publish, pending);
+        const runtimeRoot = path.dirname(backend.workdir);
+        await writeFile(path.join(backend.workdir, "full.txt"), "concurrent edit");
+        await fs.chmod(runtimeRoot, 0o777);
+        publish.release();
+        await pending;
+        expect((await fs.stat(runtimeRoot)).mode & 0o777).toBe(0o755);
+        await expectText(path.join(backend.workdir, "full.txt"), "concurrent edit");
+        expect(await fs.readdir(fixture.remoteRoot)).toEqual([path.basename(runtimeRoot)]);
+      } finally {
+        publish.release();
+        await pending;
+      }
+    });
   },
 );
 
@@ -431,6 +548,260 @@ const sessionFor = (
   createRemoteShellSandboxSession({
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
+
+async function createSkillsFixture() {
+  const root = await fs.realpath(tempDirs.make("remote-shell-skills-"));
+  const workspaceDir = path.join(root, "workspace");
+  const skillsWorkspaceDir = path.join(root, "materialized");
+  const skillFile = path.join(skillsWorkspaceDir, "skills", "demo", "SKILL.md");
+  await fs.mkdir(workspaceDir);
+  await writeFile(skillFile, "first version");
+  const cfg = sandboxConfig(path.join(root, "remote"));
+  const createTestBackend = (overrides: Partial<RemoteShellSandboxSession> = {}) =>
+    createBackend(workspaceDir, async () => ({ ...sessionFor(root), ...overrides }), {
+      cfg,
+      skillsWorkspaceDir,
+    });
+  const backend = await createTestBackend();
+  await run(backend);
+  const live = path.join(backend.workdir, ".openclaw", "sandbox-skills");
+  return {
+    backend,
+    createBackend: createTestBackend,
+    live,
+    liveSkillFile: path.join(live, "skills", "demo", "SKILL.md"),
+    localSession: sessionFor(root),
+    root,
+    skillFile,
+    skillsWorkspaceDir,
+    staging: path.join(live, ".staging"),
+    scriptArgs: (stageName: string) => [path.dirname(backend.workdir), live, stageName],
+    readSkill: (reader: typeof backend) =>
+      reader.createFsBridge!({
+        sandbox: {
+          workspaceDir,
+          agentWorkspaceDir: workspaceDir,
+          skillsWorkspaceDir,
+          workspaceAccess: "rw",
+          containerWorkdir: backend.workdir,
+          containerName: "test",
+          docker: cfg.docker,
+        } as Parameters<NonNullable<typeof backend.createFsBridge>>[0]["sandbox"],
+      }).readFile({ filePath: path.join(live, "skills", "demo", "SKILL.md") }),
+  };
+}
+
+const runPython = async (script: string, ...args: string[]) =>
+  await spawnCommand(["python3", "-c", script, ...args], { timeout: 10_000, reject: false });
+const laterBy = (seconds: number, script: string) =>
+  `import time\nstarted = time.time()\ntime.time = lambda: started + ${seconds}\n${script}`;
+
+describe.runIf(process.platform === "linux" || process.platform === "darwin")(
+  "remote skills publication",
+  () => {
+    it("keeps skills readable while another session is still uploading them", async () => {
+      const fixture = await createSkillsFixture();
+      const upload = createEnteredGate();
+      const refresher = await fixture.createBackend({
+        uploadDirectory: async (params) => {
+          await upload.wait();
+          await fixture.localSession.uploadDirectory(params);
+        },
+      });
+      let refreshing: ReturnType<typeof run> | undefined;
+      const reader = await fixture.createBackend({
+        runCommand: async (params) => {
+          if (params.remoteCommand.includes("python_script=")) {
+            refreshing = run(refresher);
+            await waitForUpload(upload, refreshing);
+          }
+          return fixture.localSession.runCommand(params);
+        },
+      });
+      try {
+        expect((await fixture.readSkill(reader)).toString()).toBe("first version");
+      } finally {
+        upload.release();
+        await refreshing;
+      }
+    });
+
+    it("leaves unchanged skills in place and repairs modified ones", async () => {
+      const fixture = await createSkillsFixture();
+      const skills = path.join(fixture.live, "skills");
+      const before = await fs.stat(skills);
+      await run(fixture.backend);
+      expect((await fs.stat(skills)).ino).toBe(before.ino);
+      expect(await fs.readdir(fixture.staging)).toEqual([]);
+
+      await fs.writeFile(fixture.liveSkillFile, "FIRST VERSION");
+      await run(fixture.backend);
+      await expectText(fixture.liveSkillFile, "first version");
+    });
+
+    it("retires the previous skills when they are edited and removed", async () => {
+      const fixture = await createSkillsFixture();
+      const removed = path.join(fixture.skillsWorkspaceDir, "skills", "old", "SKILL.md");
+      await writeFile(removed, "removed later");
+      await run(fixture.backend);
+      const [root, reader] = await Promise.all([
+        fs.stat(fixture.live),
+        fs.stat(path.join(fixture.live, "skills")),
+      ]);
+      await fs.rm(path.dirname(removed), { recursive: true });
+      await fs.writeFile(fixture.skillFile, "second version");
+      await run(fixture.backend);
+
+      await expectText(fixture.liveSkillFile, "second version");
+      expect((await fs.stat(fixture.live)).ino).toBe(root.ino);
+      expect(await fs.readdir(path.join(fixture.live, "skills"))).toEqual(["demo"]);
+      const retired = (await fs.readdir(fixture.staging)).map((name) =>
+        path.join(fixture.staging, name, "skills"),
+      );
+      const inodes = await Promise.all(retired.map(async (dir) => (await fs.stat(dir)).ino));
+      const held = retired[inodes.indexOf(reader.ino)]!;
+      await expectText(path.join(held, "demo", "SKILL.md"), "first version");
+      await expectText(path.join(held, "old", "SKILL.md"), "removed later");
+    });
+
+    it("removes remote skills when the local copy is gone", async () => {
+      const fixture = await createSkillsFixture();
+      await fs.rm(fixture.skillsWorkspaceDir, { recursive: true });
+      await run(fixture.backend);
+      expect(await fs.readdir(fixture.live)).toEqual([".staging"]);
+    });
+
+    it("refuses a symlinked staging directory without touching its target", async () => {
+      const fixture = await createSkillsFixture();
+      const outside = path.join(fixture.root, "outside");
+      await fs.mkdir(path.join(outside, "retired-old"), { recursive: true });
+      await fs.rm(fixture.staging, { recursive: true });
+      await fs.symlink(outside, fixture.staging);
+      await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");
+      await fs.rm(fixture.skillsWorkspaceDir, { recursive: true });
+      await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");
+      const args = fixture.scriptArgs("upload-current");
+      for (const script of [CLEANUP_REMOTE_SKILLS_STAGE, PUBLISH_REMOTE_SKILLS]) {
+        expect((await runPython(laterBy(1200, script), ...args)).exitCode).not.toBe(0);
+      }
+      expect(await fs.readdir(outside)).toEqual(["retired-old"]);
+      await expectText(fixture.liveSkillFile, "first version");
+    });
+
+    it("keeps the live skills and drops the stage when an upload fails halfway", async () => {
+      const fixture = await createSkillsFixture();
+      await fs.writeFile(fixture.skillFile, "second version");
+      const interrupted = await fixture.createBackend({
+        uploadDirectory: async (params) => {
+          await fixture.localSession.uploadDirectory(params);
+          await fs.rm(path.join(params.remoteDir, "skills", "demo"), { recursive: true });
+          throw new Error("connection lost");
+        },
+      });
+      await expect(run(interrupted)).rejects.toThrow("connection lost");
+      await expectText(fixture.liveSkillFile, "first version");
+      expect(await fs.readdir(fixture.staging)).toEqual([]);
+    });
+
+    it.each(process.platform === "linux" ? [0o555, 0o111] : [0o555])(
+      "refreshes when the directories above the skills have mode %o",
+      async (mode) => {
+        const fixture = await createSkillsFixture();
+        await fs.writeFile(fixture.skillFile, "second version");
+        const parents = [path.dirname(fixture.live), path.dirname(fixture.backend.workdir)];
+        await Promise.all(parents.map((dir) => fs.chmod(dir, mode)));
+        try {
+          await run(fixture.backend);
+          await expectText(fixture.liveSkillFile, "second version");
+        } finally {
+          await Promise.all(parents.map((dir) => fs.chmod(dir, 0o755)));
+        }
+      },
+    );
+
+    it("replaces skills by rename when the atomic exchange is unavailable", async () => {
+      const fixture = await createSkillsFixture();
+      await writeFile(
+        path.join(fixture.staging, "upload-current", "skills", "demo", "SKILL.md"),
+        "second version",
+      );
+      const script = `import ctypes\nctypes.CDLL = lambda *args, **kwargs: object()\n${PUBLISH_REMOTE_SKILLS}`;
+      const result = await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(result.exitCode).toBe(0);
+      await expectText(fixture.liveSkillFile, "second version");
+      const retired = path.join(fixture.staging, "retired-upload-current", ".replaced-skills");
+      await expectText(path.join(retired, "demo", "SKILL.md"), "first version");
+    });
+
+    it.each(["", ".staging"])("stays inside the opened skills/%s when replaced", async (part) => {
+      const fixture = await createSkillsFixture();
+      const outside = path.join(fixture.root, "outside");
+      const replaced = path.join(fixture.live, part);
+      await writeFile(path.join(outside, "skills", "keep.txt"), "keep");
+      await fs.mkdir(path.join(outside, "upload-current"));
+      const stage = path.join(fixture.staging, "upload-current");
+      await writeFile(path.join(stage, "skills", "demo", "SKILL.md"), "second version");
+      const script = [
+        "import ctypes, os",
+        "load = ctypes.CDLL",
+        "def replace_live(*args, **kwargs):",
+        `    os.rename(${JSON.stringify(replaced)}, ${JSON.stringify(`${fixture.live}-moved`)})`,
+        `    os.symlink(${JSON.stringify(outside)}, ${JSON.stringify(replaced)})`,
+        "    return load(*args, **kwargs)",
+        "ctypes.CDLL = replace_live",
+        PUBLISH_REMOTE_SKILLS,
+      ].join("\n");
+      const result = await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(result.exitCode).toBe(0);
+      expect((await fs.readdir(outside)).toSorted()).toEqual(["skills", "upload-current"]);
+      await expectText(path.join(outside, "skills", "keep.txt"), "keep");
+      const live = part ? fixture.live : `${fixture.live}-moved`;
+      await expectText(path.join(live, "skills", "demo", "SKILL.md"), "second version");
+    });
+
+    it("restores the previous skills when the fallback rename fails", async () => {
+      const fixture = await createSkillsFixture();
+      await writeFile(
+        path.join(fixture.staging, "upload-current", "skills", "demo", "SKILL.md"),
+        "second version",
+      );
+      const script = [
+        "import ctypes, os",
+        "ctypes.CDLL = lambda *args, **kwargs: object()",
+        "rename = os.rename",
+        "def fail_install(source, target, **kwargs):",
+        "    if source == target:",
+        "        raise OSError(5, 'install failed')",
+        "    rename(source, target, **kwargs)",
+        "os.rename = fail_install",
+        PUBLISH_REMOTE_SKILLS,
+      ].join("\n");
+      const result = await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(result.exitCode).not.toBe(0);
+      await expectText(fixture.liveSkillFile, "first version");
+    });
+
+    it("collects expired copies without touching recent uploads", async () => {
+      const fixture = await createSkillsFixture();
+      const args = fixture.scriptArgs("upload-current");
+      const present = async () => (await fs.readdir(fixture.staging)).toSorted();
+      for (const name of ["retired-old", "upload-slow", "unrelated"]) {
+        await fs.mkdir(path.join(fixture.staging, name));
+      }
+      await runPython(laterBy(300, CLEANUP_REMOTE_SKILLS_STAGE), ...args);
+      expect(await present()).toEqual(["retired-old", "unrelated", "upload-slow"]);
+      await fs.mkdir(path.join(fixture.staging, "upload-current"));
+      await runPython(laterBy(1200, CLEANUP_REMOTE_SKILLS_STAGE), ...args);
+      expect(await present()).toEqual(["unrelated", "upload-slow"]);
+      await writeFile(
+        path.join(fixture.staging, "upload-current", "skills", "demo", "SKILL.md"),
+        "first version",
+      );
+      await runPython(laterBy(172_800, PUBLISH_REMOTE_SKILLS), ...args);
+      expect(await present()).toEqual(["unrelated"]);
+    });
+  },
+);
 
 async function uploadFixture(prefix: string, payload: string | Buffer) {
   const root = await fs.realpath(tempDirs.make(prefix));
@@ -500,6 +871,27 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     }
   });
 
+  it("drains archive padding after the remote extractor finishes", async () => {
+    const upload = await uploadFixture("remote-shell-padding-", "payload");
+    const bin = path.join(upload.root, "bin");
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, "tar"),
+      '#!/bin/sh\nPATH="${PATH#*:}" tar "$@" && head -c 1048576 /dev/zero\n',
+      { mode: 0o700 },
+    );
+    const originalPath = process.env.PATH ?? "";
+    const session = sessionFor(upload.root, undefined, { ...process.env });
+    vi.stubEnv("PATH", [bin, originalPath].join(path.delimiter));
+    try {
+      await session.uploadDirectory(upload);
+      await expectText(path.join(upload.remoteDir, "payload"), "payload");
+    } finally {
+      vi.unstubAllEnvs();
+      await session.dispose();
+    }
+  });
+
   it("rejects an upload when the remote shell dies from a signal without a status", async () => {
     const upload = await uploadFixture("remote-shell-signal-", "payload-bytes");
     const session = sessionFor(upload.root, () => [
@@ -512,4 +904,14 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     );
     await session.dispose();
   });
+
+  it("settles an upload aborted while the remote side is not reading", async () => {
+    const upload = await uploadFixture("remote-shell-abort-", Buffer.alloc(1024 * 1024, 0x61));
+    const session = sessionFor(upload.root, () => ["/bin/sh", "-c", "exec sleep 30"]);
+    const controller = new AbortController();
+    const uploaded = session.uploadDirectory({ ...upload, signal: controller.signal });
+    setTimeout(() => controller.abort(), 300);
+    await expect(uploaded).rejects.toThrow();
+    await session.dispose();
+  }, 5000);
 });

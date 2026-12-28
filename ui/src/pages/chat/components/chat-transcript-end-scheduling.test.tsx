@@ -44,7 +44,6 @@ it.each(["row growth", "viewport resize"] as const)(
       onReaderScroll,
     });
     cleanups.push(transcript.dispose);
-    // The shared mount waits for its zero-delay row-pruning task.
     const mounting = mountTestTranscript(paneId, rows, transcript);
     await vi.advanceTimersByTimeAsync(0);
     const { container, renderRows, session } = await mounting;
@@ -59,7 +58,6 @@ it.each(["row growth", "viewport resize"] as const)(
       clientHeight: { configurable: true, get: () => viewportHeight },
       scrollHeight: { configurable: true, get: readContentHeight },
     });
-    // Native clamping does not invoke the JavaScript getter being counted.
     container.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
       const offset = typeof options === "number" ? (y ?? 0) : (options?.top ?? container.scrollTop);
       container.scrollTop = Math.max(0, Math.min(offset, contentHeight - viewportHeight));
@@ -83,7 +81,6 @@ it.each(["row growth", "viewport resize"] as const)(
     await commitFrame();
     container.scrollTop = 100;
     container.dispatchEvent(new Event("scroll"));
-    // Retire the native scrolling state and its already-queued reconciliation.
     await vi.advanceTimersByTimeAsync(150);
     await commitFrame();
     await commitFrame();
@@ -92,10 +89,8 @@ it.each(["row growth", "viewport resize"] as const)(
     cleanups.push(transcript.subscribe(invalidated));
     container.scrollTop = 200;
     container.dispatchEvent(new Event("scroll"));
-    // Settled reader motion updates its window without a caller render.
     expect(invalidated).not.toHaveBeenCalled();
     expect(container.scrollTop).toBe(200);
-    // Required reads in the native observer are outside this deferred-work count.
     readContentHeight.mockClear();
     flushFrames();
     expect(readContentHeight).not.toHaveBeenCalled();
@@ -108,10 +103,8 @@ it.each(["row growth", "viewport resize"] as const)(
       viewportHeight = 300;
       emitTranscriptResize(container, 800, viewportHeight);
     }
-    // Geometry changes below this stationary reader emit no native offset event.
     renderRows(rows);
     readContentHeight.mockClear();
-    // Drain committed row effects without releasing the queued animation frame.
     await vi.advanceTimersByTimeAsync(0);
     flush();
     await vi.advanceTimersByTimeAsync(0);
@@ -125,7 +118,6 @@ it.each(["row growth", "viewport resize"] as const)(
     publishTranscriptScroll(container, { type: "composer-input" });
     container.scrollTop = 700;
     viewportHeight -= 100;
-    // The capture listener commits editor geometry before the offset observer.
     container.dispatchEvent(new Event("scroll"));
     expect(container.scrollTop).toBe(800);
     expect(onReaderScroll).toHaveBeenCalledExactlyOnceWith(true);

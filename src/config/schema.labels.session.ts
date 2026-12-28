@@ -49,6 +49,7 @@ export const SESSION_FIELD_LABELS: Record<string, string> = {
   "session.maintenance.coldStorage": "Chat Cold Storage",
   "session.maintenance.coldStorage.enabled": "Automatically Archive Old Chats",
   "session.maintenance.coldStorage.afterDays": "Archive After Inactive Days",
+  "session.maintenance.coldStorage.detachArchivedAfterDays": "Detach Archived Chats After Days",
   "session.maintenance.mode": "Session Maintenance Mode",
   "session.maintenance.pruneAfter": "Session Prune After",
   "session.maintenance.archiveDashboardAfter": "Archive Inactive Dashboard Sessions After",
@@ -57,4 +58,6 @@ export const SESSION_FIELD_LABELS: Record<string, string> = {
   "session.maintenance.resetArchiveRetention": "Session Reset Archive Retention",
   "session.maintenance.maxDiskBytes": "Session Max Disk Budget",
   "session.maintenance.highWaterBytes": "Session Disk High-water Target",
+  "session.maintenance.trajectoryMaxBytes": "Session Trajectory Byte Budget",
+  "session.maintenance.trajectoryArchiveGuard": "Trajectory Archive Guard",
 };

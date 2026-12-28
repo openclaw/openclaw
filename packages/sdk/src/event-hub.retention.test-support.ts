@@ -12,7 +12,6 @@ type Held = {
 };
 const held: Held[] = [];
 function publishWeak(hub: EventHub<Payload>, kind: Payload["kind"]) {
-  // This activation owns the only temporary strong payload reference.
   const payload: Payload = { kind };
   hub.publish(payload);
   return new WeakRef(payload);
@@ -51,7 +50,6 @@ const control = new WeakRef({ uncached: true });
 for (const mode of ["return", "filter-error", "reentrant-return", "hub-close"] as const) {
   await prepare(mode);
 }
-// WeakRef construction keeps its target alive for the current job.
 await setImmediate();
 for (let pass = 0; pass < 8; pass++) {
   globalThis.gc();
@@ -76,5 +74,4 @@ for (const { mode, hub, iterator, refs } of held) {
   await iterator.return?.();
   hub.close();
 }
-// An uncaught assertion or cleanup error fails this disposable child via its exit status.
 process.stdout.write(`${JSON.stringify({ verdict: "passed", cleanupErrors: [] })}\n`);

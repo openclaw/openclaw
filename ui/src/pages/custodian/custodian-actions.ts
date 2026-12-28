@@ -6,7 +6,6 @@ import type { CustodianMessage } from "./transcript.ts";
 export type CustodianActions = ReturnType<typeof createCustodianActions>["actions"];
 export type CustodianSetupActions = CustodianActions["setup"];
 
-/** Shared by the full page and the standalone compact surface. */
 export function createCustodianActions(getStore: () => CustodianSessionStore) {
   const [verifying, setVerifying] = createOptimistic(false);
   const [answering, setAnswering] = createOptimistic(false);
@@ -33,7 +32,6 @@ export function createCustodianActions(getStore: () => CustodianSessionStore) {
   async function run(kind: Kind, command: (source: CustodianSessionStore) => Promise<unknown>) {
     const source = getStore();
     const setup = source.autoSetup;
-    // Admission stays synchronous, including reserving the sign-in window in the user gesture.
     const pending = command(source);
     const currentEpoch = () => (kind === "session" ? source.operationEpoch : setup.operationEpoch);
     const epoch = currentEpoch();
@@ -61,8 +59,6 @@ export function createCustodianActions(getStore: () => CustodianSessionStore) {
     lifetimes.add(lifetime.resolve);
     const stop = source.subscribe(release);
     release();
-    // Session children finish mounting before the action can hold their effects.
-    // Setup cancellation must remain able to interrupt an already pending answer.
     await (kind === "session"
       ? new Promise<void>((resolve) => {
           onSettled(resolve);

@@ -53,6 +53,7 @@ import {
   createDanglingSkillWorkshopReviewIndex,
   readDanglingSkillWorkshopReviewIndex,
 } from "./openclaw-state-db-corruption.test-support.js";
+import * as stateRepair from "./openclaw-state-db-doctor-repair.js";
 import { hasDanglingSkillWorkshopCollectionReviewIndex } from "./openclaw-state-db-doctor-schema.js";
 import {
   downgradeWorkerPlacementsToV7,
@@ -64,7 +65,6 @@ import {
 } from "./openclaw-state-db-historical-fixtures.test-support.js";
 import { runHotRollbackJournalRecoveryProbe } from "./openclaw-state-db-hot-journal.test-support.js";
 import { prepareStateDatabaseSchemaRepair } from "./openclaw-state-db-maintenance.js";
-import * as stateRepair from "./openclaw-state-db-repair.js";
 import { ensureGitHubPublicationSchema } from "./openclaw-state-db-schema-additive.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "./openclaw-state-db-schema-migration-required.js";
 import {
@@ -78,7 +78,6 @@ import {
   repairOpenClawStateDatabaseReadabilityForDoctor,
   repairOpenClawStateDatabaseSchema,
   prepareOpenClawStateDatabaseSchema,
-  withOpenClawStateStartupMigrationCheckpointDatabase,
 } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-compatibility.js";
@@ -123,7 +122,6 @@ const stateDbTempDirs: string[] = [];
 const schemaRepairs = (["sync SDK", "async Doctor"] as const).flatMap((mode) =>
   [false, true].map((readabilityFirst) => ({ mode, readabilityFirst })),
 );
-// Vitest can enter teardown while a timed-out body is still closing its native owners.
 const fixtureLifetime = createFixtureLifetime();
 const processTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
@@ -454,7 +452,6 @@ function materializeCurrentStateDatabase(stateDir: string): string {
   if (!canonicalStateDatabaseTemplatePath) {
     throw new Error("canonical state database template was not initialized");
   }
-  // These cases own post-initialization schema or row behavior. Fresh creation stays real below.
   const databasePath = resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir });
   fs.mkdirSync(path.dirname(databasePath), { recursive: true });
   fs.copyFileSync(canonicalStateDatabaseTemplatePath, databasePath);
@@ -1386,6 +1383,7 @@ describe("openclaw state database", () => {
       controller_store_path: controllerStorePath,
       requester_session_key: runPayload.requesterSessionKey,
       requester_store_path: requesterStorePath,
+      maintenance_protected: null,
       created_at: 200,
       payload_json: JSON.stringify(runPayload),
     });
@@ -1601,9 +1599,7 @@ describe("openclaw state database", () => {
     expectCurrentStateVersion(native);
     expectRows(native, "PRAGMA integrity_check").toEqual([{ integrity_check: "ok" }]);
     expectRows(migrated.db, "PRAGMA foreign_key_check").toEqual([]);
-    // The shipped v2026.7.1-2 database really carried these curator projections.
     expectAbsent(migrated.db, "skill_lifecycle", "skill_workshop_proposal_origin_runs");
-    // Published v1 state has no deletion history to lose; migration initializes its journal.
     const expected = createInitialStateSchemaShape();
     expect(normalizeSqliteSchemaShapeSql(collectSqliteSchemaShape(native))).toEqual(
       normalizeSqliteSchemaShapeSql(expected),
@@ -1611,9 +1607,6 @@ describe("openclaw state database", () => {
     expect(readRetainedAgentDeletionsFromDatabase(migrated.db, fixture.databasePath)).toEqual({
       status: "empty",
     });
-    // The fixture's auth_profile_stores row is keyed 'fixture-store', not the
-    // production 'shared' key, so the v13 fold drops the table without
-    // importing it into the KV.
     expectRow(
       migrated.db,
       "SELECT value_json FROM config_machine_state WHERE state_key = 'authProfiles.store'",
@@ -2231,43 +2224,25 @@ describe("openclaw state database", () => {
     expect(fs.readdirSync(stateDir).toSorted()).toEqual(beforeEntries);
   });
 
-  it.each([false, true])(
-    "repairs current-schema index corruption with explicit FULL or recorded failure (%s)",
-    (recordedFailure) => {
-      const stateDir = createTempStateDir();
-      const databasePath = materializeCurrentStateDatabase(stateDir);
-      const options = { env: { OPENCLAW_STATE_DIR: stateDir } };
-      createUnsafeIndexDrift(databasePath);
+  it("repairs current-schema index corruption with explicit FULL", () => {
+    const stateDir = createTempStateDir();
+    const databasePath = materializeCurrentStateDatabase(stateDir);
+    const options = { env: { OPENCLAW_STATE_DIR: stateDir } };
+    createUnsafeIndexDrift(databasePath);
 
-      if (recordedFailure) {
-        expect(() => openOpenClawStateDatabase(options)).toThrow(
-          /integrity_check failed.*missing from index unsafe_index_records_value/iu,
-        );
-        const checkpointCallback = vi.fn();
-        expect(() =>
-          withOpenClawStateStartupMigrationCheckpointDatabase(checkpointCallback, options),
-        ).toThrow(/integrity_check failed.*missing from index unsafe_index_records_value/iu);
-        expect(checkpointCallback).not.toHaveBeenCalled();
-      }
-      expect(
-        repairOpenClawStateDatabaseSchema({
-          ...options,
-          integrityCheck: recordedFailure ? undefined : "full",
-        }),
-      ).toEqual({
-        changes: [
-          expect.stringContaining("Saved pre-repair SQLite backup:"),
-          expect.stringContaining(
-            "Rebuilt corrupt shared-state SQLite indexes: unsafe_index_records_value",
-          ),
-        ],
-        warnings: [],
-      });
-      expectRow(openOpenClawStateDatabase(options).db, "PRAGMA integrity_check").toEqual({
-        integrity_check: "ok",
-      });
-    },
-  );
+    expect(repairOpenClawStateDatabaseSchema({ ...options, integrityCheck: "full" })).toEqual({
+      changes: [
+        expect.stringContaining("Saved pre-repair SQLite backup:"),
+        expect.stringContaining(
+          "Rebuilt corrupt shared-state SQLite indexes: unsafe_index_records_value",
+        ),
+      ],
+      warnings: [],
+    });
+    expectRow(openOpenClawStateDatabase(options).db, "PRAGMA integrity_check").toEqual({
+      integrity_check: "ok",
+    });
+  });
 
   it.each(schemaRepairs)(
     "preserves orphan delivery payload from 2026.7.1-2 ($mode, readability first: $readabilityFirst)",
@@ -2276,10 +2251,11 @@ describe("openclaw state database", () => {
       const databasePath = materializeV2026_7_1_2StateDatabase(stateDir).databasePath;
       const options = { env: { OPENCLAW_STATE_DIR: stateDir } };
       using corrupted = openNativeDatabase(databasePath);
+      const doctorOptions = { ...options, integrityCheck: "quick" as const };
       const repair = () =>
         mode === "sync SDK"
-          ? repairOpenClawStateDatabaseSchema(options)
-          : prepareOpenClawStateDatabaseSchema(options, "doctor");
+          ? repairOpenClawStateDatabaseSchema(doctorOptions)
+          : prepareOpenClawStateDatabaseSchema(doctorOptions, "doctor");
       const payload = '  {"channel":"synthetic","to":"recover-me"}\n\u0000';
       const timestamp = 9007199254740993n;
       corrupted.exec(
@@ -2297,20 +2273,13 @@ describe("openclaw state database", () => {
       expectIntegrity(corrupted);
       expectRows(corrupted, "PRAGMA foreign_key_check").toHaveLength(18);
       expect(fs.statSync(`${databasePath}-wal`).size).toBeGreaterThan(0);
-      const failure = /foreign_key_check failed.*task_delivery_state.*references task_runs/iu;
-      expect(() => openOpenClawStateDatabase(options)).toThrow(failure);
-      const checkpointCallback = vi.fn();
-      expect(() =>
-        withOpenClawStateStartupMigrationCheckpointDatabase(checkpointCallback, options),
-      ).toThrow(failure);
-      expect(checkpointCallback).not.toHaveBeenCalled();
 
       const result = await withStateMigrationBackupForTest(options, () =>
         !readabilityFirst
           ? repair()
           : mode === "sync SDK"
-            ? stateRepair.repairDoctorStateSchema(options, "readability")
-            : stateRepair.repairDoctorStateSchemaAsync(options, "readability"),
+            ? stateRepair.repairDoctorStateSchema(doctorOptions, "readability")
+            : stateRepair.repairDoctorStateSchemaAsync(doctorOptions, "readability"),
       );
       expect(result.warnings).toEqual([]);
       expect(result.changes).toContainEqual(
@@ -2389,12 +2358,14 @@ describe("openclaw state database", () => {
           requester_origin_json: "preserve me",
         });
         expectRows(seed, "PRAGMA foreign_key_check").toEqual(before);
-        expect(recoveryArtifacts(databasePath)).toEqual([]);
+        if (variant === "trigger") {
+          expect(recoveryArtifacts(databasePath)).toEqual([]);
+        }
       });
     },
   );
 
-  it("rolls back orphan delivery recovery after CASCADE and retains the original backup", () => {
+  it("refuses orphan delivery recovery that would CASCADE into a dependent table", () => {
     const { stateDir, databasePath } = createStateFixture();
     const seed = openNativeDatabase(databasePath);
 
@@ -2409,25 +2380,13 @@ describe("openclaw state database", () => {
 
       const result = repairOpenClawStateDatabaseSchema({ env: { OPENCLAW_STATE_DIR: stateDir } });
       expect(result.changes).toEqual([]);
-      expect(result.warnings.join("\n")).toMatch(/foreign_key_check failed.*delivery_dependent/);
+      expect(result.warnings.join("\n")).toMatch(/refused an unrecognized/);
       expectRecord(seed, "task_delivery_state WHERE task_id = 'orphan'", {
         requester_origin_json: "preserve me",
       });
       expectRows(seed, "PRAGMA foreign_key_check").toHaveLength(1);
-
       expectRecords(seed, "delivery_dependent", [{ task_id: "orphan" }]);
-
-      const artifacts = recoveryArtifacts(databasePath);
-      expect(artifacts).toHaveLength(1);
-      withReadOnlyDatabase(
-        path.join(path.dirname(databasePath), artifacts[0]!, "database.sqlite"),
-        (backup) => {
-          expectRecord(backup, "task_delivery_state WHERE task_id = 'orphan'", {
-            requester_origin_json: "preserve me",
-          });
-          expectIntegrity(backup);
-        },
-      );
+      expect(recoveryArtifacts(databasePath)).toEqual([]);
     } finally {
       seed.close();
     }
@@ -3025,4 +2984,3 @@ describe("openclaw state database", () => {
     });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

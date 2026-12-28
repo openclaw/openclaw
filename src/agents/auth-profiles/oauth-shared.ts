@@ -1,3 +1,5 @@
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { omitUndefinedFields } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderExternalAuthProfile } from "../../plugins/provider-external-auth.types.js";
 import { cloneAuthProfileStore } from "./clone.js";
 import { hasUsableOAuthCredential } from "./credential-state.js";
@@ -74,7 +76,18 @@ export function isSafeToAdoptMainStoreOAuthIdentity(
   return existing?.type === "oauth" && isSafeOAuthOwnerRefreshResult(existing, incoming);
 }
 
-/** Overlays runtime external OAuth profiles on a cloned store. */
+export function selectNewerMainOAuthCredential(
+  local: OAuthCredential,
+  main: OAuthCredential,
+): OAuthCredential | null {
+  const localExpires = asDateTimestampMs(local.expires);
+  return hasUsableOAuthCredential(main) &&
+    (localExpires === undefined || main.expires > localExpires) &&
+    isSafeToAdoptMainStoreOAuthIdentity(local, main)
+    ? main
+    : null;
+}
+
 export function overlayRuntimeExternalOAuthProfiles(
   store: AuthProfileStore,
   profiles: Iterable<RuntimeExternalOAuthProfile>,
@@ -98,8 +111,6 @@ export function overlayRuntimeExternalOAuthProfiles(
       .filter((profile) => profile.persistence !== "persisted")
       .map((profile) => profile.profileId),
   );
-  // Preserve previous runtime-only profile ids that still exist so repeated
-  // overlays do not accidentally persist or drop external profile metadata.
   for (const profileId of store.runtimeExternalProfileIds ?? []) {
     if (next.profiles[profileId]) {
       runtimeOnlyProfileIds.add(profileId);
@@ -111,7 +122,7 @@ export function overlayRuntimeExternalOAuthProfiles(
       : undefined;
   next.runtimeExternalProfileIdsAuthoritative =
     options?.runtimeExternalProfileIdsAuthoritative === true ? true : undefined;
-  return next;
+  return omitUndefinedFields(next);
 }
 
 export function shouldPersistRuntimeExternalOAuthProfile(params: {

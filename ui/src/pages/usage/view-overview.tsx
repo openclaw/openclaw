@@ -1,10 +1,11 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo } from "solid-js";
 import {
   addCostUsageTotals,
   createEmptyCostUsageTotals,
 } from "../../../../src/infra/session-cost-usage-totals.js";
+import { measuredPromptTokens } from "../../../../src/shared/prompt-cache-hit-rate.js";
 import { AgentRowChip } from "../../components/agent-row-chip.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -12,32 +13,25 @@ import { ProviderUsagePanel } from "../../components/solid/provider-usage.tsx";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { formatDurationCompact } from "../../lib/format-duration.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
-import { t } from "../../lib/reactive/i18n.ts";
-import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
+import { getLocale, t } from "../../lib/reactive/i18n.ts";
 import "../../components/tooltip.ts";
-import { measuredPromptTokens } from "../../lib/sessions/usage.ts";
+import { useProviderDisplayLabel } from "../../lib/reactive/provider-presentation.tsx";
 import type { ProviderUsageSummary } from "./data-types.ts";
-import { formatIsoDate } from "./helpers.ts";
+import { usageSessionKeyLabel, usageSessionName } from "./helpers.ts";
 import {
-  buildUsageCostWindows,
   formatAnalysisCost,
   formatDayLabel,
-  formatFullDate,
+  formatRate,
+  formatTotalCost,
   formatUsageTokens,
+  unpricedCostLabel,
 } from "./metrics.ts";
 import type { UsageInsightStats } from "./metrics.ts";
-import type {
-  UsageAggregates,
-  UsageProps,
-  UsageSessionEntry,
-  UsageTotals,
-  CostDailyEntry,
-} from "./types.ts";
+import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 
 function SummaryStat(props: {
   hintId: string;
   metric: string;
-  /** Explains a derived metric; `false` when the label already says it all. */
   hint?: string | false;
   value: string | number;
   sub: string;
@@ -64,7 +58,7 @@ function SummaryStat(props: {
             >
               ?
             </button>
-            {/* Summary hints intentionally remain open on pointer activation. */}
+            {}
             <span slot="content">{props.hint ?? t(`usage.overview.${props.metric}Hint`)}</span>
           </openclaw-tooltip>
         </Show>
@@ -76,7 +70,7 @@ function SummaryStat(props: {
           { "usage-summary-value--compact": props.compactValue },
         ]}
       >
-        {typeof props.value === "number" ? props.value.toLocaleString() : props.value}
+        {typeof props.value === "number" ? props.value.toLocaleString(getLocale()) : props.value}
       </div>
       <div class="usage-summary-sub">{props.sub}</div>
     </div>
@@ -94,20 +88,18 @@ function renderFilterChips(
     return undefined;
   }
 
-  const selectedSessionKey = selectedSessions.at(0) ?? "";
-  const selectedSession =
-    selectedSessions.length === 1 ? sessions.find((s) => s.key === selectedSessionKey) : null;
-  const sessionsLabel = selectedSession
-    ? truncateUtf16Safe(selectedSession.label || selectedSession.key, 20) +
-      ((selectedSession.label || selectedSession.key).length > 20 ? "…" : "")
-    : selectedSessions.length === 1
-      ? truncateUtf16Safe(selectedSessionKey, 8) + "…"
-      : t("usage.filters.sessionsCount", { count: String(selectedSessions.length) });
-  const sessionsFullName = selectedSession
-    ? selectedSession.label || selectedSession.key
-    : selectedSessions.length === 1
-      ? selectedSessionKey
-      : selectedSessions.join(", ");
+  const selectedSessionKey = selectedSessions.length === 1 ? selectedSessions[0] : undefined;
+  const selectedSession = selectedSessionKey
+    ? sessions.find((session) => session.key === selectedSessionKey)
+    : undefined;
+  const sessionName = usageSessionName(selectedSession);
+  const sessionLabel = selectedSessionKey
+    ? (sessionName ?? usageSessionKeyLabel(selectedSessionKey))
+    : undefined;
+  const labelLimit = selectedSession ? 20 : 8;
+  const sessionsLabel = sessionLabel
+    ? truncateUtf16Safe(sessionLabel, labelLimit) + (sessionLabel.length > labelLimit ? "…" : "")
+    : t("usage.filters.sessionsCount", { count: String(selectedSessions.length) });
 
   const daysLabel =
     selectedDays.length === 1
@@ -127,7 +119,7 @@ function renderFilterChips(
       value: sessionsLabel,
       removeKey: "usage.filters.removeSession",
       onClear: onClearSessions,
-      title: sessionsFullName,
+      title: sessionName,
     },
   ];
 
@@ -154,147 +146,6 @@ function renderFilterChips(
   );
 }
 
-/** Daily cost per calendar day of a window, zero-filled; null for ranges too long to draw as columns. */
-function windowDailyCosts(costs: Map<string, CostDailyEntry>, endDate: string, days: number) {
-  if (days < 2 || days > 92) {
-    return null;
-  }
-  const start = Date.parse(endDate) - (days - 1) * 86_400_000;
-  return Array.from({ length: days }, (_, index) => {
-    const date = new Date(start + index * 86_400_000).toISOString().slice(0, 10);
-    return { date, cost: costs.get(date)?.totalCost ?? 0 };
-  });
-}
-
-/** Mini daily columns: tinted by value, the newest day in full accent, a readout on hover. */
-function CostColumns(props: {
-  days: NonNullable<ReturnType<typeof windowDailyCosts>>;
-  label: string;
-}) {
-  const max = createMemo(() => Math.max(0, ...props.days.map((day) => day.cost)));
-  const [hover, setHover] = createSignal<number | null>(null);
-  const active = () => {
-    const index = hover();
-    return index === null ? undefined : props.days[index];
-  };
-  return (
-    <div
-      class="usage-bars"
-      role="img"
-      aria-label={props.label}
-      onPointerLeave={() => setHover(null)}
-    >
-      <For each={props.days} keyed={(day) => day.date}>
-        {(day, index) => {
-          const share = () => (max() > 0 ? day().cost / max() : 0);
-          return (
-            <span
-              class={[
-                "usage-bars__bar",
-                {
-                  "usage-bars__bar--current": index() === props.days.length - 1,
-                  "usage-bars__bar--hover": hover() === index(),
-                },
-              ]}
-              style={{
-                height: `${day().cost > 0 ? Math.max(6, share() * 100) : 0}%`,
-                "--usage-bar-tint": `${Math.round(35 + share() * 50)}%`,
-              }}
-              onPointerEnter={() => setHover(index())}
-            />
-          );
-        }}
-      </For>
-      <Show when={active()}>
-        {(day) => (
-          <span class="usage-bars__tip">
-            {formatDayLabel(day().date)} · <b>{formatAnalysisCost(day().cost)}</b>
-          </span>
-        )}
-      </Show>
-    </div>
-  );
-}
-
-export function CostWindowComparison(props: {
-  daily: CostDailyEntry[];
-  rangeStartDate: string;
-  rangeEndDate: string;
-  timeZone: "local" | "utc";
-}) {
-  const state = createMemo(() => {
-    const daily = props.daily;
-    const windows = buildUsageCostWindows(daily, props.rangeStartDate, props.rangeEndDate);
-    if (windows.length === 0 || daily.length === 0) {
-      return undefined;
-    }
-    const costs = new Map(daily.map((day) => [day.date, day]));
-    return {
-      today: formatIsoDate(new Date(), props.timeZone),
-      comparisons: windows.map((summary, index) => ({
-        index,
-        summary,
-        columns: windowDailyCosts(costs, summary.endDate, summary.days),
-      })),
-    };
-  });
-  return (
-    <Show when={state()}>
-      {(current) => (
-        <SettingsSection
-          title={t("usage.costWindows.title")}
-          description={t("usage.costWindows.subtitle", {
-            date: formatFullDate(props.rangeEndDate),
-          })}
-          actions={
-            <span class="usage-section-meta cost-window-range">
-              {formatDayLabel(props.rangeStartDate)} – {formatDayLabel(props.rangeEndDate)}
-            </span>
-          }
-        >
-          <div class="usage-summary-strip usage-summary-strip--windows">
-            <For
-              each={current().comparisons}
-              keyed={(entry) => (entry.index === 0 ? "range" : entry.summary.days)}
-            >
-              {(entry) => {
-                const label = createMemo(() => {
-                  const { index, summary } = entry();
-                  return index === 0
-                    ? t("usage.costWindows.selectedRange")
-                    : summary.days === 1
-                      ? summary.endDate === current().today
-                        ? t("usage.presets.today")
-                        : formatDayLabel(summary.endDate)
-                      : t("usage.costWindows.lastDays", { count: String(summary.days) });
-                });
-                return (
-                  <div class={["cost-window", { "cost-window--range": entry().index === 0 }]}>
-                    <div class="cost-window__label">{label()}</div>
-                    <div class="cost-window__value">
-                      {formatAnalysisCost(entry().summary.totals.totalCost)}
-                    </div>
-                    <div class="cost-window__meta">
-                      {formatUsageTokens(entry().summary.totals.totalTokens)}{" "}
-                      {normalizeLowercaseStringOrEmpty(t("usage.metrics.tokens"))}
-                      {entry().summary.days > 1
-                        ? ` · ${formatAnalysisCost(entry().summary.totals.totalCost / entry().summary.days)} ${t("usage.costWindows.perDay")}`
-                        : undefined}
-                    </div>
-                    <Show when={entry().columns}>
-                      {(columns) => <CostColumns days={columns()} label={label()} />}
-                    </Show>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
-        </SettingsSection>
-      )}
-    </Show>
-  );
-}
-
 type InsightItem = { label: string; value: string; sub?: string; agentId?: string; weight: number };
 
 function renderInsightList(
@@ -306,7 +157,6 @@ function renderInsightList(
     error?: boolean;
   },
 ) {
-  // Bars compare rows within one list; the leader fills the track.
   const max = Math.max(0, ...items.map((item) => item.weight));
   const share = (item: InsightItem) => (max > 0 ? (item.weight / max) * 100 : 0);
   return (
@@ -346,10 +196,7 @@ export function UsageInsights(props: {
   totals: UsageTotals | null;
   aggregates: UsageAggregates;
   stats: UsageInsightStats;
-  showCostHint: boolean;
   errorHours: InsightItem[];
-  sessionCount: number;
-  totalSessions: number;
 }) {
   const providerDisplayLabel = useProviderDisplayLabel();
   const state = createMemo(() => {
@@ -364,10 +211,9 @@ export function UsageInsights(props: {
     const avgTokens = aggregates.messages.total
       ? Math.round(totals.totalTokens / aggregates.messages.total)
       : 0;
-    const avgCost = aggregates.messages.total ? totals.totalCost / aggregates.messages.total : 0;
     const cacheBase = measuredPromptTokens(totals);
     const cacheHitRate = cacheBase > 0 ? totals.cacheRead / cacheBase : 0;
-    const cacheHitLabel = cacheBase > 0 ? `${(cacheHitRate * 100).toFixed(1)}%` : empty;
+    const cacheHitLabel = cacheBase > 0 ? formatRate(cacheHitRate, 1) : empty;
     const errorRatePct = stats.errorRate * 100;
     const throughputLabel =
       stats.throughputTokensPerMin !== undefined
@@ -375,7 +221,10 @@ export function UsageInsights(props: {
         : t("usage.common.emptyValue");
     const throughputCostLabel =
       stats.throughputCostPerMin !== undefined
-        ? `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}`
+        ? (unpricedCostLabel(stats.throughputCostPerMin, totals.missingCostEntries) ??
+          `${formatAnalysisCost(stats.throughputCostPerMin)} ${t("usage.overview.perMinute")}${
+            totals.missingCostEntries > 0 ? ` (${t("usage.partialShort")})` : ""
+          }`)
         : t("usage.common.emptyValue");
     const avgDurationLabel =
       stats.durationCount > 0
@@ -387,9 +236,9 @@ export function UsageInsights(props: {
       .slice(0, 5)
       .map((day) => ({
         label: formatDayLabel(day.date),
-        value: `${((day.errors / day.messages) * 100).toFixed(2)}%`,
+        value: formatRate(day.errors / day.messages, 2),
         weight: day.errors / day.messages,
-        sub: `${day.errors.toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${day.messages.toLocaleString()} ${t("usage.overview.messagesAbbrev")} · ${formatUsageTokens(day.tokens)}`,
+        sub: `${day.errors.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${day.messages.toLocaleString(getLocale())} ${t("usage.overview.messagesAbbrev")} · ${formatUsageTokens(day.tokens)}`,
       }));
 
     const costAttribution = (
@@ -399,31 +248,24 @@ export function UsageInsights(props: {
     ) => ({
       label,
       ...(agent ? { agentId: label } : {}),
-      // Usage with no known price is unpriced, never free.
-      value:
-        entryTotals.totalCost === 0 && entryTotals.missingCostEntries > 0
-          ? t("usage.overview.unpriced")
-          : formatAnalysisCost(entryTotals.totalCost),
-      // Bars rank by cost, which reflects model, speed tier and cache use better than tokens.
+      value: formatTotalCost(entryTotals),
       weight: entryTotals.totalCost || entryTotals.totalTokens / 1e9,
       sub: [
         source ?? null,
         formatUsageTokens(entryTotals.totalTokens),
         count === undefined
           ? null
-          : `${count.toLocaleString()} ${t("usage.overview.messagesAbbrev")}`,
+          : `${count.toLocaleString(getLocale())} ${t("usage.overview.messagesAbbrev")}`,
       ]
         .filter((part): part is string => part !== null)
         .join(" · "),
     });
 
-    // Rows with no tokens and no cost (e.g. delivery mirrors) carry no usage worth ranking.
     const used = (entry: { totals: UsageTotals }) =>
       entry.totals.totalTokens > 0 || entry.totals.totalCost > 0;
     const topModels = aggregates.byModel
       .filter(used)
       .slice(0, 5)
-      // The same model name can come from two providers, so each row names its provider.
       .map((entry) =>
         costAttribution(
           entry.model ?? t("usage.common.unknown"),
@@ -431,7 +273,6 @@ export function UsageInsights(props: {
           entry.provider ? { source: providerDisplayLabel(entry.provider) } : {},
         ),
       );
-    // Aliases such as claude-cli fold into the provider they bill through.
     const providerTotals = Map.groupBy(
       aggregates.byProvider,
       (entry) => canonicalModelAuthProviderId(entry.provider ?? "") || entry.provider || "",
@@ -462,7 +303,7 @@ export function UsageInsights(props: {
       );
     const topTools = aggregates.tools.tools.slice(0, 6).map((tool) => ({
       label: tool.name,
-      value: `${tool.count.toLocaleString()} ${t("usage.overview.calls")}`,
+      value: `${tool.count.toLocaleString(getLocale())} ${t("usage.overview.calls")}`,
       weight: tool.count,
     }));
     const topAgents = aggregates.byAgent
@@ -486,7 +327,6 @@ export function UsageInsights(props: {
       throughputLabel,
       throughputCostLabel,
       avgTokensLabel: formatUsageTokens(avgTokens),
-      avgCostLabel: formatAnalysisCost(avgCost),
       cacheHitLabel,
       totals,
       cacheBase,
@@ -509,7 +349,7 @@ export function UsageInsights(props: {
                   hint={false}
                   metric="messages"
                   value={insights().aggregates.messages.total}
-                  sub={`${insights().aggregates.messages.user.toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.user"))} · ${insights().aggregates.messages.assistant.toLocaleString()} ${normalizeLowercaseStringOrEmpty(t("usage.overview.assistant"))}`}
+                  sub={`${insights().aggregates.messages.user.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.user"))} · ${insights().aggregates.messages.assistant.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.assistant"))}`}
                 />
                 <SummaryStat
                   hintId="throughput"
@@ -523,7 +363,7 @@ export function UsageInsights(props: {
                   hint={false}
                   metric="toolCalls"
                   value={insights().aggregates.tools.totalCalls}
-                  sub={`${insights().aggregates.tools.uniqueTools} ${t("usage.overview.toolsUsed")}`}
+                  sub={`${insights().aggregates.tools.uniqueTools.toLocaleString(getLocale())} ${t("usage.overview.toolsUsed")}`}
                 />
                 <SummaryStat
                   hintId="average-tokens"
@@ -531,7 +371,7 @@ export function UsageInsights(props: {
                   metric="avgTokens"
                   value={insights().avgTokensLabel}
                   sub={t("usage.overview.acrossMessages", {
-                    count: (insights().aggregates.messages.total || 0).toLocaleString(),
+                    count: (insights().aggregates.messages.total || 0).toLocaleString(getLocale()),
                   })}
                 />
                 <SummaryStat
@@ -554,8 +394,8 @@ export function UsageInsights(props: {
                   hintId="error-rate"
                   metric="errorRate"
                   hint={t("usage.overview.errorHint")}
-                  value={`${insights().errorRatePct.toFixed(2)}%`}
-                  sub={`${insights().aggregates.messages.errors} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${insights().avgDurationLabel} ${t("usage.overview.avgSession")}`}
+                  value={formatRate(props.stats.errorRate, 2)}
+                  sub={`${insights().aggregates.messages.errors.toLocaleString(getLocale())} ${normalizeLowercaseStringOrEmpty(t("usage.overview.errors"))} · ${insights().avgDurationLabel} ${t("usage.overview.avgSession")}`}
                   tone={
                     insights().errorRatePct > 5
                       ? "bad"
@@ -563,32 +403,6 @@ export function UsageInsights(props: {
                         ? "warn"
                         : "good"
                   }
-                />
-                <SummaryStat
-                  hintId="average-cost"
-                  metric="avgCost"
-                  hint={t(
-                    props.showCostHint
-                      ? "usage.overview.avgCostHintMissing"
-                      : "usage.overview.avgCostHint",
-                  )}
-                  value={insights().avgCostLabel}
-                  sub={`${formatAnalysisCost(insights().totals.totalCost)} ${normalizeLowercaseStringOrEmpty(t("usage.breakdown.total"))}`}
-                />
-                <SummaryStat
-                  hintId="sessions"
-                  hint={false}
-                  metric="sessions"
-                  value={props.sessionCount}
-                  sub={t("usage.overview.sessionsInRange", {
-                    count: props.totalSessions.toLocaleString(),
-                  })}
-                />
-                <SummaryStat
-                  hintId="errors"
-                  metric="errors"
-                  value={insights().aggregates.messages.errors}
-                  sub={`${insights().aggregates.messages.toolResults.toLocaleString()} ${t("usage.overview.toolResults")}`}
                 />
               </div>
               <div class="usage-insights-grid">
@@ -671,8 +485,6 @@ export function renderProviderUsage(
 type UsageOverviewData = Pick<UsageProps["data"], "totals" | "sessions" | "costDaily" | "overview">;
 
 export function usageOverview(data: UsageOverviewData, complete: boolean) {
-  // Cold caches can list sessions before usage arrives. Zero-filled aggregates
-  // are not evidence of zero usage while that read is pending.
   const awaitingUsage =
     !complete &&
     !data.totals?.totalTokens &&

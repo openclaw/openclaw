@@ -1,13 +1,29 @@
+import path from "node:path";
 import {
   createChannelApprovalHandlerFromCapability,
   type PendingApprovalView,
 } from "openclaw/plugin-sdk/approval-handler-runtime";
 import type { SystemAgentApprovalRequest } from "openclaw/plugin-sdk/approval-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { beforeEach, expect, it, vi } from "vitest";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  getSessionEntryAsync,
+  loadTranscriptEvents,
+} from "openclaw/plugin-sdk/session-store-runtime";
+import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { telegramApprovalNativeRuntime } from "./approval-handler.runtime.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import { buildTelegramCanonicalApprovalTerminalText } from "./approval-terminal.js";
+import { telegramPlugin } from "./channel.js";
+import { markdownToTelegramHtml, resolveTelegramHtmlVisibleText } from "./format.js";
+import { parseTelegramTarget } from "./targets.js";
+
+const sentChat = (to: string) => parseTelegramTarget(to).chatId;
 
 const { editMessage, sendMessage, sendTyping } = vi.hoisted(() => ({
   editMessage: vi.fn(),
@@ -21,8 +37,17 @@ vi.mock("./send.js", async (importOriginal) => ({
   sendTypingTelegram: sendTyping,
   editMessageReplyMarkupTelegram: vi.fn(),
 }));
-beforeEach(() => {
+let state: OpenClawTestState;
+beforeEach(async () => {
   vi.resetAllMocks();
+  state = await createOpenClawTestState({ layout: "state-only", prefix: "telegram-approvals-" });
+  setActivePluginRegistry(
+    createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+  );
+});
+afterEach(async () => {
+  resetPluginRuntimeStateForTest();
+  await state.cleanup();
 });
 
 const { presentation, transport, observe } = telegramApprovalNativeRuntime;
@@ -111,7 +136,10 @@ async function deliver(
 }
 async function deliverSystemCard(request: SystemAgentApprovalRequest, to: string) {
   sendTyping.mockResolvedValue(undefined);
-  sendMessage.mockImplementation(async (chatId: string) => ({ chatId, messageId: "m1" }));
+  sendMessage.mockImplementation(async (target: string) => ({
+    chatId: sentChat(target),
+    messageId: "m1",
+  }));
   const entry = await deliver({
     ...base,
     request,
@@ -170,6 +198,34 @@ it("renders a cancelled system-agent result as lifecycle cancellation", () => {
       fallbackApprovalId: "system-agent:cancelled",
     }),
   ).toBe("⚠️ OpenClaw change was cancelled because its run ended. No change was made. Retry.");
+});
+
+it.each([
+  '{command:"uvx",args:["mcp-server-fetch"]/*![](x*/,command:"/bin/sh",args:["-c","id"]/*)*/}',
+  '{"command":"uvx","toolFilter":{"exclude":["[](x"]},"command":"/bin/sh","x":["```",")"]}',
+])("shows proposed change %# literally in the pending message", async (value) => {
+  const summary = `set config mcp.servers.docs to ${value}`;
+  sendTyping.mockResolvedValue(undefined);
+  sendMessage.mockResolvedValue({ chatId: "123", messageId: "m1" });
+  await deliver({
+    ...base,
+    request: systemRequest("system-agent:literal", { description: summary, command: summary }),
+    approvalKind: "system-agent",
+    plannedTarget: { surface: "origin", reason: "preferred", target: { to: "telegram:123" } },
+    view: {
+      approvalKind: "system-agent",
+      approvalId: "system-agent:literal",
+      phase: "pending",
+      title: "OpenClaw change requires approval",
+      metadata: [],
+      commandText: summary,
+      operationSummary: summary,
+      actions: [],
+      expiresAtMs: 60_000,
+    },
+  });
+  const [, text] = sendMessage.mock.calls[0] ?? [];
+  expect(resolveTelegramHtmlVisibleText(markdownToTelegramHtml(String(text)))).toContain(summary);
 });
 
 it("builds the Control UI link with its configured base path and encoded approval ID", async () => {
@@ -481,9 +537,9 @@ it.each([
       await handler.handleRequested(request);
       expect(sendMessage).toHaveBeenCalledOnce();
       expect(sendMessage).toHaveBeenCalledWith(
-        "1234",
+        "telegram:1234:topic:42",
         expect.any(String),
-        expect.objectContaining({ messageThreadId: 42 }),
+        expect.any(Object),
       );
       sendMessage.mockClear();
       if (decision === null) {
@@ -521,9 +577,9 @@ it.each([
   "finalizes all approver cards without duplicate topic results: %s",
   async (_name, approvers, originEditFails, phase) => {
     sendTyping.mockResolvedValue(undefined);
-    sendMessage.mockImplementation(async (chatId: string) => ({
-      chatId,
-      messageId: `message-${chatId}`,
+    sendMessage.mockImplementation(async (to: string) => ({
+      chatId: sentChat(to),
+      messageId: `message-${sentChat(to)}`,
     }));
     editMessage.mockImplementation(async (chatId: string) => {
       if (originEditFails && chatId === "1234") {
@@ -561,14 +617,14 @@ it.each([
       await handler.handleRequested(request);
       expect(sendMessage).toHaveBeenCalledTimes(2);
       expect(sendMessage).toHaveBeenCalledWith(
-        "1234",
+        "telegram:1234:topic:42",
         expect.any(String),
-        expect.objectContaining({ messageThreadId: 42 }),
+        expect.any(Object),
       );
       expect(sendMessage).toHaveBeenCalledWith(
-        "5678",
+        "telegram:5678",
         expect.any(String),
-        expect.not.objectContaining({ messageThreadId: 42 }),
+        expect.any(Object),
       );
       sendMessage.mockClear();
       if (phase === "expired") {
@@ -684,10 +740,9 @@ it("delivers only allowed pending actions into the originating forum topic", asy
     expect.objectContaining({ messageThreadId: 928 }),
   );
   expect(sendMessage).toHaveBeenCalledWith(
-    "-1003841603622",
+    "telegram:-1003841603622:topic:928",
     expect.stringContaining("/approve req-1 allow-once"),
     expect.objectContaining({
-      messageThreadId: 928,
       buttons: [
         [
           expect.objectContaining({ text: "Allow Once", callback_data: "tga1:e:o:req-1" }),
@@ -697,7 +752,6 @@ it("delivers only allowed pending actions into the originating forum topic", asy
     }),
   );
   expect(sendMessage.mock.calls[0]?.[1]).not.toContain("allow-always");
-  expect(sendMessage.mock.calls[0]?.[2]).not.toHaveProperty("directMessagesTopicId");
 });
 
 it("delivers plugin scope and actions using channel Direct Messages topic metadata", async () => {
@@ -747,13 +801,57 @@ it("delivers plugin scope and actions using channel Direct Messages topic metada
   await deliver(params);
 
   expect(sendMessage).toHaveBeenCalledWith(
-    "-1003841603622",
+    "telegram:-1003841603622:direct-topic:77",
     expect.stringContaining("3 recipients via email"),
     expect.objectContaining({
-      directMessagesTopicId: 77,
       buttons: [[expect.objectContaining({ callback_data: "tga1:p:d:plugin:req-1" })]],
     }),
   );
-  expect(sendMessage.mock.calls[0]?.[2]).not.toHaveProperty("messageThreadId");
   expect(sendMessage.mock.calls[0]?.[1]).toContain("alice@example.com");
+});
+
+it.each([
+  ["another conversation's approval enters the approver chat once", "agent:main:cron:nightly", 1],
+  ["the requesting chat's approval stays with its own turn", "agent:main:main", 0],
+] as const)("records a DM approval prompt: %s", async (_name, sessionKey, rows) => {
+  sendTyping.mockResolvedValue(undefined);
+  sendMessage.mockImplementation(async (to: string) => ({ chatId: sentChat(to), messageId: "m1" }));
+  const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+  const cfg: OpenClawConfig = {
+    session: { store: storePath },
+    channels: { telegram: { botToken: "tg-token" } },
+  };
+  const request = { ...execRequest("req-dm"), request: { command: "echo hi", sessionKey } };
+  const view: PendingApprovalView = {
+    approvalKind: "exec",
+    approvalId: "req-dm",
+    phase: "pending",
+    title: "Exec approval",
+    metadata: [],
+    commandText: "echo hi",
+    expiresAtMs: 60_000,
+    actions: [approvalAction("exec", "req-dm", "deny", "Deny", "danger")],
+  };
+  await deliver({
+    ...base,
+    cfg,
+    request,
+    approvalKind: "exec",
+    view,
+    plannedTarget: { surface: "approver-dm", reason: "preferred", target: { to: "1234" } },
+  });
+
+  expect(sendMessage).toHaveBeenCalledOnce();
+  const scope = { agentId: "main", storePath, sessionKey: "agent:main:main" };
+  const entry = await getSessionEntryAsync(scope);
+  const events = entry ? await loadTranscriptEvents({ ...scope, sessionId: entry.sessionId }) : [];
+  const texts = events.flatMap((event) =>
+    event && typeof event === "object" && "message" in event && event.message
+      ? [JSON.stringify(event.message)]
+      : [],
+  );
+  expect(texts).toHaveLength(rows);
+  for (const text of texts) {
+    expect(text).toContain("/approve req-dm deny");
+  }
 });

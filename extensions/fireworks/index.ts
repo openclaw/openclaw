@@ -108,8 +108,6 @@ export default defineSingleProviderPluginEntry({
       }
       const underlying = isKimi
         ? createPayloadPatchStreamWrapper(ctx.streamFn, ({ payload }) => {
-            // Fireworks Kimi can emit chain-of-thought in visible `content` unless
-            // the Anthropic-style thinking toggle is explicitly disabled.
             payload.thinking = { type: "disabled" };
             delete payload.reasoning;
             delete payload.reasoning_effort;
@@ -145,18 +143,15 @@ export default defineSingleProviderPluginEntry({
           if (
             !cache ||
             usage.cacheTelemetry?.state !== "unavailable" ||
-            usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt
+            usage.input + usage.cacheRead + usage.cacheWrite !== cache.prompt ||
+            cache.read > usage.input
           ) {
             return;
           }
           usage.input -= cache.read;
           usage.cacheRead = cache.read;
           usage.cacheTelemetry = { state: "available" };
-          const billedTotal = usage.cost.total;
           calculateCost(model, usage);
-          if (usage.cost.totalOrigin === "provider-billed") {
-            usage.cost.total = billedTotal;
-          }
         });
       };
     },

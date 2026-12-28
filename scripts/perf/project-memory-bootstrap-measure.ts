@@ -1,27 +1,3 @@
-/**
- * Real Knowledge native-provider project recall with synthetic approved records.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/project-memory-bootstrap-measure.ts \
- *   --root .local/lane2135/native --records 6000 --projects 200 --iterations 20
- * The first invocation requires a fresh --root; it seeds and adopts a new store.
- * Add --reuse-fixture on later invocations to measure fresh owners reopening the
- * populated store without rewriting files, session rows, or initial checkpoints.
- * Repeat in fresh processes, alternating --baseline-dir <saved owner sources> and
- * current source at least five times. Modules are preloaded; cold includes provider/store startup;
- * warm holds the real registry, audience, workers and store. This is the Gateway's
- * owner path, not a chat.send/Gateway latency measurement. Allocation sampling is
- * main-thread only; process CPU includes storage/registry worker CPU.
- * Acceptance: identical prompt bytes and no material timing/CPU/allocation regression
- * for diagnostic-only changes. Keep untraced timing and --mode allocation separate.
- * Latency-budget proof: --candidate-delay-ms 2600 delays native results after real
- * selection; the candidate also uses --expect-skips. Accept bounded prompt latency
- * with recorded omissions, native-lease CPU/allocation, and unchanged fast recall.
- * providerStarted=false means caller admission may remain outstanding; that cold
- * sample does not claim complete settlement CPU. Warm samples require a native lease.
- * --edit-record <private record> changes an unselected record before each warm
- * recall to exercise vault invalidation instead of only whole-scan reuse.
- * Cold omissions are recorded separately. Explicit native retrieval then warms the
- * store outside timing; warm recall must succeed without the injected delay.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -153,7 +129,6 @@ const [
   import("../../src/agents/project-memory-bootstrap.js"),
 ]);
 
-// Exclude module loading from cold provider/store startup and lifetime accounting.
 await import("../../src/plugins/memory-runtime.js");
 
 const cfg = {
@@ -345,7 +320,6 @@ registry.createApi(record, { config: cfg }).registerMemoryCapability({
                   ) {
                     candidateCalls++;
                     const result = await candidates(request);
-                    // Exercise a slow boundary without replacing real storage selection.
                     if (delayEnabled && candidateDelayMs) {
                       await delay(candidateDelayMs, undefined, { signal: params.context.signal });
                     }
@@ -413,8 +387,6 @@ const run = async (cold = false) => {
       }),
   );
   const wallMs = performance.now() - started;
-  // Include complete native lease settlement, including timed-out opens and cleanup.
-  // If no lease started, caller admission can still be pending: report that gap.
   const providerStarted = providerOpens > opensBefore;
   await Promise.all(pendingProviders);
   stopDiagnostics();
@@ -454,8 +426,6 @@ try {
     if (values["baseline-dir"]) {
       assert.equal(loadedReplacements.size, replacements.size);
     }
-    // Explicit retrieval may warm the store even when optional cold recall timed out.
-    // Keep this visible and outside warm measurements rather than hiding cold omissions.
     const warmupStart = performance.now();
     const warmup = await nativeRuntime.open({ cfg, agentId: "main", context });
     assert(typeof warmup.provider?.candidates === "function");

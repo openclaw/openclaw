@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { ToolInterruptedByUser } from "../../packages/agent-core/src/tool-interruption.js";
+import { validateToolArguments } from "../../packages/agent-core/src/validation.js";
 import { resetDiagnosticSessionStateForTest } from "../logging/diagnostic-session-state.js";
 import {
   addSession,
@@ -102,8 +103,6 @@ test("exposes idle input controls only while stdin remains writable", async () =
     sessionId: session.id,
     stdinWritable: true,
     waitingForInput: true,
-    idleMs: 20_000,
-    lastOutputAt: Date.now() - 20_000,
   };
   check(await inputCall("log"), details, ["may be waiting for input"]);
   await inputCall("poll");
@@ -191,15 +190,15 @@ test("an already-aborted poll leaves buffered output unread", async () => {
   check(await poll(), { status: "running", sessionId: session.id }, ["interactive prompt"]);
 });
 
-test("Send now stops a poll wait without cancelling its background process", async () => {
+test("a new message stops a poll wait without cancelling its background process", async () => {
   const { session, poll } = harness();
   const controller = new AbortController();
   const pending = poll(30_000, controller.signal);
   await vi.advanceTimersByTimeAsync(0);
   controller.abort(new ToolInterruptedByUser());
   check(await pending, { status: "running", sessionId: session.id }, [
-    "Poll interrupted by the user",
-    "remains independently managed",
+    "Poll ended early for a new message",
+    "keeps running",
   ]);
   expect(getSession(session.id)).toBe(session);
   expect(session.exited).toBe(false);
@@ -364,26 +363,44 @@ function managedSession(managed = true) {
   return fixture;
 }
 
-test("remove hides a running session without releasing its active-process count", async () => {
+test("clear refuses a running session without stopping or unlisting it", async () => {
   const { session, call } = managedSession();
-  expect((await call("remove")).content[0]).toMatchObject({
-    text: "Removed session session from the process list. Termination was requested but is not yet confirmed.",
-  });
-  expect(cancel).toHaveBeenCalledExactlyOnceWith(session.id, "manual-cancel");
-  expect(getSession(session.id)).toBeUndefined();
-  expect(getFinishedSession(session.id)).toBeUndefined();
+  check(await call("clear"), { status: "failed" }, [
+    "still running",
+    "cannot be cleared",
+    "use kill",
+  ]);
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
+  expect(cancel).not.toHaveBeenCalled();
+});
+
+test("a retired remove call leaves the running command and its record alone", async () => {
+  const { session, call, poll } = managedSession();
+  check(await call("remove"), { status: "failed" }, ["kill requests", "clear drops"]);
+  expect(() =>
+    validateToolArguments(createProcessTool(), {
+      type: "toolCall",
+      id: "stale",
+      name: "process",
+      arguments: { action: "remove", sessionId: session.id },
+    }),
+  ).toThrow(/kill requests .* clear drops/);
+  expect(cancel).not.toHaveBeenCalled();
+  check(await call("list"), { sessions: [{ sessionId: session.id, status: "running" }] });
   expect(getActiveBackgroundExecSessionCount()).toBe(1);
-  markExited(session, null, "SIGTERM", "failed", "manual-cancel");
+  complete(session, "done");
+  check(await poll(), { status: "completed", exitCode: 0 }, ["done"]);
   expect(getActiveBackgroundExecSessionCount()).toBe(0);
+  check(await call("clear"), { status: "completed" });
   expect(getFinishedSession(session.id)).toBeUndefined();
 });
 
-test("removes a retained completed session and its logs", async () => {
+test("clears a retained completed session and its logs", async () => {
   const { session, call } = managedSession();
   markExited(session, 0, null, "completed");
   expect((await call("kill")).details).toMatchObject({ status: "completed", exitCode: 0 });
   expect(cancel).not.toHaveBeenCalled();
-  expect((await call("remove")).details).toMatchObject({ status: "completed" });
+  expect((await call("clear")).details).toMatchObject({ status: "completed" });
   expect((await call("log")).details).toMatchObject({
     status: "failed",
     error: expect.stringContaining(`Process ${session.id} is no longer tracked`),
@@ -414,20 +431,15 @@ test("keeps terminal observations scoped when a cleared process id is reused", a
   expect(getSession(session.id)).toBe(successor);
 });
 
-test.each([
-  ["kill", false],
-  ["remove", false],
-  ["kill", true],
-  ["remove", true],
-] as const)(
-  "refuses %s without cancellation authority (finalizing=%s)",
-  async (action, finalizing) => {
+test.each([false, true])(
+  "refuses kill without cancellation authority (finalizing=%s)",
+  async (finalizing) => {
     const { session, call } = managedSession(finalizing);
     if (finalizing) {
       session.processActivity = { resultSettled: true, lastOutputAtMs: session.startedAt };
       session.finalizing = true;
     }
-    const result = await call(action);
+    const result = await call("kill");
     expect(cancel).not.toHaveBeenCalled();
     expect(killTree).not.toHaveBeenCalled();
     expect(getSession(session.id)?.exited).toBe(false);

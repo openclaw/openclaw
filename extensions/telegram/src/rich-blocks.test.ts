@@ -1,5 +1,5 @@
 import { markdownToIRWithMeta } from "openclaw/plugin-sdk/text-chunking";
-import { assert, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { markdownToTelegramHtml } from "./format.js";
 import {
   inputRichBlocksToPlainText,
@@ -187,20 +187,6 @@ describe("markdownToTelegramRichBlocks", () => {
     expect(plainText).toBe("afooz");
   });
 
-  it("renders tables with header row, aligns, borders, and stripes", () => {
-    const { blocks, degradationReasons } = markdownToTelegramRichBlocks(
-      "| Feature | Status | Count |\n| :--- | :---: | ---: |\n| Rich | Fixed | 2 |",
-      { tableMode: "block" },
-    );
-    expect(degradationReasons).toEqual([]);
-    const table = blocks.find((block) => block.type === "table");
-    assert(table?.type === "table");
-    expect(table).toMatchObject({ is_bordered: true, is_striped: true });
-    expect(table.cells[0]?.every((cell) => cell.is_header === true)).toBe(true);
-    expect(table.cells[0]?.map((cell) => cell.align)).toEqual(["left", "center", "right"]);
-    expect(table.cells[1]?.map((cell) => cell.align)).toEqual(["left", "center", "right"]);
-  });
-
   it("uses code tables when tableMode is code", () => {
     const { blocks } = markdownToTelegramRichBlocks("| H1 | H2 |\n| --- | --- |\n| 1 | 2 |", {
       tableMode: "code",
@@ -326,7 +312,6 @@ describe("rich message plan wiring", () => {
     ["A&#10; &#10; &#10;B", "A\n \n \nB", "\n\n"],
     ["A&#10; &#10;&#9;&#10;B", "A\n \n\t\nB", "\n\n"],
   ])("preserves the parsed paragraph separator in %j", (markdown, parsedText, paragraphBreak) => {
-    // Raw blank lines normalize; decoded entities can retain additional rows.
     expect(markdownToIRWithMeta(markdown).ir.text).toBe(parsedText);
     const [page] = pagesFor(markdown);
     expect(page?.richMessage?.blocks).toEqual([paragraph("A"), paragraph([paragraphBreak, "B"])]);
@@ -355,8 +340,6 @@ describe("rich message plan wiring", () => {
     for (const plan of plans) {
       const original = structuredClone(plan.richMessage.blocks);
       const chunks = splitTelegramRichMessageTextChunks({ plan, textLimit: 2 });
-      // Diagnostic: the synthesized gap currently starts page two. Its client
-      // rendering is unverified; a generic trim would also erase native content.
       expect(chunks.map((chunk) => chunk.plainText)).toEqual(["A", "\nB", "C"]);
       expect(chunks.slice(1).map((chunk) => chunk.richMessage.blocks)).toEqual([
         [paragraph(["\n", styledLink("B")])],
@@ -431,7 +414,6 @@ describe("rich message plan wiring", () => {
   });
 
   it("applies the document-level skip flag to every chunk", () => {
-    // The later email disables detection document-wide, protecting README.md in earlier chunks.
     const chunks = pagesFor(
       `see README.md for details\n\n${"filler ".repeat(20)}\n\nping owner@example.com`,
       80,

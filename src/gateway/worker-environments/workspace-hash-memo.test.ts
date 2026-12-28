@@ -20,8 +20,6 @@ import { prepareWorkspaceReconciliation } from "./workspace-manifest-comparison.
 import { workspaceManifest } from "./workspace-manifest-fixtures.test-support.js";
 import { preflightWorkspaceApply } from "./workspace-manifest-worker.js";
 
-// Generate the wire script through the source runtime loader, which preserves
-// function names. Vitest's own transform does not exercise that closure boundary.
 const { REMOTE_WORKSPACE_MANIFEST_JS } = await importToolingTypeScript(
   new URL("./workspace-sync-scripts.ts", import.meta.url).href,
   import.meta.url,

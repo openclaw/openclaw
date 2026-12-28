@@ -1,3 +1,4 @@
+import { readCronJobNotFoundError } from "@openclaw/gateway-protocol/gateway-error-details";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
@@ -6,6 +7,7 @@ import {
   formatMissingOperatorReadScopeMessage,
   isMissingOperatorReadScopeError,
 } from "../gateway-errors.ts";
+import { retireSharedTransferAccess } from "./human-owner.ts";
 import { readCronStatus } from "./state.ts";
 import type { CronState } from "./types.ts";
 
@@ -16,9 +18,12 @@ type CronStatusState = Pick<
   | "canRefresh"
   | "cronAgentId"
   | "cronEditingJob"
+  | "cronTransferConflict"
+  | "cronFormEdited"
   | "cronStatus"
+  | "cronStatusError"
   | "cronError"
-  | "cronBusy"
+  | "cronMutations"
 >;
 
 type CronStatusRequest = {
@@ -28,6 +33,41 @@ type CronStatusRequest = {
   queued?: Deferred;
 };
 const activeCronStatusRequests = new WeakMap<CronStatusState, CronStatusRequest>();
+
+export function retainCronTransferDraft(
+  state: CronStatusState,
+  current: CronJob | null,
+  error?: unknown,
+) {
+  const selected = state.cronEditingJob;
+  if (
+    !selected ||
+    !state.cronFormEdited ||
+    (!selected.pendingOwnerProfileId &&
+      !current?.pendingOwnerProfileId &&
+      state.cronTransferConflict === undefined)
+  ) {
+    return false;
+  }
+  if (current?.id === selected.id && current.configRevision) {
+    state.cronTransferConflict = { job: current, status: "current" };
+  } else {
+    const missing = readCronJobNotFoundError(error)?.jobId === selected.id;
+    const previous = state.cronTransferConflict?.job ?? selected;
+    state.cronTransferConflict = {
+      status: missing ? "missing" : "unavailable",
+      job: {
+        ...retireSharedTransferAccess(previous),
+        configRevision: undefined,
+        canManage: undefined,
+        ...(missing
+          ? { pendingOwnerProfileId: undefined, reauthorizationRequired: undefined }
+          : {}),
+      },
+    };
+  }
+  return true;
+}
 
 export function retireCronStatusRequest(state: CronStatusState) {
   activeCronStatusRequests.get(state)?.queued?.resolve();
@@ -43,7 +83,7 @@ export function retireCronStatusFeedback(state: CronStatusState) {
 
 export async function loadCronStatus(
   state: CronStatusState,
-  opts?: { coalesce?: boolean },
+  opts?: { coalesce?: boolean; onDefinitionChanged?: (job: CronJob) => void },
 ): Promise<string | null | void> {
   const client = state.client;
   if (!client || !state.connected || state.canRefresh?.() === false) {
@@ -58,7 +98,7 @@ export async function loadCronStatus(
   const request: CronStatusRequest = {
     client,
     selectedJob,
-    reportErrors: !opts?.coalesce || !state.cronBusy,
+    reportErrors: !opts?.coalesce || !state.cronMutations.size,
   };
   activeCronStatusRequests.set(state, request);
   const isCurrent = () =>
@@ -71,14 +111,57 @@ export async function loadCronStatus(
   const selectedJobRead = selectedJob
     ? client.request<CronJob>("cron.get", { id: selectedJob.id }).then(
         (fresh) => {
-          if (ownsSelectedJob() && fresh.id === selectedJob.id) {
-            // Runtime refresh must not replace the editor's saved definition or dirty form.
+          if (ownsSelectedJob()) {
+            if (fresh?.id !== selectedJob.id) {
+              retainCronTransferDraft(state, null);
+              state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+              return;
+            }
             selectedJob.state = fresh.state;
+            const changed =
+              fresh.configRevision !== selectedJob.configRevision ||
+              fresh.ownerProfileId !== selectedJob.ownerProfileId;
+            if (changed) {
+              opts?.onDefinitionChanged?.(fresh);
+              if (ownsSelectedJob()) {
+                retainCronTransferDraft(state, fresh);
+                state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+              }
+              return;
+            }
+            if (!fresh.configRevision) {
+              return;
+            }
+            state.cronTransferConflict = undefined;
+            if (
+              fresh.canManage !== selectedJob.canManage ||
+              fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
+              fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
+              fresh.transferBlockedBySuspension !== selectedJob.transferBlockedBySuspension ||
+              fresh.pendingOwnerProfileId !== selectedJob.pendingOwnerProfileId
+            ) {
+              state.cronEditingJob = {
+                ...selectedJob,
+                canManage: fresh.canManage,
+                canAcceptTransfer: fresh.canAcceptTransfer,
+                reauthorizationRequired: fresh.reauthorizationRequired,
+                transferBlockedBySuspension: fresh.transferBlockedBySuspension,
+                pendingOwnerProfileId: fresh.pendingOwnerProfileId,
+              };
+            }
           }
         },
         (error: unknown) => {
-          if (ownsSelectedJob() && request.reportErrors && (!opts?.coalesce || !request.queued)) {
-            state.cronError = formatUiError(error);
+          if (ownsSelectedJob()) {
+            retainCronTransferDraft(state, null, error);
+            state.cronEditingJob = retireSharedTransferAccess(selectedJob);
+            if (
+              state.cronTransferConflict?.status !== "missing" &&
+              request.reportErrors &&
+              (!opts?.coalesce || !request.queued)
+            ) {
+              state.cronError = formatUiError(error);
+            }
           }
         },
       )
@@ -87,6 +170,7 @@ export async function loadCronStatus(
     const res = await readCronStatus(client);
     if (isCurrent()) {
       state.cronStatus = res;
+      state.cronStatusError = null;
     }
   } catch (err) {
     if (!isCurrent() || !request.reportErrors || (opts?.coalesce && request.queued)) {
@@ -101,11 +185,11 @@ export async function loadCronStatus(
         return;
       }
       state.cronStatus = null;
-      state.cronError = message;
+      state.cronStatusError = message;
     } else {
-      state.cronError = formatUiError(err);
+      state.cronStatusError = formatUiError(err);
     }
-    return state.cronError;
+    return state.cronStatusError;
   } finally {
     await selectedJobRead;
     const reload = isCurrent();
@@ -113,8 +197,7 @@ export async function loadCronStatus(
       activeCronStatusRequests.delete(state);
     }
     if (request.queued) {
-      const trailing = reload ? loadCronStatus(state, { coalesce: true }) : undefined;
-      // Queued events keep their data freshness without reclaiming retired feedback.
+      const trailing = reload ? loadCronStatus(state, { ...opts, coalesce: true }) : undefined;
       if (reload && !request.reportErrors) {
         retireCronStatusFeedback(state);
       }

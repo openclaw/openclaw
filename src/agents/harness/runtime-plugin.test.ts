@@ -248,6 +248,32 @@ describe("harness runtime plugins", () => {
     expect(error).toContain("The owner plugin did not register.");
   });
 
+  it.each([undefined, "", " \t "])(
+    "explains a registered CLI backend missing modelProvider (%j)",
+    async (modelProvider) => {
+      const pluginRegistry = preparedRegistry();
+      pluginRegistry.cliBackends.push({
+        pluginId: "cli-owner",
+        source: "/plugins/cli-owner/index.ts",
+        backend: { id: "Custom-CLI", modelProvider, config: { command: "echo" } },
+      });
+      const error = await unavailable({
+        agentHarnessRuntimeOverride: " CUSTOM-CLI ",
+        pluginRegistry,
+      });
+      expect(error).toBe(
+        "The “cli-owner” plugin can’t run this request because it doesn’t say which model provider it uses. Contact the plugin’s author.",
+      );
+
+      const absentError = await unavailable({
+        agentHarnessRuntimeOverride: "unknown-harness",
+        pluginRegistry,
+      });
+      expect(absentError).toContain("reason=owner-plugin-not-activatable");
+      expect(absentError).toContain("Enable or reinstall the plugin that provides this runtime");
+    },
+  );
+
   it("gives an unknown harness without owner metadata a stable reason", async () => {
     const error = await unavailable({
       agentHarnessRuntimeOverride: "unknown-harness",
@@ -265,6 +291,33 @@ describe("harness runtime plugins", () => {
         pluginRegistry: preparedRegistry({ plugins: { enabled: false } }),
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it("reads engine declarations only when a context engine slot is selected", () => {
+    const readEngineIds = vi.fn(() => ["primary-engine", "selected-engine"]);
+    const plugins = [
+      installedProviderRecord("fixture-provider"),
+      {
+        ...installedProviderRecord("engine-owner"),
+        get contextEngineIds() {
+          return readEngineIds();
+        },
+      },
+    ];
+    const selections = [{ provider: "fixture-provider", modelId: "model", runtime: "openclaw" }];
+    expect(resolveScope({ selections }, plugins)).toEqual(["fixture-provider"]);
+    expect(readEngineIds).not.toHaveBeenCalled();
+
+    const config = {
+      plugins: {
+        allow: ["engine-owner", "fixture-provider"],
+        slots: { memory: "none", contextEngine: "selected-engine" },
+      },
+    };
+    expect(resolveScope({ config, selections }, plugins)).toEqual([
+      "engine-owner",
+      "fixture-provider",
+    ]);
   });
 
   it("includes the configured picker harness in metadata and activation preparation", () => {

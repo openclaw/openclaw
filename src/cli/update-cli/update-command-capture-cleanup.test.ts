@@ -70,12 +70,10 @@ function writeSealedCapture(root: string, runId: string, createdAt: string): str
   return directory;
 }
 
-/** Finished updates, activated and never-activated failures, a live run, and unattributed entries. */
 async function withCaptureHistory(
   run: (captures: Record<string, string>, root: string) => Promise<void>,
   location: "current" | "pre-migration",
 ) {
-  // Both current and pre-migration captures are siblings of their state directories.
   const home = fs.realpathSync(dirs.make("update-capture-cleanup-"));
   const stateDir = path.join(home, ".openclaw");
   fs.mkdirSync(stateDir);
@@ -105,12 +103,9 @@ async function withCaptureHistory(
       ["alreadyCurrent", "skipped", true, []],
       ["failedBaseline", "failed", true, activated],
       ["latest", "succeeded", false, activated],
-      // A success without recorded Gateway verification keeps its copy.
       ["unverified", "succeeded", false, activated],
-      // Later than every successful update: only the missing activation releases it.
       ["neverActivated", "failed", true, ["staging", "validating"]],
       ["repairedBeforeActivation", "failed", true, ["staging", "validating"], true],
-      // Runs that took no original-state capture (finalize, repair) never qualify.
       ["uncapturedBeforeActivation", "failed", true, ["staging", "validating"], false, false],
       ["unfinished", undefined, true, []],
     ] as const) {
@@ -207,7 +202,6 @@ const expectedPreview = (captures: Record<string, string>) => ({
     reason: "superseded-update-capture",
     bytes: 1038,
   },
-  // A later verified successful update supersedes the failed run's recovery source.
   [captures.failedBaseline!]: {
     outcome: "candidate",
     reason: "superseded-by-verified-update",
@@ -320,8 +314,8 @@ it.each(["current", "pre-migration"] as const)(
       const preview = await runCleanup({ dryRun: true });
       for (const [index, directory] of doctors.entries()) {
         expect(preview.captures[directory]).toMatchObject({
-          outcome: index < 2 ? "candidate" : "protected",
-          reason: index < 2 ? "superseded-doctor-capture" : "retained-doctor-capture",
+          outcome: index < 4 ? "candidate" : "protected",
+          reason: index < 4 ? "superseded-doctor-capture" : "retained-doctor-capture",
         });
         expect(preview.captures[directory]!.bytes).toBeGreaterThan(1000);
         expect(fs.existsSync(directory)).toBe(true);
@@ -330,8 +324,8 @@ it.each(["current", "pre-migration"] as const)(
       expect(doctors.map((directory) => fs.existsSync(directory))).toEqual([
         false,
         false,
-        true,
-        true,
+        false,
+        false,
         true,
       ]);
     }, location);
@@ -358,7 +352,6 @@ it("reclaims historical incomplete captures only after a verified successor and 
     expect((await runCleanup({ dryRun: true })).captures[historical]).toMatchObject({
       outcome: "protected",
     });
-    // A status label without recorded readiness cannot retire the only possible original.
     await runCleanup({ yes: true });
     expect(fs.existsSync(historical)).toBe(true);
     recordUpdateRunVerification(runId, {
@@ -377,7 +370,6 @@ it("reclaims historical incomplete captures only after a verified successor and 
       outcome: "protected",
       reason: "orphan-update-capture",
     });
-    // The older expired Doctor original retired above; the newest sealed copy stays.
     expect(fs.existsSync(doctors[0]!)).toBe(false);
     expect(preview.captures[doctors[1]!]).toMatchObject({
       outcome: "protected",

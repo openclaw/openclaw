@@ -8,10 +8,11 @@ import type {
   UsersListResult,
   UsersSetRoleResult,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
+import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import { formatCommandOwnerHint } from "../../commands/doctor-command-owner.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
 import { readOperatorToolRunAuthority } from "../../gateway/operator-invocation-authority.js";
+import { ADMIN_SCOPE, READ_SCOPE } from "../../gateway/operator-scopes.js";
 import {
   DEFAULT_UPDATE_TIMEOUT_MS,
   summarizeUpdateRunResponse,
@@ -36,7 +37,6 @@ import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 import { callGatewayTool, readGatewayCallOptions } from "./gateway.js";
 import { callInProcessGatewayTool, getInProcessGatewayToolContext } from "./in-process-gateway.js";
 
-// Keep complete JSON below the smallest default tool-result presentation budget.
 const MAX_GATEWAY_CONFIG_GET_TEXT_CHARS = 12_000;
 const CONFIG_SCHEMA_PATH_NOT_FOUND_MESSAGE = "config schema path not found";
 
@@ -150,6 +150,7 @@ export function createGatewayTool(options?: {
         if (!ownerEligible && !(operatorSchedule && !operatorAuthority)) {
           const hint = formatCommandOwnerHint({
             channel: caller?.turnSourceChannel,
+            accountId: caller?.turnSourceAccountId,
             id: options?.requesterSenderId,
           });
           return jsonResult({
@@ -223,7 +224,6 @@ export function createGatewayTool(options?: {
           );
           return jsonResult(result);
         }
-        // Routing comes from the admitted caller, never model-authored destinations or credentials.
         const deliveryContext = caller
           ? {
               channel: caller.turnSourceChannel,
@@ -235,7 +235,6 @@ export function createGatewayTool(options?: {
         const result = await callInProcessGatewayTool(
           "update.run",
           {
-            // Scheduled delivery can target a chat without making it the update requester.
             requester: operatorSchedule
               ? undefined
               : {
@@ -248,7 +247,6 @@ export function createGatewayTool(options?: {
             note: readToolStringParam(params, "note"),
           },
           {
-            // An explicit binding prevents the standalone client's remote fallback.
             resolveGatewayContext: getInProcessGatewayToolContext,
             timeoutMs: DEFAULT_UPDATE_TIMEOUT_MS,
             signal,
@@ -260,9 +258,6 @@ export function createGatewayTool(options?: {
         throw new ToolInputError(`Action not available: ${action}`);
       }
       if (action === "users.getRole" || action === "users.setRole") {
-        if (params.gatewayUrl != null || params.gatewayToken != null) {
-          throw new ToolInputError("Profile roles can only be managed on the current Gateway.");
-        }
         if (!readOperatorToolRunAuthority()) {
           throw new ToolInputError("Profile roles require an authenticated Gateway operator.");
         }
@@ -313,7 +308,12 @@ export function createGatewayTool(options?: {
 
       if (action === "config.get") {
         const path = readToolStringParam(params, "path");
-        const snapshot = await callConfigGateway("config.get", {});
+        const snapshot = await callGatewayTool(
+          "config.get",
+          gatewayOpts,
+          {},
+          { signal, scopes: [READ_SCOPE, ADMIN_SCOPE] },
+        );
         let result = snapshot;
         if (path) {
           const record = asOptionalObjectRecord(snapshot);

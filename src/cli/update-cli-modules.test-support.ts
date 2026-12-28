@@ -9,7 +9,6 @@ const { updateGitRelease } = await import("../infra/update-runner-git-release.js
 const { createUpdateRun, listUpdateRuns } = await import("../infra/update-run-ledger.js");
 const { closeOpenClawStateDatabaseAsync, closeOpenClawStateDatabaseForTest } =
   await import("../state/openclaw-state-db.js");
-// Real recovery dependencies need the initialized runtime and child-process mocks.
 const { runUpdateFailureTriage } = await import("../infra/update-triage.js");
 const { resolveOpenClawPackageRoot } = await import("../infra/openclaw-root.js");
 const { resolveGatewayInstallEntrypoint } = await import("../daemon/gateway-entrypoint.js");
@@ -57,8 +56,6 @@ const {
   expectSelectorTriageFailure,
 } = await import("./update-cli-invocation.test-support.js");
 
-// Existing scenarios pin the installed admission contract. Candidate-admission
-// scenarios exercise auto mode through the same real command and transport.
 const updateCommand: typeof runUpdateCommand = (options) =>
   runUpdateCommand({ admission: "installed", ...options });
 const invokeUpdateCli: typeof runUpdateCli = (options) =>

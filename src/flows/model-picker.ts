@@ -44,7 +44,7 @@ import type { WizardPrompter, WizardSelectOption } from "../wizard/prompts.js";
 import { createPickerSeeds, normalizeModelKeys } from "./model-picker-allowlist.js";
 import {
   loadResolvedModelPickerRuntime,
-  maybeHandleProviderPluginSelection,
+  applyProviderModelSelection,
   resolveProviderPluginSetupOptions,
 } from "./model-picker-provider-setup.js";
 
@@ -60,7 +60,6 @@ type ModelRouteRuntimeResolver = (params: {
   baseUrl?: unknown;
 }) => "codex" | "openclaw" | undefined;
 
-// Internal router models are valid defaults during auth/setup but not manual API targets.
 const HIDDEN_ROUTER_MODELS = new Set(["openrouter/auto"]);
 
 function formatKeepCurrentModelLabel(params: {
@@ -90,6 +89,7 @@ function formatModelRefLabel(params: {
 
 type PromptDefaultModelParams = {
   config: OpenClawConfig;
+  configBeforeSetup?: OpenClawConfig;
   prompter: WizardPrompter;
   allowKeep?: boolean;
   allowSkipUnconfigured?: boolean;
@@ -181,8 +181,6 @@ async function resolvePickerLogicalCatalog(params: {
       });
     },
   });
-  // Setup offers likely chat only; unlikely rows stay typeable. Picker sources encode product
-  // priority: live rows lead static/configured supplements; projection must not re-sort them.
   return catalog.toSorted((left, right) => {
     const leftKey =
       openAIModelCatalogRoutePolicy.resolveIdentity(left)?.key ?? modelCatalogEntryKey(left);
@@ -426,7 +424,6 @@ export async function promptDefaultModel(
     defaultProvider: DEFAULT_PROVIDER,
     allowPluginNormalization: useStaticModelNormalization ? false : undefined,
   });
-  // Nothing configured leaves nothing to keep.
   const allowKeep = (params.allowKeep ?? true) && resolved !== undefined;
   const resolvedKey = resolved ? modelKey(resolved.provider, resolved.model) : "";
   const configuredKey = configuredRaw ? resolvedKey : "";
@@ -457,7 +454,6 @@ export async function promptDefaultModel(
     }
     return literalPrefixProvidersCache;
   };
-  // Use the same literal provider prefix as the catalog rows; do not alter config.
   const formatConfiguredDisplayLabel = (literalPrefixProviders: Set<string>) =>
     resolved
       ? formatModelRefLabel({
@@ -491,7 +487,6 @@ export async function promptDefaultModel(
             : undefined,
       });
     } else if (canSkipUnconfigured) {
-      // Both choices leave config unchanged. Keep the wire value accepted by hosted wizard clients.
       options.push({ value: KEEP_VALUE, label: t("common.skipForNow") });
     }
     options.push({ value: MANUAL_VALUE, label: t("wizard.model.enterManually") });
@@ -696,28 +691,15 @@ export async function promptDefaultModel(
     return promptManual(false);
   }
 
-  const providerPluginResult = await maybeHandleProviderPluginSelection({
+  return await applyProviderModelSelection({
     selection: selectedValue,
     cfg,
+    configBeforeSetup: params.configBeforeSetup,
     prompter: params.prompter,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
     runtime: params.runtime,
   });
-  if (providerPluginResult) {
-    return providerPluginResult;
-  }
-
-  const model = normalizeAgentModelRefForConfig(selectedValue);
-  const { runProviderModelSelectedHook } = await loadResolvedModelPickerRuntime();
-  await runProviderModelSelectedHook({
-    config: cfg,
-    model,
-    prompter: params.prompter,
-    agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
-  });
-  return { model };
 }
 
 export async function promptModelAllowlist(params: {
@@ -733,7 +715,6 @@ export async function promptModelAllowlist(params: {
   preferredProvider?: string;
   loadCatalog?: boolean;
   providerScopedCatalog?: boolean;
-  /** False when no allowlist exists, so the selection only sets fallbacks. */
   restrictsPicker?: boolean;
 }): Promise<PromptModelAllowlistResult> {
   const cfg = resolveModelPickerConfig(params.config, params.agentId);
@@ -1088,5 +1069,3 @@ export function applyModelFallbacksFromSelection(
     },
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

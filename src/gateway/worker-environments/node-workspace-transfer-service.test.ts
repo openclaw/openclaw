@@ -721,7 +721,6 @@ describe("node workspace transfer service", () => {
           expect(service.authorize({ route, token })).toBeUndefined();
         }
         await service.revoke(environmentId, token);
-        // Revocation releases an already claimed upload as well as an unused token.
         expect(() => service.prepareUpload(environmentId, baseManifestRef)).not.toThrow();
       } finally {
         await service.closeAll();

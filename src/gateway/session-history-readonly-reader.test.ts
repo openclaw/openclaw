@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import {
   isSessionNodePayloadSelect,
@@ -44,6 +44,11 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "./session-artifact-read.js";
 import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
@@ -380,19 +385,30 @@ it.each([
         content: [{ type: "file", title, ...source, mimeType: "text/plain" }],
       });
       const read = async (assistantOnly = false, includeDownloadData = false) => {
+        const query = {
+          kind: "list" as const,
+          sessionKey: transcript.sessionKey,
+          includeDownloadData,
+          includeAttachments: true,
+          ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
+        };
+        const cacheScope = {
+          databasePath: target.database.path,
+          agentId: transcript.agentId,
+          sessionId: transcript.sessionId,
+        };
+        const prepared = isCacheableArtifactSummaryListQuery(query)
+          ? prepareArtifactSummaryWorkerSeed(cacheScope, query)
+          : undefined;
         const result = await owner.run(target.database, () =>
           readSessionHistoryRequest(
             {
               kind: "artifacts",
               params: {
                 target: transcript,
-                query: {
-                  kind: "list",
-                  sessionKey: transcript.sessionKey,
-                  includeDownloadData,
-                  includeAttachments: true,
-                  ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
-                },
+                query: prepared?.workerQuery ?? query,
+                ...(prepared?.seed ? { summarySeed: prepared.seed } : {}),
+                ...(prepared?.derivedFromFiles ? { assistantFallback: true } : {}),
               },
             },
             target,
@@ -401,7 +417,15 @@ it.each([
         if (result.kind !== "artifacts" || result.result.kind !== "list") {
           throw new Error("expected artifact list");
         }
-        return result.result;
+        return prepared && result.summarySync
+          ? applyArtifactSummaryWorkerSync(
+              cacheScope,
+              query,
+              result.result,
+              result.summarySync,
+              prepared,
+            )
+          : result.result;
       };
       const readArtifacts = async (assistantOnly = false) => (await read(assistantOnly)).artifacts;
       const replace = async (title: string) => {
@@ -430,25 +454,13 @@ it.each([
         ]);
         await waitForSessionTranscriptProjection(transcript);
       };
-      const prototype: StatementSync = Object.getPrototypeOf(database.db.prepare("SELECT 1"));
-      const payloadReads: string[] = [];
-      // oxlint-disable-next-line typescript/unbound-method -- Forward with the native statement receiver.
-      const iterate = prototype.iterate;
-      const observer = vi.spyOn(prototype, "iterate").mockImplementation(function (
-        this: StatementSync,
-        ...args
-      ) {
-        if (
-          this.sourceSQL.includes("event_json") &&
-          this.sourceSQL.includes("session_transcript_active_events")
-        ) {
-          payloadReads.push(this.sourceSQL);
-        }
-        return iterate.apply(this, args);
-      });
+      const observed = observeSqliteReadSql(Object.getPrototypeOf(database.db.prepare("SELECT 1")));
+      const payloadReads = () =>
+        observed.queries.filter(
+          (sql) => sql.includes("event_json") && sql.includes("session_transcript_active_events"),
+        );
       try {
         await replace("first.txt");
-        // Cold canonical admission uses a publication scope, which cannot populate derived caches.
         await owner.run(target.database, () =>
           createReadonlySessionHistoryReader(target).readSessionMessageCountAsync(transcript),
         );
@@ -458,10 +470,10 @@ it.each([
         ]);
         expect(first.artifacts[0]).not.toHaveProperty("data");
         expect(first.artifacts[0]).not.toHaveProperty("url");
-        expect(payloadReads.length).toBeGreaterThan(0);
-        payloadReads.length = 0;
+        expect(payloadReads().length).toBeGreaterThan(0);
+        observed.queries.length = 0;
         expect(await read()).toEqual(first);
-        expect(payloadReads).toEqual([]);
+        expect(payloadReads()).toEqual([]);
         const withDownload = await read(false, true);
         expect(withDownload.artifacts[0]).toMatchObject(source);
         expect(first.attachments?.messages).toMatchObject([
@@ -486,7 +498,7 @@ it.each([
         ]);
         expect(await readArtifacts()).toEqual([]);
       } finally {
-        observer.mockRestore();
+        observed.restore();
         owner.close();
       }
     });
@@ -510,11 +522,9 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
       const selectedConnections: DatabaseSync[] = [];
       try {
         if (admission === "cold") {
-          // The host fixture writer can already have published canonical admission.
           markCanonicalSessionValidationPending(database);
         } else {
           expectMessageIds((await read()).messages, ["requested-message"]);
-          // The race must reach SQLite while canonical admission stays warm.
           const missingEntryReader = createReadonlySessionHistoryReader({
             ...target,
             entryValidationKey: "agent:main:missing-row",
@@ -549,8 +559,6 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
           ) {
             selectedConnections.push(this);
             selectedInTransaction = this.isTransaction;
-            // Commit after admission but before the exact row read. The same snapshot
-            // must protect both row validation and the history payload returned to callers.
             runSqliteImmediateTransactionSync(external, () => {
               external
                 .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
@@ -781,7 +789,6 @@ it("keeps display history separate from the current-turn context cutoff", async 
         await readRecent();
         const admission = { ...anchor, logicalTurnId: "read-fence", role: "user" as const };
         const page = await runWithSessionTranscriptReadFence(admission, () => {
-          // Context excludes the admitted turn; display history retains it and validates its identity.
           expect(
             readLatestSessionTranscriptMessageEvent({
               ...target.transcript,

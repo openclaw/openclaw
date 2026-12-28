@@ -120,6 +120,5 @@ export type SessionActorStorageOutcome<Value> =
     };
 
 export type SessionActorStorageAuthority = SessionActorAuthority & {
-  /** The host supplies CLI fork capabilities; memory entry patches travel with the command. */
   parentFork?: SessionActorMemoryParentForkCallbacks;
 };

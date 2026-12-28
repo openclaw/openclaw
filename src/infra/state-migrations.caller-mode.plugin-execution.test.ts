@@ -413,7 +413,6 @@ export const stateMigrations = ${JSON.stringify(runtimeIds)}.map((id) => ({
   });
 
   it.each([
-    // legacy root, install index, phase, direct entry, old schema, ordinary-only
     [true, true, undefined, false, false, false],
     [true, false, "after-session-repair", false, false, false],
     [false, false, undefined, true, false, false],
@@ -426,8 +425,6 @@ export const stateMigrations = ${JSON.stringify(runtimeIds)}.map((id) => ({
         await reloadStateDirFixtureGraph();
       }
       const fixture = await makeFixture();
-      // This execution fixture has no candidate package. Its config-root plugin directory
-      // must contain only the live owner, not makeFixture's copied-plan bundled tree.
       fs.unlinkSync(path.join(fixture.root, "extensions"));
       const legacyStateDir = legacyRoot
         ? path.join(fixture.homeDir, ".clawdbot")
@@ -525,7 +522,6 @@ export const stateMigrations = ${JSON.stringify(runtimeIds)}.map((id) => ({
       }
       clearPluginDoctorContractRegistryCache();
       if (legacyRoot && fromInstallIndex) {
-        // Default-root relocation precedes the real Doctor's post-rename schema custody.
         const prepare = stateDatabase.prepareOpenClawStateDatabaseSchema;
         vi.spyOn(stateDatabase, "prepareOpenClawStateDatabaseSchema").mockImplementation(
           (options, mode) =>
@@ -592,7 +588,6 @@ export const stateMigrations = ${JSON.stringify(runtimeIds)}.map((id) => ({
         ).resolves.toMatchObject({
           changes: ["migrated relocated action"],
           warnings: [],
-          // Nothing is deferred or retained here, so completion is not certified.
           completedPluginIds: undefined,
         });
       } else {

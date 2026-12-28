@@ -89,7 +89,6 @@ function observeAcquisition(
       if (stage !== "state") {
         await pause?.();
       }
-      // Exercise the real filesystem's EISDIR failure.
       if (stage === "write") {
         await fs.mkdir(args[0]);
       }
@@ -134,7 +133,6 @@ it("closes an absent Gateway reservation while retaining its port claims", async
   await runQaGatewayFixture(
     async () => {
       expect(reservation?.listening).toBe(false);
-      // Inspect the reserved socket, not a replacement listener on its released port.
       await listen(competitor, instance.port);
       await instance.stopGateway();
       expect(reservation).toMatchObject({ listening: false });
@@ -206,7 +204,6 @@ it.each(["child-process", "in-process"])(
         });
         competitorClaim = competing.claim;
         const competitorPort = competitorClaim.port;
-        // Bind under the claim, then retain only the socket to model an unclaimed listener.
         await competitorClaim.release();
         competitorClaim = undefined;
         vi.spyOn(testPorts, "getDeterministicFreePortBlock").mockResolvedValueOnce(competitorPort);
@@ -221,7 +218,6 @@ it.each(["child-process", "in-process"])(
         expect(reserved.port).not.toBe(competitorPort);
         await expect(listen(exclusiveProbe, reserved.port)).rejects.toMatchObject(occupied);
         await assertClaimReleased(competitorPort, offsets);
-        // An explicitly requested port remains pinned, even when its socket is occupied.
         await expect(reserveGatewayTestListener(competitorPort)).rejects.toMatchObject(occupied);
       },
       () => vi.restoreAllMocks(),
@@ -278,7 +274,6 @@ it.each([
   const failsCleanup = stage === "rollback failure" || stage === "cleanup";
   const entered = createDeferred();
   const released = createDeferred();
-  // Failed rollback must retain a synthetic owner, not the runner's namespace.
   const lifetimeRoot = cancel
     ? await fs.mkdtemp(path.join(os.tmpdir(), "cancel-owner-"))
     : undefined;
@@ -361,7 +356,6 @@ it.each([
     released.resolve();
     await outcome;
     vi.restoreAllMocks();
-    // Close the pre-fix control's incorrectly returned instance as well.
     await acquired?.cleanup();
     await lifetime?.cleanup().catch(() => undefined);
     snapshot.restore();
@@ -396,7 +390,6 @@ it.each([
   const parent = readParentEndpoints();
   const inherited = endpoints("19702", inheritedUrl);
   await withEnvAsync(inherited, async () => {
-    // A supplied port skips reservation; this test never starts a child or listener.
     const instance = await createOpenClawTestInstance({
       name: "endpoint-isolation",
       port,

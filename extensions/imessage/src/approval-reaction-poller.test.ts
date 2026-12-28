@@ -187,13 +187,11 @@ it("propagates an authorized resolver failure and retries it on the next poll", 
   const request = createRpcRequest([buildGroupApprovalMessage()]);
   const pollParams = buildPollParams(request);
 
-  // Preserve first-answer ordering across the monitor's next-interval retry.
   await expect(poll(pollParams)).rejects.toThrow("gateway down");
   expect(resolverMocks.resolve).toHaveBeenCalledTimes(1);
   expectResolution();
   await expect(resolveTarget()).resolves.toBeTruthy();
 
-  // The later 👎 must never reach the resolver after the retried 👍 wins.
   await poll(pollParams);
   expect(resolverMocks.resolve).toHaveBeenCalledTimes(2);
   expect(resolverMocks.resolve.mock.calls[1]?.[0]).toEqual(

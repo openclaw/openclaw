@@ -9,7 +9,6 @@ import type {
 import type {
   SessionEntryCommitContext,
   SessionEntryReplacement,
-  TranscriptEvent,
 } from "./session-accessor.types.js";
 import type { SessionCreationOperation } from "./session-creation-operation.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
@@ -20,6 +19,7 @@ import type { SessionEntry } from "./types.js";
 
 export type SqliteSessionEntryReplacement = SessionEntryReplacement & {
   previousSessionKeys?: readonly string[];
+  archiveUndo?: import("./session-archive-undo.js").SessionArchiveUndoIntent;
 };
 
 export type SessionEntryReplacementCommit = {
@@ -39,9 +39,10 @@ export type SessionEntryReplacementCommit = {
   preparedTranscript?: {
     sessionKey: string;
     sessionId: string;
-    events: readonly TranscriptEvent[];
+    encodedBlocks: readonly Uint8Array[];
   };
   validationKeys: string[];
+  skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];
   checkPendingArchiveRecovery?: boolean;
   consumePendingReset?: boolean;

@@ -249,7 +249,6 @@ syncFixtureBuiltinExports();
           "custom-root": ["--root", "."],
           "custom-project": ["--project", "infra"],
         };
-        // Source-mode fixtures never request artifacts. Finite lazy selections still may.
         if (["excluded", "custom-root", "custom-project", "include-excluded"].includes(mode)) {
           fs.writeFileSync(leaf, "if(process.connected) process.disconnect();\n");
         }
@@ -351,7 +350,6 @@ try {
           : "";
         const result = await node(args, root, {
           ...testRunnerFixtureEnv(),
-          // Each nested invocation owns its selection, independently of the outer tooling shard.
           OPENCLAW_VITEST_INCLUDE_FILE: includeFile,
           OPENCLAW_E2E_USE_PREBUILT_DIST: "1",
           ...fixturePreloadEnv(preload, "node"),
@@ -360,7 +358,6 @@ try {
             : {}),
           ...(route === "built-source"
             ? {
-                // This CI runner must not reuse a local cache slot before cleanup is observed.
                 CI: "1",
                 OPENCLAW_VITEST_WORKER_CACHE: undefined,
                 CHANNEL_NODE_OPTIONS: "--max-old-space-size=8192",

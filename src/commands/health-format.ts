@@ -1,3 +1,4 @@
+import { bucketRelativeTimeMs } from "@openclaw/normalization-core";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -9,7 +10,6 @@ import { formatDurationHuman } from "../infra/format-time/format-duration.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 
 function formatHealthDiagnosticText(text: string): string {
-  // Mask complete values before splitting; terminal cleanup can join secret fragments.
   const redacted = redactToolPayloadText(text);
   return redactToolPayloadText(
     redacted
@@ -20,7 +20,6 @@ function formatHealthDiagnosticText(text: string): string {
 }
 
 export function formatHealthDiagnosticNote(text: string): string {
-  // The note renderer collapses whitespace, which can reconstruct a registered secret.
   return redactToolPayloadText(formatHealthDiagnosticText(text).replace(/[^\S\n]+/gu, " "));
 }
 
@@ -31,6 +30,22 @@ export function formatContextEngineHealthLine(summary: HealthSummary): string | 
   }
   const engines = quarantined.map((entry) => entry.engineId).join(", ");
   return `Context engine: warning (${quarantined.length} quarantined; downgraded to legacy: ${engines})`;
+}
+
+export function formatTlsRenewalHealthLine(
+  summary: Pick<HealthSummary, "tlsRenewalValidFrom">,
+): string | null {
+  if (!summary.tlsRenewalValidFrom) {
+    return null;
+  }
+  const validFrom = new Date(summary.tlsRenewalValidFrom);
+  if (!Number.isFinite(validFrom.getTime())) {
+    return null;
+  }
+  const time = validFrom.toLocaleTimeString(undefined, { timeStyle: "short" });
+  const { value, unit } = bucketRelativeTimeMs(Math.max(0, validFrom.getTime() - Date.now()));
+  const remaining = new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(value, unit);
+  return `Gateway: A renewed certificate takes effect at ${time} (${remaining}).`;
 }
 
 export function formatConfigReloadHealthLine(summary: HealthSummary): string | null {
@@ -164,7 +179,6 @@ const formatAccountProbeTiming = (summary: ChannelAccountHealthSummary): string 
 };
 
 function formatPluginDiagnostic(text: string, maxChars: number): string {
-  // Terminal cleanup can join fragments into a secret; mask both complete forms before truncating.
   const normalized = sanitizeTerminalText(redactToolPayloadText(text)).replace(
     /[\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu,
     "",
@@ -207,7 +221,6 @@ export const formatHealthChannelLines = (
         account.statusState !== "disabled" &&
         account.statusState !== "unconfigured",
     );
-    // Preserve active preferred order without letting inactive defaults mask other probes.
     const selectedSummary =
       activeSummaries.find(
         (account) =>
@@ -234,8 +247,6 @@ export const formatHealthChannelLines = (
           : configured === false
             ? "not configured"
             : null;
-    // Explicit inactive/degraded facts outrank probes; passive success waits until after them.
-    // Otherwise a live probe can be hidden behind stale "healthy", "linked", or "configured".
     const preProbeState = inactiveState
       ? inactiveState
       : healthState && healthState !== "healthy"
@@ -318,7 +329,6 @@ export const formatHealthChannelLines = (
   for (const plugin of pluginWarnings.slice(0, 20)) {
     const id = formatPluginDiagnostic(plugin.id, 120);
     const diagnostic = formatPluginDiagnostic(plugin.detail, 500);
-    // Deep status splits at the first colon, so plugin IDs must not become its state prefix.
     const label = id.includes(":") ? "Plugin" : `Plugin ${id}`;
     const detail = id.includes(":") ? `${id}: ${diagnostic}` : diagnostic;
     lines.push(`${label}: ${plugin.state} - ${detail}; run openclaw doctor`);
@@ -328,6 +338,10 @@ export const formatHealthChannelLines = (
       `Plugins: warning - ${pluginWarnings.length - 20} additional plugin warnings; run openclaw doctor`,
     );
   }
+  const renewal = formatTlsRenewalHealthLine(summary);
+  if (renewal) {
+    lines.push(renewal);
+  }
   return lines;
 };
 
@@ -335,7 +349,18 @@ export function formatDeliveryQueueHealthLine(
   summary: HealthSummary,
   now = Date.now(),
 ): string | null {
-  const failed = summary.deliveryQueues?.failed ?? [];
+  const failed = (summary.deliveryQueues?.failed ?? []).flatMap((queue) => {
+    const unresolved = queue.count - (queue.retainedCount ?? 0);
+    return unresolved > 0
+      ? [
+          {
+            queueName: queue.queueName,
+            count: unresolved,
+            oldestFailedAt: queue.retainedCount ? queue.oldestUnresolvedAt : queue.oldestFailedAt,
+          },
+        ]
+      : [];
+  });
   const ingressFailed = summary.deliveryQueues?.ingressFailed ?? [];
   const ingressPressure = summary.deliveryQueues?.ingressPressure ?? [];
   const warnings: string[] = [];
@@ -368,4 +393,13 @@ export function formatDeliveryQueueHealthLine(
     );
   }
   return warnings.length > 0 ? `Delivery queue: warning (${warnings.join("; ")})` : null;
+}
+
+export function formatDeliveryQueueHistoryLine(summary: HealthSummary): string | null {
+  const counts = (summary.deliveryQueues?.failed ?? [])
+    .filter((queue) => queue.retainedCount)
+    .map((queue) => `${queue.queueName}: ${queue.retainedCount}`);
+  return counts.length
+    ? `Delivery history: past failures (not queued for retry) — ${counts.join(", ")}`
+    : null;
 }

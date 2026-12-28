@@ -1,4 +1,3 @@
-/** Doctor-owned migration of plaintext model-catalog credentials into agent SQLite. */
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -73,7 +72,6 @@ function findProviderSecretRefProfiles(store: AuthProfileStore, cfg: OpenClawCon
     }
     const ref = resolveProviderConfigSecretInput(cfg, credential.provider).ref;
     const id = ref?.id.trim();
-    // Only this provider's declared env markers are non-secret; uppercase keys can be real.
     return ref?.source === "env" && [id, `$${id}`, `\${${id}}`].includes(credential.key.trim());
   });
 }
@@ -96,7 +94,6 @@ function collectCredentials(
     const credential = { provider, key, catalog };
     if (
       !key.trim() ||
-      // An authored SecretRef owns this provider; generated catalog copies are never fallbacks.
       (cfg && resolveProviderConfigSecretInput(cfg, provider).ref) ||
       (catalog && hasProviderSecretRef(store, provider)) ||
       isNonSecretApiKeyMarker(key) ||
@@ -183,8 +180,6 @@ async function persistCredentials(params: {
     stateDir: resolveStateDir(params.env),
     saveOptions: { filterExternalAuthProfiles: false, syncExternalCli: false },
     updater: (localStore, _owner, sharedStore) => {
-      // Confirmation can pause while another writer replaces a marker. Only remove
-      // the exact credential observed before prompting, including its references.
       removedProfiles = invalidProfiles.filter(([profileId, credential]) =>
         isDeepStrictEqual(localStore.profiles[profileId], credential),
       );
@@ -305,7 +300,6 @@ function collectAgentCatalogs(agentDir: string, warnings: string[], findings: He
   return { agentDir, localStore, providers };
 }
 
-/** Copies and verifies catalog credentials before the runtime retires plaintext catalog auth. */
 export async function maybeMigrateModelCatalogCredentials(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

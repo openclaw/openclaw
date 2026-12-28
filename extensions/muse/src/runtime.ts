@@ -17,7 +17,6 @@ export type MuseOpenSession = {
   workspace: string;
   modelId: string;
   approvalMode: "allowAll" | "promptUnmatched" | "denyUnmatched";
-  /** Reports a refused resume that was replaced by a new Muse session. */
   onResumeRefused?: (message: string) => void;
 };
 const RESUME_RETRY_KINDS: Record<string, true> = {
@@ -30,7 +29,6 @@ export type MuseRuntime = {
   host: SpawnedMspConnection;
   credentialIdentity: string;
   sessions: Map<string, Session>;
-  /** MSP usage notices are consumer-folded, not routed to turn handles. */
   usageObservers: Map<string, (params: unknown) => void>;
   dead: boolean;
   closing: boolean;
@@ -69,10 +67,6 @@ export async function openMuseSession(runtime: MuseRuntime, options: MuseOpenSes
         excludeItems: true,
       });
     } catch (error) {
-      // A server-authored refusal means Muse ran nothing, so a new root session
-      // is safe (the OpenClaw transcript keeps the conversation). Transport
-      // failures stay ambiguous, and an in-use or overloaded session may still
-      // be live elsewhere, so those fail the turn instead.
       if (!(error instanceof MspError) || RESUME_RETRY_KINDS[error.kind]) {
         throw error instanceof MspError
           ? new Error(`Muse refused to resume session (${error.kind}): ${error.message}`, {
@@ -112,6 +106,11 @@ export class MusePool {
     apiKey: string | undefined,
     readOnly: boolean,
     signal?: AbortSignal,
+    /**
+     * Separates hosts for callers that must not share one. A cancelled turn can
+     * force-close its host, which would otherwise end every session on it.
+     */
+    scope?: string,
   ): Promise<MuseLease> {
     signal?.throwIfAborted();
     if (this.disposed) {
@@ -139,7 +138,6 @@ export class MusePool {
         throw error;
       }
     }
-    // An existing managed store remains authoritative even if its contents are unusable.
     const env: NodeJS.ProcessEnv = {
       ...inherited,
       MUSE_NO_AUTO_UPDATE: "1",
@@ -153,7 +151,7 @@ export class MusePool {
     }
     signal?.throwIfAborted();
     const apiKeyIdentity = credentialFingerprint(apiKey);
-    const key = JSON.stringify([workspace, apiKeyIdentity, readOnly]);
+    const key = JSON.stringify([workspace, apiKeyIdentity, readOnly, scope]);
     const credentialIdentity = JSON.stringify([
       apiKey ? apiKeyIdentity : credentialFingerprint(env.META_API_KEY),
       credentialSource,
@@ -171,11 +169,16 @@ export class MusePool {
       })();
       entry = { credentialIdentity, pending, startup };
       this.entries.set(key, entry);
-      void pending.catch(() => {
-        if (this.entries.get(key) === entry) {
-          this.entries.delete(key);
-        }
-      });
+      // Keep closing hosts tracked until exit so disposal can still join them.
+      // An older host must never evict the replacement for its pool key.
+      void pending
+        .then((runtime) => runtime.host.exited)
+        .catch(() => {})
+        .finally(() => {
+          if (this.entries.get(key) === entry) {
+            this.entries.delete(key);
+          }
+        });
     }
     const abort = () => entry.startup.abort(signal?.reason);
     signal?.addEventListener("abort", abort, { once: true });
@@ -197,7 +200,7 @@ export class MusePool {
       if (this.entries.get(key) === entry) {
         this.entries.delete(key);
       }
-      return this.acquire(workspace, apiKey, readOnly, signal);
+      return this.acquire(workspace, apiKey, readOnly, signal, scope);
     }
     clearTimeout(runtime.timer);
     runtime.users++;
@@ -207,9 +210,6 @@ export class MusePool {
         runtime.users--;
         if (runtime.users === 0 && !runtime.closing) {
           runtime.timer = setTimeout(() => {
-            if (this.entries.get(key) === entry) {
-              this.entries.delete(key);
-            }
             void runtime.close();
           }, 300_000);
           runtime.timer.unref();
@@ -251,8 +251,6 @@ export class MusePool {
     try {
       const host = await handshake.initialize({
         clientInfo: { name: "openclaw", version: musePackage.version },
-        // OpenClaw never presents or answers userInput/request, and MSP treats an
-        // absent flag as capable, so a Muse question would block the turn until timeout.
         capabilities: { userInputDialogs: false },
       });
       signal.throwIfAborted();

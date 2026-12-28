@@ -12,8 +12,6 @@ type DraftBranches = Omit<WorktreesBranchesResult, "repositoryStatus"> & {
 
 export type DraftRepositoryState =
   | { kind: "idle" }
-  // Selected GitHub projects offer isolation before checkout exists. Local first
-  // turns prepare after admission; remote placement clones on its selected runner.
   | { kind: "pending-clone"; cloneUrl: string }
   | { kind: "pending-project"; projectId: string }
   | { kind: "checking"; repoRoot: string }
@@ -48,7 +46,6 @@ export function cloudMachinesForOs(profile: DraftCloudProfile, os: string): Work
   return (profile.machines ?? []).filter((machine) => !machine.os || machine.os === os);
 }
 
-/** Preserve configured defaults; prefer smaller reported hardware only when unambiguous. */
 export function defaultCloudMachine(
   profile: DraftCloudProfile,
   os = defaultCloudOs(profile),
@@ -56,8 +53,6 @@ export function defaultCloudMachine(
   const machines = cloudMachinesForOs(profile, os);
   return (
     machines.find((machine) => machine.default) ??
-    // Class names do not rank capacity across providers or operating systems.
-    // Unknown dimensions or CPU/RAM tradeoffs retain the provider's catalog order.
     machines.find((machine) =>
       machines.every(
         (other) =>

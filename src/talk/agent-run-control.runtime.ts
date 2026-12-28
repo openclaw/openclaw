@@ -4,8 +4,8 @@ import {
   getControllerEmbeddedAttachment,
 } from "../agents/embedded-agent-runner/run-state.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../agents/embedded-agent-runner/runs.js";
+import { abortControlledSubagents } from "../agents/subagents/cancel-descendants.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { abortControlledSubagents } from "../gateway/server-methods/chat-abort-descendants.js";
 import { getDiagnosticSessionActivitySnapshot } from "../logging/diagnostic-run-activity.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../sessions/session-controller.barriers.js";
 import type {
@@ -25,7 +25,6 @@ import {
 import { steerSessionControllerOperation } from "../sessions/session-controller.steer.js";
 import { captureSessionControllerStop, stopSession } from "../sessions/session-controller.stop.js";
 
-/** Signal-owned sources stay exact; external callers retain native run-ID selection. */
 function resolveSourceRunOwner(runId: string, signal: AbortSignal) {
   if (signal.aborted) {
     return undefined;
@@ -58,10 +57,6 @@ function resolveSourceRunOwner(runId: string, signal: AbortSignal) {
   return owner ? { ...owner, operation } : undefined;
 }
 
-/**
- * Key-only Talk cancel: Stop source `talk` aborts the session's current turn and
- * that turn's subagents, and keeps the session's waiting inputs.
- */
 async function stopRealtimeVoiceSessionRun(params: {
   sessionKey: string;
   sessionId: string;
@@ -72,7 +67,6 @@ async function stopRealtimeVoiceSessionRun(params: {
     return false;
   }
   const entry = getSessionControllerEntryForOperation(operation);
-  // Capture this exact turn and its claimed inputs before Stop can yield.
   const capture = captureSessionControllerStop({
     inputs: entry.mailbox?.entries.filter((input) => input.claim?.operation === operation),
     operations: [operation],
@@ -97,6 +91,7 @@ async function stopRealtimeVoiceSessionRun(params: {
         sessionKey: params.sessionKey,
         agentId: operation.agentId,
         requesterTurnRunId: turnRunId,
+        stopSource: "talk",
         beforeKill: applyParentStop,
         assertCurrent: params.assertCurrent,
       });
@@ -120,7 +115,6 @@ export const realtimeVoiceControlRuntime = {
       operation,
       text,
       options,
-      // A spoken steer reports an unconfirmed receipt instead of cancelling the turn.
       abortOnUnconfirmedTranscript: false,
     }),
   resolveSourceRunOwner,

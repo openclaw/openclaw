@@ -1,5 +1,3 @@
-// Managed image attachment tests cover storage, HTTP serving, cleanup, and
-// operator authorization for generated image artifacts attached to gateway replies.
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -21,11 +19,13 @@ import {
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { createNoisyPngBuffer, createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { mergeAttemptToolMediaPayloads } from "../agents/embedded-agent-runner/run/tool-media-payloads.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { completeSessionDelivery } from "../infra/session-delivery-queue-storage.js";
 import { enqueueUnclaimedSessionDeliveryFixture as enqueueSessionDelivery } from "../infra/session-delivery-queue.test-helpers.js";
 import { readImageProbeFromHeader, resizeToJpeg } from "../media/image-ops.js";
+import * as localMedia from "../media/local-media-access.js";
 import {
   disposeStoreRemoteFixtures,
   withStoreRemoteFixture,
@@ -90,7 +90,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 let storeSaveSpy: MockInstance<typeof import("../media/fetch.js").saveRemoteMedia> | undefined;
 
 beforeAll(async () => {
-  // Spy after graph evaluation: importOriginal(fetch) can pull store into its mock cycle.
   const mediaFetch = await import("../media/fetch.js");
   const saveRemoteMedia = mediaFetch.saveRemoteMedia;
   storeSaveSpy = vi
@@ -416,6 +415,36 @@ describe("createManagedOutgoingImageBlocks", () => {
     });
   }
 
+  it("keeps explicit images and drops only their identical automatic inspection copies", async () => {
+    const root = path.join(stateDir, "workspace");
+    const names = ["card.png", "second-explicit.png", "inspection.png", "other.png"] as const;
+    const explicit = names.slice(0, 2).map((name) => path.join(root, name));
+    const inspections = names.slice(2).map((name) => path.join(root, name));
+    for (const name of names) {
+      await writeSource(
+        path.join(root, name),
+        createSolidPngBuffer(2, 2, { r: name === "other.png" ? 1 : 2, g: 3, b: 4 }),
+      );
+    }
+    const reply = mergeAttemptToolMediaPayloads({
+      payloads: [{ mediaUrls: explicit }],
+      toolMediaUrls: inspections,
+      inspectedImageUrls: inspections,
+    })?.[0];
+    expect.assert(reply);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: prepareOutgoingMediaFromReplyPayload(reply),
+    });
+    expect(blocks.map((block) => block.alt)).toEqual([
+      "card.png",
+      "second-explicit.png",
+      "other.png",
+    ]);
+  });
+
   it("prepares deduplicated media with metadata and per-item trust aligned by URL", () => {
     expect(
       prepareOutgoingMediaFromReplyPayload({
@@ -628,7 +657,6 @@ describe("createManagedOutgoingImageBlocks", () => {
       maxSide: 200,
       quality: 80,
     });
-    // EXIF IFD0 contains one SHORT orientation tag; pixel axes remain 200×120.
     const exif = Buffer.from(
       "ffe1002245786966000049492a0008000000010012010300010000000100000000000000",
       "hex",
@@ -720,6 +748,182 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
     const originalsDir = path.join(stateDir, "media", MANAGED_OUTGOING_ORIGINALS_SUBDIR);
     await expectPathMissing(originalsDir);
+  });
+
+  it.each([
+    ["cached.patch", Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]), false],
+    ["tail.patch", Buffer.concat([Buffer.from("+".repeat(17_000)), Buffer.from([0xff])]), false],
+    ["split.patch", Buffer.from(`${"a".repeat(16_383)}\u00e9\n`), true],
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+  ] as const)(
+    "publishes %s with a text/x-diff hint only for complete UTF-8 text",
+    async (name, body, ok) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, name), body);
+      const blocks = await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, name), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        continueOnPrepareError: true,
+      });
+
+      expect(blocks).toMatchObject([
+        ok
+          ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+          : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+      ]);
+      expect(await listManagedImageRecordEntries({ stateDir })).toHaveLength(ok ? 1 : 0);
+    },
+  );
+
+  it.each([
+    [
+      "fix.diff",
+      "review.patch",
+      "diff --git a/a.ts b/a.ts\n-old\n+new\n",
+      "review.patch",
+      "text/x-diff",
+    ],
+    ["doc.pdf", "doc.patch", "%PDF-1.4\n% test\n", "doc.pdf", undefined],
+  ] as const)(
+    "names %s sent as %s by its confirmed type",
+    async (source, filename, body, title, mimeType) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, source), Buffer.from(body));
+      await createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, source), filename, mimeType, trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+      });
+
+      const entries = await listManagedImageRecordEntries({ stateDir });
+      expect(entries.map((entry) => entry.record.original.filename)).toEqual([title]);
+    },
+  );
+
+  it.each([
+    ["fix.patch", Buffer.from("diff --git a/a.ts b/a.ts\n-old\n+new\n"), true],
+    ["blob.patch", Buffer.from([0x9f, 0x10, 0x80, 0xfe]), false],
+  ] as const)("confirms %s without a MIME hint from its saved bytes", async (name, body, ok) => {
+    const dir = path.join(stateDir, "media", "outbound");
+    await writeSource(path.join(dir, name), body);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [{ url: path.join(dir, name), trustedLocal: true }],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      ok
+        ? { type: "attachment", attachment: { kind: "document", mimeType: "text/x-diff" } }
+        : { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it.each(["abort", "revoke"] as const)(
+    "stops the patch read and publishes nothing on %s during preparation",
+    async (mode) => {
+      const dir = path.join(stateDir, "workspace");
+      await writeSource(path.join(dir, "fix.patch"), Buffer.from("diff --git a/a.ts b/a.ts\n"));
+      const controller = new AbortController();
+      const revocation = new Error("requester access revoked");
+      let revoked = false;
+      const read = localMedia.readLocalMediaFile;
+      let snapshotRead: ReturnType<typeof read> | undefined;
+      using reader = vi.spyOn(localMedia, "readLocalMediaFile");
+      if (mode === "abort") {
+        controller.abort();
+      } else {
+        const originalsSuffix = path.join(path.sep, MANAGED_OUTGOING_ORIGINALS_SUBDIR);
+        reader.mockImplementation(async (...args) => {
+          const [filePath] = args;
+          if (!path.dirname(filePath).endsWith(originalsSuffix)) {
+            return read(...args);
+          }
+          expect((await fs.stat(filePath)).isFile()).toBe(true);
+          expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+          revoked = true;
+          snapshotRead = read(...args);
+          return snapshotRead;
+        });
+      }
+      const assertCurrent = () => {
+        if (revoked) {
+          throw revocation;
+        }
+      };
+
+      const publication = createManagedOutgoingImageBlocksActual({
+        sessionKey: "agent:main:main",
+        items: [{ url: path.join(dir, "fix.patch"), mimeType: "text/x-diff", trustedLocal: true }],
+        stateDir,
+        localRoots: [dir],
+        assertCurrent,
+        abortSignal: controller.signal,
+      });
+      if (mode === "revoke") {
+        await expect(publication).rejects.toBe(revocation);
+        await expect(snapshotRead).rejects.toBe(revocation);
+      } else {
+        await expect(publication).rejects.toThrow();
+      }
+      expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+    },
+  );
+
+  it("refuses binary bytes sent with an explicit .patch filename", async () => {
+    const dir = path.join(stateDir, "workspace");
+    await writeSource(path.join(dir, "blob.patch"), Buffer.from([0x9f, 0x10, 0x80, 0xfe]));
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      items: [
+        {
+          url: path.join(dir, "blob.patch"),
+          filename: "review.patch",
+          mimeType: "text/x-diff",
+          trustedLocal: true,
+        },
+      ],
+      stateDir,
+      localRoots: [dir],
+      continueOnPrepareError: true,
+    });
+
+    expect(blocks).toMatchObject([
+      { type: "attachment_error", attachment: { code: "unsupported-format" } },
+    ]);
+  });
+
+  it("refuses a remote text/x-diff header on non-text bytes", async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader("content-type", "text/x-diff");
+      res.end(Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]));
+    });
+    const origin = await listenLoopback(upstream);
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
+        const sourceUrl = `${origin}/fix.patch`;
+        const blocks = await withStoreRemoteFixture({ url: sourceUrl }, () =>
+          createManagedOutgoingImageBlocksActual({
+            sessionKey: "agent:main:main",
+            items: [{ url: sourceUrl, trustedLocal: false }],
+            stateDir,
+            continueOnPrepareError: true,
+          }),
+        );
+        expect(blocks).toMatchObject([
+          { type: "attachment_error", attachment: { code: "unsupported-format" } },
+        ]);
+        expect(await listManagedImageRecordEntries({ stateDir })).toEqual([]);
+      });
+    } finally {
+      await closeHttpServer(upstream);
+    }
   });
 
   it("does not serve legacy SVG records over GET", async () => {
@@ -1250,4 +1454,3 @@ describe("cleanupManagedOutgoingImageRecords", () => {
     expect(readSessionMessagesMock).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

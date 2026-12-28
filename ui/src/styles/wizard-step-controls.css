@@ -1,3 +1,5 @@
+@import "./wizard-sign-in.css";
+
 .wizard-step__form {
   display: grid;
   gap: 12px;
@@ -108,10 +110,4 @@
   color: var(--accent);
   border-radius: 50%;
   animation: btn-spinner-spin 800ms linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .wizard-step__spinner {
-    animation: none;
-  }
 }

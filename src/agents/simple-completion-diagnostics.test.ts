@@ -16,6 +16,7 @@ import {
   startDiagnosticStabilityRecorder,
   stopDiagnosticStabilityRecorder,
 } from "../logging/diagnostic-stability.js";
+import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createUsageFixture } from "./test-helpers/usage-fixtures.js";
@@ -70,7 +71,6 @@ it("does not serialize prompts for the default activity and stability listeners"
   completeSimple.mockResolvedValue(assistant);
   using stringify = vi.spyOn(JSON, "stringify");
 
-  // A previous non-isolated test may have installed plugin callbacks from a narrow mock.
   const unrelatedHost = createAiTransportHost({
     plugin: {
       ...createAiTransportHost().plugin,
@@ -99,11 +99,29 @@ it.each(["success", "returned-error", "throw"] as const)(
           : { ...assistant, stopReason: "error", errorMessage: error.message },
       );
     }
-    const pending = complete();
+    const pending = runWithAiTransportHost(createAiTransportHost(), () =>
+      runHostPreparedIsolatedCompletion({
+        agentId: "main",
+        agentDir: ".",
+        workspaceDir: ".",
+        config: {},
+        provider: model.provider,
+        modelId: model.id,
+        authorization: {
+          owner: "host",
+          model,
+          auth: { apiKey: "synthetic", source: "test", mode: "api-key" },
+        },
+        purpose: "session-activity-summary",
+        systemPrompt: "Summarize",
+        prompt: "Synthetic conversation",
+        timeoutMs: 20_000,
+      }),
+    );
     if (outcome === "throw") {
       await expect(pending).rejects.toBe(error);
     } else {
-      await expect(pending).resolves.toMatchObject({ role: "assistant" });
+      await expect(pending).resolves.toMatchObject({ assistant: { role: "assistant" } });
     }
     await waitForDiagnosticEventsDrained();
     const calls = events.filter(
@@ -118,7 +136,11 @@ it.each(["success", "returned-error", "throw"] as const)(
     ]);
     expect(calls).toMatchObject([
       { provider: "test", model: "test-model", observationUnit: "request" },
-      { callId: calls[0]?.callId, durationMs: expect.any(Number) },
+      {
+        callId: calls[0]?.callId,
+        durationMs: expect.any(Number),
+        purpose: "session-activity-summary",
+      },
     ]);
     expect(events.filter((event) => event.type === "model.usage")).toEqual([]);
     expect(activityByRunId.size).toBe(0);

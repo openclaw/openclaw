@@ -37,6 +37,7 @@ export function createTalkHandlerCaller(talkHandlers: GatewayRequestHandlers) {
     const admission =
       method === "talk.client.create" ||
       method === "talk.session.create" ||
+      method === "talk.dictation.recovery" ||
       method === "talk.client.toolCall"
         ? await resolveSessionMutationAuthorizationAsync({
             client: client as GatewayClient,
@@ -88,7 +89,6 @@ export function createTalkHandlerCaller(talkHandlers: GatewayRequestHandlers) {
         isWebchatConnect: () => false,
         respond,
         context: context as never,
-        // Row creation is mocked here; talk-target.test covers the real post-ensure fence.
         ...(admission?.authorization
           ? {
               sessionMutationAuthorization: {

@@ -276,7 +276,7 @@ describe("Gateway state ownership", () => {
       ).toThrow(
         observation === "persistent malformed publication"
           ? "could not be verified"
-          : "offline maintenance",
+          : "schema lock",
       );
       expect(now).toBe(25);
       expect(open).not.toHaveBeenCalled();
@@ -407,7 +407,6 @@ describe("Gateway state ownership", () => {
       const replace = async () => {
         fs.writeFileSync(replacedPath, "replacement");
         if (kind === "owner") {
-          // The verification worker records physical loss; host guards consume its publication.
           await expect(retainedAccess.prepareAccess()).rejects.toThrow(
             /lock (?:was )?removed(?:\/| or )replaced; restart the Gateway/u,
           );
@@ -481,7 +480,9 @@ describe("Gateway state ownership", () => {
       );
       expect(child.status).toBe(0);
       expect(JSON.parse(child.stdout)).toEqual({
-        refused: expect.stringContaining("offline maintenance"),
+        refused: expect.stringContaining(
+          `schema lock held by sqlite-maintenance process ${process.pid}`,
+        ),
       });
       expect(readRecord(schema.path)).toMatchObject({
         role: "sqlite-maintenance",
@@ -657,7 +658,6 @@ describe("Gateway state ownership", () => {
     async (kind) => {
       const pathname = markerPath(databasePath);
       const record = {
-        // A foreign PID can collide with ours without lending local authority.
         ...ownerPayload(root),
         processNamespace:
           kind === "missing"
@@ -693,7 +693,6 @@ describe("Gateway state ownership", () => {
           expect(() => acquireGatewayStateOwner({ databasePath })).toThrow(
             GatewayLockNamespaceError,
           );
-          // Lease readers fall back to their snapshot path instead of failing.
           expect(() =>
             readGatewayOwnerLease({ env: { OPENCLAW_STATE_DIR: root }, current: true }),
           ).not.toThrow();

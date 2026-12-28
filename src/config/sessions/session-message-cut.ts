@@ -71,7 +71,6 @@ export async function mutateSessionHistoryInWorker(
     }
     assertCurrent();
     try {
-      // Reconcile the initial generation only; caller grants still own authority.
       selection.initialize({ entry: preparedEntry, membership: new Set<string>() });
     } catch {
       return { status: "conflict" };
@@ -100,8 +99,6 @@ export async function mutateSessionHistoryInWorker(
   const mode = intent.mode;
   if (mode !== "fork") {
     if (preparedEntry.worktree) {
-      // The precheck reads the same indexed projection the commit uses, in the
-      // database's own worker; a vanished store simply defers to that commit.
       const refused = await withSessionEntryWorker(
         database,
         undefined,
@@ -152,7 +149,6 @@ export async function mutateSessionHistoryInWorker(
     const entries = [{ sessionKey: intent.sourceKey, entry: preparedEntry }];
     const captured =
       intent.mode === "fork" ? undefined : captureNativeSessionWorkerDeletion(entries);
-    // Released opaque SDK hooks retain their synchronous transaction visibility.
     if (intent.mode !== "fork" && hasPreparedNativeSessionDeletion() && !captured) {
       return native(preparedIntent, assertHeld);
     }

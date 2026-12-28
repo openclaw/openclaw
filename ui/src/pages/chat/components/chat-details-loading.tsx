@@ -5,7 +5,6 @@ export function ChatDetailsLoading() {
   return <PanelLoadingSkeleton variant="file-list" label={t("common.loading")} compact />;
 }
 
-/** Shared compact geometry while code and then the first session facts load. */
 export function ChatDetailsDesktopLoading() {
   return (
     <div

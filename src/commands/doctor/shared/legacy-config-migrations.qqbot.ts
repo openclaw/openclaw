@@ -1,4 +1,3 @@
-// One-time QQBot migrations for the Tencent 2.0 external plugin boundary.
 import {
   normalizeUniqueStringEntries,
   uniqueStrings,
@@ -8,6 +7,7 @@ import {
   type LegacyConfigMigrationSpec,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
 import {
   listQQBotConfigEntries,
   migrateClientSecretFile,
@@ -15,7 +15,7 @@ import {
   shouldCreateEnvironmentOnlyQQBotConfig,
 } from "./legacy-config-migrations.qqbot-account.js";
 
-const APPROVALS_DISABLED_SENTINEL = "openclaw:approval-disabled";
+export const APPROVALS_DISABLED_SENTINEL = "openclaw:approval-disabled";
 
 type QQBotConfigMigrationParams = ReturnType<typeof listQQBotConfigEntries>[number] & {
   changes: string[];
@@ -53,21 +53,26 @@ function normalizeIds(value: unknown): string[] {
   );
 }
 
-function normalizeLegacyAllowFrom(value: unknown): string[] {
+export function normalizeLegacyAllowFrom(value: unknown): string[] {
   return uniqueStrings(
     normalizeIds(value).map((id) => {
       const unprefixed = id.replace(/^qqbot:/i, "");
       if (unprefixed === "*" || unprefixed === APPROVALS_DISABLED_SENTINEL) {
         return unprefixed;
       }
-      // The bundled plugin compared QQ OpenIDs case-insensitively, while Tencent
-      // 2.0 expects its canonical uppercase form for runtime allowlist checks.
       return unprefixed.toUpperCase();
     }),
   );
 }
 
-function resolveLegacyQQBotCommandsAllowFrom(raw: Record<string, unknown>): string[] | undefined {
+function isUnusableAllowFrom(value: unknown): boolean {
+  const isEmptyList = Array.isArray(value) && value.length === 0;
+  return value != null && !isEmptyList && normalizeIds(value).length === 0;
+}
+
+export function resolveLegacyQQBotCommandsAllowFrom(
+  raw: Record<string, unknown>,
+): string[] | undefined {
   const commands = getRecord(raw.commands);
   const allowFrom = getRecord(commands?.allowFrom);
   if (!allowFrom) {
@@ -104,6 +109,15 @@ function migrateExecApprovals(
   const dmPolicy = Object.hasOwn(params.entry, "dmPolicy")
     ? params.entry.dmPolicy
     : params.inheritedEntry?.dmPolicy;
+  if (dmPolicy !== "open" && isUnusableAllowFrom(allowFromValue)) {
+    params.entry.dmPolicy = dmPolicy ?? "allowlist";
+    params.entry.allowFrom = [APPROVALS_DISABLED_SENTINEL];
+    delete params.entry.execApprovals;
+    params.changes.push(
+      `${dmPolicy === "pairing" ? "Limited direct messages to paired users" : "Closed direct messages"} and locked native approvals for ${params.path} because ${params.path}.allowFrom is not a usable list. To allow someone, set it to a list of their QQ OpenIDs${dmPolicy === "disabled" ? ' and dmPolicy to "allowlist"' : ""}; anyone listed can also approve actions and run admin commands.`,
+    );
+    return;
+  }
   const existingAllowFrom = normalizeLegacyAllowFrom(allowFromValue);
   const explicitApprovers = normalizeLegacyAllowFrom(legacy?.approvers);
   const allowFromWasOpen = existingAllowFrom.length === 0 || existingAllowFrom.includes("*");
@@ -180,8 +194,6 @@ function migrateExecApprovals(
       reason = "approval access was intersected with the existing chat allowlist";
     }
   } else if (existingAllowFrom.length > 0 && !existingAllowFrom.includes("*")) {
-    // A configured execApprovals object fell back directly to channel allowFrom;
-    // commands.allowFrom applied only to the unconfigured same-chat path above.
     nextAllowFrom = existingAllowFrom;
     reason = "the existing restrictive chat allowlist remains the approval allowlist";
   } else {
@@ -189,8 +201,6 @@ function migrateExecApprovals(
     reason =
       "the previous same-chat or wildcard policy has no safe Tencent 2.0 representation, so native approval actions were locked";
   }
-  // Tencent uses allowFrom for both chat and approval actions. Keep an already
-  // open DM surface open when approval-only policy must become restrictive.
   if (preserveOpenDm && !nextAllowFrom.includes("*")) {
     params.entry.dmPolicy = "open";
   }
@@ -235,8 +245,6 @@ function migrateStreamingTransport(params: QQBotConfigMigrationParams): void {
   delete streaming.nativeTransport;
   delete streaming.c2cStreamApi;
   if (transport !== undefined) {
-    // The bundled runtime evaluated nativeTransport independently of mode, so
-    // true still streamed with mode=off. Preserve the effective wire behavior.
     streaming.mode = transport ? "partial" : "off";
   }
   params.changes.push(
@@ -244,32 +252,27 @@ function migrateStreamingTransport(params: QQBotConfigMigrationParams): void {
   );
 }
 
-function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
+function isUnusableToolPolicy(value: unknown): boolean {
+  return value !== null && !ToolPolicySchema.safeParse(value).success;
+}
+
+function mapTencentToolPolicy(value: unknown): "full" | "none" {
+  if (isUnusableToolPolicy(value)) {
+    return "none";
+  }
   const policy = getRecord(value);
   const allow = Array.isArray(policy?.allow) ? policy.allow.map(String) : undefined;
   const deny = Array.isArray(policy?.deny) ? policy.deny.map(String) : undefined;
   const allowsAll = !allow || allow.length === 0 || allow.includes("*");
   if (allowsAll && (!deny || deny.length === 0)) {
-    // The old runtime expands alsoAllow without an explicit allowlist to an
-    // implicit wildcard, so this group layer did not restrict the tool set.
     return "full";
-  }
-  if (deny?.length === 1 && deny[0] === "*") {
-    return "none";
-  }
-  if (
-    allowsAll &&
-    deny?.length === 3 &&
-    ["exec", "read", "write"].every((tool) => deny.includes(tool))
-  ) {
-    return "restricted";
   }
   return "none";
 }
 
 function mostRestrictiveTencentToolPolicy(
   first: unknown,
-  second: "full" | "restricted" | "none",
+  second: "full" | "none",
 ): "full" | "restricted" | "none" {
   const rank = { none: 0, restricted: 1, full: 2 } as const;
   const normalizedFirst =
@@ -277,11 +280,42 @@ function mostRestrictiveTencentToolPolicy(
   return rank[normalizedFirst] <= rank[second] ? normalizedFirst : second;
 }
 
+function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: object): void {
+  let hasRules = false;
+  const groups = Object.entries(rootGroups).map(([groupId, value]) => {
+    const group = getRecord(value) ?? {};
+    const rules = Object.entries(group).filter(
+      ([key, rule]) =>
+        key === "tools" ||
+        (key === "toolsBySender" &&
+          Object.values(getRecord(rule) ?? [rule]).some((p) => mapTencentToolPolicy(p) === "none")),
+    );
+    hasRules ||= rules.length > 0 || Object.hasOwn(group, "toolsBySender");
+    const off = group.toolPolicy === "none";
+    return [groupId, off ? { tools: { deny: ["*"] } } : Object.fromEntries(rules)] as const;
+  });
+  if (hasRules) {
+    const usable = params.entry.groups == null || getRecord(params.entry.groups) !== null;
+    params.entry.groups = usable ? Object.fromEntries(groups) : params.entry.groups;
+    params.changes.push(
+      usable
+        ? `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`
+        : `${params.path}.groups isn't a list of groups, so the tool rules from channels.qqbot.groups weren't copied. To limit tools for this account, set toolPolicy for each group there.`,
+    );
+  }
+}
+
 function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   const groups = getRecord(params.entry.groups);
   if (!groups) {
     return;
   }
+  const defaults = getRecord(groups["*"]);
+  const turnsDefaultOff =
+    defaults !== null &&
+    defaults.toolPolicy !== "none" &&
+    (Object.hasOwn(defaults, "toolsBySender") || mapTencentToolPolicy(defaults.tools) === "none");
+  const migratedGroups: Array<{ groupId: string; notice?: string }> = [];
   for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
     if (!group || (!Object.hasOwn(group, "tools") && !Object.hasOwn(group, "toolsBySender"))) {
@@ -291,6 +325,18 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
     const migratedPolicy = Object.hasOwn(group, "toolsBySender")
       ? "none"
       : mapTencentToolPolicy(group.tools);
+    const deny = getRecord(group.tools)?.deny;
+    let notice: string | undefined;
+    if (
+      migratedPolicy === "none" &&
+      group.toolPolicy !== "none" &&
+      !(Array.isArray(deny) && deny.includes("*"))
+    ) {
+      const reason = isUnusableToolPolicy(group.tools)
+        ? `${groupPath}.tools isn't a usable tool policy`
+        : "Tencent QQBot 2.0 can't block single tools or senders";
+      notice = `Tools are now off for messages in ${groupPath}, because ${reason}. toolPolicy "full" allows all tools.`;
+    }
     group.toolPolicy =
       group.toolPolicy === undefined
         ? migratedPolicy
@@ -303,6 +349,36 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
       delete group.toolsBySender;
       params.changes.push(
         `Removed ${groupPath}.toolsBySender; Tencent QQBot 2.0 cannot represent sender-specific tool policy, so the group policy was not broadened.`,
+      );
+    }
+    if (group.toolPolicy === "none" || (turnsDefaultOff && group.toolPolicy === "full")) {
+      migratedGroups.push({ groupId, notice });
+    }
+  }
+  for (const { groupId, notice } of migratedGroups) {
+    const policy = getRecord(groups[groupId])?.toolPolicy;
+    const state = policy === "full" ? "on" : "off";
+    const lowercaseId = groupId.toLowerCase();
+    const lowercasePath = `${params.path}.groups.${lowercaseId}`;
+    const lowercaseGroup = getRecord(groups[lowercaseId]);
+    if (
+      !Object.hasOwn(groups, lowercaseId) ||
+      (policy === "none" && lowercaseGroup && lowercaseGroup.toolPolicy == null)
+    ) {
+      groups[lowercaseId] = { ...lowercaseGroup, toolPolicy: policy };
+      params.changes.push(
+        `Added ${lowercasePath}.toolPolicy=${String(policy)} to keep all tools ${state} for ${params.path}.groups.${groupId}, because Tencent QQBot 2.0 looks up group tools by the lowercase ID. To change the tools later, change both entries.`,
+      );
+    } else if (lowercaseGroup?.toolPolicy !== policy) {
+      params.changes.push(
+        `${lowercasePath} already exists and decides which tools ${params.path}.groups.${groupId} can use. To turn them ${state}, change that entry to include toolPolicy "${String(policy)}".`,
+      );
+      continue;
+    }
+    if (policy === "none") {
+      params.changes.push(
+        ...(notice ? [notice] : []),
+        `Automations created in a group that uses ${params.path}.groups.${groupId} fail while its tools are off, even ones that only send text. To keep them, recreate them in another chat, or allow all tools for that group only: set toolPolicy "full" under its own ID, and under the lowercase ID too if it has uppercase letters.`,
       );
     }
   }
@@ -330,8 +406,6 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
       params.entry.groupPolicy !== undefined &&
       params.entry.groupPolicy !== "disabled"
     ) {
-      // accounts.default inherits the root groups map but can override the
-      // root groupPolicy. Carry the fail-closed lock into that override.
       params.entry.groupPolicy = "disabled";
       params.changes.push(
         `Set ${params.path}.groupPolicy=disabled because this default account overrides the root lock while inheriting a safety/strict group command policy that Tencent QQBot 2.0 cannot represent.`,
@@ -357,8 +431,6 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
   if (!requiresLock) {
     return;
   }
-  // Tencent has no per-group command restriction. Disable this account's group
-  // surface so a former safety/strict policy cannot silently become all-access.
   params.entry.groupPolicy = "disabled";
   params.changes.push(
     `Set ${params.path}.groupPolicy=disabled because Tencent QQBot 2.0 cannot represent a previous safety/strict group command policy. Review the account before re-enabling group access.`,
@@ -479,6 +551,8 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
       if (!qqbot) {
         return;
       }
+      const rootGroups = structuredClone(getRecord(qqbot.groups)) ?? {};
+      const singleAccount = Object.keys(getRecord(qqbot.accounts) ?? {}).length === 1;
       migrateDefaultAccount(qqbot, changes);
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
@@ -486,8 +560,12 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateExecApprovals({ changes, commandsAllowFrom, ...item });
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
-        migrateGroupTools({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
+        const own = getRecord(item.entry.groups);
+        if (item.aliasSuffix && (!own || (singleAccount && Object.keys(own).length === 0))) {
+          copyRootGroupTools({ changes, ...item }, rootGroups);
+        }
+        migrateGroupTools({ changes, ...item });
       }
     },
   },

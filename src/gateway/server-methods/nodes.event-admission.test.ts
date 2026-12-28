@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createMemorySessionActorOwner } from "../../config/sessions/session-actor-memory.js";
 import {
   getSessionActorStorageBinding,
@@ -16,7 +17,6 @@ import { buildNodeEventContext, runtimeMocks } from "../server-node-events.test-
 import { nodeEventHandlers } from "./nodes.event.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 
-// The handler fixture installs broad module mocks; keep it out of the MCP authority suite.
 afterEach(() => vi.restoreAllMocks());
 
 it.each(
@@ -83,7 +83,7 @@ it.each([
   {
     message: "read this",
     attachments: [
-      { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" },
+      { type: "file", mimeType: "application/pdf", fileName: "a.pdf", content: "%%%%" },
     ],
     reason: "invalid_attachments",
     handled: false,
@@ -163,12 +163,9 @@ it("admits an incognito share before the agent finishes and retains its actor cu
     omission: "none",
   });
   runtimeMocks.upsertSessionEntryCore.mockImplementation(async (_scope, patch) => patch);
-  const work = createDeferred();
-  const dispatched = createDeferred();
+  const dispatchedGate = createEnteredGate();
   runtimeMocks.agentCommandFromGatewayIngress.mockReset().mockImplementation(async () => {
-    dispatched.resolve();
-    await work.promise;
-    // Resume after the admission response, through the binding inherited by accepted work.
+    await dispatchedGate.hold();
     const retained = getSessionActorStorageBinding({ sessionKey });
     assert(retained);
     const result = await retained.actor.storage.mutate(
@@ -199,7 +196,7 @@ it("admits an incognito share before the agent finishes and retains its actor cu
     finished = true;
   });
   try {
-    await dispatched.promise;
+    await dispatchedGate.entered;
     await nextEventLoopTurn();
     expect(respond).toHaveBeenCalledExactlyOnceWith(
       true,
@@ -213,7 +210,7 @@ it("admits an incognito share before the agent finishes and retains its actor cu
     );
     expect(finished).toBe(false);
   } finally {
-    work.resolve();
+    dispatchedGate.release();
     await done;
     expect(
       actor.storage.readCurrent({ type: "session.entry.read", input: { sessionKey } }, authority),

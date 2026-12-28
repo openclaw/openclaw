@@ -15,6 +15,7 @@ import {
   startNodeProcess,
   stopChild,
   waitForNode,
+  type CapturedChild,
 } from "./gateway-node-mcp.test-support.js";
 const OPENAI_API_KEY = process.env.OPENAI_API_KEY?.trim() ?? "";
 const LIVE_ENABLED = process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(OPENAI_API_KEY);
@@ -76,7 +77,7 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
   it(
     "calls one Gateway MCP tool and one node MCP tool in a real agent turn",
     { timeout: LIVE_TEST_TIMEOUT_MS },
-    async () => {
+    async ({ signal }) => {
       const repoRoot = process.cwd();
       const taskRoot = tempDirs.make("openclaw-gateway-node-mcp-live-");
       const gatewayParent = path.join(taskRoot, "gateway");
@@ -92,7 +93,7 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
       );
       const gatewayOwner = createQaGatewayChild();
       let gateway: QaGatewayChild | undefined;
-      let node: ReturnType<typeof startNodeProcess> | undefined;
+      let node: CapturedChild | undefined;
       let proofError: unknown;
       const cleanupErrors: unknown[] = [];
       try {
@@ -153,8 +154,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
                   ...cfg.agents?.defaults,
                   timeoutSeconds: Math.ceil(REQUEST_TIMEOUT_MS / 1_000),
                   mediaModels: undefined,
-                  // Authored QA transport params select the built-in runtime.
-                  // Keep the official route unmodified to prove the default Codex harness.
                   models: { [MODEL_REF]: {} },
                 },
                 entries: {
@@ -199,10 +198,10 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
           },
         });
         expect(nodeEnv).not.toHaveProperty("OPENAI_API_KEY");
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         const nodeId = await approvePairing(gateway, "device");
         await stopChild(node);
-        node = startNodeProcess(gatewayPort, nodeEnv);
+        node = await startNodeProcess(gatewayPort, nodeEnv, signal);
         await approvePairing(gateway, "node", nodeId);
         const descriptors = (await waitForNode(gateway, nodeId, 1)).nodePluginTools ?? [];
         expect(descriptors.map(({ name, mcp }) => ({ name, mcp }))).toEqual([
@@ -235,7 +234,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
           { runId, timeoutMs: REQUEST_TIMEOUT_MS },
           { timeoutMs: REQUEST_TIMEOUT_MS + 5_000 },
         );
-        // The run owner records the final reply; history below proves both MCP tool results.
         expect(terminal, gateway.logs()).toMatchObject({
           runId,
           status: "ok",
@@ -247,7 +245,6 @@ describe.skipIf(!LIVE_ENABLED)("OpenAI cross-placement MCP model proof", () => {
         })) as { messages?: HistoryMessage[] };
         const messages = history.messages ?? [];
         expectCompletedTool(messages, {
-          // Codex owns configured Gateway MCP and records its native server.tool name.
           name: "gatewayLive.parity_probe",
           marker: gatewayMarker,
           label: "gateway-live",

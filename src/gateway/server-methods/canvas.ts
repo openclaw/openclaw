@@ -38,7 +38,6 @@ function canvasReadError(error: unknown, unavailableMessage: string) {
   );
 }
 
-/** Both stored widgets and caller-owned previews use the same live isolated host. */
 async function respondWithCanvasHtml(
   invocation: GatewayRequestHandlerOptions,
   readHtml: () => string | Promise<string>,
@@ -72,20 +71,22 @@ async function respondWithCanvasHtml(
     assertActive();
     const [html, sandboxPort] = await Promise.all([
       readHtml(),
-      // Bind failures can recover; a failed source must keep its own classification.
       Promise.resolve(context.getMcpAppSandboxPort?.() ?? context.ensureSandboxHostPort?.()).catch(
         () => undefined,
       ),
     ]);
-    // Revalidate caller and host, then use the post-await policy snapshot for this reply.
     const config = assertActive();
     if (sandboxPort === undefined) {
       respondError(respond, ErrorCodes.UNAVAILABLE, unavailableMessage, { retryable: true });
       return;
     }
+    const view = resolveSandboxView(sandboxUrl, client, config.mcp?.apps?.sandboxOrigin);
+    if (!view) {
+      throw new Error(unavailableMessage);
+    }
     const result: CanvasDocumentViewResult = {
       html,
-      ...resolveSandboxView(sandboxUrl, client, config.mcp?.apps?.sandboxOrigin),
+      ...view,
       sandboxPort,
       embedSandbox: resolveControlUiBootstrapPresentation(config).embedSandbox,
     };
@@ -145,7 +146,6 @@ export const canvasHandlers: GatewayRequestHandlers = {
     validateCanvasDocumentPreviewParams,
     async (invocation) => {
       const { html } = invocation.params;
-      // JSON Schema limits characters; the file-preview contract limits UTF-8 bytes.
       if (Buffer.byteLength(html, "utf8") > CANVAS_DOCUMENT_PREVIEW_MAX_BYTES) {
         respondError(
           invocation.respond,

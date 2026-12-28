@@ -1,4 +1,5 @@
 import {
+  NODE_SERVICE_DESCRIPTION,
   NODE_SERVICE_KIND,
   resolveGatewayProfileSuffix,
   resolveNodeServiceIdentityEnvironment,
@@ -9,8 +10,6 @@ import { resolveGatewayService } from "./service.js";
 function withNodeServiceEnv(
   env: Record<string, string | undefined>,
 ): Record<string, string | undefined> {
-  // Node services reuse gateway platform installers; env overrides select the
-  // node-specific labels, logs, task script, and service marker.
   return {
     ...env,
     ...resolveNodeServiceIdentityEnvironment(env),
@@ -21,6 +20,7 @@ function withNodeInstallEnv(args: GatewayServiceInstallArgs): GatewayServiceInst
   const identity = resolveNodeServiceIdentityEnvironment(args.env);
   return {
     ...args,
+    description: args.description ?? NODE_SERVICE_DESCRIPTION,
     env: { ...args.env, ...identity },
     environment: { ...args.environment, ...identity },
   };
@@ -41,8 +41,6 @@ export function resolveNodeService(): GatewayService {
     beforeMutation: async () => {
       const command = await base.readCommand(args.env);
       const kind = command?.environment?.OPENCLAW_SERVICE_KIND?.trim();
-      // A profile's node name can also name another profile's legacy Gateway.
-      // Keep unmarked default nodes manageable; named nodes always carry a kind.
       if (
         command &&
         kind !== NODE_SERVICE_KIND &&
@@ -52,7 +50,6 @@ export function resolveNodeService(): GatewayService {
           `${command.sourcePath ?? "The selected service"} is not an OpenClaw node service. Node commands left it unchanged; move the conflicting service before managing this node.`,
         );
       }
-      // The caller's hook may replace files the service runs, so it follows this admission.
       await args.beforeMutation?.();
     },
   });
@@ -65,8 +62,6 @@ export function resolveNodeService(): GatewayService {
     stop: (args) => base.stop(owned({ ...args, env: withNodeServiceEnv(args.env ?? {}) })),
     restart: (args) => base.restart(owned({ ...args, env: withNodeServiceEnv(args.env ?? {}) })),
     isLoaded: (args) => {
-      // Preserve the status read deadline so node probes fail soft under a
-      // wedged service manager instead of hanging the whole status command.
       return base.isLoaded({ env: withNodeServiceEnv(args.env ?? {}), timeoutMs: args.timeoutMs });
     },
     hasInstalledDefinition: hasInstalledDefinition

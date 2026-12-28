@@ -23,8 +23,6 @@ export async function createBedrockStreamClient(
     if (!proxy.apiKey.trim()) {
       throw new Error("Converse proxy requires its selected credential");
     }
-    // This is an explicit proxy mode, independent of every AWS environment/profile setting.
-    // The SDK still owns serialization and decoding; the proxy owns destination and auth.
     config = {
       endpoint: proxy.endpoint,
       region: "us-east-1",
@@ -33,7 +31,6 @@ export async function createBedrockStreamClient(
       credentialDefaultProvider: () => async () => {
         throw new Error("AWS credentials are unavailable to a Converse proxy transport");
       },
-      maxAttempts: 1,
       requestHandler: {
         async handle(request: HttpRequest) {
           const result = await proxy.send(
@@ -61,15 +58,10 @@ export async function createBedrockStreamClient(
     const endpointRegion = getStandardBedrockEndpointRegion(model.baseUrl);
     const useExplicitEndpoint = !endpointRegion || (!requestRegion && !hasConfiguredProfile);
 
-    // Only pin standard AWS Bedrock runtime endpoints when no region/profile is configured.
-    // This preserves custom endpoints (VPC/proxy) from #3402 without forcing built-in
-    // catalog defaults such as us-east-1 to override AWS_REGION/AWS_PROFILE.
     if (useExplicitEndpoint) {
       config.endpoint = model.baseUrl;
     }
 
-    // Region resolution: explicit option > model ARN > env vars > SDK default chain.
-    // When AWS_PROFILE is set, leave region undefined so the SDK can resolve it.
     if (requestRegion) {
       config.region = requestRegion;
     } else if (endpointRegion && useExplicitEndpoint) {
@@ -80,16 +72,12 @@ export async function createBedrockStreamClient(
 
     const proxyAgents = createHttpProxyAgentsForTarget(model.baseUrl);
     if (proxyAgents) {
-      // Bedrock runtime uses NodeHttp2Handler by default since v3.798.0, which is based
-      // on `http2` module and has no support for http agent.
-      // Use NodeHttpHandler to support HTTP(S) proxy agents.
       config.requestHandler = new NodeHttpHandler(proxyAgents);
     } else if (process.env.AWS_BEDROCK_FORCE_HTTP1 === "1") {
-      // Some custom endpoints require HTTP/1.1 instead of HTTP/2
       config.requestHandler = new NodeHttpHandler();
     }
   }
-  return new BedrockRuntimeClient(config);
+  return new BedrockRuntimeClient({ ...config, maxAttempts: 1 });
 }
 
 function getBedrockModelArnRegion(modelId: string): string | undefined {

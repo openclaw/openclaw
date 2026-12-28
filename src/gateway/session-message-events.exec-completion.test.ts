@@ -27,7 +27,6 @@ import {
   writeSessionStore,
 } from "./test-helpers.server.js";
 
-// Socket delivery and reconnect history are owned by session-message-events.test.ts.
 installGatewayTestHooks({ scope: "suite" });
 
 test("commits an exec completion once without a connected WebChat reader", async ({ signal }) => {
@@ -40,7 +39,6 @@ test("commits an exec completion once without a connected WebChat reader", async
   const sessionKey = "agent:main:dashboard:exec-completion";
   const marker = "EXEC_NOTIFICATION";
   const providerRequests: string[] = [];
-  // Keep embedded execution and transcript ownership; only the HTTP response is synthetic.
   const provider = await startOpenAiResponsesModelServer({
     modelId: "exec-completion",
     bindError: "Expected exec completion fixture provider address",

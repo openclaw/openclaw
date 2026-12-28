@@ -105,8 +105,6 @@ export function AgentOverview(
     () =>
       identityDraft().emoji ?? params.agentIdentity?.emoji ?? params.agent.identity?.emoji ?? "",
   );
-  // Upload previews are local data URLs; persisted avatars live on a protected
-  // Gateway route and must resolve through the authenticated image lease.
   const persistedAvatarUrl = createMemo(() =>
     identityDraft().avatar ? null : resolveAgentAvatarUrl(params.agent, params.agentIdentity),
   );
@@ -157,7 +155,6 @@ export function AgentOverview(
     avatarOverlay.setParent(findOverlayParent(avatarTrigger));
     const anchor = createOverlayAnchor(avatarSurface, { sameRoot: true });
     anchor.update(avatarTrigger, "bottom-start");
-    // Retire the native overlay synchronously when upload authority is revoked.
     const unsubscribeConfig = applicationConfig?.subscribe((nextConfig) => {
       if (!nextConfig.uploadsEnabled) {
         avatarOverlay.request(false);
@@ -207,7 +204,7 @@ export function AgentOverview(
           </>
         }
       >
-        <div class="settings-row settings-row--stacked">
+        <div id="agent.identity" class="settings-row settings-row--stacked">
           <div class="agent-identity-editor">
             <button
               ref={(element) => (avatarTrigger = element)}
@@ -345,12 +342,14 @@ export function AgentOverview(
           when={params.panelAccess.files === "available"}
           fallback={
             <SettingsRow
+              info
               title={t("agents.context.workspace")}
               control={<SettingsValue mono value={context().workspace} />}
             />
           }
         >
           <SettingsNavRow
+            info
             title={t("agents.context.workspace")}
             description={<span class="agent-overview__workspace">{context().workspace}</span>}
             onClick={() => params.onSelectPanel("files")}
@@ -360,12 +359,14 @@ export function AgentOverview(
           when={params.panelAccess.skills === "available"}
           fallback={
             <SettingsRow
+              info
               title={t("agents.context.skillsFilter")}
               control={<SettingsValue value={context().skillsLabel} />}
             />
           }
         >
           <SettingsNavRow
+            info
             title={t("agents.context.skillsFilter")}
             control={<SettingsValue value={context().skillsLabel} />}
             onClick={() => params.onSelectPanel("skills")}
@@ -373,6 +374,7 @@ export function AgentOverview(
         </Show>
         <Show when={context().runtime !== "-"}>
           <SettingsRow
+            info
             title={t("agents.context.runtime")}
             control={<SettingsValue mono value={context().runtime} />}
           />

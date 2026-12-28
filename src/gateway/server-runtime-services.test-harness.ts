@@ -90,7 +90,6 @@ vi.mock("./channel-health-monitor.js", () => ({
   startChannelHealthMonitor: runtimeServiceMocks.startChannelHealthMonitor,
 }));
 
-// Vitest moves the declaration before imports; it rejects an exported hoisted declaration.
 export { runtimeServiceMocks };
 
 export { waitForFast } from "../../test/helpers/vitest-wait.js";

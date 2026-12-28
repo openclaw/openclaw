@@ -1,8 +1,6 @@
 import { createMemo, Show } from "solid-js";
-import {
-  BUILTIN_THEMES,
-  resolveThemeBranding,
-} from "../../../../packages/gateway-protocol/src/theme.ts";
+import { resolveThemeBranding } from "../../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
+import { BUILTIN_THEMES } from "../../../../packages/gateway-protocol/src/theme-builtins.ts";
 import { previewLobsterChirp } from "../../components/lobster-pet-audio.ts";
 import { LOBSTER_PET_PALETTES } from "../../components/lobster-pet-palettes.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -50,7 +48,7 @@ export function LobsterPetSection(props: ConfigProps) {
             <div class="settings-group">
               <LocalToggleRow
                 config={props}
-                setting="lobsterPetVisits"
+                preference="lobsterPetVisits"
                 title={t("quickSettings.appearance.lobsterVisits")}
                 hint={t(
                   props.lobsterPetVisits
@@ -61,7 +59,7 @@ export function LobsterPetSection(props: ConfigProps) {
               />
               <LocalToggleRow
                 config={props}
-                setting="lobsterPetSounds"
+                preference="lobsterPetSounds"
                 title={t("quickSettings.appearance.lobsterSounds")}
                 hint={t(
                   props.lobsterPetSounds
@@ -77,6 +75,7 @@ export function LobsterPetSection(props: ConfigProps) {
               <Show when={props.lobsterdexHref}>
                 {(href) => (
                   <a
+                    id="appearance.lobsterdex"
                     class="settings-row settings-row--nav lobsterdex__open"
                     href={href()}
                     onClick={(event: MouseEvent) =>

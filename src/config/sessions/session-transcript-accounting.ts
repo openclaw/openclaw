@@ -12,6 +12,7 @@ import {
 } from "./session-transcript-accounting-policy.js";
 import {
   SQLITE_USAGE_TAIL_MAX_EVENTS,
+  type SessionTranscriptAccountingSeed,
   type SessionTranscriptAccountingOptions,
   type SessionTranscriptAccountingSnapshot,
 } from "./session-transcript-accounting.types.js";
@@ -39,8 +40,6 @@ function readAccountingTail(
             projection.database.db,
             transcriptEventNavigationSql(projection.database.db, "event"),
           );
-          // SQLite treats literal NUL as an end marker, but JSON.parse rejects it.
-          // Do not let compact projection hide corrupted identity bytes from accounting.
           return [
             isPostgresSqlConnection(projection.database.db)
               ? navigation.as("navigation")
@@ -77,12 +76,9 @@ function readAccountingTail(
     if (selected.length === 0) {
       return;
     }
-    // Keep the active-position index as the driver; sorting hydrated bodies defeats early exit.
     const reordered = selected.some(
       (row, index) => index > 0 && row.position <= selected[index - 1]!.position,
     );
-    // Duplicate imported ids can put logical ancestors after their descendants on disk.
-    // Buffer only that bounded exceptional path, then replay the tree owner's order.
     const buffered = reordered ? new Map<number, unknown>() : undefined;
     const payloads = query
       .where(
@@ -114,14 +110,13 @@ function readAccountingTail(
       }
     }
   }
-  // Monotone paths validate only the needed suffix; exceptional ordering validates its bounded set.
-  // Navigation and required-body failures still take the caller's conservative error path.
   return readSessionTranscriptAccountingTail(events(), options, candidates.length);
 }
 
 export function readSessionTranscriptAccountingFromProjection(
   projection: CurrentTranscriptProjection,
   params: SessionTranscriptAccountingOptions,
+  onStats?: (seed: SessionTranscriptAccountingSeed) => void,
 ): SessionTranscriptAccountingSnapshot {
   const snapshot: SessionTranscriptAccountingSnapshot = {};
   try {
@@ -129,6 +124,9 @@ export function readSessionTranscriptAccountingFromProjection(
       const stats = readVisibleTranscriptStats(projection);
       snapshot.byteSize = stats.sizeBytes;
       snapshot.eventCount = stats.eventCount;
+      if (!projection.contextStats && !projection.readColdPayload) {
+        onStats?.({ sessionId: projection.resolved.sessionId, version: projection.version, stats });
+      }
     }
     if (params.includeUsage || params.includeTurnTaint) {
       Object.assign(snapshot, readAccountingTail(projection, params));

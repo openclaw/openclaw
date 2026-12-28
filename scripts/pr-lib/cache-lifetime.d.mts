@@ -38,6 +38,11 @@ export declare function stageDependencyCache(
   entry: string,
   anchor: AnchorIdentity,
 ): string;
+export declare function collectAndHoldDependencyCache(
+  cache: string,
+  entry: string,
+  anchor: AnchorIdentity,
+): boolean;
 export declare function sweepDependencyCaches(): void;
 export declare function assertDependencyTarget(target: string, destination: string): void;
 export declare function privateDependencyDonor(root: string, destination: string): boolean;

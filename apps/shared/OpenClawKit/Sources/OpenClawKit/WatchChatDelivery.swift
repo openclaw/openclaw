@@ -1,6 +1,5 @@
 import Foundation
 
-/// A phone-committed routing owner, captured before the Watch accepts user input.
 public struct OpenClawWatchChatDeliveryContext: Codable, Sendable, Hashable {
     public let version: Int
     public let gatewayStableID: String
@@ -105,7 +104,6 @@ public struct OpenClawWatchChatDeliveryCommand: Codable, Sendable, Equatable {
 
     public var expiresAtMs: Int64 {
         let sum = self.submittedAtMs.addingReportingOverflow(OpenClawWatchChatDeliveryCodec.lifetimeMs)
-        // Validation rejects overflow before admission; diagnostics must not trap on an invalid DTO.
         return sum.overflow ? Int64.max : sum.partialValue
     }
 
@@ -154,10 +152,21 @@ public enum OpenClawWatchChatDeliveryOutcome: Codable, Sendable, Equatable {
 }
 
 public struct OpenClawWatchChatDeliveryTerminal: Codable, Sendable, Equatable {
+    private static let sideAnswerPrefix = "side:"
+
     public let receiptId: String
     public let outcome: OpenClawWatchChatDeliveryOutcome
     public let runId: String?
     public let completedAtMs: Int64
+
+    public static func makeReceiptID(isSideAnswer: Bool) -> String {
+        (isSideAnswer ? self.sideAnswerPrefix : "") + UUID().uuidString
+    }
+
+    public var isSideAnswer: Bool {
+        guard case .reply = self.outcome else { return false }
+        return self.receiptId.hasPrefix(Self.sideAnswerPrefix)
+    }
 
     public init(
         receiptId: String,
@@ -212,7 +221,6 @@ public struct OpenClawWatchChatDeliveryReceipt: Codable, Sendable, Equatable {
         return value
     }
 
-    /// Rejections are final presentation, not evidence that the phone took custody.
     public var outcome: OpenClawWatchChatDeliveryOutcome? {
         switch self.state {
         case .admitted: nil
@@ -265,7 +273,6 @@ public struct OpenClawWatchChatDeliveryError: Error, LocalizedError, Sendable, E
     }
 }
 
-/// The closed, bounded companion contract. These are app limits, not Gateway schema limits.
 public enum OpenClawWatchChatDeliveryCodec {
     public static let lifetimeMs: Int64 = 48 * 60 * 60 * 1000
     public static let maxFutureSkewMs: Int64 = 5 * 60 * 1000

@@ -22,7 +22,7 @@ function execResult(details: Record<string, unknown>, payload: Record<string, un
   return { payloads: [{ toolName: "exec", details, ...payload }] };
 }
 
-function terminalResult(extra: Record<string, unknown> = {}) {
+function terminalResult(extra: Record<string, unknown>) {
   return {
     meta: {
       terminalToolFailure: { source: "tool", toolName: "exec", code: "UNKNOWN_TOOL_ID", ...extra },
@@ -30,7 +30,7 @@ function terminalResult(extra: Record<string, unknown> = {}) {
   };
 }
 
-function diagnostic(message: string, overrides: Partial<CronRunDiagnostic> = {}) {
+function diagnostic(message: string, overrides: Partial<CronRunDiagnostic>) {
   return { summary: message, entries: [entry(message, overrides)] };
 }
 
@@ -125,6 +125,20 @@ describe("cron run diagnostics", () => {
       entry("stdout\nstderr failure", { source: "exec", severity: "warn", exitCode: 2 }),
     );
   });
+
+  it.each(["exec", "node_exec", "gateway_exec", "sandbox_exec"])(
+    "records an unresolved %s without persisting raw tool data",
+    (toolName) => {
+      expect(
+        extract(
+          { meta: { toolSummary: { unresolvedError: { toolName, error: "private command" } } } },
+          { ...fixedClock, finalStatus: "ok" },
+        ),
+      ).toEqual(
+        diagnostic(`${toolName} tool failed`, { source: "exec", severity: "warn", toolName }),
+      );
+    },
+  );
 
   it("does not duplicate a recorded exec error or report unrelated tools", () => {
     const diagnostics = extract(

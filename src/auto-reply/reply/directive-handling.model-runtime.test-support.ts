@@ -43,6 +43,8 @@ export function registerModelRuntimeDirectiveTests({
       async () => {
         const result = await runHandleCommand("/model openai/gpt-4o", {
           sessionEntry,
+          provider: "openai",
+          model: "gpt-5",
           operatorAuthority: createTestOperatorAuthority({
             profileId: "runtime-policy-fixture",
             scopes: ["operator.write"],
@@ -60,12 +62,38 @@ export function registerModelRuntimeDirectiveTests({
     expect(persistStickyModelSelection).not.toHaveBeenCalled();
   });
 
-  it("preserves an explicit runtime pin when a model switch omits --runtime", async () => {
+  it("lets an explicit model choice load the native catalog", async () => {
+    const sessionEntry = createSessionEntry({ agentRuntimeOverride: "codex" });
+    const load = vi.fn(async () => undefined);
+    await vi.mocked(preparePublishedModelRuntimeChoice).withImplementation(
+      async ({ prepareNativeCatalog }) => {
+        await prepareNativeCatalog?.(load);
+        return { kind: "ready", runtimeId: "codex", validate: () => undefined };
+      },
+      () =>
+        runHandleCommand("/model openai/gpt-4o", {
+          sessionEntry,
+          provider: "openai",
+          model: "gpt-5",
+        }),
+    );
+    expect(load).toHaveBeenCalledOnce();
+    expect(sessionEntry.modelOverride).toBe("gpt-4o");
+  });
+
+  it("preserves an explicit runtime pin for a model switch within the same provider", async () => {
     const sessionEntry = createSessionEntry({
       agentRuntimeOverride: "codex",
       nativeRuntimeConsent: "codex",
     });
-    await runHandleCommand("/model openai/gpt-4o", { sessionEntry });
+    await runHandleCommand("/model openai/gpt-4o", {
+      sessionEntry,
+      cfg: { commands: { text: true }, agents: { defaults: { model: "openai/gpt-5" } } },
+      defaultProvider: "openai",
+      defaultModel: "gpt-5",
+      provider: "openai",
+      model: "gpt-5",
+    });
 
     expect(sessionEntry.agentRuntimeOverride).toBe("codex");
     expect(sessionEntry.nativeRuntimeConsent).toBe("codex");

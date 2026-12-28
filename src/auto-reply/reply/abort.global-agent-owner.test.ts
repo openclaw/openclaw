@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   captureSessionTarget,
   runSessionMutation,
@@ -30,21 +30,17 @@ it("keeps a global session's agent owner through an agentless lifecycle mutation
       agentId: "main",
     }),
   });
-  const entered = createDeferred();
-  const release = createDeferred();
+  const enteredGate = createEnteredGate();
   const mutation = runSessionMutation({
     scope: storePath,
     identities: [globalKey, "global-main"],
     policy: "wait",
-    prepare: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    prepare: enteredGate.wait,
     run: async () => {},
   });
   let other: ReturnType<typeof reserveSessionControllerSource> | undefined;
   try {
-    await entered.promise;
+    await enteredGate.entered;
     other = reserveSessionControllerSource(globalKey, {
       target: captureSessionTarget({
         storeScope: storePath,
@@ -64,7 +60,7 @@ it("keeps a global session's agent owner through an agentless lifecycle mutation
     expect(active.abortSignal.aborted).toBe(false);
     expect(outcome.activeCancelled).toBe(0);
   } finally {
-    release.resolve();
+    enteredGate.release();
     active.complete();
     if (other) {
       retireSessionControllerInput(other);

@@ -4,7 +4,6 @@ import { formatUiError, formatUiErrorDetails, UserFacingError } from "../lib/for
 import { t } from "../lib/reactive/i18n.ts";
 import { Icon } from "./solid/icon.tsx";
 
-/** Raw failures stay redacted and opt-in, separate from the recovery summary. */
 export function ErrorDetails(props: { error: unknown; action?: JSX.Element; label?: string }) {
   const detail = createMemo(() => (props.error == null ? "" : formatUiErrorDetails(props.error)));
   return (
@@ -27,7 +26,6 @@ export function ErrorDetails(props: { error: unknown; action?: JSX.Element; labe
   );
 }
 
-/** Callers retain the command's pending lifetime and existing error layout. */
 export function ConfigError(props: {
   message: string | null | undefined;
   children: (message: string) => JSX.Element;

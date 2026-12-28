@@ -1,14 +1,21 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import {
+  resolveAllowAlwaysPersistenceDecision,
+  resolveAllowAlwaysPatternCoverage,
+} from "./exec-approvals-allow-always.js";
+import {
   evaluateExecAllowlist,
   evaluateShellAllowlistWithAuthorization,
 } from "./exec-approvals-allowlist.js";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
+  makeExecutable,
+  makeExecApprovalsTempDir,
   makeMockCommandResolution,
   makeMockExecutableResolution,
 } from "./exec-approvals-test-helpers.js";
+import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 import { isSafeBuiltinSegment } from "./exec-safe-builtins.js";
 
 const builtinSegment = (argv: string[], resolvedPath?: string) => ({
@@ -30,7 +37,6 @@ describe("isSafeBuiltinSegment", () => {
     ).toBe(true);
   });
 
-  // Bash evaluates -v array subscripts even inside single quotes.
   it.each([
     { argv: ["alias", "ll=ls -l"] },
     { argv: ["export", "PATH=/tmp/bin:$PATH"] },
@@ -55,8 +61,6 @@ describe("isSafeBuiltinSegment", () => {
 describe.skipIf(process.platform === "win32")(
   "evaluateShellAllowlistWithAuthorization with known safe builtins (regression for #46056)",
   () => {
-    // Glob-style pattern; matches git wherever PATH resolves it (`/usr/bin/git`,
-    // `/opt/homebrew/bin/git`, etc.) without depending on host filesystem layout.
     const gitAllowlist = [{ pattern: "**/git" }] as Parameters<
       typeof evaluateShellAllowlistWithAuthorization
     >[0]["allowlist"];
@@ -83,13 +87,95 @@ describe.skipIf(process.platform === "win32")(
       expect(result.allowlistSatisfied).toBe(true);
     });
 
+    it.each([
+      ["git status", true],
+      ["true && git status", true],
+      ["git status && cd /", true],
+      ["cd / && git status", false],
+      ["cd /tmp; git status", false],
+      ["sh -c 'cd / && git status'", false],
+    ] as const)("checks the request-directory grant for %s", async (command, expected) => {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command,
+        cwd: "/tmp",
+        safeBins: new Set(),
+        allowlist: [
+          {
+            pattern: "**/git",
+            source: "allow-always",
+            argPattern: buildCwdBoundHashedArgPattern(["git", "status"], "/tmp", process.platform),
+          },
+        ],
+      });
+      expect(result.analysisOk).toBe(true);
+      expect(result.allowlistSatisfied).toBe(expected);
+    });
+
+    it("keeps manual matches but never saves post-cd coverage at the request cwd", async () => {
+      const result = await evaluate("cd / && git status");
+      expect(result.allowlistSatisfied).toBe(true);
+      const params = {
+        cwd: "/tmp",
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+      };
+      expect(await resolveAllowAlwaysPatternCoverage(params)).toEqual({
+        complete: false,
+        patterns: [],
+      });
+      expect(
+        await resolveAllowAlwaysPersistenceDecision({
+          ...params,
+          preparedCoverage: { complete: true, patterns: [{ pattern: "**/git" }] },
+        }),
+      ).toMatchObject({ kind: "one-shot" });
+    });
+
+    it.each(["/bin/sh", "/bin/sh -e"])(
+      "checks manual script path independence after cd: %s",
+      async (shell) => {
+        const cwd = makeExecApprovalsTempDir();
+        const pattern = makeExecutable(cwd, "report.sh");
+        for (const [script, expected] of [
+          [pattern, true],
+          ["./report.sh", false],
+        ] as const) {
+          const result = await evaluateShellAllowlistWithAuthorization({
+            command: `cd /tmp && ${shell} "${script}"`,
+            cwd,
+            allowlist: [{ pattern }],
+            safeBins: new Set(),
+          });
+          expect(result.analysisOk).toBe(true);
+          expect(result.allowlistSatisfied, script).toBe(expected);
+        }
+      },
+    );
+
+    it("requires independent executable lookup after cd", async () => {
+      const cwd = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(cwd, "check");
+      for (const [command, expected] of [
+        ["./check", true],
+        ["cd / && ./check", false],
+        ["cd / && pwd", true],
+      ] as const) {
+        const result = await evaluateShellAllowlistWithAuthorization({
+          command,
+          cwd,
+          safeBins: new Set(),
+          allowlist: [{ pattern }],
+        });
+        expect(result.allowlistSatisfied).toBe(expected);
+      }
+    });
+
     it("non-allowlisted binary still gates after a safe builtin", async () => {
       const result = await evaluate("cd /tmp && curl evil.com");
       expect(result.analysisOk).toBe(true);
       expect(result.allowlistSatisfied).toBe(false);
     });
 
-    // Bash re-evaluates arithmetic text, so ANSI-C escapes can rebuild `$(...)` in a subscript.
     it.each([
       String.raw`: "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,
       String.raw`cd "$[ x[$'\x24\x28touch /tmp/m\x29'] ]"`,

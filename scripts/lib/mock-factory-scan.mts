@@ -157,6 +157,17 @@ function collectBindingWrites(source: ts.SourceFile) {
         const existing = writes.get(declaration) ?? [];
         existing.push(write);
         writes.set(declaration, existing);
+        if (
+          write !== declaration &&
+          ts.isVariableDeclaration(declaration) &&
+          ts.isObjectBindingPattern(declaration.name)
+        ) {
+          for (const identifier of bindingIdentifiers(declaration.name)) {
+            if (identifier.text === target.text) {
+              writes.set(identifier, [write]);
+            }
+          }
+        }
       }
     } else if (ts.isObjectLiteralExpression(target)) {
       for (const property of target.properties) {
@@ -310,6 +321,44 @@ function factoryIdentityNodes(
   return nodes;
 }
 
+function isVitestReceiver(
+  receiver: ts.Identifier,
+  names: ReadonlySet<string>,
+  writes?: ReadonlyMap<ts.Node, readonly ts.Node[]>,
+) {
+  const declaration = binding(receiver.text, receiver);
+  if (!declaration) {
+    return names.has(receiver.text);
+  }
+  if (
+    !ts.isVariableDeclaration(declaration) ||
+    !ts.isObjectBindingPattern(declaration.name) ||
+    !declaration.initializer
+  ) {
+    return false;
+  }
+  const initializer = unwrap(declaration.initializer);
+  if (!ts.isAwaitExpression(initializer)) {
+    return false;
+  }
+  const imported = unwrap(initializer.expression);
+  return (
+    ts.isCallExpression(imported) &&
+    imported.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    moduleSpecifier(imported) === "vitest" &&
+    declaration.name.elements.some((element) => {
+      if (!element.name || !ts.isIdentifier(element.name) || element.name.text !== receiver.text) {
+        return false;
+      }
+      if (writes?.has(element.name)) {
+        return false;
+      }
+      const key = element.propertyName ?? element.name;
+      return ts.isIdentifier(key) && (key.text === "vi" || key.text === "vitest");
+    })
+  );
+}
+
 function preservesRealModule(
   factory: ts.Expression,
   targets: string[],
@@ -376,8 +425,7 @@ function preservesRealModule(
     return (
       ts.isPropertyAccessExpression(callee) &&
       ts.isIdentifier(callee.expression) &&
-      viNames.has(callee.expression.text) &&
-      !binding(callee.expression.text, callee.expression) &&
+      isVitestReceiver(callee.expression, viNames, writes) &&
       callee.name.text === "importActual" &&
       sameModule(node.arguments[0])
     );
@@ -420,6 +468,29 @@ function preservesRealModule(
   if (!ts.isBlock(fn.body)) {
     return complete(fn.body);
   }
+  const exits = (statement: ts.Statement): boolean => {
+    if (ts.isBlock(statement)) {
+      return statement.statements.some(exits);
+    }
+    if (ts.isIfStatement(statement)) {
+      return (
+        statement.elseStatement !== undefined &&
+        exits(statement.thenStatement) &&
+        exits(statement.elseStatement)
+      );
+    }
+    if (ts.isTryStatement(statement)) {
+      return (
+        (statement.finallyBlock && exits(statement.finallyBlock)) ||
+        (exits(statement.tryBlock) &&
+          (!statement.catchClause || exits(statement.catchClause.block)))
+      );
+    }
+    return ts.isReturnStatement(statement) || ts.isThrowStatement(statement);
+  };
+  if (!exits(fn.body)) {
+    return false;
+  }
   const returns: Array<ts.Expression | undefined> = [];
   const visit = (node: ts.Node) => {
     if (ts.isFunctionLikeDeclaration(node)) {
@@ -438,7 +509,6 @@ function preservesRealModule(
   );
 }
 
-/** First-party factories must preserve exports or name their isolation contract. */
 export function scanClosedMockFactories(
   source: ts.SourceFile,
   resolve: ModuleResolver,
@@ -468,8 +538,8 @@ export function scanClosedMockFactories(
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) &&
-      viNames.has(node.expression.expression.text) &&
-      ["mock", "doMock"].includes(node.expression.name.text)
+      ["mock", "doMock"].includes(node.expression.name.text) &&
+      isVitestReceiver(node.expression.expression, viNames)
     ) {
       const specifier = moduleSpecifier(node.arguments[0]);
       const factory = node.arguments[1];
@@ -482,7 +552,6 @@ export function scanClosedMockFactories(
         !isolationException(source, node) &&
         !preservesRealModule(factory, targets, resolve, viNames, writes)
       ) {
-        // Token identity survives formatting and comments, but not replacement factories.
         const nodes = factoryIdentityNodes(factory, writes);
         const hash = createHash("sha256");
         for (const identityNode of nodes) {

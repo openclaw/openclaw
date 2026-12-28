@@ -331,12 +331,27 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       continue;
     }
+    if (scenario === "foreground-error" && turn === 1) {
+      nativeResult(undefined, {
+        result: undefined, subtype: "error_during_execution", is_error: true,
+        errors: ["fixture foreground turn failed"],
+      });
+      continue;
+    }
     if (scenario === "hook-context-limit") {
       // Claude Code runs every registered prompt hook and caps each additionalContext string.
       for (const [index, callback_id] of hooks.UserPromptSubmit[0].hookCallbackIds.entries()) {
         request("limit-" + index, { subtype: "hook_callback", callback_id,
           input: { hook_event_name: "UserPromptSubmit", prompt: user } });
       }
+      continue;
+    }
+    if (scenario === "large-image-tool-result") {
+      const images = Array.from({ length: 13 }, (_, index) => ({ type: "image",
+        source: { type: "base64", media_type: "image/jpeg", data: String(index % 10).repeat(475_000) } }));
+      userRecord([{ type: "tool_result", tool_use_id: "toolu_images", content: images }],
+        { tool_use_result: images });
+      nativeResult("inspected");
       continue;
     }
     if (scenario === "large-split-record") {

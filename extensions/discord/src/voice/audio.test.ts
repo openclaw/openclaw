@@ -1,4 +1,3 @@
-// Discord tests cover audio plugin behavior.
 import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -104,7 +103,6 @@ describe("discord voice opus codec", () => {
 
   it("decodes a valid 120 ms Opus packet without truncation", async () => {
     const frames = 6;
-    // RFC 6716 code 3 CBR: repeat the standard Discord 20 ms silence frame.
     const packet = Buffer.from([
       0xfb,
       frames,
@@ -177,8 +175,6 @@ describe("createDiscordOpusPlaybackStream child stream errors", () => {
     const error = await errorSeen;
     const stderrText = error.message.replace(/^ffmpeg exited with code 1: /, "");
     expect(stderrText).toBe("é".repeat(4095));
-    expect(Buffer.byteLength(stderrText)).toBeLessThanOrEqual(8192);
-    expect(stderrText).not.toContain("\uFFFD");
   });
 });
 
@@ -266,6 +262,25 @@ function streamFragments(
 }
 
 describe("Discord streaming PCM conversion", () => {
+  it("downmixes a second of 20 ms input frames without per-sample Buffer writes", () => {
+    const stereo = Buffer.alloc(3_840, 0x80);
+    const converter = createDiscordPcmToRealtimeConverter();
+    const write = vi.spyOn(Buffer.prototype, "writeInt16LE");
+    let outputBytes = 0;
+    let writes = 0;
+    try {
+      for (let frame = 0; frame < 50; frame++) {
+        outputBytes += converter.process(stereo).length;
+      }
+      outputBytes += converter.flush().length;
+      writes = write.mock.calls.length;
+    } finally {
+      write.mockRestore();
+    }
+    expect(outputBytes).toBe(48_000);
+    expect(writes).toBe(0);
+  });
+
   it("preserves the waveform and stereo frame fragments across incoming packet boundaries", () => {
     const mono = createMono(48_000);
     const stereo = Buffer.alloc(mono.length * 2);
@@ -299,8 +314,6 @@ describe("Discord streaming PCM conversion", () => {
     for (let offset = 0; offset < prefixReference.length; offset += 2) {
       expect(prefix.readInt16LE(offset * 2)).toBe(prefixReference.readInt16LE(offset));
     }
-    // The already played gap edge was approximated; later output still uses its
-    // real preceding samples rather than treating the resumed chunk as a new signal.
     for (let offset = 0; offset < suffix.length / 2; offset += 2) {
       const sample = fullReference.readInt16LE(prefixReference.length + offset);
       expect(suffix.readInt16LE(offset * 2)).toBe(sample);

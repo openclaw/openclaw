@@ -6,6 +6,7 @@ import {
   type ExistingAgentSchemaMeta,
 } from "../state/openclaw-agent-db-metadata.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
+import { readStateSchemaMinReader } from "../state/openclaw-state-db-schema-version.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { setSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
 import { runWithSqliteCleanup } from "./sqlite-lifecycle-errors.js";
@@ -17,11 +18,11 @@ import { configureSqliteReadOnlyPragmas } from "./sqlite-wal.js";
 
 export type SqliteSchemaHeader = {
   userVersion: number;
+  minReader?: number;
   writerAppVersion?: string;
   agentSchemaMeta?: ExistingAgentSchemaMeta | null;
 };
 
-/** Read version and requested ownership facts from one fresh transaction, including WAL. */
 export function readSqliteSchemaHeader(
   database: DatabaseSync,
   agentSchemaVersionForOwnership?: number,
@@ -32,21 +33,26 @@ export function readSqliteSchemaHeader(
     () => {
       const userVersion = readSqliteUserVersion(database);
       const writerAppVersion = readSqliteWriterAppVersion(database);
+      const agentSchemaMeta =
+        agentSchemaVersionForOwnership !== undefined
+          ? readExistingAgentSchemaMeta(database)
+          : undefined;
+      const minReader =
+        agentSchemaVersionForOwnership !== undefined
+          ? (agentSchemaMeta?.minReader ??
+            Math.max(agentSchemaMeta?.schemaVersion ?? 0, userVersion))
+          : readStateSchemaMinReader(database);
       return {
         userVersion,
+        ...(minReader !== userVersion ? { minReader } : {}),
         ...(writerAppVersion ? { writerAppVersion } : {}),
-        // A newer schema may have a different metadata contract; its version alone refuses admission.
-        ...(agentSchemaVersionForOwnership !== undefined &&
-        userVersion <= agentSchemaVersionForOwnership
-          ? { agentSchemaMeta: readExistingAgentSchemaMeta(database) }
-          : {}),
+        ...(agentSchemaMeta !== undefined ? { agentSchemaMeta } : {}),
       };
     },
     { operationLabel: "database.schema-header" },
   );
 }
 
-/** Consume a private snapshot and retain both read and cleanup failures. */
 export function readSqliteSchemaHeaderFromSnapshot(
   prepared: PreparedSqliteReadOnlyLocation,
   signal?: AbortSignal,
@@ -66,7 +72,6 @@ export function readSqliteSchemaHeaderFromSnapshot(
           if (options.cleanupFailure !== "warn") {
             throw error;
           }
-          // Boolean failures are logged by the prepared owner, which retains retry custody.
           emitSnapshotCleanupFailure({
             cleanupRoot: prepared.cleanupRoot ?? path.dirname(prepared.location),
             operation: "rm",

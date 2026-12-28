@@ -1,5 +1,3 @@
-// Boundary proof: real silent dispatch, service persistence, Gateway handlers, and CLI rendering.
-// The agent-output input and RPC transport are test boundaries; no provider or channel send is claimed.
 import { randomUUID } from "node:crypto";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
@@ -85,7 +83,6 @@ function installGatewayTransport(cron: CronService, storePath: string) {
     } as never);
     const result = expectDefined(response, `${method} returned no response`);
     expect(result.ok, result.error?.message).toBe(true);
-    // JSON wire encoding drops undefined fields; structuredClone would preserve them.
     // oxlint-disable-next-line unicorn/prefer-structured-clone
     return JSON.parse(JSON.stringify(result.payload)) as unknown;
   };
@@ -275,7 +272,6 @@ describe("cron CLI delivery suppression readback", () => {
                   : "not-delivered";
             const delivered = phase === "execution-error" ? undefined : false;
             expect(run.exitCode).toBe(failed ? 1 : 0);
-            // CLI completion can observe history before the queued run releases its root.
             expect(
               await withinTest(
                 expectDefined<Promise<"settled" | "reset">>(runReleased, "cron run did not start"),
@@ -317,7 +313,6 @@ describe("cron CLI delivery suppression readback", () => {
               expect(persisted.state.lastDeliveryError).toBeUndefined();
               expect(history.entries[0]?.deliveryError).toBeUndefined();
             } else if (phase === "execution-error") {
-              // The run failed before reporting any delivery: its error is the run's, not delivery's.
               expect(persisted.state.lastError).toContain("fixture agent execution failed");
               expect(persisted.state.lastDeliveryError).toBeUndefined();
               expect(history.entries[0]?.error).toContain("fixture agent execution failed");

@@ -5,6 +5,7 @@ import { withRequiredSessionPlacement } from "../agents/session-placement-admiss
 import { getRuntimeConfig } from "../config/io.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createTempHomeEnv } from "../test-utils/temp-home.js";
 import { runSystemAgentWithInference } from "./system-agent-with-inference.js";
 
@@ -145,13 +146,26 @@ describe("runSystemAgentWithInference", () => {
     expect(inferenceMocks.verifySetupInference).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("reports unavailable inference (json=%s)", async (json) => {
+  it.each([
+    [false, undefined, undefined, "openclaw onboard"],
+    [true, undefined, undefined, "openclaw onboard"],
+    [false, "work", undefined, "openclaw --profile work onboard"],
+    [true, "work", undefined, "openclaw --profile work onboard"],
+    [false, "default", undefined, "openclaw --profile default onboard"],
+    [true, "default", undefined, "openclaw --profile default onboard"],
+    [true, "dev", undefined, "openclaw --profile dev onboard"],
+    [false, "work", "demo", "openclaw --container demo onboard"],
+    [true, "work", "demo", "openclaw --container demo onboard"],
+  ] as const)("guidance json=%s profile=%s hint=%s", async (json, profile, container, command) => {
     verifySetupInference.mockResolvedValue(
       json ? expiredAuth : { ok: false, status: "unavailable", error: "no configured model" },
     );
-    await runSystemAgentWithInference({ json, message: "status" }, currentRuntime);
+    const env = { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container };
+    await withEnvAsync(env, () =>
+      runSystemAgentWithInference({ json, message: "explain error:" }, currentRuntime),
+    );
     expect(json ? currentRuntime.log : currentRuntime.error).toHaveBeenCalledWith(
-      expect.stringContaining("Run `openclaw onboard`"),
+      expect.stringContaining(`Run \`${command}\` to connect and live-test AI first.`),
     );
     if (json) {
       expect(currentRuntime.log).toHaveBeenCalledWith(expect.stringContaining('"status": "auth"'));

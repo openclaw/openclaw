@@ -1,4 +1,3 @@
-// Restores legacy ambient ownership and removes the retired system-agent alias.
 import { parseLegacyAgentRoster } from "../../../config/legacy.roster.js";
 import {
   ensureRecord,
@@ -33,7 +32,6 @@ function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
     return config && id.trim() ? [{ id: normalizeAgentId(id), config }] : [];
   });
   const marked = entries.filter((entry) => entry.config.default === true);
-  // The runtime already resolves sole agents and honored legacy default markers.
   if (
     entries.length < 2 ||
     marked.length > 1 ||
@@ -48,7 +46,6 @@ function resolveMissingLegacySystemAgent(raw: Record<string, unknown>) {
   return { agentId: selected.id };
 }
 
-// Missing optional ownership is Doctor advice, not a runtime validation issue.
 export function findLegacySystemAgentOwnerIssue(raw: unknown) {
   const root = getRecord(raw);
   return root && resolveMissingLegacySystemAgent(root)

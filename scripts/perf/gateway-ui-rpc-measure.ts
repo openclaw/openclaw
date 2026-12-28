@@ -1,10 +1,3 @@
-// Real CLI + WebSocket proof; external team-shape fixtures are never regenerated here.
-// Source mode: node --import ./scripts/tsx.mjs scripts/perf/gateway-ui-rpc-measure.ts --help
-// Tail-RPC proof: --method agents.list.capabilities --method sessions.branches.list
-// --method talk.config --method progressCard.get --samples 1000 --no-counters.
-// Use --entry dist/entry.js; add --profile --allocations for a separate allocation pass.
-// Cold PR watchers: --method controlUi.sessionPullRequests.subscribe.burst
-// --pr-subscribe-clients 65 --samples 16 --warmup 0 --no-counters (1,040 measured replies).
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
@@ -40,11 +33,9 @@ import {
 } from "../lib/gateway-bench-runtime.ts";
 import { createGatewayWsClient } from "../lib/gateway-ws-client.ts";
 
-// Match non-native Control UI in ui/src/api/gateway-connect-plan.ts, without a hello modelCatalog request.
 const controlUiCapabilities = [
   "agent-kind",
   "approvals",
-  "task-suggestions",
   "terminal-offset-seq",
   "terminal-session-metadata",
   "terminal-upload-path-style",
@@ -225,7 +216,6 @@ cfg.gateway = {
 };
 cfg.diagnostics = { ...cfg.diagnostics, enabled: true };
 cfg.cron = { ...cfg.cron, enabled: true };
-// Fixture copies retain absolute workspace/log paths; keep every writer in this side's copy.
 cfg.logging = { ...cfg.logging, file: path.join(output, "gateway-file.log") };
 for (const [agentId, agent] of Object.entries(cfg.agents?.entries ?? {})) {
   if (isRecord(agent)) {
@@ -1286,7 +1276,6 @@ let failure: Error | undefined;
 let shutdown: Record<string, unknown> | undefined;
 try {
   if (syncRoot) {
-    // Give each ordered cold start its own setup timeout.
     for (const predecessor of sides.slice(0, sideIndex)) {
       await waitMarker(predecessor, "setup");
     }
@@ -1313,7 +1302,6 @@ try {
         ...(values["picker-fixture"]
           ? {
               PATH: `${path.resolve(values["picker-fixture"], "bin")}${path.delimiter}${process.env.PATH ?? ""}`,
-              // This synthetic executable deliberately shadows Git after trusted PATH setup.
               OPENCLAW_PATH_BOOTSTRAPPED: "1",
             }
           : {}),
@@ -1350,7 +1338,6 @@ try {
   if (rttMs) {
     proxy = await startProxy();
   }
-  // Auto-pair and warm authentication once, outside all measured requests.
   const setup = await connectPeer(true);
   const paired = await setup.peer.request("connect", setup.params, timeoutMs);
   assert(paired.ok, `synthetic device pairing failed: ${JSON.stringify(paired.error)}`);
@@ -1435,7 +1422,6 @@ try {
     }
   }
   if (syncRoot) {
-    // No side can start profiling until the head completes the final measured cell.
     await waitMarker("head", `cell-${cell - 1}`);
   }
   assertWatcherHealthy();

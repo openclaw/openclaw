@@ -1,9 +1,3 @@
-// Node 26: --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-validation-capture-measure.mjs
-// --root <new-synthetic-directory> --source <validation-owner.ts> --iterations 1000
-// JSON-line commands select {"kind":"admission"|"retained"|"missing"|"unadmitted", "count":true|false}.
-// Use independent A1/B/A2 processes, five rounds each; {"stop":true} releases the fixture.
-// Counts are separate from uninstrumented CPU/allocation samples. This is owner proof,
-// not a Gateway throughput claim; all processes seed the same 5,000 synthetic sessions.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

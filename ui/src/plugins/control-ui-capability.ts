@@ -9,16 +9,16 @@ import type {
   ControlUiPanel,
   ControlUiReplacement,
   ControlUiSurface,
+  ControlUiView,
   ControlUiWidget,
 } from "../../../src/plugin-sdk/control-ui.js";
 
 export type ControlUiRegistration<T> = {
   key: `${string}/${string}`;
   pluginId: string;
-  /** Display name from the owning module descriptor. */
   pluginName?: string;
-  /** Host-admitted passive SVG data URL from the owning plugin manifest. */
   panelIcon?: string;
+  navigationIcon?: string;
   value: T;
   host: ControlUiHost;
   signal: AbortSignal;
@@ -32,33 +32,43 @@ export type ControlUiContributions = {
   accessories: ControlUiAccessory;
   widgets: ControlUiWidget;
   inlineViews: Parameters<ControlUiHost["ui"]["registerInlineView"]>[0];
+  noticeViews: Parameters<ControlUiHost["ui"]["registerNoticeView"]>[0];
+  filePreviewRenderers: {
+    id: string;
+    extensions: readonly string[];
+    mount: ControlUiView<{ name: string; bytes: Uint8Array }>;
+  };
   replacements: ControlUiReplacement;
 };
 
-// Application consumers use the registry contract; construction and activation
-// ownership stay in the runtime without a dependency back through app context.
+export type LoadedSettingsView<View> = {
+  view: View;
+  settings: import("../../../src/plugins/manifest-types.js").PluginManifestControlUiSettingsView["settings"];
+  signal: AbortSignal;
+  dispose: () => void;
+};
+
 export type ControlUiPluginCapability = {
   loadSettingsView: {
     (
       placement: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiSettingsView["placement"],
       signal: AbortSignal,
-    ): Promise<{
-      view: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiSettingsView;
-      signal: AbortSignal;
-      dispose: () => void;
-    }>;
+    ): Promise<
+      LoadedSettingsView<
+        import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiSettingsView
+      >
+    >;
     (
       placement: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiChannelSettingsView["placement"],
       signal: AbortSignal,
-    ): Promise<{
-      view: import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiChannelSettingsView;
-      signal: AbortSignal;
-      dispose: () => void;
-    }>;
+    ): Promise<
+      LoadedSettingsView<
+        import("../../../src/plugin-sdk/control-ui-settings.js").ControlUiChannelSettingsView
+      >
+    >;
   };
   readonly errors: readonly PluginControlUiDiagnostic[];
   readonly hasPlugins: boolean;
-  /** Advances before notifications, including plugin-owned presentation mutations. */
   readonly revision: number;
   readonly registryStatus: "pending" | "complete" | "failed";
   readonly canReload: boolean;
@@ -74,5 +84,5 @@ export type ControlUiPluginCapability = {
     surface: ControlUiSurface,
   ) => ControlUiRegistration<ControlUiReplacement> | undefined;
   selectReplacement: (surface: ControlUiSurface, key: string | null) => void;
-  reportError: (pluginId: string, error: unknown) => void;
+  reportError: (pluginId: string, error: unknown, page?: AbortSignal) => void;
 };

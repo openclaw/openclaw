@@ -18,62 +18,68 @@ async function setThemeMode(page: Page, mode: "dark" | "light"): Promise<void> {
 }
 
 suite.define(() => {
-  it("moves sessions between custom groups after switching from Person grouping", async () => {
-    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
-      const key = "agent:main:planning";
-      const rows = [
-        sessionRow(key, "Release checklist", 2, { category: "Planning", kind: "group" }),
-        sessionRow("agent:main:ready", "Documentation review", 1, { category: "Ready" }),
-      ];
-      await page.addInitScript(() =>
-        localStorage.setItem("openclaw:sidebar:sessions:grouping", "person"),
-      );
-      const gateway = await support.installMockGateway(page, {
-        sessionKey: key,
-        sessionGroups: ["Planning", "Ready"],
-        sessions: rows,
-        methodResponses: {
-          "sessions.list": { ...support.sessionsListResponse(rows), owners: [] },
-        },
+  it.each(["header", "row"])(
+    "moves sessions between custom groups via the %s after switching from Person grouping",
+    async (via) => {
+      await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+        const key = "agent:main:planning";
+        const rows = [
+          sessionRow(key, "Release checklist", 2, { category: "Planning", kind: "group" }),
+          sessionRow("agent:main:ready", "Documentation review", 1, { category: "Ready" }),
+        ];
+        await page.addInitScript(() =>
+          localStorage.setItem("openclaw:sidebar:sessions:grouping", "person"),
+        );
+        const gateway = await support.installMockGateway(page, {
+          sessionKey: key,
+          sessionGroups: ["Planning", "Ready"],
+          sessions: rows,
+          methodResponses: {
+            "sessions.list": { ...support.sessionsListResponse(rows), owners: [] },
+          },
+        });
+        await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, key));
+        const section = (id: string) => page.locator(`[data-session-section="${id}"]`);
+        const row = (id: string) => section(id).locator(`[data-session-key="${key}"]`);
+        await row("groups").waitFor();
+        await chooseSidebarMenuOption(page, "Group by", "Custom groups");
+        await closeSidebarMenu(page);
+        await row("category:Planning").waitFor();
+        await chooseSidebarMenuOption(page, "Hide empty groups", "Never");
+        await closeSidebarMenu(page);
+        await section("groups").waitFor();
+        await row("category:Planning")
+          .locator(".sidebar-recent-session__link")
+          .dragTo(
+            section("category:Ready").locator(
+              via === "header" ? ".sidebar-recent-sessions__head" : ".sidebar-recent-session",
+            ),
+          );
+        await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: "Ready" });
+        await row("category:Ready").waitFor();
+        await row("category:Ready")
+          .locator(".sidebar-recent-session__link")
+          .dragTo(section("groups").locator(".sidebar-recent-sessions__head"));
+        await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: null });
+        await row("groups").waitFor();
+        expect(
+          (await gateway.getRequests("sessions.patch")).map((request) => request.params),
+        ).toEqual([
+          { key, agentId: "main", expectedSessionId: rows[0]!.sessionId, category: "Ready" },
+          { key, agentId: "main", expectedSessionId: rows[0]!.sessionId, category: null },
+        ]);
+        await chooseSidebarMenuOption(page, "Group by", "Person");
+        await closeSidebarMenu(page);
+        expect(
+          await page.evaluate(() => localStorage.getItem("openclaw:sidebar:sessions:grouping")),
+        ).toBe("person");
+        const reads = (await gateway.getRequests("sessions.list")).length;
+        await gateway.closeLatest();
+        await gateway.waitForRequest("sessions.list", { after: reads });
+        await row("groups").waitFor();
       });
-      await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, key));
-      const section = (id: string) => page.locator(`[data-session-section="${id}"]`);
-      const row = (id: string) => section(id).locator(`[data-session-key="${key}"]`);
-      await row("groups").waitFor();
-      await chooseSidebarMenuOption(page, "Group by", "Custom groups");
-      await closeSidebarMenu(page);
-      await row("category:Planning").waitFor();
-      await chooseSidebarMenuOption(page, "Hide empty groups", "Never");
-      await closeSidebarMenu(page);
-      await section("groups").waitFor();
-      // Start on the visible link: synthetic DragEvents do not prove native acceptance.
-      await row("category:Planning")
-        .locator(".sidebar-recent-session__link")
-        .dragTo(section("category:Ready").locator(".sidebar-recent-sessions__head"));
-      await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: "Ready" });
-      await row("category:Ready").waitFor();
-      await row("category:Ready")
-        .locator(".sidebar-recent-session__link")
-        .dragTo(section("groups").locator(".sidebar-recent-sessions__head"));
-      await expect.poll(() => gateway.getSessionRow(key)).toMatchObject({ category: null });
-      await row("groups").waitFor();
-      expect(
-        (await gateway.getRequests("sessions.patch")).map((request) => request.params),
-      ).toEqual([
-        { key, agentId: "main", expectedSessionId: rows[0]!.sessionId, category: "Ready" },
-        { key, agentId: "main", expectedSessionId: rows[0]!.sessionId, category: null },
-      ]);
-      await chooseSidebarMenuOption(page, "Group by", "Person");
-      await closeSidebarMenu(page);
-      expect(
-        await page.evaluate(() => localStorage.getItem("openclaw:sidebar:sessions:grouping")),
-      ).toBe("person");
-      const reads = (await gateway.getRequests("sessions.list")).length;
-      await gateway.closeLatest();
-      await gateway.waitForRequest("sessions.list", { after: reads });
-      await row("groups").waitFor();
-    });
-  });
+    },
+  );
 
   it("moves a categorized group session back to Groups", () =>
     ui.withSessionPage(
@@ -93,6 +99,7 @@ suite.define(() => {
             "chat.metadata",
             "chat.startup",
             "sessions.groups.list",
+            "sessions.groups.create",
             "sessions.groups.put",
             "sessions.patch",
           ],

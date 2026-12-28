@@ -42,7 +42,7 @@ async function expectCards(...expected: Record<string, unknown>[]) {
   expect(cards).toEqual(expected.map((card) => expect.objectContaining(card)));
   return cards;
 }
-async function startOwner(runtime?: OpenClawPluginApi["runtime"]) {
+async function startOwner(runtime: OpenClawPluginApi["runtime"] = createPluginRuntimeMock()) {
   await fixture.startOwner();
   registerWorkboardGatewayMethods({
     api: createTestPluginApi({
