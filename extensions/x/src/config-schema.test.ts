@@ -10,6 +10,25 @@ const xConfig = (x: NonNullable<OpenClawConfig["channels"]>["x"]): OpenClawConfi
 });
 const costs = (cfg: OpenClawConfig = {}, id?: string) => resolveXAccount(cfg, id).costLimits;
 
+describe("X event configuration", () => {
+  it.each([
+    [{ mode: "auto" }, { mode: "auto", pollSeconds: 120 }],
+    [{ pollSeconds: 30 }, { mode: "poll", pollSeconds: 30 }],
+    [{}, { mode: "poll", pollSeconds: 120 }],
+  ] as const)("inherits event fields through account override %j", (events, expected) => {
+    const cfg = xConfig({
+      events: { mode: "poll", pollSeconds: 120 },
+      accounts: { team: { events }, other: { events: { pollSeconds: 45 } } },
+    });
+    expect(XConfigSchema.safeParse(cfg.channels?.x).success).toBe(true);
+    expect(resolveXAccount(cfg, "team").config.events).toEqual(expected);
+    expect(resolveXAccount(cfg, "other").config.events).toEqual({
+      mode: "poll",
+      pollSeconds: 45,
+    });
+  });
+});
+
 describe("X GitHub verification configuration", () => {
   it("is off by default and inherits individual GitHub settings through account overrides", () => {
     expect(resolveXAccount({}).config.verifiedFromGitHub).toBeUndefined();
