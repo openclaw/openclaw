@@ -491,7 +491,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : candidate;
       const taskNotification =
         isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
-      const taskEcho = interim && taskNotification && params.isDeliveredTaskEcho?.(nextText);
+      const taskEcho =
+        interim &&
+        taskNotification &&
+        params.isDeliveredTaskEcho?.(prepareAgentRunTerminalReply({ rawText: nextText }).text);
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         taskEcho ? "" : nextText,

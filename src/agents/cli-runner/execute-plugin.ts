@@ -313,6 +313,7 @@ export async function executePluginOwnedProcess(params: {
     registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt | undefined) => void;
     waitForTurnInterrupt?: () => Promise<void>;
     onInputSubmitted?: (
+      fromUser: boolean,
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
     ) => void;
   };
@@ -378,7 +379,7 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
-        onInputSubmitted: (recorder) => {
+        onInputSubmitted: (fromUser, recorder) => {
           if (run.senderIsOwner) {
             recordCliSubmittedInput(
               run.admittedRunContext.operationalRunInstance,
@@ -386,7 +387,7 @@ export async function executePluginOwnedProcess(params: {
               recorder && getUserTurnTranscriptAdmissionOwner(recorder),
             );
           }
-          params.mcpCapture?.onInputSubmitted?.(recorder);
+          params.mcpCapture?.onInputSubmitted?.(fromUser, recorder);
         },
       }),
     },

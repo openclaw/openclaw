@@ -676,10 +676,11 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       }
     },
     onInputSubmitted: (
+      fromUser: boolean,
       recorder?: PreparedCliRunContext["params"]["userTurnTranscriptRecorder"],
     ) => {
       turnInputs.push(recorder);
-      if (recorder) {
+      if (fromUser) {
         userInputs++;
         terminalSourceReply = undefined;
       }

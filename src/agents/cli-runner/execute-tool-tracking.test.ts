@@ -14,6 +14,7 @@ import { isProgressSend } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { resolveCliAssistantRows } from "./assistant-rows.js";
 import { buildCliRunResult } from "./cli-run-settlement.js";
+import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
 import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
@@ -336,11 +337,15 @@ describe("CLI message send evidence", () => {
     return { context, tracking, send, interrupt };
   }
 
-  it.each([true, false])(
-    "checks interim task echoes before live delivery and history (notification %s)",
-    (notification) => {
+  it.each([
+    { notification: true, interim: "Done." },
+    { notification: true, interim: "NO_REPLY\nDone." },
+    { notification: false, interim: "Done." },
+  ])(
+    "checks interim task echoes before live delivery and history %j",
+    ({ notification, interim }) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Done.", true);
       const live: string[] = [];
       const parser = createClaudeParser({
@@ -353,7 +358,7 @@ describe("CLI message send evidence", () => {
           { type: "system", subtype: "init", session_id: "native" },
           {
             ...result,
-            result: "Done.",
+            result: interim,
             openclaw_interim_result: true,
             ...(notification
               ? { origin: { kind: "task-notification" }, openclaw_current_input_task: true }
@@ -392,9 +397,31 @@ describe("CLI message send evidence", () => {
     });
     expect(rows.nativeReplies).toEqual(replies);
   });
+  it("keeps the original turn open for an accepted local user steer without a recorder", async () => {
+    const { context, tracking, send, interrupt } = startSteeredTurn();
+    const injection = createSteeredCliMessageInjection({
+      context,
+      signal: new AbortController().signal,
+      getInjection: () => ({
+        isAvailable: () => true,
+        queueMessage: async (_text, withCurrent) => {
+          await withCurrent(() => {});
+        },
+      }),
+      onInputSubmitted: tracking.onInputSubmitted,
+    });
+    await injection.queueMessage("Local question", { isInboundUserMessage: true }, () => {}, "run");
+    send("Local answer", true);
+    await tracking.waitForTurnInterrupt();
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(
+      tracking.withExecutionEvidence({ text: "Original answer" }).terminalSourceReplyDelivered,
+    ).toBeUndefined();
+  });
+
   it("ends the turn after the only user answer despite a system update", async () => {
     const { tracking, send, interrupt } = startSteeredTurn();
-    tracking.onInputSubmitted();
+    tracking.onInputSubmitted(false);
     send("Only answer", true);
     await tracking.waitForTurnInterrupt();
     expect(interrupt).toHaveBeenCalledWith("source_reply");
@@ -405,7 +432,7 @@ describe("CLI message send evidence", () => {
 
   it("keeps the original request open after a final reply to a steered input", async () => {
     const { context, tracking, send, interrupt } = startSteeredTurn();
-    tracking.onInputSubmitted(createSteerRecorder());
+    tracking.onInputSubmitted(true, createSteerRecorder());
     send("Progress", false);
     send("Steered answer");
     await tracking.waitForTurnInterrupt();
@@ -442,7 +469,7 @@ describe("CLI message send evidence", () => {
 
   it("does not assume two final sends answer two different requests", async () => {
     const { tracking, send, interrupt } = startSteeredTurn();
-    tracking.onInputSubmitted(createSteerRecorder());
+    tracking.onInputSubmitted(true, createSteerRecorder());
     send("Steered answer", true);
     send("Steered details", true);
     await tracking.waitForTurnInterrupt();
@@ -454,7 +481,7 @@ describe("CLI message send evidence", () => {
 
   it("keeps only the WebChat mirror for a matching task close without an interim answer", () => {
     const { context, tracking, send } = startSteeredTurn();
-    tracking.onInputSubmitted(createSteerRecorder());
+    tracking.onInputSubmitted(true, createSteerRecorder());
     send("Done.", true);
     const output = tracking.withExecutionEvidence({
       text: "Done.",
@@ -479,7 +506,7 @@ describe("CLI message send evidence", () => {
     "keeps completed answers when the closing result is %s",
     (closing) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Steered answer", true);
       const output = tracking.withExecutionEvidence({
         text: ["Original answer", closing].join("\n"),
@@ -530,7 +557,7 @@ describe("CLI message send evidence", () => {
     "keeps a separate silent checkpoint when the interim answer has a native row: %s",
     (hasOriginal) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Steered answer", true);
       const output = tracking.withExecutionEvidence({
         text: "Original answer\nNO_REPLY",
@@ -578,7 +605,7 @@ describe("CLI message send evidence", () => {
     "persists each completed answer in order (first native %s, second native %s)",
     (first, second) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Steered answer", true);
       const textParts = ["First", "Second", "NO_REPLY"];
       const output = tracking.withExecutionEvidence({
@@ -634,7 +661,7 @@ describe("CLI message send evidence", () => {
     "retains an independent answer $answer with native records $native",
     ({ answer, native, expected }) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Done.", true);
       const textParts = [answer, "NO_REPLY"];
       const ids = native.map((_, i) => String(i));
@@ -687,7 +714,7 @@ describe("CLI message send evidence", () => {
     "keeps an identical independent closing result (native %s)",
     (hasNative) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Done.", true);
       const output = tracking.withExecutionEvidence({
         text: "Done.",
@@ -748,9 +775,9 @@ describe("CLI message send evidence", () => {
     "retains a result-only answer before the independent close %s",
     (closing) => {
       const { context, tracking, send } = startSteeredTurn();
-      tracking.onInputSubmitted(createSteerRecorder());
+      tracking.onInputSubmitted(true, createSteerRecorder());
       send("Done.", true);
-      tracking.onInputSubmitted(createSteerRecorder("Third input"));
+      tracking.onInputSubmitted(true, createSteerRecorder("Third input"));
       const textParts = ["Details.", closing];
       const output = tracking.withExecutionEvidence({
         text: textParts.join("\n"),
@@ -861,7 +888,7 @@ describe("CLI message send evidence", () => {
     expect(await dispatch(result.payloads ?? [])).toEqual(expected);
   });
 
-  it.each(["hook", "mixed"])(
+  it.each(["hook", "mixed", "different responses", "unknown responses"])(
     "keeps uncovered paragraphs around native fragments for %s",
     (mode) => {
       const records: CliNativeReply[] = [];
@@ -872,7 +899,12 @@ describe("CLI message send evidence", () => {
         uuid,
         message: {
           role: "assistant",
-          id: "response",
+          id:
+            mode === "different responses"
+              ? uuid
+              : mode === "unknown responses"
+                ? undefined
+                : "response",
           content: [
             ...(mode === "mixed" && uuid === "prefix"
               ? [{ type: "thinking", thinking: "private" }]
@@ -1089,9 +1121,9 @@ describe("CLI user message excerpt capture", () => {
     const { resolveUserMessageExcerpt: quote } = resolveOpenClawPluginToolInputs({
       options: { getCurrentUserMessages: activate.mock.calls[0]?.[2] },
     }).context;
-    tracking.onInputSubmitted(saved("Attach the signed copy."));
-    tracking.onInputSubmitted();
-    tracking.onInputSubmitted(createSteerRecorder());
+    tracking.onInputSubmitted(true, saved("Attach the signed copy."));
+    tracking.onInputSubmitted(false);
+    tracking.onInputSubmitted(true, createSteerRecorder());
 
     expect(quote?.("Send it from the billing account.")).toBe("Send it from the billing account.");
     expect(quote?.("Attach the signed copy.")).toBe("Attach the signed copy.");

@@ -139,11 +139,8 @@ export function createClaudeNativeReplies(
         ...((source.thinking || !source.supported) && { requiresSeparateWrite: true as const }),
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
         ...(endsAtTool && { phase: "commentary" as const }),
-        ...(line !== undefined && {
-          line,
-          sourceText,
-          ...(typeof id === "string" && { messageId: id }),
-        }),
+        ...(typeof id === "string" && { messageId: id }),
+        ...(line !== undefined && { line, sourceText }),
       });
       if (!endsAtTool) {
         canCoverResponse &&= source.supported && source.text === sourceText;

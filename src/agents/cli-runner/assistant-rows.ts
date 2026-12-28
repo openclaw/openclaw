@@ -1,4 +1,5 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
+import { findMarkdownLinkSourceSpans } from "../../../packages/markdown-core/src/link-spans.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
@@ -121,11 +122,13 @@ function mergeInterimAnswers(
         ({ reply, position }, i) =>
           reply.requiresSeparateWrite ||
           (i > 0 && matches[i - 1]?.position !== position - 1) ||
+          (matches.length > 1 && !reply.messageId) ||
           reply.messageId !== last?.reply.messageId ||
           reply.cliSessionId !== last?.reply.cliSessionId,
       );
     const ir = keepWhole && separate ? markdownToIR(text, { tableMode: "block" }) : undefined;
     const rendered = ir?.text;
+    const linkSpans = ir?.links.length ? new Map(findMarkdownLinkSourceSpans(text)) : undefined;
     let visibleOffset = 0;
     const addUncovered = (end: number, fragment?: string) => {
       const rawGap = text.slice(offset, end);
@@ -171,10 +174,11 @@ function mergeInterimAnswers(
       const link = ir?.links.find(
         ({ start, end }) => end === visibleOffset && start === end - fragment.length,
       );
-      const linked = link && `[${fragment}](${link.href})`;
+      const linkStart = match.start - 1;
+      const linkEnd = link && linkSpans?.get(linkStart);
       rows.push(
-        linked && text.startsWith(linked, match.start - 1)
-          ? { ...match.reply, text: linked }
+        linkEnd && text[linkStart] === "[" && text.startsWith("](", match.end)
+          ? { ...match.reply, text: text.slice(linkStart, linkEnd) }
           : match.reply,
       );
       offset = match.end;
