@@ -196,7 +196,6 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "displayName",
   "titleFallbackReady",
   "delivery",
-  "inboundDeliveryContext",
   "groupId",
   "subject",
   "topicName",

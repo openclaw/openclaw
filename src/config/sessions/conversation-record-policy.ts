@@ -1,3 +1,4 @@
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import { resolveDeliveryConversationKind, type ConversationKind } from "./conversation-identity.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
 
@@ -14,6 +15,18 @@ export function isBindableConversationAddress<
 
 export function isUnobservedDirectParticipant(record: ConversationRecord): boolean {
   return record.kind === "direct" && record.role === "participant" && !record.routeContextObserved;
+}
+
+export function isObservedInboundConversation(record: ConversationRecord): boolean {
+  if (!record.routeContextObserved) {
+    return false;
+  }
+  const targetPeer = normalizeConversationPeerId(record.channel, record.target);
+  return (
+    record.kind !== "direct" ||
+    record.peerId === targetPeer ||
+    record.peerId.endsWith(`:${targetPeer}`)
+  );
 }
 
 export function normalizeStoredConversationRef(value: string): string {

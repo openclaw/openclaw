@@ -18,7 +18,6 @@ export type UpdateSessionLastRouteParams = Omit<RecordInboundSessionMetaParams, 
   ctx?: MsgContext;
   deliveryContext?: DeliveryContext;
   route?: ChannelRouteRef;
-  routeSource?: "inbound" | "outbound";
   threadId?: string | number;
   to?: string;
 };

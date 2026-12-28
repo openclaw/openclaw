@@ -3,8 +3,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
-import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
-import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  buildConversationRef,
+  normalizeConversationPeerId,
+} from "../../routing/conversation-ref.js";
+import {
+  isSubagentSessionKey,
+  parseThreadSessionSuffix,
+} from "../../sessions/session-key-utils.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
@@ -21,6 +27,7 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { retainConversationBindingFacts } from "./conversation-binding-facts.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
 import {
+  isObservedInboundConversation,
   isUnobservedDirectParticipant,
   normalizeStoredConversationRef,
 } from "./conversation-record-policy.js";
@@ -655,5 +662,24 @@ export async function resolveCurrentSessionPrimaryConversation(
   });
   return conversation?.sessionId === scope.sessionId && conversation.sessionKey === scope.sessionKey
     ? conversation
+    : undefined;
+}
+
+export async function resolveObservedSessionConversation(
+  scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
+): Promise<ConversationRecord | undefined> {
+  const conversations = await readConversationsAsync(scope, {
+    currentSession: { sessionKey: scope.sessionKey, sessionId: scope.sessionId },
+  });
+  const inThread = Boolean(parseThreadSessionSuffix(scope.sessionKey).threadId);
+  const chatOf = (record: ConversationRecord): ConversationRecord =>
+    record.kind === "direct" && !inThread
+      ? { ...record, parentConversationRef: undefined, threadId: undefined }
+      : record;
+  const [observed, ...others] = conversations.filter(isObservedInboundConversation);
+  const chat = observed && chatOf(observed);
+  return chat &&
+    others.every((other) => buildConversationRef(chatOf(other)) === buildConversationRef(chat))
+    ? chat
     : undefined;
 }

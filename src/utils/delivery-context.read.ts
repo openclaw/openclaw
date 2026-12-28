@@ -10,15 +10,6 @@ export function deliveryContextFromSession(
   return entry?.delivery?.kind === "external" ? entry.delivery.context : undefined;
 }
 
-export function inboundDeliveryContextFromSession(
-  entry?: Pick<SessionEntry, "delivery" | "inboundDeliveryContext">,
-): (DeliveryContext & { chatType?: SessionEntry["chatType"] }) | undefined {
-  if (entry && entry.inboundDeliveryContext !== undefined) {
-    return entry.inboundDeliveryContext ?? undefined;
-  }
-  return deliveryContextFromSession(entry);
-}
-
 export function sessionDeliveryRoute(
   entry?: Pick<SessionEntry, "delivery">,
 ): ChannelRouteRef | undefined {

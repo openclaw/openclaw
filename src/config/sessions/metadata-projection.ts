@@ -22,14 +22,7 @@ import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js
 
 type SessionMetaSource = Pick<
   SessionEntry,
-  | "delivery"
-  | "inboundDeliveryContext"
-  | "displayName"
-  | "label"
-  | "subject"
-  | "topicName"
-  | "groupChannel"
-  | "space"
+  "delivery" | "displayName" | "label" | "subject" | "topicName" | "groupChannel" | "space"
 >;
 
 export type PreparedSessionMetaPatch = {
@@ -322,9 +315,6 @@ export function projectSessionMetaPatch(params: {
         : deliveryContextFromSession(params.existing),
       origin: mergedOrigin,
     });
-    if (!internalTurn && origin && params.existing?.inboundDeliveryContext !== undefined) {
-      patch.inboundDeliveryContext = undefined;
-    }
   }
 
   return Object.keys(patch).length > 0 ? patch : null;
@@ -339,30 +329,12 @@ function withoutThread<T extends { threadId?: string | number }>(identity?: T): 
   return next;
 }
 
-function snapshotInboundDeliveryContext(
-  existing: SessionEntry | undefined,
-): SessionEntry["inboundDeliveryContext"] {
-  if (existing?.inboundDeliveryContext !== undefined) {
-    return existing.inboundDeliveryContext;
-  }
-  const context = deliveryContextFromSession(existing);
-  if (!context) {
-    return null;
-  }
-  const chatType =
-    sessionDeliveryRoute(existing)?.target?.chatType ??
-    existing?.chatType ??
-    sessionDeliveryOrigin(existing)?.chatType;
-  return chatType ? { ...context, chatType } : { ...context };
-}
-
 export function projectLastRoutePatch(params: {
   channel?: string;
   to?: string;
   accountId?: string;
   threadId?: string | number;
   route?: ChannelRouteRef;
-  routeSource?: "inbound" | "outbound";
   deliveryContext?: DeliveryContext;
   existing: SessionEntry | undefined;
   sessionKey: string;
@@ -418,15 +390,5 @@ export function projectLastRoutePatch(params: {
       })
     : null;
   const basePatch: Partial<SessionEntry> = { delivery };
-  const merged = metaPatch ? { ...basePatch, ...metaPatch } : basePatch;
-  if (params.routeSource === "outbound") {
-    return {
-      ...merged,
-      inboundDeliveryContext: snapshotInboundDeliveryContext(existing),
-    };
-  }
-  if (existing?.inboundDeliveryContext !== undefined) {
-    return { ...merged, inboundDeliveryContext: undefined };
-  }
-  return merged;
+  return metaPatch ? { ...basePatch, ...metaPatch } : basePatch;
 }

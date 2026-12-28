@@ -458,7 +458,6 @@ type SessionEntryCore = SessionEntryProvenance &
     boardPresentation?: NonNullable<SessionRow["boardPresentation"]>;
     displayName?: string;
     delivery?: SessionDeliveryState;
-    inboundDeliveryContext?: (DeliveryContext & { chatType?: SessionChatType }) | null;
     groupId?: string;
     subject?: string;
     topicName?: string;

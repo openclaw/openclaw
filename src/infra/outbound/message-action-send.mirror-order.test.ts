@@ -23,11 +23,7 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import {
-  deliveryContextFromSession,
-  inboundDeliveryContextFromSession,
-  sessionDeliveryOrigin,
-} from "../../utils/delivery-context.read.js";
+import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
 import { runMessageAction } from "./message-action-runner.js";
@@ -256,82 +252,6 @@ describe("confirmed outbound route and transcript ownership", () => {
       }
     },
   );
-
-  it.each([
-    {
-      name: "skips mirroring across two recurring runs to a different DM sharing main",
-      reportTo: "user:1002",
-      expectedSavedPerRun: [0, 0],
-    },
-    {
-      name: "saves one row per run across two recurring runs to the same DM on main",
-      reportTo: "user:1001",
-      expectedSavedPerRun: [1, 2],
-    },
-  ])("$name", async ({ reportTo, expectedSavedPerRun }) => {
-    cfg = { ...cfg, session: { ...cfg.session, dmScope: "main" } };
-    await upsertSessionEntryCore(transcriptScope(), {
-      sessionId: "main-session",
-      updatedAt: 100,
-      chatType: "direct",
-      delivery: normalizeSessionDeliveryState({
-        context: { channel: "testchat", accountId: "default", to: "user:1001" },
-        origin: {
-          provider: "testchat",
-          from: "testchat:1001",
-          to: "user:1001",
-          accountId: "default",
-          chatType: "direct",
-        },
-      }),
-    });
-
-    for (const [idx, expectedSaved] of expectedSavedPerRun.entries()) {
-      const runNumber = idx + 1;
-      handleAction.mockResolvedValueOnce(jsonResult({ ok: true, messageId: `run-${runNumber}` }));
-      const entry = loadExactSessionEntry(transcriptScope())?.entry;
-      const captured = inboundDeliveryContextFromSession(entry);
-      expect(captured).toMatchObject({ channel: "testchat", to: "user:1001" });
-
-      await runMessageAction({
-        cfg,
-        action: "send",
-        params: { channel: "testchat", to: reportTo, message: `recurring update ${runNumber}` },
-        agentId: "main",
-        sessionKey: MAIN_SESSION_KEY,
-        sessionId: "main-session",
-        sourceReplySessionKey: MAIN_SESSION_KEY,
-        messageActionAuthorization: {
-          runConversation: {
-            accountId: captured?.accountId ?? "default",
-            toolContext: {
-              currentChannelProvider: captured?.channel,
-              currentChannelId: captured?.to,
-              currentChatType: captured?.chatType ?? "direct",
-            },
-          },
-        },
-        dryRun: false,
-      });
-
-      const afterEntry = loadExactSessionEntry(transcriptScope())?.entry;
-      expect(deliveryContextFromSession(afterEntry)).toMatchObject({
-        channel: "testchat",
-        to: reportTo,
-      });
-      expect(inboundDeliveryContextFromSession(afterEntry)).toMatchObject({
-        channel: "testchat",
-        to: "user:1001",
-      });
-
-      const savedMessages = loadTranscriptEventsSync(transcriptScope()).filter(
-        (event) => isCanonicalSessionTranscriptEntry(event) && event.type === "message",
-      );
-      expect(savedMessages).toHaveLength(expectedSaved);
-    }
-
-    expect(handleAction).toHaveBeenCalledTimes(2);
-  });
 
   describe("Gateway-executed plugin sends", () => {
     const OTHER_SESSION_KEY = "agent:main:testchat:direct:12345";

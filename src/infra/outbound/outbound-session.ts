@@ -360,7 +360,6 @@ async function persistOutboundSessionEntry(
     to: params.route.to,
     accountId: params.accountId ?? undefined,
     threadId: params.route.threadId,
-    routeSource: "outbound" as const,
     ctx,
     ...(params.workerGuard ? { workerGuard: params.workerGuard } : {}),
   };

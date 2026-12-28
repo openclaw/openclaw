@@ -726,7 +726,6 @@ export async function updateSessionLastRouteInScope(
         accountId: params.accountId,
         threadId: params.threadId,
         route: params.route,
-        routeSource: params.routeSource,
         deliveryContext: params.deliveryContext,
         sessionKey: scope.sessionKey,
         metadata: params.ctx
