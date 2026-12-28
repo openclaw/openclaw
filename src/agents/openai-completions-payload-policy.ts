@@ -98,8 +98,8 @@ function trackEffortCopies(options: NonNullable<Parameters<TransportStream>[2]>)
           input &&
           replacement &&
           replacement !== input &&
-          isDeepStrictEqual(original, reasoningInput(input)) &&
-          isDeepStrictEqual(original, reasoningInput(replacement))
+          isDeepStrictEqual(original, reasoningInput(input), { skipPrototype: true }) &&
+          isDeepStrictEqual(original, reasoningInput(replacement), { skipPrototype: true })
         ) {
           copies.set(input, replacement);
         }

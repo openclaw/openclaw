@@ -442,6 +442,7 @@ export function createQwenThinkingWrapper(
           retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
+      { preserveCopiedClear: true },
     );
   };
 }

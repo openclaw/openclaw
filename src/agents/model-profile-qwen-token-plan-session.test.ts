@@ -19,6 +19,7 @@ import { expectedProfileThinking } from "../../test/helpers/expected-thinking-se
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import type { Model } from "../llm/types.js";
+import { streamWithPayloadPatch } from "../plugin-sdk/provider-stream-shared.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -310,6 +311,41 @@ const switchWithClear = { enable_thinking: false, ...clearEffort };
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
+
+it("runs replacement cleanup for a plugin that only reconciles effort edits", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const transport = createOpenAICompletionsTransportStreamFn();
+  const wrapped: StreamFn = (requestModel, context, options) =>
+    streamWithPayloadPatch(
+      transport,
+      requestModel,
+      context,
+      options,
+      (payload) => {
+        delete payload.tool_choice;
+      },
+      (payload, restore) => {
+        if (payload.reasoning_effort !== null) {
+          restore();
+        }
+      },
+    );
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [
+    { extra_body: clearEffort },
+  ]);
+  const result = await captureCompletion(model, "high").send(stream, (input) => {
+    assert(input && typeof input === "object");
+    return { ...input, tool_choice: "required" };
+  });
+  expect(result).toMatchObject(clearEffort);
+  expect(result).not.toHaveProperty("tool_choice");
+});
 
 it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(
   "uses the unpinned MiMo request on a restricted account at %s and restores max on return",
@@ -770,6 +806,17 @@ it.each([
     if ("reasoning_effort" in body && body.reasoning_effort === null) {
       await completion.checkCopiedClear(stream, payload);
       if (providerId === "deepseek") {
+        const plain = await completion.send(stream, (input) => {
+          const copy = structuredClone(input);
+          assert(
+            copy && typeof copy === "object" && "messages" in copy && Array.isArray(copy.messages),
+          );
+          for (const item of copy.messages) {
+            Object.setPrototypeOf(item, null);
+          }
+          return copy;
+        });
+        expect(plain).toEqual(payload);
         for (const effort of ["low", undefined]) {
           const edited = await completion.send(stream, (input) => {
             assert(input && typeof input === "object");

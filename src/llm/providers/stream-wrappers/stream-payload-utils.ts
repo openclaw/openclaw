@@ -34,7 +34,7 @@ export function streamWithPayloadPatch(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  preserveCopiedClear = reconcileEdit !== undefined,
+  copyPolicy?: { preserveCopiedClear?: boolean },
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
@@ -47,10 +47,10 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            // Provider defaults already ran before the hook. Give an ordinary
-            // copy the same validation as an in-place edit, including off mode.
+            // Only opted-in providers validate a copy as an in-place edit.
+            // Other plugins may rely on the full patch to clean unrelated fields.
             if (
-              preserveCopiedClear &&
+              copyPolicy?.preserveCopiedClear &&
               edited &&
               patchOptions?.[copiedEffortClears]?.get(edited) === replacement
             ) {

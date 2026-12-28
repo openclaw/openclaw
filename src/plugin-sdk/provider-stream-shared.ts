@@ -803,7 +803,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
         });
       },
       undefined,
-      params.preserveCopiedClear,
+      { preserveCopiedClear: params.preserveCopiedClear },
     );
   };
 }
