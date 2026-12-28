@@ -125,20 +125,35 @@ if (mounted) {
   }
 }
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+let text;
+try {
+  text = decoder.decode(bytes);
+} catch {
+  process.exit(0);
+}
 let token;
 try {
-  const text = decoder.decode(bytes);
   const json = text.replace(/("(?:[^"\\]|\\.)*")|-?Infinity|NaN/gs, (_, quoted) => quoted ?? "null");
   token = JSON.parse(json)?.gateway?.auth?.token;
 } catch {
-  process.exit(0);
+  if (process.argv[2] !== "1") process.exit(0);
+  // The selected image owns the JSON5 dependency. The host retries this same reader
+  // with a verified file mount. Parse only the raw document, without config expansion.
+  if (!mounted) process.exit(1);
+  const JSON5 = require("json5");
+  try {
+    token = JSON5.parse(text)?.gateway?.auth?.token;
+  } catch {
+    process.exit(0);
+  }
+  if (typeof token === "string" && (token.includes("${") || /^\$[A-Z][A-Z0-9_]*$/u.test(token.trim()))) process.exit(0);
 }
 if (typeof token === "string") {
   process.stdout.write(token.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, ""));
 }
 '
   if [[ -z "$IMAGE_PREPARED" ]]; then
-    node -e "$script" <"$config_path"
+    node -e "$script" "" "$SKIP_ONBOARDING" <"$config_path"
     return
   fi
 
@@ -159,7 +174,7 @@ if (typeof token === "string") {
   printf '%s' "$digest" | docker run --rm -i --pull never --network none --log-driver none \
     --read-only --user 0:0 --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
     --mount "type=bind,\"src=$source_path\",dst=$mounted,readonly" \
-    --entrypoint node "$IMAGE_NAME" -e "$script" "$mounted"
+    --entrypoint node "$IMAGE_NAME" -e "$script" "$mounted" "$SKIP_ONBOARDING"
 }
 
 read_setup_env_value() {
@@ -198,7 +213,7 @@ run_prestart_gateway() {
   run_compose_one_off --rm --no-deps "$@"
 }
 
-run_prestart_cli() {
+run_prestart_node() {
 
 
 
@@ -213,7 +228,11 @@ run_prestart_cli() {
     -e OPENCLAW_CONFIG_DIR=/home/node/.openclaw \
     -e OPENCLAW_WORKSPACE_DIR=/home/node/.openclaw/workspace \
     --entrypoint node openclaw-gateway \
-    dist/index.js "$@"
+    "$@"
+}
+
+run_prestart_cli() {
+  run_prestart_node dist/index.js "$@"
 }
 
 run_runtime_cli() {
@@ -661,6 +680,49 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
   fi
 fi
 
+prepare_persistence_mounts() {
+  if [[ -z "$IMAGE_PREPARED" ]]; then
+    prepare_image
+  fi
+
+  if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
+    fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
+  fi
+
+
+
+
+
+
+  echo ""
+  echo "==> Fixing data-directory permissions"
+
+
+
+
+
+
+
+
+  run_prestart_gateway --user root --entrypoint sh openclaw-gateway -c \
+    'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; \
+   /usr/bin/find -P /home/node/.openclaw -xdev \( ! -path /home/node/.openclaw/workspace -o -prune \) -execdir /usr/bin/chown -h node:node {} +; \
+   /usr/bin/chown -h node:node /home/node/.config; \
+   /usr/bin/find -P /home/node/.config/openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
+   if [ -d /home/node/.openclaw/workspace/.openclaw ] && [ ! -L /home/node/.openclaw/workspace/.openclaw ]; then \
+     /usr/bin/find -P /home/node/.openclaw/workspace/.openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
+   fi || true'
+}
+
+generate_gateway_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
+  else
+    OPENCLAW_GATEWAY_TOKEN="$(od -An -v -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
+  fi || fail "Could not generate a gateway token."
+  [[ "$OPENCLAW_GATEWAY_TOKEN" =~ ^[0-9a-f]{64}$ ]] || fail "Expected 32 random bytes for the gateway token."
+}
+
 IMAGE_PREPARED=""
 CHECK_MOUNTED_AUTH=""
 if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
@@ -680,17 +742,13 @@ if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
     OPENCLAW_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN)"
     if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
       echo "Reusing gateway token from $ROOT_DIR/.env"
-    elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
-      [[ -n "$SKIP_ONBOARDING" ]] ||
-        fail "Cannot read $config_path and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
+    elif [[ -f "$config_path" && -n "$SKIP_ONBOARDING" ]]; then
+      # Repair can make a restored config host-readable. Classify retries the same way.
       CHECK_MOUNTED_AUTH=1
+    elif [[ -f "$config_path" && ! -r "$config_path" ]]; then
+      fail "Cannot read $config_path and no saved gateway token is available. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
     else
-      if command -v openssl >/dev/null 2>&1; then
-        OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
-      else
-        OPENCLAW_GATEWAY_TOKEN="$(od -An -v -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
-      fi || fail "Could not generate a gateway token."
-      [[ "$OPENCLAW_GATEWAY_TOKEN" =~ ^[0-9a-f]{64}$ ]] || fail "Expected 32 random bytes for the gateway token."
+      generate_gateway_token
     fi
   fi
 fi
@@ -719,19 +777,68 @@ if [[ -n "$HOME_VOLUME_NAME" || ${#VALID_MOUNTS[@]} -gt 0 ]]; then
 fi
 
 if [[ -n "$CHECK_MOUNTED_AUTH" ]]; then
-  prepare_image
-  IMAGE_PREPARED=1
-  # Probe the prospective mounts before replacing either the saved overlay or .env.
   COMPOSE_ARGS=(-f "$COMPOSE_FILE")
   if [[ -n "$extra_compose" ]]; then
     COMPOSE_ARGS+=(-f -)
   fi
-  if ! auth_mode="$(run_prestart_cli config get gateway.auth.mode <<<"$extra_compose" 2>/dev/null)" ||
-    [[ "$auth_mode" != password ]]; then
-    fail "Cannot confirm password authentication in the mounted Gateway config. Restore read access or set OPENCLAW_GATEWAY_TOKEN explicitly."
-  fi
+  prepare_persistence_mounts <<<"$extra_compose"
+  auth_mode="$(run_prestart_node --input-type=module --eval '
+import { readConfigFileSnapshot } from "openclaw/plugin-sdk/health";
+import { resolveGatewayAuth } from "openclaw/plugin-sdk/gateway-runtime";
+import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  coerceSecretRef,
+  hasConfiguredSecretInput,
+  resolveRequiredConfiguredSecretRefInputString,
+} from "openclaw/plugin-sdk/secret-input-runtime";
+
+const snapshot = await readConfigFileSnapshot();
+if (!snapshot.exists || !snapshot.valid) process.exit(1);
+// The Gateway resolver selects the full-config credential plan by snapshot identity.
+setRuntimeConfigSnapshot(snapshot.config);
+const config = getRuntimeConfigSnapshot();
+const auth = config.gateway?.auth;
+if (auth?.mode && !["token", "password", "none"].includes(auth.mode)) process.exit(1);
+const defaults = config.secrets?.defaults;
+const hasToken = hasConfiguredSecretInput(auth?.token, defaults);
+const hasPassword = hasConfiguredSecretInput(auth?.password, defaults);
+if (hasToken && auth?.mode !== "password") process.exit(1);
+if ((auth?.mode === "token" || auth?.mode === "none") && hasPassword) process.exit(1);
+const ref = coerceSecretRef(auth?.password, defaults);
+let authOverride;
+if (ref) {
+  if (ref.source !== "env") process.exit(1);
+  const password = await resolveRequiredConfiguredSecretRefInputString({
+    config, env: process.env, value: auth.password, path: "gateway.auth.password",
+  });
+  authOverride = { password };
+}
+const resolved = resolveGatewayAuth({ authConfig: auth, authOverride });
+// Remote credentials can participate in startup fallback. Their presence rules out an empty config.
+const remote = config.gateway?.remote ?? {};
+const hasRemoteCredential = Object.hasOwn(remote, "token") || Object.hasOwn(remote, "password");
+const noSharedCredential = !hasToken && !hasPassword && !resolved.token && !resolved.password && !hasRemoteCredential;
+if (resolved.mode === "password" && resolved.password) {
+  process.stdout.write("password");
+} else if (resolved.mode === "token" && noSharedCredential) {
+  process.stdout.write("unconfigured");
+} else if (resolved.mode === "none" && noSharedCredential && (config.gateway?.tailscale?.mode ?? "off") === "off") {
+  process.stdout.write("none");
+} else {
+  process.exit(1);
+}
+' <<<"$extra_compose" 2>/dev/null)" || auth_mode=""
   COMPOSE_ARGS=()
-  echo "Using password authentication from the mounted Gateway config."
+  # A loopback Gateway with explicit auth=none ignores the setup token. Check the bind
+  # sync_gateway_config will apply, which can differ from the mounted config.
+  if [[ "$auth_mode" == none && "$OPENCLAW_GATEWAY_BIND" == loopback ]]; then
+    auth_mode=unconfigured
+  fi
+  case "$auth_mode" in
+    password) echo "Using password authentication from the mounted Gateway config." ;;
+    unconfigured) generate_gateway_token ;;
+    *) fail "Cannot confirm authentication in the mounted Gateway config. Restore a valid config with working credentials or set OPENCLAW_GATEWAY_TOKEN explicitly." ;;
+  esac
 fi
 
 if [[ -n "$extra_compose" ]]; then
@@ -824,37 +931,9 @@ upsert_env "$ENV_FILE" \
   OPENCLAW_OTEL_PRELOADED \
   OPENCLAW_SKIP_ONBOARDING
 
-if [[ -z "$IMAGE_PREPARED" ]]; then
-  prepare_image
+if [[ -z "$CHECK_MOUNTED_AUTH" ]]; then
+  prepare_persistence_mounts
 fi
-
-if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
-  fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
-fi
-
-
-
-
-
-
-echo ""
-echo "==> Fixing data-directory permissions"
-
-
-
-
-
-
-
-
-run_prestart_gateway --user root --entrypoint sh openclaw-gateway -c \
-  'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; \
-   /usr/bin/find -P /home/node/.openclaw -xdev \( ! -path /home/node/.openclaw/workspace -o -prune \) -execdir /usr/bin/chown -h node:node {} +; \
-   /usr/bin/chown -h node:node /home/node/.config; \
-   /usr/bin/find -P /home/node/.config/openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
-   if [ -d /home/node/.openclaw/workspace/.openclaw ] && [ ! -L /home/node/.openclaw/workspace/.openclaw ]; then \
-     /usr/bin/find -P /home/node/.openclaw/workspace/.openclaw -xdev -execdir /usr/bin/chown -h node:node {} +; \
-   fi || true'
 
 echo ""
 if [[ -n "$SKIP_ONBOARDING" ]]; then

@@ -73,10 +73,10 @@ cd openclaw
     The setup script runs onboarding automatically:
 
     - prompts for provider API keys
-    - saves the Gateway token to `.env`. It uses `OPENCLAW_GATEWAY_TOKEN`, the token in `openclaw.json`, or the last saved `.env` token, in that order. If the setup user cannot read the config and has no saved token, a skip-onboarding upgrade can continue when the Gateway service confirms password mode. Other unreadable configs require a token or restored read access. Fresh setup generates a token when needed.
+    - saves the Gateway token to `.env`. It uses `OPENCLAW_GATEWAY_TOKEN`, the token in `openclaw.json`, or the last saved `.env` token, in that order. On a skip-onboarding upgrade with an existing config and no usable token, the Gateway service checks the config after the usual ownership repair. It reuses its configured password, including the literal `gateway.remote.password` fallback. A valid config with unconfigured shared authentication gets a new token, including when the host could not read the file. An explicit loopback-only `none` configuration keeps its mode and ignores the generated setup token. Setup stops for `trusted-proxy`, which conflicts with a generated token, and for invalid configs, ambiguous credentials or unsupported password references. Setup preserves the saved mount overlay and `.env` on refusal, although filesystem ownership may already have changed. Fresh setup generates a token when needed.
     - starts the Gateway via Docker Compose
 
-    If host Node cannot run the config reader, setup reads an existing config through a read-only Docker file mount. It uses `sha256sum` or `shasum` to verify that the Docker daemon sees the same contents. If the check fails, run setup on the Docker host or set `OPENCLAW_GATEWAY_TOKEN` explicitly.
+    If host Node cannot run the config reader, setup reads a host-readable config through a read-only Docker file mount. Skip-onboarding upgrades also use the image's JSON5 parser when host Node cannot parse the file as strict JSON. The reader looks for a literal token in that file. It uses `sha256sum` or `shasum` to verify that the Docker daemon sees the same contents. If the check fails, run setup on the Docker host or set `OPENCLAW_GATEWAY_TOKEN` explicitly.
 
     `openclaw-cli` works only after the Gateway container is running.
 
