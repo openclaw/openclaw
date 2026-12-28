@@ -24,7 +24,11 @@ import { resolvePluginInstallDir } from "./install-paths.js";
 import { writePersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { uninstallManagedPlugin, uninstallPluginWithPolicy } from "./management-uninstall.js";
-import { clearRemovedPluginMcpOAuth } from "./mcp-auth-status.js";
+import {
+  clearRemovedPluginMcpOAuth,
+  listPluginMcpOAuthEndpoints,
+  type PluginMcpOAuthEndpoint,
+} from "./mcp-auth-status.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
@@ -72,6 +76,7 @@ async function installMcpPlugin(params: {
   servers?: OpenClawConfig["mcp"];
   cursor?: "shared" | "only";
   cursorUrl?: string;
+  cursorServer?: Record<string, unknown>;
   cursorAccept?: boolean;
   cursorMainServers?: Record<string, Record<string, unknown>>;
   workspaces?: readonly {
@@ -113,7 +118,11 @@ async function installMcpPlugin(params: {
       ".cursor-plugin/plugin.json": JSON.stringify({ name: pluginId }),
       "mcp.json": JSON.stringify({
         mcpServers: {
-          docs: { type: "streamable-http", url: params.cursorUrl ?? docsUrl, auth: "oauth" },
+          docs: params.cursorServer ?? {
+            type: "streamable-http",
+            url: params.cursorUrl ?? docsUrl,
+            auth: "oauth",
+          },
         },
       }),
       ...(params.cursorMainServers
@@ -254,7 +263,7 @@ it.each(["management", "cli"] as const)(
 );
 
 it.each(["management", "cli"] as const)(
-  "clears both sign-ins on %s uninstall of a Cursor bundle with an accepted root mcp.json fallback",
+  "clears only the operator sign-in on %s uninstall of a Cursor bundle with an accepted root mcp.json fallback",
   async (caller) => {
     const { pluginId, config } = await installMcpPlugin({
       enabled: true,
@@ -269,6 +278,150 @@ it.each(["management", "cli"] as const)(
       kind: "consent-gated",
       acceptedServers: ["docs"],
     });
+    for (const identity of [operator, requester]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
+
+    await uninstall(pluginId, caller);
+
+    expect((await readMcpOAuthStore(operator.storeKey)).tokens).toBeUndefined();
+    expect(await readMcpOAuthStore(requester.storeKey)).toEqual(signedIn);
+  },
+);
+
+it.each(
+  (
+    [
+      {
+        label: "static headers without oauth",
+        server: {
+          type: "streamable-http",
+          url: docsUrl,
+          headers: { Authorization: "Bearer static-token" },
+        },
+        endpoints: [],
+        keepOperator: true,
+        keepRequester: true,
+      },
+      {
+        label: "oauth with a named authProfileId",
+        server: {
+          type: "streamable-http",
+          url: docsUrl,
+          auth: "oauth",
+          oauth: { authProfileId: "shared-profile" },
+        },
+        endpoints: [],
+        keepOperator: true,
+        keepRequester: true,
+      },
+      {
+        label: "disabled oauth",
+        server: { type: "streamable-http", url: docsUrl, auth: "oauth", enabled: false },
+        endpoints: [],
+        keepOperator: true,
+        keepRequester: true,
+      },
+      {
+        label: "shared oauth without authProfileId",
+        server: { type: "streamable-http", url: docsUrl, auth: "oauth" },
+        endpoints: [{ serverName: "docs", url: docsUrl, scope: "shared" }],
+        keepOperator: false,
+        keepRequester: true,
+      },
+      {
+        label: "shared oauth with whitespace-only authProfileId",
+        server: {
+          type: "streamable-http",
+          url: docsUrl,
+          auth: "oauth",
+          oauth: { authProfileId: " " },
+        },
+        endpoints: [{ serverName: "docs", url: docsUrl, scope: "shared" }],
+        keepOperator: false,
+        keepRequester: true,
+      },
+      {
+        label: "per-requester oauth",
+        server: {
+          type: "streamable-http",
+          url: docsUrl,
+          auth: "oauth",
+          oauth: { identity: "per-requester" },
+        },
+        endpoints: [{ serverName: "docs", url: docsUrl, scope: "per-requester" }],
+        keepOperator: true,
+        keepRequester: false,
+      },
+    ] satisfies {
+      label: string;
+      server: Record<string, unknown>;
+      endpoints: PluginMcpOAuthEndpoint[];
+      keepOperator: boolean;
+      keepRequester: boolean;
+    }[]
+  ).flatMap((scenario) =>
+    (["management", "cli"] as const).map((caller) => ({
+      caller,
+      label: scenario.label,
+      server: scenario.server,
+      endpoints: scenario.endpoints,
+      keepOperator: scenario.keepOperator,
+      keepRequester: scenario.keepRequester,
+    })),
+  ),
+)(
+  "checks admitted Cursor root mcp.json fallback sign-ins on $caller uninstall ($label)",
+  async ({ caller, server, endpoints, keepOperator, keepRequester }) => {
+    const { pluginId, config } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      cursorAccept: true,
+      cursorServer: server,
+      workspaces: [{ id: "disabled-survivor", url: docsUrl, enabled: false }],
+    });
+    const snapshot = loadPluginMetadataSnapshot({ config, allowCurrent: false });
+    const record = snapshot.manifestRegistry.plugins.find(({ id }) => id === pluginId);
+    assert(record);
+    expect(record.bundleMcpFallbackAdmission).toEqual({
+      kind: "consent-gated",
+      acceptedServers: ["docs"],
+    });
+    expect(listPluginMcpOAuthEndpoints([record])).toStrictEqual(endpoints);
+    for (const identity of [operator, requester, unrelated]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
+
+    await uninstall(pluginId, caller);
+
+    expect((await readMcpOAuthStore(operator.storeKey)).tokens).toEqual(
+      keepOperator ? signedIn.tokens : undefined,
+    );
+    expect((await readMcpOAuthStore(requester.storeKey)).tokens).toEqual(
+      keepRequester ? signedIn.tokens : undefined,
+    );
+    expect((await readMcpOAuthStore(unrelated.storeKey)).tokens).toEqual(signedIn.tokens);
+  },
+);
+
+it.each(["management", "cli"] as const)(
+  "clears both sign-ins on %s uninstall of an explicit Cursor .mcp.json main declaration",
+  async (caller) => {
+    const { pluginId, config } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      cursorAccept: false,
+      cursorMainServers: {
+        docs: { type: "streamable-http", url: docsUrl, auth: "oauth" },
+      },
+      workspaces: [{ id: "disabled-survivor", url: docsUrl, enabled: false }],
+    });
+    const snapshot = loadPluginMetadataSnapshot({ config, allowCurrent: false });
+    const record = snapshot.manifestRegistry.plugins.find(({ id }) => id === pluginId);
+    assert(record);
+    expect(listPluginMcpOAuthEndpoints([record])).toStrictEqual([
+      { serverName: "docs", url: docsUrl },
+    ]);
     for (const identity of [operator, requester]) {
       seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
     }
@@ -323,7 +476,7 @@ it.each(["management", "cli"] as const)(
 );
 
 it.each(["management", "cli"] as const)(
-  "clears both sign-ins on %s uninstall of the sole Cursor provider with keep-files",
+  "clears only the operator sign-in on %s uninstall of the sole Cursor provider with keep-files",
   async (caller) => {
     const { pluginId, pluginRoot, config } = await installMcpPlugin({
       enabled: true,
@@ -341,9 +494,8 @@ it.each(["management", "cli"] as const)(
     await uninstall(pluginId, caller, true);
 
     expect(fs.existsSync(path.join(pluginRoot, "mcp.json"))).toBe(true);
-    for (const identity of [operator, requester]) {
-      expect((await readMcpOAuthStore(identity.storeKey)).tokens).toBeUndefined();
-    }
+    expect((await readMcpOAuthStore(operator.storeKey)).tokens).toBeUndefined();
+    expect(await readMcpOAuthStore(requester.storeKey)).toEqual(signedIn);
   },
 );
 
@@ -372,10 +524,10 @@ it.each([
       expect(loaded.config.mcpServers.docs?.url).toBe(workspace.url);
     }
     const cleared = { credentialState: "cleared" };
-    const unusedSignIn = url === unusedDocsUrl ? cleared : signedIn;
+    const unusedOperator = url === unusedDocsUrl ? cleared : signedIn;
     const credentials = [
       { identity: operator, remaining: signedIn },
-      { identity: requester, remaining: url === docsUrl ? cleared : signedIn },
+      { identity: requester, remaining: signedIn },
       { identity: operatorMcpOAuthIdentity("docs", alphaDocsUrl), remaining: signedIn },
       {
         identity: requesterMcpOAuthIdentity("docs", alphaDocsUrl, { requesterSenderId: "alice" }),
@@ -383,11 +535,11 @@ it.each([
       },
       {
         identity: operatorMcpOAuthIdentity("docs", unusedDocsUrl),
-        remaining: unusedSignIn,
+        remaining: unusedOperator,
       },
       {
         identity: requesterMcpOAuthIdentity("docs", unusedDocsUrl, { requesterSenderId: "alice" }),
-        remaining: unusedSignIn,
+        remaining: signedIn,
       },
     ];
     for (const { identity } of credentials) {
@@ -527,6 +679,9 @@ it.each(
     const { pluginId, config, workspaces } = await installMcpPlugin({
       enabled: true,
       cursor: "only",
+      cursorMainServers: {
+        docs: { type: "streamable-http", url: docsUrl, auth: "oauth" },
+      },
       workspaces: servers.map((server, index) => ({
         id: `survivor-${index}`,
         url: docsUrl,

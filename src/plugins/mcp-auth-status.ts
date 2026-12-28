@@ -7,7 +7,7 @@ import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { resolveRuntimeConfigCacheKey } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadEnabledBundleMcpConfig, loadPluginDeclaredMcpServers } from "./bundle-mcp.js";
+import { loadEnabledBundleMcpConfig, loadPluginMcpCleanupCandidates } from "./bundle-mcp.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import type { PluginMcpAuthDeclarations } from "./plugin-cache-metadata.js";
 import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
@@ -95,19 +95,31 @@ export function resolveOperatorMcpOAuthConnection(params: {
   return config && server ? { config, server } : undefined;
 }
 
-export type PluginMcpOAuthEndpoint = { serverName: string; url: string };
+export type PluginMcpOAuthEndpoint = {
+  serverName: string;
+  url: string;
+  scope?: "shared" | "per-requester";
+};
 
 export function listPluginMcpOAuthEndpoints(
   records: readonly PluginManifestRecord[],
 ): PluginMcpOAuthEndpoint[] {
-  return records.flatMap((record) =>
-    Object.entries(loadPluginDeclaredMcpServers(record, { admittedFallbacksOnly: true })).flatMap(
+  return records.flatMap((record) => {
+    const { primary, admittedFallbacks } = loadPluginMcpCleanupCandidates(record);
+    const primaryEndpoints = Object.entries(primary).flatMap<PluginMcpOAuthEndpoint>(
       ([serverName, server]) => {
         const transport = resolveMcpTransportConfig(serverName, server, { logWarnings: false });
         return transport?.kind === "http" ? [{ serverName, url: transport.url }] : [];
       },
-    ),
-  );
+    );
+    const admittedFallbackEndpoints = Object.entries(
+      admittedFallbacks,
+    ).flatMap<PluginMcpOAuthEndpoint>(([serverName, server]) => {
+      const resolved = resolveOAuthMcpConnection(serverName, server);
+      return resolved ? [{ serverName, url: resolved.config.url, scope: resolved.scope }] : [];
+    });
+    return [...primaryEndpoints, ...admittedFallbackEndpoints];
+  });
 }
 
 export async function clearRemovedPluginMcpOAuth(params: {
@@ -126,7 +138,7 @@ export async function clearRemovedPluginMcpOAuth(params: {
   const { clearMcpOAuthCredentials, clearMcpOAuthRequesters, clearMcpOAuthServer } =
     await import("../agents/mcp-oauth.js");
   const warnings: string[] = [];
-  for (const { serverName, url } of params.endpoints) {
+  for (const { serverName, url, scope } of params.endpoints) {
     const configured = resolveMcpTransportConfig(
       serverName,
       params.config.mcp?.servers?.[serverName],
@@ -135,8 +147,8 @@ export async function clearRemovedPluginMcpOAuth(params: {
     if (configured?.kind === "http" && configured.url === url) {
       continue;
     }
-    let keepShared = false;
-    let keepRequesters = false;
+    let keepShared = scope === "per-requester";
+    let keepRequesters = scope === "shared";
     for (const servers of workspaceServers) {
       const resolved = resolveOAuthMcpConnection(serverName, servers?.[serverName]);
       if (resolved?.config.url === url) {
