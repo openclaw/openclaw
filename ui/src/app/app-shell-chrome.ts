@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS_ROUTE, isSettingsTakeover } from "../app-navigation.ts";
-import { isSessionRouteId, routeIdFromPath } from "../app-route-paths.ts";
+import { isSessionRouteId, routeIdFromPath, sameRouteLocation } from "../app-route-paths.ts";
 import {
   applyCommandPaletteTargetEvent,
   COMMAND_PALETTE_OPEN_EVENT,
@@ -166,8 +166,20 @@ export class ShellChromeOwner {
           if (event.defaultPrevented) {
             return;
           }
-          this.cancelNavDrawerFocus();
           const current = navigation.currentEntry;
+          const canonical = host.context?.canonicalHistoryWrite;
+          // Canonical URL cleanup continues the selected destination; unrelated navigation
+          // retires its pending focus.
+          const continuesNavigation =
+            canonical &&
+            event.navigationType === "replace" &&
+            event.destination.sameDocument &&
+            current?.url &&
+            sameRouteLocation(new URL(current.url), canonical.source) &&
+            sameRouteLocation(new URL(event.destination.url), canonical.destination);
+          if (!continuesNavigation) {
+            this.cancelNavDrawerFocus();
+          }
           if (
             event.navigationType !== "traverse" ||
             !event.destination.sameDocument ||

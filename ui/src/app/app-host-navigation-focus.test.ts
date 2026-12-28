@@ -56,7 +56,7 @@ function focusableShell() {
 
 function navigationEvents(mobile = true) {
   const navigation = Object.assign(new EventTarget(), {
-    currentEntry: { key: "chat-entry", index: 2 },
+    currentEntry: { key: "chat-entry", index: 2, url: window.location.href },
   });
   vi.stubGlobal("navigation", navigation);
   vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: mobile }));
@@ -68,10 +68,11 @@ function navigationEvents(mobile = true) {
       navigationType = "traverse",
       cancelable = true,
       prevented = false,
+      url = window.location.href,
     } = {}) {
       const event = Object.assign(new Event("navigate", { cancelable }), {
         navigationType,
-        destination: { index, sameDocument },
+        destination: { index, sameDocument, url },
       });
       if (prevented) {
         event.preventDefault();
@@ -189,6 +190,67 @@ it("keeps destination content focused when its outgoing opener retires", () => {
   outgoing.remove();
   expect(document.activeElement).toBe(content);
 });
+
+it("keeps destination focus through a canonical write before the frame", () => {
+  const events = navigationEvents();
+  const frames = frameScheduler();
+  const { shell, trigger, content } = focusableShell();
+  const runtime = bootstrapApplication();
+  onTestFinished(() => runtime.stop());
+  shell.runtime = runtime;
+  const source = new URL(window.location.href);
+  const destination = new URL("?canonical=1", source);
+  let fact: { source: URL; destination: URL } | undefined = { source, destination };
+  Object.defineProperty(runtime.context, "canonicalHistoryWrite", { get: () => fact });
+  events.navigation.currentEntry.url = source.href;
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  shell.closeNavDrawer({ restoreFocus: "content" });
+
+  events.attempt({ navigationType: "replace", url: destination.href });
+
+  expect(frames.pending()).toBe(1);
+  expect(frames.cancel).not.toHaveBeenCalled();
+  frames.flush();
+  expect(document.activeElement).toBe(content);
+
+  shell.navDrawerOpen = true;
+  shell.closeNavDrawer({ restoreFocus: "content" });
+  fact = undefined;
+  events.attempt({ navigationType: "replace", url: destination.href });
+  expect(frames.pending()).toBe(0);
+});
+
+it.each(["source", "destination", "push"] as const)(
+  "retires pending focus when a continuation mismatches its %s",
+  (mismatch) => {
+    const events = navigationEvents();
+    const frames = frameScheduler();
+    const { shell, trigger, composer } = focusableShell();
+    const runtime = bootstrapApplication();
+    onTestFinished(() => runtime.stop());
+    shell.runtime = runtime;
+    const source = new URL(window.location.href);
+    const destination = new URL("?canonical=1", source);
+    Object.defineProperty(runtime.context, "canonicalHistoryWrite", {
+      get: () => ({
+        source: mismatch === "source" ? new URL("?stale=1", source) : source,
+        destination,
+      }),
+    });
+    events.navigation.currentEntry.url = source.href;
+    Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+    shell.closeNavDrawer({ restoreFocus: "content" });
+
+    events.attempt({
+      navigationType: mismatch === "push" ? "push" : "replace",
+      url: mismatch === "destination" ? source.href : destination.href,
+    });
+
+    expect(frames.pending()).toBe(0);
+    frames.flush();
+    expect(document.activeElement).toBe(composer);
+  },
+);
 
 it("preserves pending drawer focus when a navigation was already vetoed", () => {
   const events = navigationEvents();
