@@ -12,13 +12,13 @@ import {
 } from "../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { sleep } from "../utils/sleep.js";
 import { hasCompletionMessageSessionSpawn } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { stopFallbackAfterToolEffects } from "./cli-runner-tool-effects.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
+import { isCliBindingFlushed } from "./cli-runner/binding-flush.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
   resolveCliSessionId,
@@ -61,7 +61,6 @@ import { prepareCliRunTerminalReply } from "./cli-runner/terminal-reply.js";
 import { settlePreparedCliRunWithTrajectory } from "./cli-runner/trajectory.js";
 import { runWithCliTurn } from "./cli-runner/turn-admission.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./cli-runner/types.js";
-import { claudeCliSessionTranscriptHasContent } from "./command/attempt-execution.helpers.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./embedded-agent-runner.js";
 import { resolveSourceReplyDelivery } from "./embedded-agent-runner/delivery-evidence.js";
 import { coerceToFailoverError } from "./failover-error.js";
@@ -80,36 +79,9 @@ import {
 } from "./tools/gateway-caller-context.js";
 import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
-const log = createSubsystemLogger("agents/cli-runner");
+export { isCliBindingFlushed };
 
-/** Checks whether a Claude CLI session binding has reached its transcript file. */
-export async function isCliBindingFlushed(
-  sessionId: string | undefined,
-  provider: string | undefined,
-  workspaceDir?: string,
-  options?: { skipTranscriptProbe?: boolean },
-): Promise<boolean> {
-  if (!provider || !isClaudeCliBackend(provider)) {
-    return true;
-  }
-  if (!sessionId) {
-    return false;
-  }
-  // Warm-stdin sessions keep continuity in the managed stdio child and do not
-  // write native transcripts. Probing them would always clear a valid binding.
-  if (options?.skipTranscriptProbe) {
-    return true;
-  }
-  for (const delayMs of [0, 50, 150]) {
-    if (delayMs > 0) {
-      await sleep(delayMs);
-    }
-    if (await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir })) {
-      return true;
-    }
-  }
-  return false;
-}
+const log = createSubsystemLogger("agents/cli-runner");
 
 export function runCliAgent(paramsInput: RunCliAgentParams): Promise<EmbeddedAgentRunResult> {
   return runWithCliTurn(paramsInput, runCliAgentInternal);
