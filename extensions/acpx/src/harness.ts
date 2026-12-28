@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { createAgentRegistry } from "acpx/agent-registry";
 import type {
   AgentHarnessCompactParams,
   AgentHarnessV2,
@@ -244,15 +246,7 @@ export function createAcpAgentHarness(params: {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
   const contained = params.agent === "antigravity";
-  let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
-  const inspectAgent = () => {
-    const registry = agentRegistry ?? createAcpxAgentRegistry(params.api.pluginConfig);
-    const inspection = registry.inspect(params.agent);
-    if (inspection?.launch.kind === "installed") {
-      agentRegistry = registry;
-    }
-    return inspection;
-  };
+  const inspectAgent = () => createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
   const runtimeFor = (workspaceDir?: string) =>
     params.getRuntime({
       config: params.api.config,
@@ -417,7 +411,7 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { entries: [] };
       }
-      const inspection = createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
+      const inspection = inspectAgent();
       if (inspection?.launch.kind !== "installed") {
         return { entries: [] };
       }
@@ -511,20 +505,43 @@ export function createAcpAgentHarness(params: {
       }
       const runtime = await runtimeFor(input.workspaceDir);
       generation.signal.throwIfAborted();
-      const { runAcpHarnessAttempt } = await import("./harness-attempt.js");
+      const { requiresAgyContainment, runAcpHarnessAttempt } = await import("./harness-attempt.js");
       const config = contained
         ? resolveAcpxPluginConfig({
             rawConfig: params.api.pluginConfig,
             workspaceDir: input.workspaceDir,
           })
         : undefined;
+      let command = inspection.launch.argv;
+      if (
+        config &&
+        !Object.hasOwn(config.agents, params.agent) &&
+        !requiresAgyContainment(input) &&
+        input.agentId &&
+        input.sessionKey
+      ) {
+        const saved = await runtime.findSessionLaunch({
+          sessionKey: resource(input.agentId, input.sessionId),
+          agentId: input.agentId,
+        });
+        generation.signal.throwIfAborted();
+        if (saved && !isDeepStrictEqual(saved, command)) {
+          const fallback = createAgentRegistry().inspect(params.agent)?.launch;
+          if (fallback?.kind !== "installed" || !isDeepStrictEqual(saved, fallback.argv)) {
+            throw new Error(
+              "This Antigravity chat's saved launcher is unavailable. Restore it to continue the chat, or start a new chat.",
+            );
+          }
+          command = fallback.argv;
+        }
+      }
       return await runAcpHarnessAttempt({
         input,
         runtime,
         agent: params.agent,
         harnessId: id,
         label: params.label,
-        command: inspection.launch.argv,
+        command,
         generationSignal: generation.signal,
         ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
           ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }

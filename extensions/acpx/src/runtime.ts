@@ -1018,6 +1018,27 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     });
   }
 
+  async findSessionLaunch(input: {
+    sessionKey: string;
+    agentId: string;
+  }): Promise<string[] | undefined> {
+    const resource = assertAcpxSessionOwnerLocator(input, this.legacyBareSessionKeys);
+    const generation = this.generationRegistry.currentGeneration(resource);
+    return this.runInGeneration(input, { generation }, async () => {
+      const record = await this.sessionStore.load(resource);
+      if (
+        record?.acpxRecordId !== resource ||
+        record.name !== resource ||
+        !record.acpSessionId ||
+        record.acpx?.reset_on_next_ensure === true
+      ) {
+        return undefined;
+      }
+      const command = readRecordAgentCommand(record);
+      return command ? withoutAcpxLeaseArgs(command) : undefined;
+    });
+  }
+
   async findSession(
     input: Parameters<CompleteAcpRuntime["findSession"]>[0],
   ): Promise<OpenClawRuntimeHandle | undefined> {

@@ -201,6 +201,7 @@ function openProcessLeaseStore(ctx: OpenClawPluginServiceContext) {
 function createMockRuntime(overrides: Record<string, unknown> = {}) {
   return {
     findSession: vi.fn(async () => undefined),
+    findSessionLaunch: vi.fn(async () => undefined),
     shutdown: vi.fn(async () => {}),
     ensureSession: vi.fn(),
     runTurn: vi.fn(),

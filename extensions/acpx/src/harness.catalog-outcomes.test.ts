@@ -7,6 +7,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime
 import { afterEach, expect, it, vi } from "vitest";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { inspectNativeModelCatalog } from "./harness-catalog.js";
+import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpAgentHarness } from "./harness.js";
 import {
   ownerAgentScript,
@@ -77,7 +78,7 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
   async (initial) => {
     await withProcessRuntime(
       "acpx-catalog-refresh",
-      async ({ runtime, state, directory, store }) => {
+      async ({ runtime: initialRuntime, state, directory, store, create }) => {
         const bin = path.join(state.root, "bin");
         fs.mkdirSync(bin);
         vi.stubEnv("PATH", bin);
@@ -91,16 +92,19 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
           return file;
         };
         const existing = initial === "missing" ? undefined : writeExecutable("agy_acp_server.par");
-        const harness = createHarness(
-          "antigravity",
-          initial === "configured" ? { agents: { antigravity: { command: existing } } } : {},
-          async () => runtime,
-        );
+        let runtime = initialRuntime;
+        const createChatHarness = () =>
+          createHarness(
+            "antigravity",
+            initial === "configured" ? { agents: { antigravity: { command: existing } } } : {},
+            async () => runtime,
+          );
+        let harness = createChatHarness();
         const handles: RuntimeHandle[] = [];
         const histories: string[][] = [];
         vi.mocked(runAcpHarnessAttempt).mockImplementation(async ({ input, agent, command }) => {
           const handle = await runtime.ensureSession({
-            sessionKey: "catalog-conversation",
+            sessionKey: harnessSessionKey(input.agentId!, "acp-antigravity", input.sessionId),
             agentId: "main",
             agent,
             agentCommand: command,
@@ -124,10 +128,12 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
             itemLifecycle: { startedCount: 0, completedCount: 0, activeCount: 0 },
           };
         });
-        const turn = (prompt: string) =>
+        const turn = (prompt: string, sessionId = "catalog-conversation") =>
           harness.runAttempt({
             workspaceDir: state.workspaceDir,
-            sessionId: "catalog-conversation",
+            agentId: "main",
+            sessionId,
+            sessionKey: `agent:main:${sessionId}`,
             prompt,
           } as AgentHarnessAttemptParamsV2);
         const entries = [
@@ -143,6 +149,13 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
           await expect(turn("before installation")).rejects.toThrow("is not installed");
         } else {
           await turn("before installation");
+        }
+        if (initial === "fallback") {
+          const [handle] = handles;
+          await runtime.close({ handle: handle!, reason: "test-gateway-restart" });
+          runtime = create();
+          harness = createChatHarness();
+          await harness.loadModelCatalog?.(input);
         }
         inspect.mockClear();
         const agy = writeExecutable("agy");
@@ -191,6 +204,17 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
               ? [existing, "--uid="]
               : [existing],
         );
+        await turn("new chat", "new-conversation");
+        expect(histories.at(-1)).toEqual(["new chat"]);
+        expect(vi.mocked(runAcpHarnessAttempt).mock.calls.at(-1)?.[0].command).toEqual(
+          initial === "configured" ? [existing] : [agy, "acp"],
+        );
+        if (initial === "fallback") {
+          fs.unlinkSync(existing!);
+          await expect(turn("unavailable launcher")).rejects.toThrow(
+            "saved launcher is unavailable",
+          );
+        }
       },
       { agent: "antigravity" },
     );
