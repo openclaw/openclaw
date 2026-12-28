@@ -9,7 +9,7 @@ import { resolveRuntimeWorkerEnv } from "openclaw/plugin-sdk/process-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { AcpRuntimeHandle, AcpRuntimeStatus } from "../runtime-api.js";
 import { readAcpSelectOption } from "./harness-config-option.js";
-import { isInstalledAgyCommand } from "./native-cli-launch.js";
+import { isInstalledAgyCommand, resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { nativeCliEnvironment } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
@@ -185,7 +185,12 @@ async function buildContainedRoot(root: string): Promise<void> {
 }
 
 export function isNativeAgyLaunch(command: readonly string[]): boolean {
-  return isInstalledAgyCommand(command);
+  const current = resolveNativeCliLaunch("antigravity");
+  return (
+    (current?.argv.length === command.length &&
+      current.argv.every((arg, index) => arg === command[index])) ||
+    isInstalledAgyCommand(command)
+  );
 }
 
 export function agyContainedCommand(command: readonly string[], stateDir: string): string[] {
