@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AgentsListResult } from "../../api/types.ts";
-import { buildAgentFilterOptions, buildAssignableAgentPickerOptions } from "./agent-filter.ts";
+import {
+  buildAgentFilterOptions,
+  buildAssignableAgentPickerOptions,
+  buildScopeAgentOptions,
+} from "./agent-filter.ts";
 
 const agentsList: AgentsListResult = {
   defaultId: "main",
@@ -90,6 +94,28 @@ describe("workboard agent options", () => {
     });
     expect(options[0]).toMatchObject({ value: "", badge: "Default", agent: { id: "main" } });
   });
+  it("keeps full names and IDs for same-name agents with long predicate IDs", () => {
+    const prefix = "w".repeat(63);
+    const roster = {
+      defaultId: "main",
+      agents: [
+        { id: "main", name: "Operations reconciliation" },
+        { id: `${prefix}a`, name: "Operations reconciliation" },
+        { id: `${prefix}b`, name: "Operations reconciliation" },
+      ],
+    };
+    const scope = buildScopeAgentOptions(roster).map(({ value, label }) => `${value}=${label}`);
+    expect(scope).toEqual([
+      `main=Operations reconciliation (main)`,
+      `${prefix}a=Operations reconciliation (${prefix}a)`,
+      `${prefix}b=Operations reconciliation (${prefix}b)`,
+    ]);
+    const assignable = buildAssignableAgentPickerOptions(roster, `${prefix}a`)
+      .filter((option) => option.value)
+      .map(({ value, label }) => `${value}=${label}`);
+    expect(assignable).toEqual(scope);
+  });
+
   it("excludes system agents from assignment but retains diagnostic filtering", () => {
     expect(buildAssignableAgentPickerOptions(agentsList, "").map((option) => option.value)).toEqual(
       ["", "main", "research"],

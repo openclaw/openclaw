@@ -327,7 +327,14 @@ it("clears filters without changing the global agent context", async () => {
   const page = mountPage();
   page.agents([
     { id: "main", name: "Molty" },
+    { id: "molty-2", name: "Molty" },
     { id: "writer", name: "Writer" },
+    { id: "openclaw", kind: "system" },
+    { id: "editor", name: "openclaw" },
+    { id: "all", name: "Riley" },
+    { id: "default", name: "Riley" },
+    { id: "long-a", name: "W".repeat(60) },
+    { id: "long-b", name: "W".repeat(60) },
   ]);
   page.cards([
     createWorkboardCard({
@@ -355,12 +362,8 @@ it("clears filters without changing the global agent context", async () => {
     expect(page.container.querySelectorAll(".workboard-card")).toHaveLength(3),
   );
   for (const priority of ["High", "Urgent"]) {
-    expectDefined(
-      page.container.querySelector<HTMLInputElement>(
-        `.workboard-filter-section__options[aria-label="Priority"] label[title="${priority}"] input`,
-      ),
-      `${priority} priority filter`,
-    ).click();
+    const selector = `.workboard-filter-section__options[aria-label="Priority"] label[title="${priority}"] input`;
+    expectDefined(page.container.querySelector<HTMLInputElement>(selector), priority).click();
     await afterWorkboardUpdate(() =>
       expect(page.workboard.state.priorityFilter.size).toBe(priority === "High" ? 1 : 2),
     );
@@ -371,15 +374,17 @@ it("clears filters without changing the global agent context", async () => {
     ),
     "global agent filter",
   );
-  picker.onSelect("main");
+  const optionValue = (label: string) => picker.options.find((o) => o.label === label)!.value;
+  const chipSelector = 'button[aria-label="Remove filter: Agent: Molty (main)"]';
+  const removeAgentChip = () => page.container.querySelector<HTMLButtonElement>(chipSelector);
+  expect(picker.options.map(({ value, label }) => `${value}=${label}`).join(",")).toBe(
+    `=All agents,main=Molty (main),molty-2=Molty (molty-2),writer=Writer,editor=openclaw,all=Riley (all),default=Riley (default),long-a=${"W".repeat(60)} (long-a),long-b=${"W".repeat(60)} (long-b)`,
+  );
+  picker.onSelect(optionValue("Molty (main)"));
   await afterWorkboardUpdate(() => {
     expect(page.container.querySelectorAll(".workboard-card")).toHaveLength(1);
     expect(page.container.querySelector('button[aria-label="Filters, 1 active"]')).not.toBeNull();
-    expect(
-      page.container.querySelector(
-        '.workboard-filter-chip--mobile button[aria-label="Remove filter: Agent: Molty"]',
-      ),
-    ).not.toBeNull();
+    expect(removeAgentChip()).not.toBeNull();
   });
   expectDefined(
     page.container.querySelector<HTMLButtonElement>(".workboard-filter-clear"),
@@ -387,35 +392,37 @@ it("clears filters without changing the global agent context", async () => {
   ).click();
   expect(page.fixture.host.agents.setScope).toHaveBeenLastCalledWith("main");
   await afterWorkboardUpdate(() => {
+    const board = page.container.querySelector(".workboard-board")?.textContent;
     expect(page.container.querySelectorAll(".workboard-card")).toHaveLength(1);
-    expect(page.container.querySelector(".workboard-board")?.textContent).toContain(
-      "Molty high task",
-    );
-    expect(page.container.querySelector(".workboard-board")?.textContent).not.toContain(
-      "Writer urgent task",
-    );
-    expect(page.container.querySelector(".workboard-board")?.textContent).not.toContain(
-      "Writer low task",
-    );
+    expect(board).toContain("Molty high task");
+    expect(board).not.toContain("Writer urgent task");
+    expect(board).not.toContain("Writer low task");
     expect(page.container.querySelector('button[aria-label="Filters, 1 active"]')).toBeNull();
-    expect(
-      page.container.querySelector(
-        '.workboard-filter-chip--mobile button[aria-label="Remove filter: Agent: Molty"]',
-      ),
-    ).not.toBeNull();
+    expect(removeAgentChip()).not.toBeNull();
   });
   expect(page.workboard.state.priorityFilter.size).toBe(0);
-  expectDefined(
-    page.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Remove filter: Agent: Molty"]',
-    ),
-    "remove mobile agent scope",
-  ).click();
+  expectDefined(removeAgentChip(), "remove mobile agent scope").click();
   expect(page.fixture.host.agents.setScope).toHaveBeenLastCalledWith(null);
   await afterWorkboardUpdate(() => {
     expect(page.container.querySelectorAll(".workboard-card")).toHaveLength(3);
     expect(page.container.querySelector(".workboard-filter-chip--mobile")).toBeNull();
   });
+  for (const label of [
+    "openclaw",
+    "Riley (all)",
+    "Riley (default)",
+    `${"W".repeat(60)} (long-a)`,
+  ]) {
+    picker.onSelect(optionValue(label));
+    await afterWorkboardUpdate(() => {
+      const chip = page.container.querySelector(".workboard-filter-chip--mobile");
+      expect([
+        chip?.querySelector(".workboard-filter-chip__label")?.textContent,
+        chip?.querySelector(".workboard-filter-chip__remove")?.getAttribute("aria-label"),
+      ]).toEqual([`Agent: ${label}`, `Remove filter: Agent: ${label}`]);
+      expect(page.container.querySelectorAll(".workboard-card")).toHaveLength(0);
+    });
+  }
 });
 
 it("suspends the session summary when its page is hidden and resumes on return", async () => {

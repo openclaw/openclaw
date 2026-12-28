@@ -301,6 +301,136 @@ suite.define(() => {
     });
   });
 
+  it("grows the scope trigger to contain a wrapped long agent ID", async () => {
+    const prefix = "w".repeat(30);
+    const longIdA = `${prefix}x${"w".repeat(32)}a`;
+    const longIdB = `${prefix}y${"w".repeat(32)}a`;
+    const longNameAgentId = "long-name-agent";
+    const longDisplayName = "w".repeat(500);
+    const longNameCard = makeCard({
+      id: "long-name-card",
+      title: "Long display name card",
+      agentId: longNameAgentId,
+    });
+    expect(longIdA).toHaveLength(64);
+    expect(longIdB).toHaveLength(64);
+    await suite.withPage(
+      {
+        colorScheme: "light",
+        locale: "en-US",
+        serviceWorkers: "block",
+        viewport: { width: 1600, height: 1000 },
+      },
+      async ({ page }) => {
+        const gateway = await installWorkboard(page, {
+          methodResponses: {
+            "agents.list": agentRoster(
+              {
+                main: "Morgan",
+                [longIdA]: "Operations reconciliation",
+                [longIdB]: "Operations reconciliation",
+                [longNameAgentId]: longDisplayName,
+              },
+              "main",
+              "agent",
+            ),
+            "workboard.cards.list": { boards, cards: [longNameCard], statuses: ["todo", "done"] },
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}workboard`);
+        await gateway.waitForRequest("agents.list");
+
+        const agentScope = page.locator(".workboard-agent-filter openclaw-agent-select");
+        const trigger = agentScope.locator(".agent-select__trigger");
+        const options = agentScope.locator(".agent-select__option[data-agent-option]");
+        const selectAgent = async (id: string, label: string) => {
+          await trigger.click();
+          await options.filter({ hasText: label }).click();
+          await expect.poll(() => agentValue(agentScope)).toBe(id);
+        };
+        const measure = () =>
+          agentScope.locator(".agent-select__label").evaluate((label) => {
+            const triggerEl = label.closest("button");
+            if (!triggerEl) {
+              throw new Error("Missing trigger");
+            }
+            const labelRect = label.getBoundingClientRect();
+            const triggerRect = triggerEl.getBoundingClientRect();
+            const text = label.textContent ?? "";
+            const node = label.firstChild;
+            if (!node) {
+              throw new Error("Missing label text");
+            }
+            const range = document.createRange();
+            let glyphsOutsideLabel = 0;
+            for (let index = 0; index < text.length; index += 1) {
+              range.setStart(node, index);
+              range.setEnd(node, index + 1);
+              const rect = range.getBoundingClientRect();
+              if (!rect.width && !rect.height) {
+                continue;
+              }
+              if (rect.left < labelRect.left - 0.5 || rect.right > labelRect.right + 0.5) {
+                glyphsOutsideLabel += 1;
+              }
+            }
+            return {
+              triggerHeight: triggerRect.height,
+              labelHeight: labelRect.height,
+              clientWidth: label.clientWidth,
+              scrollWidth: label.scrollWidth,
+              glyphsOutsideLabel,
+              text,
+            };
+          });
+
+        await selectAgent("main", "Morgan");
+        const short = await measure();
+        expect(short.triggerHeight).toBeGreaterThanOrEqual(25.5);
+        expect(short.triggerHeight).toBeLessThan(27);
+        expect(short.scrollWidth).toBeLessThanOrEqual(short.clientWidth);
+
+        for (const [id, difference] of [
+          [longIdA, "x"],
+          [longIdB, "y"],
+        ] as const) {
+          await selectAgent(id, id);
+          const wrapped = await measure();
+          expect(wrapped.text).toContain(`(${id})`);
+          expect(id[30]).toBe(difference);
+          expect(wrapped.triggerHeight).toBeGreaterThan(short.triggerHeight + 20);
+          expect(wrapped.labelHeight).toBeGreaterThan(short.labelHeight + 20);
+          expect(wrapped.scrollWidth).toBeLessThanOrEqual(wrapped.clientWidth);
+          expect(wrapped.glyphsOutsideLabel).toBe(0);
+        }
+
+        await page.setViewportSize({ width: 1280, height: 600 });
+        await selectAgent(longNameAgentId, longDisplayName);
+        const long = await measure();
+        expect(long.triggerHeight).toBeGreaterThan(short.triggerHeight + 20);
+        expect(long.triggerHeight).toBeLessThan(short.triggerHeight + 8 * short.labelHeight);
+        expect(long.scrollWidth).toBeLessThanOrEqual(long.clientWidth);
+        expect(long.glyphsOutsideLabel).toBe(0);
+        const viewport = await page.locator(".workboard-board-viewport").boundingBox();
+        expect(viewport?.height ?? 0).toBeGreaterThan(100);
+        const card = page.locator(".workboard-card", { hasText: longNameCard.title });
+        await card.waitFor();
+        const cardBox = await card.boundingBox();
+        expect(cardBox).not.toBeNull();
+        expect(cardBox!.y + cardBox!.height).toBeLessThanOrEqual(
+          viewport!.y + viewport!.height + 1,
+        );
+
+        await trigger.click();
+        const longOption = options.filter({ hasText: longDisplayName });
+        await longOption.waitFor();
+        expect((await longOption.locator(".agent-select__option-label").textContent()) ?? "").toBe(
+          longDisplayName,
+        );
+      },
+    );
+  });
+
   it("refreshes board navigation after browser Back retains an unfinished card draft", async () => {
     await withPage(async (page) => {
       const gateway = await installWorkboard(page);

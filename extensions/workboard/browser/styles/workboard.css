@@ -435,6 +435,21 @@ button.workboard-heading__scope-name:hover {
   text-overflow: ellipsis;
 }
 
+.workboard-filter-chip--mobile {
+  height: auto;
+  min-height: 30px;
+  padding-block: 3px;
+}
+
+.workboard-filter-chip--mobile .workboard-filter-chip__label {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
 .workboard-filter-chip__remove {
   display: grid;
   place-items: center;
@@ -1584,6 +1599,59 @@ button.workboard-heading__scope-name:hover {
 .workboard-agent-select {
   width: 100%;
   min-width: 0;
+}
+
+.workboard-scope .agent-select__label,
+.workboard-scope .agent-select__option-label,
+.workboard-agent-filter .agent-select__label,
+.workboard-agent-filter .agent-select__option-label,
+.workboard-agent-select .agent-select__label,
+.workboard-agent-select .agent-select__option-label,
+.workboard-filter-agent .agent-select__label,
+.workboard-filter-agent .agent-select__option-label,
+.workboard-detail__property-control .agent-select__label,
+.workboard-detail__property-control .agent-select__option-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  /* Chromium line packing overflows the label box with kerning/ligatures enabled. */
+  font-feature-settings:
+    "kern" 0,
+    "liga" 0,
+    "clig" 0,
+    "calt" 0;
+}
+
+.workboard-scope .agent-select__label,
+.workboard-agent-filter .agent-select__label,
+.workboard-agent-select .agent-select__label,
+.workboard-filter-agent .agent-select__label,
+.workboard-detail__property-control .agent-select__label {
+  /* Keep a wrapped selection label from collapsing the board; options keep the full text. */
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 8;
+}
+
+.workboard-agent-filter .workboard-scope .agent-select--compact .agent-select__trigger,
+:root[data-theme-mode="light"]
+  .workboard-agent-filter
+  .workboard-scope
+  .agent-select--compact
+  .agent-select__trigger {
+  height: auto;
+  min-height: 26px;
+}
+
+@media (pointer: coarse) {
+  .workboard-agent-filter .workboard-scope .agent-select--compact .agent-select__trigger,
+  :root[data-theme-mode="light"]
+    .workboard-agent-filter
+    .workboard-scope
+    .agent-select--compact
+    .agent-select__trigger {
+    min-height: var(--settings-touch-control-height);
+  }
 }
 
 .workboard-agent-select .agent-select__trigger {
@@ -4981,7 +5049,7 @@ workboard-inline-text {
     gap: var(--space-2);
     width: 100%;
     max-width: none;
-    height: var(--settings-control-height);
+    height: auto;
     min-height: var(--settings-control-height);
     padding-inline: var(--field-padding-inline);
     border: 1px solid var(--field-border);

@@ -41,6 +41,7 @@ import {
 import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardMetadata } from "../../lib/workboard/types.ts";
 import {
   buildAgentFilterOptions,
+  buildScopeAgentOptions,
   normalizeActiveAgentFilter,
   matchesAgentScope,
   workboardAgentsList,
@@ -95,6 +96,7 @@ export function createWorkboardPage(
       boardDraft: BoardDraft | null;
       directoryError: string | null;
       scopeChoices: ReturnType<typeof workboardScopeSessionChoices>;
+      scopeAgentOptions: ReturnType<typeof buildScopeAgentOptions>;
       revision: number;
     };
     const [presentation, setPresentation] = createSignal<PagePresentation>();
@@ -415,6 +417,10 @@ export function createWorkboardPage(
         boardDraft = createNewBoardDraft();
         publishPresentation();
       };
+      const scopeAgentOptions = buildScopeAgentOptions(agentsList);
+      const scopeAgentLabel = scope
+        ? (scopeAgentOptions.find((option) => option.value === scope)?.label ?? scope)
+        : undefined;
       const workboardProps: WorkboardProps & { onRefresh: () => void } = {
         getRecoveryStorage: () => host.recoveryStorage,
         initialError,
@@ -432,6 +438,7 @@ export function createWorkboardPage(
         sessions,
         sessionResolution,
         scopeAgentId: scope,
+        scopeAgentLabel,
         onClearAgentScope: () => host.agents.setScope(null),
         showAgentFilter: false,
         onOpenSession: host.sessions.open,
@@ -551,6 +558,7 @@ export function createWorkboardPage(
                 directoryRows ?? [],
               )
             : [],
+        scopeAgentOptions,
         revision: ++revision,
       });
     };
@@ -636,23 +644,16 @@ export function createWorkboardPage(
       );
     }
     function ScopeControl() {
-      const agents = () =>
-        presentation()?.workboardProps.agentsList?.agents.filter(
-          (agent) => agent.kind !== "system",
-        ) ?? [];
+      const scoped = () => presentation()?.scopeAgentOptions ?? [];
       const scope = () => presentation()?.workboardProps.scopeAgentId;
-      const missing = () => scope() && !agents().some((agent) => agent.id === scope());
+      const missing = () => scope() && !scoped().some((agent) => agent.value === scope());
       return (
-        <Show when={agents().length > 1 || scope()}>
+        <Show when={scoped().length > 1 || scope()}>
           <AgentPicker
             class="workboard-scope"
             options={[
               { value: "", label: t("workboard.allAgents"), icon: "users" },
-              ...agents().map((agent) => ({
-                value: agent.id,
-                label: agent.name ?? agent.identity?.name ?? agent.id,
-                agent,
-              })),
+              ...scoped(),
               ...(missing() ? [{ value: scope()!, label: scope()!, agent: { id: scope()! } }] : []),
             ]}
             value={scope() ?? ""}

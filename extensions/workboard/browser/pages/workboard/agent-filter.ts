@@ -94,6 +94,31 @@ function defaultAgentFilterLabel(configuredAgents: readonly WorkboardConfiguredA
   return configuredAgents.find((agent) => agent.isDefault)?.label ?? t("workboard.defaultAgent");
 }
 
+function disambiguateAgentLabels<T extends { label: string }>(
+  options: readonly T[],
+  readId: (option: T) => string,
+  selectable: (option: T) => boolean = (option) => Boolean(readId(option)),
+): void {
+  const byName = Map.groupBy(options, (option) => option.label);
+  const ambiguous = new Set<string>();
+  for (const [name, choices] of byName) {
+    if (choices.filter((choice) => selectable(choice)).length > 1) {
+      ambiguous.add(name);
+    }
+  }
+  for (const name of ambiguous) {
+    for (const choice of byName.get(name) ?? []) {
+      const id = readId(choice);
+      if (id && name !== id) {
+        choice.label = `${name} (${id})`;
+        if (byName.has(choice.label)) {
+          ambiguous.add(choice.label);
+        }
+      }
+    }
+  }
+}
+
 export function buildAgentFilterOptions(
   agentsList: WorkboardAgentsList | null,
   cards: readonly WorkboardCard[],
@@ -129,6 +154,16 @@ export function buildAgentFilterOptions(
   for (const id of cardAgentIds) {
     options.push({ id, label: t("workboard.agentCurrentUnconfigured", { agent: id }) });
   }
+  return options;
+}
+
+export function buildScopeAgentOptions(agentsList: WorkboardAgentsList | null) {
+  const options = listSelectableAgents(agentsList?.agents ?? []).map((agent) => ({
+    value: agent.id,
+    label: agentDisplayName(agent, agent.id),
+    agent,
+  }));
+  disambiguateAgentLabels(options, (option) => option.value);
   return options;
 }
 
@@ -189,24 +224,11 @@ export function buildAssignableAgentPickerOptions(
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
-  const byName = Map.groupBy(options, (option) => option.label);
-  const ambiguous = new Set<string>();
-  for (const [name, choices] of byName) {
-    if (choices.filter((choice) => choice.value).length > 1) {
-      ambiguous.add(name);
-    }
-  }
-  for (const name of ambiguous) {
-    for (const choice of byName.get(name) ?? []) {
-      const id = choice.value || defaultAgentId;
-      if (id && name !== id) {
-        choice.label = `${name} (${id})`;
-        if (byName.has(choice.label)) {
-          ambiguous.add(choice.label);
-        }
-      }
-    }
-  }
+  disambiguateAgentLabels(
+    options,
+    (option) => option.value || defaultAgentId,
+    (option) => Boolean(option.value),
+  );
   return options;
 }
 

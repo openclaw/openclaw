@@ -296,8 +296,13 @@ export function WorkboardView(
         listSelectableAgents(props.agentsList?.agents ?? []).length > 1);
     const activeAgent =
       props.scopeAgentId || (props.showAgentFilter === false ? "all" : current.agentFilter);
-    const agentSummary =
-      activeAgent === "all"
+    const agentSummary = props.scopeAgentId
+      ? (props.scopeAgentLabel ??
+        agentDisplayName(
+          props.agentsList?.agents.find((agent) => agent.id === props.scopeAgentId),
+          props.scopeAgentId,
+        ))
+      : activeAgent === "all"
         ? t("workboard.allAgents")
         : activeAgent === "default"
           ? (agentOptions.find((option) => option.id === "default")?.label ??
@@ -313,7 +318,7 @@ export function WorkboardView(
             state().agentFilter = "all";
           }
         : undefined;
-    if (activeAgent !== "all" && clearAgentFilter) {
+    if (clearAgentFilter && (props.scopeAgentId || activeAgent !== "all")) {
       activeFilters.push({
         id: "agent",
         label: t("workboard.filterChipValue", {

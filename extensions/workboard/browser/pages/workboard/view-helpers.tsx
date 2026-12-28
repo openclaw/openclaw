@@ -58,6 +58,7 @@ export type WorkboardProps = {
   onRetryDirectory?: () => void;
   sessionResolution?: WorkboardSessionResolution;
   scopeAgentId?: string | null;
+  scopeAgentLabel?: string;
   onClearAgentScope?: () => void;
   showAgentFilter?: boolean;
   onOpenSession: ControlUiHost["sessions"]["open"];
