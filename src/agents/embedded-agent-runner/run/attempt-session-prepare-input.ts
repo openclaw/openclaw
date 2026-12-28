@@ -46,6 +46,7 @@ export type EmbeddedAttemptSessionBoundaryInput = {
   preserveSignedThinkingBeforeCompaction?: boolean;
   abortSignal?: AbortSignal;
   activeSession: Pick<AgentSession, "agent" | "subscribe">;
+  historyGuard?: boolean;
   replayCompletedMoves?: boolean;
   attempt: SessionBoundaryAttempt;
   getUserTranscriptContexts: () => LlmBoundaryOptions["userTranscriptContexts"];

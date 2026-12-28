@@ -781,7 +781,10 @@ const fd = openSync(anchor, "r");
 const stdio = ["pipe", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd];
 const owner = join(anchor, "scripts/pr-lib/materialize-dependencies.mjs");
 const bootstrap = readFileSync(join(anchor, "scripts/pr"), "utf8").split("<<'EOF_TOOLING'\\n")[1].split("\\nEOF_TOOLING")[0];
-const installed = spawnSync(process.execPath, ["--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision, join(anchor, "scripts/pr-lib/cache-lifetime.mjs")], { input: bootstrap, encoding: "utf8", stdio });
+const installed = spawnSync(process.execPath, [
+  "--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision,
+  join(anchor, "scripts/pr-lib/cache-lifetime.mjs"), revision, "bash", "-p", join(anchor, "scripts/pr-lib/export-tree.sh"),
+], { input: bootstrap, encoding: "utf8", stdio });
 if (installed.status !== 0) throw new Error(installed.stderr);
 const receiptPrefix = "Using frozen scripts/pr dependency installation: ";
 const installation = installed.stderr.split(String.fromCharCode(10)).find(line => line.startsWith(receiptPrefix))?.slice(receiptPrefix.length);
@@ -1128,6 +1131,10 @@ closeSync(fd);
             join(anchor, "node_modules"),
             revision,
             join(anchor, "scripts/pr-lib/cache-lifetime.mjs"),
+            revision,
+            "bash",
+            "-p",
+            join(anchor, "scripts/pr-lib/export-tree.sh"),
           ],
           bootstrap,
         );
@@ -1471,11 +1478,13 @@ EOF_HELD_PROJECTION
     (fault) => {
       const fixture = makeFrozenDependencyFixture();
       writeExecutable(
-        join(fixture.bin, "python3"),
+        join(fixture.bin, "bash"),
         `#!/bin/sh
-'${resolveCommand("python3")}' "$@" || exit
-case "\${7-}" in
-  */install-*) ${fault === "changed manifest" ? "printf 'changed manifest' > \"$7/package.json\"" : 'touch "$7/.pnpmfile.cjs"'} ;;
+case "\${2-}:\${6-}" in
+  */export-tree.sh:*/install-*)
+    '${resolveCommand("bash")}' "$@" || exit
+    ${fault === "changed manifest" ? "printf 'changed manifest' > \"$6/package.json\"" : 'touch "$6/.pnpmfile.cjs"'} ;;
+  *) exec '${resolveCommand("bash")}' "$@" ;;
 esac
 `,
       );

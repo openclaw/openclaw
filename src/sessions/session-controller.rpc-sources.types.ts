@@ -30,6 +30,7 @@ export type RpcSourceAdapter = SessionControllerSourceAdapter & {
   authProviderId?: string;
   abortStopReason?: string;
   abortDiagnosticReason?: ChatAbortDiagnosticReason;
+  stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
   captureQueuedChatStop?: () => (() => boolean) | undefined;
   sessionLifecycleState?: "queued-behind-writer" | "started" | "cancelled-while-queued";
   toolErrorSummary?: string;

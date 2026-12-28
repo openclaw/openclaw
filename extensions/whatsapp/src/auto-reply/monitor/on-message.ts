@@ -144,6 +144,7 @@ export function createWebOnMessageHandler(params: {
       ackAlreadySent?: boolean;
       ackReaction?: AckReactionHandle | null;
       statusReactionController?: StatusReactionController | null;
+      isBroadcast?: boolean;
     },
   ) => {
     return processMessage({
@@ -689,6 +690,7 @@ export function createWebOnMessageHandler(params: {
         runTurn: async (turn) => {
           const agentRoute = broadcastRoute(turn.agentId);
           return processForRoute(cfg, msg, agentRoute, groupHistoryKey, {
+            isBroadcast: true,
             groupHistory: turn.round === 1 ? (editHistory ?? snapshot ?? null) : null,
             ...(preflightAudioTranscript !== undefined ? { preflightAudioTranscript } : {}),
             ...(broadcastAckAlreadySent || turn.round > 1 ? { ackAlreadySent: true } : {}),

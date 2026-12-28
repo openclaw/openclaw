@@ -25,6 +25,7 @@ import { pathToFileURL } from "node:url";
 
 const owner = resolve("scripts/pr-lib/materialize-dependencies.mjs");
 const lifetime = resolve("scripts/pr-lib/cache-lifetime.mjs");
+const exporter = resolve("scripts/pr-lib/export-tree.sh");
 const wrapper = readFileSync("scripts/pr", "utf8");
 const bootstrap = wrapper.split("<<'EOF_TOOLING'\n")[1].split("\nEOF_TOOLING")[0];
 const functions = wrapper.slice(
@@ -241,10 +242,11 @@ cp.spawnSync = (command, args, options) => {
 };
 cp.execFileSync = (command, args, options) => {
   if (command === 'git' || command === '/usr/bin/git') return git(args);
-  assert.equal(command, 'python3');
-  assert.ok(args[2].endsWith('/export-tree.py'));
-  stage = args[6];
-  for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(args[6], name));
+  assert.equal(command, 'bash');
+  assert.equal(args[0], '-p');
+  assert.equal(args[1], ${JSON.stringify(exporter)});
+  stage = args[5];
+  for (const name of ${JSON.stringify(files)}) fs.copyFileSync(join(repo, name), join(stage, name));
   return '';
 };
 fs.statfsSync = (path) => {
@@ -275,6 +277,9 @@ process.on('exit', () => console.error('capacity-probes=' + calls));
         revision,
         helper,
         bootstrapRevision,
+        "bash",
+        "-p",
+        exporter,
       ],
       {
         input: bootstrap,
@@ -318,7 +323,7 @@ fs.mkdirSync = (path, ...args) => {
   try {
     const published = spawnSync(process.execPath, [
       "--import", ${JSON.stringify(f.preload([floor, floor]))}, "--input-type=module", "-",
-      owner, repo, join(other, "node_modules"), revision, helper,
+      owner, repo, join(other, "node_modules"), revision, helper, ...process.argv.slice(7),
     ], {
       input: ${JSON.stringify(bootstrap)}, encoding: "utf8", timeout: 10_000,
       stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
@@ -599,6 +604,8 @@ pr_verify_bootstrap() { return 0; }
 requested_subcommand=review-checkout
 canonical_repo_root="$1"
 pr_bootstrap_root="$2"
+pr_exporter_command=(bash -p)
+pr_exporter_path=scripts/pr-lib/export-tree.sh
 anchor="$HOME/openclaw-pr-anchor-v3.$$.wrapper"
 mkdir -m 700 "$anchor"
 cp "$1/package.json" "$anchor/package.json"
@@ -900,6 +907,8 @@ ${functions}
 requested_subcommand=merge-run
 canonical_repo_root="$1"
 pr_bootstrap_root="$2"
+pr_exporter_command=(bash -p)
+pr_exporter_path=scripts/pr-lib/export-tree.sh
 pr_bootstrap_revision="${bootstrapRevision}"
 bootstrap_helper="$5"
 pr_verify_bootstrap() { test "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" = "$bootstrap_helper"; }

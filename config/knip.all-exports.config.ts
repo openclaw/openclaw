@@ -16,6 +16,7 @@ import {
 } from "../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../scripts/lib/vitest-worker-declarations.mts";
 import { schtasksNativeEntrypoints } from "../src/daemon/schtasks-native-entrypoints.test-support.ts";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import productionConfig from "./knip.config.ts";
 
 // Audit native entrypoints on every host without opting into their compilation.
@@ -317,6 +318,7 @@ const config = {
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {
+    ...snoozeXmlExportExclusions,
     // Generated subprocess fixtures also consume these shared test helpers;
     // their imports are not all statically visible to Knip.
     "src/test-utils/**": ["exports", "nsExports"],
