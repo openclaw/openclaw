@@ -33,13 +33,19 @@ import * as processSignalBridge from "../infra/process-signal-bridge.js";
 import { captureNativeSignalBridge } from "../infra/process-signal-bridge.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { writeConfigMachineState } from "../state/config-machine-state-write.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import type { agentExecCommand } from "./agent-exec.js";
 import { runAgentExecWithMock, type AgentExecRunnerFixture } from "./agent-exec.test-helpers.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    await closeOpenClawAgentDatabasesAsync();
+    cleanup();
+  }),
+);
 const success = () => ({ payloads: [{ text: "done" }], meta: { durationMs: 1 } });
 const storedProfile = { type: "api_key", provider: "openai", key: "test-key" } as const;
 const stored = { version: 1, profiles: { "openai:stored": storedProfile } };

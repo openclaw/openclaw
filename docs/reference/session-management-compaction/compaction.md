@@ -79,4 +79,4 @@ The reserve is built in and not configurable here. It is 20,000 tokens, capped a
 - `openclaw sessions` / `openclaw sessions --json`
 - Gateway logs (`openclaw logs --follow`)
 
-A degraded checkpoint always produces a visible warning, even with `notifyUser: false`. In the transcript, look for `details.qualityDegraded` and `details.historyDropped`. See [Degraded checkpoints](/concepts/compaction#degraded-checkpoints).
+A degraded checkpoint always writes a warning to the Gateway log. After automatic compaction, the chat shows a warning only with `notifyUser: true`. The reply to `/compact` always includes it. In the transcript, look for `details.qualityDegraded` and `details.historyDropped`. See [Degraded checkpoints](/concepts/compaction#degraded-checkpoints).

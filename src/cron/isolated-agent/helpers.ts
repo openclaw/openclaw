@@ -161,6 +161,7 @@ export function pickLastCronTextErrorPayload(
 
 export function resolveCronPayloadOutcome(params: {
   payloads: DeliveryPayload[];
+  notices?: DeliveryPayload[];
   runLevelError?: unknown;
   failureSignal?: CronFailureSignal | undefined;
   finalAssistantVisibleText?: string | undefined;
@@ -259,7 +260,7 @@ export function resolveCronPayloadOutcome(params: {
   const resolvedDeliveryPayloads = finalDeliveryPayload
     ? [finalDeliveryPayload]
     : selectedDeliveryPayloads.length > 0
-      ? selectedDeliveryPayloads
+      ? [...(params.notices ?? []), ...selectedDeliveryPayloads]
       : synthesizedText
         ? [{ text: synthesizedText }]
         : [];

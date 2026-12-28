@@ -48,7 +48,7 @@ struct MacOpenClawIDOwnerTools {
         let owner: MacOpenClawIDDevice
         let id: UUID
         let join: OpenClawIDV2Join
-        let commands: String
+        let access: OpenClawIDToolsAccess
     }
 
     private struct Invitation: Decodable {
@@ -166,7 +166,7 @@ struct MacOpenClawIDOwnerTools {
             owner: self.device,
             id: staged.id,
             join: join,
-            commands: join.nodeDescription().commands.joined(separator: ", "))
+            access: OpenClawIDToolsAccess(commands: join.nodeDescription().commands))
     }
 
     func approve(_ pending: Pending) async throws -> Bool {

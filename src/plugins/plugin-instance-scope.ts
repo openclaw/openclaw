@@ -96,6 +96,7 @@ export type PluginInvocationContext = {
 export type PluginInstanceOwner = {
   record: PluginRecord;
   instance?: PluginInstanceHandle;
+  loadedPackageVersion?: string;
   incarnationId?: string;
 } & (
   | { revoked: false; registry: PluginRegistry }

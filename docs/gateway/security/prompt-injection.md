@@ -57,7 +57,7 @@ This helps the model but does not replace access control, approvals, or sandboxi
 
 ### Screening the final model request
 
-A trusted plugin can inspect, rewrite, or block each request just before it goes to the model provider. Use this to remove injected instructions, or to redact API keys and passwords. The plugin uses the [`before_model_request`](/plugins/hooks/prompt-and-session#final-model-request-policy) hook. If it fails or times out, the request is not sent.
+A trusted plugin can inspect, rewrite, or block chat and background requests OpenClaw sends, including chat titles and spoken-reply summaries (`requestKind: "background"`). Use this to remove injected instructions, or to redact API keys and passwords. The plugin uses the [`before_model_request`](/plugins/hooks/prompt-and-session#final-model-request-policy) hook. If it fails or times out, the request is not sent.
 
 The hook is off by default. Enable it per plugin:
 
@@ -112,7 +112,7 @@ export default definePluginEntry({
 Keep these limits in mind:
 
 - Patterns catch common credential formats, not every secret.
-- For CLI runtimes such as `claude-cli`, the hook sees the prompt but not the tool results the CLI reads itself.
+- For CLI runtimes such as `claude-cli`, the hook sees turn and steered prompts. It skips background work, compaction, and tool results the CLI handles itself.
 - Turns on cloud workers and external harnesses such as Codex are not covered.
 - Only the outgoing request changes. To keep a secret out of stored history, also redact tool results with `tool_result_persist`.
 

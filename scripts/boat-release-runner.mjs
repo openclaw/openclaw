@@ -497,7 +497,9 @@ if (command === "seal-vm" || command === "seal-runner") {
       throw new Error("Boat granted less than thirteen hours; runner was not registered.");
     }
   } else {
-    throw new Error("Boat VM identity is unconfirmed; inspect the task lease before retrying.");
+    throw new Error(
+      `Boat VM identity is unconfirmed (warmup=${acquired.error?.code || acquired.signal || acquired.status}, inspect=${inspected.error?.code || inspected.signal || inspected.status}); inspect the task lease before retrying.`,
+    );
   }
   if (acquired.error || acquired.status !== 0) {
     throw new Error("Boat warmup failed after acquiring its VM; cleanup is required.");

@@ -234,4 +234,4 @@ If an entry or host is missing, setup fails with a repair message. See [job-scop
 
 ### Older placements
 
-If a device profile has `settings.inference: "worker"`, set it to `"gateway"` to run OpenClaw sessions. `openclaw doctor --fix` updates sessions recorded as `worker-turn` by older releases.
+If a device profile has `settings.inference: "worker"`, set it to `"gateway"` to run OpenClaw sessions. The Gateway updates sessions recorded as `worker-turn` by older releases when it starts. A stopped or failed session is updated when its next message gets a new machine. If a provider plugin was missing or disabled, fix the plugin, then restart the Gateway or run `openclaw doctor --fix`. A session whose last reply or machine setup was unfinished at the update is not updated yet: leave the Gateway running so it can settle or cancel that work, and connect the session's machine if it is offline. Then restart the Gateway.

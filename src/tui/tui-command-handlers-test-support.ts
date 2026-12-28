@@ -96,6 +96,8 @@ export function createTuiCommandHandlersHarness(params?: {
   restorePendingAttachments?: Parameters<
     typeof createCommandHandlers
   >[0]["restorePendingAttachments"];
+  clearMessageQueue?: () => void;
+  pauseMessageQueue?: Parameters<typeof createCommandHandlers>[0]["pauseMessageQueue"];
   currentSessionId?: string | null;
   sessionGeneration?: number;
   currentAgentId?: string;
@@ -213,6 +215,7 @@ export function createTuiCommandHandlersHarness(params?: {
     reportBlockedMessageSubmit,
     openSessionSelector,
   } = createCommandHandlers({
+    returnTextToEditor: vi.fn(),
     client: client as never,
     chatLog: {
       addUser,
@@ -249,6 +252,8 @@ export function createTuiCommandHandlersHarness(params?: {
     requestExit,
     takePendingAttachments: params?.takePendingAttachments,
     restorePendingAttachments: params?.restorePendingAttachments,
+    clearMessageQueue: params?.clearMessageQueue,
+    pauseMessageQueue: params?.pauseMessageQueue,
     reopenQuestion: params?.reopenQuestion,
   });
 

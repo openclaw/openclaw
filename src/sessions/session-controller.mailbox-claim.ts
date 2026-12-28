@@ -5,9 +5,11 @@ import {
   getGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import type {
-  ReplyOperation,
-  SessionControllerMailboxClaim,
+import { notifyListeners } from "../shared/listeners.js";
+import {
+  isProgressCardRefreshOnlyClaim,
+  type ReplyOperation,
+  type SessionControllerMailboxClaim,
 } from "./session-controller.contracts.js";
 import {
   retireSessionControllerInput,
@@ -104,6 +106,15 @@ export function deferSessionControllerClaimBeforeExecution(
   return true;
 }
 
+export function commitQueuedReplyTakeover(claim: SessionControllerMailboxClaim | undefined): void {
+  if (!claim?.pendingReplyTakeovers) {
+    return;
+  }
+  const listeners = claim.pendingReplyTakeovers;
+  claim.pendingReplyTakeovers = undefined;
+  notifyListeners(listeners, undefined);
+}
+
 export function releaseSessionControllerClaim(claim: SessionControllerMailboxClaim): void {
   if (claim.released || claim.releaseRequested) {
     return;
@@ -121,6 +132,11 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
   ].filter((promise): promise is Promise<unknown> => Boolean(promise));
   const finish = () => {
     claim.released = true;
+    if (claim.retryBeforeExecution) {
+      claim.pendingReplyTakeovers = undefined;
+    } else {
+      commitQueuedReplyTakeover(claim);
+    }
     const mailbox = claim.mailbox;
     const wasClearing = mailbox.clearing;
     mailbox.clearing = true;
@@ -141,7 +157,18 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           input.reject = undefined;
           input.claim = undefined;
           input.phase = "waiting";
+          input.putBack = true;
+          mailbox.personStreak = claim.personStreakBefore ?? mailbox.personStreak;
         } else {
+          if (
+            mailbox.replyTakeovers?.size &&
+            !claim.operation &&
+            !isProgressCardRefreshOnlyClaim(claim) &&
+            input.taskTurnKind !== "direct" &&
+            (claim.failedBeforeExecution || input.custody.failure !== undefined)
+          ) {
+            notifyListeners(mailbox.replyTakeovers, undefined);
+          }
           retireSessionControllerInput(input);
         }
       }

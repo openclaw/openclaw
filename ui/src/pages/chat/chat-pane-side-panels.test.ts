@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
@@ -27,6 +28,25 @@ import {
 } from "./sidebar-layout.ts";
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("offers context details only to connections that can read the breakdown", () => {
+  const initialStyle = document.documentElement.style.cssText;
+  onTestFinished(() => {
+    document.documentElement.style.cssText = initialStyle;
+  });
+  const { pane } = createTestChatPane();
+  for (const [scope, allowed] of [
+    ["operator.sessions.read", false],
+    ["operator.read", true],
+    ["operator.admin", true],
+    ["operator.sessions.read", false],
+    ["operator.read", true],
+  ] as const) {
+    pane.context.gateway.snapshot.hello = gatewayHelloForMethods([], [scope]);
+    const props = expectDefined(pane.render().layout, "rendered chat pane").primary.chat;
+    expect(Boolean(props.onOpenContext)).toBe(allowed);
+  }
+});
 
 function createPane() {
   vi.stubGlobal("localStorage", createStorageMock());

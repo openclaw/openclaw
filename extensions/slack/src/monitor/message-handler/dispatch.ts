@@ -80,7 +80,7 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
     queuedThreadStarter:
-      prepared.readQueuedThreadStarter && queuedBody
+      prepared.readQueuedThreadStarter && queuedBody !== undefined
         ? {
             body: queuedBody,
             history: !ThreadStarterBody,
@@ -174,6 +174,9 @@ async function dispatchSlackMessageWithSetup(
         ...payload,
         text: formatSlackGroupThreadReply(payload.text ?? "", info.participant),
       };
+    }
+    if (await progress.adoptProgressDraft(incomingPayload, info)) {
+      return { visibleReplySent: true };
     }
     if (
       info.kind === "final" &&
@@ -474,6 +477,8 @@ async function dispatchSlackMessageWithSetup(
         onReplyPending: progress.onReplyPending,
         onQueuedFollowupAdmitted: progress.onQueuedFollowupAdmitted,
         onQueuedFollowupSettled: progress.onQueuedFollowupSettled,
+        adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+          progress.adoptProgressDraft(payload, { kind: "final", adoptProgressDraft: adopt }),
         onReasoningStream: async (payload) => {
           const visible = await progress.pushReasoningProgress(payload);
           if (statusReactionsEnabled) {

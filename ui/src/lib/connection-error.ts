@@ -13,6 +13,28 @@ const BROWSER_NETWORK_FAILURE =
 const GENERIC_FAILURE_MESSAGE = "Request failed";
 const reportedProgrammingErrors = new WeakSet<object>();
 
+const PROXY_AUTH_REASONS = new Set<string>([
+  "trusted_proxy_no_request",
+  "trusted_proxy_untrusted_source",
+  "trusted_proxy_loopback_source",
+  "trusted_proxy_local_interface_check_failed",
+  "trusted_proxy_local_interface_source",
+  "trusted_proxy_user_missing",
+  "trusted_proxy_user_not_allowed",
+  "trusted_proxy_config_missing",
+  "trusted_proxy_no_proxies_configured",
+  "proxy_attribution_required",
+]);
+
+export function isProxyAuthReason(value: unknown): value is string {
+  return typeof value === "string" && PROXY_AUTH_REASONS.has(value);
+}
+
+export function readConnectionAuthReason(details: unknown): string | null {
+  const reason = asNullableRecord(details)?.authReason;
+  return isProxyAuthReason(reason) ? reason : null;
+}
+
 export function isProgrammingError(value: unknown): value is Error {
   const record = asNullableRecord(value);
   return (

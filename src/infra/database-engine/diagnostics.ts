@@ -91,6 +91,7 @@ async function inspectPostgres(
       async (client) => {
         result.connectivity = "reachable";
         await client.query("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+        let success = false;
         try {
           await client.query("SET LOCAL statement_timeout = '3000ms'");
           const identity = await client.query<{ database: string; extensions: string[] }>(
@@ -154,8 +155,9 @@ async function inspectPostgres(
               ),
             );
           }
+          success = true;
         } finally {
-          await client.query("ROLLBACK");
+          await client.query(success ? "COMMIT" : "ROLLBACK");
         }
       },
       { connectionTimeoutMillis: 3_000, query_timeout: 3_000 },

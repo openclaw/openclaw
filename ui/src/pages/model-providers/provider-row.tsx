@@ -24,7 +24,10 @@ import {
 } from "./data.ts";
 import { apiKeySource, profileIdentity, ProviderProfiles } from "./profiles-view.tsx";
 import {
+  accountUsageMethod,
+  hasIndependentUsage,
   hasSeparateAccountLimits,
+  isOrganizationUsage,
   isProviderUsable,
   needsAuthAttention,
   renderMutationMessage,
@@ -212,6 +215,7 @@ export function createKeyReplacement(
       label: profileIdentity(profile, profiles),
       profileId: profile.profileId,
       configured: profile.configuredForProvider,
+      shared: profile.configuredForProvider || profile.shared === true,
       named: Boolean(profile.displayName || profile.email || profiles.length > 1),
     }));
     if (owner?.apiKey?.source !== "config") {
@@ -227,6 +231,7 @@ export function createKeyReplacement(
           : t("modelProviders.credentials.configKey"),
         profileId: undefined,
         configured: true,
+        shared: true,
         named: false,
       },
     ];
@@ -243,6 +248,14 @@ export function createKeyReplacement(
   return {
     profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
+    shared: () => {
+      const key = selected();
+      if (key) {
+        return key.shared;
+      }
+      const providers = props.authStatus?.sharedApiKeyProviders;
+      return providers === "all" || providers?.includes(normalizeProviderId(provider()));
+    },
     label: () => {
       const key = selected();
       if (!key) {
@@ -625,24 +638,29 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     keyEditorOpen(props) &&
     message()?.kind === "error" &&
     props.probeResults[card().id]?.status === "auth";
-  const organizationUsage = () =>
-    card().usage?.costHistory || card().usage?.billing?.some((entry) => entry.type === "spend");
+  const organizationUsage = () => isOrganizationUsage(card());
   const accountScoped = () => hasSeparateAccountLimits(card()) && !organizationUsage();
   const shownByAccount = createMemo(() => {
     const { id, profiles, profileProviderIds, usage } = card();
     return (
       props.canViewProfiles &&
-      props.accountUsage &&
       usage &&
-      canonicalModelAuthProviderId(usage.provider) === "openai" &&
-      id === "openai" &&
+      canonicalModelAuthProviderId(usage.provider) === id &&
       !organizationUsage() &&
-      profiles.some(
-        ({ profileId, type }) =>
-          type !== "api_key" &&
-          (profileProviderIds[profileId] ?? id) === "openai" &&
-          (usage.authProfileId === profileId || (!usage.authProfileId && !usage.error)),
-      )
+      !usage.error &&
+      !hasIndependentUsage(card()) &&
+      profiles.some((profile) => {
+        const { profileId } = profile;
+        const owner = profileProviderIds[profileId] ?? id;
+        const method = accountUsageMethod(owner, profile);
+        return (
+          method &&
+          (method !== "usage.account" || usage.accountUsage !== false) &&
+          props.accountUsage?.(method, profileId) &&
+          canonicalModelAuthProviderId(owner) === id &&
+          (!usage.authProfileId || usage.authProfileId === profileId)
+        );
+      })
     );
   });
   const limits = () =>

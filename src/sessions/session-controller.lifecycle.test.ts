@@ -565,6 +565,45 @@ it("bounds preempt settlement with a typed mutation timeout", async () => {
   expect(run).not.toHaveBeenCalled();
 });
 
+it.each([
+  { stuck: "a child stop", saveMs: 0, saves: 0, refusedAfterMs: 1_000 },
+  { stuck: "a child stop after a slow save", saveMs: 5_000, saves: 1, refusedAfterMs: 6_000 },
+  { stuck: "a child stop after two slow saves", saveMs: 5_000, saves: 2, refusedAfterMs: 11_000 },
+])("limits reset when $stuck never ends", async ({ saveMs, saves, refusedAfterMs }) => {
+  vi.useFakeTimers();
+  const run = vi.fn(async () => {});
+  const mutation = mutate({
+    target: targetFixture(`preempt-stuck-${saves}`, `preempt-stuck-${saves}-session`),
+    kind: "reset",
+    policy: "preempt",
+    preempt: {
+      activeRun: "abort",
+      waitingInputs: "cancel",
+      cause: "reset",
+      settleTimeoutMs: 1_000,
+      stopChildren: async (applyParentStop, onSaveWait) => {
+        await applyParentStop();
+        for (let index = 0; index < saves; index += 1) {
+          const save = new Promise<void>((resolve) => {
+            setTimeout(resolve, saveMs);
+          });
+          onSaveWait(save);
+          await save;
+        }
+        return await new Promise<never>(() => {});
+      },
+    },
+    run,
+  });
+  const refused = vi.fn();
+  void mutation.catch(refused);
+  await vi.advanceTimersByTimeAsync(refusedAfterMs - 100);
+  expect(refused).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect(refused).toHaveBeenCalledExactlyOnceWith(expect.any(SessionMutationPreemptTimeoutError));
+  expect(run).not.toHaveBeenCalled();
+});
+
 it("reset preserves its effect source and cancels waiting input", async ({ signal }) => {
   const target = targetFixture("effect-source-reset", "effect-source-session");
   const input = reserveSource(target);

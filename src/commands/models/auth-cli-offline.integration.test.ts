@@ -47,14 +47,17 @@ it("keeps offline custody through credential input, writes, order changes, and r
     const ttyMock = createCliTtyMock([process.stdin]);
     ttyMock.set(true);
     vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {
+      expect(captureGatewayStateOwner(databasePath)).toBeUndefined();
+    });
     const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
     vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
       throw new ExitError(code, errors.mock.calls.flat().join("\n"));
     });
-    const run = async (args: string[]) => {
+    const run = async (args: string[], modelsOptions: string[] = []) => {
       const program = new Command().enablePositionalOptions();
       registerModelsCli(program);
-      await program.parseAsync(["models", "auth", ...args], { from: "user" });
+      await program.parseAsync(["models", ...modelsOptions, "auth", ...args], { from: "user" });
       expect(captureGatewayStateOwner(databasePath)).toBeUndefined();
     };
     const readStore = () => loadAuthProfileStoreWithoutExternalProfiles(state.agentDir());
@@ -98,6 +101,22 @@ it("keeps offline custody through credential input, writes, order changes, and r
         "Auth profile order override: synthetic:backup, synthetic:manual",
       );
 
+      await run(["order", "set", "--provider", "synthetic", profileId, "--json"]);
+      expect(loadPersistedAuthProfileState(state.agentDir()).order?.synthetic).toEqual([profileId]);
+      await run(["order", "clear", "--provider", "synthetic"], ["--json"]);
+      expect(loadPersistedAuthProfileState(state.agentDir()).order?.synthetic).toBeUndefined();
+      expect(readStore().order?.synthetic).toEqual(inheritedOrder);
+      expect(json.mock.calls.map(([value]) => value)).toEqual([
+        { agentId: "main", provider: "synthetic", order: [profileId] },
+        { agentId: "main", provider: "synthetic", order: inheritedOrder },
+      ]);
+      json.mockRestore();
+      const readback = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      await run(["order", "get", "--provider", "synthetic", "--json"]);
+      expect(readback.mock.calls.map(([value]) => value)).toEqual([
+        expect.objectContaining({ agentId: "main", provider: "synthetic", order: inheritedOrder }),
+      ]);
+
       await run(["logout", profileId, "--yes"]);
       expect(readStore().profiles[profileId]).toBeUndefined();
       const saved = JSON.parse(await fs.readFile(state.configPath, "utf8"));
@@ -105,6 +124,45 @@ it("keeps offline custody through credential input, writes, order changes, and r
       expect(defaultRuntime.log).toHaveBeenCalledWith(
         "Removed auth profile: synthetic:manual (synthetic/api_key)",
       );
+    } finally {
+      ttyMock.restore();
+    }
+  });
+});
+
+it("saves an offline key for the named agent without replacing the shared key", async () => {
+  await withOpenClawTestState({ label: "models-auth-offline-agent" }, async (state) => {
+    await state.writeConfig({
+      agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+      plugins: { enabled: false },
+    });
+    const profileId = "synthetic:manual";
+    await upsertAuthProfileWithLockOrThrow({
+      profileId,
+      credential: { type: "api_key", provider: "synthetic", key: "shared-key" },
+    });
+    mocks.password.mockResolvedValueOnce("work-key");
+    const ttyMock = createCliTtyMock([process.stdin]);
+    ttyMock.set(true);
+    vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
+    try {
+      const program = new Command().enablePositionalOptions();
+      registerModelsCli(program);
+      const args = [
+        "models",
+        "auth",
+        "paste-api-key",
+        "--agent",
+        "work",
+        "--provider",
+        "synthetic",
+      ];
+      await program.parseAsync(args, { from: "user" });
+      const savedKey = (id: string) =>
+        loadAuthProfileStoreWithoutExternalProfiles(state.agentDir(id)).profiles[profileId];
+      expect(savedKey("main")).toMatchObject({ key: "shared-key" });
+      expect(savedKey("work")).toMatchObject({ key: "work-key" });
     } finally {
       ttyMock.restore();
     }

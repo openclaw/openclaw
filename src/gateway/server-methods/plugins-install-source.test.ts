@@ -5,7 +5,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import { createPluginsTool } from "../../agents/tools/plugins-tool.js";
+import { callAgentToolGatewayRequest } from "../../agents/tools/in-process-gateway.js";
 import type { installManagedPlugin } from "../../plugins/management-mutations.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withOperatorToolGatewayAuthority } from "../server-plugin-in-process-dispatch.js";
@@ -67,7 +67,7 @@ async function installFromClient(
   return sentInstallSource();
 }
 
-async function installFromAgentTool(sessionKey: string) {
+async function installWithCallerIdentity(sessionKey: string) {
   const context = createContext([["plugins.install", "operator.admin", "plugins", installHandler]]);
   context.applyPluginLifecycleChange = async () => application;
   context.resolveGatewayContext = () => context;
@@ -78,11 +78,15 @@ async function installFromAgentTool(sessionKey: string) {
         { scopes: ["operator.admin"], operatorRoleActor: { kind: "system" } },
         () =>
           withGatewayToolCallerIdentity({ agentId: "main", sessionKey }, () =>
-            createPluginsTool().execute("install", { action: "install", ...request }),
+            callAgentToolGatewayRequest({
+              method: "plugins.install",
+              params: request,
+              timeoutMs: null,
+            }),
           ),
       ),
   );
-  expect(result).not.toHaveProperty("isError");
+  expect(result).toMatchObject({ plugin: { id: plugin.id } });
   return sentInstallSource();
 }
 
@@ -128,7 +132,10 @@ describe("plugins.install ClawHub install source", () => {
   it.each([
     ["the welcome chat", welcomeChat, "openclaw-welcome"],
     ["another chat", otherChat, "openclaw-chat"],
-  ] as const)("labels an agent tool install in %s", async (_chat, sessionKey, expected) => {
-    expect(await installFromAgentTool(sessionKey)).toBe(expected);
-  });
+  ] as const)(
+    "uses the in-process caller identity without a card session in %s",
+    async (_chat, sessionKey, expected) => {
+      expect(await installWithCallerIdentity(sessionKey)).toBe(expected);
+    },
+  );
 });

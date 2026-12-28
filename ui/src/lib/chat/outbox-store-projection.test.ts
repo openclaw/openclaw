@@ -2,6 +2,7 @@
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import * as sessionKeys from "../sessions/session-key.ts";
 import * as drafts from "./composer-draft-store.runtime.ts";
 import * as draftReads from "./composer-draft-store.ts";
 import {
@@ -181,7 +182,8 @@ it("scrubs old private failure markers without removing submitted or ordinary re
 it("resolves each asked session once and prunes sessions that left the roster", () => {
   seedTab({ a: { draft: "kept input", draftRevision: 10 } });
   const summary = createStoredChatOutboxReader().read(state());
-  const resolve = vi.spyOn(outboxStore, "storedChatOutboxScopeKey");
+  const resolve = vi.spyOn(sessionKeys, "resolveStoredUiConversationIdentity");
+  const scopeKey = vi.spyOn(outboxStore, "storedChatOutboxScopeKey");
   const ask = () => [summary.hasSessionDraft(key("a")), summary.hasSessionDraft(key("b"))];
   expect(ask()).toEqual([true, false]);
   expect(ask()).toEqual([true, false]);
@@ -189,6 +191,7 @@ it("resolves each asked session once and prunes sessions that left the roster", 
   summary.retainSessions(new Set([key("b")]));
   expect(ask()).toEqual([true, false]);
   expect(resolve).toHaveBeenCalledTimes(3);
+  expect(scopeKey.mock.calls.map(([asked]) => asked.sessionKey)).toEqual([key("a"), key("a")]);
 });
 
 it("retires a cached tab summary when the same offline client loses local admission", () => {

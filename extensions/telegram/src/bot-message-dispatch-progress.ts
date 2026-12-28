@@ -261,6 +261,15 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
         await stream.clear();
       });
     },
+    fail: (text?: string) =>
+      enqueue(async () => {
+        compositor.cancel();
+        if (text !== undefined) {
+          stream.updatePreview({ text }, assertNotRetired);
+        }
+        await stream.stop();
+        retired = true;
+      }),
   };
 }
 

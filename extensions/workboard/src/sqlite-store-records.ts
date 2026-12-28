@@ -11,13 +11,13 @@ import type {
   WorkboardRunAttempt,
   WorkboardWorkerLog,
 } from "@openclaw/workboard-contract";
+import type { EngineConnection as WorkboardSqlConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { definedFields } from "../record-fields.js";
-import type { WorkboardSqlConnection } from "./sqlite-store-schema.js";
 export type Row = Record<string, unknown>;
 
 export function jsonValue(value: unknown): string | null {
@@ -61,6 +61,16 @@ export function requiredNumber(row: Row, key: string): number {
     throw new Error(`workboard sqlite row missing ${key}`);
   }
   return value;
+}
+
+export function readCardStatus(row: Row): WorkboardCard["status"] {
+  // SAFETY: insertCard persists the WorkboardCard status unchanged.
+  return requiredString(row, "status") as WorkboardCard["status"];
+}
+
+export function readCardAutomation(row: Row): WorkboardMetadata["automation"] {
+  // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
+  return parseJson(row.automation_json) as WorkboardMetadata["automation"];
 }
 
 export function findCardIdsByPrefix(db: WorkboardSqlConnection, prefix: string): string[] {
@@ -364,8 +374,7 @@ function readMetadata(
     runId: stringValue(child, "run_id"),
   }));
   const protocol = workerProtocolRow(db, cardId, preloaded);
-  // SAFETY: insertCard serializes WorkboardMetadata.automation unchanged.
-  const automation = parseJson(row.automation_json) as WorkboardMetadata["automation"] | undefined;
+  const automation = readCardAutomation(row);
   // SAFETY: insertCard serializes WorkboardMetadata.claim unchanged.
   const claim = parseJson(row.claim_json) as WorkboardMetadata["claim"] | undefined;
   // SAFETY: insertCard serializes WorkboardMetadata.stale unchanged.
@@ -411,8 +420,7 @@ export function readCard(
   const card: WorkboardCard = {
     id: requiredString(row, "id"),
     title: requiredString(row, "title"),
-    // SAFETY: insertCard persists the WorkboardCard status unchanged.
-    status: requiredString(row, "status") as WorkboardCard["status"],
+    status: readCardStatus(row),
     // SAFETY: insertCard persists the WorkboardCard priority unchanged.
     priority: requiredString(row, "priority") as WorkboardCard["priority"],
     labels: readLabels(db, requiredString(row, "id"), preloaded),
