@@ -61,6 +61,7 @@ import {
   moveQueuedChatMessage,
   resumeChatQueue,
   retryQueuedChatMessage,
+  steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
 import { chatQueueRetryPositions } from "./chat-send-presentation.ts";
@@ -1677,11 +1678,12 @@ it.each([
   expect(host.request).not.toHaveBeenCalled();
 });
 
-it("verifies a failed text edit on repeat Send without admitting another correction", async () => {
+async function failedTextEdit(missing = false) {
   const { host, wire } = stopFileFixture("Missing upload", false);
   let followUp: ReturnType<typeof handleSendChat> | undefined;
   const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
+  const detach = owner.subscribe(host);
+  onTestFinished(detach);
   const target = storageTargetForComposer(host).key;
   const write = sessionStorage.setItem.bind(sessionStorage);
   const fail = vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
@@ -1706,8 +1708,13 @@ it("verifies a failed text edit on repeat Send without admitting another correct
   const correction = "Corrected text";
   expect(updateQueuedMessageEdit(host, correction)).toBe(true);
   const submit = () => handleSendChat(host, correction, { resumeQueuedMessageEditId: failed.id });
-  const recover = interruptQueueReadback(host, correction);
+  const recover = interruptQueueReadback(host, correction, missing);
   expect(await submit()).toBe(false);
+  return { host, wire, owner, failed, correction, submit, recover, detach };
+}
+
+it("verifies a failed text edit on repeat Send without admitting another correction", async () => {
+  const { host, wire, owner, failed, correction, submit, recover } = await failedTextEdit();
   expect(host.chatError).toBe(
     "Couldn’t confirm whether your edit was saved. Keep this tab open. Choose Send message in the editor to check again.",
   );
@@ -1730,38 +1737,147 @@ it("verifies a failed text edit on repeat Send without admitting another correct
   expect(host.chatMessage).toBe("Newer draft");
 });
 
+it.each(["committed", "missing", "revised"] as const)(
+  "settles an uncertain edit after the editing pane closes: %s",
+  async (outcome) => {
+    const { host, wire, owner, failed, correction, recover, detach } = await failedTextEdit(
+      outcome === "missing",
+    );
+    const revised = "Later correction";
+    if (outcome === "revised") {
+      expect(updateQueuedMessageEdit(host, revised)).toBe(true);
+    }
+    detach();
+    if (outcome === "revised") {
+      const account = vi
+        .spyOn(host.client!, "recoveryScope", "get")
+        .mockReturnValue("other-account");
+      const other = makeChatHost({ client: host.client });
+      const close = chatOutboxOwner(other).subscribe(other);
+      expect(other.chatQueue).toEqual([]);
+      expect(activeQueuedMessageEdit(other)).toBeNull();
+      close();
+      account.mockRestore();
+    }
+    const next = makeChatHost({ client: host.client, chatMessage: "Another draft" });
+    onTestFinished(chatOutboxOwner(next).subscribe(next));
+    if (outcome === "missing") {
+      expect(beginQueuedMessageEdit(next, failed.id)).toBe("unavailable");
+      await retryQueuedChatMessage(next, failed.id, { source: "user" });
+    }
+    expect(wire()).toEqual([]);
+    recover();
+    const saved = listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    if (outcome !== "committed") {
+      expect(wire()).toEqual([]);
+      const edit = expectDefined(activeQueuedMessageEdit(next), "retained edit");
+      expect(edit.id).toBe(outcome === "missing" ? failed.id : saved[0]?.id);
+      expect(edit.draftText).toBe(outcome === "missing" ? correction : revised);
+      await handleSendChat(next, edit.draftText, { resumeQueuedMessageEditId: edit.id });
+    } else {
+      expect(saved).toMatchObject([{ text: correction, sendRunId: expect.any(String) }]);
+      expect(wire()[0]?.idempotencyKey).toBe(saved[0]?.sendRunId);
+    }
+    await drain();
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    expect(next.chatQueue.some((item) => item.id === failed.id)).toBe(false);
+    await retryQueuedChatMessage(next, failed.id, { source: "user" });
+    expect(wire().map(({ message }) => message)).toEqual([
+      outcome === "revised" ? revised : correction,
+    ]);
+    expect(next.chatMessage).toBe("Another draft");
+    expect(host.chatMessage).toBe("Newer draft");
+  },
+);
+
+async function uncertainFollowUp(missing = false) {
+  const { host, wire, attachments, dataUrls } = stopFileFixture("Read the file");
+  host.chatAttachments = [attachments[0]!];
+  let waiting = true;
+  host.hasPendingInitialTurn = () => waiting;
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  const recover = interruptQueueReadback(host, "Then summarize", missing);
+  let second: ReturnType<typeof handleSendChat> | undefined;
+  await duringAdmission(host, false, () => {
+    host.chatAttachments = [];
+    handleChatDraftChange(host, "Then summarize");
+    second = handleSendChat(host);
+    expect(host.chatMessage).toBe("");
+    handleChatDraftChange(host, "Newer draft");
+  });
+  expect(await second).toBe(false);
+  expect(host.chatError).toContain("Keep this tab open");
+  const followUp = expectDefined(
+    host.chatQueue.find((item) => item.text === "Then summarize"),
+    "pending follow-up",
+  );
+  const hold = (value: boolean) => {
+    waiting = value;
+  };
+  return { host, wire, dataUrls, owner, recover, followUp, hold };
+}
+
+it.each(["Steer", "reorder", "Edit"] as const)(
+  "verifies the ordered follow-up before %s changes its stored version",
+  async (action) => {
+    const { host, wire, dataUrls, owner, recover, hold, followUp } = await uncertainFollowUp();
+    expect(wire()).toEqual([]);
+    if (action === "Edit") {
+      expect(beginQueuedMessageEdit(host, followUp.id)).toBe("unavailable");
+    }
+    recover();
+    if (action === "Steer") {
+      await steerQueuedChatMessage(host, followUp.id);
+      expect(listStoredChatOutboxes(host)[0]?.queue[1]).toMatchObject({ queueMode: "steer" });
+    } else if (action === "reorder") {
+      const first = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "uploaded file");
+      expect(moveQueuedChatMessage(host, first.id, followUp.id)).toBe("moved");
+    } else {
+      expect(beginQueuedMessageEdit(host, followUp.id)).toBe("started");
+      const correction = "Summarize the changes";
+      expect(updateQueuedMessageEdit(host, correction)).toBe(true);
+      expect(
+        await handleSendChat(host, correction, { resumeQueuedMessageEditId: followUp.id }),
+      ).toBe(true);
+    }
+    expect(wire()).toEqual([]);
+    hold(false);
+    host.chatRunId = null;
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    const messages = wire().map(({ message }) => message);
+    expect(messages).toEqual(
+      action === "reorder"
+        ? ["Then summarize", "Read the file"]
+        : ["Read the file", action === "Edit" ? "Summarize the changes" : "Then summarize"],
+    );
+    const file = wire().find((row) => row.message === "Read the file");
+    expect(file?.attachments).toMatchObject([{ content: dataUrls[0]!.split(",")[1] }]);
+    if (action !== "Edit") {
+      expect(wire().find((row) => row.message === "Then summarize")?.idempotencyKey).toBe(
+        followUp.sendRunId,
+      );
+    }
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(owner.allItems(host)).toEqual([]);
+  },
+);
+
 it.each(["committed", "missing"] as const)(
   "recovers an unverified ordered follow-up after a newer draft: %s",
   async (outcome) => {
-    const { host, wire, attachments, dataUrls } = stopFileFixture("Read the file");
-    host.chatAttachments = [attachments[0]!];
-    let waiting = true;
-    host.hasPendingInitialTurn = () => waiting;
-    const owner = chatOutboxOwner(host);
-    onTestFinished(owner.subscribe(host));
     const missing = outcome === "missing";
-    const recover = interruptQueueReadback(host, "Then summarize", missing);
-    let second: ReturnType<typeof handleSendChat> | undefined;
-    await duringAdmission(host, false, () => {
-      host.chatAttachments = [];
-      handleChatDraftChange(host, "Then summarize");
-      second = handleSendChat(host);
-      expect(host.chatMessage).toBe("");
-      handleChatDraftChange(host, "Newer draft");
-    });
-    expect(await second).toBe(false);
-    expect(host.chatError).toContain("Keep this tab open");
-    const followUp = expectDefined(
-      host.chatQueue.find((item) => item.text === "Then summarize"),
-      "pending follow-up",
-    );
+    const { host, wire, dataUrls, owner, recover, followUp, hold } =
+      await uncertainFollowUp(missing);
     const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
     host.chatRunId = null;
-    waiting = false;
+    hold(false);
     await drain();
     expect(wire()).toEqual([]);
     expect(owner.hasVolatile(host, followUp.id)).toBe(false);
-    waiting = missing;
+    hold(missing);
     recover();
     owner.syncHost(host);
     owner.syncHost(host);
@@ -1783,7 +1899,7 @@ it.each(["committed", "missing"] as const)(
       expect(saved[1]).toMatchObject({ id: followUp.id, sendRunId: followUp.sendRunId });
     }
     expect(wire()).toEqual([]);
-    waiting = false;
+    hold(false);
     await drain();
     await drain();
     expect(wire().map(({ message, idempotencyKey }) => [message, idempotencyKey])).toEqual(

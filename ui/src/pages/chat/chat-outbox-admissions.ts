@@ -25,6 +25,7 @@ type Reservation = {
   displaced?: () => boolean;
   ownsDraft?: (composer: Composer) => boolean;
   row?: ChatQueueItem;
+  sourceId?: string;
   verify?: () => "admitted" | "missing" | "unverified";
   resumed?: { order: ReadonlyMap<string, number>; index: number; wake?: () => void };
 };
@@ -89,6 +90,20 @@ export class ChatOutboxAdmissions {
     return undefined;
   }
 
+  pending(id: string) {
+    for (const entry of this.reservations) {
+      if (entry.verify && (entry.row?.id === id || entry.sourceId === id)) {
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
+  canMutate(id: string): boolean {
+    const entry = this.pending(id);
+    return !entry || (!entry.sourceId && entry.verify?.() === "admitted");
+  }
+
   verifyPending(host: Composer & { sessionKey: string }): boolean {
     for (const entry of this.reservations) {
       if (
@@ -127,6 +142,10 @@ export class ChatOutboxAdmissions {
       prior.ordered = true;
       prior.parkable ||= kind === "payload";
     }
+    return this.track(scope, runId, earlier);
+  }
+
+  track(scope: RequestScope, runId: string, earlier: Reservation[] = []) {
     const entry: Reservation = {
       scope,
       runId,

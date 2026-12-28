@@ -324,15 +324,14 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
-    host.chatQueuedEdit?.verify?.();
     this.admissions.verifyPending(host);
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
+    const replacementId =
+      host.chatQueuedEdit && this.admissions.pending(host.chatQueuedEdit.id)?.row?.id;
     const queue = this.snapshot(host, scope).filter(
-      (item) =>
-        item.id !== host.chatQueuedEdit?.replacementId &&
-        chatOutboxItemMatchesPane(host, scope, item),
+      (item) => item.id !== replacementId && chatOutboxItemMatchesPane(host, scope, item),
     );
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);
@@ -374,7 +373,7 @@ class ChatOutboxGatewayOwner {
               }
               return;
             }
-          } else {
+          } else if (this.admissions.canMutate(item.id)) {
             updateStoredChatComposerQueueItems(
               host,
               outbox.sessionKey,
@@ -580,6 +579,9 @@ class ChatOutboxGatewayOwner {
     update?: (item: ChatQueueItem) => ChatQueueItem,
     retryable = false,
   ): ChatQueueItem | null {
+    if (this.admissions.pending(id)?.sourceId) {
+      return null;
+    }
     const volatile = this.volatile.get(id);
     if (volatile) {
       const current = volatile.item;
@@ -632,7 +634,7 @@ class ChatOutboxGatewayOwner {
     source: ChatQueueItem,
     update: PayloadUpdate,
   ): ChatQueueItem | "storage-failed" | "unverified" | "superseded" | null {
-    if (this.ownerGatewayKey !== outboxOwnerKey(host)) {
+    if (this.ownerGatewayKey !== outboxOwnerKey(host) || !this.admissions.canMutate(source.id)) {
       return null;
     }
     const located = this.locate(host, source.id);
@@ -690,6 +692,9 @@ class ChatOutboxGatewayOwner {
       next: ChatQueueItem;
     }> = [];
     for (const { id, update } of updates) {
+      if (!this.admissions.canMutate(id)) {
+        return null;
+      }
       const located = this.locateResult(host, id);
       if (located === "storage-failed") {
         onPersistence?.("failed");
@@ -743,6 +748,12 @@ class ChatOutboxGatewayOwner {
     if (outboxStorageScope(host) !== JSON.stringify([captured.gatewayOwner, captured.owner])) {
       return "storage-failed";
     }
+    if (
+      !this.admissions.canMutate(item.id) ||
+      (replaces && !this.admissions.canMutate(replaces.id))
+    ) {
+      return "source-changed";
+    }
     const positioned = this.keep(host, captured.scope, item);
     const volatileSource = replaces && this.volatile.get(replaces.id);
     const replacesFailedDraft =
@@ -788,12 +799,15 @@ class ChatOutboxGatewayOwner {
     },
   ): ChatQueueItem | null {
     const captured = options?.captured;
+    if (!this.admissions.canMutate(id)) {
+      return null;
+    }
     if (
       captured &&
       (this.volatile.get(id) !== captured.entry ||
         captured.entry.item !== captured.item ||
         [...owners.values()].some((owner) =>
-          owner.anyPane((pane) => pane.chatQueuedEdit?.id === id),
+          owner.findPane((pane) => pane.chatQueuedEdit?.id === id),
         ))
     ) {
       return null;
@@ -865,8 +879,8 @@ class ChatOutboxGatewayOwner {
   hasVolatile(_host: Host, id: string): boolean {
     return this.volatile.has(id);
   }
-  anyPane(matches: (host: Host) => boolean): boolean {
-    return [...this.panes].some(matches);
+  findPane(matches: (host: Host) => boolean) {
+    return [...this.panes].find(matches);
   }
   syncSending(host: Host): void {
     if (typeof host.chatSending !== "boolean" || outboxOwnerKey(host) !== this.ownerGatewayKey) {

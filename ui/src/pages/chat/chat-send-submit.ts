@@ -50,6 +50,7 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
+import type { ChatOutboxHost } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
@@ -104,7 +105,12 @@ import {
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
-import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
+import {
+  activeQueuedMessageEdit,
+  publishQueuedMessageEdit,
+  queuedEditSettlementTarget,
+  retireEditedQueuedMessageSource,
+} from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
   handleAbortChat,
@@ -952,7 +958,7 @@ async function submitChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    const settleDraft = (target: ChatHost, durable: boolean) => {
+    const settleDraft = (target: ChatOutboxHost, durable: boolean) => {
       if (inlineEdit) {
         retireEditedQueuedMessageSource(target, durable, queued, inlineEdit, editRevision);
       }
@@ -973,7 +979,9 @@ async function submitChat(
       return undefined;
     };
     if (admissionResult === "unverified") {
-      const claim = inlineEdit ?? reservation;
+      const claim = inlineEdit
+        ? owner.admissions.track(submitGuardOptions.scope, sendRunId)
+        : reservation;
       const error = inlineEdit
         ? t("chat.queue.editUnverified")
         : claim
@@ -983,27 +991,35 @@ async function submitChat(
         const custody = inlineEdit
           ? host.captureComposerRecoveryOwner?.()
           : (original ?? composer?.owner);
-        if (inlineEdit) {
-          inlineEdit.replacementId = queued.id;
-          owner.syncHost(host);
-        } else if (reservation) {
-          reservation.parkable = true;
-        }
+        claim.parkable = true;
+        claim.row = queued;
+        claim.isParked = isParked;
+        claim.sourceId = inlineEdit?.id;
         claim.verify = () => {
-          const target = custody?.resolveOwner() ?? host;
-          if (
-            !accountIsCurrent() ||
-            (inlineEdit && activeQueuedMessageEdit(target) !== inlineEdit)
-          ) {
+          if (!accountIsCurrent()) {
             return "unverified";
           }
+          const target = custody?.resolveOwner() ?? host;
           const result = verifyStoredChatQueueItem(host, admission.scope, queued);
           if (result === "unverified") {
             return result;
           }
+          const editor = inlineEdit
+            ? queuedEditSettlementTarget(
+                target,
+                inlineEdit,
+                result === "missing" || inlineEdit.revision !== editRevision,
+              )
+            : target;
+          if (!editor) {
+            return "unverified";
+          }
           if (inlineEdit) {
+            delete claim.verify;
             delete inlineEdit.verify;
-            delete inlineEdit.replacementId;
+            if (result === "missing" || editor !== host) {
+              owner.change(host, queued.id);
+            }
           } else {
             claim.verify = () => result;
           }
@@ -1013,18 +1029,18 @@ async function submitChat(
           if (result === "missing") {
             if (inlineEdit) {
               forgetParkedChatQueueItem(owner.ownerGatewayKey, admission.scope, queued.id);
-              owner.change(host, queued.id);
               retireOutboxPayload(queued);
+              publishQueuedMessageEdit(editor);
             } else {
               failWaiting(chatOfflineQueueStorageError());
             }
-            reservation?.release();
+            claim.release();
           } else {
-            const settling = settleDraft(target, true);
-            if (settling && reservation) {
-              void settling.then(reservation.release, reservation.release);
+            const settling = settleDraft(editor, true);
+            if (settling) {
+              void settling.then(claim.release, claim.release);
             } else {
-              reservation?.release();
+              claim.release();
             }
             if (pendingSettings || !isParked()) {
               void settleDeliverySettings(
@@ -1049,6 +1065,9 @@ async function submitChat(
           return result;
         };
         const verify = claim.verify;
+        if (inlineEdit) {
+          inlineEdit.verify = verify;
+        }
         void pendingSettings?.then(() => {
           if (claim.verify === verify && foreground()) {
             verify();
@@ -1057,6 +1076,9 @@ async function submitChat(
       }
       if (foreground()) {
         setChatError(host, error);
+      }
+      if (inlineEdit) {
+        owner.syncHost(host);
       }
       return false;
     }

@@ -1,5 +1,10 @@
 import { chatQueueOrderKey } from "../../lib/chat/chat-queue-order.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatQueueItem,
+  ChatReplyTarget,
+  HumanMention,
+} from "../../lib/chat/chat-types.ts";
 import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import {
   outboxPayloadMatchesOwner,
@@ -13,12 +18,32 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
 
+export type QueuedMessageEdit = {
+  readonly agentId?: string;
+  readonly gatewayOwner: string;
+  readonly recoveryScope?: string;
+  attachments: readonly ChatAttachment[];
+  draftText: string;
+  mentions?: readonly HumanMention[];
+  id: string;
+  orderKey: number;
+  revision: number;
+  replyToId?: string;
+  replyTarget?: ChatReplyTarget | null;
+  readonly sessionKey: string;
+  // An inline edit belongs to the live pane even when its source has only a legacy bucket address.
+  readonly paneSessionKey: string;
+  source: ChatQueueItem;
+  sourceWasDurable: boolean;
+  verify?: () => "admitted" | "missing" | "unverified";
+};
+
 export type ChatOutboxHost = ChatComposerScope & {
   chatQueue: ChatQueueItem[];
   sessionKey: string;
   chatSending?: boolean;
   chatSendingScopeKey?: string | null;
-  chatQueuedEdit?: { id: string; replacementId?: string; verify?: () => void } | null;
+  chatQueuedEdit?: QueuedMessageEdit | null;
   outboxRecovery?: ChatOutboxReloadBinding;
 };
 
