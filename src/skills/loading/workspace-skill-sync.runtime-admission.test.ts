@@ -1,13 +1,22 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
+import { resolveRuntimeSkillsPrompt } from "../../agents/embedded-agent-runner/skills-prompt.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
+import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as packageRoots from "../../infra/openclaw-root.js";
 import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import * as refresh from "../runtime/refresh.js";
+import {
+  recordRemoteSkillNodeInfo,
+  removeRemoteNodeSkills,
+  replaceRemoteNodeSkills,
+} from "../runtime/remote-skills.js";
+import type { SkillEligibilityContext } from "../types.js";
 import {
   collectBundledSandboxSkills,
   prepareBundledSandboxSkillSources,
@@ -58,7 +67,7 @@ async function createFixture() {
     plugins: { enabled: false },
     skills: { load: { watch: false } },
   };
-  const sync = (skillFilter?: string[]) =>
+  const sync = (skillFilter?: string[], eligibility?: SkillEligibilityContext) =>
     syncWorkspaceSkills({
       sourceWorkspaceDir: workspace,
       targetWorkspaceDir: target,
@@ -66,6 +75,7 @@ async function createFixture() {
       managedSkillsDir: path.join(workspace, ".managed"),
       config,
       skillFilter,
+      eligibility,
       readOnlyTarget: true,
       sandboxRuntime: {
         implicitDefault: true,
@@ -91,6 +101,85 @@ async function createFixture() {
     sync,
   };
 }
+
+it.each([true, false])(
+  "keeps selected node-hosted skills in both bound prompts when eligible: %s",
+  async (canExec) => {
+    const f = await createFixture();
+    const local = path.join(f.workspace, "skills", "unselected-local");
+    await fs.mkdir(local, { recursive: true });
+    await fs.writeFile(
+      path.join(local, "SKILL.md"),
+      "---\nname: unselected-local\ndescription: Unselected local helper\n---\n",
+    );
+    const nodeId = "bound-selection-node";
+    const remotePath = `node://${nodeId}/skills/remote-report/SKILL.md`;
+    recordRemoteSkillNodeInfo({ nodeId, connId: "bound-connection", commands: ["system.run"] });
+    replaceRemoteNodeSkills({
+      nodeId,
+      skills: ["remote-report", "unselected-remote"].map((name) => ({
+        name,
+        description: `Node helper ${name}`,
+        content: `---\nname: ${name}\ndescription: Node helper ${name}\n---\nNode instructions\n`,
+      })),
+    });
+    try {
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      const eligibility = { nodeSkills: { canExec } };
+      const usage = await f.sync(["demo", "remote-report"], eligibility);
+      expect(usage.map((entry) => entry.skillName).toSorted()).toEqual(
+        canExec ? ["demo", "remote-report"] : ["demo"],
+      );
+      expect(usage.find((entry) => entry.skillName === "remote-report")?.readPath).toBe(
+        canExec ? remotePath : undefined,
+      );
+      // A stale unselected local copy must not become eligible during prompt reload.
+      await fs.cp(local, path.join(f.target, "skills", "unselected-local"), { recursive: true });
+      const sandbox = {
+        ...createAgentToolsSandboxContext({
+          workspaceDir: f.workspace,
+          skillsWorkspaceDir: f.target,
+        }),
+        skillsSelectionBound: true,
+        skillsEligibility: eligibility,
+        skillUsagePaths: usage,
+      };
+      const prompt = await resolveRuntimeSkillsPrompt({
+        sandbox,
+        skillsAnchorWorkspace: f.workspace,
+        config: f.config,
+        agentId: "main",
+      });
+      const embedded = await prepareEmbeddedSkills({
+        attempt: { config: f.config },
+        effectiveWorkspace: f.workspace,
+        sandbox,
+        sessionAgentId: "main",
+        includeCodeModeSkills: false,
+        resolveSkillEnvironment: false,
+      });
+      for (const text of [prompt.prompt, embedded.skillsPrompt]) {
+        expect(text).toContain("Packaged helper");
+        expect(text.includes(remotePath)).toBe(canExec);
+        expect(text).not.toContain("unselected-local");
+        expect(text).not.toContain("unselected-remote");
+      }
+      await expect(fs.access(path.join(f.target, "skills", "remote-report"))).rejects.toMatchObject(
+        {
+          code: "ENOENT",
+        },
+      );
+    } finally {
+      removeRemoteNodeSkills(nodeId);
+    }
+  },
+);
 
 it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
   const f = await createFixture();

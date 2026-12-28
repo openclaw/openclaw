@@ -892,6 +892,18 @@ export async function syncWorkspaceSkills(params: {
       }),
     );
     skillUsagePaths.push(...retainedUsage.values());
+    // Node-hosted entries are already selected, but remain at their node URI.
+    // Carry that selection so bound prompts do not mistake no copy for no access.
+    for (const { destinationPath, entry } of plans) {
+      if (!destinationPath) {
+        skillUsagePaths.push({
+          readPath: entry.skill.filePath,
+          skillFile: entry.skill.filePath,
+          skillName: entry.skill.name,
+          skillSource: resolveSkillTelemetrySource(entry.skill),
+        });
+      }
+    }
     if (params.sandboxRuntime && runtimeSelectionChanged) {
       bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
     }
