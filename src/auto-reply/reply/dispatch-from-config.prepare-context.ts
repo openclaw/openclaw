@@ -198,6 +198,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
       sessionKey: acpDispatchSessionKey,
       sessionStore: sessionStoreEntry.store,
       turnModelOverride: params.replyOptions?.modelOverride,
+      includeGroupedToolProgress: params.replyOptions?.groupedToolProgress === true,
     });
   const effectiveVisibleReplies = configuredVisibleReplies ?? harnessDefaultVisibleReplies;
   const prefersMessageToolDelivery =

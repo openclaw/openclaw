@@ -110,6 +110,7 @@ export async function resolveVisibleRepliesPolicy(params: {
   sessionStore?: Record<string, SessionEntry>;
   turnModelOverride?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
+  includeGroupedToolProgress?: boolean;
 }): Promise<{
   configuredVisibleReplies?: "automatic" | "message_tool";
   harnessDefaultVisibleReplies?: "automatic" | "message_tool";
@@ -119,12 +120,17 @@ export async function resolveVisibleRepliesPolicy(params: {
   const configuredVisibleReplies = isGroup
     ? (params.cfg.messages?.groupChat?.visibleReplies ?? params.cfg.messages?.visibleReplies)
     : params.cfg.messages?.visibleReplies;
-  const harnessDefaults = await resolveHarnessTurnDeliveryDefaults(params);
-  const harnessDefaultVisibleReplies =
-    configuredVisibleReplies === undefined && !isGroup
-      ? harnessDefaults?.visibleReplies
+  const needsVisibleRepliesDefaults = configuredVisibleReplies === undefined && !isGroup;
+  const needsGroupedToolProgress = params.includeGroupedToolProgress === true;
+  const harnessDefaults =
+    needsVisibleRepliesDefaults || needsGroupedToolProgress
+      ? await resolveHarnessTurnDeliveryDefaults(params)
       : undefined;
-  const harnessGroupedToolProgress = harnessDefaults?.groupedToolProgress === true;
+  const harnessDefaultVisibleReplies = needsVisibleRepliesDefaults
+    ? harnessDefaults?.visibleReplies
+    : undefined;
+  const harnessGroupedToolProgress =
+    needsGroupedToolProgress && harnessDefaults?.groupedToolProgress === true;
   return { configuredVisibleReplies, harnessDefaultVisibleReplies, harnessGroupedToolProgress };
 }
 
