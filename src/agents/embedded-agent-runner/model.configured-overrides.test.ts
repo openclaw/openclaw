@@ -3,6 +3,7 @@ import { buildAnthropicRequest } from "../../../packages/ai/src/transports/anthr
 import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/transports/anthropic-transport-options.js";
 import { applyModelDefaults } from "../../config/defaults.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
+import type { Model } from "../../llm/types.js";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
@@ -156,7 +157,7 @@ it("sends the configured Messages ceiling with thinking inside it", async () => 
     runtimeHooks: createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
   });
   assert(resolved?.api === "anthropic-messages");
-  const selected = { ...resolved, api: resolved.api };
+  const selected = resolved as Model<"anthropic-messages">;
   for (const reasoning of ["off", "max"] as const) {
     const { params } = await buildAnthropicRequest(
       selected,

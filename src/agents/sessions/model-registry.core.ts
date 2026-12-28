@@ -453,9 +453,13 @@ export class ModelRegistry {
             ...model,
             ...route,
             maxTokensSource:
-              outputLimit.maxTokens === undefined
-                ? undefined
-                : (outputLimit.source ?? "configured"),
+              outputLimit.maxTokens !== undefined
+                ? (outputLimit.source ?? "configured")
+                : saved &&
+                    saved.maxTokens === model.maxTokens &&
+                    modelTransportRoutesPhysicallyMatch(saved, route)
+                  ? saved.maxTokensSource
+                  : undefined,
             headers: sanitizeModelHeaders(model.headers),
           };
         }),

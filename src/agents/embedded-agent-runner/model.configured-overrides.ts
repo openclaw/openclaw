@@ -742,7 +742,9 @@ export function applyConfiguredProviderOverrides(params: {
                   configuredMaxTokens !== undefined
                     ? configuredOutputLimit.maxTokens !== undefined
                       ? (configuredOutputLimit.source ?? "configured")
-                      : undefined
+                      : matchingDiscovery?.maxTokens === configuredMaxTokens
+                        ? matchingDiscovery.maxTokensSource
+                        : undefined
                     : outputLimitModel?.maxTokensSource === "configured" ||
                         (discoveredModel
                           ? matchingDiscovery

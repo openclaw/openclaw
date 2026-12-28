@@ -15,6 +15,7 @@ import { resolveAnthropicTransportOptions } from "../../../packages/ai/src/trans
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { applyModelDefaults } from "../../config/defaults.js";
 import { validateConfigObjectRaw } from "../../config/validation-core.js";
+import type { Model } from "../../llm/types.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { resolveModelAsync } from "../embedded-agent-runner/model.js";
@@ -146,7 +147,7 @@ describe("ModelRegistry", () => {
       skipProviderRuntimeHooks: true,
     });
     assert(resolved.model?.api === "anthropic-messages", resolved.error);
-    const selected = { ...resolved.model, api: resolved.model.api };
+    const selected = resolved.model as Model<"anthropic-messages">;
     const budgets = [];
     for (const reasoning of ["off", "max"] as const) {
       const { params } = await buildAnthropicRequest(

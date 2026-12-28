@@ -13,6 +13,7 @@ import {
 import { createConfigIO } from "../config/io.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { Model } from "../llm/types.js";
 import { clearLiveCatalogCacheForTests } from "../plugin-sdk/provider-catalog-live-runtime.js";
 import * as ssrfRuntime from "../plugin-sdk/ssrf-runtime.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
@@ -712,9 +713,9 @@ it("keeps a Vercel listing without max_tokens conservative through read-only adm
   const full = await prepareFullCatalogFacts(facts, generation, "live", source, {
     includeNative: false,
   });
-  const model = full.templateModelRegistry.find(provider, id);
-  assert(model?.api === "anthropic-messages");
-  const selected = { ...model, api: model.api };
+  const admitted = full.templateModelRegistry.find(provider, id);
+  assert(admitted?.api === "anthropic-messages");
+  const selected = admitted as Model<"anthropic-messages">;
   const budgets = [];
   for (const reasoning of ["off", "max"] as const) {
     const { params } = await buildAnthropicRequest(
