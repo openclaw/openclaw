@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -144,7 +145,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
         let initial: Awaited<ReturnType<typeof readAnchors>> | undefined;
         if (
           recoveryRequested &&
-          requestedSessionId === entry?.sessionId &&
+          historyEntry &&
           !historyEntry?.incognito &&
           !resolveIncognitoSessionStoreKey(cfg, sessionAgentId, canonicalKey) &&
           !getCliSessionBinding(historyEntry, "claude-cli")?.sessionId
@@ -274,8 +275,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
                   if (readCurrentSharing(read)) {
                     publish(
                       sameTranscriptEntryAnchor(initialAnchor, fresh.anchors[0]) &&
-                        initial?.watermark?.generation === fresh.watermark?.generation &&
-                        initial?.watermark?.maxSeq === fresh.watermark?.maxSeq,
+                        isDeepStrictEqual(initial?.watermark, fresh.watermark),
                     );
                   }
                 },
