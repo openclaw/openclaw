@@ -592,6 +592,14 @@ export async function hydrateChatHistory(
           (nextSessionId !== null || !isHistoryCursor(page))) ||
         (!state.chatDisplayedLeafEntryId &&
           (page.sessionInfo?.activeLeafEntryId || page.messages?.length)) ||
+        (!isHistoryCursor(page) &&
+          page.hasMore &&
+          state.chatDisplayedLeafEntryId &&
+          Object.hasOwn(page.sessionInfo ?? {}, "activeLeafEntryId") &&
+          page.sessionInfo?.activeLeafEntryId?.trim() !== state.chatDisplayedLeafEntryId &&
+          !page.messages?.some(
+            (row) => readSessionMessageIdentity(row)?.id === state.chatDisplayedLeafEntryId,
+          )) ||
         page.pendingInputs?.total ||
         page.pendingInputs?.queuedCount ||
         (!isHistoryCursor(page) && page.windowReset)

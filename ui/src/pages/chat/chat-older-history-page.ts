@@ -7,7 +7,6 @@ import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../../src/shared/tr
 import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageSourceIdentity,
-  oldestNativeHistoryMessage,
   prependUniqueNativeMessages,
 } from "../../lib/chat/history-message-identity.ts";
 import { yieldAfterLayout } from "../../lib/layout-frame.ts";
@@ -18,7 +17,10 @@ import {
   loadAutomationProjection,
 } from "./chat-automation-projection-loader.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
+import {
+  oldestNativeHistoryMessage,
+  type ChatHistoryPagination,
+} from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,

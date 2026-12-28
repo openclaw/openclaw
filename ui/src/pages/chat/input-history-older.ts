@@ -4,13 +4,11 @@ import { CHAT_MESSAGE_MAX_CHARS } from "../../../../packages/gateway-protocol/sr
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatRecallEnglish } from "../../i18n/locales/en-chat-recall.ts";
-import {
-  nativeHistoryMessageSourceIdentity,
-  oldestNativeHistoryMessage,
-} from "../../lib/chat/history-message-identity.ts";
+import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { resolveGatewayReadRetryDelayMs } from "../../lib/gateway-availability.ts";
 import { resolveChatAgentId } from "./chat-agent-id.ts";
+import { oldestNativeHistoryMessage } from "./chat-history-pagination.ts";
 import {
   requestOlderChatHistoryPage,
   chatHistoryBoundarySelector,

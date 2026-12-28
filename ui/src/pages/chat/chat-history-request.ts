@@ -2,10 +2,7 @@ import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/bro
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import {
-  nativeHistoryMessageSourceId,
-  oldestNativeHistoryMessage,
-} from "../../lib/chat/history-message-identity.ts";
+import { nativeHistoryMessageSourceId } from "../../lib/chat/history-message-identity.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -13,6 +10,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { oldestNativeHistoryMessage } from "./chat-history-pagination.ts";
 import {
   chatHistoryRequestParams,
   CHAT_HISTORY_COMPACT_TOOL_RESULT_MAX_CHARS,

@@ -1291,12 +1291,9 @@ it("keeps the held window through consecutive native cursor resets with anchored
     }),
     ...rows.slice(176, 199),
   ];
-  state.chatHistoryPagination = {
-    hasMore: true,
-    olderCursor: "older:held",
-    nextOffset: 24,
-    totalMessages: 200,
-  };
+  const held = { nextOffset: 24, totalMessages: 200 };
+  state.chatHistoryPagination = { hasMore: true, needsBoundary: true, ...held };
+  expect(captureOlderHistoryWindow(state).selector).toMatchObject({ messageId: "row-177" });
   commitCurrentChatHistorySnapshot(state, "delta-0");
   const page = (start: number, end: number, totalMessages: number, olderCursor?: string) => ({
     messages: rows.slice(start, end),
