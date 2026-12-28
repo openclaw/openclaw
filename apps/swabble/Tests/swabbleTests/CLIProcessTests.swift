@@ -22,6 +22,7 @@ final class CLIProcessTests: XCTestCase {
 
         let config = directory.appendingPathComponent("config.json")
         let cases: [([String], Int32, String, String)] = [
+            (["health", "-h", "--verbose"], 0, "Usage: swabble health\nHealth check\n", ""),
             (["health"], 0, "ok\n", ""),
             (["test-hook", "hello world", "--config", hookConfig.path], 0, "hook invoked\n", ""),
             (["setup", "--config", config.path], 0, "wrote config to \(config.path)\n", ""),

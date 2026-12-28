@@ -48,6 +48,9 @@ targets: [
 ```
 
 ## CLI
+
+Use `swabble --help` to list commands, `swabble mic -h` to list microphone commands, or `swabble transcribe --help` to see the file argument and options. Help does not run the command.
+
 - `serve` — foreground loop (mic → wake → hook)
 - `transcribe <file>` — offline transcription (txt|srt)
 - `test-hook "text"` — invoke configured hook

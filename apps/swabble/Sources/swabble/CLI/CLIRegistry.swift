@@ -68,37 +68,73 @@ enum CLIRegistry {
         ]
     }
 
+    private static var root: Entry {
+        .group("swabble", "Speech hook daemon", self.entries)
+    }
+
     static var descriptors: [CommandDescriptor] {
-        [CommandDescriptor(
-            name: "swabble",
-            abstract: "Speech hook daemon",
+        let descriptor = self.root.descriptor
+        return [CommandDescriptor(
+            name: descriptor.name,
+            abstract: descriptor.abstract,
             discussion: "Local wake-word → SpeechTranscriber → hook",
             signature: CommandSignature().withStandardRuntimeFlags(),
-            subcommands: self.entries.map(\.descriptor))]
+            subcommands: descriptor.subcommands)]
+    }
+
+    private static func entry(at path: ArraySlice<String>) throws -> Entry {
+        var entry = self.root
+        for name in path {
+            guard case let .group(_, _, children) = entry,
+                  let child = children.first(where: { $0.name == name })
+            else {
+                throw CommanderProgramError.unknownSubcommand(command: entry.name, name: name)
+            }
+            entry = child
+        }
+        return entry
     }
 
     static func run(parsed: ParsedValues, path: [String]) async throws {
-        let type = try self.resolve(path.dropFirst(), entries: self.entries, parent: "swabble")
+        let entry = try self.entry(at: path.dropFirst())
+        guard case let .command(type) = entry else {
+            throw CommanderProgramError.missingSubcommand(command: entry.name)
+        }
         var command = type.init(parsed: parsed)
         try await command.run()
     }
 
-    private static func resolve(
-        _ path: ArraySlice<String>,
-        entries: [Entry],
-        parent: String) throws -> any CLICommand.Type
-    {
-        guard let name = path.first else {
-            throw CommanderProgramError.missingSubcommand(command: parent)
-        }
-        guard let entry = entries.first(where: { $0.name == name }) else {
-            throw CommanderProgramError.unknownSubcommand(command: parent, name: name)
-        }
+    static func help(for arguments: ArraySlice<String>) -> String? {
+        guard let flag = arguments.firstIndex(where: { $0 == "--help" || $0 == "-h" }),
+              let entry = try? self.entry(at: arguments[..<flag]) else { return nil }
+        let path = ([self.root.name] + arguments[..<flag]).joined(separator: " ")
         switch entry {
+        case let .group(_, abstract, children):
+            let commands = children.map { "  \($0.name)  \($0.descriptor.abstract)" }
+            return (["Usage: \(path) <command>", abstract, "", "Commands:"] + commands +
+                ["", "Run \(path) <command> --help for details."]).joined(separator: "\n")
         case let .command(type):
-            return type
-        case let .group(name, _, children):
-            return try self.resolve(path.dropFirst(), entries: children, parent: name)
+            let signature = CommandSignature.describe(type.init()).flattened()
+            let args = signature.arguments.map { $0.isOptional ? "[\($0.label)]" : "<\($0.label)>" }
+            let options = signature.options.map { "  \(self.names($0.names)) <value>  \($0.help ?? "")" } +
+                signature.flags.map { "  \(self.names($0.names))  \($0.help ?? "")" }
+            let usage = ([path] + args + (options.isEmpty ? [] : ["[options]"])).joined(separator: " ")
+            var lines = ["Usage: \(usage)", type.commandDescription.abstract]
+            if !args.isEmpty {
+                lines += ["", "Arguments:"] + signature.arguments.map { "  \($0.label)  \($0.help ?? "")" }
+            }
+            if !options.isEmpty { lines += ["", "Options:"] + options }
+            return lines.joined(separator: "\n")
         }
+    }
+
+    private static func names(_ names: [CommanderName]) -> String {
+        names.compactMap { name -> String? in
+            switch name {
+            case let .long(value): "--\(value)"
+            case let .short(value): "-\(value)"
+            case .aliasLong, .aliasShort: nil
+            }
+        }.joined(separator: ", ")
     }
 }

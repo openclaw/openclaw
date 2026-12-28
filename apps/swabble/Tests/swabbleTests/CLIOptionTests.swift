@@ -25,6 +25,7 @@ final class CLIOptionTests: XCTestCase {
     }
 
     func testTranscribeDefaultsAndExplicitOptions() throws {
+        XCTAssertThrowsError(try self.parse(["transcribe"]))
         let defaults = try TranscribeCommand(parsed: self.parse(["transcribe", "synthetic.wav"]))
         XCTAssertNil(defaults.outputFile)
         XCTAssertEqual(defaults.format, "txt")
