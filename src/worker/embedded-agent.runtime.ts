@@ -176,6 +176,9 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
 
     const transcriptRuntime = createWorkerTranscriptRuntime(params.transcript, params.signal);
     const sessionManager = guardSessionManager(baseSessionManager, {
+      contextWindowTokens: params.nativeInference
+        ? model.contextWindow
+        : toolSurface.policy.modelContextWindowTokens,
       suppressNextUserMessagePersistence: params.suppressPromptTranscript,
       onMessagePersisted: transcriptRuntime.onMessagePersisted,
     });
