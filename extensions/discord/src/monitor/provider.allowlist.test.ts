@@ -9,6 +9,7 @@ import {
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
+import { createDiscordLivePolicyReader } from "./live-policy.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 
 const denyExec = { deny: ["exec"] };
@@ -132,10 +133,23 @@ it.each(["resolved", "unresolved", "failed"])(
     vi.mocked(channels.resolveDiscordChannelAllowlist)
       .mockReturnValueOnce(lookup.promise)
       .mockResolvedValueOnce([resolvedChannel("ops/general")]);
-    const earlier = resolve({
-      abortSignal: controller.signal,
-      guildEntries: { previous: { channels: { general: {} } } },
-    });
+    const previous = { previous: { channels: { general: {} } } };
+    const cfg = { channels: { discord: { guilds: previous } } };
+    // The reader must forward cancellation into the lookup. Rejecting the
+    // read afterwards alone would still let stale mappings reach tool policy.
+    const earlier =
+      outcome === "resolved"
+        ? expect(
+            createDiscordLivePolicyReader({
+              cfg,
+              readConfig: () => cfg,
+              accountId: "default",
+              token: "synthetic-token",
+              discordRestFetch: vi.fn(),
+              abortSignal: controller.signal,
+            })(),
+          ).rejects.toMatchObject({ name: "AbortError" })
+        : resolve({ abortSignal: controller.signal, guildEntries: previous });
     const guilds = { ops: { channels: { general: { tools: allowRead } } } };
     try {
       expect(channels.resolveDiscordChannelAllowlist).toHaveBeenCalledOnce();

@@ -110,36 +110,49 @@ it("rejects a bind paused before the provider was disabled and re-enabled", asyn
   expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
 });
 
-it.each(["release", "disabled", "abort"] as const)(
+it.each(["release", "disabled", "abort", "restart"] as const)(
   "retires the provider's paused bind but keeps auxiliary access after %s",
   async (boundary) => {
     const abort = new AbortController();
-    const provider = await createThreadBindingManager(
-      { cfg: EMPTY_DISCORD_TEST_CONFIG, persist: false, enableSweeper: false },
-      { abortSignal: abort.signal },
-    );
+    const options = { cfg: EMPTY_DISCORD_TEST_CONFIG, persist: false, enableSweeper: false };
+    const provider = await createThreadBindingManager(options, { abortSignal: abort.signal });
     assert(provider);
     const auxiliary = await createTestThreadBindingManager();
     const classification = createDeferred<"session">();
     hoisted.resolveThreadBindingTargetKind.mockReturnValueOnce(classification.promise);
     const pending = bind();
     expect(hoisted.resolveThreadBindingTargetKind).toHaveBeenCalledOnce();
-    const disabled =
-      boundary === "disabled" ? createNoopThreadBindingManager(scope.accountId) : undefined;
-    if (boundary === "abort") {
-      abort.abort();
-    } else {
-      await provider.stop();
+    let replacement: typeof provider | undefined;
+    try {
+      const disabled =
+        boundary === "disabled" || boundary === "restart"
+          ? createNoopThreadBindingManager(scope.accountId)
+          : undefined;
+      if (boundary === "abort" || boundary === "restart") {
+        abort.abort();
+      }
+      if (boundary !== "abort") {
+        await provider.stop();
+      }
+      if (disabled) {
+        expect(service.getCapabilities(scope).bindSupported).toBe(false);
+        expect(auxiliary.isStopping()).toBe(false);
+        if (boundary === "restart") {
+          replacement = await createThreadBindingManager(options, {});
+          assert(replacement);
+        }
+        await disabled.stop();
+      }
+    } finally {
+      classification.resolve("session");
+      await expect(pending).rejects.toThrow("Discord thread binding adapter was replaced");
     }
-    if (disabled) {
-      expect(service.getCapabilities(scope).bindSupported).toBe(false);
-      await disabled.stop();
-    }
-    classification.resolve("session");
-    await expect(pending).rejects.toThrow("Discord thread binding adapter was replaced");
     expect(auxiliary.getByThreadId("user:123")).toBeUndefined();
+    expect(hoisted.restPost).not.toHaveBeenCalled();
     await provider.stop();
     await expectLiveAdapter();
+    await replacement?.stop();
+    expect(service.getCapabilities(scope).bindSupported).toBe(true);
     await auxiliary.stop();
     expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
   },
