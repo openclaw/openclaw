@@ -110,15 +110,6 @@
   flex-wrap: wrap;
 }
 
-.ocid-access__kit-action {
-  display: grid;
-  gap: var(--space-1);
-  justify-items: start;
-  flex: 1 1 220px;
-  align-self: flex-start;
-  min-width: 0;
-}
-
 .ocid-access__profile-select {
   display: grid;
   gap: var(--space-2);

@@ -7,7 +7,7 @@ import {
   type PublicKeyText,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
-import { accessPageView } from "../../lib/openclaw-id/access-page-view.ts";
+import { accessPageView, type RequestView } from "../../lib/openclaw-id/access-page-view.ts";
 import {
   readMembership,
   usesMembership,
@@ -153,24 +153,39 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       }
     }
   };
+  const requestView = (search: string): RequestView => {
+    const current = latest(state);
+    if (!current) {
+      return latest(readError) ? "hidden" : "loading";
+    }
+    const wanted = new URLSearchParams(search).get("request");
+    const { member, device, request: opened } = props.params ?? {};
+    const inventory = current.inventory;
+    const inView = inventory
+      ? requestList?.checkVisibility() || (!member && !device && opened === wanted)
+      : current.owner && !member && (!opened || opened === wanted);
+    if (!inView) {
+      return "hidden";
+    }
+    const listed = inventory
+      ? inventory.role === "owner" &&
+        inventory.invites.some(
+          (invite) =>
+            invite.pending &&
+            invite.expiresAtMs > Date.now() &&
+            `${invite.kind}:${invite.inviteId}` === wanted,
+        )
+      : pendingMembers().some((invite) => `member:${invite.inviteId}` === wanted) ||
+        (latest(ownDevicePub) &&
+          current.link.nodeInvites?.some(
+            (invite) => invite.status === "pending" && `node:${invite.inviteId}` === wanted,
+          ));
+    return listed ? "shown" : observer?.refreshing ? "loading" : "hidden";
+  };
   onSettled(() =>
     accessPageView.publish({
       back: () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true }),
-      showsRequest: (search) => {
-        const current = latest(state);
-        if (!current) {
-          return !latest(readError);
-        }
-        const wanted = new URLSearchParams(search).get("request");
-        if (current.inventory) {
-          return requestList?.checkVisibility() === true || wanted === props.params?.request;
-        }
-        return (
-          current.owner === true &&
-          !props.params?.member &&
-          (!props.params?.request || wanted === props.params.request)
-        );
-      },
+      requestView,
     }),
   );
   createLayoutMeasurement(
@@ -297,13 +312,18 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   };
 
   onSettled(() => {
-    observer = observePeople(host(), read, () => {
-      setState(null);
-      stopV2();
-      setError(null);
-      setNotice(null);
-      setReadError(null);
-    });
+    observer = observePeople(
+      host(),
+      read,
+      () => {
+        setState(null);
+        stopV2();
+        setError(null);
+        setNotice(null);
+        setReadError(null);
+      },
+      accessPageView.changed,
+    );
     const stopRequests = host().onEvent("openclawId.people.changed", (payload) => {
       if (checksDevices && asNullableRecord(payload)?.activityOnly !== true) {
         void checkPendingDevice();

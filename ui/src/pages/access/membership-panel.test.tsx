@@ -856,16 +856,16 @@ it("keeps a new invite link for the owner who left the page while it was being m
 it("says which join requests a phone is showing", async () => {
   await onPhone(setup(), async (list, detail) => {
     const request = "?request=member%3Ainv-a";
-    await waitForSolid(() => expect(accessPageView.showsRequest(request)).toBe(true));
+    await waitForSolid(() => expect(accessPageView.requestView(request)).toBe("shown"));
     link(list(), "Recovery kit")!.click();
     flush();
-    expect(accessPageView.showsRequest(request)).toBe(false);
+    expect(accessPageView.requestView(request)).toBe("hidden");
     goBack(detail());
-    expect(accessPageView.showsRequest(request)).toBe(true);
+    expect(accessPageView.requestView(request)).toBe("shown");
     list().querySelector<HTMLElement>('button[aria-label="Review: invited@example.test"]')!.click();
     flush();
-    expect(accessPageView.showsRequest(request)).toBe(true);
-    expect(accessPageView.showsRequest("?request=member%3Aother")).toBe(false);
+    expect(accessPageView.requestView(request)).toBe("shown");
+    expect(accessPageView.requestView("?request=member%3Aother")).toBe("hidden");
   });
 });
 
@@ -897,4 +897,28 @@ it("starts an invite from the role with the least access to invited conversation
   });
   const roles = [role("a"), role("b", "send"), role("c", "suggest"), role("d", "read")];
   expect(rolesByAccess(roles).map(({ name }) => name)).toEqual(["d", "c", "b", "a"]);
+});
+
+it("leaves a join request to the popup when the list on screen doesn't have it", async () => {
+  const { list, emit, container } = setup();
+  const known = "?request=member%3Ainv-a";
+  const added = "?request=member%3Ainv-new";
+  await waitForSolid(() => expect(accessPageView.requestView(known)).toBe("shown"));
+  await waitForSolid(() => expect(accessPageView.requestView(added)).toBe("hidden"));
+  list.mockRejectedValueOnce(new Error("unavailable"));
+  emit();
+  expect(accessPageView.requestView(added)).toBe("loading");
+  await waitForSolid(() => expect(button(container, "Retry")).toBeDefined());
+  await waitForSolid(() => expect(accessPageView.requestView(added)).toBe("hidden"));
+  expect(accessPageView.requestView(known)).toBe("shown");
+});
+
+it("leaves a join request to the popup when its link opens a request that is gone", async () => {
+  setup(false, { request: "member:gone" });
+  await waitForSolid(() =>
+    expect(accessPageView.requestView("?request=member%3Ainv-a")).toBe("shown"),
+  );
+  await waitForSolid(() =>
+    expect(accessPageView.requestView("?request=member%3Agone")).toBe("hidden"),
+  );
 });

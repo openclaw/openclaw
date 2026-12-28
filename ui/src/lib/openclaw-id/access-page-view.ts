@@ -1,6 +1,8 @@
+export type RequestView = "shown" | "hidden" | "loading";
+
 export type AccessPageView = {
   back: () => void;
-  showsRequest: (search: string) => boolean;
+  requestView: (search: string) => RequestView;
 };
 
 let current: AccessPageView | undefined;
@@ -9,7 +11,7 @@ const notify = () => listeners.forEach((listener) => listener());
 
 export const accessPageView = {
   back: () => current?.back(),
-  showsRequest: (search: string) => current?.showsRequest(search) === true,
+  requestView: (search: string): RequestView => current?.requestView(search) ?? "hidden",
   changed: notify,
   publish(view: AccessPageView): () => void {
     current = view;
