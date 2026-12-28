@@ -49,14 +49,14 @@ import {
   noteRecoveryPane,
   readChatOutboxLane,
 } from "./chat-outbox-scopes.ts";
+import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import {
   storedChatProviderReviewRow,
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
 import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
-import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
-import { retainReconnectReply } from "./chat-reconnect-reply.ts";
+import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -154,11 +154,10 @@ export function scheduleStoredChatOutboxRetry(
       if (item && visibleDeliverySessionMatches(owner, scope, item.routingSessionKey)) {
         const row = readQueuedMessageById(owner, item.id);
         if (row && sameQueuedDeliveryVersion(row, { ...item, sendState: "waiting-reconnect" })) {
-          retainReconnectReply(owner, row.sendRunId, scope, row.routingSessionKey, row.sessionId);
-          if (removeQueuedMessage(owner, row.id) === "rejected") {
+          reconcilePendingInputPage(owner, undefined, undefined, undefined, row);
+          if (readQueuedMessageById(owner, row.id)) {
             const error = chatQueueCleanupError();
-            surfaceChatDeliveryFailure(owner, scope.sessionKey, scope.agentId, error, row);
-            return;
+            return surfaceChatDeliveryFailure(owner, scope.sessionKey, scope.agentId, error, row);
           }
         }
       }

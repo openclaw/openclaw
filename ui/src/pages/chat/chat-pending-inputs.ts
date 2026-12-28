@@ -232,6 +232,7 @@ export function reconcilePendingInputPage(
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
   queriedRunIds?: readonly string[],
+  attempt?: ChatState["chatQueue"][number],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
@@ -256,7 +257,7 @@ export function reconcilePendingInputPage(
       stopped.add(input.runId);
     }
   }
-  for (const item of state.chatQueue) {
+  for (const item of attempt ? [attempt] : state.chatQueue) {
     const runId = item.sendRunId;
     if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
       continue;

@@ -2,6 +2,7 @@ import { sleepWithAbort } from "@openclaw/retry";
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import {
   isUiSelectedGlobalSessionKey,
   normalizeAgentId,
@@ -127,7 +128,7 @@ export async function loadChatHistory(
   if (defer) {
     requests.historyRead = new AbortController();
     const { signal } = requests.historyRead;
-    signal.addEventListener("abort", () => pendingHistoryReads.delete(state), { once: true });
+    listen(signal, "abort", () => pendingHistoryReads.delete(state), { once: true });
     const done = () => undefined;
     const request = sleepWithAbort(64, signal).then(done, done);
     const key = requestKey;
@@ -186,9 +187,8 @@ export async function loadChatHistory(
         return undefined;
       }
       if (defer) {
-        if (refresh.fresh || requests.recallInvalidated) {
-          refresh.completedRun = undefined;
-        }
+        refresh.completedRun =
+          refresh.fresh || requests.recallInvalidated ? undefined : refresh.completedRun;
         setChatHistoryLoad(state, { phase: "idle" });
       }
       const pending = loadChatHistory(state, refresh);
@@ -203,11 +203,10 @@ export async function loadChatHistory(
       return pending;
     };
     let started: ReturnType<typeof admit>;
-    const fire = () => (started ??= admit());
-    refresh.promise = inFlight.request.then(fire);
+    refresh.promise = inFlight.request.then(() => started ?? admit());
     inFlight.refresh = refresh;
     if (defer) {
-      pendingHistoryReads.set(state, fire);
+      pendingHistoryReads.set(state, () => (started ??= admit()));
       state.chatLoading = true;
       inFlight.promise = refresh.promise;
       setChatHistoryLoad(state, inFlight);

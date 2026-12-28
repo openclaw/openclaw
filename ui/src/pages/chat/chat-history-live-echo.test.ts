@@ -91,10 +91,7 @@ async function live(selectedKey = sessionKey, activeLeafEntryId = "start") {
   return { host, deliver, change, settle, reads };
 }
 
-it.each([
-  ["keeps one terminal read", false],
-  ["keeps an unconfirmed queue retryable on timeout", true],
-] as const)("%s when the saved prompt beats its acknowledgment", async (_, timeout) => {
+it.each(["committed", "idle", "failed"] as const)("early saved prompt: %s", async (phase) => {
   const { host, deliver, change, settle, reads } = await live(sessionKey, "prior");
   const send = { id: "pending", text: user.content, createdAt: 1, sessionId, sendRunId: runId };
   Object.assign(host, { chatRunId: null, chatStream: null, chatSending: true });
@@ -126,14 +123,17 @@ it.each([
   useFakeClock();
   handlePageGatewayEvent(host, { type: "event", event: "chat", payload });
   await vi.advanceTimersByTimeAsync(10);
-  change("agent.input.settled", { session });
-  change("agent.input.queued", { session });
-  await vi.advanceTimersByTimeAsync(timeout ? 60_064 : 64);
+  change("agent.input.settled", { ...idle, session });
+  if (phase !== "idle") {
+    change("agent.input.queued", { ...idle, session });
+  }
+  await vi.advanceTimersByTimeAsync(phase === "committed" ? 64 : 60_064);
   held.resolve(saved);
   await settle();
   expect.soft(reads()).toHaveLength(1);
-  if (timeout) {
-    expect(getChatHistoryLoadState(host)).toMatchObject({ phase: "failed", retryable: true });
+  if (phase !== "committed") {
+    const expected = phase === "idle" ? { phase } : { phase, retryable: true };
+    expect(getChatHistoryLoadState(host)).toMatchObject(expected);
     expect(host.chatMessages.at(-1)).toMatchObject(message);
     return;
   }
