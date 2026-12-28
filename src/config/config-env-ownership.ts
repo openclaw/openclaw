@@ -62,16 +62,7 @@ export function callerValue(env: NodeJS.ProcessEnv, key: string): string | undef
 
 export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {
   const target = resolveEnvironmentKey(env);
-  const dotenv = dotEnvSelection.get(target);
-  if (
-    dotenv?.OPENCLAW_PROFILE &&
-    dotenv.OPENCLAW_PROFILE === env.OPENCLAW_PROFILE &&
-    !env.OPENCLAW_CONFIG_PATH?.trim() &&
-    !env.OPENCLAW_STATE_DIR?.trim()
-  ) {
-    return true;
-  }
-  const sources = [dotenv, appliedConfigEnvOwnership.get(target)];
+  const sources = [dotEnvSelection.get(target), appliedConfigEnvOwnership.get(target)];
   const supplied = (key: string) => {
     const current = env[key];
     if (!current) {
@@ -93,6 +84,9 @@ export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {
   if (
     supplied("OPENCLAW_CONFIG_PATH") ||
     supplied("OPENCLAW_STATE_DIR") ||
+    (!env.OPENCLAW_CONFIG_PATH?.trim() &&
+      !env.OPENCLAW_STATE_DIR?.trim() &&
+      supplied("OPENCLAW_PROFILE")) ||
     ((env.OPENCLAW_PROFILE?.trim() === "dev" || supplied("OPENCLAW_PROFILE")) &&
       supplied("OPENCLAW_GATEWAY_PORT"))
   ) {

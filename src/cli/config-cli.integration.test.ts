@@ -150,22 +150,18 @@ describe("config cli integration", () => {
   });
 
   it.each([
-    { directory: ".openclaw-work", port: false, repair: "openclaw --profile work doctor --fix" },
-    { directory: ".openclaw-work", port: true, repair: "openclaw doctor --fix" },
-    { directory: "custom-state", port: false, repair: "openclaw doctor --fix" },
+    { directory: ".openclaw-work", dotenv: "WORK_GATEWAY_MODE=local" },
+    { directory: ".openclaw-work", dotenv: "OPENCLAW_GATEWAY_PORT=19442" },
+    { directory: "custom-state", dotenv: "" },
   ])(
-    "keeps the target selected by an earlier valid config read ($directory, dotenv port=$port)",
-    async ({ directory, port, repair }) => {
+    "keeps the target selected by an earlier valid config read ($directory, $dotenv)",
+    async ({ directory, dotenv }) => {
       await withConfig("{}", async ({ tempDir }) => {
         const named = path.join(tempDir, directory);
         fs.mkdirSync(named);
         fs.mkdirSync(path.join(tempDir, ".openclaw"));
-        if (port) {
-          fs.writeFileSync(
-            path.join(tempDir, ".openclaw", ".env"),
-            "OPENCLAW_GATEWAY_PORT=19442\n",
-          );
-        }
+        fs.writeFileSync(path.join(tempDir, ".openclaw", ".env"), dotenv);
+        vi.stubEnv("WORK_GATEWAY_MODE", undefined);
         vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
         const vars = {
           OPENCLAW_PROFILE: "work",
@@ -178,7 +174,12 @@ describe("config cli integration", () => {
         const target = path.join(named, "openclaw.json");
         fs.writeFileSync(
           target,
-          JSON.stringify({ mcp: { servers: { docs: { command: "echo", disabled: true } } } }),
+          JSON.stringify({
+            mcp: { servers: { docs: { command: "echo", disabled: true } } },
+            gateway: dotenv.startsWith("WORK_GATEWAY_MODE=")
+              ? { mode: "${WORK_GATEWAY_MODE}" }
+              : undefined,
+          }),
         );
         vi.stubEnv("OPENCLAW_HOME", tempDir);
         vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
@@ -189,8 +190,11 @@ describe("config cli integration", () => {
           await reject(run("validate", "--json"));
           const failure = JSON.parse(logs[0] ?? "");
           expect(failure.path).toBe(target);
-          expect(failure.issues[0].message).toContain(repair);
-          expect(failure.repairHint).toContain(repair);
+          expect(failure.issues.map((issue: { path: string }) => issue.path)).toEqual([
+            "mcp.servers.docs.disabled",
+          ]);
+          expect(failure.issues[0].message).toContain("openclaw doctor --fix");
+          expect(failure.repairHint).toContain("openclaw doctor --fix");
         } finally {
           vi.unstubAllEnvs();
         }
