@@ -4694,28 +4694,28 @@ surfaces:
         features:
           - name: Message composition
             coverageIds: [tui.message-composition]
-            description: The editor keeps unsent drafts with their chat and submits Unicode text intact.
+            description: Covers Message composition across editor, submit handler, input history, slash/local shell routing, busy-submit behavior, paste fallback, backspace dedupe, Ctrl/Esc shortcuts, AltGr handling, and documented keyboard shortcuts.
           - name: Input history
             coverageIds: [tui.input-history]
-            description: Press Up to recall earlier input when there is no queued message or interrupted send to restore.
+            description: Covers Input history across editor, submit handler, input history, slash/local shell routing, busy-submit behavior, paste fallback, backspace dedupe, Ctrl/Esc shortcuts, AltGr handling, and documented keyboard shortcuts.
           - name: Keyboard shortcuts
             coverageIds: [tui.keyboard-shortcuts]
-            description: Ctrl+C clears the current input. Ctrl+L, Ctrl+G, and Ctrl+P open the model, agent, and session pickers.
+            description: Covers Keyboard shortcuts across editor, submit handler, input history, slash/local shell routing, busy-submit behavior, paste fallback, backspace dedupe, Ctrl/Esc shortcuts, AltGr handling, and documented keyboard shortcuts.
           - name: Paste and busy-submit handling
             coverageIds: [tui.paste-and-busy-submit-handling]
-            description: The editor accepts bracketed paste. When Busy Enter is set to queue, submitted text waits until the current run ends.
+            description: Covers Paste and busy-submit handling across editor, submit handler, input history, slash/local shell routing, busy-submit behavior, paste fallback, backspace dedupe, Ctrl/Esc shortcuts, AltGr handling, and documented keyboard shortcuts.
           - name: IME and AltGr handling
             coverageIds: [tui.ime-and-altgr-handling]
-            description: The editor preserves text received in fragments from an input method and inserts printable AltGr characters instead of treating them as shortcuts.
+            description: Covers IME and AltGr handling across editor, submit handler, input history, slash/local shell routing, busy-submit behavior, paste fallback, backspace dedupe, Ctrl/Esc shortcuts, AltGr handling, and documented keyboard shortcuts.
           - name: Slash Commands
             coverageIds: [tui.slash-commands]
-            description: A single-line slash command runs an action such as `/status`. Multiline text starting with a slash is sent as chat.
+            description: Covers Slash Commands across slash command parsing, command forwarding, local-only commands, model/agent/session selectors, settings overlay, context mode picker, dynamic Gateway command list, session patch commands, and command docs.
           - name: Pickers
             coverageIds: [tui.pickers]
-            description: Users can search models, switch agents, and reopen recent sessions. Esc clears a session filter before closing the picker.
+            description: Covers Pickers across slash command parsing, command forwarding, local-only commands, model/agent/session selectors, settings overlay, context mode picker, dynamic Gateway command list, session patch commands, and command docs.
           - name: Settings
             coverageIds: [tui.settings]
-            description: In `/settings`, users can toggle tool output, thinking, and emoji shortcodes and choose how Enter behaves during a run.
+            description: Covers Settings across slash command parsing, command forwarding, local-only commands, model/agent/session selectors, settings overlay, context mode picker, dynamic Gateway command list, session patch commands, and command docs.
         docs:
           - docs/web/tui.md
         search_anchors:
