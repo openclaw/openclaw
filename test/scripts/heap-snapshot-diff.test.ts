@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -200,15 +201,32 @@ it("counts run tools by property shape and the first shortest strong owner path"
 it("counts a wrapped tool retained at a sparse V8 array index", () => {
   const directory = tempDirs.make("run-tool-retention-");
   const file = "settled.heapsnapshot";
+  const node = resolveTestNodeExecPath();
   const capture = `
+    if (process.release.name !== "node" || process.versions.bun || !process.versions.v8) {
+      throw new Error("Sparse V8 capture requires Node");
+    }
     const list = [];
     list[2 ** 31] = { [Symbol("openclaw.beforeToolCallWrapped")]: {} };
     globalThis.syntheticSparseRoot = list;
     require("node:v8").writeHeapSnapshot(process.argv[1]);
   `;
-  execFileSync(process.execPath, ["-e", capture, file], { cwd: directory, env: {} });
+  execFileSync(node, ["-e", capture, file], { cwd: directory, env: {} });
+  const saved = JSON.parse(readFileSync(path.join(directory, file), "utf8"));
+  const { edge_fields: fields, edge_types: types } = saved.snapshot.meta;
+  const typeOffset = fields.indexOf("type");
+  const nameOffset = fields.indexOf("name_or_index");
+  const element = types[typeOffset].indexOf("element");
+  expect(
+    saved.edges.some(
+      (value: number, offset: number) =>
+        value === -(2 ** 31) &&
+        offset % fields.length === nameOffset &&
+        saved.edges[offset - nameOffset + typeOffset] === element,
+    ),
+  ).toBe(true);
   const output = execFileSync(
-    process.execPath,
+    node,
     ["scripts/perf/run-tool-retention-counts.mjs", path.join(directory, file)],
     { encoding: "utf8" },
   );
