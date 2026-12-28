@@ -103,6 +103,14 @@ const oauth = (provider = "openai"): OAuthCredential => ({
 const failedRenewal = (profileId: string) =>
   createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential: oauth() }));
 
+const refreshTimeout = (profileId: string) =>
+  new OAuthRefreshFailureError({
+    provider: "openai",
+    profileId,
+    message: "OAuth token refresh failed for openai: connection timed out.",
+    retryable: true,
+  });
+
 const claudeToken = (): AuthProfileCredential => ({
   type: "token",
   provider: "anthropic",
@@ -404,6 +412,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
   it.each([
     ["refused", [subscriptionId, backupId], "ok"],
     ["already refused", [backupId], "ok"],
+    ["backup timeout", [backupId, "openai:third"], "ok"],
     ["expired grant", [backupId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
@@ -413,6 +422,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const cfg = config();
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
     cfg.auth!.order!.openai = [platformId, subscriptionId, backupId];
+    if (kind === "backup timeout") {
+      await saveProfiles({ "openai:third": { ...oauth(), accountId: "third" } });
+      cfg.auth!.profiles!["openai:third"] = { provider: "openai", mode: "oauth" };
+      cfg.auth!.order!.openai.push("openai:third");
+    }
     cfg.agents!.defaults!.model = {
       primary: "openai/gpt-4.1",
       fallbacks: [`openai/gpt-4o@${platformId}`],
@@ -428,7 +442,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await saveProfiles({
       [platformId]: apiKey(),
       [subscriptionId]:
-        kind === "already refused" || kind === "backup busy"
+        kind === "already refused" || kind === "backup busy" || kind === "backup timeout"
           ? failedRenewal(subscriptionId)
           : kind === "expired grant"
             ? { ...oauth(), expires: 1, refreshExpiresAt: 1 }
@@ -437,6 +451,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     });
     h.runEmbeddedAgentMock.mockImplementation(async (request: AgentRequest) => {
       request.userTurnTranscriptRecorder?.markBlocked();
+      if (kind === "backup timeout" && request.authProfileId === backupId) {
+        throw refreshTimeout(backupId);
+      }
       if (kind === "backup busy") {
         throw new FailoverError("Busy", { reason: "overloaded", profileId: backupId });
       }
@@ -564,14 +581,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       primary: "openai/gpt-4.1",
       fallbacks: [claudeRef, `openai/gpt-4o@${backupId}`],
     };
-    h.runEmbeddedAgentMock.mockRejectedValueOnce(
-      new OAuthRefreshFailureError({
-        provider: "openai",
-        profileId: subscriptionId,
-        message: "OAuth token refresh failed for openai: connection timed out.",
-        retryable: true,
-      }),
-    );
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(refreshTimeout(subscriptionId));
     const result = await runSubscriptionJob(cfg);
     expect(result.status, result.error).toBe("ok");
     expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([

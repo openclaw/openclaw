@@ -244,11 +244,14 @@ export function resolveCronFallbackPolicy(
       const failed =
         (error instanceof FailoverError ? error.profileId : undefined) ?? renewal?.profileId ?? pin;
       if (renewal && (saved || pin)) {
-        if (renewal.retryable && !renewal.reason && !recovering && error instanceof Error) {
+        if (!renewal.reason && !renewal.retryable) {
+          return "stop";
+        }
+        if (!renewal.reason && !recovering && error instanceof Error) {
           retryableRefresh = error;
           return undefined;
         }
-        if (renewal.reason && nextSubscription && pin && failed === pin && !refused.has(pin)) {
+        if (nextSubscription && pin && failed === pin && !refused.has(pin)) {
           refused.add(pin);
           if (nextSubscription()) {
             return "retry";
