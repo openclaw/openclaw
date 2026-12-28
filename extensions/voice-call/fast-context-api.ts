@@ -75,5 +75,6 @@ export async function readsVoiceCallSessions(
     return false;
   }
   const { capabilities } = await resolveCallRealtimeProvider(cfg, agentId, realtime);
-  return capabilities?.supportsAgentConsult !== false;
+  const { resolveVoiceCallSessionPolicy } = await import("./src/realtime-call-control.js");
+  return resolveVoiceCallSessionPolicy(cfg, agentId, realtime, capabilities, false).canConsult;
 }

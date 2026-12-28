@@ -19,7 +19,6 @@ import {
   readRealtimeVoiceConsultQuestion,
   readSpeakableRealtimeVoiceToolResult,
   resolveRealtimeVoiceBargeIn,
-  resolveRealtimeVoiceSessionPolicy,
   type RealtimeVoiceForcedConsultHandle,
   type RealtimeVoiceBridgeSession as ActiveRealtimeVoiceBridge,
   type RealtimeVoiceProviderConfig,
@@ -44,7 +43,7 @@ import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "
 import type { CallManager } from "../manager.js";
 import {
   REALTIME_VOICE_END_CALL_TOOL_NAME,
-  realtimeConversationUnavailableReason,
+  resolveVoiceCallSessionPolicy,
 } from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
@@ -664,19 +663,16 @@ export class RealtimeCallHandler {
     }
 
     let registration: RealtimeCallRegistration;
-    let sessionPolicy: ReturnType<typeof resolveRealtimeVoiceSessionPolicy>;
+    let sessionPolicy: ReturnType<typeof resolveVoiceCallSessionPolicy>;
     try {
       registration = await this.resolveCallRegistration(callRecord);
-      sessionPolicy = resolveRealtimeVoiceSessionPolicy({
-        isAgentProxy: false,
-        capabilities: registration.capabilities,
-        configuredToolPolicy: this.config.toolPolicy,
-        configuredConsultPolicy: this.config.consultPolicy === "always" ? "always" : "auto",
-        requireWakeName: undefined,
-        configuredWakeNames: undefined,
-        cfg: this.coreConfig ?? {},
-        agentId: registration.agentId,
-      });
+      sessionPolicy = resolveVoiceCallSessionPolicy(
+        this.coreConfig ?? {},
+        registration.agentId,
+        this.config,
+        registration.capabilities,
+        Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
+      );
     } catch (error) {
       console.error(
         `[voice-call] Failed to resolve realtime call registration callId=${callId} providerCallId=${callSid}: ${formatErrorMessage(error)}`,
@@ -688,11 +684,7 @@ export class RealtimeCallHandler {
       return null;
     }
 
-    const message = realtimeConversationUnavailableReason(
-      registration.capabilities,
-      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
-      sessionPolicy.consultPolicy,
-    );
+    const message = sessionPolicy.unavailableReason;
     if (message) {
       console.warn(`[voice-call] ${message}`);
       if (!this.activeBridgesByCallId.has(callId)) {
@@ -744,8 +736,7 @@ export class RealtimeCallHandler {
     const { handlesAgentConsult, toolPolicy } = sessionPolicy;
     if (
       this.coreConfig &&
-      toolPolicy !== "none" &&
-      capabilities?.supportsAgentConsult !== false &&
+      sessionPolicy.canConsult &&
       this.config.fastContext.enabled &&
       this.config.fastContext.sources.includes("sessions") &&
       (callRecord.direction === "outbound" ||

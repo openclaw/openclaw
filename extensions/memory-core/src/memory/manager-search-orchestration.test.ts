@@ -459,12 +459,16 @@ describe("memory index", () => {
 
     await idle.sync({ reason: "test", force: true });
     expect(countMemoryIndexFtsMatches(idle.status().dbPath!, "NEBULA")).toBe(0);
-    const manager = await getFreshManager({
-      ...cfg,
-      plugins: {
-        entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
-      },
-    });
+    const plugins = {
+      entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
+    };
+    for (const deny of ["memory_search", "memory-core"]) {
+      const denied = await getFreshManager({ ...cfg, plugins, tools: { deny: [deny] } });
+      await denied.sync({ reason: "test", force: true });
+      expect(countMemoryIndexFtsMatches(denied.status().dbPath!, "NEBULA")).toBe(0);
+    }
+
+    const manager = await getFreshManager({ ...cfg, plugins });
     await manager.sync({ reason: "test", force: true });
 
     const query = "Recall-only canary NEBULA-47";

@@ -24,7 +24,6 @@ vi.mock("openclaw/plugin-sdk/agent-runtime", () => ({
 }));
 // mock-isolation: Keep the configured memory policy independent of installed providers.
 vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", () => ({
-  normalizeActiveMemoryToolsAllow: () => undefined,
   resolveRememberAcrossConversations: () => false,
 }));
 // mock-isolation: Supply the recall capability without loading the plugin registry.

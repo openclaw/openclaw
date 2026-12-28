@@ -1,9 +1,35 @@
-import {
-  normalizeTrimmedStringList,
-  uniqueStrings,
-} from "@openclaw/normalization-core/string-normalization";
+import { resolveAgentConfig } from "../agents/agent-scope.js";
+import { isToolAllowedByPolicies } from "../agents/tool-policy-match.js";
+import { buildPluginToolGroups, expandPolicyWithPluginGroups } from "../agents/tool-policy.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
+
+export async function readsActiveMemorySessions(cfg: OpenClawConfig, agentId: string) {
+  const recall = loadBundledPluginPublicSurfaceModuleSyncCore<{
+    readsActiveMemorySessions: (config: OpenClawConfig) => boolean;
+  }>({ dirName: "active-memory", artifactBasename: "api.js" });
+  if (!recall.readsActiveMemorySessions(cfg)) {
+    return false;
+  }
+
+  const { resolveConfiguredToolPolicies } = await import("../agents/agent-tools.policy.js");
+  const { resolveSandboxRuntimeSettings } = await import("../agents/sandbox/config.js");
+  const agent = resolveAgentConfig(cfg, agentId);
+  const policies = resolveConfiguredToolPolicies({
+    cfg,
+    agentId,
+    agentTools: agent?.tools,
+    sandboxMode: resolveSandboxRuntimeSettings(cfg.agents?.defaults?.sandbox, agent?.sandbox).mode,
+  });
+  const groups = buildPluginToolGroups({
+    tools: [{ name: "memory_search" }],
+    toolMeta: () => ({ pluginId: "memory-core" }),
+  });
+  return isToolAllowedByPolicies(
+    "memory_search",
+    policies.map((policy) => expandPolicyWithPluginGroups(policy, groups)),
+  );
+}
 
 export async function readsVoiceCallSessions(
   cfg: OpenClawConfig,
@@ -81,46 +107,3 @@ export {
 } from "../plugins/memory-state.js";
 
 export { parseAgentSessionKey } from "../routing/session-key.js";
-
-const MAX_ACTIVE_MEMORY_TOOLS_ALLOW = 32;
-const ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW = new Set([
-  "*",
-  "agents_list",
-  "apply_patch",
-  "browser",
-  "canvas",
-  "cron",
-  "edit",
-  "exec",
-  "gateway",
-  "heartbeat_respond",
-  "heartbeat_response",
-  "image",
-  "image_generate",
-  "message",
-  "music_generate",
-  "nodes",
-  "pdf",
-  "process",
-  "read",
-  "session_status",
-  "sessions_history",
-  "sessions_list",
-  "sessions_send",
-  "sessions_spawn",
-  "sessions_yield",
-  "subagents",
-  "tts",
-  "progress_card",
-  "video_generate",
-  "web_fetch",
-  "web_search",
-  "write",
-]);
-
-export function normalizeActiveMemoryToolsAllow(value: unknown): string[] | undefined {
-  const tools = uniqueStrings(normalizeTrimmedStringList(value).map((name) => name.toLowerCase()))
-    .filter((name) => !name.startsWith("group:") && !ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW.has(name))
-    .slice(0, MAX_ACTIVE_MEMORY_TOOLS_ALLOW);
-  return tools.length > 0 ? tools : undefined;
-}

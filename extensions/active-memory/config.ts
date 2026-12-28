@@ -1,7 +1,6 @@
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
-import { normalizeActiveMemoryToolsAllow } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   parseStrictPositiveInteger,
   resolveIntegerOption,
@@ -15,6 +14,7 @@ import {
   uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW,
   DEFAULT_ACTIVE_MEMORY_TOOLS_ALLOW,
   DEFAULT_ACTIVE_MEMORY_MODE,
   DEFAULT_CACHE_TTL_MS,
@@ -32,6 +32,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   DEFAULT_TRANSCRIPT_DIR,
   LANCEDB_ACTIVE_MEMORY_TOOLS_ALLOW,
+  MAX_ACTIVE_MEMORY_TOOLS_ALLOW,
   MAX_SETUP_GRACE_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   type ActiveMemoryChatType,
@@ -69,6 +70,16 @@ function normalizeTranscriptDir(value: unknown): string {
 
 function normalizeIdentifierList(value: unknown): string[] {
   return uniqueStrings(normalizeTrimmedStringList(value).map((entry) => entry.toLowerCase()));
+}
+
+function normalizeConfiguredToolsAllow(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const tools = normalizeIdentifierList(value)
+    .filter((name) => !name.startsWith("group:") && !ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW.has(name))
+    .slice(0, MAX_ACTIVE_MEMORY_TOOLS_ALLOW);
+  return tools.length > 0 ? tools : undefined;
 }
 
 function resolveDefaultToolsAllow(
@@ -170,7 +181,7 @@ export function normalizePluginConfig(
       raw.queryMode === "message" ? "strict" : raw.queryMode === "full" ? "contextual" : "balanced",
     ),
     toolsAllow:
-      normalizeActiveMemoryToolsAllow(raw.toolsAllow) ??
+      normalizeConfiguredToolsAllow(raw.toolsAllow) ??
       resolveDefaultToolsAllow(cfg, recallToolNames),
     promptOverride: normalizeOptionalString(raw.promptOverride),
     promptAppend: normalizeOptionalString(raw.promptAppend),

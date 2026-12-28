@@ -25,6 +25,7 @@ export const DEFAULT_CIRCUIT_BREAKER_MAX_TIMEOUTS = 3;
 export const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
 export const DEFAULT_ACTIVE_MEMORY_TOOLS_ALLOW = ["memory_search", "memory_get"] as const;
 export const LANCEDB_ACTIVE_MEMORY_TOOLS_ALLOW = ["memory_recall"] as const;
+export const MAX_ACTIVE_MEMORY_TOOLS_ALLOW = 32;
 export const STRUCTURED_MEMORY_FAILURE_STATUSES = new Set([
   "error",
   "failed",
@@ -47,6 +48,40 @@ export const STRUCTURED_MEMORY_EMPTY_STATUSES = new Set([
   "empty",
   "no_results",
   "no_matches",
+]);
+export const ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW = new Set([
+  "*",
+  "agents_list",
+  "apply_patch",
+  "browser",
+  "canvas",
+  "cron",
+  "edit",
+  "exec",
+  "gateway",
+  "heartbeat_respond",
+  "heartbeat_response",
+  "image",
+  "image_generate",
+  "message",
+  "music_generate",
+  "nodes",
+  "pdf",
+  "process",
+  "read",
+  "session_status",
+  "sessions_history",
+  "sessions_list",
+  "sessions_send",
+  "sessions_spawn",
+  "sessions_yield",
+  "subagents",
+  "tts",
+  "progress_card",
+  "video_generate",
+  "web_fetch",
+  "web_search",
+  "write",
 ]);
 export const DEFAULT_PARTIAL_TRANSCRIPT_MAX_CHARS = 32_000;
 export const DEFAULT_TRANSCRIPT_READ_MAX_LINES = 2_000;
