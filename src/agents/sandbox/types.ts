@@ -136,7 +136,7 @@ export type SandboxContext = {
   required?: true;
   workspaceSource?: "managed-worktree";
   workspaceCwd?: string;
-  sourceWorkspaceDir?: string;
+  pendingSourceDir?: string;
   backendId: SandboxBackendId;
   sessionKey: string;
   agentId?: string;

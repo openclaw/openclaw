@@ -399,7 +399,7 @@ async function resolveSandboxContextWithAuthority(
                 ? {
                     workspaceSource: "managed-worktree" as const,
                     workspaceCwd: localWorkspace.workspaceCwd,
-                    sourceWorkspaceDir: localWorkspace.sourceWorkspaceDir,
+                    pendingSourceDir: localWorkspace.pendingSourceDir,
                   }
                 : {}),
               backendId: backend.id,

@@ -86,12 +86,12 @@ export function buildCurrentInboundPrompt(params: {
   return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
 }
 
-async function lockfileWillChange(workspaceDir: string, sourceWorkspaceDir: string | undefined) {
-  if (!sourceWorkspaceDir) {
+async function lockfileWillChange(workspaceDir: string, sourceDir: string | undefined) {
+  if (!sourceDir) {
     return false;
   }
   const [source, copy] = await Promise.all(
-    [sourceWorkspaceDir, workspaceDir].map((dir) =>
+    [sourceDir, workspaceDir].map((dir) =>
       fs.readFile(path.join(dir, "pnpm-lock.yaml")).catch(() => undefined),
     ),
   );
@@ -106,7 +106,7 @@ export async function appendWorkspaceDependencyNotice(
     return context;
   }
   const lockfile = await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml"));
-  const changing = await lockfileWillChange(sandbox.workspaceDir, sandbox.sourceWorkspaceDir);
+  const changing = await lockfileWillChange(sandbox.workspaceDir, sandbox.pendingSourceDir);
   if (!lockfile?.isFile() && !changing) {
     return context;
   }

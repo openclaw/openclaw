@@ -226,7 +226,7 @@ export async function prepareLocalSandboxWorkspace(params: {
     assertCurrent();
     return {
       workspaceDir,
-      sourceWorkspaceDir: owner.worktree.path,
+      pendingSourceDir: settledDir && owner.worktree.path,
       workspaceCwd: path.join(
         workspaceDir,
         path.relative(owner.worktree.path, params.workspaceDir ?? owner.worktree.path),
