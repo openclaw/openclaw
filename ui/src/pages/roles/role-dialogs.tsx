@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
@@ -612,7 +612,17 @@ function DeleteRoleDialog(props: DialogProps) {
     const fallback = catalog().defaultRole;
     return fallback && fallback !== props.role ? fallback : (others()[0]?.name ?? "");
   };
-  const [replacement, setReplacement] = createSignal(initialReplacement());
+  const [replacement, setReplacement] = createSignal<{ name: string; valid: boolean }>(
+    (previous) => {
+      if (previous && !previous.valid) {
+        return { name: "", valid: false };
+      }
+      const name = previous?.name ?? initialReplacement();
+      return others().some((entry) => entry.name === name)
+        ? { name, valid: true }
+        : { name: "", valid: false };
+    },
+  );
   const people = () =>
     props.roles
       .profiles()
@@ -622,15 +632,7 @@ function DeleteRoleDialog(props: DialogProps) {
   const self = () => props.roles.selfProfileId();
   const selfAssigned = () =>
     people().some((profile) => profile.role === props.role && profile.id === self());
-  const replacementRole = () => others().find((entry) => entry.name === replacement());
-  createEffect(
-    () => ({ name: replacement(), exists: Boolean(replacementRole()) }),
-    (current) => {
-      if (current.name && !current.exists) {
-        setReplacement("");
-      }
-    },
-  );
+  const replacementRole = () => others().find((entry) => entry.name === replacement().name);
   const replacementIsAdmin = () => {
     const entry = replacementRole();
     return entry ? isAdminRole(entry.definition) : false;
@@ -638,7 +640,7 @@ function DeleteRoleDialog(props: DialogProps) {
   const blockedBySelf = () => selfAssigned() && !replacementIsAdmin();
   const remove = async () => {
     const role = props.role;
-    const target = replacement();
+    const target = replacement().name;
     const finish = async () => {
       if (
         await props.roles.patch(
@@ -682,7 +684,9 @@ function DeleteRoleDialog(props: DialogProps) {
       danger
       onClose={props.onClose}
       submitLabel={people().length ? t("rolesPage.deleteConfirm") : t("rolesPage.delete")}
-      submitDisabled={!replacementRole() || !props.roles.peopleLoaded() || blockedBySelf()}
+      submitDisabled={
+        !replacement().valid || !replacementRole() || !props.roles.peopleLoaded() || blockedBySelf()
+      }
       onSubmit={() => void remove()}
     >
       <Show
@@ -701,7 +705,9 @@ function DeleteRoleDialog(props: DialogProps) {
               { value: "", label: t("rolesPage.deleteChooseReplacement") },
               ...others().map((entry) => ({ value: entry.name, label: entry.name })),
             ]}
-            onChange={(event) => setReplacement(event.currentTarget.value)}
+            onChange={(event) =>
+              setReplacement(() => ({ name: event.currentTarget.value, valid: true }))
+            }
           />
         </label>
       </Show>
