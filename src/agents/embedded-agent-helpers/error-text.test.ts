@@ -62,6 +62,21 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
       "openclaw_repetitive_output",
       "Repetitive output stopped. Shorten or rephrase your request before retrying.",
     ],
+    [
+      "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+      "openclaw.provider_headers_timeout",
+      "LLM request timed out.\n\nError details: Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+    ],
+    [
+      "Model response headers timed out after 2000ms (timeoutMs request option).",
+      "openclaw.provider_headers_timeout",
+      "LLM request timed out.\n\nError details: Model response headers timed out after 2000ms (timeoutMs request option).",
+    ],
+    [
+      "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+      undefined,
+      "LLM request timed out.",
+    ],
     ["request timed out", undefined, genericTimeout],
     ["LLM request timed out.", undefined, genericTimeout],
   ])("preserves safe user-facing copy for %s (%s)", (errorMessage, errorCode, expected) => {

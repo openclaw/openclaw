@@ -187,7 +187,7 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
       <SettingsSection
         title={t("channels.pairing.title")}
         description={t("channels.pairing.subtitle")}
-        count={snapshot()?.requests.length || undefined}
+        count={requests().length || undefined}
         actions={
           <ChannelRefresh
             updatedAt={props.canManagePairing ? props.channels.pairingLastSuccess : null}

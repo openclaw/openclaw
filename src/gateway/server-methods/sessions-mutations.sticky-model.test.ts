@@ -267,12 +267,6 @@ beforeAll(async () => {
     assertCurrent: () => {},
   }).authProfileId;
   profileCatalog = await prepareUserProfileCatalog();
-  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
-      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
-    ],
-  });
 });
 
 afterEach(() => {
@@ -283,6 +277,12 @@ afterEach(() => {
 beforeEach(() => {
   cfg = structuredClone(defaultConfig);
   setRuntimeConfigSnapshot(cfg);
+  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
+      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
+    ],
+  });
   runtimeChoice.prepare.mockReset().mockImplementation(async (input) => ({
     kind: "ready",
     runtimeId: input.runtimeId ?? "openclaw",
