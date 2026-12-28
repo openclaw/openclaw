@@ -50,9 +50,8 @@ export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
 }
 
 function taskFailure(task: McpTask): Error {
-  return new Error(
-    `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
-  );
+  const reasons = new Set([task.error?.message, task.statusMessage].filter(Boolean));
+  return new Error(`The MCP task failed: ${[...reasons].join("\n") || "no reason given"}`);
 }
 
 async function readCompletedTask(
@@ -152,7 +151,7 @@ export function createFollowedMcpTask(params: {
           if (lost) {
             return await stopAndFail(lost.error);
           }
-          if (task.statusMessage && task.statusMessage !== reported) {
+          if (task.status !== "failed" && task.statusMessage && task.statusMessage !== reported) {
             reported = task.statusMessage;
             onStatus?.(reported);
           }

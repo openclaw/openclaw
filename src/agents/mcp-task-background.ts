@@ -41,6 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
+import { presentToolError } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -178,7 +179,11 @@ export async function followMcpTask(
         }),
     });
   };
-  const failure = (message: string, exitReason?: "manual-cancel"): ExecProcessOutcome => {
+  const failure = (reason: string, exitReason?: "manual-cancel"): ExecProcessOutcome => {
+    const message = presentToolError({
+      toolName: `${call.serverName}/${call.toolName}`,
+      text: reason,
+    });
     appendOutput(session, "stderr", `${message}\n`);
     return {
       ...buildExecRuntimeErrorOutcome({

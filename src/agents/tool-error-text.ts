@@ -138,52 +138,52 @@ export function presentToolError(
   return shortenToolErrorText(identity.length > 0 ? `${identity.join(" ")}: ${text}` : text, "");
 }
 
-function shortenStrings(value: unknown, note: string, maxChars: number): unknown {
-  const encoded = JSON.stringify(value);
-  const start = Math.min(KEPT_TOOL_ERROR_TEXT_CHARS, maxChars);
-  for (let limit = start; limit >= 100; limit = Math.floor(limit / 2)) {
-    const shown: unknown = JSON.parse(encoded, (_key, item: unknown) =>
-      typeof item === "string" && encodedLength(item) > limit + note.length
-        ? shortenToolErrorText(item, note, limit + note.length)
-        : item,
-    );
-    if (!isOversizedToolErrorText(JSON.stringify(shown), maxChars)) {
-      return shown;
-    }
-  }
-  return undefined;
-}
-
-function splitJson(text: string): { prefix: string; value: object } | undefined {
-  const prefix = text.startsWith(STRUCTURED_PREFIX) ? STRUCTURED_PREFIX : "";
+function parseErrorJson(text: string): object | undefined {
   try {
-    const value: unknown = JSON.parse(text.slice(prefix.length));
-    return typeof value === "object" && value !== null ? { prefix, value } : undefined;
+    const value: unknown = JSON.parse(
+      text.startsWith(STRUCTURED_PREFIX) ? text.slice(STRUCTURED_PREFIX.length) : text,
+    );
+    return typeof value === "object" && value !== null ? value : undefined;
   } catch {
     return undefined;
   }
 }
 
+function shortenJsonText(text: string, note: string, maxChars: number): string {
+  for (let limit = maxChars; limit >= 100; limit = Math.floor(limit / 2)) {
+    const shown = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/gsu, (token) => {
+      const item: unknown = JSON.parse(token);
+      return typeof item === "string" && encodedLength(item) > limit + note.length
+        ? JSON.stringify(shortenToolErrorText(item, note, limit + note.length))
+        : token;
+    });
+    if (!isOversizedToolErrorText(shown, maxChars)) {
+      return shown;
+    }
+  }
+  return text;
+}
+
 function shortenErrorJson(
   text: string,
-  { prefix, value }: { prefix: string; value: object },
+  value: object,
   options: { whole: boolean; note: string; maxChars: number },
 ): string {
+  const { note, maxChars } = options;
+  if (options.whole) {
+    return isOversizedToolErrorText(text, maxChars) ? shortenJsonText(text, note, maxChars) : text;
+  }
   const { error, message } = isRecord(value) ? value : {};
-  const fields = options.whole
-    ? value
-    : {
-        ...(error === undefined ? {} : { error }),
-        ...(message === undefined ? {} : { message }),
-      };
-  if (!isOversizedToolErrorText(JSON.stringify(fields), options.maxChars)) {
+  const fields = {
+    ...(error === undefined ? {} : { error }),
+    ...(message === undefined ? {} : { message }),
+  };
+  const encoded = JSON.stringify(fields);
+  if (!isOversizedToolErrorText(encoded, maxChars)) {
     return text;
   }
-  const shown = shortenStrings(fields, options.note, options.maxChars);
-  if (shown === undefined) {
-    return text;
-  }
-  return `${prefix}${JSON.stringify(isRecord(shown) ? { ...value, ...shown } : shown)}`;
+  const shown = shortenJsonText(encoded, note, maxChars);
+  return shown === encoded ? text : JSON.stringify({ ...value, ...JSON.parse(shown) });
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };
@@ -223,33 +223,51 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const savedPath = bounded === raw ? undefined : getToolResultSpillDetails(bounded)?.path;
   const savedNote = savedPath ? formatFullOutputFooter(savedPath) : "";
   const note = savedNote && joinText(bounded.content).includes(savedNote) ? savedNote : "";
-  const blocks = raw.content
-    .filter(isTextBlock)
-    .map(({ text }) => ({ text, json: splitJson(text) }));
+  const blocks = raw.content.flatMap((block, index) =>
+    isTextBlock(block)
+      ? [
+          {
+            index,
+            text: block.text,
+            json: parseErrorJson(block.text),
+            size: encodedLength(block.text),
+          },
+        ]
+      : [],
+  );
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
   if (plainText && details.status !== "error" && details.error !== plainText) {
     return bounded;
   }
-  const parts = blocks.filter(({ json }) => json).length + (plainText ? 1 : 0);
-  const maxChars = Math.floor(MAX_TOOL_ERROR_TEXT_CHARS / parts);
   const whole = typeof details.mcpServer === "string";
-  const texts = blocks.flatMap(({ text, json }) =>
-    json ? [shortenErrorJson(text, json, { whole, note, maxChars })] : [],
-  );
-  if (plainText) {
-    texts.unshift(
-      isOversizedToolErrorText(plainText, maxChars)
-        ? shortenToolErrorText(plainText, note, maxChars)
-        : plainText,
-    );
+  const shown = new Map<number, string>();
+  let remaining = MAX_TOOL_ERROR_TEXT_CHARS;
+  for (const [position, { index, text, json, size }] of blocks
+    .toSorted((left, right) => left.size - right.size)
+    .entries()) {
+    const maxChars = Math.floor(remaining / (blocks.length - position));
+    const shortened = json
+      ? shortenErrorJson(text, json, { whole, note, maxChars })
+      : size > maxChars
+        ? shortenToolErrorText(text, note, maxChars)
+        : text;
+    shown.set(index, shortened);
+    remaining -= Math.min(maxChars, encodedLength(shortened));
   }
-  const content = texts.map((text) => ({ type: "text", text }));
+  const content = raw.content.flatMap((block, index): unknown[] => {
+    const text = shown.get(index);
+    return text !== undefined
+      ? [{ ...(isRecord(block) ? block : {}), text }]
+      : bounded.content.includes(block)
+        ? [block]
+        : [];
+  });
   if (joinText(content).length >= joinText(bounded.content).length) {
     return bounded;
   }
   logShortenedToolError(source, fullText.length);
   return copyInternalToolResultState(raw, {
     ...bounded,
-    content: [...content, ...bounded.content.filter((block) => !isTextBlock(block))],
+    content,
   });
 }

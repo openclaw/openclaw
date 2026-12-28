@@ -184,6 +184,52 @@ describe("presentToolErrorResult", () => {
     expect(delivered(shown)).toBeLessThanOrEqual(2_002);
   });
 
+  it("keeps exact numbers and spacing in MCP error JSON", () => {
+    const text = `{"id": 9007199254740993, "message": ${JSON.stringify(long)}}`;
+    const result = projectMcpCallToolResult(
+      { content: [{ type: "text", text }], isError: true },
+      { mcpServer: "docs" },
+    );
+
+    expect(textOf(presentToolErrorResult(result, source))).toMatch(
+      /^\{"id": 9007199254740993, "message": "FIRST/u,
+    );
+  });
+
+  it("keeps MCP text and image blocks in order", () => {
+    const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
+    const result = projectMcpCallToolResult(
+      {
+        content: [{ type: "text", text: long }, image, { type: "text", text: "Sign in again." }],
+        isError: true,
+      },
+      { mcpServer: "docs" },
+    );
+    const shown = presentToolErrorResult(result, source).content;
+
+    expect(shown.map((block) => block.type)).toEqual(["text", "image", "text"]);
+    expect(shown[2]).toMatchObject({ text: "Sign in again." });
+  });
+
+  it("gives a long error the room that many short blocks leave", () => {
+    const notes = Array.from({ length: 30 }, (_, index) => ({
+      type: "text" as const,
+      text: `{"note":${index}}`,
+    }));
+    const result = projectMcpCallToolResult(
+      {
+        content: [...notes, { type: "text", text: JSON.stringify({ message: long }) }],
+        isError: true,
+      },
+      { mcpServer: "docs" },
+    );
+    const text = textOf(presentToolErrorResult(result, source));
+
+    expect(text.length).toBeLessThanOrEqual(2_100);
+    expect(text).toContain('{"note":29}');
+    expect(text).toMatch(/FIRST[\s\S]*LAST/u);
+  });
+
   it("shortens the error of a tool called through Tool Search", () => {
     const called = projectMcpCallToolResult(
       { content: [{ type: "text", text: long }], isError: true },

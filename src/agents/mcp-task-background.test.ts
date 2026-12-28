@@ -182,6 +182,45 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
   },
 );
 
+it.each(["returned", "failed"])("shortens the %s error of a background job", async (end) => {
+  await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
+    const sessionKey = "agent:main:mcp-job";
+    const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
+    const ended = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
+    await followMcpTask(
+      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+      end === "returned"
+        ? { cancel: vi.fn(), settle: () => ended.promise }
+        : createFollowedMcpTask({
+            handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
+            get: async () => ({
+              taskId: "job",
+              status: "failed",
+              error: { message: long },
+              statusMessage: "Sign in again.",
+            }),
+            cancel: vi.fn(),
+            retired: new AbortController().signal,
+          } as never),
+      {
+        serverName: "research",
+        toolName: "report",
+        label: "report",
+        waits: false,
+        acquireLease: () => () => {},
+      },
+    );
+    const job = expectDefined(listRunningSessions()[0], "background job");
+    ended.resolve({ isError: true, content: [{ type: "text", text: long }] });
+    await waitForExecSession(job);
+    const output = getFinishedSession(job.id)?.aggregated ?? "";
+
+    expect(output.length).toBeLessThanOrEqual(2_100);
+    expect(output).toMatch(/FIRST[\s\S]*LAST[\s\S]*\[Shortened/u);
+    expect(output.includes("Sign in again.")).toBe(end === "failed");
+  });
+});
+
 it("tells a child chat whose parent awaits its report to yield", async () => {
   await withOpenClawTestState({ label: "mcp-task-child" }, async () => {
     const sessionKey = "agent:main:dashboard:mcp-child";
