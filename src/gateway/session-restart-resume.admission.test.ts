@@ -6,13 +6,13 @@ import { resolveSenderToolPolicy } from "../agents/sender-tool-policy.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
-import {
-  buildSessionEventContext,
-  prepareSessionEventInput,
-} from "../auto-reply/reply/session-event-context.js";
+import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
-import { readSessionEventTargetPermissionCeiling } from "../auto-reply/reply/session-event-target.js";
+import {
+  readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPermissionCeiling,
+} from "../auto-reply/reply/session-event-target.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -58,7 +58,7 @@ import { withAgentDatabaseStartupAdmission } from "../state/agent-database-start
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { readUserProfileIdentity } from "../state/user-profile-list.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
-import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./openclaw-id/tunnel-principal.js";
 import { gatewayWithRole } from "./operator-role.test-support.js";
@@ -178,6 +178,31 @@ it("logs pendingShellCalls for resumed and early admission-failed turns, summing
       setLoggerOverride(null);
       resetLogger();
     }
+  }));
+
+it("records a refusal when a saved Gateway requester has no snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:partial", sessionId: "partial" };
+    const { snapshot } = await recoveryFixture(stateDir, ensureGatewayOwnerProfile(null).id, {
+      config: cfg,
+    });
+    const operatorSource = { kind: "gateway" as const, snapshot };
+    Reflect.deleteProperty(operatorSource, "snapshot");
+    replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+    replaceSessionEntrySync(target, {
+      ...loadExactSessionEntry(target)!.entry,
+      resumeAfterRestart: { operatorSource },
+    });
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    const report = await readLatestSessionTranscriptReport(target, ["run-failed-before-reply"]);
+    expect(report.ok && report.value).toBeTruthy();
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
   }));
 
 it("recovers an interrupted run after one transient discovery worker exit", () =>
@@ -815,7 +840,9 @@ it.each([
       const enqueue = vi
         .spyOn(sessionEvents, "enqueueSessionEventForHost")
         .mockImplementation((text, options) => {
-          const input = prepareSessionEventInput(text, options);
+          const authority =
+            options.expectedTarget &&
+            readSessionEventTargetOperatorAuthority(options.expectedTarget);
           const ctx = buildSessionEventContext({
             cfg,
             agentId: target.agentId,
@@ -832,8 +859,8 @@ it.each([
             assertCurrent() {},
           });
           resumed.push({
-            profileId: input.operatorAuthority?.profileId,
-            scopes: input.operatorAuthority?.scopes,
+            profileId: authority?.profileId,
+            scopes: authority?.scopes,
             sender: ctx.SenderId,
           });
           return {

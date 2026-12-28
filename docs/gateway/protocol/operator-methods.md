@@ -53,6 +53,7 @@ as Memory; use `pluginId` to see which plugin provides it.
 settings. `source` is `core`, `plugin`, `channel`, or `mcp`.
 
 - It is a preview, not proof of access. A run can offer different tools. See [Codex pre-turn verification](/plugins/codex-harness/commands#verify-tool-access-before-a-codex-turn).
+- For an agent's main session that has no messages yet, callers who can start it see the tools its first message would get. Any other session must already exist.
 - Recent changes may not appear immediately.
 - It does not connect to MCP servers. If their tools are not loaded yet, the response includes a notice: `mcp-not-yet-connected`, `mcp-not-yet-listed`, or `mcp-stale-catalog`.
 - GitHub tools can appear before credentials are checked. Seeing them does not grant publish or merge rights.

@@ -39,6 +39,7 @@ export function discard(cell: ReplicaCell): void {
   cell.transcript = undefined;
   cell.transcriptBytes = 0;
   cell.snapshot = undefined;
+  cell.accountingSeed = undefined;
   cell.entry = undefined;
   cell.bytes = 0;
 }

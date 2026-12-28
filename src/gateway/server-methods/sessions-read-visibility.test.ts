@@ -11,6 +11,10 @@ import * as sessionHistoryWorkers from "../../config/sessions/session-history-wo
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  withPluginRuntimeGatewayRequestScope,
+  withPluginRuntimePluginScope,
+} from "../../plugins/runtime/gateway-request-scope.js";
+import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
@@ -19,6 +23,8 @@ import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { createGatewaySubagentRuntime } from "../server-plugin-subagent-runtime.js";
 import { observeSessionRowBackfill } from "../session-row-backfill.test-support.js";
 import { rolePolicyConfig } from "../session-sharing.test-utils.js";
 import {
@@ -29,6 +35,7 @@ import {
 import {
   disposeSessionReadContexts,
   identifiedClient,
+  initializeSessionReadContext,
   listSessions,
   requestContext,
 } from "./sessions-read-cache.test-support.js";
@@ -427,6 +434,76 @@ test.each(["research", "ops"] as const)(
     );
   },
 );
+
+test("background plugins read only their own transcripts under roles without widening requester access", async () => {
+  const cfg: OpenClawConfig = {
+    gateway: gatewayWithRole("limited", {
+      sessions: { others: "none" },
+      agents: "*",
+      scopes: ["operator.read", "operator.write"],
+    }),
+  };
+  setRuntimeConfigSnapshot(cfg);
+  const requester = ensureProfileForEmail("plugin-reader@example.test").id;
+  const storePath = resolveStorePath(undefined, { agentId: "main" });
+  const key = (name: string) => `agent:main:subagent:${name}`;
+  for (const name of ["owned", "foreign", "human", "catalog-human"]) {
+    const sessionKey = key(name);
+    const sessionId = `plugin-read-${name}`;
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey, storePath },
+      {
+        sessionId,
+        updatedAt: Date.now(),
+        ...(name === "human" || name === "catalog-human"
+          ? { createdActor: { type: "human" as const, source: "profile" as const, id: requester } }
+          : {}),
+        ...(name !== "human"
+          ? { pluginOwnerId: name === "foreign" ? "other-plugin" : "reader-plugin" }
+          : {}),
+      },
+    );
+    await seedLinearSessionTranscript({
+      agentId: "main",
+      sessionId,
+      sessionKey,
+      storePath,
+      contents: [`${name} prompt`, `${name} reply`],
+    });
+  }
+  const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+  await initializeSessionReadContext(context);
+  const runtime = createGatewaySubagentRuntime(() => context);
+  const read = (name: string) =>
+    withPluginRuntimePluginScope({ pluginId: "reader-plugin", pluginOrigin: "config" }, () =>
+      runtime.getSessionMessages({
+        sessionKey: key(name),
+        limit: 1,
+        inputRunIds: ["missing-input"],
+      }),
+    );
+  await expect(read("owned")).resolves.toMatchObject({
+    messages: [{ content: "owned reply" }],
+    inputReceipts: [],
+  });
+  for (const name of ["foreign", "human", "catalog-human", "missing"]) {
+    await expect(read(name)).resolves.toEqual({ messages: [], inputReceipts: [] });
+  }
+  await withPluginRuntimeGatewayRequestScope(
+    { context, client: identifiedClient(requester), isWebchatConnect: () => false },
+    async () => {
+      await expect(read("owned")).rejects.toThrow(
+        'Session "agent:main:subagent:owned" was not found.',
+      );
+      await expect(read("human")).resolves.toMatchObject({
+        messages: [{ content: "human reply" }],
+      });
+      await expect(read("catalog-human")).resolves.toMatchObject({
+        messages: [{ content: "catalog-human reply" }],
+      });
+    },
+  );
+});
 
 test("sessions.describe preserves caller roles and sessions.get hides foreign drafts", async () => {
   setRuntimeConfigSnapshot({});

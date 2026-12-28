@@ -55,6 +55,7 @@ title: "State schema history"
 | 40      | Original requester kept with pending workers                     | `v2026.11.10` |
 | 41      | Approval requester profile                                       | `v2026.12.1`  |
 | 42      | Reserved worker-loss metadata                                    | `v2026.12.6`  |
+| 43      | Fewer indexes for meeting transcripts and PostgreSQL leases      | Unreleased    |
 
 First beta releases: schema 1 in `v2026.5.30-beta.1`, schema 2 in `v2026.7.2-beta.1`, schema 3 in `v2026.7.2-beta.2`, schema 5 in `v2026.7.2-beta.4`, and schema 6 in `v2026.7.2-beta.5`.
 

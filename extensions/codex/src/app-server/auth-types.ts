@@ -50,5 +50,6 @@ export type CodexAppServerAuthRequirement =
   | "native-command";
 export type CodexAppServerAuthHandoff = Readonly<{
   accessFingerprint: string;
+  chatgptUserId?: string;
   chatgptAccountId: string;
 }>;

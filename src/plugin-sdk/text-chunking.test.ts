@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   chunkTextForOutbound,
   chunkTextRanges,
@@ -29,15 +29,14 @@ describe("chunkTextForOutbound", () => {
     expect(chunkTextForOutbound("😀😀", 0.5, { preserveWhitespace: true })).toEqual(["😀", "😀"]);
   });
 
-  it.each([
-    {
-      name: "splits on newline or whitespace boundaries",
-      text: "alpha\nbeta gamma",
-      maxLen: 8,
-      expected: ["alpha", "beta", "gamma"],
-    },
-  ])("$name", ({ text, maxLen, expected }) => {
-    expect(chunkTextForOutbound(text, maxLen)).toEqual(expected);
+  it("skips the space search when a newline advances the chunk", () => {
+    const text = "alpha\nbeta gamma";
+    using search = vi.spyOn(String.prototype, "lastIndexOf");
+    const chunks = chunkTextForOutbound(text, 11);
+    expect(search).not.toHaveBeenCalledWith(" ");
+    expect(chunks).toEqual(["alpha", "beta gamma"]);
+    expect(chunkTextForOutbound(text, 8)).toEqual(["alpha", "beta", "gamma"]);
+    expect(chunkTextForOutbound("\nbeta gamma", 8)).toEqual(["\nbeta", "gamma"]);
   });
 });
 

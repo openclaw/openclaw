@@ -1075,6 +1075,19 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
+  it("counts MEDIA: aliases once before enforcing maxImages", async () => {
+    await withTempAgentDir(async (agentDir) => {
+      const tool = createRequiredImageTool({ agentDir, modelHasVision: true });
+      const image = `data:image/png;base64,${ONE_PIXEL_PNG_B64}`;
+      const result = await tool.execute("native-image", {
+        path: image,
+        paths: [`MEDIA: ${image}`, `@MEDIA: ${image}`],
+        maxImages: 1,
+      });
+      expect(result.details).toMatchObject({ transport: "native", image: "[inline image]" });
+    });
+  });
+
   it("loads parameterized data URLs for native-vision models without resolving an image model", async () => {
     await withTempAgentDir(async (agentDir) => {
       const cfg: OpenClawConfig = {

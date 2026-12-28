@@ -244,7 +244,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-07-19",
     source: "memorySearch; agents.defaults.memorySearch; agents.list[].memorySearch",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.agents.ts",
-    replacement: "memory.search; agents.list[].memory.search",
+    replacement: "memory.search; agents.entries.<id>.memory.search",
     docsPath: "/reference/memory-config",
   }),
   julyDeprecatedCompatRecord("doctor-session-typing-mode-owner", {
@@ -252,7 +252,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     introduced: "2026-07-19",
     source: "session.typingMode",
     migration: "src/commands/doctor/shared/legacy-config-migrations.runtime.agents.ts",
-    replacement: "agents.defaults.typingMode or agents.list[].typingMode",
+    replacement: "agents.defaults.typingMode or agents.entries.<id>.typingMode",
     docsPath: "/concepts/typing-indicators",
   }),
   compatRecord("doctor-top-level-heartbeat", "removed", {

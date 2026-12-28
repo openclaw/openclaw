@@ -140,7 +140,11 @@ registerAgentEventLifecycleRotationHandler("session-pending-inputs", () => {
   const failures: unknown[] = [];
   for (const owner of owners.live.values()) {
     try {
-      owner.finish("cancelled", "reset");
+      if (owner.preserveQueuedForRestart) {
+        owner.relinquish();
+      } else {
+        owner.finish("cancelled", "reset");
+      }
     } catch (error) {
       failures.push(error);
     }
@@ -163,6 +167,7 @@ export function releaseSessionPendingInputOwner(owner: SessionPendingInputOwner)
   }
   owner.assertCurrent = assertPendingInputOwnerActive.bind(undefined, owner);
   owner.assertReadCurrent = owner.assertCurrent;
+  owner.preparePendingClaim = undefined;
   owner.assertMentionInvitationCurrent = undefined;
   owner.finish = () => {};
   owner.release = () => {};

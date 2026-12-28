@@ -105,6 +105,10 @@ function createPausedCardStore(delegate: WorkboardCardStore) {
       lookup: (key) => delegate.lookup(key),
       delete: (key) => write(key, undefined, () => delegate.delete(key), Boolean),
       entries: (boardId) => delegate.entries(boardId),
+      maxPosition: (boardId, status) => delegate.maxPosition(boardId, status),
+      dependsOn: (cardId, targetParentId) => delegate.dependsOn(cardId, targetParentId),
+      countActiveByOwner: (now) => delegate.countActiveByOwner(now),
+      listReferencingCardIds: (id) => delegate.listReferencingCardIds(id),
       findCardIdsByPrefix: (prefix) => delegate.findCardIdsByPrefix(prefix),
       listCardStatuses: (ids) => delegate.listCardStatuses(ids),
       listBoardAggregates: () => delegate.listBoardAggregates(),
@@ -2689,6 +2693,17 @@ describe("Workboard dependency and scheduled promotion", () => {
       ids.push(distinct.id);
     }
     expect(new Set(ids).size).toBe(3);
+    for (const idempotencyKey of [
+      "embedded\0nul",
+      "surrogate\ud800",
+      String.raw`surrogate\ud800`,
+    ]) {
+      const exceptional = { idempotencyKey, tenant: "release\0ops" };
+      const original = await createCard(store, "Opaque key", exceptional);
+      expect((await createCard(store, "Retry", exceptional)).id).toBe(original.id);
+      ids.push(original.id);
+    }
+    expect(new Set(ids).size).toBe(6);
   });
 
   it("does not promote or claim an archived scheduled card", async () => {

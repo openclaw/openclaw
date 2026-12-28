@@ -61,7 +61,7 @@ Use `/reasoning on|off|stream` or **View → Reasoning** to show or hide reasoni
 
 ## Cyber safety notices
 
-The Control UI shows a notice above the composer when Codex reports a cyber-safety delay, a refusal, or a switch to another model. After a refusal, revise the request. After a precaution stop, review the findings first.
+The Control UI shows a notice above the composer when Codex reports a cyber-safety delay, a refusal, or a switch to another model. After a refusal, you can try again. After a precaution stop, review the findings first.
 
 Gateway clients get these events on the `notice` stream with `phase: "provider_policy"`, `provider: "openai"`, `category: "cyber"`, and a `state` of `buffering`, `blocked`, `fallback`, `escalated`, `unavailable`, or `cleared`. A suggested fallback model is informational only.
 

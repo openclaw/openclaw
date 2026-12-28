@@ -100,9 +100,13 @@ extension View {
 }
 
 extension EnvironmentValues {
+    var openClawVerticalToolbarEdge: HorizontalEdge? {
+        if #available(iOS 27.1, *) { return self.toolbarVerticalEdge }
+        return nil
+    }
+
     var openClawHasVerticalToolbar: Bool {
-        if #available(iOS 27.1, *) { return self.toolbarVerticalEdge != nil }
-        return false
+        self.openClawVerticalToolbarEdge != nil
     }
 }
 
@@ -161,12 +165,19 @@ struct OpenClawSidebarHeaderAction {
     /// The drawer's reveal control stays in its toolbar slot while the drawer covers it.
     /// Only the button observes this presentation.
     var drawerPresentation: RootSidebarPresentation?
+    /// The system's vertical bar stays on screen beside the open drawer, so its control stays too.
+    var staysShownBesideDrawer = false
     var hasApprovalAttention = false
     let action: () -> Void
 
     /// Read only in the button to avoid rebuilding the destination or its toolbar.
     var isShown: Bool {
-        self.drawerPresentation?.isPresented != true
+        self.staysShownBesideDrawer || self.drawerPresentation?.isPresented != true
+    }
+
+    /// Read only in the button, like `isShown`.
+    var currentAccessibilityLabel: OpenClawTextValue {
+        self.drawerPresentation?.isPresented == true ? RootTabs.sidebarHideLabel : self.accessibilityLabel
     }
 }
 
@@ -219,12 +230,22 @@ struct OpenClawSidebarControlButton: View {
         self.identified(self.button.buttonStyle(.plain))
             .glassEffect(.regular.interactive(), in: Circle())
             .opacity(self.action.isShown ? 1 : 0)
+            .onGeometryChange(for: CGFloat?.self) { [measuresTop = self.measuresTop] proxy in
+                measuresTop ? proxy.frame(in: .global).minY : nil
+            } action: { top in
+                if let top { self.action.drawerPresentation?.menuButtonTop = top }
+            }
+    }
+
+    /// Only a drawer beside the vertical bar needs the position; leaving the split layout can keep the same value.
+    private var measuresTop: Bool {
+        self.action.staysShownBesideDrawer && self.action.drawerPresentation != nil
     }
 
     private var button: some View {
         Button(action: self.action.action) {
             Label {
-                self.action.accessibilityLabel.text
+                self.action.currentAccessibilityLabel.text
                     .font(OpenClawType.body)
             } icon: {
                 self.icon
@@ -233,7 +254,7 @@ struct OpenClawSidebarControlButton: View {
         }
         .openClawToolbarHitTarget()
         .contentShape(Rectangle())
-        .accessibilityLabel(self.action.accessibilityLabel.text)
+        .accessibilityLabel(self.action.currentAccessibilityLabel.text)
         .accessibilityValue(self.action.hasApprovalAttention
             ? String(localized: "Needs approval")
             : "")

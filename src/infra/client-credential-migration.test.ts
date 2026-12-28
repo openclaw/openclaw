@@ -395,6 +395,69 @@ describe("local client credential extraction", () => {
     },
   );
 
+  it.each([
+    { createdAtOffset: 0, repaired: true },
+    { createdAtOffset: 1, repaired: false },
+  ])(
+    "repairs a receipt an older restore bound to its staging path only for the same database (%j)",
+    async ({ createdAtOffset, repaired }) => {
+      const root = dirs.make("client-staged-restore-");
+      const env = { ...process.env, OPENCLAW_STATE_DIR: root };
+      const identity = storedDeviceIdentityToRow("primary", generateStoredDeviceIdentity(17), 19);
+      runClientCredentialOperation(env, { kind: "identity.create", identity });
+      try {
+        openOpenClawStateDatabase({ env });
+        await closeOpenClawStateDatabaseAsync();
+        const createdAt = (() => {
+          using shared = openNodeSqliteDatabase(path.join(root, "state", "openclaw.sqlite"));
+          return Number(
+            shared.prepare("SELECT created_at FROM schema_meta WHERE meta_key = 'primary'").get()
+              ?.created_at,
+          );
+        })();
+        const stagedShared = path.join(
+          "/var/tmp/restore/payload",
+          root,
+          "state",
+          "openclaw.sqlite",
+        );
+        {
+          using local = openMigrationCredentials(env);
+          const stored = readClientCredentialReceipt(local.database)!;
+          stored.receipt.source!.identity = `${stagedShared}:${createdAt + createdAtOffset}`;
+          writeClientCredentialReceipt(local.database, stored.receipt, "complete");
+        }
+        const storedRow = () => {
+          using local = openMigrationCredentials(env);
+          return String(
+            local.database.prepare("SELECT source_store FROM client_credential_migration").get()
+              ?.source_store,
+          );
+        };
+        const read = () =>
+          runClientCredentialOperation(env, { kind: "identity.read", identity_key: "primary" });
+        expect(read).toThrow("invalid relative source identity");
+        const before = storedRow();
+
+        const repair = repairOpenClawStateDatabaseSchema({ env, versionMigrationOnly: true });
+
+        if (!repaired) {
+          expect(repair.warnings).toEqual([
+            expect.stringContaining("Local credentials do not match the shared database"),
+          ]);
+          expect(storedRow()).toBe(before);
+          return;
+        }
+        expect(read()).toEqual({ kind: "identity", identity });
+        expect(JSON.parse(storedRow()).source.identity).toBe(
+          `./state/openclaw.sqlite:${createdAt}`,
+        );
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+      }
+    },
+  );
+
   it("migrates large credential stores without losing identities, tokens, or gateway scopes", async () => {
     const rowCount = 7_000;
     await using f = await fixture(false, rowCount);

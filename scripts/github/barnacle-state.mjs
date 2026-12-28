@@ -2,7 +2,11 @@ export const BARNACLE = new Map([
   [257215752, 2729701],
   [264559031, 2971289],
 ]);
-const CLAWSWEEPER = 274271284;
+export const CLAWSWEEPER = 274271284;
+export const READY_FOR_MAINTAINER = "status: 👀 ready for maintainer look";
+export const WAITING = "status: ⏳ waiting on maintainer";
+export const DECISION = "status: needs maintainer proof decision";
+export const PR_HANDOFFS = [READY_FOR_MAINTAINER, WAITING, DECISION];
 const SECURITY_BOUNDARY = "merge-risk: 🚨 security-boundary";
 const PROTECTED = new Set([
   "maintainer",
@@ -14,7 +18,7 @@ const PROTECTED = new Set([
   "bad-barnacle",
   "p0",
   "p1",
-  "status: 👀 ready for maintainer look",
+  READY_FOR_MAINTAINER,
   "security",
   "impact:security",
   "clawsweeper:needs-security-review",
@@ -90,7 +94,12 @@ export function cheapProtection(pr, policy = "response") {
   const stale = policy === "stale";
   if (
     labelsOf(pr).some((label) => {
-      if (stale && (label === "maintainer" || (pr.head && label === SECURITY_BOUNDARY))) {
+      if (
+        stale &&
+        (label === "maintainer" ||
+          (pr.head && label === READY_FOR_MAINTAINER) ||
+          (pr.head && label === SECURITY_BOUNDARY))
+      ) {
         return false;
       }
       return PROTECTED.has(label);
@@ -117,6 +126,7 @@ export function admissionKey(item) {
     item.user?.id,
     item.author_association,
     item.head?.sha,
+    item.milestone?.id,
     labelsOf(item).toSorted(),
     (item.assignees ?? []).map((user) => user.id ?? user.login).toSorted(),
   ]);
@@ -131,32 +141,126 @@ export async function freshTarget(github, context, number) {
   return { ...pr, locked: issue.locked, closed_by: issue.closed_by };
 }
 
+async function repositoryPermission(io, login) {
+  try {
+    const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
+      username: login,
+    });
+    return { id: data.user?.id, writer: ROLES.has(data.permission) || ROLES.has(data.role_name) };
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function hasReviewHandoff(pr, timeline) {
+  return (
+    pr.head &&
+    (labelsOf(pr).some((name) => PR_HANDOFFS.includes(name)) ||
+      timeline.some(
+        (entry) =>
+          entry.event === "unlabeled" && PR_HANDOFFS.includes(entry.label?.name?.toLowerCase()),
+      ))
+  );
+}
+
+async function outstandingChangeRequests(io, pr, reviews, timeline) {
+  const dismissals = new Map();
+  for (const event of timeline) {
+    const dismissed = event.dismissed_review;
+    if (event.event === "review_dismissed" && dismissed && time(event.created_at)) {
+      dismissals.set(String(dismissed.review_id), {
+        at: time(event.created_at),
+        state: dismissed.state,
+      });
+    }
+  }
+  const decisions = [];
+  for (const review of reviews) {
+    const { author, commit_id, submittedAt, id } = review;
+    const at = time(submittedAt);
+    if (
+      commit_id !== pr.head.sha ||
+      author?.__typename !== "User" ||
+      !Number.isSafeInteger(author.id) ||
+      author.id <= 0 ||
+      !at
+    ) {
+      continue;
+    }
+    let state = review.state;
+    let dismissedAt = 0;
+    if (state === "DISMISSED" && Number.isSafeInteger(id) && id > 0) {
+      const original = dismissals.get(String(id));
+      if (
+        original?.at > at &&
+        ["changes_requested", "approved", "commented"].includes(original.state)
+      ) {
+        state = original.state.toUpperCase();
+        dismissedAt = original.at;
+      }
+    }
+    if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(state)) {
+      decisions.push({ author, at, state, dismissedAt });
+    }
+  }
+  const requested = [];
+  for (const [id, history] of Map.groupBy(decisions, (review) => review.author.id)) {
+    const ordered = history.toSorted(
+      (a, b) =>
+        a.at - b.at ||
+        Number(b.state === "CHANGES_REQUESTED") - Number(a.state === "CHANGES_REQUESTED"),
+    );
+    const login = ordered.at(-1).author.login;
+    if (!login || !ordered.some((review) => review.state === "CHANGES_REQUESTED")) {
+      continue;
+    }
+    const permission = await repositoryPermission(io, login);
+    if (!permission?.writer || permission.id !== id) {
+      continue;
+    }
+    for (const [index, review] of ordered.entries()) {
+      if (review.state !== "CHANGES_REQUESTED") {
+        continue;
+      }
+      const { at, dismissedAt: dismissal } = review;
+      const next = ordered[index + 1];
+      const superseded = next?.at ?? 0;
+      const until = dismissal && (!superseded || dismissal < superseded) ? dismissal : superseded;
+      requested.push({
+        at,
+        until,
+        resumed: Boolean(until && (until === dismissal || next?.state === "APPROVED")),
+      });
+    }
+  }
+  return requested;
+}
+
 export async function ownershipProtection(io, item) {
   let maintainer = false;
   for (const user of [item.user, ...(item.assignees ?? [])]) {
     if (!user?.login) {
       return "unknown-ownership";
     }
-    try {
-      const { data } = await io.call(io.github.rest.repos.getCollaboratorPermissionLevel, {
-        username: user.login,
-      });
-      if (ROLES.has(data.permission) || ROLES.has(data.role_name)) {
-        maintainer = true;
-      }
-    } catch (error) {
-      if (error.status === 403 || error.status === 404) {
-        return "unknown-ownership";
-      }
-      throw error;
+    const permission = await repositoryPermission(io, user.login);
+    if (!permission) {
+      return "unknown-ownership";
     }
+    maintainer ||= permission.writer;
   }
   return maintainer ? "maintainer-ownership" : null;
 }
 
+export function trustedClawSweeper(comment) {
+  return comment.user?.id === CLAWSWEEPER && comment.performed_via_github_app?.id === 3306130;
+}
+
 export function securityProtection(comments, pr) {
   for (const comment of comments) {
-    if (comment.user?.id !== CLAWSWEEPER || comment.performed_via_github_app?.id !== 3306130) {
+    if (!trustedClawSweeper(comment)) {
       continue;
     }
     for (const marker of comment.body.matchAll(
@@ -262,6 +366,11 @@ export function reader(github, checksGithub, context, budget) {
       const batch = key ? data[key] : data;
       rows.push(...batch);
       if (batch.length < 100) {
+        if (key === "jobs" && data.total_count !== rows.length) {
+          throw Object.assign(new Error("Incomplete workflow job inventory"), {
+            code: "STALE_PR_JOBS_INCOMPLETE",
+          });
+        }
         return rows;
       }
     }
@@ -401,6 +510,443 @@ async function contentEdits(io, contents) {
   return { edits, activityProtection: protection };
 }
 
+export function sourceMatches(pr, run) {
+  return (
+    Number.isSafeInteger(pr.head.repo?.id) &&
+    pr.head.repo.id > 0 &&
+    typeof pr.head.ref === "string" &&
+    pr.head.ref.length > 0 &&
+    run.head_repository?.id === pr.head.repo.id &&
+    run.head_branch === pr.head.ref
+  );
+}
+
+const GITHUB_ACTIONS_BOT = 41898282;
+
+function singleSkip(run) {
+  return run.status === "completed" && run.conclusion === "skipped" && (run.run_attempt ?? 1) === 1;
+}
+
+function required(run) {
+  return run.status === "action_required" || run.conclusion === "action_required";
+}
+
+export function ciHandoff(snapshot) {
+  const ci = selectCiHandoff(snapshot);
+  return ci.unattributedRuns?.length || ci.unattributedApproval
+    ? { protection: "unknown-ci-authorization", needsSourceCheck: true }
+    : ci;
+}
+
+function selectCiHandoff({ pr, workflowRuns, timeline = [], uniqueSource = false, unexecuted }) {
+  if (!pr.head) {
+    return {};
+  }
+  const restored = timeline.findLast(
+    (event) => event.event === "head_ref_force_pushed" && event.commit_id === pr.head.sha,
+  );
+  const currentSince = Math.max(time(pr.created_at), time(restored?.created_at));
+  const candidates = (workflowRuns ?? []).filter(
+    (run) =>
+      run.event === "pull_request" &&
+      run.path?.split("@", 1)[0] === ".github/workflows/ci.yml" &&
+      run.head_sha === pr.head.sha &&
+      (!run.pull_requests?.length || run.pull_requests.some((ref) => ref.number === pr.number)) &&
+      (!run.head_repository?.id ||
+        !pr.head.repo?.id ||
+        run.head_repository.id === pr.head.repo.id) &&
+      (!run.head_branch || !pr.head.ref || run.head_branch === pr.head.ref) &&
+      (!time(run.created_at) || time(run.created_at) >= currentSince),
+  );
+  const unknown = { protection: "unknown-ci-authorization" };
+  if (
+    candidates.some((run) => required(run) && (!sourceMatches(pr, run) || !time(run.created_at)))
+  ) {
+    return unknown;
+  }
+  const sameRepository = pr.base?.repo?.id && pr.base.repo.id === pr.head.repo?.id;
+  const ordered = candidates
+    .filter((run) => sourceMatches(pr, run))
+    .toSorted((a, b) => time(a.created_at) - time(b.created_at) || a.id - b.id);
+  const approvalCapable = (run) =>
+    required(run) || (sameRepository && run.actor?.id === GITHUB_ACTIONS_BOT && !singleSkip(run));
+  const unattributed = uniqueSource ? [] : ordered.filter((run) => !run.pull_requests?.length);
+  const shared = unattributed.length > 0;
+  if (shared && (sameRepository ? !ordered.some(approvalCapable) : ordered.every(singleSkip))) {
+    return {};
+  }
+  let pendingApproval = false;
+  let needsExecution = false;
+  const matching = [];
+  for (const run of ordered) {
+    if (shared && !run.pull_requests?.length) {
+      needsExecution ||= required(run);
+      continue;
+    }
+    if (!sameRepository || approvalCapable(run) || pendingApproval || needsExecution) {
+      matching.push(run);
+    }
+    pendingApproval = required(run);
+    if (!pendingApproval && !singleSkip(run) && !unexecuted?.has(run)) {
+      needsExecution = false;
+    }
+  }
+  const confirmed = matchingCiHandoff(pr, matching.toReversed(), unexecuted);
+  if (!shared) {
+    return confirmed;
+  }
+  const boundary = confirmed.forkRun
+    ? time(confirmed.forkRun.created_at)
+    : (confirmed.released ?? 0);
+  let unattributedApproval = 0;
+  const unattributedRuns = [];
+  if (!confirmed.task) {
+    for (const run of unattributed) {
+      if (singleSkip(run) || (sameRepository && !approvalCapable(run))) {
+        continue;
+      }
+      const created = time(run.created_at);
+      if (!boundary || !created || (required(run) && created >= boundary)) {
+        return { ...unknown, needsSourceCheck: true };
+      }
+      if (required(run)) {
+        unattributedApproval = Math.max(unattributedApproval, created);
+        continue;
+      }
+      const queued = run.status === "queued" && !run.conclusion && (run.run_attempt ?? 1) === 1;
+      if (!queued) {
+        unattributedRuns.push(run);
+      }
+    }
+  }
+  return { ...confirmed, needsSourceCheck: true, unattributedRuns, unattributedApproval };
+}
+
+function matchingCiHandoff(pr, matching, unexecuted) {
+  const unknown = { protection: "unknown-ci-authorization" };
+  const index = matching.findIndex((run) => !unexecuted?.has(run) && !singleSkip(run));
+  if (index < 0) {
+    return {};
+  }
+  const run = matching[index];
+  const replacement = matching[index - 1];
+  if (
+    !time(run.created_at) ||
+    !run.status ||
+    (run.status === "completed" && !run.conclusion) ||
+    (replacement && !time(replacement.created_at))
+  ) {
+    return unknown;
+  }
+  let approvalSince = 0;
+  const approvalIntervals = [];
+  for (const earlier of matching.slice(index + 1).toReversed()) {
+    if (required(earlier)) {
+      approvalSince ||= time(earlier.created_at);
+      continue;
+    }
+    if (time(earlier.created_at) > approvalSince) {
+      approvalIntervals.push({
+        since: approvalSince,
+        through: time(earlier.created_at),
+        replacement: earlier,
+      });
+    }
+    approvalSince = 0;
+  }
+  if (required(run)) {
+    const since = approvalSince || time(run.created_at);
+    return replacement
+      ? { released: time(replacement.created_at), approvalSince: since, approvalIntervals }
+      : { task: "authorize CI", since, approvalIntervals };
+  }
+  return pr.base?.repo?.id ? { forkRun: run, approvalSince, approvalIntervals } : {};
+}
+
+async function uniqueCiSource(io, pr) {
+  const owner = pr.head.repo?.owner?.login;
+  if (!owner) {
+    return false;
+  }
+  const pulls = await io.pages(io.github.rest.pulls.list, {
+    state: "all",
+    head: `${owner}:${pr.head.ref}`,
+  });
+  const matching = pulls.filter(
+    ({ head }) => head?.repo?.id === pr.head.repo.id && head.ref === pr.head.ref,
+  );
+  return matching.length === 1 && matching[0].number === pr.number;
+}
+
+function resolvingStart(execution, approval) {
+  return execution?.executedRunAt > approval ? execution.firstStart : Infinity;
+}
+
+async function observedApprovalHistory(io, ci, unexecuted, checkOverlap) {
+  const approvalIntervals = [];
+  let pending = 0;
+  let released = 0;
+  let resolvedAt = Infinity;
+  let incomplete = false;
+  for (const { since, through, replacement } of ci.approvalIntervals ?? []) {
+    pending ||= since;
+    if (singleSkip(replacement) || unexecuted.has(replacement)) {
+      if (pending) {
+        approvalIntervals.push({ since: pending, through });
+      }
+      pending = 0;
+      continue;
+    }
+    const outcome = await forkRunOutcome(io, replacement, checkOverlap, pending);
+    if (outcome.jobless) {
+      continue;
+    }
+    resolvedAt = Math.min(resolvedAt, resolvingStart(outcome, ci.unattributedApproval));
+    released = Math.max(released, outcome.released ?? 0);
+    incomplete ||= !outcome.released && !outcome.unexecuted;
+    approvalIntervals.push(...(outcome.approvalIntervals ?? []));
+    if (outcome.approvalSince && outcome.released) {
+      approvalIntervals.push({ since: outcome.approvalSince, through: outcome.released });
+    } else if (pending) {
+      approvalIntervals.push({ since: pending, through });
+    }
+    pending = 0;
+  }
+  return { approvalIntervals, pending, released, resolvedAt, incomplete };
+}
+
+async function observedCiHandoff(io, pr, workflowRuns, timeline, verifiedSource) {
+  const unexecuted = new Set();
+  const jobless = new Set();
+  let uniqueSource = verifiedSource;
+  const checkApproval = labelsOf(pr).some((name) => PR_HANDOFFS.includes(name));
+  for (;;) {
+    const ci = selectCiHandoff({
+      pr,
+      workflowRuns: jobless.size ? workflowRuns.filter((run) => !jobless.has(run)) : workflowRuns,
+      timeline,
+      uniqueSource,
+      unexecuted,
+    });
+    if (ci.needsSourceCheck && uniqueSource === undefined) {
+      uniqueSource = await uniqueCiSource(io, pr);
+      continue;
+    }
+    const history = await observedApprovalHistory(
+      io,
+      ci,
+      unexecuted,
+      checkApproval || Boolean(ci.task),
+    );
+    const approvalSince = history.pending || ci.approvalSince || 0;
+    const execution =
+      ci.forkRun && (await forkRunOutcome(io, ci.forkRun, checkApproval, approvalSince));
+    if (
+      execution?.jobless &&
+      pr.base?.repo?.id === pr.head.repo.id &&
+      ci.forkRun.actor?.id !== GITHUB_ACTIONS_BOT
+    ) {
+      jobless.add(ci.forkRun);
+      continue;
+    }
+    if (jobless.size && ci.task) {
+      return { protection: "unknown-ci-authorization" };
+    }
+    if (execution?.unexecuted) {
+      unexecuted.add(ci.forkRun);
+      continue;
+    }
+    const result = execution?.released ? execution : ci;
+    const { approvalIntervals } = history;
+    approvalIntervals.push(...(execution?.approvalIntervals ?? []));
+    const currentSince = execution?.released ? execution.approvalSince : approvalSince;
+    if (currentSince && result.released) {
+      approvalIntervals.push({ since: currentSince, through: result.released });
+    }
+    if (ci.task) {
+      return { ...ci, since: history.pending || ci.since, approvalIntervals };
+    }
+    if (!result.released) {
+      return { ...result, approvalIntervals };
+    }
+    const resolvedAt = ci.unattributedApproval
+      ? Math.min(history.resolvedAt, resolvingStart(execution, ci.unattributedApproval))
+      : 0;
+    if (history.incomplete || !Number.isFinite(resolvedAt)) {
+      return { protection: "unknown-ci-authorization", approvalIntervals };
+    }
+    const released = Math.max(result.released, history.released, resolvedAt);
+    if (pr.base?.repo?.id) {
+      for (const run of ci.unattributedRuns ?? []) {
+        const outcome = await forkRunOutcome(io, run, false, 0);
+        if (outcome.jobless && time(run.created_at) < released) {
+          continue;
+        }
+        const boundary = outcome.firstStart ?? outcome.released;
+        if (!outcome.unexecuted && (!boundary || boundary > released)) {
+          return { protection: "unknown-ci-authorization" };
+        }
+      }
+    }
+    return { ...result, released, approvalSince: 0, approvalIntervals };
+  }
+}
+
+async function workflowAttempt(io, run, attempt) {
+  try {
+    const { data } = await io.call(io.github.rest.actions.getWorkflowRunAttempt, {
+      run_id: run.id,
+      attempt_number: attempt,
+    });
+    return data.id === run.id && data.head_sha === run.head_sha && data.run_attempt === attempt
+      ? data
+      : null;
+  } catch (error) {
+    if (error.status === 404 || error.status === 403) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+async function forkRunOutcome(io, run, checkApproval, initialApprovalSince) {
+  let approvalSince = initialApprovalSince;
+  let ownApproval = false;
+  const attempts = run.run_attempt ?? 1;
+  if (
+    !Number.isSafeInteger(run.id) ||
+    run.id <= 0 ||
+    !Number.isSafeInteger(attempts) ||
+    attempts < 1
+  ) {
+    return {};
+  }
+  const terminalRun =
+    run.status === "completed" && ["cancelled", "skipped"].includes(run.conclusion);
+  const approvalIntervals = [];
+  let releasedAt = 0;
+  let incomplete = false;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    let jobs;
+    try {
+      jobs = await io.pages(
+        io.github.rest.actions.listJobsForWorkflowRunAttempt,
+        { run_id: run.id, attempt_number: attempt },
+        "jobs",
+      );
+    } catch (error) {
+      if (error.status === 404 || error.code === "STALE_PR_JOBS_INCOMPLETE") {
+        return {};
+      }
+      throw error;
+    }
+    if (
+      jobs.some(
+        (job) =>
+          job.run_id !== run.id ||
+          (job.run_attempt !== undefined && job.run_attempt !== attempt) ||
+          job.head_sha !== run.head_sha,
+      )
+    ) {
+      return {};
+    }
+    if (
+      !jobs.length &&
+      attempts === 1 &&
+      run.status === "completed" &&
+      run.conclusion === "failure"
+    ) {
+      return { jobless: true };
+    }
+    const starts = jobs
+      .filter(
+        (job) =>
+          time(job.started_at) >= time(run.created_at) &&
+          job.steps?.some(
+            (step) =>
+              step.status === "completed" &&
+              ["success", "failure", "cancelled"].includes(step.conclusion) &&
+              time(step.started_at) >= time(job.started_at) &&
+              time(step.started_at) <= Date.now(),
+          ),
+      )
+      .map((job) => time(job.started_at));
+    const inspectTerminal = terminalRun && !starts.length;
+    const unexecuted = jobs.every(
+      (job) =>
+        job.status === "completed" &&
+        ["cancelled", "skipped"].includes(job.conclusion) &&
+        !job.steps?.some((step) => time(step.started_at)),
+    );
+    if (inspectTerminal && !unexecuted) {
+      incomplete = true;
+      continue;
+    }
+    const earlierAttempt = unexecuted && attempt < attempts;
+    if (
+      inspectTerminal ||
+      earlierAttempt ||
+      (checkApproval && (!starts.length || !approvalSince))
+    ) {
+      const data =
+        inspectTerminal && attempt === attempts ? run : await workflowAttempt(io, run, attempt);
+      const terminal =
+        data?.status === "completed" && ["cancelled", "skipped"].includes(data.conclusion);
+      if (data?.status === "action_required" || data?.conclusion === "action_required") {
+        ownApproval = true;
+        approvalSince ||= time(data.created_at);
+        if (inspectTerminal && !approvalSince) {
+          return {};
+        }
+      } else if (inspectTerminal && !terminal) {
+        incomplete = true;
+        approvalSince = 0;
+        ownApproval = false;
+      } else if (!starts.length && terminal) {
+        if (!unexecuted) {
+          return {};
+        }
+        if (approvalSince) {
+          const through =
+            attempt === 1 && time(run.created_at) > approvalSince
+              ? time(run.created_at)
+              : time(data.run_started_at);
+          if (through > approvalSince) {
+            approvalIntervals.push({ since: approvalSince, through });
+            if (ownApproval) {
+              releasedAt = through;
+            }
+          } else if (inspectTerminal) {
+            return {};
+          }
+          approvalSince = 0;
+          ownApproval = false;
+        }
+      } else if (!starts.length && !data) {
+        approvalSince = 0;
+        ownApproval = false;
+      }
+    }
+    if (starts.length) {
+      const firstStart = Math.min(...starts);
+      return {
+        firstStart,
+        executedRunAt: time(run.created_at),
+        released: releasedAt && !approvalSince ? releasedAt : firstStart,
+        approvalSince,
+        approvalIntervals,
+      };
+    }
+  }
+  if (incomplete) {
+    return {};
+  }
+  if (releasedAt) {
+    return { released: releasedAt, approvalIntervals };
+  }
+  return terminalRun ? { unexecuted: true } : {};
+}
+
 export async function snapshotOf(
   github,
   checksGithub,
@@ -470,7 +1016,7 @@ export async function snapshotOf(
       }
       cursors.add(after);
       const response = await io.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt lastEditedAt commit{oid} author{__typename ...on User{id:databaseId} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId login} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
         { number, ...(inspectChecks ? { head: pr.head.sha } : {}), after },
       );
       checkRollup =
@@ -519,6 +1065,20 @@ export async function snapshotOf(
   ) {
     editHistory.activityProtection = "unknown-activity-identity";
   }
+  const checkReview = inspectChecks && hasReviewHandoff(pr, timeline);
+  const uniqueSource =
+    checkReview &&
+    workflowRuns.some(
+      (run) => !run.pull_requests?.length && run.head_sha === pr.head.sha && sourceMatches(pr, run),
+    )
+      ? await uniqueCiSource(io, pr)
+      : undefined;
+  const ci = inspectChecks
+    ? await observedCiHandoff(io, pr, workflowRuns, timeline, uniqueSource)
+    : {};
+  const changeRequests = checkReview
+    ? await outstandingChangeRequests(io, pr, reviews, timeline)
+    : [];
   const { data: observed } = await get();
   const unstable =
     observed.updated_at !== pr.updated_at ||
@@ -530,14 +1090,36 @@ export async function snapshotOf(
     comments,
     reviewComments,
     reviews,
+    changeRequests,
+    changeRequestedAt: Math.max(
+      0,
+      ...changeRequests.filter((request) => !request.until).map((request) => request.at),
+    ),
     timeline,
     runs,
     workflowRuns,
+    uniqueSource,
+    ci,
     statuses,
     checkRollup,
     ownershipProtection: ownerProtection,
     historyProtection,
     unstable,
     ...editHistory,
+  };
+}
+
+export async function snapshotAfterComment(comment, ...args) {
+  const first = await snapshotOf(...args);
+  if (!first.unstable) {
+    return first;
+  }
+  const settled = await snapshotOf(...args);
+  return {
+    ...settled,
+    unstable:
+      settled.unstable ||
+      admissionKey(first.pr) !== admissionKey(settled.pr) ||
+      time(settled.pr.updated_at) > time(comment.created_at) + 1000,
   };
 }

@@ -11,16 +11,16 @@ run with no logging, plus anonymized proxy access to Claude, GPT, Gemini, and
 Grok. Follow [OpenAI-compatible providers](/providers/openai-compatible) for
 install, auth, and config; Venice-specific values are below.
 
-| Property        | Value                                    |
-| --------------- | ---------------------------------------- |
-| Provider id     | `venice`                                 |
-| Package         | `@openclaw/venice-provider`              |
-| Auth env var    | `VENICE_API_KEY` (format `vapi_...`)     |
-| Onboarding flag | `--auth-choice venice-api-key`           |
-| Direct CLI flag | `--venice-api-key <key>`                 |
-| API             | OpenAI-compatible (`openai-completions`) |
-| Base URL        | `https://api.venice.ai/api/v1`           |
-| Default model   | `venice/zai-org-glm-4.7`                 |
+| Property        | Value                                                |
+| --------------- | ---------------------------------------------------- |
+| Provider id     | `venice`                                             |
+| Package         | `@openclaw/venice-provider`                          |
+| Auth env var    | `VENICE_API_KEY` (format `VENICE_INFERENCE_KEY_...`) |
+| Onboarding flag | `--auth-choice venice-api-key`                       |
+| Direct CLI flag | `--venice-api-key <key>`                             |
+| API             | OpenAI-compatible (`openai-completions`)             |
+| Base URL        | `https://api.venice.ai/api/v1`                       |
+| Default model   | `venice/zai-org-glm-4.7`                             |
 
 Create a key at [venice.ai](https://venice.ai) under **Settings > API Keys >
 Create new key**. Interactive onboarding reuses an existing `VENICE_API_KEY`,
@@ -127,8 +127,10 @@ prices, back up your config and remove the `cost` fields you do not want. See
 ## Troubleshooting
 
 - **Key not recognized:** run `openclaw models list --provider venice` and
-  confirm the key is configured and starts with `vapi_`. Do not print or share
-  its value.
+  confirm the key is configured and matches the key at venice.ai **Settings →
+  API Keys**. Inference keys start with `VENICE_INFERENCE_KEY_` and admin keys
+  with `VENICE_ADMIN_KEY_`; older keys may use hyphens or no prefix. Do not
+  print or share its value.
 - **Model not available:** the catalog changes as Venice adds or retires models;
   check `openclaw models list --all --provider venice`.
 - **Connection issues:** confirm your network allows HTTPS to

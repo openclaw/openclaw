@@ -213,7 +213,7 @@ export function anonymizeParentRow(
     sandboxRequired: row.sandboxRequired,
     ...(row.workspaceDir ? { workspaceDir: "/work/parent" } : {}),
     ...(row.cwd ? { cwd: row.cwd === row.worktree?.path ? worktreePath : "/work/parent/cwd" } : {}),
-    ...(row.worktree ? { worktree: { path: worktreePath, exists: row.worktree.exists } } : {}),
+    ...(row.worktree ? { worktree: { path: worktreePath } } : {}),
   };
 }
 
@@ -427,11 +427,7 @@ async function main() {
               ...(node.archived_at ? { archivedAt: node.archived_at } : {}),
             }
           : undefined;
-        const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-        parentRow = parentRowFactsFromEntry(
-          entry,
-          worktreePath ? await exists(worktreePath) : false,
-        );
+        parentRow = parentRowFactsFromEntry(entry);
       }
       const requester = resolveScheduledRequester(job);
       let owner: boolean | undefined;

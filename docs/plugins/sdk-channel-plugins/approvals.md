@@ -119,6 +119,11 @@ answered first, the call returns that recorded decision.
 | `createNativeApprovalMessagingTargetResolvers`                               | `approval-native-runtime`   | Matches the channel and normalizes `{ to, accountId, threadId }`.                                                                                                                          |
 | `createChannelNativeOriginTargetResolverAsync`                               | `approval-native-runtime`   | Pass `targetsMatch` only for provider-specific matching, such as Slack timestamp prefixes. `normalizeTargetForMatch` changes matching only; `normalizeTarget` changes the delivery target. |
 
+`formatChannelApprovalResolvedLabel` prefers the application status, except that
+a denial with `not-applied` stays "Denied". An allowed change with `not-applied`
+shows "Completion unconfirmed". `buildSystemAgentApprovalResolvedText` always
+prefers denial. Both prioritize cancellation.
+
 Rules for native approvals:
 
 - Pass both `accountId` and `approvalKind` through these helpers.

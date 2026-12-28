@@ -1,5 +1,4 @@
 import type { ErrorShape } from "../../packages/gateway-protocol/src/schema/frames.js";
-import type { WorkerAssignment } from "./session-send-delivery.js";
 
 export const PENDING_CHAT_SEND_DEDUPE_PREFIX = "pending-chat:";
 
@@ -12,7 +11,6 @@ export type DedupeEntry = {
   ok: boolean;
   requestIdentity?: string;
   effectAccepted?: true;
-  workerResult?: WorkerAssignment;
   retainUntilSettled?: true;
   incognito?: true;
   payload?: unknown;

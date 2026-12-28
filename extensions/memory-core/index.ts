@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { listAgentIds, resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
@@ -5,6 +6,7 @@ import {
   asToolParamsRecord,
   jsonResult,
   resolveMemorySearchSourceConfig,
+  resolveRememberAcrossConversations,
   type MemoryPluginRuntime,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -33,7 +35,11 @@ import {
   type MemoryToolContract,
   type MemoryToolOptions,
 } from "./src/memory-tool-contract.js";
-import { prepareMemoryManagerReload, retainMemoryIndexingAgents } from "./src/memory/lifecycle.js";
+import {
+  getMemoryManagerLifecycle,
+  prepareMemoryManagerReload,
+  retainMemoryIndexingAgents,
+} from "./src/memory/lifecycle.js";
 import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
@@ -312,6 +318,9 @@ export default definePluginEntry({
       return;
     }
     const memoryRuntime = createLazyMemoryRuntime(host);
+    api.on("gateway_start", (_event, { abortSignal }) => {
+      getMemoryManagerLifecycle().gatewaySignal = abortSignal;
+    });
     let indexStartup: Promise<void> | undefined;
     const stopIndex = async (close: () => Promise<void> | undefined) => {
       const errors: unknown[] = [];
@@ -342,16 +351,25 @@ export default definePluginEntry({
       });
     });
     api.registerGatewayMethod(
-      "memory.knowledgeImport.check",
-      async ({ context, respond }) => {
-        const config = context.getRuntimeConfig();
+      "memory.knowledgeImport.start",
+      async ({ context, params, respond }) => {
+        const mutation = await import("openclaw/plugin-sdk/config-mutation");
+        const { snapshot } = await mutation.readConfigFileSnapshotForWrite();
+        if (
+          !snapshot.valid ||
+          !snapshot.hash ||
+          context.configRevisionProjector.projectRawHash(snapshot.hash) !== params.baseHash
+        ) {
+          throw new Error("Refresh memory settings before switching.");
+        }
+        const config = snapshot.runtimeConfig;
+        if (config.gateway?.reload?.mode === "off") {
+          respond(true, { blocked: "restart" });
+          return;
+        }
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
         for (const id of listAgentIds(config)) {
           const search = resolveMemorySearchSourceConfig(config, id);
-          if (search.enabled && search.searchSources.includes("sessions")) {
-            respond(true, { blocked: "sessions" });
-            return;
-          }
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
           const files = await listWorkspaceMemoryFiles(
             workspace,
@@ -365,15 +383,63 @@ export default definePluginEntry({
             return;
           }
         }
+        await api.runtime.config.mutateConfigFile({
+          baseHash: snapshot.hash,
+          afterWrite: { mode: "auto" },
+          mutate(draft) {
+            draft.plugins ??= {};
+            const plugins = draft.plugins;
+            plugins.entries ??= {};
+            plugins.entries.knowledge ??= {};
+            const knowledge = plugins.entries.knowledge;
+            knowledge.config ??= {};
+            const settings = knowledge.config;
+            if (
+              normalizePluginsConfig(plugins).slots.memory !== api.id ||
+              plugins.deny?.includes("knowledge") ||
+              knowledge.enabled === false ||
+              settings.writesEnabled === false ||
+              settings.operatorRead === false
+            ) {
+              throw new Error("Knowledge isn’t available.");
+            }
+            plugins.slots ??= {};
+            plugins.slots.memory = "knowledge";
+            settings.memoryImportId = randomUUID();
+          },
+        });
         respond(true, { blocked: null });
       },
       { scope: "operator.admin" },
     );
+    let previousIndexConfig: OpenClawConfig | undefined;
+    api.registerReload({ hotPrefixes: ["bindings"] });
     api.registerService({
       id: "memory-core-index",
-      reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
+      reload: {
+        configPrefixes: [
+          "memory.search",
+          "agents",
+          "models.providers",
+          "session.dmScope",
+          "bindings",
+        ],
+      },
       start({ config, logger }) {
-        const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
+        const configured = listAgentIds(config);
+        const agentIds = retainMemoryIndexingAgents(configured);
+        if (previousIndexConfig) {
+          for (const agentId of configured) {
+            if (
+              !agentIds.includes(agentId) &&
+              !resolveRememberAcrossConversations(previousIndexConfig, agentId) &&
+              resolveRememberAcrossConversations(config, agentId)
+            ) {
+              agentIds.push(agentId);
+            }
+          }
+        }
+        previousIndexConfig = config;
         if (agentIds.length === 0) {
           return;
         }

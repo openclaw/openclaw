@@ -531,6 +531,8 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const injection = beginSessionControllerSourceInjection(injecting.input);
     resources.defer(() => injection.finish(false));
     expect(await injection.admit()).toBe(true);
+    const queuedIds = Array.from({ length: 150 }, (_, i) => `queued-${i}`);
+    const queued = queuedIds.map(register);
     const startedAt = Date.now();
     await lifecycleState.persistGatewaySessionLifecycleEvent({
       sessionKey: identity.sessionKey,
@@ -548,7 +550,7 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const releaseWriter = createDeferred();
     resources.defer(releaseWriter.resolve);
     const prepareWriter = lifecycleState.prepareGatewaySessionLifecycleEvent;
-    resources.use(
+    const preparations = resources.use(
       vi
         .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
         .mockImplementation((params) => {
@@ -591,7 +593,20 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
       "Stop did not reach the claimed writer",
       signal,
     );
-    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual([injectingId, claimedId]);
+    const stoppedIds = [...queuedIds, injectingId, claimedId];
+    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual(stoppedIds);
+    expect(
+      vi.mocked(context.broadcast).mock.calls.filter(([name]) => name === "chat"),
+    ).toMatchObject(
+      stoppedIds.map((runId) => ["chat", { runId, state: "aborted" }, expect.anything()]),
+    );
+    await withinTest(
+      Promise.all(queued.map(abortLifecycle.waitForChatAbortTerminalPersistence)),
+      signal,
+    );
+    expect(
+      preparations.mock.calls.filter(([{ event }]) => queuedIds.includes(event.runId ?? "")),
+    ).toHaveLength(0);
     expect([injecting, claimed].map((source) => source.input.abortSignal.aborted)).toEqual([
       true,
       true,

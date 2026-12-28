@@ -41,6 +41,8 @@ Open the page that matches your task:
 
 In **Settings > Models** → **Pull a model**, pick **Ollama**, type a model such as `gemma4:e4b`, and press **Pull**. The model downloads to the server in `models.providers.ollama.baseUrl`. **Cancel**, closing the browser, or losing the Gateway connection stops the download. See [Pull a model from the Control UI](/providers/llmman#pull-a-model-from-the-control-ui).
 
+On a fresh install, your first local download connects OpenClaw to Ollama. Choose the downloaded chat model in **Model** under **Defaults for all agents**. Downloading a model leaves your current selection unchanged. **Ollama Cloud** is for hosted models.
+
 ## Where each section moved
 
 Links to sections of the former single page resolve here.

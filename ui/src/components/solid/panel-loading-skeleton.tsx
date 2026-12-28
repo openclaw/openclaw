@@ -125,7 +125,7 @@ export function PanelLoadingSkeleton(props: {
     if (current === "desktop") {
       return (
         <div class="desktop-loading">
-          <span class="desktop-spinner" aria-hidden="true" />
+          <span class="spinner-art desktop-spinner" aria-hidden="true" />
           <span>{props.label}</span>
         </div>
       );

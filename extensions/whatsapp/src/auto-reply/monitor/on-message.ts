@@ -338,6 +338,7 @@ export function createWebOnMessageHandler(params: {
     using editHistory = edit ? snapshotHistory() : undefined;
 
     let preflightAudioTranscript: string | null | undefined;
+    let deferredEcho: typeof import("./audio-preflight.runtime.js").groupAudio | undefined;
     const hasAudioBody = hasWhatsAppAudioBody(msg);
     const canRunEarlyAudioPreflight =
       conversationKind === "group" || canRunDirectEarlyAudioPreflight;
@@ -369,7 +370,9 @@ export function createWebOnMessageHandler(params: {
         return;
       }
       try {
-        preflightAudioTranscript = (await transcribeWhatsAppAudioMessage(cfg, msg, route)) ?? null;
+        preflightAudioTranscript =
+          (await transcribeWhatsAppAudioMessage(deferredEcho?.suppress(cfg) ?? cfg, msg, route)) ??
+          null;
       } catch {
         preflightAudioTranscript = null;
       }
@@ -607,6 +610,9 @@ export function createWebOnMessageHandler(params: {
         "needsMentionText" in gating &&
         gating.needsMentionText === true
       ) {
+        if (cfg.tools?.media?.audio?.echoTranscript) {
+          deferredEcho = (await import("./audio-preflight.runtime.js")).groupAudio;
+        }
         await runAudioPreflightOnce();
         gating = await applyGroupGating(
           typeof preflightAudioTranscript === "string" ? preflightAudioTranscript : undefined,
@@ -637,6 +643,14 @@ export function createWebOnMessageHandler(params: {
     }
 
     await runAudioPreflightOnce();
+    if (deferredEcho && preflightAudioTranscript) {
+      await deferredEcho.send({
+        cfg,
+        transcript: preflightAudioTranscript,
+        accountId: route.accountId,
+        originatingTo: conversationId,
+      });
+    }
 
     const broadcastGroup = recoveredBroadcast ?? resolveBroadcast();
     const hasBroadcastTargets = broadcastGroup !== undefined;

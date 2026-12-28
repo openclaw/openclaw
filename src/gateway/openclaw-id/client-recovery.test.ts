@@ -82,6 +82,24 @@ it.each(["owner", "member"] as const)(
   },
 );
 
+it.each([
+  { method: "approval", askOwner: true, minutes: 30 },
+  { method: "approval", askOwner: undefined, minutes: 5 },
+  { method: "kit", askOwner: undefined, minutes: 5 },
+] as const)(
+  "$method requests (askOwner: $askOwner) stay open for $minutes minutes",
+  async ({ method, askOwner, minutes }) => {
+    const { authority, pending } = await ceremony();
+    vi.useFakeTimers({ now: 1_800_000_000_000 });
+    const request = prepareClientRecovery(authority, pending.keys, {
+      peerKey: pending.peerKey,
+      method,
+      askOwner,
+    });
+    expect(request?.expiresAtMs).toBe(1_800_000_000_000 + minutes * 60_000);
+  },
+);
+
 it("binds the complete request in canonical order and rejects extensions", async () => {
   const { pending, expected } = await ceremony();
   const statement = {
@@ -134,13 +152,17 @@ it("requires the same authenticated grant and approved registration at issue and
       for (const change of [
         ...changes,
         { liveGrant: { ...liveGrant, scopeDigest: digest(5) } },
-        { predecessorRevision: 2 },
-        { predecessorDigest: digest(6) },
         { registration: { ...registration, recoveryKey: replacements.signer.keys.mlDsa87 } },
       ]) {
         expect(decide({ authority: { ...authority, ...change }, pending })).toBeNull();
       }
       expect(decide({ authority, pending: { ...pending, challenge: digest(8) } })).toBeNull();
+      expect(
+        decide({
+          authority: { ...authority, predecessorRevision: 2, predecessorDigest: digest(6) },
+          pending,
+        }),
+      ).toEqual(pending);
       vi.setSystemTime(pending.expiresAtMs);
       expect(decide({ authority, pending })).toBeNull();
       return false;

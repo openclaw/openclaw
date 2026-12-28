@@ -1,7 +1,7 @@
+import { runInstallCommand } from "../infra/install-command.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { syncManagedNpmRootPeerDependencies } from "../infra/npm-managed-root.js";
 import { createSafeNpmInstallEnv } from "../infra/safe-package-install.js";
-import { runCommandWithTimeout } from "../process/exec.js";
 import { isNpmAliasOverrideCompatibilityError } from "./install-managed-npm-state.js";
 
 const MANAGED_NPM_PEER_CLEANUP_ARGS = [
@@ -19,12 +19,12 @@ export async function pruneManagedNpmPeerDependenciesAfterUninstall(params: {
   npmRoot: string;
   packageName: string;
   managedOverrides: Record<string, unknown>;
-  runCommand?: typeof runCommandWithTimeout;
+  runCommand?: typeof runInstallCommand;
   beforePersistentApply?: () => void;
 }): Promise<string | undefined> {
-  const command: typeof runCommandWithTimeout = (...args) => {
+  const command: typeof runInstallCommand = (...args) => {
     params.beforePersistentApply?.();
-    return (params.runCommand ?? runCommandWithTimeout)(...args);
+    return (params.runCommand ?? runInstallCommand)(...args);
   };
   const commandOptions = {
     cwd: params.npmRoot,

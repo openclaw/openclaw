@@ -5,10 +5,6 @@ import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { isCanvasDocumentHttpPath } from "../canvas/constants.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  createDiagnosticTraceContext,
-  runWithDiagnosticTraceContext,
-} from "../infra/diagnostic-trace-context.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { readTailscaleWhoisIdentity } from "../infra/tailscale.js";
 import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
@@ -89,6 +85,7 @@ import {
   getOpenResponsesHttpModule,
   getSessionHistoryHttpModule,
   getSessionKillHttpModule,
+  getSessionForceKillHttpModule,
   getToolsInvokeHttpModule,
   getBrowserPairHttpModule,
   getDevicePairingJoinHttpModule,
@@ -101,6 +98,7 @@ import {
   shouldEnforceDefaultPluginGatewayAuth,
 } from "./server-http-plugin-auth.js";
 import { handleGatewayProbeRequest } from "./server-http-probes.js";
+import { runWithGatewayHttpTrace } from "./server-http-trace.js";
 import type { GatewayHttpRequestHandler, GatewayHttpServerOptions } from "./server-http.types.js";
 import { runWithGatewayHttpWorkAdmission } from "./server/http-work-admission.js";
 import { resolvePluginRoutePathContext } from "./server/plugins-http/path-context.js";
@@ -150,8 +148,8 @@ export function createGatewayHttpRequestHandler(
     if (!readGatewayIngressTransport(req)) {
       markGatewayIngressTransport(req, opts.ingressTransport ?? { kind: "ordinary" });
     }
-    return runGatewayHttpRequest(req, res, opts.httpRequestLifetime, () =>
-      runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    return runWithGatewayHttpTrace(req, res, () =>
+      runGatewayHttpRequest(req, res, opts.httpRequestLifetime, () =>
         runWithMainThreadTask("gateway:http", () => handleRequest(req, res, expectation)),
       ),
     ).catch((error: unknown) => {
@@ -502,6 +500,12 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(/^\/sessions\/[^/]+\/kill$/.test(scopedRequestPath), async () =>
         (await getSessionKillHttpModule()).handleSessionKillHttpRequest(req, res, routeAuth),
       );
+      addAdmittedStage(/^\/sessions\/[^/]+\/force-kill$/.test(scopedRequestPath), async () =>
+        (await getSessionForceKillHttpModule()).handleSessionForceKillHttpRequest(req, res, {
+          ...routeAuth,
+          getGatewayRequestContext: opts.getGatewayRequestContext,
+        }),
+      );
       addAdmittedStage(/^\/sessions\/[^/]+\/history$/.test(scopedRequestPath), async () =>
         (await getSessionHistoryHttpModule()).handleSessionHistoryHttpRequest(req, res, {
           ...routeAuth,
@@ -536,6 +540,7 @@ export function createGatewayHttpRequestHandler(
           async () =>
             (await loadHandler())(req, res, scopedRequestPath, {
               ...routeAuth,
+              clients,
               basePath: controlUiRouteBasePath,
             }),
           "resource",
