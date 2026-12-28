@@ -112,8 +112,9 @@ is on another filesystem or is a mount point, when memory search indexes a
 folder that contains them, when an agent workspace inside `agents/` contains
 the folder, when the database records a different owner or cannot be read, when
 an interrupted move does not match the database recorded in `archive.json`
-(if `agent/` is still in the old folder, you can delete that file to archive the
-database that is there now), or
+(you can delete that file only if nothing from the old folder reached that
+archive version; if its `agent/` holds a database, keep the file and compare
+both databases), or
 when the folder belongs to a deleted agent. The `main` folder
 is never archived.
 
