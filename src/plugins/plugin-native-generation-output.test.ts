@@ -187,7 +187,7 @@ it.each([
     const thirdFile = path.join(root, "third.node");
     fs.writeFileSync(thirdFile, "third synthetic native member");
     await expect(capture(thirdFile)).rejects.toThrow(
-      "Restart the Gateway to reclaim unused captures",
+      "Reinstall the plugin from a clean source directory",
     );
     expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
       "first synthetic native member",

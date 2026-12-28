@@ -10,7 +10,7 @@ import type {
 import { resolvePluginSourceCapturesDirectory } from "./plugin-source-capture-path.js";
 
 const relocation =
-  "OpenClaw could not verify earlier capture storage inside this plugin. Restart the Gateway to reclaim unused captures. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
+  "OpenClaw could not verify earlier capture storage inside this plugin. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
 
 export function retainedPluginGenerationOutputs(
   receipts: readonly PluginSourceAdmissionReceipt[],
