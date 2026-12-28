@@ -159,20 +159,15 @@ it.runIf(process.platform === "win32")(
           const worker = Number(disposal[1]!.split(" ").at(-1));
           expect(worker).not.toBe(terminal.pid);
           expect(isPidDefinitelyDead(worker)).toBe(true);
-          const state = fs.stat(path.join(temp, active[0]!));
-          const missing = await state.then(
-            () => false,
-            (error: NodeJS.ErrnoException) => error.code === "ENOENT",
-          );
           console.info(
             "[agent-exec-cleanup-receipt]",
             JSON.stringify({
               version: 1,
               ...observed.receipt(),
-              remaining: missing ? { status: "absent" } : await remainingInvocation(witness),
+              remaining: await remainingInvocation(witness),
             }),
           );
-          await expect(state).rejects.toMatchObject({
+          await expect(fs.stat(path.join(temp, active[0]!))).rejects.toMatchObject({
             code: "ENOENT",
           });
           expect(await tempStates()).toEqual([]);
