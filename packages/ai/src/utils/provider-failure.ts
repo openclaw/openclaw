@@ -240,6 +240,25 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
   return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose) : null;
 }
 
+function proxyFailure(payload: ErrorPayload, status: number) {
+  const wrapper = asOptionalRecord(payload.error) ?? payload;
+  const details: string[] = [];
+  // A long attempt list can push independent wrapper prose beyond the preview.
+  // Only carry the two diagnostic fields, never the list of prior attempts.
+  for (const value of status >= 500 ? [wrapper.detail, wrapper.body] : []) {
+    const text =
+      typeof value === "string" ? value : readStringField(asOptionalRecord(value), "message");
+    if (text) {
+      details.push(truncateUtf16Safe(withoutRejectedInput(text), 1_000));
+    }
+  }
+  return {
+    status,
+    code: readStringField(wrapper, "code") ?? readStringField(payload, "code"),
+    ...(details.length > 0 && { details: Object.freeze(details) }),
+  };
+}
+
 export function apiErrorInfo(
   initialPayload: ErrorPayload,
   status?: number,
@@ -288,15 +307,7 @@ export function apiErrorInfo(
           rejectionStatus(error),
         ])
       : undefined;
-  const proxy =
-    finalStatus !== undefined
-      ? {
-          status: finalStatus,
-          code:
-            readStringField(asOptionalRecord(initialPayload.error), "code") ??
-            readStringField(initialPayload, "code"),
-        }
-      : undefined;
+  const proxy = finalStatus === undefined ? undefined : proxyFailure(initialPayload, finalStatus);
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
   const nestedType = error
@@ -381,7 +392,7 @@ export type ApiRejection = {
   status?: number;
   errorCode?: string;
   errorType?: string;
-  proxy?: { status: number; code?: string };
+  proxy?: { status: number; code?: string; details?: readonly string[] };
   rejection?: {
     message: string;
     codePrefixed?: boolean;
@@ -469,7 +480,7 @@ export function rememberProviderFailure(
   const selected = Object.freeze({
     message: target.errorMessage,
     ...(failure.proxy && {
-      proxy: Object.freeze({ status: failure.proxy.status, code: label(failure.proxy.code) }),
+      proxy: Object.freeze({ ...failure.proxy, code: label(failure.proxy.code) }),
     }),
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),

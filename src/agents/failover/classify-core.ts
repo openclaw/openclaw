@@ -268,11 +268,30 @@ function isServerFailure(reason: FailoverReason | null) {
   return reason === "server_error" || reason === "timeout";
 }
 
+function proxyProseReason(raw: string, provider: string | undefined) {
+  const text = stripRetryTiming(extractErrorHttpStatus(raw, "rejection")?.rest ?? raw);
+  const wrapper = readDiagnostic(text);
+  // A clipped JSON envelope can still contain a superseded attempt.
+  const prose = wrapper
+    ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
+      readStringField(wrapper, "message"))
+    : text.trimStart().startsWith("{") || text.trimStart().startsWith("[")
+      ? undefined
+      : text;
+  return prose
+    ? failoverReasonFromClassification(classifyFailoverClassificationFromMessage(prose, provider))
+    : null;
+}
+
 function classifySelectedProxyFailure(
   input: FailoverSignal,
   signal: FailoverSignal,
+  rejectedInput: boolean,
 ): FailoverClassification | null {
   const captured = readProviderFailure(input, input.message ?? "");
+  if (!rejectedInput && !captured?.proxy) {
+    return null;
+  }
   const selected = captured?.proxy
     ? { ...captured.rejection, proxy: captured.proxy }
     : [input.message, ...(input.details ?? [])]
@@ -281,35 +300,25 @@ function classifySelectedProxyFailure(
   if (!selected?.proxy || selected.proxy.status < 500) {
     return null;
   }
-  // A proxy's generic error type can hide an outage. Check the cleaned wrapper
-  // message separately so neither that type nor a superseded attempt decides it.
-  let wrapperReason: FailoverReason | null = null;
-  if (signal.message) {
-    const text = stripRetryTiming(
-      extractErrorHttpStatus(signal.message, "rejection")?.rest ?? signal.message,
-    );
-    const wrapper = readDiagnostic(text);
-    const prose = wrapper
-      ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
-        readStringField(wrapper, "message"))
-      : text;
-    wrapperReason = prose
-      ? failoverReasonFromClassification(
-          classifyFailoverClassificationFromMessage(prose, signal.provider),
-        )
-      : null;
-    if (wrapperReason === "format") {
-      return toReasonClassification("format");
-    }
+  const text = selected.message && withoutRejectedInput(selected.message);
+  if (!rejectedInput && text === selected.message) {
+    return null;
   }
-  if (selected.message) {
-    const text = withoutRejectedInput(selected.message);
+  const wrapperReason = signal.message ? proxyProseReason(signal.message, signal.provider) : null;
+  if (wrapperReason === "format") {
+    return toReasonClassification("format");
+  }
+  if (text) {
     const classification = classifyFailoverClassificationFromMessage(text, signal.provider);
-    // Removing a quoted value only implies validation in the absence of
-    // independent outage evidence. Explicit format messages and codes still win.
+    const isOutage = (detail: string) => isServerFailure(proxyProseReason(detail, signal.provider));
+    // A quoted rejection alone cannot override independent service diagnostics.
+    // Explicit format messages and parameter codes remain terminal.
     const validation = classification
       ? failoverReasonFromClassification(classification) === "format"
-      : text !== selected.message && !isServerFailure(wrapperReason);
+      : text !== selected.message &&
+        !isServerFailure(wrapperReason) &&
+        !selected.proxy.details?.some(isOutage) &&
+        !signal.details?.some(isOutage);
     if (validation) {
       return toReasonClassification("format");
     }
@@ -469,7 +478,6 @@ export function classifyFailoverSignalCore(
   }
   const reason = failoverReasonFromClassification(effectiveMessageClassification);
   if (
-    rejectedInput &&
     !providerPluginReason &&
     codeReason !== "format" &&
     inferredStatus !== undefined &&
@@ -477,7 +485,7 @@ export function classifyFailoverSignalCore(
     inferredStatus < 600 &&
     (!reason || reason === "format" || isServerFailure(reason))
   ) {
-    const selected = classifySelectedProxyFailure(input, signal);
+    const selected = classifySelectedProxyFailure(input, signal, rejectedInput);
     if (selected) {
       return selected;
     }

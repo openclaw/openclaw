@@ -837,18 +837,59 @@ describe("formatAssistantErrorText", () => {
       "Invalid request format",
       "format",
     ],
+    ["Request rejected", 'Invalid value for mode: "ordinary"', "format"],
+    [
+      "Request rejected",
+      'Invalid value for mode: "ordinary"',
+      "server_error",
+      { detail: "Upstream connect error." },
+    ],
+    [
+      "Request rejected",
+      'Invalid value for mode: "ordinary"',
+      "server_error",
+      { body: "Bad gateway." },
+    ],
+    [
+      "Request rejected",
+      'Invalid value for mode: "ordinary"',
+      "server_error",
+      { detail: { message: "Upstream connect error." } },
+    ],
+    [
+      "Request rejected",
+      'Invalid value for mode: "ordinary"',
+      "format",
+      { detail: 'Invalid value for other: "Bad gateway"' },
+    ],
+    [
+      "Request rejected",
+      'Invalid value for mode: "ordinary"',
+      "format",
+      {},
+      "Upstream connect error.",
+    ],
+    [
+      "Request failed",
+      'Invalid value for mode: "ordinary"',
+      "format",
+      {},
+      "Invalid request format",
+      "unknown_parameter",
+    ],
   ] as const)(
-    "distinguishes wrapper validation from an echoed value in %s with final message %s",
-    (message, final, reason) => {
+    "distinguishes wrapper validation from an echoed value in %s with final message %s (#%#)",
+    (message, final, reason, fields = {}, earlier = "Invalid request format", code?: string) => {
       for (const clipped of [false, true]) {
         const error = {
           message,
+          ...fields,
           attempts: [
             {
               status: 400,
-              details: clipped ? "x".repeat(800) : { message: "Invalid request format" },
+              details: { message: earlier, ...(clipped && { padding: "x".repeat(800) }) },
             },
-            { status: 503, details: { error: { message: final } } },
+            { status: 503, details: { error: { message: final, ...(code && { code }) } } },
           ],
         };
         const projected = projectProviderError({ status: 502, message, error });
