@@ -1266,8 +1266,6 @@ function hasStageLifetime(cache, row) {
   );
 }
 
-// scripts/pr removes failed stages in finally. Only the missing stage whose
-// recorded directory reached the entry can own an interrupted publication.
 function classifyDependencyReplay(cache, rows, identity) {
   const stages = [];
   const missing = [];
@@ -1279,12 +1277,14 @@ function classifyDependencyReplay(cache, rows, identity) {
       if (!present) {
         detaches.push(row);
       }
+    } else if (unrecordedStage(row) && hasStageLifetime(cache, row)) {
+      if (present) {
+        directory(row.path);
+        stages.push(row);
+      }
     } else if (!present) {
       missing.push(row);
-    } else if (
-      rowMatches(row, "", directory(row.path)) ||
-      (unrecordedStage(row) && hasStageLifetime(cache, row))
-    ) {
+    } else if (rowMatches(row, "", directory(row.path))) {
       stages.push(row);
     } else {
       throw new Error("PR dependency stage identity changed");
@@ -1295,8 +1295,6 @@ function classifyDependencyReplay(cache, rows, identity) {
   if (!publication && matching.length > 1) {
     throw new Error("PR dependency retirement identity is ambiguous");
   }
-  // A nonmatching legacy stage without an operation lifetime cannot own the
-  // entry. Leave its record alone when replaying a verified detach.
   if (
     !publication &&
     missing.every((row) => row.retired === null && identityKeys.every((key) => row[key] !== null))
@@ -1366,8 +1364,6 @@ function collectDependencyRetirements(lock, current, retired) {
           publishers.add(anchorKey(row));
         }
       }
-      // Absent failed competitors cost no directory slots. Resolve physical
-      // competitors first, then the publication, before stale retirements.
       for (const row of replay.stages) {
         if (row.retired !== null) {
           blocking.set(row.path, 2);
@@ -1493,8 +1489,6 @@ function collectDependencyRetirements(lock, current, retired) {
   const removeTransition = context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?");
   const absentCompetitors = new Set();
   if (blocking.size || ordered.some(unrecordedStage)) {
-    // Standalone sweeps also need the pre-install mkdir settled before a
-    // missing stage can prove publication, regardless of random stage names.
     const priority = (row) => blocking.get(row.path) ?? (unrecordedStage(row) ? 0 : -1);
     ordered.sort((a, b) => priority(b) - priority(a));
   }
@@ -1506,8 +1500,21 @@ function collectDependencyRetirements(lock, current, retired) {
       continue;
     }
     assertTransitionPath(context.cache, row);
+    const present = lstatSync(row.path, { throwIfNoEntry: false });
+    if (unrecordedStage(row)) {
+      if (!hasStageLifetime(context.cache, row)) {
+        throw new Error("PR dependency stage lifetime changed");
+      }
+      if (present) {
+        directory(row.path);
+        rmdirSync(row.path);
+        budget--;
+      }
+      removeTransition.run(row.path);
+      continue;
+    }
     const entry = join(context.cache, row.entry_key);
-    const source = lstatSync(row.path, { throwIfNoEntry: false }) ? row.path : entry;
+    const source = present ? row.path : entry;
     if (
       (source === entry && registered.get(row.entry_key)) ||
       !lstatSync(source, { throwIfNoEntry: false })
@@ -1517,13 +1524,9 @@ function collectDependencyRetirements(lock, current, retired) {
     }
     const identity = directory(source);
     let completed = [row];
-    // Re-read after settlement under the same lock, including on standalone
-    // sweeps. A stale retirement can match a live publication after inode reuse.
     if (source === entry) {
       const replay = classifyDependencyReplay(context.cache, related.all(row.entry_key), identity);
       if (replay.publication) {
-        // Only the matching row acts. Skip its absent siblings in this
-        // snapshot, including after the transaction removes their records.
         for (const stage of replay.missing) {
           if (stage !== replay.publication) {
             absentCompetitors.add(stage.path);
@@ -1544,17 +1547,10 @@ function collectDependencyRetirements(lock, current, retired) {
         }
         completed = replay.missing;
       } else if (!replay.detaches.some((detach) => detach.path === row.path)) {
-        // A different failed install cannot act on a pending eviction. Its
-        // own lifetime and absent stage follow ordinary settlement.
         continue;
       }
     }
-    if (source === row.path && unrecordedStage(row) && hasStageLifetime(context.cache, row)) {
-      // The stage has not been handed to the installer yet. Never remove
-      // contents at a name whose original directory identity was not saved.
-      rmdirSync(source);
-      removeTransition.run(row.path);
-    } else if (!rowMatches(row, "", identity)) {
+    if (!rowMatches(row, "", identity)) {
       throw new Error("PR dependency transition identity changed");
     } else if (row.kind === "install") {
       rmSync(source, { recursive: true });

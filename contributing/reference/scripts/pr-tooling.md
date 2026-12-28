@@ -234,12 +234,19 @@ If an interrupted rename leaves the requested directory without an installation
 record, the collector prioritizes its recorded transition, including any publisher
 lifetimes and competing stages for that key. Recovery can use all four slots.
 It retires eligible competing stages before resolving an interrupted publication,
-regardless of filename order. A private stage created before its identity was
-recorded can be removed only when empty and its operation lease has settled.
-Lookup and standalone collection require one missing stage to match a published
-directory. They clear other failed stage records only after verifying distinct
-identities and settled leases. If only an interrupted eviction matches, it can
-detach the old directory without claiming a different installer's stage.
+regardless of filename order. The installer receives a stage only after its
+directory identity is recorded. An intent with no recorded identity, no stage
+and a verified lease cannot own a published directory or block its recovery.
+The collector clears that intent only after its lease settles. If the private
+stage already exists, it must also be empty.
+
+Lookup and standalone collection recheck ownership under the lock after
+settlement. A failed installer can remove its stage, so exactly one missing
+stage must match a published directory. The collector clears other recorded
+stages only after verifying distinct identities and settled leases. A stale
+eviction cannot claim a pending publication even if an inode was reused.
+If only an interrupted eviction matches, it can detach the old directory
+without claiming a different installer's stage or a legacy record.
 Ambiguous identities and live publishers still protect their directories.
 When more than four settled, unheld, noncurrent installations are eligible at
 the start and recovery leaves a slot, the collector reserves one for eviction.

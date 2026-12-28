@@ -948,6 +948,7 @@ describePosix("frozen PR dependency identity", () => {
     "frozen installs",
     "interrupted publication",
     "interrupted staging",
+    "interrupted intent",
     "shared tooling",
     "capacity uses",
   ])("checks dependency capacity: %s", (name) => {

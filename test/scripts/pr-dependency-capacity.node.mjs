@@ -571,7 +571,7 @@ ${body}`,
       closeSync(anchorFd);
     }
   };
-  const stage = (suffix) => {
+  const stage = (suffix, beforeMkdir = false) => {
     const lease = join(cache, `lifetime-${process.pid}-${suffix}`);
     const fd = openSync(lease, "wx+", 0o600);
     let open = true;
@@ -589,14 +589,35 @@ ${body}`,
         { stdio: [...stdio, fd] },
       ),
     );
-    const result = run(
-      `publisher-${suffix}`,
-      "process.stdout.write(api.withDependencyCacheLock(cache, lock => api.stageDependencyCache(lock, entry, anchor)));",
-      lease,
-      fd,
-    );
+    const create =
+      "api.withDependencyCacheLock(cache, lock => api.stageDependencyCache(lock, entry, anchor))";
+    const body = beforeMkdir
+      ? `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import assert from "node:assert/strict";
+const mkdir = fs.mkdirSync;
+const failure = new Error("interrupted before stage mkdir");
+fs.mkdirSync = (name, ...args) => {
+  if (name.startsWith(cache + "/install-")) {
+    process.stdout.write(name);
+    throw failure;
+  }
+  return mkdir(name, ...args);
+};
+syncBuiltinESMExports();
+assert.throws(() => ${create}, error => error === failure);`
+      : `process.stdout.write(${create});`;
+    const result = run(`publisher-${suffix}`, body, lease, fd);
     succeeded(result);
     const path = result.stdout;
+    if (beforeMkdir) {
+      assert.equal(existsSync(path), false);
+      const record = db
+        .prepare("SELECT dev, ino, uid, mode FROM dependency_transitions WHERE path = ?")
+        .get(path);
+      assert.deepEqual(Object.values(record), [null, null, null, null]);
+      return { path, release };
+    }
     assert.ok(path.startsWith(cache + "/install-") && realpathSync(path) === path);
     const publish = () =>
       succeeded(
@@ -624,7 +645,21 @@ ${body}`,
     succeeded(result);
     assert.doesNotMatch(result.stderr, /Warning:/);
   };
-  return { api, cache, db, requested, kinds, stage, miss, collect };
+  const interruptDetach = (original) => {
+    original.publish();
+    original.release();
+    collect();
+    seedInstallations(cache, db, 1);
+    api.withDependencyCacheLock(cache, () => {
+      db.exec("BEGIN IMMEDIATE");
+      db.prepare("DELETE FROM installations WHERE key = ? AND settled = 1").run(key(0));
+      db.prepare(
+        "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+      ).run(join(cache, "retired-a"), key(0), ...identity(requested));
+      db.exec("COMMIT");
+    });
+  };
+  return { api, cache, db, requested, kinds, stage, miss, collect, interruptDetach };
 }
 
 test(
@@ -640,7 +675,6 @@ test(
     const publisher = stage("a");
     api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
     assert.deepEqual(kinds(), ["install", "retire"]);
-    // Model inode reuse while the publisher still owns the renamed stage.
     const publication = identity(requested);
     const update = db.prepare("UPDATE dependency_transitions SET ino = ? WHERE kind = 'retire'");
     update.run(publication[1]);
@@ -662,6 +696,54 @@ test(
 );
 
 for (const first of ["lookup", "standalone"]) {
+  test(
+    `interrupted intent before mkdir allows a verified publication to recover on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const publisher = stage("a");
+      const pending = stage("b", true);
+      api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+      publisher.release();
+      if (first === "standalone") {
+        pending.release();
+        collect();
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), []);
+      } else {
+        miss("caller", ["install"]);
+        const retained = db.prepare("SELECT path FROM dependency_transitions").get();
+        assert.equal(retained.path, pending.path);
+        pending.release();
+      }
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+
+  test(
+    `interrupted intent before mkdir allows a verified eviction to recover on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { db, requested, kinds, stage, miss, collect, interruptDetach } =
+        await replayFixture(t);
+      const original = stage("a");
+      const pending = stage("b", true);
+      interruptDetach(original);
+      assert.deepEqual(kinds(), ["install", "retire"]);
+      if (first === "standalone") {
+        collect();
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), ["install", "retire"]);
+      } else {
+        miss("caller", ["install", "retire"]);
+      }
+      pending.release();
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+
   test(
     `interrupted staging settles a private empty directory left after mkdir on ${first}`,
     { skip: process.platform === "win32" },
@@ -695,23 +777,11 @@ for (const first of ["lookup", "standalone"]) {
     `interrupted staging with a distinct failed install preserves detach ownership on ${first}`,
     { skip: process.platform === "win32" },
     async (t) => {
-      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const { api, cache, db, requested, kinds, stage, miss, collect, interruptDetach } =
+        await replayFixture(t);
       const original = stage("a");
       const failed = stage("b");
-      original.publish();
-      original.release();
-      collect();
-      seedInstallations(cache, db, 1);
-      // Crash after recording eviction intent but before detaching the old
-      // installation. A failed competing installer also removes its stage.
-      api.withDependencyCacheLock(cache, () => {
-        db.exec("BEGIN IMMEDIATE");
-        db.prepare("DELETE FROM installations WHERE key = ? AND settled = 1").run(key(0));
-        db.prepare(
-          "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
-        ).run(join(cache, "retired-a"), key(0), ...identity(requested));
-        db.exec("COMMIT");
-      });
+      interruptDetach(original);
       rmSync(failed.path, { recursive: true });
       assert.deepEqual(kinds(), ["install", "retire"]);
       if (first === "standalone") {
@@ -751,8 +821,6 @@ for (const first of ["lookup", "standalone"]) {
       const publisher = stage("a");
       const failed = stage("b");
       assert.notEqual(identity(publisher.path)[1], identity(failed.path)[1]);
-      // scripts/pr removes a failed stage in finally. Another publisher may
-      // then exit between the rename and its installation transaction.
       rmSync(failed.path, { recursive: true });
       api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
       const before = identity(requested);
@@ -775,6 +843,22 @@ for (const first of ["lookup", "standalone"]) {
     },
   );
 }
+
+test(
+  "interrupted intent before mkdir can settle only its own record beside an unrelated entry",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { db, requested, kinds, stage, collect } = await replayFixture(t);
+    const pending = stage("a", true);
+    mkdirSync(requested, { mode: 0o700 });
+    const before = identity(requested);
+    pending.release();
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.deepEqual(kinds(), []);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+  },
+);
 
 test(
   "interrupted staging cannot remove partially recorded or nonempty unrecorded stages",
@@ -842,12 +926,12 @@ test(
       update.run(record[field], record.rowid);
     }
     db.prepare(
-      "UPDATE dependency_transitions SET dev = NULL, ino = NULL, uid = NULL, mode = NULL WHERE rowid = ?",
+      "UPDATE dependency_transitions SET dev = NULL, ino = NULL, uid = NULL, mode = NULL, anchor_ino = '0' WHERE rowid = ?",
     ).run(record.rowid);
     refusal(/ambiguous/);
     db.prepare(
-      "UPDATE dependency_transitions SET dev = ?, ino = ?, uid = ?, mode = ? WHERE rowid = ?",
-    ).run(record.dev, record.ino, record.uid, record.mode, record.rowid);
+      "UPDATE dependency_transitions SET dev = ?, ino = ?, uid = ?, mode = ?, anchor_ino = ? WHERE rowid = ?",
+    ).run(record.dev, record.ino, record.uid, record.mode, record.anchor_ino, record.rowid);
     const replacement = identity(replacementPath);
     renameSync(replacementPath, failed.path);
     refusal(/stage identity changed|transition identity changed/);
