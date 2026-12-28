@@ -45,7 +45,7 @@ it("hashes one file at a time and leaves no hash running after a failure", async
   expect(sha256File).toHaveBeenCalledTimes(1);
 });
 
-it.each(["permission", "mismatch", "authority"])(
+it.for(["permission", "mismatch", "authority"])(
   "settles helper staging while preserving the owning refusal (%s)",
   async (failure, context) => {
     if (failure === "permission" && (process.platform === "win32" || process.getuid?.() === 0)) {
