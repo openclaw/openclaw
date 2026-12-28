@@ -338,7 +338,7 @@ internal class ChatReaderAnchors(
     return viewport?.let { it.isAttached && it.size.width > 0 && it.size.height > 0 } == true
   }
 
-  fun settledForDraw(): Boolean {
+  fun settledForDraw(timeline: ChatTimeline): Boolean {
     val position = current()
     if (position != null) {
       val (point, y) = position
@@ -346,6 +346,7 @@ internal class ChatReaderAnchors(
     }
     if (reading != null) return false
     val reply = pendingReply ?: return true
+    if (timeline.items.none { chatTimelineItemKey(it) == reply.rowKey }) return true
     val row = rows[reply.rowKey] ?: return false
     return row.points.all { it.measurement === layoutInfo } && reply.findPoint(row) == null
   }

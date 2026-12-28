@@ -372,7 +372,7 @@ internal fun rememberChatReaderScrollController(
           true
         } else {
           if (correctPausedReader(scope) != null) navigation.anchors.remeasureForDraw()
-          val settled = !navigation.isAnchoring && navigation.anchors.settledForDraw()
+          val settled = !navigation.isAnchoring && navigation.anchors.settledForDraw(currentTimeline)
           if (!settled) view.requestLayout()
           settled
         }

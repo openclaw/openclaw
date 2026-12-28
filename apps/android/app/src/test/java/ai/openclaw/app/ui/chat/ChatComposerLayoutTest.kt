@@ -1137,6 +1137,7 @@ class ChatComposerLayoutTest {
     val preview = if (truncated) answer.take(8_000) + "\n...(truncated)..." else answer
     val newerReply = List(newerParagraphs) { "Follow-up paragraph ${it + 1}." }
     val finished = AtomicBoolean()
+    val omitSavedReply = AtomicBoolean()
     val releaseHistory = CompletableDeferred<Unit>()
 
     fun message(
@@ -1167,7 +1168,7 @@ class ChatComposerLayoutTest {
           val messages =
             buildJsonArray {
               history.getValue("messages").jsonArray.forEach { add(it) }
-              add(message(run, preview))
+              if (!omitSavedReply.get()) add(message(run, preview))
               if (newerReply.isNotEmpty()) add(message("later-run", newerReply.joinToString("\n\n")))
             }
           JsonObject(history - "inFlightRun" + ("messages" to messages))
@@ -1353,6 +1354,35 @@ class ChatComposerLayoutTest {
             }
             val painted = drawUnreadableReaderWindow(windowRoot, checkNotNull(retainedTranscript), height)
             assertTrue("An unrestorable bookmark must not block window drawing at ${height}px transcript height", painted)
+          }
+          val savedMessageId =
+            model.chatMessages.value
+              .single { it.runId == run }
+              .id
+          val readerOwner = model.captureChatShareOwner()
+          assertTrue("The initialized reader must retain its current owner", controller.isCurrentComposerOwner(readerOwner))
+          omitSavedReply.set(true)
+          composeRule.runOnUiThread { controller.refresh(retryModelDiscovery = false) }
+          composeRule.waitUntil(timeoutMillis = 5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            !model.chatHistoryLoading.value && model.chatMessages.value.none { it.runId == run }
+          }
+          val remaining = model.chatMessages.value
+          assertEquals("History refresh must keep the same reader session", session, model.chatSessionKey.value)
+          assertEquals("History refresh must preserve the reader owner", readerOwner, model.captureChatShareOwner())
+          assertTrue("History refresh must not retire the reader owner", controller.isCurrentComposerOwner(readerOwner))
+          assertEquals("Only the saved reply must leave the logical history", 13, remaining.size)
+          assertTrue("The remaining history must contain only text", remaining.all { message -> message.content.isNotEmpty() && message.content.all { it.type == "text" } })
+          assertFalse("The saved destination must really be absent, not merely uncomposed", remaining.any { it.id == savedMessageId || it.runId == run })
+          assertTrue(
+            "Removing the saved destination must not block window drawing at 1px transcript height",
+            drawUnreadableReaderWindow(windowRoot, checkNotNull(retainedTranscript), 1),
+          )
+          omitSavedReply.set(false)
+          composeRule.runOnUiThread { controller.refresh(retryModelDiscovery = false) }
+          composeRule.waitUntil(timeoutMillis = 5_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            !model.chatHistoryLoading.value && model.chatMessages.value.any { it.runId == run && it.entryId == "saved-reply" }
           }
         }
       } finally {
