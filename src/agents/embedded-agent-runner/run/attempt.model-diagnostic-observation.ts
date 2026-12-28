@@ -332,8 +332,8 @@ function observeModelResponse(
       if (
         state.timeToFirstTokenMs === undefined &&
         state.timeToFirstTokenUpperBoundMs === undefined &&
-        typeof text === "string" &&
-        text.trim()
+        ((typeof text === "string" && text.trim()) ||
+          (value.type === "toolcall_start" && value.buffered === true))
       ) {
         if (typeof timing.pendingOutput === "object") {
           const tools = (state.pendingTools ??= new Map());

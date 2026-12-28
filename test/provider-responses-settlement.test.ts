@@ -10,6 +10,7 @@ import {
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
 import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src/host.js";
+import { streamGoogleInteractions } from "../packages/ai/src/providers/google-interactions.js";
 import { streamMistral } from "../packages/ai/src/providers/mistral.js";
 import { finalizeOpenAICompletionsToolCalls } from "../packages/ai/src/providers/openai-completions-tool-calls.js";
 import { processCompletionsStream } from "../packages/ai/src/transports/openai-completions-stream.js";
@@ -687,6 +688,8 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
       "preview after live",
       "live replaced",
       "live retained",
+      "live restored",
+      "live restored after second group",
       "live reformatted",
       "live fragmented reformatted",
       "live fragmented completed",
@@ -772,6 +775,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
             toolCase.mode === "preview retained" ||
             toolCase.mode === "preview after live" ||
             toolCase.mode === "live retained" ||
+            toolCase.mode.startsWith("live restored") ||
             toolCase.mode === "live reformatted" ||
             toolCase.mode.startsWith("live fragmented")
               ? draft
@@ -821,7 +825,12 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           now = start + 50;
           if (toolCase.mode === "live extended with revised suffix") {
             yield revision('{"q":"first"}');
-          } else if (toolCase.mode.endsWith("resumed")) {
+          } else if (toolCase.mode === "live restored") {
+            yield revision('{"q":"other"}');
+          } else if (
+            toolCase.mode.endsWith("resumed") ||
+            toolCase.mode === "live restored after second group"
+          ) {
             yield revision(" ");
             now = start + 55;
             yield fragment('{"q":"final"}');
@@ -997,15 +1006,20 @@ it.each([...crossSlotOrders, ...toolSettlement])(
       if (liveArgs) {
         const keepsDraft =
           toolCase.mode === "live retained" ||
+          (toolCase.mode.startsWith("live restored") && toolCase.boundary === "terminal") ||
           toolCase.mode === "live reformatted" ||
           toolCase.mode.startsWith("live fragmented") ||
           (toolCase.mode === "live completed" && toolCase.boundary === "item");
         const args = {
-          q: keepsDraft
-            ? "draft"
-            : toolCase.mode === "live extended with revised suffix" && toolCase.boundary === "item"
-              ? "first"
-              : "final",
+          q:
+            toolCase.mode === "live restored" && toolCase.boundary === "item"
+              ? "other"
+              : keepsDraft
+                ? "draft"
+                : toolCase.mode === "live extended with revised suffix" &&
+                    toolCase.boundary === "item"
+                  ? "first"
+                  : "final",
         };
         expect(accepted).toEqual([args]);
         expect(reply.stopReason).toBe("toolUse");
@@ -1016,9 +1030,10 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         const first =
           keepsDraft || toolCase.mode.startsWith("live extended")
             ? 30
-            : toolCase.mode.endsWith("resumed")
+            : toolCase.mode.endsWith("resumed") ||
+                toolCase.mode === "live restored after second group"
               ? 55
-              : toolCase.mode === "live replaced"
+              : toolCase.mode === "live replaced" || toolCase.mode === "live restored"
                 ? undefined
                 : 60;
         expect(await exportedTiming()).toEqual({
@@ -1443,6 +1458,122 @@ it.each([
       first,
       generation: first === undefined ? undefined : 100 - first,
     });
+  },
+);
+
+it.each(["accepted", "invalid", "return", "seeded", "invalid seed"] as const)(
+  "Google Interactions settles tool timing at validation: %s",
+  async (outcome) => {
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const model = makeProviderModelFixture<"google-interactions">({
+      api: "google-interactions",
+      provider: "google",
+      id: "test",
+      baseUrl: "https://example.test/v1beta",
+    });
+    const host = getAiTransportHost();
+    const encoder = new TextEncoder();
+    let input: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        input = controller;
+      },
+    });
+    const send = (event: unknown) =>
+      input.enqueue(encoder.encode("data: " + JSON.stringify(event) + "\n\n"));
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async () =>
+        new Response(body, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const seeded = outcome.includes("seed");
+    const invalid = outcome.startsWith("invalid");
+    const finish = () => {
+      now = start + 100;
+      send({ event_type: "step.stop" });
+      send({
+        event_type: "interaction.completed",
+        interaction: { id: "response", status: "requires_action" },
+      });
+      input.close();
+    };
+    try {
+      const call = wrapStreamFnWithDiagnosticModelCallEvents(
+        () =>
+          streamGoogleInteractions(
+            model,
+            { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+            { apiKey: "synthetic" },
+          ),
+        {
+          runId: "interactions",
+          provider: model.provider,
+          model: model.id,
+          api: model.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "model-call",
+        },
+      );
+      const stream = await call(model, { messages: [] });
+      const args = { q: "ready" };
+      const preview = invalid ? '{"q":"unfinished' : JSON.stringify(args);
+      const seen = [];
+      const accepted = [];
+      for await (const event of stream) {
+        if (event.type === "start") {
+          now = start + 40;
+          send({
+            event_type: "step.start",
+            step: {
+              type: "function_call",
+              name: "read",
+              id: "call",
+              arguments: seeded ? args : {},
+            },
+          });
+        } else if (event.type === "toolcall_start") {
+          if (outcome === "seeded") {
+            finish();
+          } else {
+            now = start + 60;
+            send({
+              event_type: "step.delta",
+              delta: { type: "arguments_delta", arguments: preview },
+            });
+          }
+        } else if (event.type === "toolcall_delta") {
+          seen.push(event.delta);
+          if (outcome === "return") {
+            break;
+          }
+          finish();
+        } else if (event.type === "toolcall_end") {
+          accepted.push(event.toolCall.arguments);
+        }
+      }
+      const interrupted = outcome === "return";
+      if (interrupted) {
+        finish();
+      }
+      const result = await stream.result();
+      expect(seen).toEqual(outcome === "seeded" ? [] : [preview]);
+      expect(result.stopReason, result.errorMessage).toBe(invalid ? "error" : "toolUse");
+      if (invalid) {
+        expect(result.errorCode).toBe("malformed_tool_call_arguments");
+      } else {
+        expect(result.content).toMatchObject([{ type: "toolCall", arguments: args }]);
+      }
+      expect(accepted).toEqual(invalid || interrupted ? [] : [args]);
+      expect(await exportedTiming()).toEqual({
+        bound: interrupted ? 60 : outcome === "seeded" ? 40 : undefined,
+        first: outcome === "accepted" ? 60 : undefined,
+        generation: outcome === "accepted" ? 40 : undefined,
+      });
+    } finally {
+      configureAiTransportHost(host);
+    }
   },
 );
 

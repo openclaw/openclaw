@@ -119,10 +119,12 @@ export async function processResponsesStream<TApi extends Api>(
 ) {
   type CompletedToolCall = Extract<ResponseOutputItem, { type: "function_call" }>;
   type StreamingToolCallBlock = ToolCall & { partialJson: string };
+  type ArgumentTiming = { live: string; decision: { confirmed?: boolean } };
   type StreamingToolCallState = ResponsesToolCallState & {
     block: StreamingToolCallBlock;
     timingSource?: CompletedToolCall;
-    argumentTiming?: { live: string; decision: { confirmed?: boolean } };
+    argumentTiming?: ArgumentTiming;
+    revisedArguments?: ArgumentTiming[];
     bufferedTiming?: { confirmed?: boolean };
     readonly providerName: string;
     contentIndex: number;
@@ -139,14 +141,17 @@ export async function processResponsesStream<TApi extends Api>(
     tool: StreamingToolCallState,
     accepted?: Pick<ToolCall, "arguments" | "argumentsSignature">,
   ) => {
-    if (tool.argumentTiming) {
-      tool.argumentTiming.decision.confirmed =
-        accepted !== undefined &&
-        retainsResponsesToolArguments(
-          tool.argumentTiming.live,
-          accepted.argumentsSignature?.raw ?? JSON.stringify(accepted.arguments),
-          accepted.arguments,
-        );
+    if (tool.argumentTiming || tool.revisedArguments) {
+      const raw =
+        accepted && (accepted.argumentsSignature?.raw ?? JSON.stringify(accepted.arguments));
+      const settle = ({ live, decision }: ArgumentTiming) => {
+        decision.confirmed =
+          raw !== undefined && retainsResponsesToolArguments(live, raw, accepted?.arguments);
+      };
+      tool.revisedArguments?.forEach(settle);
+      if (tool.argumentTiming) {
+        settle(tool.argumentTiming);
+      }
     }
     if (tool.bufferedTiming) {
       tool.bufferedTiming.confirmed = false;
@@ -614,11 +619,8 @@ export async function processResponsesStream<TApi extends Api>(
             (doneArguments.length > 0 || previousPartialJson === "")
           ) {
             toolCall.block.partialJson = doneArguments;
-            if (
-              toolCall.argumentTiming &&
-              !retainsResponsesToolArguments(toolCall.argumentTiming.live, doneArguments)
-            ) {
-              toolCall.argumentTiming.decision.confirmed = false;
+            if (toolCall.argumentTiming && doneArguments !== previousPartialJson) {
+              (toolCall.revisedArguments ??= []).push(toolCall.argumentTiming);
               toolCall.argumentTiming = undefined;
             }
             outputs.observeToolArguments(toolCall.timingSource, doneArguments);
