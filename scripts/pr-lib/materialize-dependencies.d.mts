@@ -1,4 +1,5 @@
 export type DependencyInputAudit = {
+  auditSha256?: string;
   files: readonly string[];
   directories: readonly string[];
   validatorDirectories?: readonly string[];

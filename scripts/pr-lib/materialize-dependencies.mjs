@@ -44,7 +44,7 @@ export function projectDependencyInputs(rows, audit) {
       files.add(prefix.slice(0, slash.index));
     }
   }
-  const inputs = rows.filter((row, index) => {
+  let inputs = rows.filter((row, index) => {
     const path = names[index];
     const name = path.toLowerCase();
     return (
@@ -64,6 +64,28 @@ export function projectDependencyInputs(rows, audit) {
         !/\.test\.[^./]+$/.test(path))
     );
   });
+  if (audit.auditSha256 && !inputs.some((row) => row.startsWith("120000 "))) {
+    const candidate = inputs.filter((row) => {
+      const path = row.slice(row.indexOf("\t") + 1);
+      if (path !== "patches/README.md" && path !== "patches/.gitkeep") {
+        return true;
+      }
+      const name = path.toLowerCase();
+      return (
+        !row.startsWith("100644 blob ") ||
+        files.has(name) ||
+        inputs.some((other) => other !== row && other.toLowerCase().endsWith("\t" + name))
+      );
+    });
+    // Sealed recovery compares these rows even when installs use full-tree keys.
+    // A stale audit must keep every patch path, including nonstandard filenames.
+    if (
+      candidate.length !== inputs.length &&
+      createHash("sha256").update(candidate.join("\0")).digest("hex") === audit.auditSha256
+    ) {
+      inputs = candidate;
+    }
+  }
   const present = (path) => {
     const prefix = `${path}/`;
     return names.some((name) => name === path || name.startsWith(prefix));

@@ -165,6 +165,20 @@ collisions on case-insensitive volumes and hashes the original Git entries.
 The full export still undergoes the same Git blob, mode, symlink, and inventory
 verification before installation; sharing changes only dependency identity.
 
+The selector includes every file under `patches/`, including custom patch paths.
+It can omit `patches/README.md` and `patches/.gitkeep` only when the remaining
+inputs match the audit. Each omission requires the exact spelling, a regular
+non-executable file, no case collision, and no explicit read of that path.
+Selected symlinks keep the full directory in scope. An absent or stale digest
+keeps the full directory in the recovery comparison too.
+
+For renewal, record any nonstandard patch path outside `patches/` in `files`.
+After tracing the install on the recorded runtime, start with the original Git
+rows. Remove only the eligible rows above that the trace proves unused. Pass
+the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git
+order as described below. With the new digest, repeat the projection on the
+complete tree and require identical inputs before publishing.
+
 The audit signature covers executable inputs and dependency/build policy.
 Changes to those inputs, a different runtime, a tracked `dist` path, or an older
 wrapper without an audit retain full-tree keying. This prevents a changed hook

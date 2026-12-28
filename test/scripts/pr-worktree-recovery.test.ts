@@ -22,6 +22,10 @@ import {
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { withNodeRuntimePath } from "../../node-runtime-env.mjs";
+import {
+  type DependencyInputAudit,
+  projectDependencyInputs,
+} from "../../scripts/pr-lib/materialize-dependencies.mjs";
 import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createIndependentPrFixtureEnv } from "./pr-wrapper.test-support.js";
@@ -993,6 +997,21 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     expect(f.git(["status", "--porcelain", "--untracked-files=no"], f.worktree)).toBe("");
   });
 
+  it("resumes after a patch documentation change with a matching audit", async () => {
+    const f = await fixture({ workflowInputs: true });
+    const file = "scripts/pr-lib/dependency-inputs.json";
+    const audit = JSON.parse(f.git(["show", `${f.head}:${file}`])) as DependencyInputAudit;
+    const rows = f.git(["ls-tree", "-r", "-z", f.head]).split("\0").filter(Boolean);
+    const { inputs } = projectDependencyInputs(rows, audit);
+    const auditSha256 = sha(Buffer.from(inputs.join("\0")));
+    const source = advanceWorkflow(f, file, JSON.stringify({ ...audit, auditSha256 }));
+    expectRecoverySuccess(await f.run("plan", "", "", false, false, source));
+    const plan = readFileSync(f.plan);
+    const current = advanceWorkflow(f, "patches/README.md", "Updated patch notes\n");
+    expectRecoverySuccess(await f.run("apply", sha(plan), "", false, false, current));
+    expect(readFileSync(f.plan)).toEqual(plan);
+  });
+
   it.each([
     "scripts/pr-lib/owner.mjs",
     "scripts/dependency-hook.mjs",
@@ -1007,6 +1026,8 @@ fs.fsyncSync=(fd)=>{sync(fd); if(written) throw new Error('fixture workflow inte
     "pnpm-workspace.yaml",
     ".npmrc",
     "patches/native.patch",
+    "patches/custom.diff",
+    "patches/README.md",
     "packages/gateway-protocol/src/native.ts",
     "packages/gateway-protocol/src/new.ts/README.md",
     "git-hooks/presence.txt",
