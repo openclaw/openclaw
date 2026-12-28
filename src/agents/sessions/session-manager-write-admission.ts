@@ -127,13 +127,17 @@ export function withSessionManagerWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
   afterWriteAdmission?: (written: T) => T | Promise<T>,
+  scope: "store" | "transcript" = "store",
 ): Promise<T> {
-  return trackAsyncWork(() => withSessionManagerDatabaseWrite(manager, write, afterWriteAdmission));
+  return trackAsyncWork(() =>
+    withSessionManagerDatabaseWrite(manager, write, scope, afterWriteAdmission),
+  );
 }
 
 async function withSessionManagerDatabaseWrite<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget" | "getSessionId">,
   write: (admission?: SessionManagerWriteAdmission) => T | Promise<T>,
+  scope: "store" | "transcript",
   afterWriteAdmission?: (written: T) => T | Promise<T>,
 ): Promise<T> {
   const assertOwner = captureSessionManagerWriteAssertion(manager);
@@ -194,9 +198,10 @@ async function withSessionManagerDatabaseWrite<T>(
   }
   const options = {
     ...toDatabaseOptions(resolveSqliteReadScope(identity)),
-    admissionScope: identity.sessionKey
-      ? { chatKeys: transcriptWriteKeys(identity.sessionKey, identity.sessionId) }
-      : undefined,
+    admissionScope:
+      scope === "transcript" && identity.sessionKey
+        ? { chatKeys: transcriptWriteKeys(identity.sessionKey, identity.sessionId) }
+        : undefined,
   };
   options.env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
   options.path = resolveOpenClawAgentSqlitePath(options);
