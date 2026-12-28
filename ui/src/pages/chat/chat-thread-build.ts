@@ -92,12 +92,17 @@ import {
   optionalRunIdentity,
   resolveRunInsertionBounds,
   createCompactionRunLookup,
+  transcriptRunId,
 } from "./chat-thread-run-identity.ts";
 import {
   createRecordedToolKeyLookup,
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
-import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import {
+  readHandoffSourceRunId,
+  readProjectedContinuation,
+  safeNormalizeMessage,
+} from "./chat-turn-boundary.ts";
 import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { readNoticeContent } from "./system-notice-kinds.ts";
 
@@ -285,6 +290,11 @@ export function buildChatItems(
         : t("chat.systemNotice.idleCompacted"),
       text: "",
     });
+  let handoffSources: Map<string, string> | undefined;
+  const linkHandoff = (runId: string, sourceRunId: string) => {
+    handoffSources ??= new Map();
+    handoffSources.set(runId, handoffSources.get(sourceRunId) ?? sourceRunId);
+  };
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -295,6 +305,11 @@ export function buildChatItems(
         turnStart = items.length;
       }
     } else {
+      const sourceRunId = readHandoffSourceRunId(msg);
+      const runId = sourceRunId && transcriptRunId(msg);
+      if (runId && sourceRunId) {
+        linkHandoff(runId, sourceRunId);
+      }
       // Every reply of the request records its view, failed attempts included.
       const handoff = readContextHandoffFact(msg);
       // The view records the prompt it replaced; the reply recording it reports the prompt sent.
@@ -512,6 +527,9 @@ export function buildChatItems(
       items.push(inline);
     }
   }
+  if (props.runId && props.liveHandoffSourceRunId) {
+    linkHandoff(props.runId, props.liveHandoffSourceRunId);
+  }
   // The latest turn shows the view its running request was sent until a saved reply records it.
   if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
     addHandoff(
@@ -529,6 +547,7 @@ export function buildChatItems(
       hiddenKeys.size ? hiddenKeys : undefined,
       facts,
       onset,
+      handoffSources,
     );
   if (mode === "history") {
     return group(items);

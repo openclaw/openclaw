@@ -46,10 +46,13 @@ type ReplyState = {
   sender?: MessageGroup["sender"];
   message?: MessageGroup["replyToMessage"];
   turnSource?: MessageGroup["replyTurnSource"];
+  continued?: boolean;
 };
 
 export type ReplyAttributionContext = {
   items?: ChatItem[];
+  handoffSources?: ReadonlyMap<string, string>;
+  liveContinuationRunId?: string;
   people?: readonly string[];
   localPerson?: string;
   facts?: ReplyAttributionFacts;
@@ -194,19 +197,36 @@ export function groupPreparedChatMessages(
   const runPrompts = new Map<string, MessageGroup["messages"][number] | null>();
   const promptCounts = new Map<string, number>();
   const stateBefore = new Map<string, ReplyState>();
+  const resumedRuns = new Map<string, ReplyState>();
   let state: ReplyState = {};
+  const stateFor = (runId?: string) => {
+    const sourceRunId = runId ? (replyContext.handoffSources?.get(runId) ?? runId) : undefined;
+    return sourceRunId && resumedRuns.get(sourceRunId) === state
+      ? { ...state, continued: true }
+      : state;
+  };
   for (const item of context) {
     if (chatItemStartsUserTurn(item) && !(item.kind === "group" && item.role === "user")) {
       state = {};
     }
+    if (item.kind === "notice" && item.continuationRunId) {
+      resumedRuns.set(item.continuationRunId, state);
+    }
     if (item.kind === "stream") {
-      stateBefore.set(item.key, { ...state });
+      if (item.runId && item.runId === replyContext.liveContinuationRunId) {
+        resumedRuns.set(item.runId, state);
+      }
+      stateBefore.set(item.key, stateFor(item.runId));
     }
     if (item.kind !== "group") {
       continue;
     }
+    if (item.runId && item.messages.some((source) => readProjectedContinuation(source.message))) {
+      resumedRuns.set(item.runId, state);
+    }
+    const before = stateFor(item.runId);
     for (const source of item.messages) {
-      stateBefore.set(source.key, { ...state });
+      stateBefore.set(source.key, before);
     }
     if (item.role === "user") {
       for (const source of item.messages) {
@@ -266,13 +286,20 @@ export function groupPreparedChatMessages(
   let previousMessageId: string | undefined;
   let directAnswer: { key: string; runId?: string } | undefined;
   for (const [index, item] of result.entries()) {
-    const { sender, message, turnSource } = states[index]!;
+    const { sender, message, turnSource, continued } = states[index]!;
     if (directAnswer && directAnswer.key !== turnSource?.key) {
       directAnswer = undefined;
     }
     if (item.kind === "group" || item.kind === "stream") {
       item.replyPreviousMessageId = previousMessageId;
+    } else {
+      continue;
     }
+    const steerTarget = persistedSteerTargetRunId(turnSource?.message);
+    const replyRun =
+      item.runId && item.runId !== steerTarget
+        ? (replyContext.handoffSources?.get(item.runId) ?? item.runId)
+        : item.runId;
     if (item.kind === "group") {
       if (item.role === "user" || item.role === "assistant") {
         for (const source of item.messages) {
@@ -296,10 +323,10 @@ export function groupPreparedChatMessages(
         continue;
       }
       const currentRun = item.messages.some((source) => source.replyTarget?.kind === "current")
-        ? item.runId
+        ? replyRun
         : undefined;
-      if (item.runId && (shared || currentRun)) {
-        lastReplyByPromptRun.set(item.runId, item.messages.at(-1)?.message);
+      if (replyRun && (shared || currentRun)) {
+        lastReplyByPromptRun.set(replyRun, item.messages.at(-1)?.message);
       }
       const currentSource = currentRun ? runPrompts.get(currentRun) : undefined;
       if (turnSource) {
@@ -314,14 +341,16 @@ export function groupPreparedChatMessages(
       ) {
         continue;
       }
-    } else if (item.kind !== "stream") {
-      continue;
     }
     if (shared) {
-      const prompt =
-        item.runId && persistedSteerTargetRunId(turnSource?.message) !== item.runId
-          ? runPrompts.get(item.runId)
-          : undefined;
+      const prompt = replyRun && steerTarget !== replyRun ? runPrompts.get(replyRun) : undefined;
+      if (replyRun && !prompt && !continued) {
+        const turnRun = steerTarget ?? userTurnRunId(turnSource?.message);
+        if (turnRun && turnRun !== replyRun) {
+          directAnswer = undefined;
+          continue;
+        }
+      }
       const source = prompt ?? message;
       if (
         item.kind === "group" &&

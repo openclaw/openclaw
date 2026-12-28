@@ -104,6 +104,21 @@ it("hides tool handoff resumes from history, live, and pending chat but keeps pl
   expect(pending(pluginEvent)).toMatchObject({ content: pluginEvent.content });
 });
 
+it("carries only the tool handoff's source run to the reply without a display boundary", () => {
+  const handoff = {
+    ...userTextMessage("Private tool result"),
+    provenance: { kind: "internal_system", sourceTool: "tool_handoff", runId: "ask" },
+  };
+  const reply = {
+    ...assistantTextMessage("Finished", 2),
+    __openclaw: { seq: 2, runId: "followup" },
+  };
+  expectProjection(
+    [handoff, reply],
+    [{ ...reply, __openclaw: { ...reply["__openclaw"], handoffSourceRunId: "ask" } }],
+  );
+});
+
 it("hides attributed child coordination without hiding peer messages or parent answers", () => {
   const child = {
     role: "user",
@@ -228,6 +243,54 @@ it.each([
     );
   },
 );
+
+it.each([
+  ["plugin", true],
+  ["cron_execution", true],
+  ["cron_failure_repair", true],
+  ["cron", true],
+  ["hook", true],
+  ["plugin-command-schedule", true],
+  ["session", true],
+  ["session_state", true],
+  ["plugin", false, "active-run"],
+  [undefined, false],
+  ["tool_handoff", false],
+  ["plugin:reviewer", false],
+] as const)(
+  "hidden %s input starts a turn: %s",
+  (sourceTool, boundary, steerTargetRunId?: string) => {
+    const wake = {
+      ...userTextMessage("Internal input"),
+      ...(steerTargetRunId ? { __openclaw: { steerTargetRunId } } : {}),
+      display: false,
+      provenance: {
+        kind: "internal_system",
+        sourceTool,
+        ...(sourceTool === "plugin" ? { internalPluginId: "reviewer" } : {}),
+      },
+    };
+    const answer = assistantTextMessage("Check finished.", 2);
+    expectProjection(
+      [wake, answer],
+      [boundary ? { ...answer, __openclaw: { seq: 2, turnBoundary: true } } : answer],
+    );
+  },
+);
+
+it("ends the human turn at an injected message before the wake output", () => {
+  const wake = { ...internalMessage("Check queue", "plugin"), display: false };
+  const notice = {
+    ...assistantTextMessage("Independent notice", 2),
+    provider: "openclaw",
+    model: "gateway-injected",
+  };
+  const answer = assistantTextMessage("Queue checked", 3);
+  expectProjection(
+    [wake, notice, answer],
+    [{ ...notice, __openclaw: { seq: 2, turnBoundary: true } }, answer],
+  );
+});
 
 it.each(["no_r", "NO_R", "No_Repl"])("keeps ordinary %s replies visible", (text) => {
   const messages = [

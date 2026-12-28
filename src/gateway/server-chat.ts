@@ -22,6 +22,7 @@ import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agen
 import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
+import type { ChatReplyAttribution } from "../sessions/input-provenance.js";
 import { STALLED_TURN_NOTICE_TEXT } from "../sessions/session-controller.watchdog-error.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
@@ -179,6 +180,7 @@ type ChatDelivery = {
   agentId?: string;
   clientRunId: string;
   sourceRunId: string;
+  replyAttribution?: ChatReplyAttribution;
   seq: number;
   controlUiVisible?: boolean;
   firstAssistantTimingEntry?: ChatRunEntry;
@@ -259,6 +261,7 @@ export function createAgentEventHandler({
           agentId: sessionAgentId,
           clientRunId,
           sourceRunId: evt.runId,
+          replyAttribution: runContext?.replyAttribution,
           seq: evt.seq,
           controlUiVisible: isControlUiVisible,
           readIncognitoRow: evt.stream === "lifecycle" ? getIncognitoRowReader?.(evt) : undefined,
@@ -522,6 +525,7 @@ export function createAgentEventHandler({
                     timestamp,
                     canvasBlocks,
                     idempotencyKey: terminalAssistantTranscriptIdempotencyKey,
+                    replyAttribution: terminalDelivery.replyAttribution,
                   })
                 : undefined;
             if (terminalState !== "error") {
@@ -762,7 +766,12 @@ export function createAgentEventHandler({
       state: "delta" as const,
       ...broadcastDelta,
       message: appendChatCanvasBlocksToMessage(
-        { role: "assistant", content: [{ type: "text", text }], timestamp: now },
+        {
+          role: "assistant",
+          content: [{ type: "text", text }],
+          timestamp: now,
+          ...(delivery.replyAttribution ? { __openclaw: delivery.replyAttribution } : {}),
+        },
         canvasBlocks ?? [],
       ),
     };
@@ -808,6 +817,7 @@ export function createAgentEventHandler({
         agentId,
         clientRunId,
         sourceRunId,
+        replyAttribution: getAgentRunContext(sourceRunId)?.replyAttribution,
         seq,
         ...options,
       }),

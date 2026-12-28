@@ -9,6 +9,7 @@ import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/hea
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
+import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import {
@@ -379,7 +380,7 @@ function hasForwardedMessageProvenance(message: Record<string, unknown>): boolea
 
 export function projectCompletionReportInput(
   message: Record<string, unknown>,
-  boundary: boolean | string,
+  boundary: PendingTurnBoundary,
 ) {
   if (!isCompletionReportInputProvenance(message.provenance)) {
     return message;
@@ -398,9 +399,15 @@ export function projectCompletionReportInput(
 
 export function attachProjectedTurnBoundary(
   message: Record<string, unknown>,
-  boundary: true | string,
+  boundary: Exclude<PendingTurnBoundary, false>,
 ): Record<string, unknown> {
   const metadata = readRecord(message["__openclaw"]);
+  if (typeof boundary === "object") {
+    return {
+      ...message,
+      __openclaw: { ...metadata, handoffSourceRunId: boundary.handoffSourceRunId },
+    };
+  }
   return {
     ...message,
     __openclaw: {

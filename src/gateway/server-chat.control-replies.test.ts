@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.types.js";
 import { emitAgentEvent, resetAgentEventsForTest } from "../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
+import { internalTurnRunProjection } from "../sessions/input-provenance.js";
 import { registerChatRun } from "./server-chat.agent-events.test-helpers.js";
 import { createWorkerChatProjection } from "./worker-environments/live-chat.test-support.js";
 
@@ -47,6 +48,27 @@ it.each([
   await finish({ disposition: "visible", text });
   expect(projection.events.at(-1)).toMatchObject({ state: "final", message: message(text) });
   expect(projection.events[0]).toMatchObject({ state: "delta", message: message(text) });
+});
+
+it.each([
+  ["tool_handoff", { handoffSourceRunId: "ask" }],
+  ["exec", { continuation: { source: "exec" } }],
+  ["restart", { continuation: { source: "restart" } }],
+] as const)("links %s to its source on live and final replies", async (sourceTool, expected) => {
+  setup();
+  registerAgentRunContext(runId, {
+    sessionKey,
+    ...internalTurnRunProjection({
+      kind: "internal_system",
+      sourceTool,
+      runId: "ask",
+    }),
+  });
+  await emit("Finished");
+  await finish({ disposition: "visible", text: "Finished" });
+  const linked = { __openclaw: expected };
+  expect(projection.events[0]).toMatchObject({ state: "delta", message: linked });
+  expect(projection.events.at(-1)).toMatchObject({ state: "final", message: linked });
 });
 
 it("uses the full prepared buffer instead of the bounded terminal snapshot", async () => {

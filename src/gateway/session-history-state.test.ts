@@ -297,6 +297,27 @@ describe("SessionHistorySseState", () => {
     },
   );
 
+  test.each([
+    ["tool_handoff", { handoffSourceRunId: "ask" }],
+    ["exec", { turnBoundary: true, continuation: { source: "exec" } }],
+    ["restart", { turnBoundary: true, continuation: { source: "restart" } }],
+    ["subagent_settle", { continuation: { source: "subagent" } }],
+  ] as const)("keeps %s attribution on the next inline reply", async (sourceTool, expected) => {
+    const state = newState([]);
+    const kind = sourceTool === "subagent_settle" ? "inter_session" : "internal_system";
+    expect(
+      await appendMessage(state, {
+        ...userTextMessage("Private result", 1),
+        provenance: { kind, sourceTool, runId: "ask" },
+      }),
+    ).toBeNull();
+    const reply = await appendAssistantText(state, "Done", 2);
+    expect(reply?.message?.["__openclaw"]).toEqual({ seq: 2, ...expected });
+    expect((await appendAssistantText(state, "Next", 3))?.message?.["__openclaw"]).toEqual({
+      seq: 3,
+    });
+  });
+
   test.each(["system", "user"] as const)(
     "carries a hidden boundary past %s only when no visible user consumes it",
     async (role) => {

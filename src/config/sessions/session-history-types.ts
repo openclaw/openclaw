@@ -125,13 +125,17 @@ export type ChatHistoryPageParams = {
 
 type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-export type PendingTurnBoundary = boolean | ProjectedContinuationSource;
+export type PendingTurnBoundary =
+  | boolean
+  | ProjectedContinuationSource
+  | { handoffSourceRunId: string };
 
 type SessionHistoryTranscriptMeta = {
   idempotencyKey?: string;
   seq?: number;
   turnBoundary?: boolean;
   continuation?: { source: ProjectedContinuationSource };
+  handoffSourceRunId?: string;
   pluginSteering?: { pluginId: string; pluginName?: string; displayText?: string };
 };
 

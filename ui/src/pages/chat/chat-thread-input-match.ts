@@ -26,6 +26,8 @@ export function sameChatItemsStructuralInput(
     previous.archiveNotice?.key === next.archiveNotice?.key &&
     previous.archiveNotice?.label === next.archiveNotice?.label &&
     previous.runId === next.runId &&
+    previous.liveHandoffSourceRunId === next.liveHandoffSourceRunId &&
+    previous.liveContinuation === next.liveContinuation &&
     previous.soleActiveRunId === next.soleActiveRunId &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&

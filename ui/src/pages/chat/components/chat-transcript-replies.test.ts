@@ -5,6 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
+import { createState } from "../chat-gateway.test-support.ts";
+import { handleChatGatewayEvent } from "../chat-gateway.ts";
 import { syncSelectedSessionMessageSubscription } from "../chat-history-subscription.ts";
 import { requestCalls } from "../chat-host.test-support.ts";
 import { createChatPaneResourceProps } from "../chat-pane-resource-presentation.ts";
@@ -420,6 +422,73 @@ const deliveredSend = (automation?: object) => ({
   ...(automation ? { openclawAutomation: automation } : {}),
 });
 
+it("shows a background wake without a reply header while streaming and after persistence", async () => {
+  const messages = [turn("p1", "user", "Earlier", bob), prompt];
+  const props = replyProps(messages, {
+    runId: "wake",
+    stream: "Scheduled check",
+    streamStartedAt: 3,
+  });
+  const { container, start, rerender } = threadView(props);
+  await start();
+  expect(container.textContent).toContain("Scheduled check");
+  expect(container.textContent).not.toContain("Replying to");
+  props.stream = null;
+  props.runId = null;
+  props.messages = [...messages, turn("a4", "assistant", "Check finished", { runId: "wake" })];
+  rerender();
+  await flushDeferredRowPrune();
+  expectEntryText(container, "a4", "Check finished");
+  expect(container.textContent).not.toContain("Replying to");
+});
+
+it("links a tool handoff to the original prompt without a Resumed divider", async () => {
+  const runId = "followup";
+  const messages = [
+    prompt,
+    turn("p3", "user", "Other question", { ...bob, idempotencyKey: "run-b:user" }),
+  ];
+  const historyState = createState({
+    sessionKey: "agent:main:main",
+    chatRunId: runId,
+    chatMessages: messages,
+  });
+  const link = { handoffSourceRunId: "run-a" };
+  handleChatGatewayEvent(historyState, {
+    runId,
+    sessionKey: historyState.sessionKey,
+    state: "delta",
+    seq: 1,
+    message: turn("a4", "assistant", "Finishing", link),
+  });
+  handleChatGatewayEvent(historyState, {
+    runId,
+    sessionKey: historyState.sessionKey,
+    state: "delta",
+    seq: 2,
+    deltaText: " now",
+  });
+  const props = replyProps(messages, {
+    historyState,
+    runId,
+    stream: historyState.chatStream,
+    streamStartedAt: 4,
+  });
+  const { container, start, rerender } = threadView(props);
+  await start();
+  expect(container.textContent).toContain("Finishing");
+  expect.soft(container.querySelector(replyName)?.textContent).toBe("Alice");
+  expect(container.textContent).not.toContain("Resumed");
+  props.stream = null;
+  props.runId = null;
+  props.messages = [...messages, turn("a5", "assistant", "Finished", { runId, ...link })];
+  rerender();
+  await flushDeferredRowPrune();
+  expectEntryText(container, "a5", "Finished");
+  expect(container.querySelector(replyName)?.textContent).toBe("Alice");
+  expect(container.textContent).not.toContain("Resumed");
+});
+
 it("keeps a direct answer unlabeled across a tool result and an unkeyed final section", async () => {
   const { container, start } = threadView(
     replyProps([
@@ -548,6 +617,15 @@ it.each<ReplyContext>([
   ["ambiguous owners", [duplicatePrompt, prompt, unrelated, linkedAnswer], []],
   ["channel mirror", [prompt, unrelated, mirroredAnswer], []],
   ["system turn answers older human", systemReply, ["Alice"]],
+  [
+    "a wake explicitly quotes a human",
+    [
+      prompt,
+      unrelated,
+      turn("a4", "assistant", "Done", { runId: "wake", turnBoundary: true, replyToId: "p2" }),
+    ],
+    ["Alice"],
+  ],
   [
     "send from another conversation",
     [prompt, unrelated, deliveredSend({ kind: "session", sessionKey: "agent:main:other" })],

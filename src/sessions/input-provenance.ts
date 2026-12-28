@@ -70,10 +70,30 @@ export function isInternalPluginEvent(provenance: InputProvenance | undefined): 
   );
 }
 
+export function toolHandoffAttribution(provenance: InputProvenance | undefined) {
+  return provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "tool_handoff" &&
+    provenance.runId
+    ? { handoffSourceRunId: provenance.runId }
+    : undefined;
+}
+
+export type ChatReplyAttribution =
+  | { continuation: { source: "exec" | "restart" } }
+  | { handoffSourceRunId: string };
+
 export function internalTurnRunProjection(
   provenance: InputProvenance | undefined,
   controlUiVisible = true,
 ) {
+  const source = provenance?.sourceTool;
+  const replyAttribution: ChatReplyAttribution | undefined =
+    provenance?.kind === "internal_system" && (source === "exec" || source === "restart")
+      ? { continuation: { source } }
+      : toolHandoffAttribution(provenance);
+  if (replyAttribution) {
+    return { replyAttribution };
+  }
   const plugin = isInternalPluginEvent(provenance);
   return isProgressCardRefreshInputProvenance(provenance) || plugin
     ? {

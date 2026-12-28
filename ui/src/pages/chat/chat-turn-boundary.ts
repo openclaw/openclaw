@@ -1,4 +1,5 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isOpenClawAutomationResultMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
 import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
@@ -106,8 +107,23 @@ export function hasForwardedSource(group: MessageGroup): boolean {
 
 export type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-export function projectedContinuationBoundary(key: string, timestamp: number): ChatItem {
-  return { kind: "notice", key: `resume:${key}`, handoffBoundary: true, text: "", timestamp };
+export function projectedContinuationBoundary(
+  key: string,
+  timestamp: number,
+  continuationRunId?: string,
+): ChatItem {
+  return {
+    kind: "notice",
+    key: `resume:${key}`,
+    handoffBoundary: true,
+    continuationRunId,
+    text: "",
+    timestamp,
+  };
+}
+
+export function readHandoffSourceRunId(message: unknown) {
+  return normalizeOptionalString(asRecord(asRecord(message)?.["__openclaw"])?.handoffSourceRunId);
 }
 
 export function readProjectedContinuation(

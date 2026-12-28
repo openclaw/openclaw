@@ -265,12 +265,12 @@ export class SessionHistorySseState {
       isDeepStrictEqual(projectedPrefix, this.sentHistory.messages)
     ) {
       const addedMessages = projectedMessages.slice(this.sentHistory.messages.length);
-      const attachedPendingBoundary = nextProjection.messages.some(
-        (projected) => asOptionalRecord(projected["__openclaw"])?.turnBoundary === true,
-      );
-      if (attachedPendingBoundary) {
+      const meta = asOptionalRecord(nextProjection.messages[0]?.["__openclaw"]);
+      if (meta?.turnBoundary === true || meta?.continuation || meta?.handoffSourceRunId) {
         const firstAdded = attachOpenClawTranscriptMeta(addedMessages[0], {
-          turnBoundary: true,
+          ...(meta.turnBoundary === true ? { turnBoundary: true } : {}),
+          ...(meta.continuation ? { continuation: meta.continuation } : {}),
+          ...(meta.handoffSourceRunId ? { handoffSourceRunId: meta.handoffSourceRunId } : {}),
         }) as SessionHistoryMessage;
         addedMessages[0] = firstAdded;
         projectedMessages[this.sentHistory.messages.length] = firstAdded;

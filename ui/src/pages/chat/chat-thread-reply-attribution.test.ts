@@ -263,6 +263,219 @@ it.each(["pending", "local"] as const)(
   },
 );
 
+it.each(["stream", "group"] as const)("does not borrow a human prompt for a wake %s", (kind) => {
+  const messages = [
+    namedPrompt("Status?", 1, "alice", "Alice", { idempotencyKey: "human:user" }),
+    assistantMessage("Ready", 2, { __openclaw: { runId: "human" } }),
+  ];
+  const items = buildCachedChatItems(
+    createProps({
+      replyPeople: [profileKey("bob")],
+      messages,
+      ...(kind === "stream"
+        ? { runId: "wake", stream: "Scheduled check", streamStartedAt: 3 }
+        : { messages: [...messages, assistantMessage("Scheduled check", 3, { runId: "wake" })] }),
+    }),
+  );
+  const wake = items.find((item) => item.kind === kind && item.runId === "wake");
+  expect(wake).toBeDefined();
+  expect(wake).not.toHaveProperty("replyToSender");
+  expect(wake).not.toHaveProperty("replyToMessage");
+});
+
+it.each(["exec", "restart", "subagent"])(
+  "keeps the human prompt for a %s continuation",
+  (source) => {
+    const prompt = namedPrompt("Status?", 1, "alice", "Alice", { idempotencyKey: "human:user" });
+    const replies = assistantGroups({
+      replyPeople: [profileKey("bob")],
+      messages: [
+        prompt,
+        assistantMessage("Done", 2, { __openclaw: { runId: "resume", continuation: { source } } }),
+        assistantMessage("Independent update", 3, { runId: "wake" }),
+        namedPrompt("Next?", 4, "bob", "Bob", { idempotencyKey: "next:user" }),
+        assistantMessage("Late update", 5, { runId: "resume" }),
+      ],
+    });
+    expect(
+      replies.map((reply) => [reply.replyToSender?.name, reply.replyToMessage?.message]),
+    ).toEqual([
+      ["Alice", prompt],
+      [undefined, undefined],
+      [undefined, undefined],
+    ]);
+  },
+);
+
+it.each(["exec", "restart"] as const)(
+  "attributes a direct %s stream before persistence",
+  (liveContinuation) => {
+    const prompt = namedPrompt("Status?", 1, "alice", "Alice", { idempotencyKey: "ask:user" });
+    const props = createProps({
+      messages: [prompt, assistantMessage("Checking", 2, { runId: "ask" })],
+      replyPeople: [profileKey("bob")],
+      runId: "resume",
+      stream: "Done",
+      streamStartedAt: 3,
+    });
+    const stream = (input: Props) =>
+      buildCachedChatItems(input).find((item) => item.kind === "stream");
+    expect(stream(props)?.replyToSender).toBeUndefined();
+    expect(stream({ ...props, liveContinuation })).toMatchObject({
+      replyToSender: { name: "Alice" },
+      replyToMessage: { message: prompt },
+    });
+  },
+);
+
+it("follows chained handoffs to the original prompt live and after reload", () => {
+  const prompt = namedPrompt("Check?", 1, "alice", "Alice", { idempotencyKey: "ask:user" });
+  const messages = [
+    prompt,
+    assistantMessage("Checking", 2, { __openclaw: { runId: "h1", handoffSourceRunId: "ask" } }),
+    namedPrompt("Other question", 3, "bob", "Bob", { idempotencyKey: "other:user" }),
+  ];
+  const live = buildCachedChatItems(
+    createProps({
+      messages,
+      runId: "h2",
+      liveHandoffSourceRunId: "h1",
+      stream: "Finishing",
+      streamStartedAt: 4,
+    }),
+  ).find((item) => item.kind === "stream");
+  const final = assistantGroups({
+    messages: [
+      ...messages,
+      assistantMessage("Done", 4, { __openclaw: { runId: "h2", handoffSourceRunId: "h1" } }),
+    ],
+  }).at(-1);
+  expect([live?.replyToMessage?.message, final?.replyToMessage?.message]).toEqual([prompt, prompt]);
+});
+
+it.each(["subagent", "exec", "restart"])(
+  "keeps handoffs after %s within the original turn",
+  (source) => {
+    const prompt = namedPrompt("Check?", 1, "alice", "Alice", { idempotencyKey: "ask:user" });
+    const resumed = assistantMessage("Checking", 2, {
+      __openclaw: {
+        runId: "settle",
+        continuation: { source },
+        turnBoundary: source !== "subagent",
+      },
+    });
+    const other = namedPrompt("Next?", 3, "bob", "Bob", { idempotencyKey: "other:user" });
+    const runId = "followup";
+    const final = assistantMessage("Done", 4, {
+      __openclaw: { runId, handoffSourceRunId: "settle" },
+    });
+    for (const messages of [
+      [prompt, resumed],
+      [prompt, resumed, other],
+    ]) {
+      const props = { messages, replyPeople: [profileKey("bob")] };
+      const live = createProps({
+        ...props,
+        runId,
+        liveHandoffSourceRunId: "settle",
+        stream: "Finishing",
+        streamStartedAt: 4,
+      });
+      const saved = createProps({ ...props, messages: [...messages, final] });
+      for (const input of [live, saved]) {
+        const items = buildCachedChatItems(input);
+        expect(
+          items.filter((item) => item.kind === "notice" && item.handoffBoundary),
+        ).toMatchObject([{ timestamp: 2 }]);
+        const reply = items.findLast((item) => item.kind === "stream" || item.kind === "group");
+        expect(reply).toMatchObject({ kind: input === live ? "stream" : "group", runId });
+        expect
+          .soft([reply?.replyToSender?.name, reply?.replyToMessage?.message])
+          .toEqual(messages.includes(other) ? [undefined, undefined] : ["Alice", prompt]);
+      }
+    }
+  },
+);
+
+it.each([true, false])("keeps a resumed run's reply after activity (tools=%s)", (showToolCalls) => {
+  const prompt = namedPrompt("Status?", 1, "alice", "Alice", { idempotencyKey: "human:user" });
+  const runId = "resume";
+  const messages = [
+    prompt,
+    assistantMessage("Checking", 2, { runId: "human", stopReason: "stop" }),
+    assistantMessage([{ type: "toolCall", id: "check", name: "exec", arguments: {} }], 3, {
+      stopReason: "toolUse",
+      __openclaw: { runId, turnBoundary: true, continuation: { source: "exec" } },
+    }),
+    makeMessage("toolResult", "ok", 4, { runId, toolCallId: "check", toolName: "exec" }),
+  ];
+  const props = { messages, showToolCalls, replyPeople: [profileKey("bob")] };
+  const live = buildCachedChatItems(
+    createProps({ ...props, runId, stream: "Finishing", streamStartedAt: 5 }),
+  ).find((item) => item.kind === "stream");
+  const final = assistantGroups({
+    ...props,
+    messages: [...messages, assistantMessage("Done", 6, { runId, stopReason: "stop" })],
+  }).at(-1);
+  expect(final?.runId).toBe(runId);
+  expect(live?.runId).toBe(runId);
+  for (const reply of [final, live]) {
+    expect.soft(reply?.replyToMessage?.message).toBe(prompt);
+    expect.soft(reply?.replyToSender?.name).toBe("Alice");
+  }
+});
+
+it.each([false, true])(
+  "attributes a live settle after a hidden receipt (tools=%s)",
+  (showToolCalls) => {
+    const prompt = namedPrompt("Review?", 1, "alice", "Alice", { idempotencyKey: "ask:user" });
+    const runId = "settle";
+    const items = buildCachedChatItems(
+      createProps({
+        messages: [
+          prompt,
+          assistantMessage("Checking", 2, { runId: "ask" }),
+          assistantMessage([{ type: "subagent_completion" }], 3, {
+            phase: "commentary",
+            subagentCompletions: showToolCalls
+              ? []
+              : [{ runId: "child", sessionKey: "agent:main:subagent:review" }],
+            __openclaw: { runId, continuation: { source: "subagent" } },
+          }),
+        ],
+        replyPeople: [profileKey("bob")],
+        showToolCalls,
+        runId,
+        stream: "Reviewed",
+        streamStartedAt: 4,
+      }),
+    );
+    expect(items.find((item) => item.kind === "stream")).toMatchObject({
+      runId,
+      replyToSender: { name: "Alice" },
+      replyToMessage: { message: prompt },
+    });
+  },
+);
+
+it("attributes the whole group when only a later row marks the continuation", () => {
+  const messages = [
+    namedPrompt("Review?", 1, "alice", "Alice", { idempotencyKey: "ask:user" }),
+    assistantMessage("First", 2, { runId: "resume" }),
+    assistantMessage("Second", 3, {
+      __openclaw: { runId: "resume", continuation: { source: "subagent" } },
+    }),
+  ];
+  const groups = groupMessages(
+    messages.map((message, index) => ({ kind: "message", key: String(index), message })),
+    { people: [profileKey("bob")] },
+  );
+  expect(groups[1]).toMatchObject({
+    messages: [{ message: messages[1] }, { message: messages[2] }],
+    replyToSender: { name: "Alice" },
+  });
+});
+
 it.each([false, true])("attributes live output before future input (search=%s)", (searchOpen) => {
   const current = namedPrompt("Current prompt", 1000, "bob", "Bob", { id: "pending:current" });
   const future = namedPrompt("Rollout follow-up", 1001, "alice", "Alice", {

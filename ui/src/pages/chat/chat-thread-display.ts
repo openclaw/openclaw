@@ -9,10 +9,13 @@ import { groupMessages } from "./chat-thread-grouping.ts";
 import { timestampAfterVisibleItems } from "./chat-thread-items.ts";
 import { coalesceToolActivityMessages } from "./chat-tool-activity-coalesce.ts";
 import type { TranscriptSearchQuery } from "./chat-transcript-query.ts";
+import type { ProjectedContinuationSource } from "./chat-turn-boundary.ts";
 import type { ChatReasoning } from "./tool-stream-contract.ts";
 
 export type ChatThreadDisplayProps = {
   runId?: string | null;
+  liveHandoffSourceRunId?: string;
+  liveContinuation?: ProjectedContinuationSource;
   soleActiveRunId?: string;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
@@ -33,6 +36,7 @@ export function groupChatDisplayItems(
   hidden?: ReadonlySet<string>,
   facts?: ChatItemsFacts,
   streamOnset?: Extract<ChatItem, { kind: "stream" }>,
+  handoffSources?: ReadonlyMap<string, string>,
 ): Array<ChatItem | MessageGroup> {
   const projectYields = (source: ChatItem[], complete?: ChatItem[]) =>
     projectSessionsYieldItems(source, props.showToolCalls, complete);
@@ -74,7 +78,14 @@ export function groupChatDisplayItems(
   }
   const grouped = groupMessages(
     projected,
-    { items: complete, people: props.replyPeople, localPerson: props.replyLocalPerson, facts },
+    {
+      items: complete,
+      people: props.replyPeople,
+      localPerson: props.replyLocalPerson,
+      facts,
+      handoffSources,
+      liveContinuationRunId: props.liveContinuation ? (props.runId ?? undefined) : undefined,
+    },
     props.showReasoning ? props.reasoning : undefined,
     props.showReasoning,
   );

@@ -285,6 +285,7 @@ export type ChatItem =
       collapsedBody?: true;
       showTimestamp?: true;
       handoffBoundary?: true;
+      continuationRunId?: string;
       activityBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
       pluginNotice?: {

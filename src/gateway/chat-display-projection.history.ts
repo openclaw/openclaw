@@ -7,13 +7,18 @@ import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import {
+  CRON_EXECUTION_SOURCE_TOOL,
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
   stripInterSessionPromptPrefixForDisplay,
+  toolHandoffAttribution,
 } from "../sessions/input-provenance.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
-import { buildRunUserTurnIdempotencyKey } from "../sessions/user-turn-transcript.metadata.js";
+import {
+  buildRunUserTurnIdempotencyKey,
+  isSteeredTurnInput,
+} from "../sessions/user-turn-transcript.metadata.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { extractAssistantPhaseText } from "../shared/chat-message-content.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
@@ -344,26 +349,40 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   };
 }
 
-function isHeartbeatHistoryTurnBoundaryMessage(message: unknown): boolean {
-  const record = readRecord(message);
-  if (!record || isForwardedUserMessage(record)) {
-    return false;
-  }
-  const roleContent = asRoleContentMessage(record);
-  return roleContent?.role === "user" && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT);
-}
+const INDEPENDENT_WAKE_SOURCES = new Set([
+  "plugin",
+  CRON_EXECUTION_SOURCE_TOOL,
+  "cron_failure_repair",
+  "cron",
+  "hook",
+  "plugin-command-schedule",
+  "session",
+  "session_state",
+]);
 
 export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBoundary {
-  if (isHeartbeatHistoryTurnBoundaryMessage(message)) {
-    return true;
-  }
   const record = readRecord(message);
-  if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
+  const roleContent = record && asRoleContentMessage(record);
+  if (!record || roleContent?.role !== "user" || isForwardedUserMessage(record)) {
     return false;
   }
-  const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
-  if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
-    return sourceTool;
+  if (isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT)) {
+    return true;
+  }
+  const provenance = normalizeInputProvenance(record.provenance);
+  const { kind, sourceTool } = provenance ?? {};
+  if (kind === "internal_system" && sourceTool) {
+    if (sourceTool === "exec" || sourceTool === "restart") {
+      return sourceTool;
+    }
+    if (sourceTool === "tool_handoff") {
+      return toolHandoffAttribution(provenance) ?? false;
+    }
+    return (
+      INDEPENDENT_WAKE_SOURCES.has(sourceTool) &&
+      !isSteeredTurnInput(record) &&
+      isHiddenChatMessage(record, roleContent, false)
+    );
   }
   return kind === "inter_session" && sourceTool === "subagent_settle" ? "subagent" : false;
 }

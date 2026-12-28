@@ -9,6 +9,7 @@ import {
 import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-protocol.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
+import type { ChatReplyAttribution } from "../sessions/input-provenance.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import {
@@ -124,14 +125,19 @@ export function chatWireProjection(params: {
     delta: projectChatWireDelta,
     version: params.canvasBlocks,
     snapshot: params.replace,
-    snapshotBytes: (_payload, deltaBytes) =>
+    snapshotBytes: (payload, deltaBytes) =>
       deltaBytes +
       Buffer.byteLength(',"message":') +
       params.text.length * 6 +
       Buffer.byteLength(
         JSON.stringify(
           appendChatCanvasBlocksToMessage(
-            { role: "assistant", content: [{ type: "text", text: "" }], timestamp: params.now },
+            {
+              role: "assistant",
+              content: [{ type: "text", text: "" }],
+              timestamp: params.now,
+              __openclaw: readRecord(chatDeliveryDelta(payload).message)?.["__openclaw"],
+            },
             params.canvasBlocks ?? [],
           ),
         ),
@@ -146,8 +152,10 @@ export function projectChatTerminalMessage(params: {
   timestamp: number;
   canvasBlocks: ChatCanvasBlock[];
   idempotencyKey?: string;
+  replyAttribution?: ChatReplyAttribution;
 }) {
-  const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
+  const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey, replyAttribution } =
+    params;
   const content = (value: string) =>
     appendChatCanvasBlocks(value ? [{ type: "text" as const, text: value }] : [], canvasBlocks);
   return {
@@ -157,7 +165,11 @@ export function projectChatTerminalMessage(params: {
     ...(displayText === undefined
       ? {}
       : { [ASSISTANT_DISPLAY_CONTENT_FIELD]: content(displayText) }),
-    ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+    ...(idempotencyKey || replyAttribution
+      ? {
+          __openclaw: { runId, ...(idempotencyKey ? { idempotencyKey } : {}), ...replyAttribution },
+        }
+      : {}),
   };
 }
 
