@@ -12,7 +12,6 @@ import { resolveDiscordAccountConfig } from "./accounts.js";
 import {
   findDiscordChannelPolicyKey,
   findDiscordGuildPolicyKey,
-  getDiscordChannelName,
   getDiscordChannelPolicyBinding,
 } from "./channel-policy-state.js";
 
@@ -88,11 +87,7 @@ function resolveDiscordPolicyScope(params: ChannelGroupContext): {
   // A thread's own entry wins, then its parent channel's, then an unresolved name key.
   let channelKey = findIdKey(params.groupId) ?? findIdKey(params.groupParentId);
   if (channelKey === undefined) {
-    const channelName =
-      params.groupChannel === null
-        ? getDiscordChannelName(params.groupParentId ?? params.groupId)
-        : params.groupChannel;
-    const nameKey = resolveDiscordChannelNameKey(channels, channelName);
+    const nameKey = resolveDiscordChannelNameKey(channels, params.groupChannel);
     channelKey =
       nameKey !== undefined &&
       getDiscordChannelPolicyBinding(params.accountId, guildKey, nameKey) === undefined

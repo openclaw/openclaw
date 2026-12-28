@@ -466,7 +466,9 @@ export async function captureSessionEventTargetForHost(
                 senderName: requester.senderName ?? requester.senderNamesAtStart?.senderName,
                 senderUsername:
                   requester.senderUsername ?? requester.senderNamesAtStart?.senderUsername,
-                groupChannel: requester.groupChannel ?? requester.senderNamesAtStart?.groupChannel,
+                groupChannel: requester.groupParentId
+                  ? undefined
+                  : (requester.groupChannel ?? requester.senderNamesAtStart?.groupChannel),
               }),
               groupSpace: requester.groupSpace ?? undefined,
               groupParentId: requester.groupParentId ?? undefined,

@@ -148,6 +148,11 @@ export type ChannelSecretsAdapter = {
 export type ChannelGroupAdapter = {
   resolveRequireMention?: (params: ChannelGroupContext) => boolean | undefined;
   resolveToolPolicy?: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
+  /** @internal */
+  resolveCurrentChannelName?: (params: {
+    conversationId: string;
+    parentConversationId?: string;
+  }) => string | undefined;
 };
 export type ChannelStatusAdapter<ResolvedAccount, Probe = unknown, Audit = unknown> = {
   defaultRuntime?: ChannelAccountSnapshot;

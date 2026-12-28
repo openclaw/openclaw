@@ -41,6 +41,7 @@ import { resolveDiscordAdoptedReplyThread } from "./active-turn-thread-route.js"
 import { getDiscordApprovalCapability } from "./approval-native.js";
 import { resolveRequiredDiscordChannelPermissions } from "./audit-core.js";
 import { discordMessageActions } from "./channel-actions.js";
+import { getDiscordChannelName } from "./channel-policy-state.js";
 import {
   resolveDiscordAttachedOutboundTarget,
   resolveDiscordCommandConversation,
@@ -179,6 +180,8 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       groups: {
         resolveRequireMention: resolveDiscordGroupRequireMention,
         resolveToolPolicy: resolveDiscordGroupToolPolicy,
+        resolveCurrentChannelName: ({ conversationId, parentConversationId }) =>
+          getDiscordChannelName(parentConversationId ?? conversationId),
       },
       mentions: {
         stripPatterns: () => ["<@!?\\d+>"],

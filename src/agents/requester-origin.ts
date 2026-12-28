@@ -27,7 +27,6 @@ export type RequesterOrigin = Readonly<{
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
-  /** Names from when the turn's work started. They only narrow tool policy, never widen it. */
   senderNamesAtStart?: SenderNamesAtStart;
 }>;
 

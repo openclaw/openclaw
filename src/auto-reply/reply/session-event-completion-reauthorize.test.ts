@@ -92,6 +92,9 @@ const channelRevocations = {
   "DM name": direct({ toolsBySender: { "name:Alice": denyExec } }),
   guild: { discord: { guilds: { [GUILD]: { tools: denyExec } } } },
   "guild channel": { discord: { guilds: { [GUILD]: { channels: { ops: { tools: denyExec } } } } } },
+  "channel named like the thread": {
+    discord: { guilds: { [GUILD]: { channels: { build: { tools: denyExec } } } } },
+  },
   "parent channel": {
     discord: { guilds: { [GUILD]: { channels: { [CHANNEL]: { tools: denyExec } } } } },
   },
@@ -275,6 +278,13 @@ const rows: Array<{
     outcome: "gated",
   },
   { label: "Discord thread", requester: OWNER, on: "thread", outcome: "ran" },
+  {
+    label: "thread titled like another channel's entry",
+    requester: OWNER,
+    on: "thread",
+    revoke: "channel named like the thread",
+    outcome: "ran",
+  },
   {
     label: "thread's parent channel revoked before admission",
     requester: OWNER,

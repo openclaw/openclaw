@@ -32,7 +32,10 @@ const DEFAULT_MAX_ENTRIES = 5_000;
 
 const DEFAULT_SWEEP_INTERVAL_MS = 30_000;
 
-const CHANNEL_UPDATE_EVENT: string = GatewayDispatchEvents.ChannelUpdate;
+const CHANNEL_NAME_EVENTS = new Set<string>([
+  GatewayDispatchEvents.ChannelCreate,
+  GatewayDispatchEvents.ChannelUpdate,
+]);
 const GUILD_CREATE_EVENT: string = GatewayDispatchEvents.GuildCreate;
 
 const CACHE_KIND_BY_EVENT = new Map<string, "channel" | "guild" | "guild-emojis" | "member">([
@@ -322,7 +325,7 @@ export class Client {
     const named =
       type === GUILD_CREATE_EVENT
         ? asRecord(data).channels
-        : type === CHANNEL_UPDATE_EVENT
+        : CHANNEL_NAME_EVENTS.has(type)
           ? [data]
           : undefined;
     for (const channel of Array.isArray(named) ? named.map(asRecord) : []) {

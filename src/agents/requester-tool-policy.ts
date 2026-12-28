@@ -24,7 +24,10 @@ import {
   type DelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
 import { NO_REQUESTER_SENDER, type RequesterOrigin } from "./requester-origin.js";
-import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
+import {
+  IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW,
+  pickSandboxToolPolicy,
+} from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
 import {
@@ -50,6 +53,7 @@ import {
   attachToolExecutionAllowlist,
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
+  type ToolPolicyLike,
 } from "./tool-policy.js";
 
 export const MAX_DELEGATION_LINEAGE_DEPTH = 32;
@@ -371,12 +375,38 @@ function narrowByNamesAtStart(
   if (!origin?.senderNamesAtStart) {
     return resolve(params);
   }
-  const current = resolve({ ...params, requesterOrigin: { ...origin, groupChannel: null } });
-  const atStart = resolve({
-    ...params,
-    requesterOrigin: { ...origin, ...origin.senderNamesAtStart },
-  });
-  return isDeepStrictEqual(current, atStart) ? current : intersectToolPolicies(current, atStart);
+  const { groupChannel: channelAtStart, ...senderNames } = origin.senderNamesAtStart;
+  const channel = normalizeMessageChannel(origin.messageProvider);
+  const currentChannel =
+    channel && origin.conversationId
+      ? getLoadedChannelPlugin(channel)?.groups?.resolveCurrentChannelName?.({
+          conversationId: origin.conversationId,
+          parentConversationId: origin.groupParentId ?? undefined,
+        })
+      : undefined;
+  const policies: Array<ToolPolicyLike | undefined> = [];
+  for (const groupChannel of new Set([currentChannel, channelAtStart])) {
+    for (const names of [{}, senderNames]) {
+      const policy: ToolPolicyLike | undefined = resolve({
+        ...params,
+        requesterOrigin: { ...origin, ...names, groupChannel },
+      });
+      const isKnown = policies.some(
+        (known) =>
+          isDeepStrictEqual(known, policy) &&
+          known?.[IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW] ===
+            policy?.[IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW],
+      );
+      if (!isKnown) {
+        policies.push(policy);
+      }
+    }
+  }
+  const narrowed = policies.reduce((left, right) => intersectToolPolicies(left, right));
+  if (narrowed && policies.some((policy) => policy?.[IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW])) {
+    Object.defineProperty(narrowed, IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW, { value: true });
+  }
+  return narrowed;
 }
 
 function resolveCurrentSenderToolPolicy(

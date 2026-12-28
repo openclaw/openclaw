@@ -151,7 +151,6 @@ export type ChannelGroupContext = {
   groupId?: string | null;
   /** Conversation the thread in `groupId` belongs to, when the channel reported one. */
   groupParentId?: string | null;
-  /** The name the turn reported, or null to use the channel's current name if it is known. */
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;

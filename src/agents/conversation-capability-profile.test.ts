@@ -500,12 +500,13 @@ describe("requester conversation policy admission", () => {
     expect(origin).not.toHaveProperty("senderIsOwner");
   });
 
-  it("only narrows tools by the names a turn's work started with", () => {
+  it("allows only what every pairing of old and new names allows", () => {
     const plugin = {
       ...createChannelTestPluginBase({ id: "discord" }),
       groups: {
-        resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) => ({
-          deny: [groupChannel === null ? "write" : "read"],
+        resolveCurrentChannelName: () => "ops",
+        resolveToolPolicy: ({ groupChannel, senderUsername }: ChannelGroupContext) => ({
+          deny: [`${groupChannel}/${senderUsername ?? "id only"}`],
         }),
       },
     };
@@ -525,14 +526,40 @@ describe("requester conversation policy admission", () => {
           sessionKey: "agent:main:discord:channel:room",
           messageProvider: "discord",
           chatType: "channel",
+          conversationId: "room",
           senderId: "carol",
-          senderNamesAtStart: { ...names, groupChannel: "#general" },
+          senderNamesAtStart: { ...names, groupChannel: "general" },
         },
       }).policy;
 
     const allowedByName = resolve({ senderUsername: "carol" });
     expect(allowedByName.senderPolicy).toEqual({ deny: ["exec"] });
-    expect(allowedByName.groupPolicy).toEqual({ deny: ["write", "read"] });
+    expect(allowedByName.groupPolicy).toEqual({
+      deny: ["ops/id only", "ops/carol", "general/id only", "general/carol"],
+    });
     expect(resolve({ senderName: "Mallory" }).senderPolicy).toEqual({ deny: ["exec", "message"] });
+  });
+
+  it("doesn't opt in to every plugin when names narrow a policy", () => {
+    const { policy } = resolveProfile({
+      config: {
+        tools: {
+          toolsBySender: {
+            "*": { alsoAllow: ["knowledge"] },
+            "name:Mallory": { deny: ["exec"] },
+          },
+        },
+      },
+      requesterOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        chatType: "direct",
+        senderId: "2222",
+        senderNamesAtStart: { senderName: "Mallory" },
+      },
+    });
+    expect(policy.senderPolicy?.deny).toEqual(["exec"]);
+    expect(policy.explicitToolAllowlist).toContain("knowledge");
+    expect(policy.explicitToolAllowlist).not.toContain("*");
   });
 });
