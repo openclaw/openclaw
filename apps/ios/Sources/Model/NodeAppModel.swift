@@ -1400,6 +1400,11 @@ final class NodeAppModel {
            self.operatorConnected, let liveProfile = self.sidebarProfileID, liveProfile == owner.profileID,
            self.admittedRosterBinding == currentBinding
         {
+            if let focus = self.bareRowFocus[gatewayKey],
+               focus.profileID == liveProfile, focus.binding == owner.credentialBinding
+            {
+                self.bareRowFocus[gatewayKey]?.binding = currentBinding
+            }
             do {
                 try clientDatabases.saveSessionRoutingState(
                     gatewayID: gatewayID,
@@ -1408,14 +1413,9 @@ final class NodeAppModel {
                         profileID: liveProfile,
                         credentialBinding: currentBinding,
                         homeAgentID: nil))
-                if let focus = self.bareRowFocus[gatewayKey],
-                   focus.profileID == liveProfile, focus.binding == owner.credentialBinding
-                {
-                    self.bareRowFocus[gatewayKey]?.binding = currentBinding
-                }
                 self.discardAgentRoster(preservingRoute: true)
             } catch {
-                self.retireSelectableAgentRoster(gatewayID: gatewayID)
+                self.blockUnsavedRoster(gatewayID: gatewayID)
             }
             return
         }
@@ -2839,6 +2839,7 @@ final class NodeAppModel {
            !agents.contains(where: { $0.id == selected && $0.isSelectableAgent })
         {
             let focusedAgent = self.focusedChatSessionKey.flatMap { OpenClawChatSessionKey.agentID(from: $0) }
+                ?? self.focusedRowAgentID
             let stillAllowed = agents.contains { $0.isSelectableAgent && $0.id == focusedAgent }
             self.setSelectedAgentId(nil, preservingFocusedChatSession: keepDraft || stillAllowed)
         }
@@ -2868,7 +2869,7 @@ final class NodeAppModel {
                 return false
             }
             guard let agents = self.newChatAgents else {
-                return self.operatorConnected && self.reconnectRoster != nil
+                return self.pendingReconnectChoices != nil
             }
             let home = Self.homeAgentID(ids: agents.map(\.id), selected: selected, defaultID: identity.defaultAgentID)
             let roster = OpenClawSelectableAgentRoster.connectionLocal(
@@ -4445,10 +4446,14 @@ extension NodeAppModel {
         }
     }
 
+    private var pendingReconnectChoices: [AgentSummary]? {
+        self.operatorConnected && self.gatewayAgentRoster == nil ? self.reconnectRoster : nil
+    }
+
     var sidebarAgentChoices: [AgentSummary]? {
         if self.failedToSaveAgentRoster { return [] }
-        if case .existingHome = self.offlineAgentAccess, !self.operatorConnected {
-            return self.newChatAgents ?? []
+        if case .existingHome = self.offlineAgentAccess {
+            return self.newChatAgents ?? self.pendingReconnectChoices ?? []
         }
         return self.lastKnownSelectableAgents
     }
@@ -4721,10 +4726,15 @@ extension NodeAppModel {
         return self.bareChatAgentID?.lowercased()
     }
 
+    private var focusedRowAgentID: String? {
+        guard let focus = self.explicitChatFocus, focus.ownerID == self.chatViewModelOwnerID,
+              !self.isHomeChat else { return nil }
+        return focus.rowAgentID
+    }
+
     private var bareChatAgentID: String? {
         if self.focusedChatSessionKey != nil {
-            if let focus = self.explicitChatFocus, focus.ownerID == self.chatViewModelOwnerID,
-               let agentID = focus.rowAgentID, !self.isHomeChat { return agentID }
+            if let agentID = self.focusedRowAgentID { return agentID }
             let selected = Self.trimmedOrNil(self.selectedAgentId)
             let fallback = Self.trimmedOrNil(self.gatewayDefaultAgentId)
             guard let agents = self.selectableGatewayAgents

@@ -843,7 +843,7 @@ struct ChatSessionRoutingRestoreTests {
         }
         checkChat(loaded: false)
         let gate = RoutingRestoreGate()
-        try await fixture.connectRoster(model: cold, gate: gate, failFirstList: true)
+        try await fixture.connectRoster(model: cold, gate: gate, failOnList: 1)
         cold.prepareForGatewayConnect(stableID: gatewayID, preservingFocusedChatSession: true)
         checkChat(loaded: false)
         cold.apply(.connected(.init(profileID: profiles.live ? "owner" : nil)), to: .operator, route: nil)
@@ -877,6 +877,45 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!cold.allowsChatSubmission(in: chat))
         #expect(!cold.canStartNewChat)
         #expect(try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID).roster == .retired)
+    }
+
+    @Test @MainActor func `connection local picker waits for a same socket refresh and retry`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        defer { fixture.closeConnectionLocalRoster() }
+        let app = fixture.model
+        let gate = RoutingRestoreGate()
+        try await fixture.connectRoster(includeDefault: true, gate: gate, failOnList: 2)
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.sidebarAgentChoices?.map(\.id) == ["alpha", "bravo"])
+        app.chatPresentation.sync(appModel: app)
+        let chat = try #require(app.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+        try #require(app.chatRetryAuthorization(in: chat) != nil)
+        func checkBlocked() {
+            #expect(app.sidebarAgentChoices?.isEmpty == true)
+            app.setSelectedAgentId("bravo")
+            #expect(app.selectedAgentId == nil)
+            #expect(app.chatDeliveryAgentId == "alpha")
+            #expect(!app.canStartNewChat)
+            #expect(!app.allowsChatSubmission(in: chat))
+            #expect(app.chatRetryAuthorization(in: chat) == nil)
+        }
+        let refresh = Task { await app.refreshSidebarAgentRoster() }
+        await gate.waitUntilRead()
+        checkBlocked()
+        gate.release()
+        await refresh.value
+        #expect(app.showsGatewayAgentRosterRetry)
+        checkBlocked()
+        await app.retryGatewayAgentRoster()
+        #expect(app.sidebarAgentChoices?.map(\.id) == ["alpha", "bravo"])
+        app.setSelectedAgentId("bravo")
+        #expect(app.chatDeliveryAgentId == "bravo")
+        #expect(app.canStartNewChat)
+        #expect(try fixture.databases.loadSessionRoutingState(gatewayID: fixture.gatewayID).roster ==
+            .connectionLocal(profileID: "owner", credentialBinding: nil, homeAgentID: "bravo"))
+        await app.operatorSession.disconnect()
     }
 
     @Test(arguments: [true, false], [true, false])
@@ -1351,7 +1390,7 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.canStartNewChat)
         let gate = RoutingRestoreGate()
         try await fixture.connectRoster(
-            model: app, recoveredProfile: recovered, includeDefault: true, gate: gate, failFirstList: true)
+            model: app, recoveredProfile: recovered, includeDefault: true, gate: gate, failOnList: 1)
         app.prepareForGatewayConnect(stableID: gatewayID, preservingFocusedChatSession: true)
         app.apply(.connected(.init()), to: .operator, route: nil)
         let refresh = Task { await app.refreshGatewayOverviewIfConnected() }
@@ -1540,8 +1579,8 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.canStartNewChat)
     }
 
-    @Test(arguments: ["draft", "agent:bravo:chat", "bare"])
-    @MainActor func `rejected roster save keeps chat`(focus: String) async throws {
+    @Test(arguments: ["draft", "agent:bravo:chat", "bare"], [false, true])
+    @MainActor func `rejected roster save keeps chat`(focus: String, renewal: Bool) async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         defer {
@@ -1549,7 +1588,8 @@ struct ChatSessionRoutingRestoreTests {
             app.focusChatSession(nil)
             fixture.closeConnectionLocalRoster()
         }
-        let info = fixture.connectionLocalPairing(tokenless: true)
+        let info = GatewaySessionInfo(profileID: "owner")
+        if renewal { _ = fixture.connectionLocalPairing(tokenless: false) }
         try await fixture.connectRoster(includeDefault: focus != "bare")
         app.apply(.connected(info), to: .operator, route: nil)
         await app.refreshGatewayOverviewIfConnected()
@@ -1572,10 +1612,14 @@ struct ChatSessionRoutingRestoreTests {
         chat.attachments = [.init(
             url: nil, data: Data([1, 2]), fileName: "Note.txt", mimeType: "text/plain", preview: nil)]
         let store = try #require(app.makeChatOfflineStore())
+        let column = renewal ? "selectable_agent_roster_json" : "scope"
+        let ignore = renewal && focus == "bare"
+        let rejection = ignore ? "IGNORE" : "ABORT, 'route unavailable'"
+        let condition = renewal && !ignore ? "WHEN NEW.selectable_agent_roster_json NOT LIKE '%retired%'" : ""
         try await store.databases.stateQueue.write { db in
             try db.execute(sql: """
-            CREATE TEMP TRIGGER reject_refresh BEFORE UPDATE OF scope ON gateway_routing_identity
-            BEGIN SELECT RAISE(ABORT, 'route unavailable'); END
+            CREATE TEMP TRIGGER reject_refresh BEFORE UPDATE OF \(column) ON gateway_routing_identity
+            \(condition) BEGIN SELECT RAISE(\(rejection)); END
             """)
         }
         func checkFocus(blocked: Bool) {
@@ -1592,7 +1636,22 @@ struct ChatSessionRoutingRestoreTests {
             #expect((app.chatRetryAuthorization(in: chat) == nil) == blocked)
         }
         checkFocus(blocked: false)
-        await app.refreshSidebarAgentRoster()
+        if renewal {
+            let previous = try #require(app.sidebarCredentialBinding)
+            app.apply(.dropped, to: .operator, route: nil)
+            _ = fixture.connectionLocalPairing(tokenless: false)
+            try #require(app.sidebarCredentialBinding != previous)
+            app.apply(.connected(info), to: .operator, route: nil)
+            #expect(GatewaySettingsStore.needsRosterRetirement(stableID: fixture.gatewayID) == ignore)
+            if !ignore {
+                #expect(try fixture.databases.loadSessionRoutingState(gatewayID: fixture.gatewayID).roster == .retired)
+            }
+            #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: fixture.gatewayID) == key)
+            #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: fixture.gatewayID) == selected)
+        } else {
+            await app.refreshSidebarAgentRoster()
+        }
+        #expect(app.lastKnownSelectableAgents == nil)
         #expect(app.showsGatewayAgentRosterRetry)
         #expect(app.agentRosterSaveError == "Couldn’t save the agent list. Sending is paused.")
         #expect(app.sidebarAgentChoices?.isEmpty == true)
@@ -1611,6 +1670,7 @@ struct ChatSessionRoutingRestoreTests {
         await app.retryGatewayAgentRoster()
         #expect(!app.showsGatewayAgentRosterRetry)
         #expect(app.agentRosterSaveError == nil)
+        #expect(!GatewaySettingsStore.needsRosterRetirement(stableID: fixture.gatewayID))
         checkFocus(blocked: false)
         app.apply(.dropped, to: .operator, route: nil)
         await app.operatorSession.disconnect()
@@ -1619,6 +1679,16 @@ struct ChatSessionRoutingRestoreTests {
         #expect(commands.map(\.agentID) == ["bravo"])
         #expect(commands.map(\.status) == [.queued])
         #expect(commands.first?.sessionKey == key)
+        if renewal, focus == "bare" {
+            let other = fixture.gatewayID + "-other"
+            _ = try await fixture.seed("other-main", gatewayID: other)
+            app.prepareForGatewayConnect(stableID: other)
+            await app.restoreChatSessionRoutingIdentityIfNeeded()
+            app.prepareForGatewayConnect(stableID: fixture.gatewayID)
+            await app.restoreChatSessionRoutingIdentityIfNeeded()
+            #expect(app.chatSessionKey == key)
+            #expect(app.chatDeliveryAgentId == "bravo")
+        }
     }
 
     @Test(arguments: [false, true])
@@ -1884,14 +1954,36 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!fixture.model.canStartNewChat)
     }
 
-    @Test @MainActor func `removing a preference keeps a different allowed conversation open`() {
+    @Test(arguments: ["agent:agent-c:saved", "saved"])
+    @MainActor func `removing a preference keeps a different allowed conversation open`(key: String) async throws {
         let app = NodeAppModel()
-        defer { app.voiceWake.stop() }
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.voiceWake.stop()
+        }
+        let charlie = AgentSummary(id: "agent-c", name: "Charlie")
+        app.applyGatewayAgentRoster([AgentSummary(id: "agent-b", name: "Bravo"), charlie])
         app.setSelectedAgentId("agent-b")
         app.focusChatSession("agent:agent-c:saved")
-        app.applyGatewayAgentRoster([AgentSummary(id: "agent-c", name: "Charlie")])
+        if key == "saved" {
+            app.openChat(sessionKey: key, preview: .init(key: key, agentId: "agent-c"))
+        }
+        app.chatPresentation.sync(appModel: app)
+        let chat = try #require(app.chatPresentation.viewModel)
+        await chat.bootstrapTask?.value
+        await chat.composerDraftSync.load?.value
+        try #require(app.chatDeliveryAgentId == "agent-c")
+        chat.input = "Unsent reply"
+        app.applyGatewayAgentRoster([charlie])
+        app.chatPresentation.sync(appModel: app)
         #expect(app.selectedAgentId == nil)
-        #expect(app.chatSessionKey == "agent:agent-c:saved")
+        #expect(app.chatSessionKey == key)
+        #expect(app.chatDeliveryAgentId == "agent-c")
+        #expect(app.chatPresentation.viewModel === chat)
+        #expect(chat.sessionKey == key)
+        #expect(chat.currentSessionTarget == OpenClawChatSessionTarget(
+            sessionKey: key, agentID: key == "saved" ? "agent-c" : nil))
+        #expect(chat.input == "Unsent reply")
     }
 
     @Test @MainActor func `removing the chosen agent keeps a refused first send reachable`() async throws {
@@ -2291,11 +2383,11 @@ private final class RoutingRestoreFixture {
         includeDefault: Bool = false,
         gate: RoutingRestoreGate? = nil,
         failList: Bool = false,
-        failFirstList: Bool = false,
+        failOnList: Int? = nil,
         allowed: @escaping @Sendable () -> String? = { "bravo" }) async throws
     {
         self.seededGatewayIDs.insert(self.gatewayID)
-        let firstFailure = Mutex(failFirstList)
+        let requests = Mutex(0)
         let scopes = ["operator.sessions.read", "operator.sessions.write"]
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
@@ -2306,12 +2398,12 @@ private final class RoutingRestoreFixture {
                 response["payload"] = ["profile": ["id": recoveredProfile]]
             }
             if method == "agents.list" {
-                await gate?.didLoad()
-                let shouldFail = firstFailure.withLock { pending in
-                    defer { pending = false }
-                    return pending || failList
+                let attempt = requests.withLock { count in
+                    count += 1
+                    return count
                 }
-                if shouldFail {
+                if failOnList == nil || attempt == failOnList { await gate?.didLoad() }
+                if failList || attempt == failOnList {
                     let failure: [String: Any] = [
                         "type": "res", "id": id, "ok": false,
                         "error": ["code": "UNAVAILABLE", "message": "Fixture roster unavailable"],
