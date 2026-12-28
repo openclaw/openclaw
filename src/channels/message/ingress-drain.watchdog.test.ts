@@ -24,6 +24,7 @@ import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.
 import {
   bindIngressLifecycleToReplyOptions,
   createChannelIngressDrain,
+  createChannelIngressDrainOwner,
   DEFAULT_INGRESS_ADOPTION_STALL_MS,
   isIngressAdoptionLostError,
 } from "./ingress-drain.js";
@@ -401,6 +402,8 @@ describe("channel ingress drain watchdog", () => {
             ["first", 0, undefined],
             ["second", 0, undefined],
           ]);
+          expect(() => peer.lifecycle.assertDispatchable?.()).toThrow("ingress dispatch stopped");
+          await expect(peer.lifecycle.onAdopted()).rejects.toThrow("ingress dispatch stopped");
         } finally {
           writes.mockRestore();
           peer.drain.dispose();
@@ -472,6 +475,111 @@ describe("channel ingress drain watchdog", () => {
           expect(pending[0]?.lastError).toBe(lastError);
         } finally {
           owner.drain.dispose();
+        }
+      });
+    },
+  );
+
+  it("fences a same-turn adoption once cancellation reserves the claim", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("cancelled", { text: "input" });
+      const owner = await deferNext(queue);
+      try {
+        const cancel = expectDefined(owner.lifecycle.onCancelled, "cancel callback");
+        const [released, late] = await Promise.allSettled([cancel(), owner.lifecycle.onAdopted()]);
+        expect(released.status).toBe("fulfilled");
+        expect(late.status).toBe("rejected");
+        expect(() => owner.lifecycle.assertDispatchable?.()).toThrow("ingress dispatch stopped");
+        expect(await queue.listPending()).toMatchObject([{ id: "cancelled", attempts: 0 }]);
+      } finally {
+        owner.drain.dispose();
+      }
+    });
+  });
+
+  it("preserves a completion reserved before cancellation", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("adopted", { text: "input" });
+      const owner = await deferNext(queue);
+      try {
+        const cancel = expectDefined(owner.lifecycle.onCancelled, "cancel callback");
+        await Promise.all([owner.lifecycle.onAdopted(), cancel()]);
+        await owner.lifecycle.onAdopted();
+        expect((await queue.enqueue("adopted", { text: "duplicate" })).kind).toBe("completed");
+        expect(await queue.listPending()).toEqual([]);
+      } finally {
+        owner.drain.dispose();
+      }
+    });
+  });
+
+  it.each(["backoff", "write"] as const)(
+    "charges the peer only for a real failed write when shutdown races the first %s",
+    async (phase) => {
+      await withTempState(async (stateDir) => {
+        const queue = createTestIngressQueue(stateDir);
+        const stop = new AbortController();
+        const reason = new Error("first completion failed");
+        const sources: ChannelIngressDispatchLifecycle[] = [];
+        const messages: string[] = [];
+        for (const id of ["first", "peer"]) {
+          await queue.enqueue(id, { text: id }, { laneKey: id });
+        }
+        const write = vi.spyOn(queue, "complete").mockImplementation(async () => {
+          if (phase === "write") {
+            stop.abort(reason);
+          }
+          throw reason;
+        });
+        const drain = createChannelIngressDrainOwner<Payload>(
+          {
+            queue,
+            orderBy: "id",
+            abortSignal: stop.signal,
+            joinAdoptionWrites: true,
+            onLog: (message) => messages.push(message),
+            dispatchClaimedEvent: (_claim, lifecycle) => {
+              sources.push(lifecycle);
+              return { kind: "deferred" };
+            },
+          },
+          true,
+        );
+        try {
+          expect(await drain.drainOnce()).toEqual({ started: 2 });
+          await drain.waitForIdle();
+          const batch = expectDefined(fanInChannelIngressLifecycles(sources).lifecycle, "batch");
+          batch.assertDispatchable?.();
+          const adoption = Promise.allSettled([batch.onAdopted()]);
+          if (phase === "backoff") {
+            await vi.advanceTimersByTimeAsync(0);
+            stop.abort(reason);
+          }
+          const [result] = await adoption;
+          if (phase === "backoff") {
+            expect(messages).toContain("completion retry 1 scheduled for event first");
+          }
+          expect(result.status).toBe("rejected");
+          expect(write).toHaveBeenCalledOnce();
+          expect((await queue.listClaims()).map((claim) => claim.id)).toEqual(["first"]);
+          const pending = await queue.listPending();
+          expect(pending).toHaveLength(1);
+          expect(pending[0]?.id).toBe("peer");
+          expect(pending[0]?.attempts).toBe(phase === "backoff" ? 0 : 1);
+          if (phase === "backoff") {
+            expect(pending[0]?.lastError).toBeUndefined();
+            expect(result).toMatchObject({
+              reason: { message: "ingress drain stopped during claim write" },
+            });
+          } else {
+            expect(result).toMatchObject({ reason });
+          }
+        } finally {
+          stop.abort(reason);
+          write.mockRestore();
+          drain.dispose();
         }
       });
     },

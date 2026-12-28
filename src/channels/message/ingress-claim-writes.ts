@@ -1,6 +1,10 @@
 import { sleepWithAbort } from "@openclaw/retry";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
-import { IngressAdoptionLostError, isIngressAdoptionLostError } from "./ingress-drain-state.js";
+import {
+  IngressAdoptionLostError,
+  IngressDispatchStoppedError,
+  isIngressAdoptionLostError,
+} from "./ingress-drain-state.js";
 import type {
   ChannelIngressQueue,
   ChannelIngressQueueClaim,
@@ -26,7 +30,7 @@ export async function retryIngressClaimWrite(params: {
   let attempt = 0;
   for (;;) {
     if (attempt > 0 && params.isStopped()) {
-      throw new Error("ingress drain stopped during claim write");
+      throw new IngressDispatchStoppedError("ingress drain stopped during claim write");
     }
     try {
       const committed = await params.write();
@@ -58,7 +62,18 @@ export async function retryIngressClaimWrite(params: {
       if (params.label === "tombstone") {
         params.log(`completion retry ${attempt} scheduled for event ${displayId}`);
       }
-      await sleepWithAbort(delayMs, params.abortSignal, { ref: false });
+      try {
+        await sleepWithAbort(delayMs, params.abortSignal, { ref: false });
+      } catch (error) {
+        // Only interrupted backoff cancels untouched peers. A rejected write,
+        // including one racing shutdown, keeps its own failure and custody.
+        if (params.abortSignal?.aborted) {
+          throw new IngressDispatchStoppedError("ingress drain stopped during claim write", {
+            cause: error,
+          });
+        }
+        throw error;
+      }
     }
   }
 }
