@@ -326,12 +326,18 @@ it("retains closed ownership when async disposal also fails", async () => {
   await expectTerminalStop(error);
 });
 
+it("does not interpret a bare ACP exit as permission to try another model", async () => {
+  await expectTerminalStop(
+    Object.assign(new Error("acpx exited with code 1"), { code: "ACP_TURN_FAILED" }),
+  );
+});
+
 it("hands a replay-safe ACP disconnect to the next configured model", async () => {
   providerHook.mockReturnValue(undefined);
   const run = vi
     .fn()
     .mockRejectedValueOnce(
-      Object.assign(new Error("acpx exited with code 1"), { code: "ACP_TURN_FAILED" }),
+      new FailoverError("acpx exited with code 1", { reason: "timeout", code: "ACP_TURN_FAILED" }),
     )
     .mockResolvedValueOnce("answer");
   const result = await runWithModelFallback({ ...fallbackOptions, run });

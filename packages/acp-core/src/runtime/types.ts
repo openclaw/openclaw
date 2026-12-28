@@ -239,6 +239,7 @@ export type AcpRuntimeTurnResult =
   | {
       status: "failed";
       error: AcpRuntimeTurnResultError;
+      replaySafe?: boolean;
     };
 
 export interface AcpRuntimeTurn {

@@ -45,7 +45,11 @@ import { applyManagerRuntimeControls } from "./manager.runtime-controls.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
 import { prepareFreshManagerRuntimeHandleRetry } from "./manager.runtime-resume-state.js";
-import { consumeAcpTurnStream, createAcpTurnProgressReporter } from "./manager.turn-stream.js";
+import {
+  consumeAcpTurnStream,
+  createAcpTurnProgressReporter,
+  emitCancelledAcpTurn,
+} from "./manager.turn-stream.js";
 import {
   ACP_TURN_TIMEOUT_DETAIL_CODE,
   awaitTurnWithTimeout,
@@ -663,6 +667,38 @@ export async function runManagerTurn(params: {
                     },
                   });
                 },
+              }).catch(async (error: unknown) => {
+                if (!disconnected || disconnected !== error || !eventGate.open) {
+                  throw error;
+                }
+                attemptHost.abort();
+                await toolLoopback?.close();
+                toolLoopback = undefined;
+                assertActorCurrent();
+                if (!unsafeReplay && !turnTerminal && !signal.aborted) {
+                  skipPostTurnCleanup = true;
+                  try {
+                    await ensured.runtime.close({
+                      handle: ensured.handle,
+                      reason: "disconnect-recovery",
+                      discardPersistentState: false,
+                    });
+                  } catch {
+                    blockReplay();
+                  } finally {
+                    params.runtimeHandles.clearIfHandleMatches({
+                      ...params,
+                      handle: ensured.handle,
+                    });
+                  }
+                  assertActorCurrent();
+                } else {
+                  blockReplay();
+                }
+                if (signal.aborted && !turnTerminal) {
+                  return await emitCancelledAcpTurn(input.onEvent);
+                }
+                throw error;
               });
               assertActorCurrent();
               modelExecution?.assertCurrent();
@@ -720,12 +756,6 @@ export async function runManagerTurn(params: {
                 skipPostTurnCleanup = true;
                 await recordTerminalState("error", signal.aborted);
                 throw acpError;
-              }
-              if (disconnected) {
-                attemptHost.abort();
-                await toolLoopback?.close();
-                toolLoopback = undefined;
-                assertActorCurrent();
               }
               const promptStarted =
                 promptAuthoritative === true ||

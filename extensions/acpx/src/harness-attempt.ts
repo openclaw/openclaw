@@ -587,6 +587,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   let replaySafe = true;
   let disconnectError: Error | undefined;
+  let replayHandle: AcpRuntimeTurnInput["handle"] | undefined;
   let disconnectBlocked = false;
   let streamEntered = false;
   let staleRetried = false;
@@ -679,9 +680,10 @@ export async function runAcpHarnessAttempt(params: {
   async function abandonPreflight() {
     const release = releasePreflight;
     releasePreflight = undefined;
-    await release?.().catch(() =>
-      log.warn("Could not release unused ACP worker", { runId: input.runId }),
-    );
+    await release?.().catch(() => {
+      disconnectBlocked = true;
+      log.warn("Could not release unused ACP worker", { runId: input.runId });
+    });
   }
   let toolFacts: Awaited<ReturnType<ToolLoopback["close"]>> | undefined;
   let compacting = false;
@@ -1767,9 +1769,7 @@ export async function runAcpHarnessAttempt(params: {
         model: input.modelId,
         onFailure: (error, safe) => {
           disconnectError = error;
-          if (!safe) {
-            disconnectBlocked = true;
-          }
+          replayHandle = safe ? turn.handle : undefined;
         },
       },
       turn,
@@ -2238,11 +2238,25 @@ export async function runAcpHarnessAttempt(params: {
     replaySafe = false;
   }
   if (disconnectError && disconnectError === failure) {
-    replaySafe =
+    replaySafe = false;
+    if (
+      replayHandle &&
       !disconnectBlocked &&
       !hadPotentialSideEffects &&
       !signal.aborted &&
-      !toolFacts?.didSendViaMessagingTool;
+      !toolFacts?.didSendViaMessagingTool
+    ) {
+      try {
+        await runtime.close({
+          handle: replayHandle,
+          reason: "disconnect-recovery",
+          discardPersistentState: false,
+        });
+        replaySafe = !signal.aborted;
+      } catch {
+        log.warn("Could not close disconnected ACP worker", { runId: input.runId });
+      }
+    }
   }
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut

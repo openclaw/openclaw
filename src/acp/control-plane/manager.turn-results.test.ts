@@ -130,7 +130,7 @@ describe("AcpSessionManager turn results", () => {
   });
 
   it.each(["pending", "rejected"] as const)(
-    "retries only after canonical cleanup with %s readiness, without publishing abandoned submission",
+    "requires confirmed non-submission for recovery with %s readiness",
     async (readiness) => {
       const state = setupRuntime();
       const promptStarted = createDeferred();
@@ -163,6 +163,12 @@ describe("AcpSessionManager turn results", () => {
         expect(startTurn).toHaveBeenCalledOnce();
         expect(onLifecycle).not.toHaveBeenCalled();
         result.resolve(failure);
+        if (readiness === "pending") {
+          await expect(operation).rejects.toMatchObject({ detailCode: "AGENT_DISCONNECTED" });
+          expect(startTurn).toHaveBeenCalledOnce();
+          expect(onLifecycle).not.toHaveBeenCalled();
+          return;
+        }
         await operation;
         expect(startTurn).toHaveBeenCalledTimes(2);
         expect(state.ensureSession).toHaveBeenCalledTimes(2);

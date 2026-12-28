@@ -181,22 +181,29 @@ export async function consumeAcpTurnStream(params: StreamParams): Promise<AcpTur
   if (!disconnect) {
     return await consumeStream(params);
   }
-  let replaySafe = true;
+  let replayConfirmed = false;
+  let replayBlocked = false;
+  let sawOutput = false;
+  let terminalStatus: AcpTurnStreamOutcome["terminalStatus"];
   let failureEvent: Extract<AcpRuntimeEvent, { type: "error" }> | undefined;
   try {
     const outcome = await consumeStream({
       ...params,
       onOutputEvent: (event) => {
-        replaySafe = false;
+        sawOutput = true;
+        replayBlocked = true;
         return params.onOutputEvent?.(event);
       },
+      onReplayConfirmed: () => {
+        replayConfirmed = true;
+      },
       onUncertainResult: () => {
-        replaySafe = false;
+        replayBlocked = true;
       },
       onEvent: async (event) => {
         if (event.type === "error") {
           if (failureEvent || event.retryable === false) {
-            replaySafe = false;
+            replayBlocked = true;
           }
           failureEvent = event;
           return;
@@ -206,20 +213,33 @@ export async function consumeAcpTurnStream(params: StreamParams): Promise<AcpTur
           event.compaction ||
           (event.tag !== "usage_update" && event.tag !== "available_commands_update")
         ) {
-          replaySafe = false;
+          replayBlocked = true;
         }
         await params.onEvent?.(event);
+        if (event.type === "done") {
+          terminalStatus = event.status;
+        }
       },
     });
-    if (!outcome.terminalStatus && eventGate.open && !turn.signal?.aborted) {
-      throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP turn ended without a terminal done event.");
+    if (!outcome.terminalStatus && eventGate.open && turn.signal?.aborted) {
+      return await emitCancelledAcpTurn(params.onEvent);
     }
     return outcome;
   } catch (error) {
     const message = disconnectMessage(error);
+    if (message && terminalStatus) {
+      return { sawOutput, terminalStatus };
+    }
+    if (
+      eventGate.open &&
+      turn.signal?.aborted &&
+      (message || (failureEvent && !params.runtime.startTurn))
+    ) {
+      return await emitCancelledAcpTurn(params.onEvent);
+    }
     if (message && eventGate.open && !turn.signal?.aborted) {
       const dropped = createAcpDisconnectError(message, disconnect);
-      disconnect.onFailure(dropped, replaySafe && turn.mode === "prompt");
+      disconnect.onFailure(dropped, replayConfirmed && !replayBlocked && turn.mode === "prompt");
       throw dropped;
     }
     if (failureEvent && eventGate.open && !turn.signal?.aborted) {
@@ -230,7 +250,7 @@ export async function consumeAcpTurnStream(params: StreamParams): Promise<AcpTur
 }
 
 async function consumeStream(
-  params: StreamParams & { onUncertainResult?: () => void },
+  params: StreamParams & { onReplayConfirmed?: () => void; onUncertainResult?: () => void },
 ): Promise<AcpTurnStreamOutcome> {
   if (params.turn.signal?.aborted) {
     await params.onCancellation?.();
@@ -249,7 +269,15 @@ async function consumeStream(
       params.source?.();
       return { turn: startTurn(params.turn) };
     });
+    const closeStream = async (reason: string) => {
+      try {
+        await turn.closeStream({ reason });
+      } catch {
+        params.onUncertainResult?.();
+      }
+    };
     let promptReadinessOpen = true;
+    let submissionRejected = false;
     let promptNotificationStarted = false;
     const readinessPromise = turn.promptStarted?.then(
       async () => {
@@ -264,7 +292,10 @@ async function consumeStream(
         }
         return { kind: "prompt-started" as const };
       },
-      (error: unknown) => ({ kind: "prompt-start-error" as const, error }),
+      (error: unknown) => {
+        submissionRejected = promptReadinessOpen;
+        return { kind: "prompt-start-error" as const, error };
+      },
     );
     const resultPromise = turn.result.then(
       async (result) => {
@@ -291,7 +322,7 @@ async function consumeStream(
       (outcome) => ({ kind: "events" as const, outcome }),
       async (error: unknown) => {
         await turn.cancel({ reason: "turn-events-error" }).catch(() => {});
-        await turn.closeStream({ reason: "turn-events-error" }).catch(() => {});
+        await closeStream("turn-events-error");
         await resultPromise;
         return { kind: "event-error" as const, error };
       },
@@ -300,7 +331,7 @@ async function consumeStream(
     if (readinessPromise) {
       const readiness = await Promise.race([readinessPromise, resultPromise]);
       if (readiness.kind === "prompt-start-error") {
-        await turn.closeStream({ reason: "turn-prompt-start-error" }).catch(() => {});
+        await closeStream("turn-prompt-start-error");
         const terminalOutcome = await resultPromise;
         if (terminalOutcome.kind === "result" && terminalOutcome.result.status === "completed") {
           throw readiness.error;
@@ -317,7 +348,7 @@ async function consumeStream(
     const terminalOutcome = firstOutcome.kind === "events" ? await resultPromise : firstOutcome;
     if (terminalOutcome.kind === "result-error") {
       params.onUncertainResult?.();
-      await turn.closeStream({ reason: "turn-result-error" }).catch(() => {});
+      await closeStream("turn-result-error");
       throw terminalOutcome.error;
     }
     const result = terminalOutcome.result;
@@ -331,7 +362,7 @@ async function consumeStream(
         if (params.eventGate.pendingDelivery) {
           continue;
         }
-        await turn.closeStream({ reason: `turn-result-${result.status}` }).catch(() => {});
+        await closeStream(`turn-result-${result.status}`);
         closedTerminalStream = true;
         params.onUncertainResult?.();
         eventsOutcome = await eventsPromise;
@@ -342,7 +373,7 @@ async function consumeStream(
       eventOutcome = eventsOutcome.outcome;
     }
     if (result.status !== "completed" && !closedTerminalStream) {
-      await turn.closeStream({ reason: `turn-result-${result.status}` }).catch(() => {});
+      await closeStream(`turn-result-${result.status}`);
     }
     const { eventGate, onEvent } = params;
     if (eventGate.open) {
@@ -363,6 +394,9 @@ async function consumeStream(
       }
     }
     if (result.status === "failed") {
+      if (result.replaySafe === true || (submissionRejected && result.replaySafe !== false)) {
+        params.onReplayConfirmed?.();
+      }
       throw new AcpRuntimeError(
         normalizeAcpErrorCode(result.error.code),
         normalizeText(result.error.message) || "ACP turn failed before completion.",

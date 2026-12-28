@@ -28,6 +28,7 @@ import {
   readySessionMeta,
   resolvedIdentity,
   runtimeHandle,
+  runtimeTurn,
   type OpenClawConfig,
   type SessionAcpMeta,
 } from "./manager.test-helpers.js";
@@ -201,11 +202,16 @@ describe("AcpSessionManager", () => {
     await withStateDirEnv("openclaw-acp-manager-", async () => {
       const f = fixture();
       let initialTurnFailed = false;
-      f.runtimeState.runTurn.mockImplementationOnce(async function* () {
+      const startTurn = vi.fn(({ requestId }: { requestId: string }) => {
         expect(listActiveAcpSessionsForOwner(ownerSessionKey)).toEqual([childSessionKey]);
         initialTurnFailed = true;
-        yield { type: "error", message: "acpx exited with code 1" };
+        const error = new Error("acpx exited with code 1");
+        return runtimeTurn(requestId, {
+          promptStarted: Promise.reject(error),
+          result: Promise.resolve({ status: "failed", error }),
+        });
       });
+      f.runtimeState.runtime.startTurn = startTurn;
       mockParentedAcpSessionEntries({
         childSessionKey,
         parentSessionKey: ownerSessionKey,
@@ -224,7 +230,7 @@ describe("AcpSessionManager", () => {
       await expect(
         f.run("stale resume", "retry-cleanup-failure-acp-turn", { sessionKey: childSessionKey }),
       ).rejects.toThrow("session store unavailable");
-      expect(f.runtimeState.runTurn).toHaveBeenCalledOnce();
+      expect(startTurn).toHaveBeenCalledOnce();
       expect(listActiveAcpSessionsForOwner(ownerSessionKey)).toEqual([]);
     });
   }, 300_000);
@@ -446,15 +452,15 @@ describe("AcpSessionManager", () => {
     },
   );
 
-  it("surfaces backend failures raised after a done event", async () => {
+  it("still surfaces non-disconnect failures raised after a done event", async () => {
     const f = fixture();
     f.runtimeState.runTurn.mockImplementation(async function* () {
       yield { type: "done" };
-      throw new Error("acpx exited with code 1");
+      throw new Error("backend cleanup failed");
     });
     await expect(f.run("do work", "run-1")).rejects.toMatchObject({
       code: "ACP_TURN_FAILED",
-      message: "acpx exited with code 1",
+      message: "backend cleanup failed",
     });
     const states = extractStatesFromUpserts();
     expect(states).toEqual(expect.arrayContaining(["running", "error"]));

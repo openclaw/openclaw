@@ -648,7 +648,7 @@ function toolsRuntime() {
   return Object.assign(makeRuntime(), {
     advertisesHttpMcp: vi.fn(async () => true),
     advertisesSystemPromptAppend: vi.fn(async () => false),
-    close: vi.fn(async () => {}),
+    close: vi.fn<CompleteAcpRuntime["close"]>(async () => {}),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model", availableModelIds: ["test-model"] },
     })),
@@ -1302,57 +1302,82 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     expect(String(event.error)).toContain("acp runtime exploded");
   });
 
-  it.each(["clean", "text", "tool", "loopback", "state", "abort", "auth"] as const)(
-    "reports replay evidence for a submitted runtime failure after %s",
-    async (phase) => {
-      streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
-      const controller = new AbortController();
-      const runtime = toolsRuntime();
-      toolsMock.close.mockResolvedValue({ toolCallCount: phase === "loopback" ? 1 : 0 });
-      runtime.startTurn = ({ requestId }) => ({
-        requestId,
-        promptStarted: Promise.resolve(),
-        events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
-          if (phase === "text") {
-            yield { type: "text_delta", text: "partial" };
-          }
-          if (phase === "tool") {
-            yield { type: "tool_call", text: "write", toolCallId: "write-1" };
-          }
-          if (phase === "state") {
-            yield { type: "status", text: "compacted", tag: "compaction_update" };
-          }
-          if (phase === "abort") {
-            controller.abort();
-          }
-        })(),
-        result: Promise.resolve({
-          status: "failed",
-          error:
-            phase === "auth"
-              ? { message: "authentication required" }
-              : { code: "RUNTIME", detailCode: "AGENT_DISCONNECTED", message: "worker stopped" },
-        }),
-        cancel: async () => {},
-        closeStream: async () => {},
+  it.each([
+    "confirmed",
+    "silent",
+    "stream-close",
+    "runtime-close",
+    "text",
+    "tool",
+    "loopback",
+    "state",
+    "abort",
+    "auth",
+  ] as const)("reports replay evidence for a submitted runtime failure after %s", async (phase) => {
+    streamMock.consume.mockImplementationOnce(actualStream.consumeAcpTurnStream);
+    const controller = new AbortController();
+    const runtime = toolsRuntime();
+    toolsMock.close.mockResolvedValue({ toolCallCount: phase === "loopback" ? 1 : 0 });
+    if (phase === "runtime-close") {
+      runtime.close.mockImplementation(async ({ reason }) => {
+        if (reason === "disconnect-recovery") {
+          throw new Error("worker still active");
+        }
       });
-      const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
-      expect(result.terminal).toMatchObject(
-        phase === "abort"
-          ? { kind: "aborted" }
-          : {
-              kind: "failed",
-              error:
-                phase === "auth"
-                  ? { message: "authentication required", detailCode: undefined }
-                  : { code: "ACP_TURN_FAILED", detailCode: "AGENT_DISCONNECTED", cause: undefined },
-            },
+    }
+    runtime.startTurn = ({ requestId }) => ({
+      requestId,
+      promptStarted: Promise.resolve(),
+      events: (async function* (): AsyncGenerator<AcpRuntimeEvent> {
+        if (phase === "text") {
+          yield { type: "text_delta", text: "partial" };
+        }
+        if (phase === "tool") {
+          yield { type: "tool_call", text: "write", toolCallId: "write-1" };
+        }
+        if (phase === "state") {
+          yield { type: "status", text: "compacted", tag: "compaction_update" };
+        }
+        if (phase === "abort") {
+          controller.abort();
+        }
+      })(),
+      result: Promise.resolve({
+        status: "failed",
+        ...(phase === "silent" ? {} : { replaySafe: true }),
+        error:
+          phase === "auth"
+            ? { message: "authentication required" }
+            : { code: "RUNTIME", detailCode: "AGENT_DISCONNECTED", message: "worker stopped" },
+      }),
+      cancel: async () => {},
+      closeStream: async () => {
+        if (phase === "stream-close") {
+          throw new Error("stream still active");
+        }
+      },
+    });
+    const result = await runToolsTurn(makeInput({ abortSignal: controller.signal }), runtime);
+    expect(result.terminal).toMatchObject(
+      phase === "abort"
+        ? { kind: "aborted" }
+        : {
+            kind: "failed",
+            error:
+              phase === "auth"
+                ? { message: "authentication required", detailCode: undefined }
+                : { code: "ACP_TURN_FAILED", detailCode: "AGENT_DISCONNECTED", cause: undefined },
+          },
+    );
+    expect(result.replayMetadata?.replaySafe).toBe(phase === "confirmed");
+    if (phase === "confirmed" || phase === "runtime-close") {
+      expect(runtime.close).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: "disconnect-recovery" }),
       );
-      expect(result.replayMetadata?.replaySafe).toBe(phase === "clean");
-      expect(streamMock.consume).toHaveBeenCalledOnce();
-      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-    },
-  );
+    }
+    expect(streamMock.consume).toHaveBeenCalledOnce();
+    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+  });
 
   it("does not commit partial assistant output when the model request fails", async () => {
     const agentEnd = installAgentEndHook();

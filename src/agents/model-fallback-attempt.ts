@@ -17,6 +17,7 @@ import {
   describeFailoverError,
   hasModelFallbackStop,
   isFailoverError,
+  recordModelFallbackStop,
   resolveModelFallbackError,
   type FallbackAttemptRecord,
 } from "./failover-error.js";
@@ -26,6 +27,7 @@ import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
   CLI_LIVE_SESSION_LIMIT_ERROR_CODE,
 } from "./failover/error.js";
+import { ACP_DISCONNECT_RE } from "./failover/message-patterns.js";
 import {
   AgentHarnessToolPolicyError,
   MissingAgentHarnessError,
@@ -272,6 +274,14 @@ export async function runFallbackAttempt<T>(
       ? await runWithDeferredSessionSuspension(run, params.onDeferredSessionSuspension)
       : await run();
   } catch (err) {
+    if (
+      err instanceof Error &&
+      !isFailoverError(err) &&
+      (ACP_DISCONNECT_RE.test(err.message) ||
+        ("detailCode" in err && err.detailCode === "AGENT_DISCONNECTED"))
+    ) {
+      recordModelFallbackStop(err);
+    }
     const harnessPreflight = isAgentHarnessPreflightError(err);
     const chainStopReason = resolveChainStopReason({
       err,

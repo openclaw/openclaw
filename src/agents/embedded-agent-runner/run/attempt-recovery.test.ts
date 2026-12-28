@@ -320,19 +320,26 @@ function failedBatch(toolName = "exec"): TransportDropScenario {
 }
 
 describe("recoverEmbeddedRunAttempt", () => {
-  it("does not enter transient ACP recovery after a tool executed", async () => {
-    const error = createAcpDisconnectError("acpx exited with code 1", { provider: "acpx" });
-    const fixture = await recoverAfterTransportDrop({
-      ...promptError(error),
-      pluginHarnessOwnsTransport: true,
-      fallbackConfigured: true,
-      replaySafe: false,
-    });
-    expectNoContinuation(fixture);
-    expect(isRecordedModelFallbackStop(error)).toBe(true);
-    expect(sleepWithAbort).not.toHaveBeenCalled();
-    expectNoProfileFailure(fixture);
-  });
+  it.each(["tool", "unknown"] as const)(
+    "does not enter transient ACP recovery with %s effects",
+    async (effects) => {
+      const error = createAcpDisconnectError("acpx exited with code 1", { provider: "acpx" });
+      const fixture = await recoverAfterTransportDrop({
+        ...promptError(error),
+        pluginHarnessOwnsTransport: true,
+        fallbackConfigured: true,
+        noTools: effects === "unknown",
+        priorEffects: {
+          replayMetadata: { replaySafe: false, hadPotentialSideEffects: effects === "tool" },
+        },
+        replaySafe: false,
+      });
+      expectNoContinuation(fixture);
+      expect(isRecordedModelFallbackStop(error)).toBe(true);
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+      expectNoProfileFailure(fixture);
+    },
+  );
 
   it.each([
     { retryAvailable: true, decision: "accepted", reason: "transient_retry" },
