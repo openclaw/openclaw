@@ -7929,30 +7929,62 @@ NODE
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe("");
-    const incomplete = spawnSync(
-      testNodeExecPath,
-      [
-        "--input-type=module",
-        "-e",
-        `
-import { ZipReader, WARNING_TRAILING_CENTRAL_DIRECTORY_DATA } from "@zip.js/zip.js";
+    const controlledCompare = (mode: "ranges" | "overlap" | "trailing") =>
+      spawnSync(
+        testNodeExecPath,
+        [
+          "--input-type=module",
+          "-e",
+          `
+import { ERR_OVERLAPPING_ENTRY, ZipReader, WARNING_TRAILING_CENTRAL_DIRECTORY_DATA } from "@zip.js/zip.js";
+const mode = process.argv[1];
+let fileChecked = false;
+let directoryChecked = false;
 const enumerate = ZipReader.prototype.getEntriesGenerator;
 ZipReader.prototype.getEntriesGenerator = async function* (...args) {
-  yield* enumerate.apply(this, args);
-  this.warnings.push({ reason: WARNING_TRAILING_CENTRAL_DIRECTORY_DATA });
+  for await (const entry of enumerate.apply(this, args)) {
+    const getData = entry.getData;
+    entry.getData = (writer, options) => {
+      if (entry.directory) {
+        if (options?.checkOverlappingEntryOnly !== true) throw new Error("directory range check missing");
+        directoryChecked = true;
+      } else {
+        if (options?.checkOverlappingEntry !== true) throw new Error("file range check missing");
+        fileChecked = true;
+        if (mode === "overlap") throw new Error(ERR_OVERLAPPING_ENTRY);
+      }
+      return getData(writer, options);
+    };
+    yield entry;
+  }
+  if (mode === "trailing") this.warnings.push({ reason: WARNING_TRAILING_CENTRAL_DIRECTORY_DATA });
 };
-process.argv = [process.execPath, "scripts/compare-release-evidence-zip.mjs", ...process.argv.slice(1)];
+process.argv = [process.execPath, "scripts/compare-release-evidence-zip.mjs", ...process.argv.slice(2)];
 await import("./scripts/compare-release-evidence-zip.mjs");
+if (mode === "ranges" && (!fileChecked || !directoryChecked)) throw new Error("range check not exercised");
 `,
-        sourceZip,
-        existingZip,
-      ],
-      { encoding: "utf8", env: { ...process.env, PATH: tempDir } },
-    );
+          mode,
+          sourceZip,
+          existingZip,
+        ],
+        { encoding: "utf8", env: { ...process.env, PATH: tempDir } },
+      );
+    const ranges = controlledCompare("ranges");
+    expect(ranges.status, ranges.stderr).toBe(0);
+    expect(ranges.stdout).toBe("");
+    expect(ranges.stderr).toBe("");
+    const overlap = controlledCompare("overlap");
+    expect(overlap.status).toBe(1);
+    expect(overlap.stdout).toBe("");
+    expect(overlap.stderr).toContain("Overlapping entry found");
+    const incomplete = controlledCompare("trailing");
     expect(incomplete.status).toBe(1);
     expect(incomplete.stdout).toBe("");
     expect(incomplete.stderr).toContain("incomplete dependency evidence archive enumeration");
-    writeFileSync(`${existingDir}/dependency-evidence/npm-package-locks.json`, `${npmLocks} `);
+    writeFileSync(
+      `${existingDir}/dependency-evidence/npm-package-locks.json`,
+      npmLocks.replace("x", "y"),
+    );
     execFileSync("zip", ["-X", "-q", existingZip, "dependency-evidence/npm-package-locks.json"], {
       cwd: existingDir,
     });
@@ -7990,17 +8022,32 @@ await import("./scripts/compare-release-evidence-zip.mjs");
     const tempDir = tempDirs.make("release-evidence-encoding-");
     const utf8Zip = join(tempDir, "utf8.zip");
     const cp437Zip = join(tempDir, "cp437.zip");
+    const { TextReader, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } =
+      await import("@zip.js/zip.js");
     const zip = new JSZip();
     zip.file("dependency-evidence/café.txt", "same evidence\n", { createFolders: false });
     writeFileSync(utf8Zip, await zip.generateAsync({ type: "nodebuffer" }));
-    writeFileSync(
-      cp437Zip,
-      await zip.generateAsync({
-        type: "nodebuffer",
-        compression: "DEFLATE",
-        encodeFileName: (name) => iconv.encode(name, "cp437").toString("latin1"),
-      }),
-    );
+    const writer = new ZipWriter(new Uint8ArrayWriter(), {
+      useWebWorkers: false,
+      useUnicodeFileNames: false,
+      encodeText: (text) => iconv.encode(text, "cp437"),
+    });
+    try {
+      await writer.add("dependency-evidence/café.txt", new TextReader("same evidence\n"));
+    } finally {
+      writeFileSync(cp437Zip, await writer.close());
+    }
+    const reader = new ZipReader(new Uint8ArrayReader(readFileSync(cp437Zip)));
+    try {
+      const [entry] = await reader.getEntries();
+      expect(entry?.bitFlag.languageEncodingFlag).toBe(false);
+      expect(Buffer.from(entry?.rawFilename ?? [])).toEqual(
+        iconv.encode("dependency-evidence/café.txt", "cp437"),
+      );
+      expect(entry?.extraField?.has(0x7075) ?? false).toBe(false);
+    } finally {
+      await reader.close();
+    }
     const result = spawnSync(
       testNodeExecPath,
       ["scripts/compare-release-evidence-zip.mjs", utf8Zip, cp437Zip],

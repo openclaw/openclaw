@@ -9,8 +9,6 @@ const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-// A seekable reader keeps compressed archives off the heap and closes the exact
-// opened file after enumeration and hashing, including failed comparisons.
 class FileReader extends Reader {
   constructor(file, size) {
     super();
@@ -81,13 +79,16 @@ async function archiveTree(path) {
           throw new Error(`unsupported dependency evidence archive entry: ${JSON.stringify(name)}`);
         }
         if (directory) {
+          // Directory headers also bound regular files in zipfile. Register
+          // their ranges without reading directory content into the tree.
+          await entry.getData(new WritableStream(), { checkOverlappingEntryOnly: true });
           continue;
         }
         // The shipped release producer uses Info-ZIP's STORE/DEFLATE methods.
         // Externally recompressed evidence requires separate handling, never replacement.
         if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
           throw new Error(
-            `unsupported dependency evidence compression method: ${entry.compressionMethod}`,
+            `unsupported dependency evidence compression method: ${entry.compressionMethod}; expected STORE or DEFLATE; verify the original release-generated archive before retrying`,
           );
         }
         if (entry.uncompressedSize > MAX_FILE_BYTES) {
@@ -125,6 +126,7 @@ async function archiveTree(path) {
               digest.update(chunk);
             },
           }),
+          { checkOverlappingEntry: true },
         );
         if (length !== entry.uncompressedSize) {
           throw new Error(`invalid dependency evidence entry length: ${JSON.stringify(name)}`);
