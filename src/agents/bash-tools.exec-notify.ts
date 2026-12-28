@@ -396,9 +396,12 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
+/** Who asked for a command: from its completion target, or from the tool call when it has none. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
   return captureOrdinaryOperatorRecoverySource(
-    target && readSessionEventTargetOperatorAuthority(target),
+    target
+      ? readSessionEventTargetOperatorAuthority(target)
+      : getGatewayToolCallerIdentity()?.operatorAuthority,
   );
 }
 
