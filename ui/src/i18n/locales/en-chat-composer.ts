@@ -211,6 +211,8 @@ const catalog = {
       waitingReloadBlocked: "Keep this tab open while your messages are being saved.",
       saveUnverified:
         "Couldn’t confirm whether your message was saved. Keep this tab open and check the queue before sending again.",
+      editPendingSave:
+        "Your browser hasn’t confirmed this message was saved. Keep this tab open and try Edit again shortly.",
       editUnverified:
         "Couldn’t confirm whether your edit was saved. Keep this tab open. Choose Send message in the editor to check again.",
       memoryOnlyReloadBlocked:

@@ -92,14 +92,22 @@ export function queuedEditSettlementTarget(
   host: ChatOutboxHost,
   edit: QueuedMessageEdit,
   retain: boolean,
+  target: ChatOutboxHost,
 ) {
-  if (chatOutboxPaneBinding(host) !== null || (!retain && host.chatQueuedEdit === edit)) {
+  if (
+    host === target &&
+    (chatOutboxPaneBinding(host) !== null || (!retain && host.chatQueuedEdit === edit))
+  ) {
     return activeQueuedMessageEdit(host) === edit ? host : undefined;
   }
-  const next = chatOutboxOwner(host).findPane(
-    (pane) =>
-      (!pane.chatQueuedEdit || pane.chatQueuedEdit === edit) && ownedEdit(pane, edit) === edit,
-  );
+  const available = (pane: ChatOutboxHost) =>
+    (!pane.chatQueuedEdit || pane.chatQueuedEdit === edit) && ownedEdit(pane, edit) === edit;
+  const next =
+    host === target
+      ? chatOutboxOwner(host).findPane(available)
+      : available(target)
+        ? target
+        : undefined;
   if (next) {
     if (host.chatQueuedEdit === edit) {
       host.chatQueuedEdit = null;

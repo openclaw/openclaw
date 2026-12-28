@@ -27,6 +27,10 @@ import {
   createGatewayRequestMock,
   createTestGatewayClient,
 } from "../../test-helpers/gateway-client.ts";
+import {
+  gatewayHelloForMethods,
+  sessionMutationGatewayHello,
+} from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { restorePropertyDescriptor } from "../../test-helpers/property-descriptor.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
@@ -37,6 +41,7 @@ import {
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
 import { chatItemGroups } from "./chat-agent-run-grouping.ts";
+import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import { selectFile } from "./chat-attachment-picker.test-support.ts";
 import { findPrimaryButton, renderComposerFixture } from "./chat-composer.test-support.ts";
 import {
@@ -85,6 +90,7 @@ import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
   cancelQueuedMessageEdit,
+  QUEUED_MESSAGE_EDIT_CONFLICT_ERROR,
   QUEUED_MESSAGE_REMOVAL_CONFLICT_ERROR,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
   updateQueuedMessageEdit,
@@ -136,7 +142,7 @@ function holdPayloadWrite(fail = false) {
 }
 
 async function duringAdmission(
-  host: ReturnType<typeof makeChatHost>,
+  host: Parameters<typeof handleSendChat>[0],
   fail: boolean,
   change: () => void,
 ) {
@@ -1877,11 +1883,75 @@ it.each(["committed", "missing", "revised"] as const)(
   },
 );
 
-async function uncertainFollowUp(missing = false) {
-  const { host, wire, attachments, dataUrls } = stopFileFixture("Read the file");
-  host.chatAttachments = [attachments[0]!];
-  let waiting = true;
-  host.hasPendingInitialTurn = () => waiting;
+it.each(["committed", "missing"] as const)(
+  "verifies an edit after the submitting client retires: %s",
+  async (outcome) => {
+    const missing = outcome === "missing";
+    const { host, wire, owner, failed, correction, recover, detach } =
+      await failedTextEdit(missing);
+    detach();
+    const retired = expectDefined(host.client, "submitting client");
+    retired.retireOfflineRecoveryScope();
+    const retiredRequests = vi.spyOn(retired, "request");
+    recover();
+    const next = makeChatHost({
+      client: createTestGatewayClient(host.request),
+      chatMessage: "Another draft",
+    });
+    const client = expectDefined(next.client, "returning client");
+    const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("other-account");
+    onTestFinished(chatOutboxOwner(next).subscribe(next));
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    expect(next.chatQueue).toEqual([]);
+    expect(activeQueuedMessageEdit(next)).toBeNull();
+    account.mockRestore();
+    const ready = vi.spyOn(client, "recoveryScopeReady", "get").mockReturnValue(false);
+    await drain();
+    expect(next.chatQueue).toEqual([]);
+    ready.mockRestore();
+    const saved = listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    expect(saved.map((item) => item.text)).toEqual(missing ? [] : [correction]);
+    next.sessionKey = "agent:main:other";
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(activeQueuedMessageEdit(next)).toBeNull();
+    next.sessionKey = host.sessionKey;
+    for (const hello of [
+      null,
+      sessionMutationGatewayHello(["operator.read"]),
+      gatewayHelloForMethods([]),
+    ]) {
+      next.hello = hello;
+      await drain();
+      expect(wire()).toEqual([]);
+      expect(activeQueuedMessageEdit(next)).toBeNull();
+      expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
+    }
+    next.hello = sessionMutationGatewayHello(["operator.write"]);
+    await drain();
+    if (missing) {
+      expect(wire()).toEqual([]);
+      expect(activeQueuedMessageEdit(next)).toMatchObject({ id: failed.id, draftText: correction });
+      await handleSendChat(next, correction, { resumeQueuedMessageEditId: failed.id });
+    } else {
+      expect(wire()[0]?.idempotencyKey).toBe(saved[0]?.sendRunId);
+    }
+    await drain();
+    expect(wire()).toMatchObject([{ message: correction, sessionKey: host.sessionKey }]);
+    expect(retiredRequests).not.toHaveBeenCalled();
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    expect(next.chatQueue.map((item) => item.text)).toEqual(["Missing upload"]);
+    expect(listStoredChatOutboxes(next)).toEqual([]);
+    expect(next.chatMessage).toBe("Another draft");
+    expect(host.chatMessage).toBe("Newer draft");
+  },
+);
+
+async function submitUnverifiedFollowUp(
+  host: Parameters<typeof handleSendChat>[0],
+  missing = false,
+) {
   const owner = chatOutboxOwner(host);
   onTestFinished(owner.subscribe(host));
   const recover = interruptQueueReadback(host, "Then summarize", missing);
@@ -1899,11 +1969,52 @@ async function uncertainFollowUp(missing = false) {
     host.chatQueue.find((item) => item.text === "Then summarize"),
     "pending follow-up",
   );
+  return { owner, recover, followUp };
+}
+
+async function uncertainFollowUp(missing = false) {
+  const { host, wire, attachments, dataUrls } = stopFileFixture("Read the file");
+  host.chatAttachments = [attachments[0]!];
+  let waiting = true;
+  host.hasPendingInitialTurn = () => waiting;
   const hold = (value: boolean) => {
     waiting = value;
   };
-  return { host, wire, dataUrls, owner, recover, followUp, hold };
+  return { host, wire, dataUrls, hold, ...(await submitUnverifiedFollowUp(host, missing)) };
 }
+
+it("distinguishes a pending save from a peer conflict when choosing Edit", async () => {
+  const client = createTestGatewayClient(async () => ({}));
+  const page = pageState.createPageState(
+    createInitializationContext(client),
+    { afterCommit: () => () => {} },
+    { dispatchEvent: () => true, sessionKey: "agent:main:queued" },
+  );
+  page.client = client;
+  page.connected = true;
+  page.hello = sessionMutationGatewayHello();
+  page.hasPendingInitialTurn = () => true;
+  page.chatMessage = "Read the file";
+  page.chatAttachments = [createStagedAttachment("pending-edit")];
+  const { owner, followUp, recover } = await submitUnverifiedFollowUp(page);
+  page.editQueuedChatMessage(followUp.id);
+  expect(page.chatError).toBe(
+    "Your browser hasn’t confirmed this message was saved. Keep this tab open and try Edit again shortly.",
+  );
+  expect(activeQueuedMessageEdit(page)).toBeNull();
+  recover();
+  page.editQueuedChatMessage(followUp.id);
+  expect(activeQueuedMessageEdit(page)?.id).toBe(followUp.id);
+  expect(page.chatError).toBeNull();
+  expect(cancelQueuedMessageEdit(page)).toBe(true);
+  const peer = makeChatHost({ client, settings: page.settings, sessionKey: page.sessionKey });
+  onTestFinished(owner.subscribe(peer));
+  expect(beginQueuedMessageEdit(peer, followUp.id)).toBe("started");
+  page.editQueuedChatMessage(followUp.id);
+  expect(page.chatError).toBe(QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
+  expect(activeQueuedMessageEdit(page)).toBeNull();
+  expect(page.chatMessage).toBe("Newer draft");
+});
 
 it.each(["Steer", "reorder", "Edit"] as const)(
   "verifies the ordered follow-up before %s changes its stored version",

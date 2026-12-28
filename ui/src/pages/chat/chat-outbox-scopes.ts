@@ -67,6 +67,23 @@ export function noteRecoveryPane(host: ChatHost, owner = chatOutboxOwner(host)):
   }
 }
 
+export function findRecoveryPane(
+  owner: ReturnType<typeof chatOutboxOwner>,
+  matches: (pane: ChatHost) => boolean,
+) {
+  for (const binding of owner.paneBindings()) {
+    const candidate = recoveryPanes.get(binding);
+    if (
+      candidate?.isCurrent() &&
+      outboxOwnerKey(candidate.host) === owner.ownerGatewayKey &&
+      matches(candidate.host)
+    ) {
+      return candidate.host;
+    }
+  }
+  return undefined;
+}
+
 export function captureOfflineDelivery(
   host: ChatHost,
   scope: StoredChatOutboxScope,
@@ -77,8 +94,6 @@ export function captureOfflineDelivery(
   const client = host.client;
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const shows = (pane: ChatHost) => visibleDeliverySessionMatches(pane, scope, routingSessionKey);
-  const matches = (pane: ChatHost) =>
-    pane.client === client && outboxOwnerKey(pane) === ownerGatewayKey && shows(pane);
   const attached = () =>
     chatOutboxPaneBinding(host) !== null &&
     connectionIsCurrent() &&
@@ -88,16 +103,10 @@ export function captureOfflineDelivery(
     if (ownsView()) {
       return host;
     }
-    for (const binding of owner.paneBindings()) {
-      const candidate = recoveryPanes.get(binding);
-      if (candidate?.isCurrent() && matches(candidate.host)) {
-        return candidate.host;
-      }
-    }
-    return undefined;
+    return findRecoveryPane(owner, (pane) => pane.client === client && shows(pane));
   };
   return {
-    isCurrent: matches(host) ? ownsView : () => attached() && !resolve(),
+    isCurrent: shows(host) ? ownsView : () => attached() && !resolve(),
     resolve,
   };
 }
@@ -113,8 +122,8 @@ export function readChatOutboxLane(
 
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
   const owner = chatOutboxOwner(host);
-  owner.syncHost(host, { notify: false });
   noteRecoveryPane(host, owner);
+  owner.syncHost(host, { notify: false });
   const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;
   if (event && !eventScope) {
     return [];

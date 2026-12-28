@@ -9,6 +9,7 @@ import {
   getControlUiSendTiming,
   registerControlUiSendTiming,
 } from "../../app/interaction-timing.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -23,6 +24,7 @@ import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-cod
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
@@ -32,6 +34,7 @@ import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
+  currentSessionAccessSnapshot,
   dispatchChatSlashCommand,
   requireChatSessionAction,
   shouldQueueLocalSlashCommand,
@@ -45,6 +48,7 @@ import {
 } from "./chat-goals.ts";
 import {
   getChatRefreshSendTarget,
+  isChatSessionProvenAbsent,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
@@ -52,7 +56,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import type { ChatOutboxHost } from "./chat-outbox-owner.projection.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
+import { captureOfflineDelivery, findRecoveryPane } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { forgetParkedChatQueueItem, readParkedChatQueueRows } from "./chat-queue-parked.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
@@ -728,10 +732,10 @@ async function submitChat(
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,
     };
-    const accountIsCurrent = () => {
-      const gateway = host.outboxRecovery?.gateway;
+    const accountIsCurrent = (target = host) => {
+      const gateway = target.outboxRecovery?.gateway ?? host.outboxRecovery?.gateway;
       return (
-        submittedOwnerIsCurrent() &&
+        submittedOwnerIsCurrent(target) &&
         (!gateway ||
           (queued.storageScope !== undefined &&
             outboxStorageScope({
@@ -995,13 +999,45 @@ async function submitChat(
         claim.row = queued;
         claim.isParked = isParked;
         claim.sourceId = inlineEdit?.id;
+        const canRecover = (pane: ChatHost) => {
+          if (!accountIsCurrent(pane)) {
+            return false;
+          }
+          const snapshot =
+            pane.outboxRecovery?.gateway.snapshot ?? currentSessionAccessSnapshot(pane);
+          if (snapshot.client !== pane.client) {
+            return false;
+          }
+          if (pane.client === host.client && submittedConnectionIsCurrent()) {
+            return true;
+          }
+          const { sessionKey, agentId } = claim.scope;
+          const session = chatProviderReviewRow(pane, sessionKey, agentId);
+          return (
+            pane.connected &&
+            !pane.gatewayWorkPaused &&
+            pane.client?.recoveryScopeReady === true &&
+            visibleSessionMatches(pane, sessionKey, agentId) &&
+            !(session && sessionParticipationBlocked(session)) &&
+            readSessionMethodAccess(snapshot, {
+              method: "chat.send",
+              requiredScope: "operator.write",
+              sessionScope: true,
+              session,
+              sessionAbsent: !session && isChatSessionProvenAbsent(pane),
+            }).allowed
+          );
+        };
         claim.verify = () => {
-          if (!accountIsCurrent()) {
+          const originalPane = custody?.resolveOwner() ?? host;
+          const target = canRecover(originalPane)
+            ? originalPane
+            : findRecoveryPane(owner, canRecover);
+          if (!target) {
             return "unverified";
           }
-          const target = custody?.resolveOwner() ?? host;
           const result = verifyStoredChatQueueItem(
-            host,
+            target,
             admission.scope,
             queued,
             inlineEdit?.sourceWasDurable ? inlineEdit.source.attachmentPayload : undefined,
@@ -1011,18 +1047,22 @@ async function submitChat(
           }
           const editor = inlineEdit
             ? queuedEditSettlementTarget(
-                target,
+                originalPane,
                 inlineEdit,
                 result === "missing" || inlineEdit.revision !== editRevision,
+                target,
               )
             : target;
           if (!editor) {
             return "unverified";
           }
+          if (target !== host) {
+            owner.releaseProjection(host, queued.id);
+          }
           if (inlineEdit) {
             delete claim.verify;
             delete inlineEdit.verify;
-            if (result === "missing" || editor !== host) {
+            if (target === host && (result === "missing" || editor !== host)) {
               owner.change(host, queued.id);
             }
           } else {
@@ -1055,7 +1095,7 @@ async function submitChat(
                 admission.scope.sessionKey,
                 { ...recovery, pendingSettings, routingSessionKey: submittedSessionKey },
                 () => {
-                  if (!isParked() && accountIsCurrent() && isLiveSubmitPane(target)) {
+                  if (!isParked() && canRecover(target) && isLiveSubmitPane(target)) {
                     void scheduleStoredChatOutboxDrain(
                       target,
                       admission.scope,

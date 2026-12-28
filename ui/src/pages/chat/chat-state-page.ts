@@ -31,6 +31,7 @@ import {
 } from "./chat-history-events.ts";
 import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
@@ -381,11 +382,13 @@ export function createPageState(
     }
   };
   state.editQueuedChatMessage = (id) => {
+    const pending = t("chat.queue.editPendingSave");
     if (beginQueuedMessageEdit(state, id) === "unavailable") {
-      setChatError(state, QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
+      const save = chatOutboxOwner(state).admissions.pending(id);
+      setChatError(state, save && !save.sourceId ? pending : QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
     } else {
       for (const key of ["lastError", "chatError"] as const) {
-        if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR) {
+        if (state[key] === QUEUED_MESSAGE_EDIT_CONFLICT_ERROR || state[key] === pending) {
           state[key] = null;
         }
       }

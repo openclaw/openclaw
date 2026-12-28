@@ -46,14 +46,14 @@ function payloadScope(host: Host, item?: ChatQueueItem) {
 export function captureOutboxPayloadOwner(
   host: Host,
   scope: StoredChatOutboxScope = payloadScope(host),
-): () => boolean {
+) {
   const gateway = host.settings?.gatewayUrl;
   const recoveryScope = readOfflineStorageScope(host);
   const incognito = isIncognitoComposerScope(host, scope);
-  return () =>
-    host.settings?.gatewayUrl === gateway &&
-    readOfflineStorageScope(host) === recoveryScope &&
-    isIncognitoComposerScope(host, scope) === incognito;
+  return (target = host) =>
+    target.settings?.gatewayUrl === gateway &&
+    readOfflineStorageScope(target) === recoveryScope &&
+    isIncognitoComposerScope(target, scope) === incognito;
 }
 
 async function preparePayload(

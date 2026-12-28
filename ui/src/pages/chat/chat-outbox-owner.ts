@@ -510,6 +510,15 @@ class ChatOutboxGatewayOwner {
       stage.active = false;
     }
   }
+  releaseProjection(host: Host, id: string): void {
+    const state = this.hosts.get(host);
+    const local = state && locateLocalOutboxItem(state, id);
+    if (local) {
+      this.replaceStage(local.queue[local.index]!);
+      local.queue.splice(local.index, 1);
+      this.prune(host);
+    }
+  }
   keep(
     host: Host,
     { sessionKey, agentId }: Scope,

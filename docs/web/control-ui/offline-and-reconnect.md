@@ -141,8 +141,9 @@ attachment messages queue in the tab and send automatically after reconnect.
   Gateway already accepted.
 - If **Edit** appears beside **Not sent**, it opens the original input above
   the composer. Correct it there without replacing your current draft.
-- If the browser can’t confirm a save, keep the tab open. For an edit, choose
-  **Send message** in the editor again to check whether the correction was saved.
+- If the browser can’t confirm a save, keep the tab open. If the editor didn’t
+  open, try **Edit** again shortly. If you already submitted a correction, choose
+  **Send message** in the editor again to check whether it was saved.
 - Edit, reorder, or remove queued messages above the composer. Messages the
   Gateway already holds can be removed but not edited.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
