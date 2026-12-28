@@ -7,17 +7,21 @@ FROM browser-base AS browser-tools
 RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=openclaw-sandbox-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
   apt-get update \
-  && apt-get install -y --no-install-recommends golang-go \
+  && apt-get install -y --no-install-recommends ca-certificates golang-go \
   && cd /tmp \
-  && apt-get download novnc golang-nhooyr-websocket-dev \
+  && apt-get download novnc \
   && dpkg-deb -x novnc_*.deb /assets \
-  && dpkg-deb -x golang-nhooyr-websocket-dev_*.deb /build-deps \
   && rm -r /assets/usr/share/novnc/utils
 
-ENV GO111MODULE=off GOPATH=/build-deps/usr/share/gocode CGO_ENABLED=0
-COPY scripts/docker/sandbox/browser-relay*.go /src/
-RUN go test /src/browser-relay.go /src/browser-relay_test.go \
-  && go build -trimpath -o /openclaw-sandbox-browser-relay /src/browser-relay.go
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+WORKDIR /src
+COPY scripts/docker/sandbox/go.mod scripts/docker/sandbox/go.sum ./
+RUN go mod download \
+  && cp "$(go list -m -f '{{.Dir}}' github.com/coder/websocket)/LICENSE.txt" /websocket-LICENSE
+COPY scripts/docker/sandbox/browser-relay*.go ./
+ENV GOPROXY=off
+RUN go test -mod=readonly ./... \
+  && go build -mod=readonly -trimpath -o /openclaw-sandbox-browser-relay .
 
 FROM browser-base
 
@@ -44,7 +48,7 @@ RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/ap
 # Only the web client is needed at runtime. Debian's novnc package also installs websockify.
 COPY --from=browser-tools /assets/usr/share/novnc /usr/share/novnc
 COPY --from=browser-tools /assets/usr/share/doc/novnc/copyright /usr/share/doc/novnc/copyright
-COPY --from=browser-tools /build-deps/usr/share/doc/golang-nhooyr-websocket-dev/copyright /usr/share/doc/openclaw-sandbox-browser-relay/websocket-copyright
+COPY --from=browser-tools /websocket-LICENSE /usr/share/doc/openclaw-sandbox-browser-relay/websocket-copyright
 COPY --from=browser-tools /openclaw-sandbox-browser-relay /usr/local/bin/openclaw-sandbox-browser-relay
 COPY --chmod=755 scripts/sandbox-browser-entrypoint.sh /usr/local/bin/openclaw-sandbox-browser
 

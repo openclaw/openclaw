@@ -88,23 +88,22 @@ func (relay cdpRelay) handle(client net.Conn) {
 	bridge(client, relay.upstream, io.MultiReader(&prefix, client))
 }
 
-func bridge(client net.Conn, address string, fromClient io.Reader) error {
+func bridge(client net.Conn, address string, fromClient io.Reader) (connected bool, err error) {
 	upstream, err := net.DialTimeout("tcp4", address, headerTimeout)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer upstream.Close()
-	done := make(chan struct{}, 1)
+	done := make(chan error, 1)
 	go func() {
-		io.Copy(client, upstream)
-		done <- struct{}{}
+		_, err := io.Copy(client, upstream)
+		done <- err
 	}()
 	go func() {
-		io.Copy(upstream, fromClient)
-		done <- struct{}{}
+		_, err := io.Copy(upstream, fromClient)
+		done <- err
 	}()
-	<-done
-	return nil
+	return true, <-done
 }
 
 func serveCDP(listener net.Listener, upstream string) error {
@@ -149,13 +148,17 @@ func newViewerServer(upstream string) *http.Server {
 		}
 		client := websocket.NetConn(r.Context(), socket, websocket.MessageBinary)
 		defer client.Close()
-		if err := bridge(client, upstream, client); err != nil {
+		connected, err := bridge(client, upstream, client)
+		switch {
+		case !connected:
 			socket.Close(websocket.StatusInternalError, "Failed to connect to downstream server")
-			return
+		case err != nil:
+			socket.CloseNow()
+		default:
+			// NetConn.Close cancels pending reads. Finish the WebSocket handshake
+			// first so an idle viewer sees a normal close when x11vnc disconnects.
+			socket.Close(websocket.StatusNormalClosure, "")
 		}
-		// NetConn.Close cancels pending reads. Finish the WebSocket handshake
-		// first so an idle viewer sees a normal close when x11vnc disconnects.
-		socket.Close(websocket.StatusNormalClosure, "")
 	})
 	// websockify allowed three seconds for the viewer's first bytes. Bound the
 	// HTTP handshake here without timing out the established VNC stream.

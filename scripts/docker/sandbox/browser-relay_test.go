@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -103,6 +104,17 @@ func TestBackendEOFClosesViewerNormally(t *testing.T) {
 	peer.Close()
 	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
 		t.Fatalf("VNC backend EOF closed viewer with %v; want normal close", err)
+	}
+}
+
+func TestBackendResetAbortsViewer(t *testing.T) {
+	ctx, client, peer := openViewerFixture(t)
+	if err := peer.(*net.TCPConn).SetLinger(0); err != nil {
+		t.Fatal(err)
+	}
+	peer.Close()
+	if _, _, err := client.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) || websocket.CloseStatus(err) != -1 {
+		t.Fatalf("VNC backend reset closed viewer with %v; want transport failure without close frame", err)
 	}
 }
 
