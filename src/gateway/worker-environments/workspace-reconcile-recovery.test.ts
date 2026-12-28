@@ -180,12 +180,7 @@ describe("worker workspace reconciliation recovery", () => {
       const metadata = kind === "file" ? "src/repository/.git" : "src/repository/.git/config";
       await writeWorkspaceFiles(local, { [metadata]: "local Git metadata" });
       await fs.writeFile(path.join(staged, "src"), "replacement");
-      const applied = await applyWorkspace({
-        root: local,
-        stagingRoot: staged,
-        base,
-        current: await manifestFor(staged),
-      });
+      const applied = await applyChanges(base);
       expect(applied.conflictPaths).toEqual(["src"]);
       await expect(fs.readFile(path.join(local, metadata), "utf8")).resolves.toBe(
         "local Git metadata",
