@@ -124,6 +124,7 @@ export class TranscriptReadingPosition {
   };
   private anchor: Anchor | null = null;
   private columnShift = 0;
+  private stripShift = false;
   private settleFrame: number | null = null;
   private writtenOffset: number | null = null;
   private observer: ResizeObserver | null = null;
@@ -724,6 +725,20 @@ export class TranscriptReadingPosition {
     }
   }
 
+  moveReader(delta: number) {
+    const element = this.host.scrollElement;
+    if (!element || !delta || !this.ownsReader) {
+      return;
+    }
+    if (this.holdsNativeOffset()) {
+      this.columnShift += delta;
+      this.stripShift = this.columnShift !== 0;
+      this.syncColumn();
+    } else {
+      this.scrollTo(element.scrollTop + delta);
+    }
+  }
+
   settle(force = false): void {
     const shift = this.columnShift;
     if (!shift) {
@@ -731,7 +746,8 @@ export class TranscriptReadingPosition {
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
-    const atRequestedStart = shift > 0 && offset <= 0 && this.host.offsetState.inputTargetsStart;
+    const atRequestedStart =
+      shift > 0 && offset <= 0 && (this.host.offsetState.inputTargetsStart || this.stripShift);
     const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);
     if (!force && (this.overscrolled() || (this.holdsNativeOffset() && !reachesStart))) {
       if (
@@ -747,6 +763,7 @@ export class TranscriptReadingPosition {
       return;
     }
     this.columnShift = 0;
+    this.stripShift = false;
     this.syncColumn();
     this.syncVirtual(true);
     if (!atRequestedStart) {

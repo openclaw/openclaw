@@ -256,7 +256,8 @@
     margin-top: var(--update-strip-space);
   }
 
-  .agent-chat__header--mobile {
+  .agent-chat__header--mobile,
+  .chat-pane__header--mobile {
     flex-wrap: wrap;
     margin-bottom: var(--update-strip-space);
   }
@@ -268,7 +269,12 @@
   }
 
   .topbar .mobile-header__notices {
-    margin-top: var(--update-strip-space);
+    position: fixed;
+    inset-block-start: calc(var(--app-toast-shell-top) + var(--update-strip-height) + 8px);
+  }
+
+  .shell-config-read-only + main.content {
+    padding-top: 44px;
   }
 
   .nav-drawer {

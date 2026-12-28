@@ -191,7 +191,6 @@ export class TranscriptLayoutOwner {
     this.cancelRowWrite = cancel;
   }
 
-  private pendingShift = 0;
   private previousTop = 0;
   private hadStrip = false;
   private viewport: HTMLDivElement | null = null;
@@ -208,7 +207,7 @@ export class TranscriptLayoutOwner {
 
   constructor(
     private readonly onLayoutChange: (before: number, after: number) => void,
-    private readonly touchActive?: () => boolean,
+    private readonly moveReader?: (delta: number) => void,
   ) {}
 
   get viewportResizePending(): boolean {
@@ -341,15 +340,9 @@ export class TranscriptLayoutOwner {
     viewport.style.paddingBottom = paddingBottom;
     if (before !== null) {
       if (before > 0 && shift) {
-        this.pendingShift += shift;
+        this.moveReader?.(before + shift - viewport.scrollTop);
       }
       this.publishResize(before);
-    }
-  }
-
-  settleStrip() {
-    if (this.pendingShift && this.viewport && !this.touchActive?.()) {
-      this.publishResize(this.viewport.scrollTop);
     }
   }
 
@@ -429,11 +422,6 @@ export class TranscriptLayoutOwner {
     if (!viewport) {
       return false;
     }
-    if (this.pendingShift && !this.touchActive?.()) {
-      const shift = this.pendingShift;
-      this.pendingShift = 0;
-      viewport.scrollTop = before + shift;
-    }
     const measuredViewport = readTranscriptViewport(viewport);
     const after = measuredViewport.scrollTop;
     this.onLayoutChange(before, after);
@@ -460,7 +448,6 @@ export class TranscriptLayoutOwner {
     this.activityFootprint = null;
     this.composerFloat = null;
     this.getComposerFloat = undefined;
-    this.pendingShift = 0;
     this.viewport = null;
   }
 }

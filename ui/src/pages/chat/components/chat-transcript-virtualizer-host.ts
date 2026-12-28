@@ -83,9 +83,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#endAnchor.recordLayoutCorrection(before, after);
     this.#scheduleEndReconcile();
   };
-  readonly layout = new TranscriptLayoutOwner(
-    this.#recordEndLayoutCorrection,
-    () => this.offsetState.touchActive,
+  readonly layout = new TranscriptLayoutOwner(this.#recordEndLayoutCorrection, (delta) =>
+    this.#position.moveReader(delta),
   );
   readonly #followEnd = (behavior = this.offsetState.scrollCommand?.behavior ?? "auto") =>
     this.scrollToEnd({ source: "auto", behavior });
@@ -223,7 +222,6 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         }
         this.#position.queueReconcile();
         if (!view.isScrolling) {
-          this.layout.settleStrip();
           this.#position.settle();
         }
       },
@@ -260,10 +258,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             releaseAnchor: () => this.#position.release(),
             pinMessage: ({ messageKey, rowKey, top }) =>
               this.#position.pinMessage(messageKey, rowKey, top),
-            motionSettled: () => {
-              this.layout.settleStrip();
-              this.#position.settle();
-            },
+            motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,
