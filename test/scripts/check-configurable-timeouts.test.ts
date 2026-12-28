@@ -551,6 +551,60 @@ it("compares staged and working signal debt by severity, amount and occurrence",
   expect(warnings).toEqual([]);
 });
 
+it("checks both fixed deadlines in the config consumed by Axios", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    ["config", "axios(BAG)", true],
+    ["parameter", "function run(url){axios(url,BAG)}", true],
+    ["template", "axios.default(`/items/${id}`,BAG)", true],
+    ["expression", 'axios.request("/items/" + id,BAG)', true],
+    ["typed-call", "declare function endpoint():string; axios(endpoint(),BAG)", true],
+    ["string-method", "function run(url:string){axios(url.slice(1),BAG)}", true],
+    ["string-conversion", "function run(url:string){axios.request(url.toString(),BAG)}", true],
+    ["object-result", "const source={build(){return {url}}};axios(source.build(),BAG)", false],
+    ["opaque-result", "declare function configOrUrl():unknown; axios(configOrUrl(),BAG)", false],
+    ["created", "const make=axios.create, client=make(), send=client; send(url,BAG)", true],
+    ["created-direct", "axios.create()(url,BAG)", true],
+    ["method", "const send=axios.create().request; send(BAG,extra)", true],
+    ["read", "axios.get(url,BAG)", true],
+    ["write", "axios.patchForm(url,data,BAG)", true],
+    ["query", "axios.query(url,data,BAG)", true],
+    ["config-first", "axios.request(BAG,extra)", true],
+    ["ignored", "axios({url},BAG)", false],
+    ["ignored-alias", "const input={url}; axios.default(input,BAG)", false],
+    ["typed-object", "function run(input:{url:string}){axios(input,BAG)}", false],
+    ["union", "function run(input:string|{url:string}){axios(input,BAG)}", false],
+    ["unknown", "function run(input:unknown){axios(input,BAG)}", false],
+    ["constructed", "axios(new URL(path),BAG)", false],
+    ["spread", "axios(...parts,BAG)", false],
+    ["read-extra", "axios.get(url,options,BAG)", false],
+    ["payload", "axios.post(url,BAG,options)", false],
+    ["query-payload", "axios.query(url,BAG)", false],
+    ["unrelated", "other.request(url,BAG)", false],
+    ["shadow", "function run(axios){axios.create()(url,BAG)}", false],
+  ] as const;
+  const expected = { blocked: [] as string[], advisory: [] as string[] };
+  for (const [name, code, blocks] of cases) {
+    const file = `src/${name}.ts`;
+    write(
+      file,
+      'import axios from "axios";' +
+        code.replace("BAG", "{timeout:5000,signal:AbortSignal.timeout(6000)}"),
+    );
+    expected[blocks ? "blocked" : "advisory"].push(
+      `${file}:1 fixed timeout: 5000`,
+      `${file}:1 fixed AbortSignal.timeout: 6000`,
+    );
+  }
+  const advisories: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    advisories.push(message),
+  );
+  expect.soft(findings.toSorted()).toEqual(expected.blocked.toSorted());
+  expect(advisories.toSorted()).toEqual(expected.advisory.toSorted());
+});
+
 it("reads the actual positive duration operand of shell timeout", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
@@ -575,6 +629,20 @@ it("reads the actual positive duration operand of shell timeout", async () => {
     ['timeout >30s "$budget" worker', []],
     ["printf '%s' 'timeout 30s curl url'; command -v timeout 3d", []],
     ["timeout --version 20 worker; timeout --help 15 worker", []],
+    ["bash ./render.sh -c 'timeout 30s worker'", []],
+    ["bash -e ./render.sh --read-timeout-ms=42", []],
+    ["bash -- ./render.sh -c 'timeout 30s worker'", []],
+    ["bash - ./render.sh --read-timeout-ms=42 -c 'timeout 30s worker'", []],
+    ["sh -c 'echo ok' name --read-timeout-ms=42 -c 'timeout 30s worker'", []],
+    ["bash -o -c 'timeout 30s worker'", []],
+    ["bash -O -c 'timeout 30s worker'", []],
+    ["bash --rcfile -c ./render.sh --read-timeout-ms=42", []],
+    ["bash -cZ 'timeout 30s worker'", []],
+    ["env bash --noprofile -lc 'timeout 31s worker'", ["31s"]],
+    ["bash -o pipefail -O extglob -c 'timeout 32s worker'", ["32s"]],
+    ["bash -co pipefail 'timeout 33s worker'", ["33s"]],
+    ["bash -c -e 'timeout 34s worker'", ["34s"]],
+    ["env sh -c \"bash -ec 'timeout 35s worker'\"", ["35s"]],
     ["timeout 30s; timeout 12ms worker", []],
   ] as const;
   write("scripts/probe.sh", cases.map(([line]) => line).join("\n"));

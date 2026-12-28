@@ -5,7 +5,7 @@ import { dirname, extname, join, posix, resolve } from "node:path";
 import * as ts from "typescript/ast";
 import { createFileSystem, createFileSystemWithLib } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
-import { API, type Checker, isUnionType } from "typescript/sync";
+import { API, type Checker, isUnionType, TypeFlags } from "typescript/sync";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -64,10 +64,10 @@ const fluentRequestMethod = (name: string) =>
   /^(?:setTimeout|setMaxListeners|setHeader|setHeaders|appendHeader|end)$/u.test(name);
 const transportOptionSlots: readonly [RegExp, number[]][] = [
   [/^(?:src\/gateway\/call\.js\.callGateway|axios\.create)$/u, [0]],
-  [/^(?:bun\.spawn(?:Sync)?|axios\.(?:default|request))$/u, [0, 1]],
+  [/^bun\.spawn(?:Sync)?$/u, [0, 1]],
   [/^(?:child_process\.exec(?:Sync)?|axios\.(?:get|delete|head|options))$/u, [1]],
   [/^(?:child_process\.(?:execFile|spawn)(?:Sync)?|execa\.execa)$/u, [1, 2]],
-  [/^axios\.(?:post|put|patch)(?:Form)?$/u, [2]],
+  [/^axios\.(?:(?:post|put|patch)(?:Form)?|query)$/u, [2]],
 ];
 
 const playwrightTypesPath = join(
@@ -746,6 +746,50 @@ function envCommand(words: ShellWord[], from: number): number {
   return words.length;
 }
 
+function shellCommandString(shell: string, words: ShellWord[], from: number) {
+  const bash = shell === "bash";
+  const short = bash ? /^[+-][abcefhiklmoOprstuvxBCEHPT]+$/u : /^[+-][acefilmosuvx]+$/u;
+  let command = false;
+  let longOptions = bash;
+  for (let index = from; index < words.length; index++) {
+    const word = words[index]!;
+    const flag = word.value;
+    if (flag === "--" || flag === "-") {
+      return command ? words[index + 1] : undefined;
+    }
+    if (!/^[+-]/u.test(flag)) {
+      return command ? word : undefined;
+    }
+    if (longOptions && /^(?:--rcfile|--init-file)$/u.test(flag)) {
+      index++;
+      continue;
+    }
+    if (
+      longOptions &&
+      /^(?:--login|--noediting|--noprofile|--norc|--posix|--verbose)$/u.test(flag)
+    ) {
+      continue;
+    }
+    if (!short.test(flag)) {
+      return undefined;
+    }
+    longOptions = false;
+    command ||= flag.includes("c");
+    for (const option of flag) {
+      if (option === "o" || option === "O") {
+        const name = words[++index]?.value ?? "";
+        if (
+          !/^[a-zA-Z_][\w-]*$/u.test(name) ||
+          (option === "o" && name === "noexec" && flag.startsWith("-"))
+        ) {
+          return undefined;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 async function shellScanner(resources: DisposableStack) {
   const { Language, Parser } = await import("web-tree-sitter");
   await Parser.init();
@@ -797,9 +841,7 @@ async function shellScanner(resources: DisposableStack) {
       let durationAt: number | undefined;
       let endOptions = false;
       let wrapperOption: RegExp | undefined;
-      let shell = false;
       let takesValue: RegExp | undefined;
-      let script = false;
       let operand = false;
       for (let index = 0; index < words.length; index++) {
         const { value, start } = words[index]!;
@@ -867,20 +909,21 @@ async function shellScanner(resources: DisposableStack) {
             wrapperOption = undefined;
             continue;
           }
-          takesValue = commandOptions.get(executable);
-          shell = /^(?:ba|da|k|z)?sh$/u.test(executable);
-          wrapper = false;
-        } else if (script) {
-          for (const [offset, duration] of argumentsIn(value)) {
-            argumentsAt.set(start + offset, duration);
+          if (/^(?:a|ba|da|k|z)?sh$/u.test(executable)) {
+            const command = shellCommandString(executable, words, index + 1);
+            if (command) {
+              for (const [offset, duration] of argumentsIn(command.value)) {
+                argumentsAt.set(command.start + offset, duration);
+              }
+            }
+            break;
           }
-          break;
+          takesValue = commandOptions.get(executable);
+          wrapper = false;
         } else if (value === "--") {
           break;
         } else if (operand) {
           operand = false;
-        } else if (shell && /^-[a-zA-Z]*c[a-zA-Z]*$/u.test(value)) {
-          script = true;
         } else {
           const explicitUnit = /^--(?:[a-z-]+-)?timeout-(?:ms|seconds)(?:=|$)/u.test(value);
           if ((takesValue || explicitUnit) && value.startsWith("--") && !/\s/u.test(value)) {
@@ -1467,6 +1510,7 @@ function fixedTimeouts(
   source: ts.SourceFile,
   checker: Checker,
   file: string,
+  standardTypes: () => Checker,
   playwright?: PlaywrightTypes,
 ) {
   const imports = new Map<ts.Node, { module: string; method?: string }>();
@@ -2248,6 +2292,14 @@ function fixedTimeouts(
     const member = ts.isPropertyAccessExpression(node)
       ? node.name.text
       : (origin.method ?? "default");
+    if (
+      origin.module === "axios" &&
+      ts.isNamespaceImport(binding) &&
+      member !== "default" &&
+      member !== "create"
+    ) {
+      return undefined;
+    }
     return moduleId(origin.module) + "." + member;
   }
   function requestAlias(node: ts.Expression) {
@@ -2299,31 +2351,26 @@ function fixedTimeouts(
     } else if (hasAxios && !seen.has(node)) {
       seen.add(node);
       if (ts.isIdentifier(node)) {
-        const decl = checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve();
-        if (
-          decl &&
-          ts.isVariableDeclaration(decl) &&
-          decl.initializer &&
-          ts.isVariableDeclarationList(decl.parent) &&
-          decl.parent.flags & ts.NodeFlags.Const
-        ) {
-          const alias = optionMember(decl.initializer, seen);
+        const { value } = reference(node);
+        if (value !== node) {
+          const alias = optionMember(value, seen);
           return alias?.api.startsWith("axios.") ? alias : undefined;
         }
-      } else if (
+      }
+      if (
         ts.isCallExpression(node) &&
         optionMember(node.expression, seen)?.api === "axios.create"
       ) {
         member = { api: "axios.default", owner: node };
-      } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
-        const receiver = optionMember(node.expression, seen);
-        const name = ts.isPropertyAccessExpression(node)
-          ? node.name.text
-          : ts.isStringLiteral(node.argumentExpression)
-            ? node.argumentExpression.text
-            : undefined;
-        if (receiver?.api === "axios.default" && name) {
-          member = { api: "axios." + name, owner: receiver.owner };
+      } else {
+        const part = memberOrigin(node);
+        const receiver = part && optionMember(part.owner, seen);
+        if (
+          part &&
+          receiver?.api === "axios.default" &&
+          (part.name !== "default" || receiver.owner === source)
+        ) {
+          member = { api: "axios." + part.name, owner: receiver.owner };
         }
       }
     }
@@ -3242,6 +3289,38 @@ function fixedTimeouts(
         ? [0]
         : [];
     }
+    if (api.startsWith("axios.")) {
+      const [input, second] = node.arguments;
+      if (!input || node.arguments.some(ts.isSpreadElement)) {
+        return [];
+      }
+      if (api === "axios.default" || api === "axios.request") {
+        if (!second) {
+          return [0];
+        }
+        const value = boundValue(input);
+        const types =
+          !ts.isIdentifier(value) && checker.getTypeAtLocation(input).flags & TypeFlags.Any
+            ? standardTypes()
+            : checker;
+        const type = types.getTypeAtLocation(input);
+        if (!(type.flags & TypeFlags.Any)) {
+          return [types.isTypeAssignableTo(type, types.getStringType()) ? 1 : 0];
+        }
+        if (ts.isIdentifier(value)) {
+          const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
+          if (
+            !declaration ||
+            (ts.isParameterDeclaration(declaration) &&
+              !declaration.type &&
+              !declaration.initializer)
+          ) {
+            return [1];
+          }
+        }
+        return [0];
+      }
+    }
     if (api) {
       return transportOptionSlots.find(([matches]) => matches.test(api))?.[1] ?? [];
     }
@@ -3375,7 +3454,11 @@ function fixedTimeouts(
       globalObject(reference(value.arguments[0]!).value)
     );
   }
-  function signalOptionSlot(node: ts.CallExpression | ts.NewExpression, knownApi: string) {
+  function signalOptionSlot(
+    node: ts.CallExpression | ts.NewExpression,
+    knownApi: string,
+    optionPositions?: number[] | "overload",
+  ) {
     const args = node.arguments;
     if (!args || args.some(ts.isSpreadElement)) {
       return undefined;
@@ -3410,13 +3493,8 @@ function fixedTimeouts(
       api === "child_process.exec" ||
       (api.startsWith("axios.") && api !== "axios.create")
     ) {
-      const slots = transportOptionSlots.find(([matches]) => matches.test(api))?.[1];
-      if (slots?.length === 1) {
-        return slots[0];
-      }
-    }
-    if (/^axios\.(?:default|request)$/u.test(api)) {
-      return args[0] && ts.isStringLiteral(boundValue(args[0])) ? 1 : 0;
+      const slots = optionPositions ?? optionSlots(node, api);
+      return slots !== "overload" ? slots[0] : undefined;
     }
     if (api === "child_process.spawn" || api === "child_process.execFile") {
       return api === "child_process.spawn" ? "spawn" : "execFile";
@@ -3498,7 +3576,7 @@ function fixedTimeouts(
       const api = optionMember(node.expression)?.api ?? "";
       let slots = optionSlots(node, api);
       const request = isNodeRequest(node, api);
-      const signalSlot = signalOptionSlot(node, api);
+      const signalSlot = signalOptionSlot(node, api, slots);
       const subprocess = signalSlot === "spawn" || signalSlot === "execFile";
       const childArgs: ChildArgument[] = [];
       let inheritsSignal = signalSlot === "fetch";
@@ -3824,7 +3902,25 @@ export async function findNewFixedTimeouts(
         (name) => ts.isStringLiteral(name) && /^(?:playwright|playwright-core)$/u.test(name.text),
       )
     ) {
-      return fixedTimeouts(parsed, checker, file);
+      using library = new DisposableStack();
+      let standard: Checker | undefined;
+      return fixedTimeouts(parsed, checker, file, () => {
+        if (!standard) {
+          const typed = library.use(
+            snapshot.update({
+              fileSystem: createFileSystemWithLib([input]),
+              createPrograms: [
+                {
+                  rootFiles: [fileName],
+                  compilerOptions: { ...compilerOptions, lib: ["lib.es5.d.ts"] },
+                },
+              ],
+            }),
+          );
+          standard = typed.operation.createdPrograms[0]!.getProject().checker;
+        }
+        return standard;
+      });
     }
     using typed = snapshot.update({
       fileSystem: createFileSystemWithLib([
@@ -3846,8 +3942,9 @@ export async function findNewFixedTimeouts(
       ],
     });
     const [browser] = typed.operation.createdPrograms;
-    return fixedTimeouts(parsed, checker, file, {
-      checker: browser.getProject().checker,
+    const browserTypes = browser.getProject().checker;
+    return fixedTimeouts(parsed, checker, file, () => browserTypes, {
+      checker: browserTypes,
       declarations: browser.getSourceFile(playwrightTypesPath)!,
     });
   }
