@@ -44,12 +44,12 @@ registerEnglishCatalog(registerLabsEnglish);
 registerEnglishCatalog(registerRouteSubtitlesEnglish);
 
 class EmbeddingSetupError extends Error {
-  constructor(readonly reason: "unavailable" | "retry" | "restart" | "refresh") {
+  constructor(readonly reason: "unavailable" | "retry" | "restart" | "refresh" | "review") {
     super(reason);
   }
 }
 
-const enabledEmbeddingRevision = new WeakMap<GatewayBrowserClient, string>();
+const embeddingState = new WeakMap<GatewayBrowserClient, { revision: string; active: boolean }>();
 
 function readEmbeddingStatus(client: GatewayBrowserClient) {
   const method = "onnx.embeddings.status";
@@ -260,6 +260,9 @@ export function LabsPage() {
     const status = createMemo(() => {
       const state = serviceState();
       if (props.mode !== "enabled") {
+        if (!state && (!page.client || !embeddingState.get(page.client)?.active)) {
+          return "description";
+        }
         return state === "off" || state === "unavailable" ? "description" : "applyOff";
       }
       if (!state || state === "off") {
@@ -280,13 +283,15 @@ export function LabsPage() {
         return undefined;
       }
       const rememberEnabled = () => {
-        const revision = config.read().state.configSnapshot?.appliedConfigHash;
+        const { configSnapshot, configNeedsApply } = config.read().state;
+        const revision = configSnapshot?.appliedConfigHash;
         if (
           revision &&
           page.isCurrent(scope) &&
+          (!configNeedsApply || embeddingState.get(scope.client)?.revision !== revision) &&
           resolveLabFeatureState(editableConfig(), props.feature).enabled
         ) {
-          enabledEmbeddingRevision.set(scope.client, revision);
+          embeddingState.set(scope.client, { revision, active: !configNeedsApply });
         }
       };
       rememberEnabled();
@@ -304,9 +309,9 @@ export function LabsPage() {
       pending = false;
       if (page.isCurrent(scope) && response !== undefined) {
         if (response && response.state !== "off" && revision) {
-          enabledEmbeddingRevision.set(scope.client, revision);
-        } else if (props.mode === "disabling") {
-          enabledEmbeddingRevision.delete(scope.client);
+          embeddingState.set(scope.client, { revision, active: true });
+        } else {
+          embeddingState.delete(scope.client);
         }
         setServiceState(response?.state ?? "unavailable");
       }
@@ -368,7 +373,7 @@ export function LabsPage() {
         return null;
       }
       const revision = config.read().state.configSnapshot?.appliedConfigHash;
-      return revision && page.client && enabledEmbeddingRevision.get(page.client) === revision
+      return revision && page.client && embeddingState.get(page.client)?.revision === revision
         ? "disabling"
         : null;
     });

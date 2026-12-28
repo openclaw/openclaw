@@ -4,6 +4,7 @@ import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/bro
 import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { buildCapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot } from "../../api/types.ts";
@@ -17,6 +18,7 @@ import {
   createApplicationGateway,
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -236,6 +238,22 @@ describe("LabsPage", () => {
     },
   );
 
+  it("directs an administrator to Plugins when enabling ONNX needs review", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ plugins: [{ id: "onnx", installed: true, enabled: false }] })
+      .mockRejectedValueOnce(
+        gatewayRequestError("INVALID_REQUEST", "Capability consent required", {
+          details: buildCapabilityConsentErrorDetails({ pluginId: "onnx", reviewToken: "review" }),
+        }),
+      );
+    const { page, runtimeConfig } = await mountPage({}, request);
+    changeToggle(labToggle(page, "Local embeddings"), true);
+    await waitForSolid(() => expect(page.textContent).toContain("In Plugins, review"));
+    expect(labToggle(page, "Local embeddings").checked).toBe(false);
+    expect(runtimeConfig.patch).not.toHaveBeenCalled();
+  });
+
   const statusTimeout = () =>
     new GatewayProtocolRequestTimeoutError({
       method: "onnx.embeddings.status",
@@ -265,10 +283,8 @@ describe("LabsPage", () => {
   );
 
   it("rechecks a remote stop after the first status read times out with an edit pending", async () => {
-    const request = vi
-      .fn()
-      .mockRejectedValueOnce(statusTimeout())
-      .mockResolvedValue({ state: "ready" });
+    const retry = deferred<{ state: string }>();
+    const request = vi.fn().mockRejectedValueOnce(statusTimeout()).mockReturnValue(retry.promise);
     const { page, runtimeConfig } = await mountPage(
       { agents: { defaults: { experimental: { localEmbeddings: true } } } },
       request,
@@ -285,7 +301,10 @@ describe("LabsPage", () => {
     };
     runtimeConfig.notify();
     await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
-    expect(labRow(page, "Local embeddings").textContent).toContain("to turn off Local embeddings");
+    const row = labRow(page, "Local embeddings");
+    expect(row.textContent).not.toContain("to turn off Local embeddings");
+    retry.resolve({ state: "ready" });
+    await waitForSolid(() => expect(row.textContent).toContain("to turn off Local embeddings"));
   });
 
   it.each(["Labs", "another session"])("keeps Apply after a stop from %s", async (source) => {

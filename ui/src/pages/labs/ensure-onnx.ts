@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigMutationOwner } from "../../lib/config/config-mutation-runner.ts";
+import { readPluginCapabilityConsentError } from "../../lib/plugins/capability-consent-error.ts";
 import {
   loadPluginCatalog,
   runPluginConfigMutation,
@@ -20,7 +21,7 @@ export async function ensureOnnx(
   if (!isCurrent() || (onnx?.installed && onnx.enabled)) {
     return null;
   }
-  const { value, refreshError } = await runPluginConfigMutation(
+  const result = await runPluginConfigMutation(
     runtimeConfig,
     client,
     (current) =>
@@ -32,7 +33,16 @@ export async function ensureOnnx(
             enable: true,
           }),
     { canDispatch: isCurrent },
-  );
+  ).catch((error: unknown) => {
+    if (readPluginCapabilityConsentError(error)?.pluginId === "onnx") {
+      return null;
+    }
+    throw error;
+  });
+  if (!result) {
+    return "review";
+  }
+  const { value, refreshError } = result;
   if (value.restartRequired) {
     return "restart";
   }
