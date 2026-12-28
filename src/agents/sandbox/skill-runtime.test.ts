@@ -240,8 +240,12 @@ it.each([
     family: "node" as const,
     executable: `/workspace/skills/.openclaw-runtime/${sandboxNodeGeneration("x64")}/bin/node`,
   };
-  if (mode === "path") requiredRuntime.executable = "/other/bin/node";
-  if (mode === "writable") f.owner.mountPlan.binds = ["/owned/skills:/workspace/skills:rw"];
+  if (mode === "path") {
+    requiredRuntime.executable = "/other/bin/node";
+  }
+  if (mode === "writable") {
+    f.owner.mountPlan.binds = ["/owned/skills:/workspace/skills:rw"];
+  }
   f.run.mockReset().mockResolvedValue({
     code: mode === "missing" ? 127 : 0,
     stderr: Buffer.alloc(0),
@@ -277,6 +281,8 @@ it.each([
     expect(result).toBeInstanceOf(Error);
   }
   expect(f.stage).not.toHaveBeenCalled();
-  if (mode === "host-missing" || mode === "host-digest") expect(f.run).not.toHaveBeenCalled();
+  if (mode === "host-missing" || mode === "host-digest") {
+    expect(f.run).not.toHaveBeenCalled();
+  }
   expect(f.run.mock.calls.every(([request]) => !request.script.includes("command -v"))).toBe(true);
 });
