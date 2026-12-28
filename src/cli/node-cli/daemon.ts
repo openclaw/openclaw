@@ -206,14 +206,19 @@ function resolveStartupEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return startupEnv;
 }
 
-function formatNodeServiceConfigMismatch(
+function relativeConfigPath(env: NodeJS.ProcessEnv): string | undefined {
+  const selector = env.OPENCLAW_CONFIG_PATH?.trim();
+  return selector && !path.isAbsolute(selector) && !selector.startsWith("~") ? selector : undefined;
+}
+
+function checkNodeServiceConfig(
   serviceEnv: NodeJS.ProcessEnv,
   managed: GatewayServiceCommandSnapshot,
   effective: Pick<
     GatewayServiceCommandConfig,
     "programArguments" | "workingDirectory" | "managedOverrides" | "environment"
   > | null,
-): { message: string; hints: string[] } | undefined {
+): "unknown" | "same" | { message: string; hints: string[] } {
   const effectiveWorkingDirectory = effective?.workingDirectory;
   const launchOverride = effective?.managedOverrides?.launcher;
   const launcher = classifyNodeRunLauncher(effective?.programArguments ?? managed.programArguments);
@@ -222,22 +227,21 @@ function formatNodeServiceConfigMismatch(
     managed.environment?.OPENCLAW_WRAPPER?.trim() ||
     (launcher && launcher.kind !== "standalone")
   ) {
-    return undefined;
+    return "unknown";
   }
   const startupEnv = resolveStartupEnv(serviceEnv);
-  const selector = startupEnv.OPENCLAW_CONFIG_PATH?.trim();
-  const relative = selector && !path.isAbsolute(selector) && !selector.startsWith("~");
+  const relative = relativeConfigPath(startupEnv);
   if (
     relative &&
     (!managed.workingDirectory ||
       launchOverride ||
       effectiveWorkingDirectory !== managed.workingDirectory)
   ) {
-    return undefined;
+    return "unknown";
   }
   const serviceConfig =
     relative && managed.workingDirectory
-      ? path.resolve(managed.workingDirectory, selector)
+      ? path.resolve(managed.workingDirectory, relative)
       : resolveConfigPath(startupEnv);
   const shellConfig = resolveConfigPath(process.env);
   const canonical = (file: string) => {
@@ -247,7 +251,7 @@ function formatNodeServiceConfigMismatch(
       : path.join(normalizePathForComparison(path.dirname(file)), path.basename(file));
   };
   if (canonical(serviceConfig) === canonical(shellConfig)) {
-    return undefined;
+    return "same";
   }
   const installed = effective?.environment ?? managed.environment ?? {};
   const cloudflare =
@@ -284,8 +288,8 @@ export async function findNodeServiceConfigMismatch(): Promise<string | undefine
   ) {
     return undefined;
   }
-  const mismatch = formatNodeServiceConfigMismatch(serviceEnv, managed, command);
-  return mismatch ? [mismatch.message, ...mismatch.hints].join("\n") : undefined;
+  const check = checkNodeServiceConfig(serviceEnv, managed, command);
+  return typeof check === "object" ? [check.message, ...check.hints].join("\n") : undefined;
 }
 
 function classifyNodeRunLauncher(
@@ -546,11 +550,11 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     );
     return;
   }
-  const configMismatch = existingManagedCommand
-    ? formatNodeServiceConfigMismatch(serviceEnv, existingManagedCommand, existingServiceCommand)
-    : undefined;
-  if (configMismatch) {
-    fail(configMismatch.message, configMismatch.hints);
+  const configCheck = existingManagedCommand
+    ? checkNodeServiceConfig(serviceEnv, existingManagedCommand, existingServiceCommand)
+    : "new";
+  if (typeof configCheck === "object") {
+    fail(configCheck.message, configCheck.hints);
     return;
   }
   const shellConfig = resolveConfigPath(process.env);
@@ -617,6 +621,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   });
   const shellCaEnv = omitProcessLocalServiceEnv(process.env);
   const installedEnv = omitProcessLocalServiceEnv(existingManagedCommand?.environment ?? {});
+  const relative = relativeConfigPath(installEnv);
+  const configFromDotEnv =
+    !installedEnv.OPENCLAW_CONFIG_PATH?.trim() && relative === relativeConfigPath(freshShellEnv);
+  const pinConfig = relative && !wrapperPath && configCheck !== "unknown" && !configFromDotEnv;
   const proxyFromFile = hasEnvironmentFileSource(
     existingManagedCommand?.environmentValueSources?.OPENCLAW_PROXY_URL,
   );
@@ -640,6 +648,7 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const environment = buildNodeServiceEnvironment({
     env: {
       ...installEnv,
+      OPENCLAW_CONFIG_PATH: pinConfig ? shellConfig : installEnv.OPENCLAW_CONFIG_PATH,
       OPENCLAW_PROXY_URL: keepProxyFile || proxyFromDotEnv ? undefined : proxyUrl,
       NODE_EXTRA_CA_CERTS: resolveRetainedNodeExtraCaCerts(shellCaEnv, installedEnv),
       NODE_USE_SYSTEM_CA:
