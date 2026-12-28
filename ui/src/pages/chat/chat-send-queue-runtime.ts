@@ -101,6 +101,9 @@ export function settleQueuedChatSendFailure(
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
     const saved = host.chatQueue[0] && projectedPrompts.get(host.chatQueue[0]);
+    if (err.requestSent && saved?.item.id === id) {
+      chatOutboxOwner(host).savedInputs.set(id, saved);
+    }
     finishSending();
     if (!readQueuedMessageById(host, id)) {
       return "pending";
@@ -108,9 +111,6 @@ export function settleQueuedChatSendFailure(
     const retained = setState("waiting-reconnect");
     if (!retained) {
       return storageFailed();
-    }
-    if (err.requestSent && saved?.item.id === id) {
-      chatOutboxOwner(host).savedInputs.set(id, saved);
     }
     scheduleRetry(CHAT_OUTBOX_RETRY_DEFAULT_MS);
     return "pending";
