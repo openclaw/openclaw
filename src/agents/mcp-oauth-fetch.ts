@@ -88,16 +88,21 @@ export function withMcpOAuthBearer(params: {
     const retry = readRefusal(retryResponse, true);
     if (retry.refused) {
       const rejectedAccessToken = nextAccessToken;
-      await recordMcpOAuthAuthorizationRequired({
-        identity: params.identity,
-        config: params.config,
-        insufficientScope: retry.insufficientScope,
-        rejectedAccessToken,
-        resourceMetadataUrl: retry.challenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
-        scope: retry.challenge.scope,
-        earlierScope: challenge.scope,
-        signal: request.signal,
-      });
+      try {
+        await recordMcpOAuthAuthorizationRequired({
+          identity: params.identity,
+          config: params.config,
+          insufficientScope: retry.insufficientScope,
+          rejectedAccessToken,
+          resourceMetadataUrl: retry.challenge.resourceMetadataUrl ?? challenge.resourceMetadataUrl,
+          scope: retry.challenge.scope,
+          earlierScope: challenge.scope,
+          signal: request.signal,
+        });
+      } catch (error) {
+        void retryResponse.body?.cancel().catch(() => undefined);
+        throw error;
+      }
     }
     return retryResponse;
   };

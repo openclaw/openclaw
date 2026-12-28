@@ -118,7 +118,9 @@ describe("MCP OAuth bearer fetch", () => {
       .mockResolvedValueOnce("decoy-token")
       .mockResolvedValueOnce("test-auth-token");
     const fetchFn = vi.fn<FetchLike>(async () => makeResponse(401));
-    await expect(wrap(fetchFn)(IDENTITY.serverUrl)).resolves.toMatchObject({ status: 401 });
+    const response = await wrap(fetchFn)(IDENTITY.serverUrl);
+    expect(response.status).toBe(401);
+    await expect(response.text()).resolves.toBe("fixture");
     expect(fetchFn).toHaveBeenCalledTimes(2);
     expect(oauthMocks.resolve).toHaveBeenCalledTimes(2);
     expect(oauthMocks.recordAuthorizationRequired).toHaveBeenCalledWith(
@@ -127,5 +129,22 @@ describe("MCP OAuth bearer fetch", () => {
         rejectedAccessToken: "test-auth-token",
       }),
     );
+  });
+
+  it("releases the second rejection when it cannot be recorded", async () => {
+    oauthMocks.resolve
+      .mockResolvedValueOnce("decoy-token")
+      .mockResolvedValueOnce("test-auth-token");
+    const aborted = new DOMException("cancelled by the caller", "AbortError");
+    oauthMocks.recordAuthorizationRequired.mockRejectedValue(aborted);
+    const cancel = vi.fn(async () => {
+      throw new Error("cancel failed");
+    });
+    const fetchFn = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(makeResponse(401))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel }), { status: 401 }));
+    await expect(wrap(fetchFn)(IDENTITY.serverUrl)).rejects.toBe(aborted);
+    expect(cancel).toHaveBeenCalledOnce();
   });
 });

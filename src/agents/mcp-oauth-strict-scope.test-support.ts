@@ -33,6 +33,7 @@ export async function startScopedMcpServer() {
     writeStatus: number;
     writeChallenge: string;
     duringCall?: () => void;
+    keepsRefusalsOpen?: boolean;
     readFailure?: "error result" | "rejection";
   } = {
     expiresIn: 3600,
@@ -40,8 +41,16 @@ export async function startScopedMcpServer() {
     writeStatus: 403,
     writeChallenge: 'error="insufficient_scope", scope="docs.write"',
   };
-  const refuse = (response: ServerResponse, status: number, challenge: string) =>
-    response.writeHead(status, { "WWW-Authenticate": `Bearer ${challenge}` }).end();
+  const openRefusals = new Set<ServerResponse>();
+  const refuse = (response: ServerResponse, status: number, challenge: string) => {
+    response.writeHead(status, { "WWW-Authenticate": `Bearer ${challenge}` });
+    if (!control.keepsRefusalsOpen) {
+      return response.end();
+    }
+    openRefusals.add(response);
+    response.once("close", () => openRefusals.delete(response));
+    return response.write("refused");
+  };
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/";
     if (path.startsWith("/.well-known/oauth-protected-resource")) {
@@ -179,6 +188,7 @@ export async function startScopedMcpServer() {
     registrations,
     bearers,
     refreshRequests,
+    openRefusals,
     permissionsOf: (accessToken: string) => accessScopes.get(accessToken),
     authorize: (scope: string) => {
       authorizedScope = scope;

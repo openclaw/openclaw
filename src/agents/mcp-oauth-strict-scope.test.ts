@@ -15,6 +15,7 @@ import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { peekMcpCodeModeGuestResult } from "./mcp-content.js";
 import { reportsMcpOAuthAuthorizationLoss } from "./mcp-error.js";
+import { buildMcpHttpFetch } from "./mcp-http-fetch.js";
 import { captureMcpOAuthAuthorization } from "./mcp-oauth-authorization.js";
 import { withMcpOAuthBearer } from "./mcp-oauth-fetch.js";
 import {
@@ -346,6 +347,26 @@ it.each([
     expect((await readStore()).pendingAuthorizationChallenge?.scope).toBe(stored);
   },
 );
+
+it("closes a refused retry whose body stays open", async () => {
+  seedGrant("docs.read");
+  fixture.revoke("fixture-saved");
+  Object.assign(fixture.control, { refreshScope: "docs.read", keepsRefusalsOpen: true });
+  const fetchFn = withMcpOAuthBearer({
+    fetchFn: buildMcpHttpFetch({ resourceUrl: fixture.url }),
+    authFetchFn: fetch,
+    identity: operator(),
+    config: READ_ONLY,
+  });
+  await expect(
+    fetchFn(fixture.url, {
+      method: "POST",
+      body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "write_page" } }),
+    }),
+  ).rejects.toThrow('asked for OAuth scope "docs.write"');
+  expect(permissionsSent()).toEqual([undefined, "docs.read"]);
+  await expect.poll(() => fixture.openRefusals.size).toBe(0);
+});
 
 it("signs in with the configured scopes after a rejected token names a wider scope", async () => {
   seedGrant("docs.read");
