@@ -148,12 +148,18 @@ it.each([
   const spawn = vi
     .spyOn(exec, "runCommandWithTimeout")
     .mockImplementation(async (argv, options) => {
-      expect(argv.slice(0, 2)).toEqual(["/selected/npm", "view"]);
+      if (argv.includes("registry")) {
+        return createCommandResult({ stdout: env.NPM_CONFIG_REGISTRY });
+      }
+      const view = argv.indexOf("view");
+      if (manager === "npm") {
+        expect(argv.slice(0, view)).toEqual(["/selected/npm"]);
+      }
       expect(typeof options === "number" ? undefined : options.env?.NPM_CONFIG_REGISTRY).toBe(
         env.NPM_CONFIG_REGISTRY,
       );
       return createCommandResult({
-        stdout: JSON.stringify(respond(argv[2]!.split("@").at(-1)!)),
+        stdout: JSON.stringify(respond(argv[view + 1]!.split("@").at(-1)!)),
       });
     });
   const fetch = vi.fn<typeof globalThis.fetch>(async (input) => {
@@ -185,8 +191,10 @@ it.each([
     }
     const result = override ? undefined : await pending;
     expect(requests).toEqual(entry.requests);
-    expect(spawn).toHaveBeenCalledTimes(manager === "npm" ? entry.requests.length : 0);
-    expect(fetch).toHaveBeenCalledTimes(manager === "pnpm" ? entry.requests.length : 0);
+    const exactLookups = entry.name === "moving override" ? 1 : 0;
+    const views = spawn.mock.calls.filter(([argv]) => argv.includes("view"));
+    expect(views).toHaveLength(entry.requests.length - exactLookups);
+    expect(fetch).toHaveBeenCalledTimes(exactLookups);
     if (override) {
       expect(packageUpdate.stagePackageInstallUpdate).not.toHaveBeenCalled();
     } else if (entry.name === "tarball") {

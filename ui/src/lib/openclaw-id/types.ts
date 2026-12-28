@@ -37,7 +37,12 @@ export type OpenClawIdStatusResult = {
   status: {
     state: "off" | "unconfigured" | "on" | "keys_refused" | "failed" | "standby";
     missing?: string[];
-    tunnel?: { state: string; relayOnline?: boolean };
+    tunnel?: {
+      state: string;
+      relayOnline?: boolean;
+      relayDenied?: string | null;
+      retryInMs?: number;
+    };
     key?: "endpoint" | "gateway";
     hostname?: string;
     reason?:

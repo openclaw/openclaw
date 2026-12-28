@@ -249,7 +249,9 @@ suite.define(() => {
 
       const prose = assistant.getByText(selectionParagraph, { exact: true });
       await prose.scrollIntoViewIfNeeded();
-      const selectionPoint = await prose.evaluate((element) => {
+      const selectionPoint = await prose.evaluate(async (element) => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
         const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         let text = walker.nextNode();
         while (text && !text.textContent?.includes("these words")) {

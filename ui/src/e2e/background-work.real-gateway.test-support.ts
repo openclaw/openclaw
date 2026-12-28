@@ -14,6 +14,7 @@ import {
 import { createOpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 
 export const backgroundWorkFixture = {
   key: "agent:main:background-work",
@@ -314,14 +315,21 @@ export function observeBackgroundWorkRpc(page: Page, signal: AbortSignal) {
     "sessions.processes.stop",
   ]);
   page.on("websocket", (socket) => {
+    const observedFrames = new ControlUiWebSocketFrames();
+    socket.on("close", () => observedFrames.dispose());
     socket.on("framesent", ({ payload }) => {
+      observedFrames.sent(payload);
       const frame: GatewayFrame = JSON.parse(String(payload));
       if (frame.type === "req" && methods.has(frame.method)) {
         pending.set(frame.id, frame);
       }
     });
     socket.on("framereceived", ({ payload }) => {
-      const frame: GatewayFrame = JSON.parse(String(payload));
+      const observed = observedFrames.received(payload);
+      if (!observed?.complete) {
+        return;
+      }
+      const frame: GatewayFrame = JSON.parse(observed.text);
       if (frame.type !== "res") {
         return;
       }

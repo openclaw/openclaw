@@ -48,7 +48,11 @@ import {
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import {
   compactState,
   loadCronStoreMock,
@@ -755,6 +759,24 @@ describe("runReplyAgent messaging tool dedupe", () => {
       text: "Report",
       outcome: "deduped",
     },
+    { name: "only a file", media: ["https://example.com/a.pdf"], outcome: "deduped" },
+    {
+      name: "only a file without proof that it arrived",
+      media: ["https://example.com/a.pdf"],
+      unproven: true,
+      outcome: "missing",
+    },
+    {
+      name: "only several files",
+      media: ["https://example.com/a.pdf", "https://example.com/b.pdf"],
+      outcome: "deduped",
+    },
+    {
+      name: "only the file of a captioned send",
+      media: ["https://example.com/a.pdf"],
+      caption: "Here is the report.",
+      outcome: "deduped",
+    },
     {
       name: "a partly sent album",
       media: ["https://example.com/a.jpg"],
@@ -778,18 +800,46 @@ describe("runReplyAgent messaging tool dedupe", () => {
       outcome: "reply",
     },
     { name: "an empty reply after a failed send", failed: true, outcome: "missing" },
+    {
+      name: "nothing after a sent file",
+      media: ["https://example.com/a.pdf"],
+      unanswered: true,
+      outcome: "missing",
+    },
+    {
+      name: "a file with speech that was not sent yet",
+      media: ["https://example.com/a.pdf"],
+      speech: true,
+      outcome: "speech",
+    },
   ] as {
     name: string;
     media?: string[];
     text?: string;
+    caption?: string;
     partial?: true;
+    unproven?: true;
     failed?: true;
+    unanswered?: true;
+    speech?: true;
     steer?: true;
     stateless?: true;
     outcome: string;
   }[])(
     "settles a reply that repeats $name as $outcome",
-    async ({ media, text, partial, failed, steer, stateless, outcome }) => {
+    async ({
+      media,
+      text,
+      caption = text,
+      partial,
+      unproven,
+      failed,
+      unanswered,
+      speech,
+      steer,
+      stateless,
+      outcome,
+    }) => {
       runEmbeddedAgentMock.mockImplementationOnce(async (params) => {
         if (steer) {
           noteReplyOperationSteeredUserInput(
@@ -797,9 +847,17 @@ describe("runReplyAgent messaging tool dedupe", () => {
           );
         }
         return {
-          payloads: text || media ? [{ text, mediaUrls: media }] : [],
+          payloads:
+            !unanswered && (text || media)
+              ? [
+                  setReplyPayloadMetadata(
+                    { text, mediaUrls: media },
+                    speech ? { tts: { tagged: true, text: "Spoken." } } : {},
+                  ),
+                ]
+              : [],
           sourceReplyDeliveryState: stateless ? undefined : "missing",
-          messagingToolSentTexts: failed || !text ? [] : [text],
+          messagingToolSentTexts: failed || !caption ? [] : [caption],
           messagingToolSentMediaUrls: failed ? [] : (media ?? []),
           messagingToolSentTargets: failed
             ? []
@@ -808,9 +866,10 @@ describe("runReplyAgent messaging tool dedupe", () => {
                   tool: "slack",
                   provider: "slack",
                   to: "channel:C1",
-                  text,
+                  text: caption,
                   mediaUrls: media,
                   partialDelivery: partial,
+                  allMediaDelivered: !unproven,
                 },
               ],
           meta: {},
@@ -824,6 +883,10 @@ describe("runReplyAgent messaging tool dedupe", () => {
           ...(text ? { text } : {}),
           ...(media ? { mediaUrls: media } : {}),
         });
+      } else if (outcome === "speech") {
+        const [reply] = [result].flat();
+        expect(reply?.mediaUrls).toBeUndefined();
+        expect(getReplyPayloadMetadata(reply ?? {})?.tts?.text).toBe("Spoken.");
       } else {
         expect(result).toMatchObject({ isError: true, text: expect.any(String) });
       }

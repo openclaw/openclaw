@@ -233,6 +233,7 @@ async function deliverAgentHarnessCompletionBound(
                   policy: { mode: "followup" },
                   target: captureSessionTarget({
                     storeScope: requester.storePath,
+                    physicalStorePath: requester.physicalStorePath,
                     sessionKey: requester.canonicalKey,
                     aliases: [requesterSessionKey],
                     agentId: requester.agentId,
@@ -289,7 +290,11 @@ async function deliverAgentHarnessCompletionBound(
             receipt.path === "direct" &&
             isDurableAgentHarnessCompletionDelivery(receipt)
           ) {
-            await resumeParkedGoal(requester.canonicalKey, sourceRunId).catch(() =>
+            await resumeParkedGoal(requester.canonicalKey, sourceRunId, {
+              storePath: requester.storePath,
+              physicalStorePath: requester.physicalStorePath,
+              agentId: requester.agentId,
+            }).catch(() =>
               getInProcessGatewayRequestContext(resolveGatewayContext)?.logGateway.warn(
                 "Child result delivered, but Goal continuation failed. Check the session before resuming.",
               ),

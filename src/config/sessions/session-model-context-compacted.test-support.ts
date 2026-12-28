@@ -20,6 +20,7 @@ export type CompactedContextWorkerInput = {
     seed?: SessionContextSeedRequest;
     through?: TranscriptEntryAnchor;
     admission?: TranscriptTurnAdmission;
+    closeBefore?: boolean;
   }>;
 };
 export type CompactedContextWorkerResult = Array<{
@@ -110,6 +111,9 @@ const { closeOpenClawStateDatabaseAsync } = await import("../../state/openclaw-s
 const { drainGlobalSingletonLifecycleState } = await import("../../shared/global-singleton.js");
 async function readRequests() {
   for (const request of input.requests) {
+    if (request.closeBefore) {
+      await closeOpenClawAgentDatabasesAsync();
+    }
     navigationRows = 0;
     dependencyChecks = 0;
     temporaryActiveGroupSorts = 0;

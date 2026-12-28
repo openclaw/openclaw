@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushLogger, getLogger, resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { parseLogLine, type ParsedLogLine } from "../logging/parse-log-line.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -107,25 +108,28 @@ describe("gateway restart intent", () => {
     db.exec(`CREATE TRIGGER deny_intent_cleanup BEFORE DELETE ON gateway_restart_intent
       BEGIN SELECT RAISE(ABORT, 'restart intent cleanup denied'); END`);
     const pending = readIntentRow(env);
-    const records: unknown[] = [];
+    const restartLogs: ParsedLogLine[] = [];
     setLoggerOverride({
       level: "warn",
       file: path.join(env.OPENCLAW_STATE_DIR ?? "", "restart.log"),
     });
     getLogger().attachTransport((record) => {
-      records.push(record);
+      const log = parseLogLine(JSON.stringify(record));
+      if (log?.subsystem === "restart") {
+        restartLogs.push(log);
+      }
     });
 
     expect(() => clearGatewayRestartIntentSync(env)).not.toThrow();
 
     expect(readIntentRow(env)).toEqual(pending);
-    expect(records).toHaveLength(1);
-    expect(JSON.stringify(records)).toContain("failed to clear gateway restart intent");
-    expect(JSON.stringify(records)).toContain("unexpected trigger deny_intent_cleanup");
+    expect(restartLogs).toMatchObject([{ level: "warn" }]);
+    expect(restartLogs[0]?.message).toContain("failed to clear gateway restart intent");
+    expect(restartLogs[0]?.message).toContain("unexpected trigger deny_intent_cleanup");
     db.exec("DROP TRIGGER deny_intent_cleanup");
     clearGatewayRestartIntentSync(env);
     expect(readIntentRow(env)).toBeUndefined();
-    expect(records).toHaveLength(1);
+    expect(restartLogs).toHaveLength(1);
   });
 
   it("consumes a fresh intent for the current process", async () => {

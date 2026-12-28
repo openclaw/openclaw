@@ -57,6 +57,7 @@ import {
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport } from "./fetch.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import {
   prepareTelegramPollAnswerContextAsync,
   settleTelegramPollAnswerContext,
@@ -199,7 +200,7 @@ export async function createTelegramBotCore(
 
   bot.use(async (ctx, next) => {
     const callback = ctx.callbackQuery;
-    if (callback) {
+    if (callback && callback.data !== TELEGRAM_STOP_CALLBACK_DATA) {
       const answerPromise =
         takeTelegramCallbackQueryAdmissionAnswer(bot, callback.id) ??
         startTelegramCallbackQueryAnswer(bot, callback.id, false);

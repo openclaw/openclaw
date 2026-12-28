@@ -62,7 +62,9 @@ This happens when:
 If the model request fails while a steer is waiting, OpenClaw retries the original
 message first. The steer runs afterwards as its own turn.
 
-The fallback is quiet. OpenClaw confirms queueing only when you send `/followup`.
+The fallback is quiet: OpenClaw confirms queueing only when you send `/followup`.
+The exception is Telegram, which shows a
+[temporary notice](/channels/telegram/messaging#ack-reactions) while a message waits.
 
 ### Runtime differences
 
@@ -76,7 +78,8 @@ Waiting messages are labeled **Queued** and appear above the composer, including
 after a reconnect. **Queue** waits until the turn ends. **Steer** gives one message
 priority and shows **Steering…** until the message enters the conversation. If the
 current reply cannot take it, it starts the next turn under its sender's
-permissions. **Stop** ends the current turn.
+permissions. **Stop** ends the current turn. While your own turn waits for an answer to a
+[question](/tools/ask-user) in this chat, a message you type steers, even with **Queue**.
 
 A message that appears in the chat, or a send that was acknowledged, has not
 necessarily been read by the model yet.
@@ -95,14 +98,14 @@ not. Bob stays the author of his message. Set the option to `false` to keep each
 person's work separate.
 </Warning>
 
-| Situation                                                                    | What happens                                                                           |
-| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                   |
-| Another person, option `true`                                                | Steers under the original requester's permissions.                                     |
-| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work. |
-| Another person, option `false`                                               | Queues quietly as their own turn, with their identity and permissions.                 |
-| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                       |
-| A message from another bot account                                           | Queues as a separate turn.                                                             |
+| Situation                                                                    | What happens                                                                                 |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Same signed-in person, same conversation                                     | Steers, whatever the option says. Reconnecting does not change this.                         |
+| Another person, option `true`                                                | Steers under the original requester's permissions.                                           |
+| Another person in a Discord server channel or thread                         | Runs as a separate turn, even with the option `true`. `/steer` and `/tell` still work.       |
+| Another person, option `false`                                               | Queues as their own turn, with their identity and permissions. Only Telegram shows a notice. |
+| Another person, option `false` and `collaborativeSteeringFallback: "reject"` | Refused and not queued. The sender must resend with `/followup`.                             |
+| A message from another bot account                                           | Queues as a separate turn.                                                                   |
 
 OpenClaw does not judge whether two messages from the same person are about the
 same topic. Use `/followup <message>` for an unrelated request.

@@ -22,7 +22,8 @@ import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
   captureOlderHistoryWindow,
-  loadOlderChatHistoryPage,
+  stageNextOlderPage,
+  type StagedOlderHistory,
   readOlderHistoryWindow,
   type OlderHistoryPage,
 } from "./chat-history-request.ts";
@@ -32,6 +33,7 @@ import {
   type ChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
+import { reconcileNativeToolPreambles } from "./chat-history-tool-reconciliation.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requiresChatHistoryReload } from "./chat-older-history-reload.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
@@ -47,10 +49,7 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
-import {
-  prunePersistedAssistantStreamSegments,
-  reconcileNativeToolPreambles,
-} from "./stream-segment-pruning.ts";
+import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { loadNoticeContent } from "./system-notice-kinds.ts";
 import { yieldChatTask } from "./yield-chat-task.ts";
 
@@ -70,31 +69,6 @@ function prepareOlderHistory(messages: unknown[]) {
     return Promise.all([automation, loadNoticeContent.preload()]).then(([projector]) => projector);
   }
   return automation;
-}
-
-export type StagedOlderHistory = {
-  controller: AbortController;
-  page: OlderHistoryPage | null;
-  load: Promise<void> | null;
-};
-
-function stageNextOlderPage(state: ChatPageHost, staged: StagedOlderHistory) {
-  const pagination = state.chatHistoryPagination;
-  if (staged.page || staged.load || !pagination.hasMore || !pagination.olderCursor) {
-    return;
-  }
-  const cursor = pagination.olderCursor;
-  staged.load = (async () => {
-    try {
-      const page = await loadOlderChatHistoryPage(state, { cursor }, staged.controller.signal);
-      if (page && !staged.controller.signal.aborted) {
-        staged.page = page;
-      }
-    } catch {
-    } finally {
-      staged.load = null;
-    }
-  })();
 }
 
 export async function prependNativeHistoryPage(
