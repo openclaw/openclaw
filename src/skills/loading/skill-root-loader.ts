@@ -11,7 +11,11 @@ import {
   type LoadedLocalSkill,
   type LocalSkillLoadDiagnostic,
 } from "./local-loader.js";
-import { comparePluginSkillDirNames, type ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
+import {
+  comparePluginSkillDirNames,
+  type PluginSkillPublication,
+  type ResolvedPluginSkillRoot,
+} from "./plugin-skill-root.js";
 import {
   createSkillEntry,
   readSkillSourceInstall,
@@ -384,7 +388,8 @@ function loadPublishedPluginSkills(
     }
     const read = (accept?: NameFilter): LoadedSkillRecord | null => {
       const record = loadContainedSkillRecord({
-        skillDir: candidate.skillDir,
+        skillDir: input.publication ? candidate.skillDirRealPath : candidate.skillDir,
+        fallbackName: dirName,
         rootRealPath: candidate.skillDirRealPath,
         nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
         source: input.source,
@@ -473,6 +478,7 @@ export function loadWorkspaceSkillSourceEntries(
   plan: WorkspaceSkillSourcePlan,
   config?: OpenClawConfig,
   batch?: SkillSourceReadBatch,
+  publication?: PluginSkillPublication,
 ): WorkspaceSkillSources["entries"] {
   const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
@@ -584,9 +590,12 @@ export function loadWorkspaceSkillSourceEntries(
       directLinkNames,
       source: "openclaw-extra",
       limits: resolveSkillDiscoveryLimits(config),
+      publication,
     };
-    const generated = readSource(batch, ["generated", input], () =>
-      loadPublishedPluginSkills(input),
+    const generated = readSource(
+      batch,
+      ["generated", input, publication ? [...publication] : undefined],
+      () => loadPublishedPluginSkills(input),
     );
     confirmedLinks = generated.confirmedLinks;
     addPluginRead(generated);

@@ -18,6 +18,6 @@ export const readManagedPluginSkill = withManagedPluginCache(
     if (!manifest) {
       throw new ManagedPluginLifecycleError("Installed plugin not found.");
     }
-    return readPluginSkill(manifest, params.skillName, params);
+    return readPluginSkill(manifest, params.skillName, { ...params, metadataSnapshot: metadata });
   },
 );

@@ -22,7 +22,12 @@ import {
   isArtifactPreservingStateRead,
   withArtifactPreservingStateReads,
 } from "../../state/artifact-preserving-state-reads.js";
-import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
+import {
+  resolvePluginSkillSourceRoots,
+  type PluginSkillPublication,
+  type PluginSkillRoot,
+  type ResolvedPluginSkillRoot,
+} from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
 import { mergeSkillRecords, shouldKeepDirectorySkill } from "./skill-precedence.js";
 import { loadSkillRootRecords, loadWorkspaceSkillSourceEntries } from "./skill-root-loader.js";
@@ -93,7 +98,7 @@ function resolvePluginSkillRootsInOwner(
 
 export function capturePluginSkillContributions(params: {
   config?: OpenClawConfig;
-  metadataSnapshot: PluginMetadataSnapshot;
+  metadataSnapshot: Pick<PluginMetadataSnapshot, "manifestRegistry" | "normalizePluginId">;
   acpRuntimeAvailable?: boolean;
 }): PluginSkillContribution[] {
   const config = params.config ?? {};
@@ -172,6 +177,7 @@ export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
   pluginSkillsDir?: string;
   agentSkillContainers?: Set<string>;
+  onRoot?: (root: ResolvedPluginSkillRoot, contribution: PluginSkillContribution) => void;
 }): ResolvedPluginSkillRoot[] {
   const seen = new Set<string>();
   const resolved: ResolvedPluginSkillRoot[] = [];
@@ -195,6 +201,7 @@ export function resolvePluginSkillRootsFromContributions(params: {
         if (!seen.has(target.dir)) {
           seen.add(target.dir);
           resolved.push(target);
+          params.onRoot?.(target, record);
         }
       }
     }
@@ -251,33 +258,74 @@ type PluginSkillManifest = Pick<
   "id" | "origin" | "rootDir" | "skills" | "bundleFormat" | "bundleAgentRoots"
 >;
 
-function resolveConfiguredPluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {
+type PluginSkillMetadata = Pick<PluginMetadataSnapshot, "manifestRegistry" | "normalizePluginId">;
+
+function resolveConfiguredPluginSkillRecords(
+  record: PluginSkillManifest,
+  config: OpenClawConfig | undefined,
+  metadataSnapshot: PluginSkillMetadata | undefined,
+) {
+  if (!metadataSnapshot || config?.plugins?.enabled === false) {
+    return [];
+  }
   return withArtifactPreservingStateReads(() => {
+    const contributions = capturePluginSkillContributions({ config, metadataSnapshot });
+    const contribution = contributions.find(
+      (candidate) =>
+        candidate.id === record.id &&
+        path.resolve(candidate.rootDir) === path.resolve(record.rootDir),
+    );
+    if (!contribution) {
+      return [];
+    }
     const pluginSkillsDir = resolvePluginSkillsDir();
+    const ownedRoots = new Set<ResolvedPluginSkillRoot>();
     const pluginSkillRoots = resolvePluginSkillRootsFromContributions({
-      contributions: [{ ...record, roots: record.skills }],
+      contributions,
       pluginSkillsDir,
+      onRoot(root, owner) {
+        if (owner === contribution) {
+          ownedRoots.add(root);
+        }
+      },
     });
-    return mergeSkillRecords(
+    const sourceRoots = resolvePluginSkillSourceRoots(pluginSkillRoots);
+    const ownedOrders = new Set(
+      sourceRoots.flatMap((root, index) =>
+        ownedRoots.has(pluginSkillRoots[index]!) && root.order !== undefined ? [root.order] : [],
+      ),
+    );
+    const ownRoots = [...ownedRoots].flatMap((root) => {
+      const realPath = pluginCacheRealpathSync(root.dir);
+      return realPath ? [realPath] : [];
+    });
+    const selected = mergeSkillRecords(
       loadWorkspaceSkillSourceEntries(
         {
           workspaceDir: record.rootDir,
           managedSkillsDir: record.rootDir,
           pluginSkillsDir,
           pluginSkillRoots,
-          roots: pluginSkillRoots.map(({ linkTargets: _linkTargets, ...root }, index) =>
-            Object.assign(root, {
-              source: "openclaw-extra",
-              tier: "extra" as const,
-              order: pluginSkillRoots.length - index,
-            }),
-          ),
+          roots: sourceRoots,
         },
         config,
+        undefined,
+        projectPluginSkillPublication(pluginSkillRoots, pluginSkillsDir),
       ),
       record.rootDir,
       false,
     );
+    return selected.filter((entry) => {
+      if (entry.sourceOrder === undefined || !ownedOrders.has(entry.sourceOrder)) {
+        return false;
+      }
+      const baseDir = entry.syncSourceDir ?? pluginCacheRealpathSync(entry.skill.baseDir);
+      if (!baseDir) {
+        throw new Error("Configured plugin skill root not found.");
+      }
+      const filePath = path.join(baseDir, path.relative(entry.skill.baseDir, entry.skill.filePath));
+      return ownRoots.some((root) => isPathInside(root, filePath));
+    });
   });
 }
 
@@ -285,6 +333,7 @@ function resolvePluginSkillRecords(
   record: PluginSkillManifest,
   config?: OpenClawConfig,
   requestedName?: string,
+  metadataSnapshot?: PluginSkillMetadata,
 ) {
   const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
   const declaredRoots = [...resolveDeclaredPluginSkillRoots(record, record.skills)];
@@ -311,16 +360,17 @@ function resolvePluginSkillRecords(
   }
   const configured =
     config?.skills?.limits && declaredRoots.some(({ markdown }) => markdown)
-      ? resolveConfiguredPluginSkillRecords(record, config)
+      ? resolveConfiguredPluginSkillRecords(record, config, metadataSnapshot)
       : undefined;
   const flatNames = new Set(
-    [...candidates, ...(configured ?? [])]
-      .filter(
+    [
+      ...candidates.filter(
         ({ skill }) =>
           skill.resourceScope === "file" &&
           (configured !== undefined || nameCounts.get(skill.name)! > 1),
-      )
-      .map(({ skill }) => skill.name),
+      ),
+      ...(configured ?? []),
+    ].map(({ skill }) => skill.name),
   );
   if (!flatNames.size) {
     return candidates;
@@ -365,7 +415,8 @@ function resolvePluginSkillRecords(
   if (!pluginRoot) {
     throw new Error("Installed plugin root not found.");
   }
-  for (const entry of configured ?? resolveConfiguredPluginSkillRecords(record, config)) {
+  for (const entry of configured ??
+    resolveConfiguredPluginSkillRecords(record, config, metadataSnapshot)) {
     if (!flatNames.has(entry.skill.name)) {
       continue;
     }
@@ -408,10 +459,11 @@ function resolvePluginSkillRecords(
 export function resolvePluginSkillDetails(
   record: PluginSkillManifest,
   config?: OpenClawConfig,
+  metadataSnapshot?: PluginSkillMetadata,
 ): Array<{ name: string; description?: string }> {
   return [
     ...new Map(
-      resolvePluginSkillRecords(record, config).map(({ skill }) => [
+      resolvePluginSkillRecords(record, config, undefined, metadataSnapshot).map(({ skill }) => [
         skill.name,
         {
           name: skill.name,
@@ -425,14 +477,22 @@ export function resolvePluginSkillDetails(
 export async function readPluginSkill(
   record: PluginSkillManifest & Pick<PluginManifestRecord, "version">,
   name: string,
-  selection?: { path?: string; version?: string; config?: OpenClawConfig },
+  selection?: {
+    path?: string;
+    version?: string;
+    config?: OpenClawConfig;
+    metadataSnapshot?: PluginSkillMetadata;
+  },
 ) {
   if (selection?.version !== undefined && selection.version !== record.version) {
     throw new Error("Installed plugin version changed. Reopen the skill preview.");
   }
-  const matches = resolvePluginSkillRecords(record, selection?.config, name).filter(
-    ({ skill }) => skill.name === name,
-  );
+  const matches = resolvePluginSkillRecords(
+    record,
+    selection?.config,
+    name,
+    selection?.metadataSnapshot,
+  ).filter(({ skill }) => skill.name === name);
   if (matches.length !== 1) {
     throw new Error(matches.length ? "Plugin skill name is ambiguous." : "Plugin skill not found.");
   }
@@ -509,6 +569,37 @@ function hasPublishableSkillFile(params: { skillDir: string; rootDir: string }):
     return false;
   }
   return true;
+}
+
+function projectPluginSkillPublication(
+  skillRoots: readonly ResolvedPluginSkillRoot[],
+  directory: string,
+): PluginSkillPublication {
+  let entries: fs.Dirent[] = [];
+  try {
+    entries = fs.readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      throw error;
+    }
+  }
+  const existing = new Map(entries.map((entry) => [entry.name, entry]));
+  const publication = new Map<string, { directory: boolean; target?: string }>();
+  for (const entry of entries) {
+    if (!isGeneratedPluginSkillEntry(entry)) {
+      publication.set(entry.name, { directory: entry.isDirectory() });
+    }
+  }
+  for (const root of skillRoots) {
+    for (const target of root.linkTargets ?? []) {
+      const name = path.basename(target);
+      const slot = existing.get(name);
+      if (!slot || isGeneratedPluginSkillEntry(slot)) {
+        publication.set(name, { directory: true, target });
+      }
+    }
+  }
+  return publication;
 }
 
 function publishPluginSkills(skillRoots: ResolvedPluginSkillRoot[], directory?: string): void {

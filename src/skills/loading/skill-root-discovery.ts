@@ -12,7 +12,7 @@ import {
   readClawHubSkillsLockfileStatusSync,
 } from "../lifecycle/clawhub-store.js";
 import type { LocalSkillLoadDiagnostic } from "./local-loader.js";
-import type { PluginSkillRoot } from "./plugin-skill-root.js";
+import type { PluginSkillPublication, PluginSkillRoot } from "./plugin-skill-root.js";
 import { compactSkillPath } from "./skill-paths.js";
 import { tryRealpath } from "./symlink-targets.js";
 import type { ResolvedSkillDiscoveryLimits } from "./workspace-skill-sources.types.js";
@@ -746,6 +746,7 @@ export function* discoverPluginSkills(
     directLinkNames: readonly string[];
     source: string;
     limits: ResolvedSkillDiscoveryLimits;
+    publication?: PluginSkillPublication;
   },
   coveredTarget: (name: string, rankOnly: boolean) => string | undefined,
 ): Generator<PluginSkillCandidate | { coveredTarget: string }> {
@@ -758,7 +759,7 @@ export function* discoverPluginSkills(
   }
 
   const rootDir = path.resolve(params.pluginSkillsDir);
-  if (!fs.existsSync(rootDir)) {
+  if (!params.publication && !fs.existsSync(rootDir)) {
     return;
   }
   const rootRealPath = tryRealpath(rootDir) ?? rootDir;
@@ -767,9 +768,17 @@ export function* discoverPluginSkills(
   if (!maxCandidatesPerRoot || !maxSkillsLoadedPerSource) {
     return;
   }
-  const childDirScan = listChildDirectories(rootDir, {
-    maxCandidateDirs: maxCandidatesPerRoot,
-  });
+  const projectedEntries = params.publication
+    ? [...params.publication].slice(0, resolveRawEntryScanLimit(maxCandidatesPerRoot))
+    : undefined;
+  const childDirScan = projectedEntries
+    ? {
+        dirs: projectedEntries.flatMap(([name, entry]) =>
+          entry.directory && !name.startsWith(".") && name !== "node_modules" ? [name] : [],
+        ),
+        truncated: params.publication!.size > projectedEntries.length,
+      }
+    : listChildDirectories(rootDir, { maxCandidateDirs: maxCandidatesPerRoot });
   const childDirs = childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
   const windowLength = childDirs.length;
   if (childDirScan.truncated || childDirScan.dirs.length > windowLength) {
@@ -784,19 +793,20 @@ export function* discoverPluginSkills(
   for (const [index, name] of childDirs.entries()) {
     const skillDir = path.join(rootRealPath, name);
     const rankOnly = index >= windowLength;
+    const projectedTarget = params.publication?.get(name)?.target;
     const covered = coveredTarget(name, rankOnly);
     if (covered !== undefined) {
       try {
-        if (fs.readlinkSync(skillDir) === covered) {
+        if ((params.publication ? projectedTarget : fs.readlinkSync(skillDir)) === covered) {
           yield { coveredTarget: covered };
           continue;
         }
       } catch {}
     }
-    if (!isSymlinkPath(skillDir)) {
+    if (params.publication ? projectedTarget === undefined : !isSymlinkPath(skillDir)) {
       continue;
     }
-    const skillDirRealPath = tryRealpath(skillDir);
+    const skillDirRealPath = tryRealpath(projectedTarget ?? skillDir);
     const pluginRoot =
       skillDirRealPath &&
       allowedRoots.find(
@@ -815,7 +825,7 @@ export function* discoverPluginSkills(
       continue;
     }
 
-    const skillMd = path.join(skillDir, "SKILL.md");
+    const skillMd = path.join(params.publication ? skillDirRealPath : skillDir, "SKILL.md");
     let skillMdStat: fs.Stats;
     try {
       skillMdStat = fs.lstatSync(skillMd);

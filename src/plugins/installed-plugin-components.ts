@@ -31,10 +31,11 @@ export function projectInstalledPluginComponents(params: {
   manifest?: PluginManifestRecord;
   declared: PluginDeclaredSurface;
   config?: OpenClawConfig;
+  metadataSnapshot?: Parameters<typeof resolvePluginSkillDetails>[2];
 }): PluginInstalledComponents {
   const { manifest, declared } = params;
   const skillDetails = manifest?.rootDir
-    ? resolvePluginSkillDetails(manifest, params.config)
+    ? resolvePluginSkillDetails(manifest, params.config, params.metadataSnapshot)
     : undefined;
   const skillNames = skillDetails?.map((skill) => skill.name) ?? sortUniqueStrings(declared.skills);
   if (manifest?.format !== "bundle" || !manifest.bundleFormat) {

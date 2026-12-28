@@ -8,6 +8,7 @@ import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snaps
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CONFIG_DIR, resolveUserPath } from "../../utils.js";
 import { resolveBundledSkillsDir } from "./bundled-dir.js";
+import { resolvePluginSkillSourceRoots } from "./plugin-skill-root.js";
 import {
   capturePluginAgentSkillsDirs,
   resolvePluginAgentSkillsDirs,
@@ -134,16 +135,7 @@ export function resolveWorkspaceSkillSourcePlan(
         tier: "extra" as const,
       })),
     );
-    let order = roots.length + pluginSkillRoots.length;
-    let previousContainer: string | undefined;
-    for (const { linkTargets: _linkTargets, ...root } of pluginSkillRoots) {
-      const container = root.terminal ? path.dirname(root.dir) : undefined;
-      if (container === undefined || container !== previousContainer) {
-        order -= 1;
-      }
-      previousContainer = container;
-      roots.push({ ...root, source: "openclaw-extra", tier: "extra", order });
-    }
+    roots.push(...resolvePluginSkillSourceRoots(pluginSkillRoots, roots.length));
     if (bundledSkillsDir) {
       roots.push({ dir: bundledSkillsDir, source: "openclaw-bundled", tier: "bundled" });
       if (resolveCustodianSkillAgentId(opts?.config, opts?.agentId)) {

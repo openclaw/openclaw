@@ -25,7 +25,10 @@ import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadat
 import { createTrackedTempDirs } from "../../test-utils/tracked-temp-dirs.js";
 import { readSkillResourceFiles } from "../runtime/resources.js";
 import { captureWarningLogger } from "./loading.test-support.js";
-import { readPluginSkill, resolvePluginSkillRoots } from "./plugin-skills.js";
+import {
+  readPluginSkill as readInstalledPluginSkill,
+  resolvePluginSkillRoots,
+} from "./plugin-skills.js";
 import { mergeSkillRecords } from "./skill-precedence.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
@@ -105,6 +108,17 @@ function inspectSkills(manifest: PluginManifestRecord, config?: OpenClawConfig) 
     manifest,
     declared: createPluginDeclaredSurface(),
     config,
+    metadataSnapshot: hoisted.loadPluginMetadataSnapshot(),
+  });
+}
+function readPluginSkill(
+  record: Parameters<typeof readInstalledPluginSkill>[0],
+  name: string,
+  selection?: Parameters<typeof readInstalledPluginSkill>[2],
+) {
+  return readInstalledPluginSkill(record, name, {
+    ...selection,
+    metadataSnapshot: hoisted.loadPluginMetadataSnapshot(),
   });
 }
 function register(...plugins: PluginManifestRecord[]) {
@@ -448,6 +462,12 @@ describe("resolvePluginSkillRoots", () => {
     const largeFiles = [
       ["agents/large-reviewer.md", "large-reviewer", "Large default"],
       ["agents/large-only.md", "large-only", "Large only"],
+      ["agents/large-wrapped/SKILL.md", "large-wrapped", "Large wrapped"],
+      ["skills/large-directory/SKILL.md", "large-directory", "Large directory"],
+    ] as const;
+    const largeInputs = [
+      ...largeFiles,
+      ["agents/large-directory.md", "large-directory", "Large flat"],
     ] as const;
     const files = [
       ["skills/reviewer/SKILL.md", "reviewer", "Directory review"],
@@ -464,7 +484,7 @@ describe("resolvePluginSkillRoots", () => {
       ["custom/SKILL.md", "limited-reviewer", "Configured directory"],
       ["other-agents/a.md", "other-helper", "Other helper"],
       ["other-agents/z.md", "audit-review", "Second audit"],
-      ...largeFiles,
+      ...largeInputs,
       ["other-agents/large-reviewer.md", "large-reviewer", "Small fallback"],
     ] as const;
     for (const [file, name, description] of files) {
@@ -472,13 +492,20 @@ describe("resolvePluginSkillRoots", () => {
       const content = `---\nname: ${name}\ndescription: ${description}\n---\nInstructions for ${file}.\n`;
       await fs.writeFile(
         path.join(f.p, file),
-        largeFiles.some(([candidate]) => candidate === file)
+        largeInputs.some(([candidate]) => candidate === file)
           ? content.padEnd(300_000, "x")
           : content,
       );
     }
     await fs.mkdir(path.join(f.p, "agents/00-empty"));
-    for (const dir of ["skills/reviewer", "ordered-skills/reviewer", "agents/zz-dir", "custom"]) {
+    for (const dir of [
+      "skills/reviewer",
+      "ordered-skills/reviewer",
+      "agents/zz-dir",
+      "custom",
+      "agents/large-wrapped",
+      "skills/large-directory",
+    ]) {
       await fs.writeFile(path.join(f.p, dir, "reference.txt"), `Support for ${dir}`);
     }
     await fs.mkdir(path.join(f.p, ".claude-plugin"));
@@ -494,6 +521,7 @@ describe("resolvePluginSkillRoots", () => {
           "second-file/reviewer.md",
           "custom",
           "other-agents",
+          "agents/large-wrapped/SKILL.md",
         ],
       }),
     );
@@ -635,20 +663,33 @@ describe("resolvePluginSkillRoots", () => {
         for (const [file, name, description] of largeFiles) {
           const content = await fs.readFile(path.join(f.p, file), "utf8");
           const preview = await readPluginSkill(plugin, name, { config });
-          expect(preview.rootPath).toBe("agents");
+          expect(preview.rootPath).toBe(path.posix.dirname(file));
           expect(preview.entryPath).toBe(path.basename(file));
-          expect(preview.files).toEqual([
-            { path: path.basename(file), status: "ready", sizeBytes: 300_000, content },
-          ]);
+          expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
+            status: "ready",
+            sizeBytes: 300_000,
+            content,
+          });
+          if (file.endsWith("/SKILL.md")) {
+            const support = await readPluginSkill(plugin, name, { config, path: "reference.txt" });
+            expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
+              status: "ready",
+              content: `Support for ${path.posix.dirname(file)}`,
+            });
+          } else {
+            expect(preview.files).toEqual([
+              { path: path.basename(file), status: "ready", sizeBytes: 300_000, content },
+            ]);
+            await expect(readPluginSkill(plugin, name, { config, path: "a.md" })).rejects.toThrow(
+              "Plugin skill file not found",
+            );
+          }
           expect(largeDetails?.filter((entry) => entry.name === name)).toEqual([
             { name, description },
           ]);
           const selected = largeRuntime.find(({ skill }) => skill.name === name)!.skill;
           expect(selected.description).toBe(description);
           expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
-          await expect(readPluginSkill(plugin, name, { config, path: "a.md" })).rejects.toThrow(
-            "Plugin skill file not found",
-          );
         }
       },
     );
@@ -816,43 +857,88 @@ describe("resolvePluginSkillRoots", () => {
   it("keeps each deferred flat agent ahead of lower-priority plugin skills", async () => {
     const agents = path.join(f.p, "agents");
     await fs.mkdir(agents);
-    for (const name of ["a", "b", "c"]) {
+    for (const name of ["a", "b", "c", "d", "e"]) {
+      const shared = name === "d" || name === "e";
       await fs.writeFile(
         path.join(agents, name + ".md"),
-        "---\nname: " + name + "\ndescription: First\n---\n",
+        `---\nname: ${shared ? "reviewer" : name}\ndescription: ${shared ? "First " + name : "First"}\n---\n`,
       );
     }
-    for (const name of ["b", "c"]) {
+    for (const name of ["b", "c", "reviewer"]) {
       await write(
         path.join(f.o, "skills", name),
         "---\nname: " + name + "\ndescription: Second\n---\n",
       );
     }
-    register(
-      makePlugin(f.p, {
-        bundleFormat: "claude",
-        format: "bundle",
-        skills: ["agents"],
-        bundleAgentRoots: ["agents"],
-      }),
-      makePlugin(f.o, { id: "other", skills: ["skills/b", "skills/c"] }),
-    );
-    const entries = loadWorkspaceSkills(f.w, {
-      pluginSkillsDir: f.m,
-      config: {
-        ...enabled("helper", "other"),
-        skills: { limits: { maxSkillsLoadedPerSource: 1 } },
-      },
+    const firstPlugin = makePlugin(f.p, {
+      bundleFormat: "claude",
+      format: "bundle",
+      bundleCapabilities: ["skills"],
+      skills: ["agents"],
+      bundleAgentRoots: ["agents"],
     });
-    expect(
-      entries
-        .filter(({ skill }) => ["b", "c"].includes(skill.name))
-        .map(({ skill }) => [skill.name, skill.description])
-        .toSorted(([left], [right]) => left!.localeCompare(right!)),
-    ).toEqual([
-      ["b", "First"],
-      ["c", "First"],
-    ]);
+    const secondPlugin = makePlugin(f.o, {
+      id: "other",
+      format: "bundle",
+      bundleFormat: "claude",
+      bundleCapabilities: ["skills"],
+      skills: ["skills/b", "skills/c", "skills/reviewer"],
+      bundleAgentRoots: ["skills/b", "skills/c", "skills/reviewer"],
+    });
+    register(firstPlugin, secondPlugin);
+    const config = {
+      ...enabled("helper", "other"),
+      skills: { limits: { maxSkillsLoadedPerSource: 1 } },
+    };
+    await withPluginInstallRoots(
+      { ...resolvePluginInstallRoots(), stateDir: path.join(f.w, "deferred-preview-state") },
+      async () => {
+        const preview = await readPluginSkill(firstPlugin, "reviewer", { config });
+        expect(preview.entryPath).toBe("e.md");
+        const content = await fs.readFile(path.join(agents, "e.md"), "utf8");
+        expect(preview.files).toEqual([
+          { path: "e.md", status: "ready", sizeBytes: Buffer.byteLength(content), content },
+        ]);
+        expect(
+          inspectSkills(firstPlugin, config).skillDetails?.filter(
+            (entry) => entry.name === "reviewer",
+          ),
+        ).toEqual([{ name: "reviewer", description: "First e" }]);
+        await expect(
+          readPluginSkill(firstPlugin, "reviewer", { config, path: "b.md" }),
+        ).rejects.toThrow("Plugin skill file not found");
+        const other = await readPluginSkill(secondPlugin, "reviewer", { config });
+        expect(other.files.find((entry) => entry.path === "SKILL.md")?.content).toBe(
+          await fs.readFile(path.join(f.o, "skills/reviewer/SKILL.md"), "utf8"),
+        );
+        const disabled = {
+          ...config,
+          plugins: { entries: { helper: { enabled: false }, other: { enabled: true } } },
+        };
+        expect(
+          (await readPluginSkill(firstPlugin, "reviewer", { config: disabled })).entryPath,
+        ).toBe("d.md");
+        expect(
+          (await readInstalledPluginSkill(firstPlugin, "reviewer", { config })).entryPath,
+        ).toBe("d.md");
+        const entries = loadWorkspaceSkills(f.w, {
+          config,
+          bundledSkillsDir: f.m,
+          managedSkillsDir: f.m,
+        });
+        expect(
+          entries
+            .filter(({ skill }) => ["b", "c"].includes(skill.name))
+            .map(({ skill }) => [skill.name, skill.description])
+            .toSorted(([left], [right]) => left!.localeCompare(right!)),
+        ).toEqual([
+          ["b", "First"],
+          ["c", "First"],
+        ]);
+        const selected = entries.find(({ skill }) => skill.name === "reviewer")!.skill;
+        expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
+      },
+    );
   });
   it("keeps SDK links at the priority of their publishing roots when roots overlap", async () => {
     await write(f.p, "---\nname: shared-guide\ndescription: Outer\n---\n");
@@ -902,6 +988,86 @@ describe("resolvePluginSkillRoots", () => {
       }
     },
   );
+  it("previews configured plugin skills before publishing links", async () => {
+    await write(path.join(f.p, "agents/a"), "---\nname: helper\ndescription: Helper\n---\n");
+    await write(path.join(f.p, "agents/z"), "---\nname: reviewer\ndescription: Directory\n---\n");
+    await fs.writeFile(path.join(f.p, "agents/z/reference.txt"), "Directory companion");
+    await fs.writeFile(
+      path.join(f.p, "agents/reviewer.md"),
+      "---\nname: reviewer\ndescription: Flat\n---\n",
+    );
+    await fs.writeFile(
+      path.join(f.p, "fallback.md"),
+      "---\nname: reviewer\ndescription: Fallback\n---\n",
+    );
+    const plugin = makePlugin(f.p, {
+      format: "bundle",
+      bundleFormat: "claude",
+      bundleCapabilities: ["skills"],
+      skills: ["agents", "fallback.md"],
+      bundleAgentRoots: ["agents", "fallback.md"],
+    });
+    register(plugin);
+    const config = { ...f.config, skills: { limits: { maxSkillsLoadedPerSource: 1 } } };
+    for (const blocked of [false, true]) {
+      const stateDir = path.join(f.w, blocked ? "blocked-preview-state" : "empty-preview-state");
+      const published = path.join(stateDir, "plugin-skills");
+      await fs.mkdir(published, { recursive: true });
+      await fs.writeFile(path.join(published, "keep.txt"), "Unrelated sentinel");
+      if (blocked) {
+        await fs.writeFile(path.join(published, "z"), "Occupied slot");
+      }
+      const before = (await fs.readdir(published)).toSorted();
+      await withPluginInstallRoots({ ...resolvePluginInstallRoots(), stateDir }, async () => {
+        const selectedFile = blocked ? "agents/reviewer.md" : "agents/z/SKILL.md";
+        const content = await fs.readFile(path.join(f.p, selectedFile), "utf8");
+        const preview = await readPluginSkill(plugin, "reviewer", { config });
+        expect(preview.rootPath).toBe(path.posix.dirname(selectedFile));
+        expect(preview.entryPath).toBe(path.basename(selectedFile));
+        expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
+          status: "ready",
+          content,
+        });
+        expect(
+          inspectSkills(plugin, config).skillDetails?.filter((entry) => entry.name === "reviewer"),
+        ).toEqual([{ name: "reviewer", description: blocked ? "Flat" : "Directory" }]);
+        if (blocked) {
+          await expect(
+            readPluginSkill(plugin, "reviewer", { config, path: "reference.txt" }),
+          ).rejects.toThrow("Plugin skill file not found");
+        } else {
+          const support = await readPluginSkill(plugin, "reviewer", {
+            config,
+            path: "reference.txt",
+          });
+          expect(support.files.find((entry) => entry.path === "reference.txt")).toMatchObject({
+            status: "ready",
+            content: "Directory companion",
+          });
+        }
+        expect((await fs.readdir(published)).toSorted()).toEqual(before);
+        expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
+          "Unrelated sentinel",
+        );
+        await expect(fs.lstat(path.join(published, "a"))).rejects.toMatchObject({ code: "ENOENT" });
+        const runtime = loadWorkspaceSkills(f.w, {
+          config,
+          bundledSkillsDir: f.o,
+          managedSkillsDir: f.o,
+        });
+        const selected = runtime.find(({ skill }) => skill.name === "reviewer")!.skill;
+        expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
+        expect(await fs.readFile(path.join(published, "keep.txt"), "utf8")).toBe(
+          "Unrelated sentinel",
+        );
+        if (blocked) {
+          expect(await fs.readFile(path.join(published, "z"), "utf8")).toBe("Occupied slot");
+        } else {
+          expect(await fs.readlink(path.join(published, "z"))).toBe(path.join(f.p, "agents/z"));
+        }
+      });
+    }
+  });
   it("bounds Agent Plugins inspection per declared root and reports truncation", async () => {
     const names = [
       ...Array.from({ length: 319 }, (_, i) => `skill-${String(i).padStart(3, "0")}`),
