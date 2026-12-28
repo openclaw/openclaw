@@ -319,6 +319,7 @@ async function runPreparedCliAgentOwned(
   const hookContext = {
     runId: params.runId,
     historyTarget: params.sessionTarget,
+    historySignal: params.abortSignal,
     readOnly: resolveEffectiveSessionReadOnly({
       sessionPermissionPolicy: params.sessionEntry?.permissionMode
         ? { mode: params.sessionEntry.permissionMode }

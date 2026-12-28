@@ -23,6 +23,7 @@ export type AgentHarnessHookContext = Omit<
 > & {
   config?: OpenClawConfig;
   historyTarget?: AgentHookHistoryTarget;
+  historySignal?: AbortSignal;
 };
 
 export function buildAgentHookMemoryAudienceFields(
@@ -84,7 +85,7 @@ export function buildAgentHookContext(params: AgentHarnessHookContext): PluginHo
       approvalReviewerDeviceId: params.requesterDeviceId,
     }),
     ...(params.historyTarget
-      ? agentHookHistoryContextField(params.historyTarget)
+      ? agentHookHistoryContextField(params.historyTarget, params.historySignal)
       : carriedAgentHookHistorySourceField(params)),
   };
 }

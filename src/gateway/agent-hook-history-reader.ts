@@ -58,6 +58,7 @@ function createAgentHookHistorySource(
   return {
     available: true,
     async readPage(input) {
+      signal?.throwIfAborted();
       const maxMessages = normalizeVisibleMessageLimit(
         input.maxMessages,
         1,
@@ -79,6 +80,7 @@ function createAgentHookHistorySource(
         { maxBytes, maxMessages, offset: 0, endExclusive: before },
         signal,
       );
+      signal?.throwIfAborted();
       if (!page) {
         return { messages: [], totalMessages: 0 };
       }

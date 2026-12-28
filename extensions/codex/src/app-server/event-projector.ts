@@ -447,7 +447,10 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       await runAgentHarnessBeforeCompactionHook({
         sessionFile: this.params.sessionFile,
         messages,
-        ctx: this.options.agentHookContext ?? { historyTarget: this.params.sessionTarget },
+        ctx: this.options.agentHookContext ?? {
+          historyTarget: this.params.sessionTarget,
+          historySignal: this.options.runAbortSignal,
+        },
       });
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
         return;

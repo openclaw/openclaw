@@ -556,9 +556,16 @@ export async function runAcpHarnessAttempt(params: {
     modelId: input.modelId,
     trigger: input.trigger,
   };
+  const controller = new AbortController();
+  const signal = AbortSignal.any([
+    controller.signal,
+    params.generationSignal,
+    ...(input.abortSignal ? [input.abortSignal] : []),
+  ]);
   const hookContext = {
     ...turnContext,
     historyTarget: input.sessionTarget,
+    historySignal: signal,
     inputProvenance: input.inputProvenance,
     ...buildAgentHookContextChannelFields(input),
     channelContext: input.channelContext,
@@ -566,12 +573,6 @@ export async function runAcpHarnessAttempt(params: {
     contextWindowSource: input.contextWindowInfo?.source,
     contextWindowReferenceTokens: input.contextWindowInfo?.referenceTokens,
   };
-  const controller = new AbortController();
-  const signal = AbortSignal.any([
-    controller.signal,
-    params.generationSignal,
-    ...(input.abortSignal ? [input.abortSignal] : []),
-  ]);
   const assertActive = () => {
     signal.throwIfAborted();
     input.hostCapabilities.assertActive();

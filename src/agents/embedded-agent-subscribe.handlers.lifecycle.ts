@@ -93,10 +93,13 @@ function runBestEffortCompactionHook(
   };
   const context = {
     sessionKey: ctx.params.sessionKey,
-    ...agentHookHistoryContextField({
-      sessionKey: ctx.params.sessionKey,
-      sessionFile: ctx.params.session.sessionFile,
-    }),
+    ...agentHookHistoryContextField(
+      {
+        sessionKey: ctx.params.sessionKey,
+        sessionFile: ctx.params.session.sessionFile,
+      },
+      ctx.params.abortSignal,
+    ),
   };
   const hook =
     phase === "before"

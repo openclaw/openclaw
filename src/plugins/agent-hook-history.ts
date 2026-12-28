@@ -49,13 +49,13 @@ function isHistoryHook(hookName: string): hookName is keyof typeof historyFields
 
 export function observeHookHistoryRead(hookName: string, pluginId: string, event: object) {
   if (!isHistoryHook(hookName)) {
-    return;
+    return undefined;
   }
   const field = historyFields[hookName];
   const descriptor = Object.getOwnPropertyDescriptor(event, field);
   const messages: unknown = descriptor?.value;
   if (!descriptor?.configurable || !Array.isArray(messages)) {
-    return;
+    return undefined;
   }
   const restore = () => {
     if (Object.getOwnPropertyDescriptor(event, field)?.get === read) {
@@ -69,7 +69,7 @@ export function observeHookHistoryRead(hookName: string, pluginId: string, event
       family: "hook-history",
       method: "relying on hook arrays for the entire chat",
       replacement:
-        "ctx.history.readPage() when available or ctx.endedTranscript in session_end after reset",
+        "ctx.history.readPage() when available or ctx.endedTranscript.readTail() for recent messages after reset",
     });
     return messages;
   }

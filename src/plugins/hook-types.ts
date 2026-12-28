@@ -303,7 +303,7 @@ type PluginHookBeforeCompactionEvent = {
 
 type PluginHookBeforeResetEvent = {
   sessionFile?: string;
-  /** @deprecated For the ended chat, use `ctx.endedTranscript` in `session_end`. */
+  /** @deprecated For recent messages only, use `ctx.endedTranscript.readTail()` in `session_end`. */
   messages?: unknown[];
   reason?: string;
 };

@@ -449,6 +449,7 @@ function prepareStream(
     deferTerminalDelivery:
       shouldRunBeforeAgentFinalize === true || completionCheck?.deferTerminalDelivery === true,
     terminalLifecyclePhase: attempt.deferTerminalLifecycle ? "finishing" : "end",
+    abortSignal: input.runAbortController.signal,
     isTerminalAborted: () => input.getRunState().aborted,
     resolveTerminalStopReason: () =>
       isAgentRunRestartAbortReason(input.runAbortController.signal.reason)

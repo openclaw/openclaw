@@ -415,17 +415,20 @@ export function readModelContextNavigationPages(params: {
       return preparedNavigation(snapshot);
     }
   }
-  const readBranch = (end: number) => {
-    const rows = new Map<number, ModelContextNavigationRow>();
-    for (const row of readRows(-1, end)) {
+  const compacted = params.readCompacted?.();
+  const rows = compacted?.rows ?? new Map<number, ModelContextNavigationRow>();
+  const collect = (range: Iterable<ModelContextNavigationRow>) => {
+    for (const row of range) {
       rows.set(row.entry.seq, row);
+    }
+  };
+  const readBranch = (after: number, end: number) => {
+    if (after < end) {
+      collect(readRows(after, end));
     }
     const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
     const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
-      ({ entry, parentId }) => {
-        entry.parentId = parentId;
-        return entry;
-      },
+      ({ entry, parentId }) => (entry.parentId === parentId ? entry : { ...entry, parentId }),
     );
     return {
       rows,
@@ -436,11 +439,10 @@ export function readModelContextNavigationPages(params: {
       prepared: undefined,
     };
   };
-  const compacted = params.readCompacted?.();
   const end = compacted || anchorId !== undefined ? through : Math.min(through, batchSize - 1);
-  const { rows, entries, leafId, appendParentId, anchorFound } = compacted
+  const { entries, leafId, appendParentId, anchorFound } = compacted
     ? { ...compacted, leafId: compacted.entries.at(-1)?.id ?? null, anchorFound: true }
-    : readBranch(end);
+    : readBranch(-1, end);
   if (maxEvents !== undefined && anchorFound && (cacheable || end < through)) {
     const pages = new Map<number, NavigationPage>();
     for (const seq of compacted?.observedSeqs ?? rows.keys()) {
@@ -488,7 +490,12 @@ export function readModelContextNavigationPages(params: {
         }
       }
       if (!linear || !appendRows(snapshot, batch)) {
-        return readBranch(through);
+        const gapEnd = batch[0]!.entry.seq - 1;
+        if (gapEnd > end) {
+          collect(readRows(end, gapEnd));
+        }
+        collect(batch);
+        return readBranch(batch.at(-1)!.entry.seq, through);
       }
     }
     if (cacheable && receiptsMatchSnapshot()) {

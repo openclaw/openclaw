@@ -308,6 +308,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
         const hookSessionKey = sessionTarget.sessionKey;
         const hookContext = () => ({
           hookRunner,
+          abortSignal: params.abortSignal,
           sessionId: params.sessionId,
           sessionKey: hookSessionKey,
           sessionAgentId,

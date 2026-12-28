@@ -166,6 +166,7 @@ type CompactionHookRunner = Partial<
 
 type CompactionHookParams = {
   hookRunner?: CompactionHookRunner | null;
+  abortSignal?: AbortSignal;
   sessionId: string;
   sessionKey: string;
   sessionAgentId: string;
@@ -251,12 +252,15 @@ export async function runCompactionHooks(params: CompactionHookParams): Promise<
         sessionKey: params.sessionKey,
         workspaceDir: params.workspaceDir,
         messageProvider: params.messageProvider,
-        ...agentHookHistoryContextField({
-          agentId: params.sessionAgentId,
-          sessionId: params.sessionId,
-          sessionKey: params.sessionKey,
-          sessionFile: params.sessionFile,
-        }),
+        ...agentHookHistoryContextField(
+          {
+            agentId: params.sessionAgentId,
+            sessionId: params.sessionId,
+            sessionKey: params.sessionKey,
+            sessionFile: params.sessionFile,
+          },
+          params.abortSignal,
+        ),
       };
       if (params.phase === "before") {
         await params.hookRunner.runBeforeCompaction?.(

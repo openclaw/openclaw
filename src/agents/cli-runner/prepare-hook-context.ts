@@ -51,7 +51,7 @@ export async function prepareCliTurnHookContext(
       ...buildAgentHookContextChannelFields(run),
       ...(requesterDeviceId ? { requesterDeviceId } : {}),
       ...(execRequestOwners ? { execRequestOwners } : {}),
-      ...agentHookHistoryContextField(run.sessionTarget),
+      ...agentHookHistoryContextField(run.sessionTarget, run.abortSignal),
     },
   };
 }

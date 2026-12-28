@@ -1,15 +1,12 @@
 import { expect, it } from "vitest";
+import { buildAgentHookContext } from "../agents/harness/hook-context.js";
 import {
   appendTranscriptMessage,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { projectAgentHookHistoryContext } from "../plugins/agent-hook-history.js";
-import type { PluginHookAgentContext } from "../plugins/hook-agent-context.types.js";
-import {
-  agentHookHistoryContextField,
-  readCommandResetMessages,
-} from "./agent-hook-history-reader.js";
+import { readCommandResetMessages } from "./agent-hook-history-reader.js";
 import {
   historyTarget,
   messageEvent,
@@ -47,10 +44,12 @@ it("keeps pages in order across an append and flags only the oversized message",
     expect(reset.at(-1)).toMatchObject({
       __openclaw: { id: "m122", seq: 123, transcriptPosition: { rawSeq: expect.any(Number) } },
     });
-    const context: PluginHookAgentContext = {
+    const run = new AbortController();
+    const context = buildAgentHookContext({
       sessionKey: target.sessionKey,
-      ...agentHookHistoryContextField(target),
-    };
+      historyTarget: target,
+      historySignal: run.signal,
+    });
     const { history } = projectAgentHookHistoryContext(
       "agent_end",
       { conversationAccessAllowed: true },
@@ -85,6 +84,9 @@ it("keeps pages in order across an append and flags only the oversized message",
       messages.filter((_, index) => index !== 7).map((message) => message.content),
     );
     expect(skipped).toEqual([8]);
+    const stopped = new Error("Run stopped");
+    run.abort(stopped);
+    await expect(history.readPage({ maxMessages: 1, maxBytes: 1024 })).rejects.toBe(stopped);
   });
 });
 

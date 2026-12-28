@@ -184,8 +184,12 @@ than the 8 MiB fallback page can be skipped, even if it’s the newest one.
 
 To read older messages, check `ctx.history?.available` while your handler runs.
 The reader needs conversation access and a stored chat. Incognito sessions,
-`before_reset`, and the native Codex Stop hook don’t offer it. To read the conversation
-that ended at a reset, use `ctx.endedTranscript` in `session_end`.
+`before_reset`, and the native Codex Stop hook don’t offer it.
+
+After a reset, check `ctx.endedTranscript?.available` in `session_end`.
+Its `readTail()` method returns up to 10,000 recent messages and 8 MiB.
+If `truncated` is true, you can't page back to the missing messages.
+For full exports or early opt-outs, read the history while the chat is active.
 
 ```ts
 api.on("before_compaction", async (_event, ctx) => {

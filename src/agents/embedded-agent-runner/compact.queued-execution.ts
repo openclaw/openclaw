@@ -255,7 +255,7 @@ export async function executeQueuedContextEngineCompaction(input: {
         sessionKey: hookSessionKey,
         workspaceDir: resolvedWorkspaceDir,
         messageProvider: resolvedMessageProvider,
-        ...agentHookHistoryContextField(runtimeTarget),
+        ...agentHookHistoryContextField(runtimeTarget, params.abortSignal),
       };
       const runHook = async (name: string, run: () => Promise<void>) => {
         try {
