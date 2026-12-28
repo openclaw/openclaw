@@ -195,11 +195,11 @@ export function createNodeDesktopService(params: {
       session.active.add(active);
       try {
         releaseRevocation = request.requester?.retainRevocation?.();
-        const signal = AbortSignal.any([
-          active.signal,
+        const requesterSignal = AbortSignal.any([
           ...(request.requester?.signal ? [request.requester.signal] : []),
           ...(request.requester?.revocationSignal ? [request.requester.revocationSignal] : []),
         ]);
+        const signal = AbortSignal.any([active.signal, requesterSignal]);
         signal.throwIfAborted();
         const ticket = params.streamBroker.mint({
           nodeId: request.nodeId,
@@ -264,7 +264,10 @@ export function createNodeDesktopService(params: {
           sourceKey,
           ownerEpoch: session.ownerEpoch,
           control: request.control,
-          requester: request.requester,
+          requester:
+            preauth.auth === "paired-native"
+              ? { ...request.requester, signal: requesterSignal, isCurrent: () => !signal.aborted }
+              : request.requester,
           attachment,
           preauth,
           onAbandon: active.stop,

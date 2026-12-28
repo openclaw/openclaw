@@ -123,11 +123,13 @@ it("opens a paired native stream without asking for external desktop credentials
 it("cancels the paired native invocation on device revocation before socket cleanup", async () => {
   const fixture = createFixture("attachment");
   const context = {};
+  const mint = vi.spyOn(observeBridge, "mintDesktopObserverToken");
+  const admitted = vi.fn(() => true);
   const connection = new AbortController();
   const grant = captureGatewayDeviceRevocation(
     context,
     { deviceId: "viewer" },
-    () => true,
+    admitted,
     connection.signal,
   );
   const requester = resolveDesktopObserveRequester({
@@ -140,10 +142,18 @@ it("cancels the paired native invocation on device revocation before socket clea
   fixture.attached.resolve({ stream, auth: "paired-native" });
   await pending;
   grant.release();
+  const viewer = mint.mock.calls[0]![0].requester;
+  expect(admitted).toHaveBeenCalled();
+  admitted.mockClear();
+  expect(viewer?.isCurrent()).toBe(true);
+  expect(admitted).not.toHaveBeenCalled();
   expect(stream.destroyed).toBe(false);
   const closed = once(stream, "close");
   invalidateGatewayDeviceRevocation(context, "viewer");
   expect(connection.signal.aborted).toBe(false);
+  expect(viewer?.signal?.aborted).toBe(true);
+  expect(viewer?.isCurrent()).toBe(false);
+  expect(admitted).not.toHaveBeenCalled();
   expect(String(fixture.forwarded.mock.lastCall?.[0])).toContain('"event":"node.invoke.cancel"');
   await closed;
   expect(stream.destroyed).toBe(true);

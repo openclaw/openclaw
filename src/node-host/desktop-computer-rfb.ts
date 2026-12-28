@@ -525,7 +525,8 @@ class ComputerRfbStream extends Duplex {
   private keyAction(symbol: number): DesktopInput | undefined {
     const modifiers = [...new Set([...this.keys].map((key) => MODIFIERS.get(key)!))];
     const layout = this.keys.has(0xff7e) || this.keys.has(0xfe03);
-    const named = KEYS.get(symbol);
+    const named =
+      modifiers.length > 0 && (symbol === 0x20 || symbol === 0xff80) ? "Space" : KEYS.get(symbol);
     const legacy = legacyCharacter(symbol);
     // Unmapped X11 function and XF86 media keys still have a matching release.
     if (

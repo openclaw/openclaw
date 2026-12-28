@@ -796,7 +796,7 @@ it("delivers overlapping physical key taps in press order through the viewer", a
   expect(stream.destroyed).toBe(false);
 });
 
-it("ignores unsupported named keys and shortcuts without losing subsequent text or images", async () => {
+it("ignores unsupported named keys and shortcuts without losing Space chords, text or images", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
   stream.write(request);
@@ -817,11 +817,23 @@ it("ignores unsupported named keys and shortcuts without losing subsequent text 
     client.event("keydown", keyValue, code, { ctrlKey: true });
     client.event("keyup", keyValue, code, { ctrlKey: true });
   }
+  for (const location of [0, 3]) {
+    client.event("keydown", " ", "Space", { ctrlKey: true, location });
+    client.event("keyup", " ", "Space", { ctrlKey: true, location });
+  }
+  expect(client.wire.slice(-4).map((event) => event.readUInt32BE(4))).toEqual([
+    0x20, 0x20, 0xff80, 0xff80,
+  ]);
   client.event("keyup", "Control", "ControlLeft");
+  client.event("keydown", " ", "Space");
+  client.event("keyup", " ", "Space");
   client.text("x");
   stream.write(request);
   await frame(stream);
   expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    { action: "key", keys: "ctrl+Space", refWidth: 1600, screenIndex: 0 },
+    { action: "key", keys: "ctrl+Space", refWidth: 1600, screenIndex: 0 },
+    { action: "type", text: " ", refWidth: 1600, screenIndex: 0 },
     { action: "type", text: "x", refWidth: 1600, screenIndex: 0 },
   ]);
   expect(stream.destroyed).toBe(false);

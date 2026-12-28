@@ -207,13 +207,20 @@ it.each([
     desktopRegistry,
     streamBroker,
   });
-  const observed = await service.observe({ nodeId: session.nodeId, control: false });
+  const admitted = vi.fn(() => true);
+  const observed = await service.observe({
+    nodeId: session.nodeId,
+    control: false,
+    requester: { isCurrent: admitted, signal: new AbortController().signal },
+  });
+  admitted.mockClear();
   const observer = await connectRfbObserver(cleanups, gatewayUrl + observed.wsPath);
   await expect(observer.closed).resolves.toEqual({
     code: 1011,
     reason,
   });
   expect(close).toHaveBeenCalledOnce();
+  expect(admitted).not.toHaveBeenCalled();
 });
 
 describe.each(["node", "worker"] as const)("%s desktop observe integration", (kind) => {
