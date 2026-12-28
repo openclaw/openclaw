@@ -26,8 +26,10 @@ import {
 import { normalizeCronRunJobId } from "../run-history.js";
 import { removeCronJobBaseSession } from "../session-reaper.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
+import { cronSourceIdentity } from "../source-schedule.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
+import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
 import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
@@ -459,6 +461,24 @@ async function prepareUpdate(params: {
       if (!nextJob || !previousJob) {
         throw new Error(`unknown cron job id: ${id}`);
       }
+      let preconditionJob = precondition ? job : undefined;
+      if (validation) {
+        const current = previousJob.state;
+        const sameRun =
+          current.runningReceiptId === job.state.runningReceiptId &&
+          current.runningAtMs === job.state.runningAtMs;
+        const idle = current.runningReceiptId === undefined && current.runningAtMs === undefined;
+        const reviewed =
+          patch.state === undefined &&
+          (sameRun || idle) &&
+          cronSourceIdentity(job) === cronSourceIdentity(previousJob)
+            ? { ...job, state: current, updatedAtMs: previousJob.updatedAtMs }
+            : job;
+        if (!isDeepStrictEqual(reviewed, previousJob)) {
+          throw new CronJobsStoreChangedError(source.storeKey);
+        }
+        preconditionJob = previousJob;
+      }
       const captured = consumeRuntimeAuthorityMutationOptions(opts);
       Object.assign(mutation.options, captured);
       if (!previousJob.pluginCommand) {
@@ -482,7 +502,7 @@ async function prepareUpdate(params: {
           patch.agentId !== undefined
             ? resolveCronJobEffectiveAgentId(nextJob, resolveCurrentDefaultAgentId(state))
             : undefined,
-        preconditionJob: precondition ? job : undefined,
+        preconditionJob,
         mutationMethod: "cron.update",
         jobMutation: mutation,
         jobMutationSnapshot: mutationSnapshot,

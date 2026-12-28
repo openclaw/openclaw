@@ -407,8 +407,6 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (origin) {
         checkRevision(jobToUpdate, origin.revision);
       } else if (definitionPatch.delivery && usesLastCronChannel(jobToUpdate)) {
-        // Bind even an unresolved origin to this edit. A second read could
-        // validate one account and then retain a different one at commit.
         origin = {
           revision: checkRevision(jobToUpdate, expectedRevision),
           defaultAgentId,

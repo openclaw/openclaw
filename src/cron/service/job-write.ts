@@ -88,8 +88,6 @@ export async function runCronJobMutation<T>(
   let step;
   if ("read" in first) {
     const { write, expected } = first;
-    // A Gateway preview can wait on the session worker. Reacquire the queue
-    // with the reviewed revision so another run can finish in the meantime.
     const lastChannel = await first.read();
     step = await locked(state, () => select(write, { lastChannel, expected }));
   } else {

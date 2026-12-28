@@ -89,7 +89,7 @@ export function bindCronStreamUpdate({
   logger,
 }: {
   cron: CronService;
-  streamWatchers: ReturnType<typeof createCronStreamWatchers>;
+  streamWatchers: Pick<ReturnType<typeof createCronStreamWatchers>, "stop">;
   reconcile: (jobId: string) => Promise<void>;
   cancelDisabledExitWatcher: (
     job: CronJob,
@@ -123,9 +123,9 @@ export function bindCronStreamUpdate({
     const result = await updateCronWithPrecondition(
       jobId,
       patch,
-      async (current, nowMs) => {
-        await precondition?.(current, nowMs);
+      (current, nowMs) => {
         previous = current;
+        return precondition?.(current, nowMs);
       },
       opts,
     );
