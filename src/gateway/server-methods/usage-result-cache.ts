@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
+import { readModelsJsonCostSourceRevision } from "../../agents/models-config-state.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getSessionCostUsageUpdatedAt } from "../../infra/session-cost-usage-events.js";
 import {
@@ -260,7 +261,7 @@ export async function loadSessionsUsageSnapshotCached(
   },
 ): Promise<SessionsUsageSnapshot> {
   const readRevision = () =>
-    `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
+    `${readUserProfileVersion()}:${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${getActiveRemoteModelCatalog(params.configRef)?.revision ?? ""}:${readModelsJsonCostSourceRevision()}${params.visibilityIdentity ? `:${readUserProfileAliasRevision()}` : ""}`;
   const revision = readRevision();
   const cacheKey = sessionsUsageCacheKey(params);
   const loadOnce = async (budget?: UsageRequestBudget): Promise<SessionsUsageCacheValue> => {
@@ -333,7 +334,7 @@ export async function loadCostUsageSummaryCached(params: {
     revisionOnly: true,
     cacheKey,
     configRef: params.config,
-    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}`,
+    revision: `${getSessionCostUsageUpdatedAt()}:${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}:${getActiveRemoteModelCatalog(params.config)?.revision ?? ""}:${readModelsJsonCostSourceRevision()}`,
     load: () =>
       allAgents
         ? loadAllAgentCostUsageSummary(params)

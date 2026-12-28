@@ -130,7 +130,7 @@ export function usageCostRollupFactColumns(
   };
 }
 
-function parseUsageCostRollupFacts(
+export function parseUsageCostRollupFacts(
   text: string | null,
   updatedAt: number,
 ): UsageCostRollupFacts | undefined {

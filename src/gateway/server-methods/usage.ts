@@ -8,6 +8,7 @@ import {
   ErrorCodes,
   validateSessionsUsageParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { createUsageCostPublicationDeadline } from "../../infra/session-cost-usage-cache-runtime.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
 import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-overview-sql.worker.js";
 import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
@@ -430,7 +431,11 @@ export const usageHandlers: GatewayRequestHandlers = {
           };
           const overviewSummaries =
             p.projection === "overview"
-              ? await loadUsageOverviewSummaries(summaryParams)
+              ? await loadUsageOverviewSummaries({
+                  ...summaryParams,
+                  publicationDeadline: summed ? undefined : createUsageCostPublicationDeadline(),
+                  useAppliedUsage: Boolean(summed),
+                })
               : undefined;
           const loadedSummaries =
             overviewSummaries ?? (await loadUsageSessionSummaries(summaryParams));
@@ -449,10 +454,17 @@ export const usageHandlers: GatewayRequestHandlers = {
           }
           const cacheStatus: UsageCacheStatus | undefined = summed
             ? {
-                status: summed.queued > 0 ? "refreshing" : "fresh",
+                status: summed.pricingFailed
+                  ? "partial"
+                  : summed.queued > 0
+                    ? "refreshing"
+                    : (loadedSummaries.cacheStatus?.status ?? "fresh"),
                 cachedFiles: summed.cachedFiles - summed.pending,
-                pendingFiles: summed.queued,
-                staleFiles: 0,
+                pendingFiles: Math.max(
+                  summed.queued,
+                  loadedSummaries.cacheStatus?.pendingFiles ?? 0,
+                ),
+                staleFiles: loadedSummaries.cacheStatus?.staleFiles ?? 0,
                 ...(summed.refreshedAt > 0 ? { refreshedAt: summed.refreshedAt } : {}),
               }
             : loadedSummaries.cacheStatus;

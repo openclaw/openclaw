@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
@@ -15,6 +16,7 @@ type ModelsJsonState = {
   writeQueue: KeyedAsyncQueue;
   readyCache: Map<string, Promise<void>>;
   costCache: Map<string, ModelsJsonCostCache>;
+  costRevision: number;
 };
 
 export const MODELS_JSON_STATE = resolveGlobalSingleton<ModelsJsonState>(
@@ -23,8 +25,13 @@ export const MODELS_JSON_STATE = resolveGlobalSingleton<ModelsJsonState>(
     writeQueue: new KeyedAsyncQueue(),
     readyCache: new Map(),
     costCache: new Map(),
+    costRevision: 0,
   }),
 );
+
+export function readModelsJsonCostSourceRevision(): number {
+  return MODELS_JSON_STATE.costRevision;
+}
 
 export function publishModelsJsonCostSource(agentDir: string, contents: string | null) {
   let providers: Record<string, ModelProviderConfig> | undefined;
@@ -33,6 +40,9 @@ export function publishModelsJsonCostSource(agentDir: string, contents: string |
     providers = contents ? (JSON.parse(contents) as ModelsJsonCostCache)?.providers : undefined;
   } catch {
     providers = undefined;
+  }
+  if (!isDeepStrictEqual(MODELS_JSON_STATE.costCache.get(agentDir)?.providers, providers)) {
+    MODELS_JSON_STATE.costRevision += 1;
   }
   const source = { providers };
   MODELS_JSON_STATE.costCache.set(agentDir, source);

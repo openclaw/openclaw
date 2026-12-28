@@ -369,7 +369,11 @@ export function appendFreshLinearTranscriptMessagesInTransaction(
       database,
       resolved,
       facts?.anchor,
-      { timestamp: committed.recordTimestamp, message: committed.result.message },
+      {
+        timestamp: committed.recordTimestamp,
+        message: committed.result.message,
+        usageApplied: context.cursor.usage?.sourceId != null,
+      },
       projectionNeedsRebuild ? undefined : postimage?.state,
     );
     if (anchor) {
@@ -669,7 +673,11 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     database,
     resolved,
     metadata?.anchor,
-    { timestamp: event.timestamp, message: persistedMessage },
+    {
+      timestamp: event.timestamp,
+      message: persistedMessage,
+      usageApplied: appendCursor.usage?.sourceId != null,
+    },
     appendCursor.appendToIndex?.readPostimage()?.state,
   );
   if (pending) {

@@ -80,6 +80,7 @@ export type UsageCostWorkerOperation =
   | ({ kind: "summary"; pricingFingerprint: string } & UsageCostWorkerRange)
   | {
       kind: "sessions";
+      useAppliedUsage?: boolean;
       pricingFingerprint: string;
       sessions: Array<{
         sessionId?: string;
@@ -93,6 +94,7 @@ export type UsageCostWorkerOperation =
     }
   | ({
       kind: "overview";
+      useAppliedUsage?: boolean;
       pricingFingerprint: string;
       families: Array<UsageCostOverviewInstance[]>;
       stores: Array<{ agentId: string; storePath: string }>;
@@ -142,6 +144,7 @@ export type UsageCostWorkerResult =
   | {
       kind: "sessions";
       summaries: Array<SessionCostSummary | null>;
+      pricingFiles?: string[];
       cacheStatus: UsageCacheStatus;
       staleSessionFiles: string[];
       invalidRows: SessionCostUsageRollupRow[];

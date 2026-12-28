@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   deleteSessionEntryLifecycle,
   persistSessionTranscriptTurn,
@@ -8,8 +8,50 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import { usageMessage } from "../gateway/server-methods/usage.test-support.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { getNodeSqliteKysely } from "./kysely-sync.js";
+import {
+  readSessionUsageSourceRowsInDatabase,
+  usageSourceHasStalePricing,
+} from "./session-cost-usage-partitions.worker.js";
 import { discoverAllSessions, loadSessionCostSummary } from "./session-cost-usage.js";
+import * as sqlConnection from "./sql-connection.js";
+
+it("isolates applied usage from PostgreSQL and uses boolean pricing predicates", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    ensureSessionUsageTables(db);
+    using prepare = vi.spyOn(db, "prepare");
+    const read = (pendingPricing?: Set<string>) =>
+      readSessionUsageSourceRowsInDatabase(db, {
+        rollupKeys: ["sqlite:idle"],
+        pricingFingerprint: "current",
+        pendingPricing,
+      });
+    using postgres = vi.spyOn(sqlConnection, "isPostgresSqlConnection");
+    postgres.mockReturnValue(true);
+    const compiler = getNodeSqliteKysely(db);
+    const compile = (price?: string) =>
+      usageSourceHasStalePricing(db, "s", price).compile(compiler).sql;
+    expect(compile()).toBe("FALSE");
+    expect(compile("current")).not.toMatch(/\b(?:THEN|ELSE)\s+[01]\b/iu);
+    const pending = new Set<string>();
+    expect(read(pending).size).toBe(0);
+    expect(pending.size).toBe(0);
+    expect(prepare).not.toHaveBeenCalled();
+    postgres.mockRestore();
+    read();
+    read(pending);
+    const queries = prepare.mock.calls
+      .map(([query]) => query)
+      .filter((query) => query.includes('as "pendingPricing"'));
+    expect(queries).toHaveLength(2);
+    expect.soft(queries[0]).toContain('FALSE as "pendingPricing"');
+    expect.soft(queries[1]).toContain("checkpoint_generation IS NOT DISTINCT FROM rw.generation");
+    expect(queries[1]).toContain('ELSE FALSE END as "pendingPricing"');
+  });
+});
 
 const SOURCE_FACTS = `SELECT s.session_id, s.applied_seq, s.agent_id, s.created_actor_type,
     s.created_actor_id, s.private, s.family_key,

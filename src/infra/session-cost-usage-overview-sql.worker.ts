@@ -52,6 +52,7 @@ import {
   readSessionUsageGroupedRowsInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
   readUsageFileKeysInRange,
+  usageSourceHasStalePricing,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
@@ -71,6 +72,7 @@ import {
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
+import { UNPRICED_ROWS_FINGERPRINT } from "./session-cost-usage-write-through.js";
 import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -155,6 +157,8 @@ type UsageOverviewSqlReport = {
   families?: Record<string, string[]>;
   rangeKeys: string[];
   refresh: string[];
+  pricingFiles: string[];
+  pricingFailed?: true;
   refreshFiles: string[];
 };
 
@@ -525,6 +529,7 @@ function readUsageOverviewSqlInDatabase(
   db: EngineConnection,
   params: {
     agentId: string;
+    pricingFingerprint?: string;
     startMs: number;
     endMs: number;
     dayStarts: readonly number[];
@@ -1264,8 +1269,12 @@ UNION ALL SELECT ${columns({
   ) pg ON pg.row_id = pop.row_id GROUP BY pop.session_id, pop.file_idx
 `
 }
-UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx` })}
-  FROM pop WHERE pop.state > 0${ownedPopulation ? sql` AND pop.row_id IN (${ownedPopulation})` : sql``}
+UNION ALL SELECT ${columns({ kind: "refresh", k1: sql`pop.session_id`, k3: sql`pop.file_idx`, num: sql`max(pop.state)` })}
+  FROM pop WHERE (pop.state > 0 OR (pop.file_idx IS NULL AND pop.mtime_ms IS NOT NULL AND pop.source_id IN (
+    SELECT q.source_id FROM range_quarter_sources q JOIN session_usage_sources s ON s.source_id = q.source_id
+    WHERE (s.pricing_fingerprint = ${UNPRICED_ROWS_FINGERPRINT} AND q.missing > 0)
+      OR ${usageSourceHasStalePricing(db, "s", params.pricingFingerprint)}
+  )))${ownedPopulation ? sql` AND pop.row_id IN (${ownedPopulation})` : sql``}
   GROUP BY pop.session_id, pop.file_idx${
     params.page.creatorsOnly
       ? sql``
@@ -1278,6 +1287,7 @@ UNION ALL SELECT ${columns({
   }`;
   const groupedRows = new Map<string, ReportRow[]>();
   const refresh: string[] = [];
+  const pricingFiles: string[] = [];
   const missing = new Map<string, Record<string, number>>();
   for (const row of iterateStatement(db, statement)) {
     if (row.kind.endsWith("-missing")) {
@@ -1290,6 +1300,9 @@ UNION ALL SELECT ${columns({
     switch (row.kind) {
       case "refresh":
         if (row.k3 === null) {
+          if (row.num === 0) {
+            pricingFiles.push(params.sessionFileOf(row.k1!));
+          }
           refresh.push(row.k1!);
         } else {
           refreshFiles.push(files[Number(row.k3)]!.sessionFile);
@@ -1415,6 +1428,7 @@ UNION ALL SELECT ${columns({
     entries: {},
     rangeKeys: [],
     refresh,
+    pricingFiles,
     refreshFiles,
   };
   const hydrate = params.page.hydrate;
@@ -1662,6 +1676,7 @@ function firstUsageDayStart(
 
 export type UsageOverviewSqlOperation = {
   kind: "overview-sql";
+  pricingFingerprint?: string;
   startMs: number;
   endMs: number;
   dayBucket: UsageDailyBucket;
@@ -1722,6 +1737,7 @@ export async function readUsageOverviewSqlInWorker(params: {
         });
         const overview = readUsageOverviewSqlInDatabase(db, {
           agentId: params.agentId,
+          pricingFingerprint: operation.pricingFingerprint,
           startMs: operation.startMs,
           endMs: operation.endMs,
           dayStarts,

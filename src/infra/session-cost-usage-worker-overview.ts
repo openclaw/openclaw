@@ -713,6 +713,7 @@ export async function projectUsageCostQuartersInWorker(params: {
       let index = 0;
       let loaded = new Map<string, SessionUsageSourceRowsEntry>();
       let windowDeferred = new Set<string>();
+      const pendingPricing = operation.useAppliedUsage ? new Set<string>() : undefined;
       let through = 0;
       for (const family of families) {
         params.throwIfCancelled();
@@ -730,6 +731,7 @@ export async function projectUsageCostQuartersInWorker(params: {
               windowDeferred = new Set<string>();
               loaded = readSessionUsageSourceRowsInDatabase(db, {
                 rollupKeys: windowKeys,
+                pendingPricing,
                 pricingFingerprint: operation.pricingFingerprint,
                 startMs: operation.startMs,
                 endMs: operation.endMs,
@@ -748,7 +750,11 @@ export async function projectUsageCostQuartersInWorker(params: {
               windowSize = Math.max(1, Math.floor(windowSize / 2));
             }
             for (const entry of loaded.values()) {
-              counts.refreshedAt = Math.max(counts.refreshedAt, entry.facts.scannedAt);
+              counts.refreshedAt = Math.max(
+                counts.refreshedAt,
+                entry.appliedAt ?? 0,
+                entry.facts?.scannedAt ?? 0,
+              );
             }
           }
           const key = paths[index];
@@ -764,7 +770,7 @@ export async function projectUsageCostQuartersInWorker(params: {
                 };
           const sourceEntry = key === undefined ? undefined : loaded.get(key);
           index++;
-          if (key !== undefined && windowDeferred.has(key)) {
+          if (key !== undefined && (windowDeferred.has(key) || pendingPricing?.has(key))) {
             incomplete = true;
             counts.deferred += 1;
             continue;
@@ -776,17 +782,20 @@ export async function projectUsageCostQuartersInWorker(params: {
             continue;
           }
           const checkedState = current.entries.get(key)?.checked;
-          if (mutation !== undefined && !checkedState) {
+          const { appliedAt, facts } = sourceEntry;
+          const computedAt = Math.max(appliedAt ?? 0, facts?.scannedAt ?? 0);
+          let fresh: boolean;
+          if (appliedAt !== undefined) {
+            fresh = !facts || facts.includesTimedUsage === true;
+          } else if (!facts || (mutation !== undefined && !checkedState)) {
             incomplete = true;
             counts.pending += 1;
             staleSessionFiles.add(file.sourcePath);
             continue;
-          }
-          let fresh: boolean;
-          if (checkedState) {
+          } else if (checkedState) {
             fresh = checkedState.fresh;
           } else {
-            const checkpoint = sourceEntry.facts.checkpoint;
+            const checkpoint = facts.checkpoint;
             if (file.kind === "sqlite-mutation") {
               if (
                 checkpoint.kind !== "sqlite" ||
@@ -810,7 +819,7 @@ export async function projectUsageCostQuartersInWorker(params: {
               }
               fresh = isUsageCostRollupFresh({ checkpoint, file });
             }
-            if (!sourceEntry.facts.includesTimedUsage) {
+            if (!facts.includesTimedUsage) {
               fresh = false;
             }
           }
@@ -848,7 +857,7 @@ export async function projectUsageCostQuartersInWorker(params: {
             staleSessionFiles.add(file.sourcePath);
           }
           fold.addInstance({
-            computedAt: sourceEntry.facts.scannedAt,
+            computedAt,
             ...(fresh ? {} : { staleSince: file.mtimeMs }),
           });
           fold.addSourceRows({

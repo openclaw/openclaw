@@ -18,6 +18,7 @@ export type TranscriptEntryAnchor = Readonly<{
   activityAfterRawSeq?: number | null;
   /** Writer-stamped visible-history seq of the committed entry, as history reads number it. */
   displaySeq?: number;
+  usageApplied?: true;
 }>;
 
 export function sameTranscriptEntryAnchor(
@@ -89,6 +90,7 @@ export function snapshotTranscriptEntryAnchor(
       ? { activityAfterRawSeq: anchor.activityAfterRawSeq }
       : {}),
     ...(anchor.displaySeq !== undefined ? { displaySeq: anchor.displaySeq } : {}),
+    ...(anchor.usageApplied ? { usageApplied: true } : {}),
   };
 }
 
@@ -109,11 +111,12 @@ export type TranscriptTurnBoundary = Readonly<{
 
 export function storedTranscriptEntryAnchor<T extends TranscriptEntryAnchor>(
   anchor: T,
-): Omit<T, "recordTimestampMs" | "activityAfterRawSeq" | "displaySeq"> {
+): Omit<T, "recordTimestampMs" | "activityAfterRawSeq" | "displaySeq" | "usageApplied"> {
   const {
     recordTimestampMs: _recordTimestampMs,
     activityAfterRawSeq: _activityAfterRawSeq,
     displaySeq: _displaySeq,
+    usageApplied: _usageApplied,
     ...stored
   } = anchor;
   return stored;

@@ -210,6 +210,8 @@ export async function loadUsageSessionSummaries(params: {
 }
 
 export async function loadUsageOverviewSummaries(params: {
+  publicationDeadline?: number;
+  useAppliedUsage?: boolean;
   entries: Array<UsageSessionSummaryTarget & { key: string }>;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
   config: OpenClawConfig;
@@ -241,6 +243,8 @@ export async function loadUsageOverviewSummaries(params: {
         () =>
           loadSessionUsageOverviewFromCache({
             families,
+            publicationDeadline: params.publicationDeadline,
+            useAppliedUsage: params.useAppliedUsage,
             config: params.config,
             agentId,
             startMs: params.startMs,

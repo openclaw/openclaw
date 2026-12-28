@@ -1047,7 +1047,7 @@ export async function executeUsageCostWorker(
         () => new Map(),
       );
       const sourceEntry = loaded.get(key);
-      if (!sourceEntry) {
+      if (!sourceEntry?.facts) {
         return undefined;
       }
       const rollup = sessionUsageRollupFromRows(sourceEntry.rows);

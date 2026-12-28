@@ -284,6 +284,8 @@ export async function projectUsageCostSessionsInWorker(params: {
     metadataLimit,
     pricingFingerprint: operation.pricingFingerprint,
   };
+  const pendingPricing = operation.useAppliedUsage ? new Set<string>() : undefined;
+  const applied = new Map<string, { rollup: SessionUsageRollupData; computedAt: number }>();
   const project = async (
     rows: SessionCostUsageRollupRow[],
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>,
@@ -429,11 +431,23 @@ export async function projectUsageCostSessionsInWorker(params: {
         ...operation,
         files: sessionPaths.map((filePath) => filesByPath.get(filePath ?? "")),
         sqliteMutationTimes,
+        applied: applied.size
+          ? sessionPaths.map((key) => (key ? applied.get(key) : undefined))
+          : undefined,
       })),
       remainingReportBytes: Math.max(0, cacheBudget.remainingBytes),
     };
     throwIfCancelled();
-    return { ...result, invalidRows: [...invalidRows.values()] };
+    return {
+      ...result,
+      invalidRows: [...invalidRows.values()],
+      ...(pendingPricing && {
+        pricingFiles: operation.sessions.flatMap((session, index) => {
+          const key = sessionPaths[index];
+          return key && pendingPricing.has(key) ? [session.sessionFile] : [];
+        }),
+      }),
+    };
   };
   const empty = (): {
     rows: SessionCostUsageRollupRow[];
@@ -447,6 +461,7 @@ export async function projectUsageCostSessionsInWorker(params: {
           if (hasSessionUsageTables(db)) {
             const loaded = readSessionUsageSourceRowsInDatabase(db, {
               rollupKeys: selectedPaths,
+              pendingPricing,
               pricingFingerprint: operation.pricingFingerprint,
               startMs: operation.startMs,
               endMs: operation.endMs,
@@ -457,6 +472,24 @@ export async function projectUsageCostSessionsInWorker(params: {
             const rows: SessionCostUsageRollupRow[] = [];
             const tableEntries = new Map<string, UsageCostRollupEntry>();
             for (const [key, sourceEntry] of loaded) {
+              if (
+                sourceEntry.appliedAt !== undefined &&
+                (operation.startMs === undefined ||
+                  operation.startMs % USAGE_COST_QUARTER_MS === 0) &&
+                (operation.endMs === undefined ||
+                  sourceEntry.rows.quarters.every(
+                    (row) => row.quarter_time + row.last_offset_ms <= operation.endMs!,
+                  ))
+              ) {
+                applied.set(key, {
+                  rollup: sessionUsageRollupFromRows(sourceEntry.rows),
+                  computedAt: Math.max(sourceEntry.appliedAt, sourceEntry.facts?.scannedAt ?? 0),
+                });
+                continue;
+              }
+              if (!sourceEntry.facts) {
+                continue;
+              }
               rows.push({ key, updatedAt: sourceEntry.updatedAt, valueJson: "" });
               tableEntries.set(key, {
                 version: USAGE_COST_ROLLUP_VERSION,
@@ -514,6 +547,8 @@ export async function projectUsageCostSessionsInWorker(params: {
     if (!isTransientSqliteError(error)) {
       throw error;
     }
+    applied.clear();
+    pendingPricing?.clear();
     const fallback = empty();
     return project(fallback.rows, fallback.entries);
   }

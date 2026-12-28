@@ -13,6 +13,7 @@ import {
 import {
   addRollupToCostUsageSummary,
   buildSessionCostSummaryFromRollup,
+  type SessionUsageRollupData,
 } from "./session-cost-usage-rollup.js";
 import { createEmptyCostUsageTotals as emptyTotals } from "./session-cost-usage-totals.js";
 import type {
@@ -291,6 +292,7 @@ export async function projectSessionCostSummaries(
   params: UsageCostRollupRowSource & {
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
+    applied?: Array<{ rollup: SessionUsageRollupData; computedAt: number } | undefined>;
     sqliteMutationTimes?: ReadonlyMap<string, number>;
     pricingFingerprint: string;
     startMs?: number;
@@ -328,6 +330,26 @@ export async function projectSessionCostSummaries(
     (params.startMs === undefined && params.endMs === undefined);
   const formatDay = createUsageDayKeyFormatter(params.dayBucket);
   let cachedFiles = 0;
+  let appliedAt = 0;
+  for (const [index, entry] of params.applied?.entries() ?? []) {
+    if (!entry) {
+      continue;
+    }
+    summaries[index] = {
+      ...buildSessionCostSummaryFromRollup({
+        ...params.sessions[index]!,
+        rollup: entry.rollup,
+        startMs,
+        endMs,
+        includeUntimestamped,
+        formatDay,
+        civilDays: params.dayBucket?.civilDays,
+      }),
+      computedAt: entry.computedAt,
+    };
+    appliedAt = Math.max(appliedAt, entry.computedAt);
+    cachedFiles++;
+  }
   const deferredIndexes = new Set<number>();
   const reader = createRollupProjectionReader(params);
   const isFresh = (
@@ -393,7 +415,7 @@ export async function projectSessionCostSummaries(
       cachedFiles,
       pendingFiles: staleSessionFiles.size + deferredIndexes.size,
       staleFiles: staleSessionFiles.size,
-      refreshedAt: reader.refreshedAt(),
+      refreshedAt: Math.max(appliedAt, reader.refreshedAt() ?? 0) || undefined,
     },
     staleSessionFiles: [...staleSessionFiles],
   };

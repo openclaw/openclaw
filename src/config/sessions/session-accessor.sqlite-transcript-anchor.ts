@@ -110,7 +110,7 @@ export function stampCommittedTranscriptEntryAnchor(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ResolvedTranscriptScope,
   anchor: TranscriptEntryAnchor | undefined,
-  committed: { timestamp?: string; message: unknown },
+  committed: { timestamp?: string; message: unknown; usageApplied?: boolean },
   displaySeqSource?: DisplaySeqSource,
 ): TranscriptEntryAnchor | undefined {
   if (!anchor) {
@@ -129,6 +129,7 @@ export function stampCommittedTranscriptEntryAnchor(
   return Object.freeze({
     ...anchor,
     ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
+    ...(committed.usageApplied ? { usageApplied: true as const } : {}),
     ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
     ...(displaySeq !== undefined ? { displaySeq } : {}),
   });

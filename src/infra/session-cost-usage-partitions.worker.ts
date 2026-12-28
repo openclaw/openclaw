@@ -1,6 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ExpressionBuilder } from "kysely";
+import type { ExpressionBuilder, SqlBool } from "kysely";
 import { sql } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
@@ -15,6 +15,7 @@ import {
 import { tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import { engineIndexHint } from "./database-engine/index-hint.js";
+import { jsonFirstStringValue } from "./database-engine/json-values.js";
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
@@ -38,6 +39,7 @@ import {
 import { QUARTER_MS, USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
 import {
   decodeUsageCostRollupFacts,
+  parseUsageCostRollupFacts,
   readUsageCostDeferredMetadata,
   USAGE_COST_ROLLUP_FACTS_PREFIXES,
   USAGE_COST_ROLLUP_SCOPE,
@@ -695,15 +697,36 @@ export function readSessionUsageSourceMissingCostInDatabase(
 export type SessionUsageSourceRowsEntry = {
   rollupKey: string;
   updatedAt: number;
-  facts: UsageCostRollupFacts;
+  facts?: UsageCostRollupFacts;
+  appliedAt?: number;
   rows: SessionUsageRows;
 };
+
+export function usageSourceHasStalePricing(
+  db: EngineConnection,
+  source: "s" | "session_usage_sources",
+  pricingFingerprint: string | undefined,
+) {
+  if (pricingFingerprint === undefined) {
+    return sql<SqlBool>`FALSE`;
+  }
+  const fingerprint = sql.ref<string>(`${source}.pricing_fingerprint`);
+  const facts = sql.ref<string>(`${source}.rollup_facts`);
+  const prior = jsonFirstStringValue(db, facts, ["pricingFingerprint"]);
+  const accepted = sql`(${pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})`;
+  return sql<SqlBool>`CASE
+    WHEN ${fingerprint} != ${UNPRICED_ROWS_FINGERPRINT} THEN ${fingerprint} NOT IN ${accepted}
+    WHEN ${facts} IS NULL THEN FALSE
+    WHEN ${prior} IN ${accepted} THEN FALSE
+    ELSE TRUE END`;
+}
 
 export function readSessionUsageSourceRowsInDatabase(
   db: EngineConnection,
   params: {
     rollupKeys: readonly string[];
     pricingFingerprint: string;
+    pendingPricing?: Set<string>;
     startMs?: number;
     endMs?: number;
     includeUntimestamped?: boolean;
@@ -724,7 +747,6 @@ export function readSessionUsageSourceRowsInDatabase(
 ): Map<string, SessionUsageSourceRowsEntry> {
   const result = new Map<string, SessionUsageSourceRowsEntry>();
   if (
-    isPostgresSqlConnection(db) ||
     !hasSessionUsageTables(db) ||
     !tableHasColumn(db, "session_usage_sources", "rollup_facts") ||
     params.rollupKeys.length === 0
@@ -732,12 +754,12 @@ export function readSessionUsageSourceRowsInDatabase(
     return result;
   }
   const { budget, throwIfCancelled } = params;
-  const deferSource = (sourceId: number | undefined, key: string, facts: UsageCostRollupFacts) => {
+  const deferSource = (sourceId: number | undefined, key: string, facts?: UsageCostRollupFacts) => {
     if (!budget) {
       return;
     }
     budget.deferredPaths.add(key);
-    const deferred = readUsageCostDeferredMetadata(facts);
+    const deferred = facts && readUsageCostDeferredMetadata(facts);
     if (deferred) {
       budget.deferredMetadata.set(key, deferred);
     }
@@ -747,50 +769,6 @@ export function readSessionUsageSourceRowsInDatabase(
     result.delete(key);
   };
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
-  const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
-  for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
-    throwIfCancelled?.();
-    const sources = executeSqliteQuerySync(
-      db,
-      kysely
-        .selectFrom("session_usage_sources")
-        .select(["source_id", "rollup_key", "rollup_updated_at", "rollup_facts"])
-        .where("rollup_key", "in", keys)
-        .where("pricing_fingerprint", "in", [
-          params.pricingFingerprint,
-          USAGE_COST_UNPRICED_FINGERPRINT,
-        ]),
-    ).rows;
-    for (const source of sources) {
-      const facts = decodeUsageCostRollupFacts(
-        source.rollup_facts,
-        source.rollup_updated_at,
-        params.pricingFingerprint,
-      );
-      if (!facts) {
-        continue;
-      }
-      const factsBytes = 2 * (source.rollup_facts?.length ?? 0) + 128;
-      if (budget && (budget.remainingBytes <= 0 || factsBytes > budget.remainingBytes)) {
-        deferSource(undefined, source.rollup_key, facts);
-        continue;
-      }
-      if (budget) {
-        budget.remainingBytes -= factsBytes;
-      }
-      const entry: SessionUsageSourceRowsEntry = {
-        rollupKey: source.rollup_key,
-        updatedAt: source.rollup_updated_at,
-        facts,
-        rows: { quarters: [], models: [], tools: [] },
-      };
-      bySourceId.set(source.source_id, entry);
-      result.set(source.rollup_key, entry);
-    }
-  }
-  if (bySourceId.size === 0) {
-    return result;
-  }
   const hasStart = params.startMs !== undefined && Number.isFinite(params.startMs);
   const hasEnd = params.endMs !== undefined && Number.isFinite(params.endMs);
   const quarterFloor = hasStart ? Math.floor(params.startMs! / QUARTER_MS) * QUARTER_MS : undefined;
@@ -810,6 +788,99 @@ export function readSessionUsageSourceRowsInDatabase(
     }
     return eb.and([eb("quarter_time", ">=", 0), timedExpr]);
   };
+  const useApplied =
+    !isPostgresSqlConnection(db) &&
+    params.pendingPricing !== undefined &&
+    tableHasColumn(db, "session_usage_sources", "checkpoint_generation") &&
+    tableHasColumn(db, "session_usage_sources", "applied_seq");
+  const quarters = kysely
+    .selectFrom("session_usage_quarters")
+    .select("source_id")
+    .where("source_id", "=", sql<number>`session_usage_sources.source_id`)
+    .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+  const pendingPricing = useApplied
+    ? sql<SqlBool>`CASE
+        WHEN ${usageSourceHasStalePricing(db, "session_usage_sources", params.pricingFingerprint)} THEN EXISTS ${quarters}
+        WHEN session_usage_sources.pricing_fingerprint = ${UNPRICED_ROWS_FINGERPRINT} THEN EXISTS ${quarters.where("missing_cost_entries", ">", 0)}
+        ELSE FALSE END`
+    : sql<SqlBool>`FALSE`;
+  const appliedAt = useApplied
+    ? sql<number | null>`(
+    SELECT w.transcript_updated_at FROM session_windows w
+    LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
+    WHERE w.session_id = session_usage_sources.session_id
+      AND session_usage_sources.rollup_key LIKE 'sqlite:%'
+      AND session_usage_sources.checkpoint_generation IS NOT DISTINCT FROM rw.generation
+      AND session_usage_sources.applied_seq = (SELECT max(seq) FROM transcript_events WHERE session_id = w.session_id)
+  )`
+    : sql<null>`NULL`;
+  const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
+  for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
+    throwIfCancelled?.();
+    const sources = executeSqliteQuerySync(
+      db,
+      kysely
+        .selectFrom("session_usage_sources")
+        .select([
+          "source_id",
+          "rollup_key",
+          "rollup_updated_at",
+          "rollup_facts",
+          appliedAt.as("appliedAt"),
+          pendingPricing.as("pendingPricing"),
+        ])
+        .where("rollup_key", "in", keys)
+        .where((eb) =>
+          eb.or([
+            eb("pricing_fingerprint", "in", [
+              params.pricingFingerprint,
+              USAGE_COST_UNPRICED_FINGERPRINT,
+            ]),
+            ...(useApplied ? [eb("rollup_key", "like", "sqlite:%")] : []),
+          ]),
+        ),
+    ).rows;
+    for (const source of sources) {
+      if (source.pendingPricing) {
+        params.pendingPricing?.add(source.rollup_key);
+        continue;
+      }
+      const applied = source.appliedAt ?? undefined;
+      const facts =
+        applied === undefined
+          ? decodeUsageCostRollupFacts(
+              source.rollup_facts,
+              source.rollup_updated_at,
+              params.pricingFingerprint,
+            )
+          : parseUsageCostRollupFacts(source.rollup_facts, source.rollup_updated_at);
+      if (
+        applied === undefined ? !facts : source.rollup_facts !== null && !facts?.includesTimedUsage
+      ) {
+        continue;
+      }
+      const factsBytes = 2 * (source.rollup_facts?.length ?? 0) + 128;
+      if (budget && (budget.remainingBytes <= 0 || factsBytes > budget.remainingBytes)) {
+        deferSource(undefined, source.rollup_key, facts);
+        continue;
+      }
+      if (budget) {
+        budget.remainingBytes -= factsBytes;
+      }
+      const entry: SessionUsageSourceRowsEntry = {
+        rollupKey: source.rollup_key,
+        updatedAt: source.rollup_updated_at,
+        facts,
+        appliedAt: applied,
+        rows: { quarters: [], models: [], tools: [] },
+      };
+      bySourceId.set(source.source_id, entry);
+      result.set(source.rollup_key, entry);
+    }
+  }
+  if (bySourceId.size === 0) {
+    return result;
+  }
   const chargeRow = (sourceId: number, bytes: number): SessionUsageSourceRowsEntry | undefined => {
     const entry = bySourceId.get(sourceId);
     if (!entry) {

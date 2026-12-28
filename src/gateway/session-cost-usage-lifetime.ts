@@ -27,7 +27,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
     agentId: string,
     storePath?: string,
     sessionFiles?: string[],
-    coalesce = false,
+    coalesce: boolean | "applied" = false,
     publish = false,
   ) =>
     inOwnerContext(() => {
@@ -109,7 +109,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
       target.agentId,
       storePath,
       [update.sessionFile ?? formatSqliteSessionFileMarker({ ...target, storePath })],
-      true,
+      update.anchor?.usageApplied ? "applied" : true,
     );
   });
   const offRows = sessionChanges.subscribeFacts((change) => {

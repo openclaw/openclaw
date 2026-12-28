@@ -2,27 +2,37 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { removeInternalSessionEffectsSession } from "../agents/internal-session-effects.js";
+import { publishModelsJsonCostSource } from "../agents/models-config-state.js";
+import { formatSessionUsageCostSummary } from "../auto-reply/reply/commands-session-cost.runtime.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.sqlite-lifecycle.js";
+import { readTranscriptEventRows } from "../config/sessions/session-accessor.sqlite-read.js";
+import { replaceTranscriptSuffixEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-suffix-write.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-writable.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
 import * as aggregation from "../infra/session-cost-usage-aggregation.js";
 import * as cacheRuntime from "../infra/session-cost-usage-cache-runtime.js";
 import { sessionCostUsageNotifications } from "../infra/session-cost-usage-events.js";
 import * as pricing from "../infra/session-cost-usage-pricing-context.js";
+import { observeUsageWorkerReads } from "../infra/session-cost-usage-worker-io.test-support.js";
 import { acquireSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
 import * as modelPricing from "../model-catalog/pricing.js";
+import { getActiveRemoteModelCatalog } from "../model-catalog/remote-overlay.js";
 import { tryBeginGatewayRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { closeAgentWorkAdmissions } from "../sessions/session-controller.lifecycle.js";
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
+import { emitSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { readGlobalSingleton } from "../shared/global-singleton.js";
-import type { SessionCostUsagePublication } from "../shared/usage-types.js";
+import type { SessionCostUsagePublication, SessionsUsageResult } from "../shared/usage-types.js";
 import {
   createAgentDatabaseInspectionRefusal,
   preparePendingAgentDatabase,
@@ -33,8 +43,10 @@ import { withAgentDatabaseStartupAdmission } from "../state/agent-database-start
 import { withLiveStateReads } from "../state/artifact-preserving-state-reads.js";
 import {
   closeOpenClawAgentDatabasesAsync,
+  openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
+import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { assertOpenClawDatabasesReady } from "../state/openclaw-database-preflight.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -46,6 +58,12 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import * as agentList from "./agent-list.js";
 import { loadCostUsageSummaryCached } from "./server-methods/usage-result-cache.js";
+import {
+  invokeUsage,
+  usageMessage,
+  usageReply,
+  writeUsage,
+} from "./server-methods/usage.test-support.js";
 import {
   LEAN_POST_READY_FIRST_CHECK_MS,
   LEAN_POST_READY_RETRY_MS,
@@ -390,6 +408,592 @@ it("keeps usage backfill and all-agent totals available while another agent's de
       reopen();
       vi.useRealTimers();
     }
+  });
+});
+
+async function readUsageReport(
+  target: ReturnType<typeof seedUsage>,
+  config: Parameters<typeof costWindow>[0],
+  params: Record<string, unknown> = { projection: "overview" },
+) {
+  const [ok, payload, error] = usageReply(
+    await invokeUsage("sessions.usage", { range: "7d", mode: "specific", ...params }, config, {
+      rows: {
+        store: { [target.sessionKey]: { sessionId: target.sessionId, updatedAt: Date.now() } },
+        storePath: resolveOpenClawAgentSqlitePath(target),
+      },
+    }),
+  );
+  expect(ok, JSON.stringify(error)).toBe(true);
+  return payload as SessionsUsageResult;
+}
+
+function statusUsage(
+  target: ReturnType<typeof seedUsage>,
+  config: Parameters<typeof costWindow>[0],
+  at: number,
+) {
+  return cacheRuntime.loadSessionCostSummariesFromCache({
+    config,
+    agentId: target.agentId,
+    sessions: [
+      {
+        sessionId: target.sessionId,
+        sessionFile: formatSqliteSessionFileMarker({
+          ...target,
+          storePath: resolveOpenClawAgentSqlitePath(target),
+        }),
+      },
+    ],
+    startMs: new Date(at).setHours(0, 0, 0, 0),
+    endMs: Date.now(),
+    dayBucket: { mode: "utc-offset", utcOffsetMinutes: -new Date(at).getTimezoneOffset() },
+    requestRefresh: false,
+    maxPublicationWaitMs: 1000,
+  });
+}
+
+function expectFreshRow(result: SessionsUsageResult, sessionId: string, totalTokens: number) {
+  const row = result.sessions.find((item) => item.sessionId === sessionId);
+  expect.soft(result.cacheStatus?.status).toBe("fresh");
+  expect
+    .soft(row?.usage)
+    .toMatchObject({ totalTokens, totalCost: expect.closeTo(totalTokens / 100, 10) });
+  expect.soft(row?.computing).not.toBe(true);
+  expect.soft(row?.usage?.staleSince).toBeUndefined();
+  expect.soft(row?.usage?.refreshing).not.toBe(true);
+}
+
+function publishPrice(agentDir: string, input: number) {
+  publishModelsJsonCostSource(
+    agentDir,
+    JSON.stringify({
+      providers: {
+        fixture: {
+          models: [{ id: "usage-model", cost: { input, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        },
+      },
+    }),
+  );
+}
+
+async function readStatusText(
+  current: ReturnType<typeof seedUsage>,
+  config: Parameters<typeof costWindow>[0],
+  at: number,
+) {
+  const { buildStatusText } = await import("../status/status-text.js");
+  return buildStatusText({
+    cfg: config,
+    sessionKey: current.sessionKey,
+    sessionEntry: { sessionId: current.sessionId, updatedAt: at },
+    statusChannel: "webchat",
+    provider: "fixture",
+    model: "usage-model",
+    resolvedVerboseLevel: "off",
+    resolvedReasoningLevel: "off",
+    resolveDefaultThinkingLevel: async () => undefined,
+    isGroup: false,
+    defaultGroupActivation: () => "mention",
+    modelAuthOverride: "api-key",
+    activeModelAuthOverride: "api-key",
+    pluginHealthLineOverride: "Plugins: test",
+    includeTranscriptUsage: false,
+  });
+}
+
+it("reprices local estimates in status and off-page usage without rereading idle appends", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const probe = await observeUsageWorkerReads(state.stateDir, []);
+    await probe.run(async () => {
+      const config = { ...mainConfig(), plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(config);
+      const at = Date.now() - 1000;
+      const current = seedUsage("local-price");
+      const other = seedUsage("off-page-price");
+      publishPrice(state.agentDir(), 10_000);
+      await writeUsage(current, state.workspaceDir, 100, at, 0);
+      await writeUsage(other, state.workspaceDir, 200, at, 0);
+      const overview = () =>
+        readUsageReport(current, config, { projection: "overview", sort: "tokens", offset: 1 });
+      const ready = createDeferred();
+      sessionCostUsageNotifications.onUpdated = () => ready.resolve();
+      const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+      const lifetime = startProjection(config);
+      const appendAndIdle = async () => {
+        vi.useFakeTimers();
+        try {
+          await persistSessionTranscriptTurn(current, {
+            config,
+            messages: [{ message: usageMessage(10, at + 1, 0.25) }],
+            updateMode: "inline",
+            touchSessionEntry: false,
+          });
+          await probe.clear();
+          await vi.advanceTimersByTimeAsync(30_000);
+          expect(
+            (await probe.read()).filter((row) => row.kind === "transcript-stats"),
+          ).toHaveLength(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      };
+      try {
+        await withinTest(ready.promise, signal);
+        await refresh.mock.results.at(-1)?.value;
+        expect(await overview()).toMatchObject(fresh(300, 3));
+        const revision = getActiveRemoteModelCatalog(config)?.revision;
+        const before = await pricing.resolveUsageCostPricingFingerprint(config, state.agentDir());
+        publishPrice(state.agentDir(), 20_000);
+        expect(await pricing.resolveUsageCostPricingFingerprint(config, state.agentDir())).not.toBe(
+          before,
+        );
+        expect(getActiveRemoteModelCatalog(config)?.revision).toBe(revision);
+        await appendAndIdle();
+        const status = await readStatusText(current, config, at);
+        expect.soft(status.includes("$2.25 · 110 tok (today)")).toBe(true);
+        const result = await overview();
+        expect(result.sessions.map((row) => row.sessionId)).toEqual([current.sessionId]);
+        expect.soft(result).toMatchObject(fresh(310, 6.25));
+        refresh.mockClear();
+        await appendAndIdle();
+        expect(refresh).not.toHaveBeenCalled();
+        expect(await overview()).toMatchObject(fresh(320, 6.5));
+        expect(await overview()).toMatchObject(fresh(320, 6.5));
+        publishPrice(state.agentDir(), 30_000);
+        expect(getActiveRemoteModelCatalog(config)?.revision).toBe(revision);
+        expect(await overview()).toMatchObject(fresh(320, 9.5));
+      } finally {
+        await lifetime.stop();
+      }
+    });
+  });
+});
+
+it.each(["overview", "status"])("repairs a masked estimate for %s across days", async (reader) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = { ...mainConfig(), plugins: { enabled: false } };
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("masked-estimate");
+    const day = 86_400_000;
+    const today = Date.now();
+    const first = reader === "overview" ? timestamp : today - day;
+    publishPrice(state.agentDir(), 10_000);
+    await writeUsage(target, state.workspaceDir, 100, first, 0);
+    if (reader === "overview") {
+      await writeUsage(seedUsage("recorded"), state.workspaceDir, 40, first, 0.4);
+    }
+    await aggregation.refreshCostUsageCacheForAgent({ config, agentId: target.agentId });
+    await writeUsage(
+      target,
+      state.workspaceDir,
+      20,
+      reader === "overview" ? first + day : first + 1,
+      0,
+    );
+    publishPrice(state.agentDir(), 20_000);
+    if (reader === "status") {
+      await writeUsage(target, state.workspaceDir, 10, today, 0.25);
+      expect(await readStatusText(target, config, today)).toContain("$0.25 · 10 tok (today)");
+      return;
+    }
+    const result = await readUsageReport(target, config, {
+      projection: "overview",
+      startDate: "2026-09-18",
+      endDate: "2026-09-18",
+      sort: "tokens",
+      offset: 1,
+    });
+    expect(result.sessions.map((row) => row.sessionId)).toEqual(["recorded"]);
+    expect(result).toMatchObject(fresh(140, 2.4));
+  });
+});
+
+it("reports partial pricing without queuing a held transcript after a price change", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = { ...mainConfig(), plugins: { enabled: false } };
+    setRuntimeConfigSnapshot(config);
+    const held = seedUsage("held-price");
+    const overview = () =>
+      cacheRuntime.loadUsageOverviewSqlFromCache({
+        config,
+        agentId: held.agentId,
+        startMs: timestamp,
+        endMs: timestamp + 900_000 - 1,
+        grouping: "instance",
+        page: { size: 50, sort: "recent", ascending: false, selected: [] },
+      });
+    publishPrice(state.agentDir(), 10_000);
+    await writeUsage(held, state.workspaceDir, 100, timestamp, 0);
+    await aggregation.refreshCostUsageCacheForAgent({ config, agentId: held.agentId });
+    const refresh = vi
+      .spyOn(aggregation, "refreshCostUsageCacheForAgent")
+      .mockImplementationOnce(async ({ onUnreadableTranscripts, sessionFiles }) => {
+        onUnreadableTranscripts?.(sessionFiles ?? []);
+        return "refreshed";
+      });
+    publishPrice(state.agentDir(), 20_000);
+    expect(await overview()).toMatchObject({ report: { pricingFailed: true }, queued: 0 });
+    refresh.mockClear();
+    await writeUsage(seedUsage("healthy-price"), state.workspaceDir, 200, timestamp, 0);
+    publishPrice(state.agentDir(), 30_000);
+    expect.soft(await overview()).toMatchObject({
+      queued: 0,
+      report: { pricingFiles: [], pricingFailed: true, tableTotals: { cost: 7 } },
+    });
+    expect
+      .soft(
+        await readUsageReport(held, config, {
+          projection: "overview",
+          startDate: "2026-09-18",
+          endDate: "2026-09-18",
+        }),
+      )
+      .toMatchObject({ cacheStatus: { status: "partial" } });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.mock.calls[0]?.[0].sessionFiles).toEqual([
+      expect.stringContaining(":healthy-price:"),
+    ]);
+  });
+});
+
+it("keeps an empty usage window fresh after a local price change", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const probe = await observeUsageWorkerReads(state.stateDir, []);
+    await probe.run(async () => {
+      const config = { ...mainConfig(), plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(config);
+      const target = seedUsage("empty-pricing-window");
+      const now = Date.now();
+      publishPrice(state.agentDir(), 10_000);
+      await writeUsage(target, state.workspaceDir, 100, now - 2 * 86_400_000, 0);
+      await aggregation.refreshCostUsageCacheForAgent({ config, agentId: target.agentId });
+      expect(await readUsageReport(target, config)).toMatchObject(fresh(100, 1));
+      publishPrice(state.agentDir(), 20_000);
+      const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+      await probe.clear();
+      expect.soft(await statusUsage(target, config, now)).toMatchObject({
+        cacheStatus: { status: "fresh" },
+        summaries: [{ totalTokens: 0, totalCost: 0 }],
+      });
+      const date = new Date(now).toISOString().slice(0, 10);
+      const report = await readUsageReport(target, config, {
+        projection: "overview",
+        startDate: date,
+        endDate: date,
+      });
+      expect.soft(report).toMatchObject(fresh(0, 0));
+      expect.soft(refresh).not.toHaveBeenCalled();
+      expect((await probe.read()).filter((row) => row.kind === "transcript-stats")).toHaveLength(0);
+    });
+  });
+});
+
+it("keeps the recorded overview row fresh when only other days need pricing", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("pricing-window");
+    ensureSessionUsageTables(openOpenClawAgentDatabase(target).db);
+    const day = 86_400_000;
+    await writeUsage(target, state.workspaceDir, 10, timestamp - day, 0);
+    await writeUsage(target, state.workspaceDir, 40, timestamp, 0.4);
+    await writeUsage(target, state.workspaceDir, 20, timestamp + day, 0);
+    const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+    const report = await readUsageReport(target, config, {
+      projection: "overview",
+      startDate: "2026-09-18",
+      endDate: "2026-09-18",
+    });
+    expect(report.totals).toMatchObject({ totalTokens: 40, totalCost: 0.4, missingCostEntries: 0 });
+    expectFreshRow(report, target.sessionId, 40);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+});
+
+it("keeps new and existing SQLite page rows and status current after the quiet period", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const at = Date.now();
+    const existing = seedUsage("existing-idle");
+    await appendUsage(existing, at, 10);
+    const started = createDeferred();
+    sessionCostUsageNotifications.onUpdated = () => started.resolve();
+    const lifetime = startProjection(config);
+    try {
+      await withinTest(started.promise, signal);
+      const added = seedUsage("new-idle");
+      const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+      for (const [target, expected] of [
+        [added, 20],
+        [existing, 30],
+      ] as const) {
+        vi.useFakeTimers();
+        await appendUsage(target, at, 20);
+        await vi.advanceTimersByTimeAsync(30_000);
+        vi.useRealTimers();
+        if (target === existing) {
+          const { db } = openOpenClawAgentDatabase(target);
+          const changed = db
+            .prepare(`UPDATE session_windows SET transcript_updated_at = (
+            SELECT checkpoint_mtime_ms FROM session_usage_sources WHERE session_id = ?
+          ) WHERE session_id = ?`)
+            .run(target.sessionId, target.sessionId);
+          expect(changed.changes).toBe(1);
+        }
+        expect.soft(await statusUsage(target, config, at)).toMatchObject(sessionFresh(expected));
+        vi.useFakeTimers();
+        await appendUsage(target, at, 10);
+        await vi.advanceTimersByTimeAsync(30_000);
+        vi.useRealTimers();
+        expectFreshRow(await readUsageReport(target, config), target.sessionId, expected + 10);
+        expect.soft(refresh.mock.calls.length).toBe(0);
+      }
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("publishes applied usage at the busy deadline without refreshing SQLite", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("busy-usage");
+    await appendUsage(target, timestamp, 10);
+    await aggregation.refreshCostUsageCacheForAgent({ config, agentId: target.agentId });
+    const roster = await agentList.listGatewayAgentsBasic(config);
+    vi.spyOn(agentList, "listGatewayAgentsBasic").mockResolvedValue({ ...roster, agents: [] });
+    const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+    const { lifetime, publications } = observeProjection(config);
+    const claim = claimAgentRunContext(
+      "busy-usage",
+      { agentId: target.agentId },
+      { trackOwner: true },
+    );
+    vi.useFakeTimers();
+    try {
+      await appendUsage(target, timestamp, 20);
+      await vi.advanceTimersByTimeAsync(299_999);
+      expect(publications).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(publications).toMatchObject([{ agentId: "main" }]);
+      expect(refresh).not.toHaveBeenCalled();
+    } finally {
+      releaseAgentRunContext("busy-usage", claim);
+      await lifetime.stop();
+    }
+  });
+});
+
+it.each(["postgres", "jsonl"])("preserves backend isolation for %s", async (backend) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    const target = seedUsage("backend-usage");
+    const storePath = resolveSessionStorePathForScope(target, config);
+    const sessionFile =
+      backend === "jsonl" ? "other.jsonl" : formatSqliteSessionFileMarker({ ...target, storePath });
+    const refresh = vi
+      .spyOn(aggregation, "refreshCostUsageCacheForAgent")
+      .mockResolvedValue("refreshed");
+    const work = new AsyncWorkScope();
+    vi.useFakeTimers();
+    try {
+      await withDatabaseEngineSelection(
+        {
+          effectiveEngines: {
+            ...resolveDatabaseFamilyEngines({}),
+            agent: backend === "postgres" ? "postgres" : "sqlite",
+          },
+          postgres: {
+            connection: "postgresql://database.example.test/usage",
+            schemaPrefix: "usage",
+          },
+        },
+        async () => {
+          work.run(() =>
+            cacheRuntime.requestCostUsageCacheRefresh({
+              agentId: target.agentId,
+              storePath,
+              sessionFiles: [sessionFile],
+              coalesce: "applied",
+            }),
+          );
+          await vi.advanceTimersByTimeAsync(30_000);
+          await work.runWhenIdle(() => {});
+        },
+      );
+      expect(refresh).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionFiles: [sessionFile] }),
+      );
+    } finally {
+      await work.drain();
+    }
+  });
+});
+
+it("repairs file-only, rewritten and failed write-through histories before idle publication", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("repair-idle");
+    const at = Date.now();
+    await appendUsage(target, at, 10);
+    const db = openOpenClawAgentDatabase(target).db;
+    let published = createDeferred();
+    sessionCostUsageNotifications.onUpdated = () => published.resolve();
+    const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+    const lifetime = startProjection(config);
+    try {
+      await withinTest(published.promise, signal);
+      await refresh.mock.results.at(-1)?.value;
+      const check = async (mutate: () => Promise<unknown>, expected: number) => {
+        published = createDeferred();
+        refresh.mockClear();
+        vi.useFakeTimers();
+        await mutate();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await withinTest(published.promise, signal);
+        await refresh.mock.results.at(-1)?.value;
+        vi.useRealTimers();
+        expect.soft(refresh.mock.calls.length).toBe(1);
+        const result = await readUsageReport(target, config);
+        expect.soft(result.totals.totalTokens).toBe(expected);
+        expectFreshRow(result, target.sessionId, expected);
+      };
+      await check(() => appendUsage(target, at, 20, "assistant", "file-only"), 30);
+      await check(async () => {
+        const events = readTranscriptEventRows({ db }, target.sessionId).map(
+          ({ eventJson }): unknown => JSON.parse(eventJson),
+        );
+        expect(
+          replaceTranscriptSuffixEventsSync(
+            { ...target, storePath: resolveOpenClawAgentSqlitePath(target) },
+            events,
+            events.slice(0, -1),
+          ),
+        ).toBe(true);
+        emitSessionTranscriptUpdate({ target });
+        await appendUsage(target, at, 40);
+      }, 50);
+      await check(async () => {
+        db.exec(
+          "CREATE TRIGGER fail_usage BEFORE INSERT ON session_usage_quarters BEGIN SELECT RAISE(ABORT, 'usage test failure'); END",
+        );
+        try {
+          await appendUsage(target, at, 50);
+        } finally {
+          db.exec("DROP TRIGGER fail_usage");
+        }
+      }, 100);
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("notifies idle SQLite appends without rereading transcripts until Usage opens", async ({
+  signal,
+}) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const probe = await observeUsageWorkerReads(state.stateDir, []);
+    await probe.run(async () => {
+      const config = {
+        ...mainConfig(),
+        models: {
+          providers: {
+            fixture: {
+              baseUrl: "https://pricing.example.test",
+              models: [
+                {
+                  id: "usage-model",
+                  name: "Usage",
+                  cost: { input: 10000, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  reasoning: false,
+                  input: ["text" as const],
+                  maxTokens: 8192,
+                },
+              ],
+            },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const target = seedUsage("idle-usage");
+      const at = Date.now() - 60_000;
+      const entry = { sessionId: target.sessionId, updatedAt: at };
+      const report = (params: Record<string, unknown>) => readUsageReport(target, config, params);
+      await appendUsage(target, at, 10);
+      let published = createDeferred();
+      sessionCostUsageNotifications.onUpdated = () => published.resolve();
+      const refresh = vi.spyOn(aggregation, "refreshCostUsageCacheForAgent");
+      const lifetime = startProjection(config);
+      const idleAppend = async (tokens: number, cost = tokens / 100) => {
+        vi.useFakeTimers();
+        published = createDeferred();
+        await persistSessionTranscriptTurn(target, {
+          config,
+          messages: [{ message: usageMessage(tokens, at + tokens, cost) }],
+          updateMode: "inline",
+          touchSessionEntry: false,
+        });
+        await probe.clear();
+        await vi.advanceTimersByTimeAsync(30_000);
+        await withinTest(published.promise, signal);
+        await refresh.mock.results.at(-1)?.value;
+        vi.useRealTimers();
+        return (await probe.read()).filter((row) => row.kind === "transcript-stats").length;
+      };
+      try {
+        await withinTest(published.promise, signal);
+        await refresh.mock.results.at(-1)?.value;
+        refresh.mockClear();
+        const reads = [];
+        for (const tokens of [20, 30, 40]) {
+          reads.push(await idleAppend(tokens));
+        }
+        expect.soft(reads).toEqual([0, 0, 0]);
+        expect.soft(refresh).not.toHaveBeenCalled();
+        const overview = await report({ projection: "overview" });
+        expect.soft(overview).toMatchObject(fresh(100, 1));
+        expectFreshRow(overview, target.sessionId, 100);
+        await idleAppend(10);
+        expect.soft(await report({}), "detail").toMatchObject(fresh(110, 1.1));
+        await idleAppend(50);
+        expect
+          .soft(await report({ projection: "overview", key: target.sessionKey }), "filtered")
+          .toMatchObject(fresh(160, 1.6));
+        await idleAppend(25);
+        const cost = await formatSessionUsageCostSummary({
+          cfg: config,
+          sessionKey: target.sessionKey,
+          sessionEntry: entry,
+        });
+        expect.soft(cost).toContain("Session $1.85 · 185 tokens");
+        expect.soft(cost).toContain("Last 30d $1.85");
+        expect(await idleAppend(100, 0)).toBe(0);
+        expect.soft(await statusUsage(target, config, at)).toMatchObject({
+          cacheStatus: { status: "fresh" },
+          summaries: [
+            { totalTokens: 285, totalCost: expect.closeTo(2.85, 10), missingCostEntries: 0 },
+          ],
+        });
+        expect(await idleAppend(50, 0)).toBe(0);
+        expect
+          .soft(await report({ projection: "overview" }), "estimated")
+          .toMatchObject(fresh(335, 3.35));
+      } finally {
+        vi.useRealTimers();
+        await lifetime.stop();
+      }
+    });
   });
 });
 

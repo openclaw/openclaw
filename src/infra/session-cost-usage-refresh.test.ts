@@ -4,14 +4,24 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { describePendingFakeTimers } from "../../test/helpers/fake-timer-diagnostics.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  invokeUsage,
+  usageReply,
+  writeUsage,
+} from "../gateway/server-methods/usage.test-support.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
+import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import { ensureSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "./agent-run-registry.js";
 import {
   MissingUsageTranscriptsError,
@@ -20,6 +30,9 @@ import {
 } from "./session-cost-usage-aggregation.js";
 import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
+import { createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
+import { createEmptyCostUsageTotals } from "./session-cost-usage-totals.js";
+import * as workerRuntime from "./session-cost-usage-worker-runtime.js";
 import {
   loadCostUsageSummary,
   loadCostUsageSummaryFromCache as loadSummary,
@@ -377,6 +390,234 @@ const test = it.extend<{ usage: ReturnType<typeof makeRefreshFixture> }>({
   usage: async ({ task: _task }, use) => withRefreshFixture(use),
 });
 
+test.for(["missing", "error", "timeout"] as const)(
+  "keeps the loaded SQLite projection on catch-up %s",
+  async (outcome, { usage: { agentId, storePath, scope, refresh, hold } }) => {
+    const sessionFile = `sqlite:${agentId}:selected:${path.join(storePath, "sessions.json")}`;
+    const row = { key: sessionFile, valueJson: "{}", updatedAt: 1 };
+    const snapshot = {
+      staleSessionFiles: [sessionFile],
+      invalidRows: [row],
+      cacheStatus: { status: "partial" as const, cachedFiles: 0, pendingFiles: 1, staleFiles: 1 },
+    };
+    const worker = vi
+      .spyOn(workerRuntime, "runUsageCostWorker")
+      .mockImplementation(async (_, operation) =>
+        operation.kind === "overview"
+          ? {
+              kind: "overview",
+              ...snapshot,
+              computing: [true],
+              summarizing: 1,
+              batch: createUsageOverviewBatchBuilder().finish(),
+            }
+          : {
+              kind: "sessions",
+              ...snapshot,
+              summaries: [{ ...createEmptyCostUsageTotals(), staleSince: 1, refreshing: false }],
+            },
+      );
+    const held = hold("refreshed");
+    if (outcome === "missing") {
+      refresh.mockImplementation(async ({ sessionFiles }) => {
+        if (sessionFiles) {
+          throw new MissingUsageTranscriptsError([sessionFile]);
+        }
+        return "refreshed";
+      });
+    } else if (outcome === "error") {
+      refresh.mockRejectedValue(
+        Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }),
+      );
+    } else {
+      refresh.mockReturnValue(held.promise);
+    }
+    try {
+      const reading = scope.track(async () =>
+        outcome === "error"
+          ? loadOverview({
+              agentId,
+              config,
+              families: [[{ sessionFile }]],
+              startMs: 0,
+              endMs: Date.now(),
+              publicationDeadline: performance.now() + 1000,
+            })
+          : readSession(agentId, sessionFile, { maxPublicationWaitMs: 100.5 }),
+      );
+      const settled = Promise.allSettled([reading]);
+      await vi.waitFor(() => expect(worker).toHaveBeenCalledTimes(1), { interval: 1 });
+      await vi.advanceTimersByTimeAsync(105);
+      const [result] = await settled;
+      expect(result).toMatchObject({
+        status: "fulfilled",
+        value: { cacheStatus: { status: outcome === "timeout" ? "refreshing" : "partial" } },
+      });
+      expect(worker).toHaveBeenCalledTimes(1);
+      expect(refresh.mock.calls[0]?.[0].rebuildRows).toEqual([row]);
+      if (outcome === "timeout") {
+        expect(result).toMatchObject({
+          value: { summaries: [{ staleSince: 1, refreshing: true }] },
+        });
+      }
+      if (outcome === "missing") {
+        expect(
+          refresh.mock.calls.filter(([p]) => p.sessionFiles?.includes(sessionFile)),
+        ).toHaveLength(1);
+      }
+    } finally {
+      held.resolve("refreshed");
+      worker.mockRestore();
+    }
+  },
+);
+
+test.for(["completes", "times out"] as const)(
+  "reports a surviving SQLite session that %s after an earlier loss",
+  async (outcome, { usage: { agentId, storePath, request, refresh, scope, hold } }) => {
+    const gone = `sqlite:${agentId}:gone:${path.join(storePath, "sessions.json")}`;
+    const live = `sqlite:${agentId}:live:${path.join(storePath, "sessions.json")}`;
+    const sessions = [{ sessionFile: gone }, { sessionFile: live }];
+    const held = hold("refreshed");
+    refresh.mockImplementation(async ({ sessionFiles }) => {
+      if (sessionFiles?.includes(gone)) {
+        throw new MissingUsageTranscriptsError([gone]);
+      }
+      return sessionFiles?.includes(live) && outcome === "times out" ? held.promise : "refreshed";
+    });
+    let reads = 0;
+    using _ = vi.spyOn(workerRuntime, "runUsageCostWorker").mockImplementation(async () => {
+      const ready = ++reads > 1;
+      return {
+        kind: "sessions",
+        summaries: [
+          null,
+          {
+            ...createEmptyCostUsageTotals(),
+            totalTokens: ready ? 42 : 21,
+            ...(!ready && { staleSince: 1, refreshing: false }),
+          },
+        ],
+        cacheStatus: {
+          status: "partial",
+          cachedFiles: 1,
+          pendingFiles: ready ? 1 : 2,
+          staleFiles: ready ? 1 : 2,
+        },
+        staleSessionFiles: ready ? [gone] : [gone, live],
+        invalidRows: [],
+      };
+    });
+    request({ sessionFiles: [gone] });
+    const reading = scope.track(() =>
+      loadSessions({ agentId, config, sessions, maxPublicationWaitMs: 1000 }),
+    );
+    await vi.waitFor(
+      () =>
+        expect(refresh.mock.calls.some(([params]) => params.sessionFiles?.includes(live))).toBe(
+          true,
+        ),
+      { interval: 1 },
+    );
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await reading).toMatchObject(
+      outcome === "times out"
+        ? {
+            cacheStatus: { status: "refreshing" },
+            summaries: [null, { totalTokens: 21, staleSince: 1, refreshing: true }],
+          }
+        : {
+            cacheStatus: { status: "partial" },
+            summaries: [null, { totalTokens: 42 }],
+          },
+    );
+    expect(refresh.mock.calls.flatMap(([params]) => params.sessionFiles ?? [])).toEqual([
+      gone,
+      live,
+    ]);
+  },
+);
+
+it.each(["missing", "busy"] as const)(
+  "returns a partial SQL overview after %s pricing catch-up",
+  async (outcome) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const cfg = { agents: { entries: { main: {} } } };
+      setRuntimeConfigSnapshot(cfg);
+      const target = {
+        agentId: "main",
+        sessionId: "pending-price",
+        sessionKey: "agent:main:pending-price",
+      };
+      const now = Date.now() - 1_000;
+      replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: now });
+      const { db, path: storePath } = openOpenClawAgentDatabase(target);
+      ensureSessionUsageTables(db);
+      await writeUsage(target, state.workspaceDir, 100, now, 0);
+      const refresh = vi.mocked(refreshAgent);
+      refresh.mockImplementation(async ({ sessionFiles }) => {
+        if (outcome === "missing") {
+          if (sessionFiles) {
+            throw new MissingUsageTranscriptsError(sessionFiles);
+          }
+          return "refreshed";
+        }
+        throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+      });
+      const work = new AsyncWorkScope();
+      try {
+        const [ok, payload, error] = usageReply(
+          await work.track(() =>
+            invokeUsage(
+              "sessions.usage",
+              { projection: "overview", range: "7d", mode: "specific" },
+              cfg,
+              {
+                rows: {
+                  storePath,
+                  store: { [target.sessionKey]: { sessionId: target.sessionId, updatedAt: now } },
+                },
+              },
+            ),
+          ),
+        );
+        expect(ok, JSON.stringify(error)).toBe(true);
+        expect(refresh).toHaveBeenCalled();
+        expect(payload).toMatchObject({
+          cacheStatus: { status: "partial" },
+          totals: { totalTokens: 100, missingCostEntries: 1 },
+        });
+      } finally {
+        await work.drain();
+        refresh.mockReset();
+      }
+    });
+  },
+);
+
+test("keeps a SQLite repair queued when a clean append overlaps a busy retry", async ({
+  usage: { agentId, storePath, request, dirty, refresh, hold },
+}) => {
+  const file = `sqlite:${agentId}:repair:${path.join(storePath, "sessions.json")}`;
+  const retry = hold("refreshed");
+  refresh
+    .mockResolvedValue("refreshed")
+    .mockResolvedValueOnce("busy")
+    .mockReturnValueOnce(retry.promise);
+  dirty(file);
+  request({ sessionFiles: [file] });
+  await tick(0, 1);
+  const append = () => request({ sessionFiles: [file], coalesce: "applied" });
+  append();
+  await tick(49, 1);
+  await tick(1, 2);
+  append();
+  retry.resolve("refreshed");
+  await tick(29_999, 2);
+  await tick(1, 3);
+  expect(refresh.mock.calls[2]?.[0].sessionFiles).toEqual([file]);
+});
+
 it("stops a cancelled cost lookup before capturing its session", async () => {
   await withRefreshFixture(
     async ({ agentId, storePath }) => {
@@ -551,17 +792,35 @@ test("keeps eligible retries bounded across overlapping turns and publications",
   }
 });
 
-test("retains appends arriving during refresh for the next quiet gap", async ({
-  usage: { refresh, hold, dirty },
+test.for(["file", "sqlite"] as const)(
+  "retains appends arriving during refresh for the next quiet gap (%s)",
+  async (kind, { usage: { agentId, storePath, files, refresh, hold, dirty, request } }) => {
+    const file =
+      kind === "sqlite"
+        ? `sqlite:${agentId}:quiet:${path.join(storePath, "sessions.json")}`
+        : files[0];
+    const held = hold("refreshed");
+    refresh.mockResolvedValue("refreshed").mockReturnValueOnce(held.promise);
+    dirty(file);
+    await tick(30_000, 1);
+    request({ sessionFiles: [file], coalesce: kind === "sqlite" ? "applied" : true });
+    held.resolve("refreshed");
+    await tick(29_999, 1);
+    await tick(1, 2);
+    expect(refresh.mock.calls[1]?.[0].sessionFiles).toEqual([file]);
+  },
+);
+
+test("coalesces repeated applied SQLite appends without a repair", async ({
+  usage: { agentId, storePath, request },
 }) => {
-  const held = hold("refreshed");
-  refresh.mockResolvedValue("refreshed").mockReturnValueOnce(held.promise);
-  dirty();
-  await tick(30_000, 1);
-  dirty();
-  held.resolve("refreshed");
-  await tick(29_999, 1);
-  await tick(1, 2);
+  const file = `sqlite:${agentId}:clean:${path.join(storePath, "sessions.json")}`;
+  const append = () => request({ sessionFiles: [file], coalesce: "applied" });
+  append();
+  await tick(10_000, 0);
+  append();
+  await tick(30_000, 0);
+  expectNoTimers();
 });
 
 it.for([false, true])(

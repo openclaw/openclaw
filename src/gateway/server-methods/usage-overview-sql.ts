@@ -46,6 +46,7 @@ export type UsageOverviewSqlSummary = {
   cachedFiles: number;
   pending: number;
   queued: number;
+  pricingFailed?: boolean;
   refreshedAt: number;
   pageKeys: string[];
   matched?: Pick<
@@ -269,6 +270,7 @@ export function summarizeUsageOverviewSql(params: {
     cachedFiles: 0,
     pending: 0,
     queued: 0,
+    pricingFailed: params.agents.some(({ report }) => report.pricingFailed),
     refreshedAt: 0,
     pageKeys: usageOverviewSqlPageKeys(params.agents, params.page),
   };
