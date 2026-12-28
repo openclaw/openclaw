@@ -4,6 +4,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathExists, readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MEMORY_WIKI_WALK_MAX_ENTRIES, walkMemoryWikiDirectory } from "./bounded-walk.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import { appendMemoryWikiLog } from "./log.js";
@@ -19,7 +20,7 @@ import { resolveMemoryWikiTimestamp } from "./time.js";
 import { readExistingWikiPage } from "./vault-page-write.js";
 import { initializeMemoryWikiVault } from "./vault.js";
 
-async function readIngestFile(filePath: string): Promise<Buffer> {
+export async function readIngestFile(filePath: string): Promise<Buffer> {
   try {
     const { buffer } = await readRegularFile({ filePath: await fs.realpath(filePath) });
     return buffer;
@@ -43,10 +44,8 @@ type WrittenMemoryWikiSource = {
   created: boolean;
 };
 
-/** How long a batch writes under one vault lease before it lets other writers in. */
-const BATCH_LEASE_MS = 30_000;
-/** Gap between two leases. A waiting writer retries every 500 ms, so it has to be longer. */
-const BATCH_YIELD_MS = 750;
+export const MEMORY_WIKI_BATCH_LEASE_MS = 30_000;
+export const MEMORY_WIKI_BATCH_YIELD_MS = 750;
 
 async function writeMemoryWikiSourcePage(params: {
   config: ResolvedMemoryWikiConfig;
@@ -54,12 +53,8 @@ async function writeMemoryWikiSourcePage(params: {
   title?: string;
   nowMs?: number;
   signal?: AbortSignal;
-}): Promise<WrittenMemoryWikiSource> {
-  await initializeMemoryWikiVault(params.config, {
-    ...(params.nowMs !== undefined ? { nowMs: params.nowMs } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  params.signal?.throwIfAborted();
+  beforeCreate?: () => void;
+}): Promise<{ source: WrittenMemoryWikiSource; logFailure?: { error: unknown } }> {
   const sourcePath = path.resolve(params.inputPath);
   const buffer = await readIngestFile(sourcePath);
   params.signal?.throwIfAborted();
@@ -80,6 +75,9 @@ async function writeMemoryWikiSourcePage(params: {
   const pageRelativePath = path.join("sources", `${pageStem}.md`);
   const pagePath = path.join(params.config.vault.path, pageRelativePath);
   const created = !(await pathExists(pagePath));
+  if (created) {
+    params.beforeCreate?.();
+  }
   const timestamp = resolveMemoryWikiTimestamp(params.nowMs);
 
   const markdown = renderImportedSourcePage({
@@ -117,18 +115,7 @@ async function writeMemoryWikiSourcePage(params: {
     "utf8",
   );
   params.signal?.throwIfAborted();
-  await appendMemoryWikiLog(params.config.vault.path, {
-    type: "ingest",
-    timestamp,
-    details: {
-      inputPath: sourcePath,
-      pageId,
-      pagePath: pageRelativePath.split(path.sep).join("/"),
-      bytes: buffer.byteLength,
-      created,
-    },
-  });
-  return {
+  const source: WrittenMemoryWikiSource = {
     sourcePath,
     pageId,
     pagePath: pageRelativePath.split(path.sep).join("/"),
@@ -136,6 +123,23 @@ async function writeMemoryWikiSourcePage(params: {
     bytes: buffer.byteLength,
     created,
   };
+  try {
+    await appendMemoryWikiLog(params.config.vault.path, {
+      type: "ingest",
+      timestamp,
+      details: {
+        inputPath: sourcePath,
+        pageId,
+        pagePath: source.pagePath,
+        bytes: buffer.byteLength,
+        created,
+      },
+    });
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    return { source, logFailure: { error } };
+  }
+  return { source };
 }
 
 export async function ingestMemoryWikiSource(params: {
@@ -146,13 +150,21 @@ export async function ingestMemoryWikiSource(params: {
   signal?: AbortSignal;
 }) {
   return await withMemoryWikiVaultMutation(params.config.vault.path, async () => {
-    const written = await writeMemoryWikiSourcePage(params);
+    await initializeMemoryWikiVault(params.config, {
+      ...(params.nowMs !== undefined ? { nowMs: params.nowMs } : {}),
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    params.signal?.throwIfAborted();
+    const { source, logFailure } = await writeMemoryWikiSourcePage(params);
+    if (logFailure) {
+      throw logFailure.error;
+    }
     params.signal?.throwIfAborted();
     const compile = await compileMemoryWikiVault(
       params.config,
       params.signal ? { signal: params.signal } : undefined,
     );
-    return { ...written, indexUpdatedFiles: compile.updatedFiles };
+    return { ...source, indexUpdatedFiles: compile.updatedFiles };
   });
 }
 
@@ -162,23 +174,18 @@ export type IngestMemoryWikiSourceItem = {
 };
 
 export type IngestMemoryWikiSourcesResult = {
-  /** Sources written, in list order: always the first `results.length` items. */
   results: WrittenMemoryWikiSource[];
   indexUpdatedFiles: string[];
-  /** The item the batch stopped at. It and the items after it were not ingested. */
-  failed?: { inputPath: string; error: unknown };
-  /** Set when written pages are not in the indexes: the compile failed or never ran. */
+  failed?: { inputPath: string; error: unknown; saved?: boolean };
   staleIndexError?: unknown;
 };
 
-/**
- * Ingest several files with one vault compile. A compile takes longer the larger
- * the vault is, so a batch of N sources pays it once instead of N times.
- *
- * The vault mutation lease is released and taken again after `leaseMs` of writing,
- * because other writers give up after waiting a few minutes for it. The batch stops
- * at the first file that fails; pages written before it are still compiled.
- */
+async function countSourceEntriesWithIndex(vaultPath: string): Promise<number> {
+  const entries = await walkMemoryWikiDirectory(vaultPath, "sources");
+  const indexed = await pathExists(path.join(vaultPath, "sources", "index.md"));
+  return entries.length + (indexed ? 0 : 1);
+}
+
 export async function ingestMemoryWikiSources(params: {
   config: ResolvedMemoryWikiConfig;
   items: IngestMemoryWikiSourceItem[];
@@ -186,27 +193,45 @@ export async function ingestMemoryWikiSources(params: {
   signal?: AbortSignal;
   leaseMs?: number;
   yieldMs?: number;
+  maxSourceEntries?: number;
 }): Promise<IngestMemoryWikiSourcesResult> {
   const { config, items, nowMs, signal } = params;
-  const leaseMs = params.leaseMs ?? BATCH_LEASE_MS;
-  const yieldMs = params.yieldMs ?? BATCH_YIELD_MS;
+  const leaseMs = params.leaseMs ?? MEMORY_WIKI_BATCH_LEASE_MS;
+  const yieldMs = params.yieldMs ?? MEMORY_WIKI_BATCH_YIELD_MS;
+  const maxSourceEntries = params.maxSourceEntries ?? MEMORY_WIKI_WALK_MAX_ENTRIES;
   const results: WrittenMemoryWikiSource[] = [];
 
-  // Runs under the lease. Returns nothing when the lease is used up and items remain.
   const writeUnderLease = async (): Promise<IngestMemoryWikiSourcesResult | undefined> => {
     const leasedAt = Date.now();
     let failed: IngestMemoryWikiSourcesResult["failed"];
+    await initializeMemoryWikiVault(config, {
+      ...(nowMs !== undefined ? { nowMs } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    let sourceEntries = await countSourceEntriesWithIndex(config.vault.path);
+    const beforeCreate = () => {
+      if (sourceEntries >= maxSourceEntries) {
+        throw new Error(
+          `sources/ is full: \`wiki compile\` reads at most ${maxSourceEntries} entries per folder.`,
+        );
+      }
+    };
     for (const item of items.slice(results.length)) {
       try {
-        results.push(
-          await writeMemoryWikiSourcePage({
-            config,
-            inputPath: item.inputPath,
-            ...(item.title !== undefined ? { title: item.title } : {}),
-            ...(nowMs !== undefined ? { nowMs } : {}),
-            ...(signal ? { signal } : {}),
-          }),
-        );
+        const { source, logFailure } = await writeMemoryWikiSourcePage({
+          config,
+          inputPath: item.inputPath,
+          ...(item.title !== undefined ? { title: item.title } : {}),
+          ...(nowMs !== undefined ? { nowMs } : {}),
+          ...(signal ? { signal } : {}),
+          beforeCreate,
+        });
+        results.push(source);
+        sourceEntries += source.created ? 1 : 0;
+        if (logFailure) {
+          failed = { inputPath: item.inputPath, error: logFailure.error, saved: true };
+          break;
+        }
       } catch (error) {
         signal?.throwIfAborted();
         failed = { inputPath: item.inputPath, error };
@@ -237,7 +262,6 @@ export async function ingestMemoryWikiSources(params: {
       }
     } catch (error) {
       signal?.throwIfAborted();
-      // The lease could not be taken again. Report what was already written.
       const next = items[results.length];
       if (results.length === 0 || !next) {
         throw error;
@@ -253,22 +277,21 @@ export async function ingestMemoryWikiSources(params: {
   }
 }
 
-/**
- * Parse a `wiki ingest --batch` list: one `<path>[<TAB><title>]` per line;
- * blank lines and `#` comments are skipped.
- */
 export function parseMemoryWikiIngestBatch(text: string): IngestMemoryWikiSourceItem[] {
   const items: IngestMemoryWikiSourceItem[] = [];
-  for (const [index, rawLine] of text.split(/\r?\n/).entries()) {
-    if (!rawLine.trim() || rawLine.trimStart().startsWith("#")) {
+  for (const [index, line] of text
+    .replace(/^\uFEFF/, "")
+    .split(/\r?\n/)
+    .entries()) {
+    if (!line.trim() || line.trimStart().startsWith("#")) {
       continue;
     }
-    const [inputPath, ...titleParts] = rawLine.split("\t");
+    const [inputPath, ...titleParts] = line.split("\t");
     const title = titleParts.join("\t").trim();
     if (!inputPath?.trim()) {
       throw new Error(`Batch line ${index + 1} has no path.`);
     }
-    items.push({ inputPath: inputPath.trim(), ...(title ? { title } : {}) });
+    items.push({ inputPath, ...(title ? { title } : {}) });
   }
   return items;
 }

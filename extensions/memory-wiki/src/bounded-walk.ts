@@ -6,7 +6,7 @@ import {
 } from "openclaw/plugin-sdk/root-walk";
 
 const MEMORY_WIKI_WALK_MAX_DEPTH = 128;
-const MEMORY_WIKI_WALK_MAX_ENTRIES = 20_000;
+export const MEMORY_WIKI_WALK_MAX_ENTRIES = 20_000;
 
 type MemoryWikiWalkLimits = {
   maxDepth?: number;

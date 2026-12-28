@@ -70,24 +70,32 @@ Create the vault layout and starter pages.
 ### `wiki ingest <path>`
 
 Import a local Markdown or text file as a source page, then recompile the vault.
-URLs and binary files are not supported. `--title <title>` overrides the title,
-which otherwise comes from the file name.
+URLs and binary files are not supported.
+
+| Flag              | Default            | Description                                                               |
+| ----------------- | ------------------ | ------------------------------------------------------------------------- |
+| `--title <title>` | from the file name | Source title. Not with `--batch`.                                         |
+| `--batch <file>`  | none               | Ingest every file listed in `<file>` and compile once. Not with `<path>`. |
+| `--json`          | `false`            | Print JSON.                                                               |
 
 If a file is rejected as not valid UTF-8, save it as UTF-8 and retry. Ingest waits up
 to five minutes when the vault is busy.
 
-`--batch <file>` ingests several files and compiles the vault once, after the last
-one. Each line of `<file>` is a path, optionally followed by a tab and a title; blank
-lines and lines starting with `#` are skipped. Relative paths resolve against the
-current directory. `--batch` cannot be combined with `<path>` or `--title`.
+Each line of a `--batch` list is a path, optionally followed by a tab and a title. The
+path is used as written, and relative paths resolve against the current directory.
+Blank lines and lines starting with `#` are skipped. The list must be a regular UTF-8
+file.
 
 ```bash
 openclaw wiki ingest --batch ./chapters.tsv
 ```
 
-The batch stops at the first file that fails. The files before it are still saved and
-compiled, and the command exits with a non-zero status; with `--json` it lists them
-under `results`. A long batch releases the vault every 30 seconds so that other
+Files are saved in list order. The batch stops at the first file that fails, or before
+`sources/` would hold more than the 20,000 entries that `wiki compile` reads. Files
+saved before that stay saved and are compiled. If the compile fails, the command says
+so and names the `wiki compile` command to run. A batch that stops or cannot compile
+exits non-zero, and with `--json` it lists the saved files under `results`. A batch
+that has held the vault for 30 seconds releases it between two files, so that other
 writers can take a turn.
 
 ### `wiki okf import <path>`

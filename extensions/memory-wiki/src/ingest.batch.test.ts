@@ -9,8 +9,11 @@ import type { ResolvedMemoryWikiConfig } from "./config.js";
 import {
   ingestMemoryWikiSource,
   ingestMemoryWikiSources,
+  MEMORY_WIKI_BATCH_LEASE_MS,
+  MEMORY_WIKI_BATCH_YIELD_MS,
   parseMemoryWikiIngestBatch,
 } from "./ingest.js";
+import * as logModule from "./log.js";
 import * as mutationModule from "./mutation-coordinator.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
@@ -112,7 +115,6 @@ describe("ingestMemoryWikiSources", () => {
     const names = ["one", "two", "three"];
     const items = (await writeInputs(rootDir, names)).map((inputPath) => ({ inputPath }));
 
-    // The second writer queues behind the batch and counts the pages it finds on its turn.
     async function pagesSeenByWaitingWriter(vaultDir: string, leaseMs?: number) {
       const { config } = await createVault({ rootDir: path.join(rootDir, vaultDir) });
       const batch = ingestMemoryWikiSources({ config, items, leaseMs, yieldMs: 10 });
@@ -138,7 +140,6 @@ describe("ingestMemoryWikiSources", () => {
 
     const batch = ingestMemoryWikiSources({ config, items, leaseMs: 0, yieldMs: 100 });
     await vi.waitFor(() => fs.access(path.join(sources, "one.md")), { interval: 5 });
-    // Another process has no place in this one's queue: it only retries the lock file.
     const written = await withFileLock(
       path.join(await fs.realpath(config.vault.path), ".openclaw-wiki", "mutation"),
       { retries: { retries: 500, factor: 1, minTimeout: 10, maxTimeout: 10 }, stale: 60_000 },
@@ -171,15 +172,94 @@ describe("ingestMemoryWikiSources", () => {
     expect(batch.staleIndexError).toEqual(new Error("file lock timeout"));
   });
 
+  it("yields longer than a waiting writer's retry interval, well inside its patience", () => {
+    const { retries, minTimeout, maxTimeout } = mutationModule.MEMORY_WIKI_MUTATION_LOCK_RETRIES;
+
+    expect(MEMORY_WIKI_BATCH_YIELD_MS).toBeGreaterThan(maxTimeout);
+    expect(MEMORY_WIKI_BATCH_LEASE_MS).toBeLessThan(retries * minTimeout);
+  });
+
+  it("imports a listed path as written, trailing space included", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-path-");
+    await fs.writeFile(path.join(rootDir, "note.txt"), "plain\n", "utf8");
+    const spaced = path.join(rootDir, "note.txt ");
+    await fs.writeFile(spaced, "spaced\n", "utf8");
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+
+    const batch = await ingestMemoryWikiSources({
+      config,
+      items: parseMemoryWikiIngestBatch(`${spaced}\tNote\n`),
+      nowMs,
+    });
+
+    expect(batch.results[0]?.sourcePath).toBe(spaced);
+    await expect(
+      fs.readFile(path.join(config.vault.path, "sources", "note.md"), "utf8"),
+    ).resolves.toContain("spaced");
+  });
+
+  it("counts a page whose log entry failed as saved, and still compiles it", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-log-");
+    const inputs = await writeInputs(rootDir, ["first", "second", "third"]);
+    const second = inputs[1] as string;
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    const append = logModule.appendMemoryWikiLog;
+    vi.spyOn(logModule, "appendMemoryWikiLog").mockImplementation(async (vaultRoot, entry) => {
+      if (entry.type === "ingest" && entry.details?.inputPath === second) {
+        throw new Error("log is read-only");
+      }
+      await append(vaultRoot, entry);
+    });
+
+    const batch = await ingestMemoryWikiSources({
+      config,
+      items: inputs.map((inputPath) => ({ inputPath })),
+      nowMs,
+    });
+
+    expect(batch.results.map((r) => r.pageId)).toEqual(["source.first", "source.second"]);
+    expect(batch.failed).toEqual({
+      inputPath: second,
+      error: new Error("log is read-only"),
+      saved: true,
+    });
+    await expect(fs.readFile(path.join(config.vault.path, "index.md"), "utf8")).resolves.toContain(
+      "[second](sources/second.md)",
+    );
+    await expect(ingestMemoryWikiSource({ config, inputPath: second, nowMs })).rejects.toThrow(
+      "log is read-only",
+    );
+  });
+
+  it("stops before sources/ holds more entries than compile can scan", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-full-");
+    const items = (await writeInputs(rootDir, ["one", "two"])).map((inputPath) => ({ inputPath }));
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+
+    const batch = await ingestMemoryWikiSources({ config, items, maxSourceEntries: 2 });
+
+    expect(batch.results.map((r) => r.pageId)).toEqual(["source.one"]);
+    expect(batch.failed?.inputPath).toBe(items[1]?.inputPath);
+    expect(String(batch.failed?.error)).toContain("sources/ is full");
+    expect(batch.staleIndexError).toBeUndefined();
+    const again = await ingestMemoryWikiSources({
+      config,
+      items: items.slice(0, 1),
+      maxSourceEntries: 2,
+    });
+    expect(again.failed).toBeUndefined();
+    expect(again.results[0]?.created).toBe(false);
+  });
+
   it("parses batch lists, skipping blanks and comments", () => {
     expect(
       parseMemoryWikiIngestBatch(
-        "# comment\n/a/one.md\tOne Title\n\n/b/two.md\r\n  # indented comment\n/c/three.md\tTitle\twith tab\n",
+        "\uFEFF/a/one.md\tOne Title\n# comment\n\n/b/two.md\r\n  # indented comment\n/c/three.md \tTitle\twith tab\n",
       ),
     ).toEqual([
       { inputPath: "/a/one.md", title: "One Title" },
       { inputPath: "/b/two.md" },
-      { inputPath: "/c/three.md", title: "Title\twith tab" },
+      { inputPath: "/c/three.md ", title: "Title\twith tab" },
     ]);
     expect(() => parseMemoryWikiIngestBatch("\tonly title")).toThrow(/no path/);
   });
@@ -241,11 +321,68 @@ describe("wiki ingest --batch", () => {
     );
   });
 
-  it("rejects --batch together with a path", async () => {
-    const { config, list } = await setUp(["good"]);
+  async function expectNoPage(config: ResolvedMemoryWikiConfig, name: string) {
+    await expect(fs.access(path.join(config.vault.path, "sources", `${name}.md`))).rejects.toThrow(
+      /ENOENT/,
+    );
+  }
 
-    await expect(runWikiIngest(config, ["x.md", "--batch", list])).rejects.toThrow(
-      /cannot be combined/,
+  it("rejects --batch together with a path or --title, also when either is empty", async () => {
+    const { config, list } = await setUp(["good"]);
+    const source = path.join(path.dirname(list), "good.txt");
+
+    for (const args of [
+      ["x.md", "--batch", list],
+      [source, "--batch", ""],
+      ["--batch", list, "--title", ""],
+    ]) {
+      await expect(runWikiIngest(config, args)).rejects.toThrow(/cannot be combined/);
+    }
+    await expect(runWikiIngest(config, ["--batch", ""])).rejects.toThrow(/needs the path/);
+    await expectNoPage(config, "good");
+  });
+
+  it("rejects a list that is not a regular UTF-8 file before writing anything", async () => {
+    const { config, list } = await setUp(["good"]);
+    const source = path.join(path.dirname(list), "good.txt");
+
+    await expect(runWikiIngest(config, ["--batch", path.dirname(list)])).rejects.toThrow(
+      /regular UTF-8 file/,
+    );
+    await fs.writeFile(
+      list,
+      Buffer.concat([Buffer.from(`${source}\n`), Buffer.from([0xff, 0x0a])]),
+    );
+    await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(/must be valid UTF-8/);
+    await expectNoPage(config, "good");
+  });
+
+  it("keeps terminal controls from a listed path out of the failure text", async () => {
+    const { config, list } = await setUp(["good"]);
+    await fs.writeFile(list, path.join(path.dirname(list), "evil\u001b[31m\u202e.txt"), "utf8");
+
+    const error = await runWikiIngest(config, ["--batch", list]).catch((cause: Error) => cause);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("evil");
+    expect((error as Error).message).not.toContain("\u001b");
+    expect((error as Error).message).not.toContain("\u202e");
+  });
+
+  it("names the agent's vault in the recovery command when the vault is per agent", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-agent-");
+    const { config } = await createVault({
+      rootDir: path.join(rootDir, "vault"),
+      config: { vault: { scope: "agent" } },
+    });
+    const source = path.join(rootDir, "good.txt");
+    await fs.writeFile(source, "body\n", "utf8");
+    const list = path.join(rootDir, "list.tsv");
+    await fs.writeFile(list, source, "utf8");
+    vi.spyOn(compileModule, "compileMemoryWikiVault").mockRejectedValue(new Error("disk full"));
+
+    await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(
+      /`openclaw wiki compile --agent main`/,
     );
   });
 });

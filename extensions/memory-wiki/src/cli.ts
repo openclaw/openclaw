@@ -1,6 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import fs from "node:fs/promises";
 import type { Command } from "commander";
+import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { readRegularFile } from "openclaw/plugin-sdk/file-access-runtime";
@@ -34,6 +35,7 @@ import {
   ingestMemoryWikiSource,
   ingestMemoryWikiSources,
   parseMemoryWikiIngestBatch,
+  readIngestFile,
   type IngestMemoryWikiSourcesResult,
 } from "./ingest.js";
 import { lintMemoryWikiVault } from "./lint.js";
@@ -401,22 +403,38 @@ function parseWikiPositiveIntegerOption(value: string, flag: string): number {
   return parsed;
 }
 
+async function readWikiIngestBatchList(listPath: string): Promise<string> {
+  const bytes = await readIngestFile(listPath);
+  if (!isUtf8(bytes)) {
+    throw new Error(`Batch list must be valid UTF-8: ${listPath}. Save it as UTF-8 and retry.`);
+  }
+  return bytes.toString("utf8");
+}
+
 function describeIngestBatchFailure(
   { results, failed, staleIndexError }: IngestMemoryWikiSourcesResult,
   total: number,
+  compileCommand: string,
 ): string {
   const saved = results.length;
-  const lines = failed
-    ? [`Batch ingest stopped at ${failed.inputPath}: ${formatErrorMessage(failed.error)}`]
-    : [];
+  const reason = (error: unknown) => sanitizeTerminalText(formatErrorMessage(error));
+  const lines: string[] = [];
+  if (failed) {
+    const file = sanitizeTerminalText(failed.inputPath);
+    lines.push(
+      failed.saved
+        ? `Batch ingest stopped after saving ${file}, whose log entry failed: ${reason(failed.error)}`
+        : `Batch ingest stopped at ${file}: ${reason(failed.error)}`,
+    );
+  }
   if (saved === 0) {
     lines.push("No source was saved.");
   } else if (staleIndexError === undefined) {
     lines.push(`Saved and indexed ${saved} of ${total} listed sources, in list order.`);
   } else {
     lines.push(
-      `Saved ${saved} of ${total} listed sources, but the vault was not recompiled: ${formatErrorMessage(staleIndexError)}`,
-      "The indexes are out of date. After fixing the error, run `openclaw wiki compile`.",
+      `Saved ${saved} of ${total} listed sources, but the vault was not recompiled: ${reason(staleIndexError)}`,
+      `The indexes are out of date. After fixing the error, run \`${compileCommand}\`.`,
     );
   }
   return lines.join("\n");
@@ -631,12 +649,15 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
     )
     .option("--json", "Print JSON")
     .action(async (inputPath: string | undefined, opts: WikiIngestCommandOptions) => {
-      const { config } = requireCommandContext();
-      if (opts.batch) {
-        if (inputPath || opts.title) {
+      const { agentId, config } = requireCommandContext();
+      if (opts.batch !== undefined) {
+        if (inputPath !== undefined || opts.title !== undefined) {
           throw invalidCliArgument("--batch cannot be combined with <path> or --title.");
         }
-        const items = parseMemoryWikiIngestBatch(await fs.readFile(opts.batch, "utf8"));
+        if (!opts.batch.trim()) {
+          throw invalidCliArgument("--batch needs the path of a list file.");
+        }
+        const items = parseMemoryWikiIngestBatch(await readWikiIngestBatchList(opts.batch));
         if (items.length === 0) {
           throw invalidCliArgument(`--batch file ${opts.batch} lists no files.`);
         }
@@ -655,7 +676,15 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
           );
           return;
         }
-        const message = describeIngestBatchFailure(batch, items.length);
+        const message = describeIngestBatchFailure(
+          batch,
+          items.length,
+          formatCliCommand(
+            config.vault.scope === "agent" && agentId
+              ? `openclaw wiki compile --agent ${agentId}`
+              : "openclaw wiki compile",
+          ),
+        );
         if (!opts.json) {
           throw new Error(message);
         }
