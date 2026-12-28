@@ -13,10 +13,12 @@ function readDisplayMentionsOutsideCode(
   text: string,
   parse: (text: string) => readonly ChannelDisplayMention[],
 ) {
+  const mentions = parse(text);
+  if (mentions.length === 0) {
+    return mentions;
+  }
   const code = findMarkdownCodeSpans(text);
-  return parse(text).filter(
-    (ref) => !code.some(([start, end]) => ref.start < end && ref.end > start),
-  );
+  return mentions.filter((ref) => !code.some(([start, end]) => ref.start < end && ref.end > start));
 }
 
 function readChannelMentionSource(value: unknown) {

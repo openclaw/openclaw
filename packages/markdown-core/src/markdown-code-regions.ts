@@ -15,7 +15,7 @@ export function findMarkdownCodeRegions(
     ignoreInlineCode?: (start: number, end: number) => boolean;
   },
 ): MarkdownCodeRegion[] {
-  if (!/[`~\t]| {4}/u.test(text)) {
+  if (!/[`\t]|~~~| {4}/u.test(text)) {
     return [];
   }
   const parser = parse({

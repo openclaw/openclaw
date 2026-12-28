@@ -40,11 +40,17 @@ function renderFilters(props: ChannelsProps) {
       new Map(accounts().map((account) => [account.channel, account.channelLabel])).entries(),
     ).toSorted((left, right) => left[1].localeCompare(right[1])),
   );
-  const accountsForChannel = createMemo(() =>
-    props.pairingChannelFilter
-      ? accounts().filter((account) => account.channel === props.pairingChannelFilter)
-      : accounts(),
-  );
+  const accountOptions = createMemo(() => {
+    const channel = props.pairingChannelFilter;
+    const choices = accounts().filter((account) => account.channel === channel);
+    const byName = Map.groupBy(choices, accountName);
+    return choices.map((account) => {
+      const name = accountName(account);
+      const value = account.accountId;
+      const duplicate = name !== value && byName.get(name)!.length > 1;
+      return { value, label: duplicate ? `${name} (${value})` : name };
+    });
+  });
   return (
     <div class="channels-pairing-filters">
       <label>
@@ -65,13 +71,7 @@ function renderFilters(props: ChannelsProps) {
           params={{
             label: t("channels.pairing.accountFilter"),
             value: props.pairingAccountFilter ?? "",
-            options: [
-              { value: "", label: t("channels.pairing.allAccounts") },
-              ...accountsForChannel().map((account) => ({
-                value: account.accountId,
-                label: accountName(account),
-              })),
-            ],
+            options: [{ value: "", label: t("channels.pairing.allAccounts") }, ...accountOptions()],
             disabled: !props.pairingChannelFilter,
             onChange: (value) =>
               props.onPairingFilterChange(props.pairingChannelFilter, value || null),

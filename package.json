@@ -19,7 +19,7 @@
     ],
     "schemaVersions": {
       "state": 43,
-      "agent": 49
+      "agent": 50
     }
   },
   "description": "Multi-channel AI gateway with extensible messaging integrations",
@@ -2597,7 +2597,7 @@
     "acpx": "0.27.2",
     "ajv": "8.20.0",
     "apache-arrow": "21.2.0",
-    "baileys": "7.0.0-rc14",
+    "baileys": "7.0.1",
     "entities": "9.0.0",
     "fast-check": "5.0.1",
     "highlight.js": "11.12.0",

@@ -21,6 +21,27 @@ type HttpConnection = {
 };
 
 const connections = new WeakMap<Duplex, HttpConnection>();
+const rejectionWritten = new WeakMap<ServerResponse, () => void>();
+
+export function observeHttpResponseCompletion(
+  res: ServerResponse,
+  finish: (statusCode: number | undefined, failed: boolean) => void,
+) {
+  const settle = (written: boolean) => {
+    if (!rejectionWritten.delete(res)) {
+      return;
+    }
+    res.off("finish", onWritten);
+    res.off("close", onClose);
+    finish(written || res.headersSent ? res.statusCode : undefined, !written);
+  };
+  const onWritten = () => settle(true);
+  const onClose = () => settle(res.writableFinished);
+  rejectionWritten.set(res, onWritten);
+  res.once("finish", onWritten);
+  res.once("close", onClose);
+  return onClose;
+}
 
 export function createHttpRequestAbortSignal(req: IncomingMessage, res: ServerResponse) {
   const controller = new AbortController();
@@ -249,6 +270,7 @@ export async function sendHttpRequestRejection(
         rejection.destroy();
       } else if (rejection.phase === "writing") {
         rejection.phase = "written";
+        rejectionWritten.get(res)?.();
         try {
           socket.end();
           socket.resume();

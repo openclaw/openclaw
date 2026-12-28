@@ -2,6 +2,8 @@ import { rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
+import { setInternalSteeringPreparation } from "../../packages/agent-core/src/internal-hooks.js";
+import { PendingMessageQueue } from "../../packages/agent-core/src/pending-message-queue.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { listRunningSessions } from "../agents/bash-process-registry.js";
@@ -34,6 +36,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import * as messageInjection from "../sessions/session-controller.message-injection.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   getRpcSource,
@@ -51,6 +54,7 @@ import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
 import * as ChatInject from "./server-methods/chat-inject.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
+import * as systemChanges from "./server-methods/system-changes.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import {
   chatEvents,
@@ -289,6 +293,8 @@ afterEach(() => {
   Object.assign(noticeGate, { at: undefined, hold: undefined, reached: false, settled: false });
 });
 
+const ONE_PIXEL_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const STOPPED_CAROL = "Stopped 1 run started by Carol: their access to this session changed.";
 
 function retainProducer(runId: string) {
@@ -707,6 +713,8 @@ it.for<{
   refused: boolean;
   failedReads: number;
   invitedTools?: string[];
+  steered?: true;
+  slowDatabase?: true;
 }>([
   { change: "invitation lowered to read", refused: true, failedReads: 0 },
   {
@@ -716,6 +724,28 @@ it.for<{
     failedReads: 0,
   },
   { change: "access unchanged", carolRole: "creator", refused: false, failedReads: 0 },
+  {
+    change: "steered, role lowered",
+    carolRole: "creator",
+    refused: true,
+    failedReads: 0,
+    steered: true,
+  },
+  {
+    change: "steered, role lowered, slow database",
+    carolRole: "creator",
+    refused: true,
+    failedReads: 0,
+    steered: true,
+    slowDatabase: true,
+  },
+  {
+    change: "steered, access unchanged",
+    carolRole: "creator",
+    refused: false,
+    failedReads: 0,
+    steered: true,
+  },
   { change: "two failed reads", carolRole: "creator", refused: false, failedReads: 2 },
   {
     change: "two failed reads for an invited person",
@@ -756,6 +786,8 @@ it.for<{
             )
           ).key
         : await sharedSession(fixture, signal, "Queued downgrade");
+      const saved = createDeferred();
+      let roleChange: Promise<unknown> | undefined;
       await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
       try {
         await until(() => replies.held("hold-predecessor"), "predecessor streaming");
@@ -766,21 +798,28 @@ it.for<{
             sessionKey,
             message: "Reply to hold-queued",
             idempotencyKey: "hold-queued",
-            queueMode: "followup",
+            ...(row.steered ? {} : { queueMode: "followup" }),
           },
           { signal },
         );
-        await expect(
-          fixture.sender.request(
-            "agent.wait",
-            { runId: "hold-queued", timeoutMs: 10_000 },
-            { signal },
-          ),
-        ).resolves.toMatchObject({
-          status: "pending",
-          timeoutPhase: "queue",
-          providerStarted: false,
-        });
+        if (row.steered) {
+          await until(
+            () => getRpcSource("hold-queued")?.input.injection?.accepted === true,
+            "message handed to the running turn",
+          );
+        } else {
+          await expect(
+            fixture.sender.request(
+              "agent.wait",
+              { runId: "hold-queued", timeoutMs: 10_000 },
+              { signal },
+            ),
+          ).resolves.toMatchObject({
+            status: "pending",
+            timeoutPhase: "queue",
+            providerStarted: false,
+          });
+        }
         const queuedSource = getRpcSource("hold-queued");
         assert.isDefined(queuedSource);
         const queuedCustody = queuedSource.input.custody;
@@ -804,11 +843,24 @@ it.for<{
             { signal },
           );
         } else {
-          await fixture.sender.request(
+          const record = systemChanges.recordRoleAssignmentChange;
+          using recording = vi
+            .spyOn(systemChanges, "recordRoleAssignmentChange")
+            .mockImplementationOnce(async (...args) => {
+              await saved.promise;
+              return await record(...args);
+            });
+          roleChange = fixture.sender.request(
             "users.setRole",
             { profileId: fixture.carol.id, role: "guest" },
             { signal },
           );
+          if (row.slowDatabase) {
+            await until(() => recording.mock.calls.length === 1, "role change being recorded");
+          } else {
+            saved.resolve();
+            await roleChange;
+          }
         }
         failingReads.left = row.failedReads;
         replies.release("hold-predecessor");
@@ -860,6 +912,8 @@ it.for<{
           ),
         ).rejects.toThrow();
       } finally {
+        saved.resolve();
+        await roleChange;
         failingReads.left = 0;
         replies.release("hold-predecessor");
         replies.release("hold-queued");
@@ -879,6 +933,685 @@ it.for<{
           }
         : {}),
     },
+  );
+});
+
+const steersIntoRunningTurn = async (
+  fixture: Fixture,
+  signal: AbortSignal,
+  who: "sender" | "invited",
+  sessionKey: string,
+  id: string,
+  extra: Record<string, unknown> = {},
+) => {
+  await fixture[who].request(
+    "chat.send",
+    { agentId: "main", sessionKey, message: `Reply to ${id}`, idempotencyKey: id, ...extra },
+    { signal },
+  );
+  await until(
+    () => getRpcSource(id)?.input.injection?.accepted === true,
+    `${id} handed to the running turn`,
+  );
+};
+const turnRequests = (fixture: Fixture) =>
+  fixture.providerRequests.filter((body) => !body.includes("Generate a concise session title"));
+
+it.for([
+  { moment: "while the turn is taking the message", taken: false },
+  { moment: "right after the turn took the message", taken: true },
+])("keeps a steered message in one place when access is lost $moment", async (row, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const { key: sessionKey } = await fixture.sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", visibility: "shared" },
+        { signal },
+      );
+      const isCarols = (message: unknown) =>
+        JSON.stringify(message).includes("Reply to hold-queued");
+      const taking = createDeferred();
+      const proceed = createDeferred();
+      using spies = new DisposableStack();
+      const admit: PendingMessageQueue["admit"] = Reflect.get(
+        PendingMessageQueue.prototype,
+        "admit",
+      );
+      spies.use(vi.spyOn(PendingMessageQueue.prototype, "admit")).mockImplementation(function (
+        this: PendingMessageQueue,
+        message,
+        timing,
+      ) {
+        if (isCarols(message)) {
+          setInternalSteeringPreparation(message, async () => {
+            taking.resolve();
+            await proceed.promise;
+            return undefined;
+          });
+        }
+        return admit.call(this, message, timing);
+      });
+      const commit: PendingMessageQueue["commit"] = Reflect.get(
+        PendingMessageQueue.prototype,
+        "commit",
+      );
+      let withdrawnAfterCommit = false;
+      spies.use(vi.spyOn(PendingMessageQueue.prototype, "commit")).mockImplementation(function (
+        this: PendingMessageQueue,
+        message,
+      ) {
+        commit.call(this, message);
+        const injection = getRpcSource("hold-queued")?.input.injection;
+        if (row.taken && isCarols(message) && injection) {
+          withdrawnAfterCommit = true;
+          injection.withdrawal.abort();
+        }
+      });
+      const lowerRole = () =>
+        fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "guest" },
+          { signal },
+        );
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+      try {
+        await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+        await steersIntoRunningTurn(fixture, signal, "invited", sessionKey, "hold-queued");
+        const custody = getRpcSource("hold-queued")!.input.custody;
+        replies.release("hold-predecessor");
+        await withinTest(taking.promise, signal);
+        if (!row.taken) {
+          await lowerRole();
+        }
+        proceed.resolve();
+        if (row.taken) {
+          await until(() => replies.held("hold-queued"), "running turn answering the message");
+          expect(withdrawnAfterCommit).toBe(true);
+          await lowerRole();
+          replies.release("hold-queued");
+        }
+        await until(() => getRpcSource("hold-queued") === undefined, "message settled");
+        await expect(
+          fixture.sender.request("agent.wait", { runId: "hold-predecessor" }, { signal }),
+        ).resolves.toMatchObject({ status: "ok" });
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
+        await until(() => replies.held("hold-next"), "next message running");
+        replies.release("hold-next");
+        const mine = turnRequests(fixture).filter(
+          (body) => body.includes("Reply to hold-queued") && !body.includes("Reply to hold-next"),
+        );
+        expect(mine).toHaveLength(row.taken ? 1 : 0);
+        if (row.taken) {
+          expect(custody.failure).toBeUndefined();
+        } else {
+          expect(custody.failure).toMatchObject({
+            message: `Session "${sessionKey}" was not found.`,
+          });
+          expect(turnRequests(fixture).join("\n")).not.toContain("Reply to hold-queued");
+        }
+      } finally {
+        proceed.resolve();
+        for (const id of ["hold-predecessor", "hold-queued", "hold-next"]) {
+          replies.release(id);
+        }
+      }
+    },
+    { maxInvitedAccess: "send", carolRole: "creator" },
+  );
+});
+
+it.for<{
+  sent: string;
+  steered?: true;
+  click: "before" | "with" | "after";
+  restart?: true;
+  keepsAccess?: true;
+}>([
+  { sent: "steered, click after access loss", steered: true, click: "after" },
+  { sent: "click after access loss", click: "after" },
+  { sent: "click after access loss and restart", click: "after", restart: true },
+  { sent: "click as access is lost", click: "with" },
+  { sent: "click before access loss", click: "before" },
+  { sent: "access unchanged, someone else's click", click: "before", keepsAccess: true },
+])(
+  "lets the queue decide when someone else presses Steer on a message: $sent",
+  async (row, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const replies = holdReplies(fixture);
+        const { key: sessionKey, sessionId } = await fixture.sender.request<{
+          key: string;
+          sessionId: string;
+        }>("sessions.create", { agentId: "main", visibility: "shared" }, { signal });
+        const lowerRole = () =>
+          fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: row.restart ? "invited" : "guest" },
+            { signal },
+          );
+        const pressSteer = () =>
+          fixture.sender.request<{ status: string; reason?: string }>(
+            "chat.steerNow",
+            { agentId: "main", sessionKey, sessionId, runId: "hold-queued", retryQueued: true },
+            { signal },
+          );
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+        try {
+          await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+          if (row.steered) {
+            await steersIntoRunningTurn(fixture, signal, "invited", sessionKey, "hold-queued");
+          } else {
+            await fixture.invited.request(
+              "chat.send",
+              {
+                agentId: "main",
+                sessionKey,
+                message: "Reply to hold-queued",
+                idempotencyKey: "hold-queued",
+                queueMode: "followup",
+              },
+              { signal },
+            );
+            await until(
+              () => getRpcSource("hold-queued")?.input.custody.enqueued === true,
+              "message waiting",
+            );
+          }
+          const { input } = getRpcSource("hold-queued")!;
+          if (row.click === "before") {
+            await expect(pressSteer()).resolves.toMatchObject({ status: "accepted" });
+          }
+          if (row.keepsAccess) {
+            replies.release("hold-predecessor");
+            await until(() => replies.held("hold-queued"), "message answered in the running turn");
+            replies.release("hold-queued");
+            await expect(
+              fixture.sender.request("agent.wait", { runId: "hold-predecessor" }, { signal }),
+            ).resolves.toMatchObject({ status: "ok" });
+            await until(() => getRpcSource("hold-queued") === undefined, "message settled");
+            expect(input.custody.failure).toBeUndefined();
+            return;
+          }
+          if (row.click === "with") {
+            await Promise.all([pressSteer(), lowerRole()]);
+          } else {
+            await lowerRole();
+          }
+          if (row.restart) {
+            await fixture.restart();
+            await vi.waitFor(
+              async () => {
+                const { pendingInputs } = await fixture.sender.request<{
+                  pendingInputs?: { items: { runId?: string; state: string }[] };
+                }>("chat.history", { agentId: "main", sessionKey, limit: 50 }, { signal });
+                expect(pendingInputs?.items).toContainEqual(
+                  expect.objectContaining({ runId: "hold-queued", state: "cancelled" }),
+                );
+              },
+              { timeout: 20_000 },
+            );
+            await until(() => replies.held("hold-predecessor"), "running turn resumed");
+            await expect(pressSteer()).resolves.toEqual({ status: "settled" });
+          } else if (row.click === "after") {
+            await until(() => input.injection === undefined, "message back in the queue");
+            await expect(pressSteer()).resolves.toEqual({
+              status: "queued",
+              reason: "unavailable",
+            });
+            expect(input).toMatchObject({ phase: "waiting", custody: { enqueued: true } });
+          }
+          replies.release("hold-predecessor");
+          await until(() => getRpcSource("hold-queued") === undefined, "message refused");
+          await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
+          await until(() => replies.held("hold-next"), "next message running");
+          replies.release("hold-next");
+          expect(turnRequests(fixture).join("\n")).not.toContain("Reply to hold-queued");
+          if (!row.restart) {
+            expect(input.custody.failure).toMatchObject({
+              message: `Session "${sessionKey}" was not found.`,
+            });
+          }
+        } finally {
+          for (const id of ["hold-predecessor", "hold-queued", "hold-next"]) {
+            replies.release(id);
+          }
+        }
+      },
+      {
+        maxInvitedAccess: "send",
+        carolRole: "creator",
+        invitedScopes: ["operator.read", "operator.write"],
+      },
+    );
+  },
+);
+
+it.for<{ sent: string; steered?: true }>([{ sent: "waiting" }, { sent: "steered", steered: true }])(
+  "runs a message once after a role change and a restart when the person may still write: $sent",
+  async (row, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const replies = holdReplies(fixture);
+        const { key: sessionKey } = await fixture.sender.request<{ key: string }>(
+          "sessions.create",
+          { agentId: "main", visibility: "shared" },
+          { signal },
+        );
+
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+        try {
+          await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+          if (row.steered) {
+            await steersIntoRunningTurn(fixture, signal, "invited", sessionKey, "hold-queued");
+          } else {
+            await fixture.invited.request(
+              "chat.send",
+              {
+                agentId: "main",
+                sessionKey,
+                message: "Reply to hold-queued",
+                idempotencyKey: "hold-queued",
+                queueMode: "followup",
+              },
+              { signal },
+            );
+            await until(
+              () => getRpcSource("hold-queued")?.input.custody.enqueued === true,
+              "message waiting",
+            );
+          }
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role: "creator" },
+            { signal },
+          );
+          const sentBefore = turnRequests(fixture).length;
+          await fixture.restart();
+          for (const id of ["hold-predecessor", "hold-queued"]) {
+            await until(() => replies.held(id), `${id} running after the restart`);
+            replies.release(id);
+          }
+          await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
+          await until(() => replies.held("hold-next"), "next message running");
+          replies.release("hold-next");
+          const last = turnRequests(fixture)
+            .slice(sentBefore)
+            .map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
+          expect(last.filter((id) => id === "hold-queued")).toHaveLength(1);
+        } finally {
+          for (const id of ["hold-predecessor", "hold-queued", "hold-next"]) {
+            replies.release(id);
+          }
+        }
+      },
+      { maxInvitedAccess: "send", carolRole: "administrator" },
+    );
+  },
+);
+
+it.for<{
+  sent: string;
+  role?: "creator" | "guest";
+  event?: "restart" | "reply ends" | "reply ended" | "Stop";
+  noFallback?: true;
+  ended?: string;
+  runs: number;
+}>([
+  { sent: "may write", role: "creator", runs: 1 },
+  { sent: "access lost", role: "guest", runs: 0 },
+  { sent: "no fallback", role: "creator", noFallback: true, ended: "failed", runs: 0 },
+  { sent: "reply ends", role: "creator", event: "reply ends", runs: 1 },
+  { sent: "reply ended first", role: "creator", event: "reply ended", runs: 1 },
+  { sent: "access lost after the reply", role: "guest", event: "reply ended", runs: 1 },
+  { sent: "restart", role: "creator", event: "restart", runs: 1 },
+  { sent: "restart, access lost", role: "guest", event: "restart", runs: 0 },
+  { sent: "stopped", event: "Stop", ended: "user-stop", runs: 0 },
+])("settles a direct steer once: $sent", async (row, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      if (row.noFallback) {
+        const { hash } = await fixture.sender.request<{ hash: string }>("config.get", {});
+        await fixture.sender.request("config.patch", {
+          baseHash: hash,
+          raw: JSON.stringify({ gateway: { sessionControl: { steeringEnabled: true } } }),
+        });
+      }
+      const { key: sessionKey, sessionId } = await fixture.sender.request<{
+        key: string;
+        sessionId: string;
+      }>("sessions.create", { agentId: "main", visibility: "shared" }, { signal });
+      const scope = { agentId: "main", sessionKey };
+      const lowerRole = () =>
+        fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: row.role },
+          { signal },
+        );
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+      try {
+        await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+        if (row.noFallback) {
+          const { target } = await fixture.invited.request<{ target: { runId: string } }>(
+            "sessions.steerTarget",
+            scope,
+            { signal },
+          );
+          void fixture.invited
+            .request(
+              "sessions.steerActive",
+              {
+                ...scope,
+                sessionId,
+                runId: target.runId,
+                message: "Reply to hold-queued",
+                idempotencyKey: "hold-queued",
+              },
+              { signal },
+            )
+            .catch(() => undefined);
+          await until(
+            () => getRpcSource("hold-queued")?.input.injection?.accepted === true,
+            "message handed to the running turn",
+          );
+        } else {
+          await steersIntoRunningTurn(fixture, signal, "invited", sessionKey, "hold-queued", {
+            queueMode: "steer",
+          });
+        }
+        const sentBefore = turnRequests(fixture).length;
+        if (row.event === "Stop") {
+          await fixture.invited.request(
+            "chat.abort",
+            { ...scope, runId: "hold-queued" },
+            { signal },
+          );
+        } else if (row.event === "reply ends") {
+          const lowered = lowerRole();
+          replies.release("hold-predecessor");
+          await lowered;
+        } else {
+          if (row.event === "reply ended") {
+            replies.release("hold-predecessor");
+            await until(() => replies.held("hold-queued"), "message taken after the reply");
+          }
+          await lowerRole();
+        }
+        if (row.ended) {
+          await vi.waitFor(async () => {
+            const { pendingInputs } = await fixture.sender.request<{
+              pendingInputs?: { items: unknown[] };
+            }>("chat.history", { ...scope, limit: 50 }, { signal });
+            expect(pendingInputs?.items).toMatchObject([
+              { runId: "hold-queued", state: "cancelled", endCause: row.ended },
+            ]);
+          });
+        }
+        if (row.event === "restart") {
+          await fixture.restart();
+          await until(() => replies.held("hold-predecessor"), "running turn resumed");
+        }
+        replies.release("hold-predecessor");
+        if (row.runs) {
+          await until(() => replies.held("hold-queued"), "message running");
+          replies.release("hold-queued");
+        }
+        await until(() => getRpcSource("hold-queued") === undefined, "message settled");
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
+        await until(() => replies.held("hold-next"), "next message running");
+        replies.release("hold-next");
+        const sent = turnRequests(fixture).slice(sentBefore);
+        const last = sent.map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
+        expect(last.filter((id) => id === "hold-queued")).toHaveLength(row.runs);
+        if (row.runs === 0) {
+          expect(sent.join("\n")).not.toContain("hold-queued");
+        }
+      } finally {
+        for (const id of ["hold-predecessor", "hold-queued", "hold-next"]) {
+          replies.release(id);
+        }
+      }
+    },
+    { maxInvitedAccess: "send", carolRole: "administrator" },
+  );
+});
+
+it.for<{
+  access: string;
+  roles: Array<"creator" | "guest">;
+  replyEnded?: true;
+  failedReads?: number;
+  failed?: string;
+  runs: string[];
+}>([
+  { access: "may write", roles: ["creator"], runs: ["hold-first", "hold-second"] },
+  { access: "access lost", roles: ["guest"], runs: [] },
+  {
+    access: "may write, reply ended",
+    roles: ["creator"],
+    replyEnded: true,
+    runs: ["hold-first", "hold-second"],
+  },
+  {
+    access: "may write, reply ended, one failed read",
+    roles: ["creator"],
+    replyEnded: true,
+    failedReads: 1,
+    failed: "hold-first",
+    runs: ["hold-second"],
+  },
+  { access: "access lost, reply ended", roles: ["guest"], replyEnded: true, runs: [] },
+  {
+    access: "access lost and given back, reply ended",
+    roles: ["guest", "creator"],
+    replyEnded: true,
+    runs: ["hold-first", "hold-second"],
+  },
+])("withdraws direct steers in preparation: $access", async (row, { signal }) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const { key: sessionKey } = await fixture.sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", visibility: "shared" },
+        { signal },
+      );
+      const proceed = createDeferred();
+      const handedOver: string[] = [];
+      const outcomes: unknown[] = [];
+      using spies = new DisposableStack();
+      const begin = messageInjection.beginReplyMessageInjectionTarget;
+      spies
+        .use(vi.spyOn(messageInjection, "beginReplyMessageInjectionTarget"))
+        .mockImplementation(async (target, text, options) => {
+          handedOver.push(text);
+          await proceed.promise;
+          const attempt = await begin(target, text, { ...options, abortSignal: undefined });
+          void attempt.outcome.then((outcome) => outcomes.push(outcome));
+          return attempt;
+        });
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+      const sending: Promise<unknown>[] = [];
+      try {
+        await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+        for (const id of ["hold-first", "hold-second"]) {
+          sending.push(
+            fixture.invited.request(
+              "chat.send",
+              {
+                agentId: "main",
+                sessionKey,
+                message: `Reply to ${id}`,
+                idempotencyKey: id,
+                queueMode: "steer",
+              },
+              { signal },
+            ),
+          );
+          await until(
+            () => getRpcSource(id)?.input.injection !== undefined,
+            "direct steer in preparation",
+          );
+        }
+        await until(() => handedOver.length === 1, "first steer being prepared");
+        if (row.replyEnded) {
+          replies.release("hold-predecessor");
+          await until(() => !getRpcSource("hold-predecessor"), "running reply over");
+        }
+        const sentBefore = turnRequests(fixture).length;
+        for (const role of row.roles) {
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role },
+            { signal },
+          );
+        }
+        failingReads.left = row.failedReads ?? 0;
+        proceed.resolve();
+        await vi.waitFor(() =>
+          expect(outcomes).toMatchObject([{ status: "rejected", reason: "injection_unavailable" }]),
+        );
+        await Promise.allSettled(sending);
+        expect(handedOver).toHaveLength(1);
+        replies.release("hold-predecessor");
+        const { failed } = row;
+        if (failed) {
+          await until(
+            () => chatEvents(fixture, failed, "sender").some((event) => event.state === "error"),
+            "failed start shown in the chat",
+          );
+        }
+        for (const id of row.runs) {
+          await until(() => replies.held(id), `${id} running`);
+          replies.release(id);
+        }
+        await until(
+          () => !getRpcSource("hold-first") && !getRpcSource("hold-second"),
+          "messages settled",
+        );
+        await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
+        await until(() => replies.held("hold-next"), "next message running");
+        replies.release("hold-next");
+        const sent = turnRequests(fixture).slice(sentBefore);
+        const last = sent.map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
+        expect(last).toEqual([...row.runs, "hold-next"]);
+        if (row.runs.length === 0) {
+          expect(sent.join("\n")).not.toMatch(/hold-(first|second)/);
+        }
+      } finally {
+        failingReads.left = 0;
+        proceed.resolve();
+        for (const id of ["hold-predecessor", "hold-first", "hold-second", "hold-next"]) {
+          replies.release(id);
+        }
+      }
+    },
+    { maxInvitedAccess: "send", carolRole: "administrator" },
+  );
+});
+
+it("runs steered messages in their old order with their files when the person may still write after a Stop", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async (fixture) => {
+      const replies = holdReplies(fixture);
+      const { key: sessionKey } = await fixture.sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", visibility: "shared" },
+        { signal },
+      );
+      await startHeld(fixture, signal, "sender", sessionKey, "hold-predecessor");
+      const later = ["hold-carol-one", "hold-carol-two", "hold-alice-waiting", "hold-carol-later"];
+      try {
+        await until(() => replies.held("hold-predecessor"), "predecessor streaming");
+        await steersIntoRunningTurn(fixture, signal, "invited", sessionKey, "hold-carol-one", {
+          attachments: [
+            {
+              type: "image",
+              mimeType: "image/png",
+              fileName: "dot.png",
+              content: ONE_PIXEL_PNG,
+            },
+          ],
+        });
+        await steersIntoRunningTurn(fixture, signal, "sender", sessionKey, "hold-alice-steered");
+        await steersIntoRunningTurn(fixture, signal, "invited", sessionKey, "hold-carol-two");
+        await fixture.sender.request(
+          "chat.send",
+          {
+            agentId: "main",
+            sessionKey,
+            message: "Reply to hold-alice-waiting",
+            idempotencyKey: "hold-alice-waiting",
+            queueMode: "followup",
+          },
+          { signal },
+        );
+        await fixture.sender.request(
+          "users.setRole",
+          { profileId: fixture.carol.id, role: "creator" },
+          { signal },
+        );
+        await vi.waitFor(
+          async () =>
+            await fixture.invited.request(
+              "chat.send",
+              {
+                agentId: "main",
+                sessionKey,
+                message: "Reply to hold-carol-later",
+                idempotencyKey: "hold-carol-later",
+                queueMode: "followup",
+              },
+              { signal },
+            ),
+          { timeout: 10_000 },
+        );
+        replies.release("hold-predecessor");
+        await until(() => replies.held("hold-alice-steered"), "Alice's message in the same turn");
+        const sameTurn = turnRequests(fixture).at(-1)!;
+        expect(sameTurn).not.toContain("hold-carol");
+        replies.release("hold-alice-steered");
+        const ran: string[] = [];
+        for (const id of later) {
+          await until(() => replies.held(id), `${id} running`);
+          ran.push(id);
+          if (id === "hold-carol-one") {
+            expect(turnRequests(fixture).at(-1)).toContain(
+              `"image_url":"data:image/png;base64,${ONE_PIXEL_PNG}"`,
+            );
+          }
+          expect(later.filter((other) => replies.held(other))).toEqual([id]);
+          replies.release(id);
+        }
+        expect(ran).toEqual(later);
+        await until(
+          () => later.every((id) => getRpcSource(id) === undefined),
+          "every message settled",
+        );
+        for (const id of later) {
+          expect(
+            turnRequests(fixture).filter(
+              (body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1] === id,
+            ),
+            id,
+          ).toHaveLength(1);
+        }
+      } finally {
+        for (const id of ["hold-predecessor", "hold-alice-steered", ...later]) {
+          replies.release(id);
+        }
+      }
+    },
+    { maxInvitedAccess: "send", carolRole: "administrator", imageInput: true },
   );
 });
 
