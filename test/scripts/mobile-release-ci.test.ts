@@ -569,11 +569,15 @@ describe("mobile release CI tools", () => {
     expect(snooze).toMatchObject({
       if: "inputs.operation == 'snooze'",
       needs: "validate-target",
+      env: {
+        AFTER_SOURCE: "${{ inputs.target_sha }}",
+        CAPTURE_SOURCE: "${{ github.workflow_sha }}",
+      },
       permissions: { actions: "read", contents: "read" },
       "runs-on": "ubuntu-24.04",
       "timeout-minutes": 40,
     });
-    expect(snooze.steps[0]?.run).toContain('test "$TARGET_SHA" = "$CAPTURE_SOURCE"');
+    expect(snooze.steps[0]?.env).toEqual({ ARTIFACT_ID: "${{ inputs.snooze_apk_artifact }}" });
     expect(snooze.steps.at(-1)?.with).toMatchObject({
       "if-no-files-found": "error",
       "retention-days": 7,

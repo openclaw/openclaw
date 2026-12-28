@@ -429,12 +429,13 @@ requires Node.js on PATH for snooze captures. The XML reader ships with the
 checkout, so this path can run offline without Python, a host compiler or
 installed JavaScript packages.
 
-For hosted proof, select `snooze` in **Android Emulator Diagnostic**, enter the
-selected workflow commit SHA and the numeric ID of its matching 4 KiB Android
-access CI artifact. The job verifies the prebuilt APK against its CI manifest
-and app source tree. It builds the pre-feature app with the same synthetic
-session fixture, then captures both phases offline. The artifact contains four
-PNG/XML pairs and the raw UI dump per phase, plus the source and APK hashes.
+For the hosted Android Emulator Diagnostic, choose `snooze`, set
+`snooze_apk_artifact` to the 4 KiB Android access CI artifact ID and copy the
+checkout SHA from its name into `target_sha`. The workflow ref selects the
+capture tools independently. The job verifies the producing job, archive and
+APK digest, builds the pre-feature app with the same synthetic session fixture,
+and captures both phases offline. The artifact contains four PNG/XML pairs and
+the raw UI dump per phase, plus both source revisions and APK digests.
 
 For completed-work proof, use `openclaw.screenshotScene=completed-work`,
 `active-work`, or `work-boundaries`. These scenes use the same Chat screen with

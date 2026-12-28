@@ -15,7 +15,7 @@ on:
           - screenshots
           - snooze
       target_sha:
-        description: Exact lowercase 40-character commit SHA to diagnose
+        description: Exact commit to diagnose (for snooze, the CI checkout in the APK artifact name)
         required: true
         type: string
       snooze_apk_artifact:
@@ -732,15 +732,14 @@ jobs:
       BEFORE_BASE: 7e43f459ced39aed2030eb455aa4fcb977d3427a
       FIXTURE_SOURCE: 2fd8e321baea18b32c64d61da04cf690a11c6f45
       CAPTURE_SOURCE: ${{ github.workflow_sha }}
+      AFTER_SOURCE: ${{ inputs.target_sha }}
     steps:
       - name: Verify snooze replay inputs
         shell: bash
         env:
-          TARGET_SHA: ${{ inputs.target_sha }}
           ARTIFACT_ID: ${{ inputs.snooze_apk_artifact }}
         run: |
           set -euo pipefail
-          test "$TARGET_SHA" = "$CAPTURE_SOURCE"
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
 
       - name: Checkout pre-feature Android source
@@ -788,6 +787,10 @@ jobs:
           cache-mode: "off"
           gradle-java-version: "21"
           install-screenshot-emulators: "true"
+
+      - name: Verify the headless screenshot emulator
+        shell: bash
+        run: bash snooze-driver/apps/android/scripts/diagnose-session-snooze.sh prepare-avd
 
       - name: Build the pre-feature APK with the snooze fixture
         shell: bash

@@ -6,6 +6,10 @@ driver="$(cd "$(dirname "$0")/../../.." && pwd)"
 inputs="$RUNNER_TEMP/android-snooze-inputs"
 evidence="$RUNNER_TEMP/android-snooze-evidence"
 apk_dir=apps/android/app/build/outputs/apk/play/debug
+user_home="$inputs/home"
+avd=OpenClaw_Snooze_API36
+image='system-images;android-36;google_apis;x86_64'
+emulator_args='-no-snapshot -wipe-data -gpu swiftshader_indirect'
 mkdir -p "$inputs" "$evidence"
 test "$(git -C "$driver" rev-parse HEAD)" = "$CAPTURE_SOURCE"
 test "$(git rev-parse HEAD)" = "$BEFORE_BASE"
@@ -29,26 +33,31 @@ stage_driver() {
 
 after_apk() {
   local api="repos/$GITHUB_REPOSITORY"
-  local artifact run_id producer recipe digest app_tree apk_path apk_hash manifest prefix output
+  local artifact run_id producer job_id recipe digest apk_path apk_hash manifest prefix output
   artifact="$(gh api "$api/actions/artifacts/$ARTIFACT_ID")"
   jq -e '.expired == false' <<<"$artifact" >/dev/null
   recipe="$(jq -r .name <<<"$artifact")"
   [[ "$recipe" =~ ^android-access-native-4096-([0-9a-f]{40})-([0-9]+)$ ]]
   producer="${BASH_REMATCH[1]}"
   local attempt="${BASH_REMATCH[2]}"
+  test "$producer" = "$AFTER_SOURCE"
   run_id="$(jq -er '.workflow_run.id' <<<"$artifact")"
   local run source_head
   run="$(gh api "$api/actions/runs/$run_id")"
-  jq -e --arg repo "$GITHUB_REPOSITORY" --arg attempt "$attempt" '
+  jq -e --arg repo "$GITHUB_REPOSITORY" '
     .path == ".github/workflows/ci.yml" and .conclusion == "success" and
-    .head_repository.full_name == $repo and (.run_attempt | tostring) == $attempt
+    .head_repository.full_name == $repo
   ' <<<"$run" >/dev/null
   source_head="$(jq -er .head_sha <<<"$run")"
   if [[ "$producer" != "$source_head" ]]; then
     gh api "$api/git/commits/$producer" | jq -e --arg head "$source_head" 'any(.parents[]; .sha == $head)' >/dev/null
   fi
-  app_tree="$(gh api "$api/contents/apps/android?ref=$producer" --jq '.[] | select(.name == "app" and .type == "dir") | .sha')"
-  test "$app_tree" = "$(git -C "$driver" rev-parse HEAD:apps/android/app)"
+  # An unrelated job may pass on a later rerun while the original APK is retained.
+  job_id="$(gh api --paginate "$api/actions/runs/$run_id/attempts/$attempt/jobs?per_page=100" --jq '
+    .jobs[] | select(.name == "android-access-native (4096, google_apis)" and .conclusion == "success")
+    | select(any(.steps[]; .name == "Upload Access native test reports" and .conclusion == "success")) | .id
+  ')"
+  [[ "$job_id" =~ ^[1-9][0-9]*$ ]]
 
   digest="$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' <<<"$artifact")"
   gh api "$api/actions/artifacts/$ARTIFACT_ID/zip" > "$inputs/after.zip"
@@ -68,7 +77,7 @@ after_apk() {
   printf '%s  %s\n' "$apk_hash" "$inputs/after.apk" | sha256sum --check --status
   {
     printf 'workflow_run=%s\nartifact_id=%s\narchive_digest=%s\n' "$run_id" "$ARTIFACT_ID" "$digest"
-    printf 'ci_source=%s\napp_tree=%s\napk_sha256=%s\n' "$producer" "$app_tree" "$apk_hash"
+    printf 'ci_source=%s\nrun_attempt=%s\njob_id=%s\napk_sha256=%s\n' "$producer" "$attempt" "$job_id" "$apk_hash"
   } > "$evidence/after-apk.txt"
   rm "$inputs/after.zip"
 }
@@ -99,24 +108,38 @@ before_apk() {
   } > "$evidence/before-apk.txt"
 }
 
+prepare_avd() {
+  local version_log="$evidence/emulator-version.txt"
+  mkdir -p "$user_home/.android/avd"
+  export ANDROID_USER_HOME="$user_home/.android" ANDROID_AVD_HOME="$user_home/.android/avd"
+  avdmanager create avd --name "$avd" --package "$image" --device pixel_2 <<<no
+  local -a extra_args version
+  read -r -a extra_args <<< "$emulator_args"
+  # Linux uses a different QEMU binary for a headless AVD. Probe that binary before Gradle.
+  version=("$ANDROID_SDK_ROOT/emulator/emulator" -avd "$avd" -no-window -no-audio -no-boot-anim "${extra_args[@]}" -version)
+  if ! "${version[@]}" > "$version_log" 2>&1; then
+    cat "$version_log" >&2
+    grep -Fq 'error while loading shared libraries: libpulse.so.0:' "$version_log" || return 1
+    sudo -n apt-get update -qq
+    sudo -n apt-get install -y --no-install-recommends libpulse0
+    "${version[@]}" > "$version_log" 2>&1
+  fi
+  {
+    printf 'capture_source=%s\nimage=%s\navd=%s\n' "$CAPTURE_SOURCE" "$image" "$avd"
+    node --version
+    cat "$version_log"
+    cat "$RUNNER_TEMP/android-emulator-kvm-check.txt"
+    df -Pk "$RUNNER_TEMP"
+  } > "$evidence/capture.txt"
+}
+
 capture() {
-  local capture_root="$inputs/checkout" user_home="$inputs/home" tools="$inputs/bin"
-  local avd=OpenClaw_Snooze_API36
-  mkdir -p "$tools" "$user_home/.android/avd"
+  local capture_root="$inputs/checkout" tools="$inputs/bin"
+  mkdir -p "$tools"
   for tool in awk bash cat dirname find grep mkdir node ps rm sed sh sleep sort tail tr uname wc; do
     ln -s "$(type -P "$tool")" "$tools/$tool"
   done
   ln -s "$ANDROID_SDK_ROOT/platform-tools/adb" "$tools/adb"
-  local image='system-images;android-36;google_apis;x86_64'
-  ANDROID_USER_HOME="$user_home/.android" ANDROID_AVD_HOME="$user_home/.android/avd" \
-    avdmanager create avd --name "$avd" --package "$image" --device pixel_2 <<<no
-  {
-    printf 'capture_source=%s\nimage=%s\navd=%s\n' "$CAPTURE_SOURCE" "$image" "$avd"
-    node --version
-    "$ANDROID_SDK_ROOT/emulator/emulator" -version
-    cat "$RUNNER_TEMP/android-emulator-kvm-check.txt"
-    df -Pk "$RUNNER_TEMP"
-  } > "$evidence/capture.txt"
   local phase name source target failed=0
   mkdir -p "$capture_root/$apk_dir"
   for phase in before after; do
@@ -138,7 +161,7 @@ capture() {
       ANDROID_HOME="$ANDROID_SDK_ROOT" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
       ANDROID_USER_HOME="$user_home/.android" ANDROID_AVD_HOME="$user_home/.android/avd" \
       ANDROID_EMULATOR="$ANDROID_SDK_ROOT/emulator/emulator" ANDROID_SCREENSHOT_AVD="$avd" \
-      ANDROID_SCREENSHOT_EMULATOR_ARGS="-no-snapshot -wipe-data -gpu swiftshader_indirect" \
+      ANDROID_SCREENSHOT_EMULATOR_ARGS="$emulator_args" \
       /bin/bash -c '
         set -euo pipefail
         trap "adb kill-server >/dev/null 2>&1 || true" EXIT
@@ -149,6 +172,9 @@ capture() {
     else
       failed=$?
       printf '%s: capture failed (exit %s)\n' "$phase" "$failed" >> "$evidence/capture.txt"
+      for name in emulator.log process-status.txt; do
+        [[ ! -f "$source/$name" ]] || cp "$source/$name" "$target/"
+      done
       # If setup failed before any UI dump, the other phase shares the same missing prerequisite.
       [[ -f "$source/last-ui-dump.txt" ]] || return "$failed"
       local partial
@@ -175,7 +201,8 @@ capture() {
 case "${1:-}" in
   stage-driver) stage_driver ;;
   after-apk) after_apk ;;
+  prepare-avd) prepare_avd ;;
   before-apk) before_apk ;;
   capture) capture ;;
-  *) echo 'Expected stage-driver, after-apk, before-apk, or capture' >&2; exit 2 ;;
+  *) echo 'Expected stage-driver, after-apk, prepare-avd, before-apk, or capture' >&2; exit 2 ;;
 esac
