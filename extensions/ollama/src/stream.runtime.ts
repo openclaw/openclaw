@@ -754,7 +754,18 @@ function createRawOllamaStreamFn(
                   ? { buffered: true }
                   : {}),
               },
-              trackTextAppends ? { ...toolTiming, trackTextAppends: true } : toolTiming,
+              trackTextAppends
+                ? {
+                    ...toolTiming,
+                    trackTextAppends:
+                      !buffered &&
+                      rawDelta &&
+                      delta.length > rawDelta.length &&
+                      delta.endsWith(rawDelta)
+                        ? { held: delta.length - rawDelta.length, length: delta.length }
+                        : true,
+                  }
+                : toolTiming,
             );
           };
 

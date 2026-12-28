@@ -2,6 +2,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { forceFullGc } from "../../test-utils/retention.js";
+import { readResponseWithLimit } from "../http-body.js";
 import { fetchWithSsrFGuard, type GuardedFetchOptions } from "./fetch-guard.js";
 import {
   captureGuardedFetchRequestAuthority,
@@ -96,7 +97,7 @@ it.each(["success", "failed", "refused"])(
     if (mode === "success") {
       const result = await pending;
       try {
-        expect(await result.response.text()).toBe("ok");
+        expect((await readResponseWithLimit(result.response, 2)).toString("utf8")).toBe("ok");
       } finally {
         await result.release();
       }

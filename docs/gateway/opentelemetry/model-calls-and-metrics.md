@@ -27,9 +27,9 @@ Request spans keep the requested and returned model names in `gen_ai.request.mod
 `gen_ai.response.model`, and reported token counts in `gen_ai.usage.input_tokens` and
 `gen_ai.usage.output_tokens`. Set `diagnostics.otel.captureModelServerAddress: true` to
 include the hostname or IP selected by the transport in `server.address` on
-request spans only. The catalog URL is not a fallback. Native transports without
-a network endpoint and transports that do not report an endpoint omit the
-attribute. This includes Bedrock when the AWS SDK or a proxy selects the host.
+request spans only. Native Bedrock requests can report the host selected by the
+AWS SDK, including when a connection fails before headers arrive. Transports
+that do not report an endpoint omit the attribute. The catalog URL is not a fallback.
 This is off by default. See [privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture).
 
 For streaming requests, `openclaw.model_call.time_to_first_token_ms` measures from

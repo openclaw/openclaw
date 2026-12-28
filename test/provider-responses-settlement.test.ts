@@ -2259,7 +2259,19 @@ it.each(
 it.each(
   (["length", "stop"] as const).flatMap((reason) =>
     [false, true].flatMap((resultOnly) =>
-      ["async", "ordinary", "replaced"].map((mode) => ({ reason, resultOnly, mode })),
+      [
+        "async",
+        "ordinary",
+        "replaced",
+        "revised",
+        "split retained",
+        "split revised",
+        "formatted",
+        "renamed",
+        "seed retained",
+        "seed revised",
+        ...(resultOnly ? [] : ["ended retained", "ended revised"]),
+      ].map((mode) => ({ reason, resultOnly, mode })),
     ),
   ),
 )(
@@ -2281,15 +2293,22 @@ it.each(
       ...tool,
       ...(mode !== "ordinary" ? { async: true as const } : {}),
       id: mode === "replaced" ? "other" : "call",
+      name: mode === "renamed" ? "different" : tool.name,
+      arguments: mode.endsWith("revised") ? { q: "final" } : tool.arguments,
     };
     const partial = makeAssistantMessageFixture({ content: [tool] });
     clock.mockReturnValue(start + 60);
-    source.push({
-      type: "toolcall_delta",
-      contentIndex: 0,
-      partial,
-      delta: JSON.stringify(tool.arguments),
-    });
+    const fragments = mode.startsWith("split ")
+      ? ['{"q":"', 'ready"}']
+      : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
+    if (mode.startsWith("seed ")) {
+      source.push({ type: "toolcall_start", contentIndex: 0, partial, buffered: true });
+    } else {
+      for (const delta of fragments) {
+        source.push({ type: "toolcall_delta", contentIndex: 0, partial, delta });
+        clock.mockReturnValue(start + 70);
+      }
+    }
     clock.mockReturnValue(start + 80);
     source.push({ type: "text_delta", contentIndex: 1, delta: "ready" });
     clock.mockReturnValue(start + 100);
@@ -2297,6 +2316,9 @@ it.each(
       stopReason: reason,
       content: [retained, { type: "text", text: "ready" }],
     });
+    if (mode.startsWith("ended ")) {
+      source.push({ type: "toolcall_end", contentIndex: 0, partial: message, toolCall: retained });
+    }
     if (!resultOnly) {
       source.push({ type: "done", reason, message });
     }
@@ -2309,11 +2331,16 @@ it.each(
     }
     expect(deltas).toEqual(["ready"]);
     expect((await stream.result()).content).toEqual([retained, { type: "text", text: "ready" }]);
-    const first = mode === "async" ? 60 : 80;
+    const first =
+      mode === "seed retained"
+        ? undefined
+        : ["async", "split retained", "formatted", "ended retained"].includes(mode)
+          ? 60
+          : 80;
     expect(await exportedTiming()).toEqual({
       first,
-      generation: (resultOnly ? 80 : 100) - first,
-      bound: undefined,
+      generation: first === undefined ? undefined : (resultOnly ? 80 : 100) - first,
+      bound: mode === "seed retained" ? 60 : undefined,
     });
   },
 );

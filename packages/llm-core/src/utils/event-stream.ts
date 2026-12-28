@@ -1,8 +1,10 @@
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStreamContract,
   ThinkingContent,
+  ToolCall,
 } from "../types.js";
 
 const thinkingAppends = new WeakMap<
@@ -390,12 +392,29 @@ export class EventStream<T, R = T> implements AsyncIterable<T> {
   }
 }
 
+type ToolPreview = { id: string; name: string; raw: string; decision: { confirmed?: boolean } };
+
+function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
+  if (!tool || tool.id !== preview.id || tool.name !== preview.name || !preview.raw.trim()) {
+    return false;
+  }
+  try {
+    if (JSON.stringify(tool.arguments).startsWith(preview.raw)) {
+      return true;
+    }
+    const original: unknown = JSON.parse(preview.raw);
+    return stableStringify(original) === stableStringify(tool.arguments);
+  } catch {
+    return false;
+  }
+}
+
 export class AssistantMessageEventStream
   extends EventStream<AssistantMessageEvent, AssistantMessage>
   implements AssistantMessageEventStreamContract
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
-  private pendingTools?: Map<number, { confirmed?: boolean; id?: string }>;
+  private pendingTools?: Map<number, { seed?: ToolPreview; live?: ToolPreview }>;
 
   private toolPreview(event: AssistantMessageEvent) {
     if (event.type !== "toolcall_delta" && !(event.type === "toolcall_start" && event.buffered)) {
@@ -406,12 +425,27 @@ export class AssistantMessageEventStream
       return undefined;
     }
     const tools = (this.pendingTools ??= new Map());
-    let pending = tools.get(event.contentIndex);
-    if (!pending) {
-      pending = { id: block.id };
-      tools.set(event.contentIndex, pending);
+    const pending = tools.get(event.contentIndex) ?? {};
+    tools.set(event.contentIndex, pending);
+    const key = event.type === "toolcall_start" ? "seed" : "live";
+    let preview = pending[key];
+    if (!preview || preview.id !== block.id || preview.name !== block.name) {
+      if (preview) {
+        preview.decision.confirmed = false;
+      }
+      preview = { id: block.id, name: block.name, raw: "", decision: {} };
+      pending[key] = preview;
     }
-    return pending;
+    if (event.type === "toolcall_delta") {
+      preview.raw += event.delta;
+    } else {
+      try {
+        preview.raw = block.partialJson || JSON.stringify(block.arguments);
+      } catch {
+        preview.decision.confirmed = false;
+      }
+    }
+    return preview.decision;
   }
 
   override push(
@@ -419,7 +453,11 @@ export class AssistantMessageEventStream
     timing?:
       | number
       | { snapshotAt: number; provisional?: true }
-      | { trackTextAppends: true; snapshotAt?: number; provisional?: true }
+      | {
+          trackTextAppends: true | { held: number; length: number };
+          snapshotAt?: number;
+          provisional?: true;
+        }
       | { toolAcceptance: { confirmed?: boolean } },
   ): void {
     let event = input;
@@ -432,30 +470,41 @@ export class AssistantMessageEventStream
       copyAssistantEventTimes(input, event);
     }
     if (!this.done && !assistantEventTimes.has(event)) {
-      const now = typeof timing === "number" ? timing : Date.now();
-      const snapshot = typeof timing === "object" && "snapshotAt" in timing ? timing : undefined;
-      assistantEventTimes.set(event, {
-        first: now,
-        last: now,
-        snapshotAt: snapshot?.snapshotAt,
-        provisional: snapshot?.provisional,
-        trackTextAppends:
-          typeof timing === "object" && "trackTextAppends" in timing
-            ? timing.trackTextAppends
-            : undefined,
-        pendingOutput:
-          typeof timing === "object"
-            ? "toolAcceptance" in timing
-              ? timing.toolAcceptance
-              : undefined
-            : this.toolPreview(event),
-      });
+      if (typeof timing === "object" && "trackTextAppends" in timing) {
+        recordAssistantEventSnapshot(
+          event,
+          timing.snapshotAt,
+          timing.provisional,
+          undefined,
+          undefined,
+          timing.trackTextAppends,
+        );
+      } else {
+        const now = typeof timing === "number" ? timing : Date.now();
+        const snapshot = typeof timing === "object" && "snapshotAt" in timing ? timing : undefined;
+        assistantEventTimes.set(event, {
+          first: now,
+          last: now,
+          snapshotAt: snapshot?.snapshotAt,
+          provisional: snapshot?.provisional,
+          pendingOutput:
+            typeof timing === "object"
+              ? "toolAcceptance" in timing
+                ? timing.toolAcceptance
+                : undefined
+              : this.toolPreview(event),
+        });
+      }
     }
     if (!this.done && this.pendingTools) {
       if (event.type === "toolcall_end") {
         const pending = this.pendingTools.get(event.contentIndex);
         if (pending) {
-          pending.confirmed = true;
+          for (const preview of [pending.seed, pending.live]) {
+            if (preview) {
+              preview.decision.confirmed = confirmsPreview(preview, event.toolCall);
+            }
+          }
           this.pendingTools.delete(event.contentIndex);
         }
       } else if (event.type === "error" || event.type === "done" || event.type === "start") {
@@ -590,12 +639,18 @@ export class AssistantMessageEventStream
     }
     for (const [index, pending] of this.pendingTools) {
       const retained = result?.content[index];
-      pending.confirmed =
+      const accepted =
         retained?.type === "toolCall" &&
-        retained.id === pending.id &&
         (result?.stopReason === "toolUse" ||
           ((result?.stopReason === "stop" || result?.stopReason === "length") &&
-            retained.async === true));
+            retained.async === true))
+          ? retained
+          : undefined;
+      for (const preview of [pending.seed, pending.live]) {
+        if (preview) {
+          preview.decision.confirmed = confirmsPreview(preview, accepted);
+        }
+      }
     }
     this.pendingTools = undefined;
   }
