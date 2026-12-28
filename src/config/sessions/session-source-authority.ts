@@ -155,7 +155,7 @@ export function acceptSessionSourceValidation(
 }
 
 const sessionSourceScopes = new AsyncLocalStorage<
-  ReadonlyMap<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
+  Map<SessionSourceAssertion, Pick<PreparedSessionSourceAuthority, "assertCurrent">>
 >();
 
 const synchronousSources = new WeakSet<SessionSourceAssertion>();
@@ -286,6 +286,28 @@ export async function prepareSessionSourceScope(
   return assertion?.prepareSessionSourceScope?.();
 }
 
+const renewedSourceScopes = new WeakMap<object, PreparedSessionSourceAuthority[]>();
+
+export async function renewSessionSourceScope(
+  assertion: SessionSourceAssertion | undefined,
+): Promise<void> {
+  const scopes = sessionSourceScopes.getStore();
+  const renewed = scopes && renewedSourceScopes.get(scopes);
+  if (!assertion || !renewed || !scopes.has(assertion)) {
+    return;
+  }
+  const prepared = await prepareSessionSourceScope(assertion);
+  if (!prepared) {
+    return;
+  }
+  renewed.push(prepared);
+  for (const [source, authority] of prepared.scopedSources ?? []) {
+    scopes.set(source, authority);
+  }
+  scopes.set(assertion, prepared);
+  (prepared.assertPreparedCurrent ?? prepared.assertCurrent)();
+}
+
 export async function runWithSessionSourceScope<T>(
   assertion: SessionSourceAssertion | undefined,
   run: () => Promise<T>,
@@ -307,6 +329,8 @@ export async function runWithSessionSourceScope<T>(
     ...(prepared.scopedSources ?? []),
   ]);
   scopes.set(assertion, prepared);
+  const renewed: PreparedSessionSourceAuthority[] = [];
+  renewedSourceScopes.set(scopes, renewed);
   const errors: unknown[] = [];
   try {
     return await runWithAsyncStore(sessionSourceScopes, scopes, async () => {
@@ -321,16 +345,8 @@ export async function runWithSessionSourceScope<T>(
     errors.push(error);
     throw error;
   } finally {
-    await releaseSessionSourceAuthorities([prepared], errors);
+    await releaseSessionSourceAuthorities([prepared, ...renewed], errors);
   }
-}
-
-/**
- * Runs work that may outlast a prepared source receipt, such as a model call. The receipt ends at
- * the next write to the source; checks inside use the live source, which only a real loss refuses.
- */
-export function runWithoutSessionSourceScope<T>(run: () => Promise<T>): Promise<T> {
-  return runWithAsyncStore(sessionSourceScopes, new Map(), run);
 }
 
 export function createDynamicSessionSourceAssertion(

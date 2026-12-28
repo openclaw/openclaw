@@ -97,7 +97,7 @@ const unselectedCheckpoint = {
 
 type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
-  onSummaryReady?: () => void;
+  onSummaryReady?: () => void | Promise<void>;
   itemId?: string;
 };
 type CompactionWorkOutcome =
@@ -116,7 +116,7 @@ type CompactionWorkOptions = {
   requestFromEntryId?: string;
   pendingUserEntryId?: string;
   minimumTail?: true;
-  onSummaryReady?: () => void;
+  onSummaryReady?: () => void | Promise<void>;
   onCheckpointFits?: () => void;
   warmSummary?: WarmCheckpointSummary;
   transport?: CompactionTransportBudget;
@@ -630,7 +630,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),
       });
     }
-    options.onSummaryReady?.();
+    await options.onSummaryReady?.();
 
     if (options.signal.aborted) {
       return { status: "aborted" };
@@ -873,6 +873,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       precomputed?: PromptCacheIdleCompaction;
       tokensBefore?: number;
       announced?: AnnouncedCompaction;
+      onSummaryReady?: () => void | Promise<void>;
       onError?: (error: unknown) => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
@@ -926,6 +927,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         settings,
         signal: abortController.signal,
         summaryTimeoutMs: options.timeoutMs,
+        onSummaryReady: options.onSummaryReady,
         ...(summary ? { warmSummary: summary } : {}),
         ...(options.precomputed
           ? { precomputed: options.precomputed, onCheckpointFits: start }

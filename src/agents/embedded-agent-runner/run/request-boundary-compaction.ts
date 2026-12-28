@@ -5,7 +5,6 @@ import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
-import { runWithoutSessionSourceScope } from "../../../config/sessions/session-source-authority.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
@@ -144,6 +143,7 @@ export function createRequestBoundaryCompaction(params: {
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
+  renewSource?: () => Promise<void>;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
   onFallbackRequested?: (failure: FailoverError) => void;
@@ -309,7 +309,7 @@ export function createRequestBoundaryCompaction(params: {
       throw new RequestBoundaryCompactedSignal();
     };
     let startAnnounced = false;
-    const runCompaction = async (
+    const compact = async (
       summary: WarmCheckpointSummary | undefined,
       source: {
         precomputed?: PromptCacheIdleCompaction;
@@ -350,11 +350,13 @@ export function createRequestBoundaryCompaction(params: {
               ),
             }
           : {}),
+        onSummaryReady: params.renewSource,
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
         ...source,
       });
+      await params.renewSource?.();
       assertActive();
       if (!compacted) {
         return compactionError;
@@ -362,9 +364,6 @@ export function createRequestBoundaryCompaction(params: {
       await finishCompaction(compacted, idle, !idle || source.tokensBefore !== undefined);
       return undefined;
     };
-    // The summary can take minutes, and a forked chat may receive messages meanwhile.
-    const compact = (...args: Parameters<typeof runCompaction>) =>
-      runWithoutSessionSourceScope(() => runCompaction(...args));
     let memoryCheckpointed = false;
     const runBoundaryMemoryCheckpoint = async () => {
       const checkpoint = params.beforeBoundaryCompaction;
