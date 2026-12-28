@@ -19,6 +19,7 @@ import {
   hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
+  serializeStoredComposerSession,
   type StoredComposerRecovery,
   type StoredComposerSession,
   type StoredComposerState,
@@ -780,8 +781,15 @@ export function writeStoredOutboxStore(
   const retainedStore: StoredComposerState = {
     version: 4,
     gatewayOwner: target.gatewayOwner,
-    sessions: Object.fromEntries(retained),
-    recovery: store.recovery,
+    sessions: Object.fromEntries(
+      retained.map(([key, session]) => [key, serializeStoredComposerSession(session)]),
+    ),
+    recovery: Object.fromEntries(
+      Object.entries(store.recovery).map(([key, recovery]) => [
+        key,
+        { ...recovery, session: serializeStoredComposerSession(recovery.session) },
+      ]),
+    ),
     ...(hasRetiredFailureRuns ? { retiredFailureRuns } : {}),
     ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };

@@ -49,6 +49,7 @@ import {
 import {
   flushChatQueueForEvent,
   resumeStoredChatOutboxes,
+  resumeChatQueue,
   retryQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -1802,6 +1803,76 @@ it.each(["idle", "active"] as const)(
     ]);
     expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([{ id: "sibling" }]);
     expect(parkedChatQueueRows(host)?.has("sibling")).toBe(true);
+  },
+);
+
+it.each(["reload", "failed save"] as const)(
+  "keeps stopped follow-ups paused through %s until Resume",
+  async (scenario) => {
+    const attachment = createStagedAttachment("paused-attachment");
+    const requestHandlers = {
+      "sessions.abort": { status: "aborted" },
+      "chat.history": idleChatHistory(),
+      "chat.send": ack("ok"),
+    };
+    const prior = makeChatHost({
+      chatQueue: [
+        queued("first", "First follow-up", 1, "waiting-idle", { attachments: [attachment] }),
+        queued("second", "Second follow-up", 2, "waiting-idle"),
+        queued("review", "Keep existing review", 3, "held"),
+      ],
+      requestHandlers,
+    });
+    admitHostQueueItems(prior);
+    const detach = chatOutboxOwner(prior).subscribe(prior);
+    onTestFinished(detach);
+    const originalStorage = sessionStorage;
+    onTestFinished(() => {
+      vi.stubGlobal("sessionStorage", originalStorage);
+      setChatQueuePaused(prior, false);
+    });
+    const save =
+      scenario === "failed save"
+        ? vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+            throw new DOMException("Storage full", "QuotaExceededError");
+          })
+        : undefined;
+    await handleAbortChat(prior, { scope: "session" });
+    expect(prior.chatError).toBeNull();
+    expect(prior.lastError).toBeNull();
+    save?.mockRestore();
+
+    let host = prior;
+    if (scenario === "reload") {
+      prior.connected = false;
+      detach();
+      reloadChatDocumentStorage([attachment]);
+      host = makeChatHost({ requestHandlers });
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+    }
+    onTestFinished(() => setChatQueuePaused(host, false));
+    advertiseIdle(host);
+    await resumeStoredChatOutboxes(host);
+
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(parkedChatQueueRows(host)).toEqual(new Set(["first", "second", "review"]));
+    expect(host.chatQueue.map((item) => item.sendState)).toEqual([
+      "waiting-idle",
+      "waiting-idle",
+      "held",
+    ]);
+    resumeChatQueue(host);
+    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(2));
+    const sends = requestCalls(host.request, "chat.send").map(([, params]) =>
+      requireRecord(params, "send"),
+    );
+    expect(sends.map((params) => params.message)).toEqual(["First follow-up", "Second follow-up"]);
+    expect(sends[0]?.attachments).toMatchObject([
+      { fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" },
+    ]);
+    await waitForFast(() => expect(host.chatQueue.map((item) => item.id)).toEqual(["review"]));
+    expect(host.chatQueue[0]?.sendState).toBe("held");
+    expect(parkedChatQueueRows(host)).toBeUndefined();
   },
 );
 
