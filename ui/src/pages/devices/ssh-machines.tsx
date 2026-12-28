@@ -1,7 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, createSignal, createUniqueId, Show } from "solid-js";
-import type { GatewayNodesConfig } from "../../../../src/config/types.gateway.ts";
 import { formatHostForUrl } from "../../../../src/infra/net/hostname.ts";
 import { allowsSshMachine } from "../../../../src/shared/ssh-nodes.ts";
 import { pathForRoute } from "../../app-route-paths.ts";
@@ -15,7 +14,26 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
 import { DeviceDisclosure, readAllowedSshMachines, resolveConfigAgents } from "./view-shared.tsx";
 
-export type Machine = NonNullable<GatewayNodesConfig["ssh"]>[string] & { name: string };
+const CREDENTIALS = ["password", "identityData", "identityPassphrase"] as const;
+type Credential = (typeof CREDENTIALS)[number];
+const SECRET_INPUT_PROPS = {
+  autocomplete: "off",
+  autocapitalize: "off",
+  spellcheck: false,
+  "data-1p-ignore": "",
+  "data-lpignore": "true",
+  "data-bwignore": "",
+  "data-form-type": "other",
+} as const;
+type CredentialEdits = Partial<Record<Credential, string | null>>;
+
+export type Machine = {
+  name: string;
+  host: string;
+  user: string;
+  port: number;
+  credentials: readonly Credential[];
+};
 export const SSH_HELP = "https://docs.openclaw.ai/nodes/node-exec#ssh-machines";
 
 function machineIn(config: Readonly<Record<string, unknown>>, name: string): Machine | undefined {
@@ -24,11 +42,21 @@ function machineIn(config: Readonly<Record<string, unknown>>, name: string): Mac
   return typeof saved?.host === "string" &&
     typeof saved.user === "string" &&
     typeof saved.port === "number"
-    ? { name, host: saved.host, user: saved.user, port: saved.port }
+    ? {
+        name,
+        host: saved.host,
+        user: saved.user,
+        port: saved.port,
+        credentials: CREDENTIALS.filter((key) => saved[key] !== undefined),
+      }
     : undefined;
 }
 
-async function changeMachine(config: RuntimeConfigCapability, previous?: Machine, next?: Machine) {
+async function changeMachine(
+  config: RuntimeConfigCapability,
+  previous?: Machine,
+  next?: Omit<Machine, "credentials"> & { edits: CredentialEdits },
+) {
   const saved = await config.patchFromSnapshot((base) => {
     const current = previous && machineIn(base, previous.name);
     if (
@@ -44,11 +72,16 @@ async function changeMachine(config: RuntimeConfigCapability, previous?: Machine
       changes[previous.name] = null;
     }
     if (next) {
-      const { name, ...settings } = next;
-      if (name !== previous?.name && machineIn(base, name)) {
-        return { error: t("devices.ssh.duplicate") };
+      const { name, edits, ...settings } = next;
+      if (name !== previous?.name) {
+        if (machineIn(base, name)) {
+          return { error: t("devices.ssh.duplicate") };
+        }
+        if (current?.credentials.some((key) => edits[key] === undefined)) {
+          return { error: t("devices.ssh.renameSecrets") };
+        }
       }
-      changes[name] = settings;
+      changes[name] = { ...settings, ...edits };
     }
     return {
       options: { note: "Update SSH machines", raw: { gateway: { nodes: { ssh: changes } } } },
@@ -57,6 +90,62 @@ async function changeMachine(config: RuntimeConfigCapability, previous?: Machine
   if (!saved) {
     throw new Error(config.state.lastError ?? t("devices.ssh.failed"));
   }
+}
+
+function CredentialField(props: {
+  name: Credential;
+  label: string;
+  multiline?: boolean;
+  disabled: boolean;
+  saved: boolean;
+  onRemove: (form: HTMLFormElement, key: Credential) => void;
+}) {
+  const placeholder = () => (props.saved ? t("devices.ssh.credentialSaved") : "");
+  return (
+    <div class="ssh-machine-credential">
+      <label class="field">
+        <span>{props.label}</span>
+        <Show
+          when={props.multiline}
+          fallback={
+            <input
+              {...SECRET_INPUT_PROPS}
+              class="settings-input"
+              type="password"
+              name={props.name}
+              disabled={props.disabled}
+              placeholder={placeholder()}
+            />
+          }
+        >
+          <textarea
+            {...SECRET_INPUT_PROPS}
+            class="settings-input"
+            rows={4}
+            name={props.name}
+            disabled={props.disabled}
+            placeholder={placeholder()}
+          />
+        </Show>
+      </label>
+      <Show when={props.saved}>
+        <button
+          type="button"
+          class="btn btn--sm"
+          aria-label={t("devices.ssh.credentialRemove", { name: props.label })}
+          disabled={props.disabled}
+          onClick={(event) => {
+            const form = event.currentTarget.form;
+            if (form) {
+              props.onRemove(form, props.name);
+            }
+          }}
+        >
+          {t("devices.inventory.remove")}
+        </button>
+      </Show>
+    </div>
+  );
 }
 
 export function SshMachineForm(props: {
@@ -70,6 +159,20 @@ export function SshMachineForm(props: {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [name, setName] = createSignal(() => props.machine?.name ?? "");
+  const [removed, setRemoved] = createSignal<readonly Credential[]>([]);
+  const saved = (key: Credential) =>
+    Boolean(props.machine?.credentials.includes(key)) && !removed().includes(key);
+  function removeCredential(form: HTMLFormElement, key: Credential) {
+    const fields: Credential[] = key === "identityData" ? [key, "identityPassphrase"] : [key];
+    for (const field of fields) {
+      const input = form.elements.namedItem(field);
+      if (input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) {
+        input.value = "";
+      }
+    }
+    setRemoved([...removed(), ...fields.filter(saved)]);
+  }
+
   async function save(form: HTMLFormElement) {
     if (busy() || !props.config) {
       return;
@@ -78,12 +181,22 @@ export function SshMachineForm(props: {
     setError("");
     setBusy(true);
     props.onBusyChange?.(true);
+    const edits: CredentialEdits = {};
+    for (const key of CREDENTIALS) {
+      const value = data.get(key);
+      if (typeof value === "string" && value) {
+        edits[key] = value;
+      } else if (removed().includes(key)) {
+        edits[key] = null;
+      }
+    }
     try {
       await changeMachine(props.config, props.machine, {
         name: name().trim(),
         host: normalizeOptionalString(data.get("host")) ?? "",
         user: normalizeOptionalString(data.get("user")) ?? "",
         port: Number(data.get("port")),
+        edits,
       });
       if (form.isConnected) {
         props.close();
@@ -158,6 +271,35 @@ export function SshMachineForm(props: {
               autocapitalize="none"
             />
           </label>
+          <details
+            class="ssh-machine-credentials"
+            open={Boolean(props.machine?.credentials.length)}
+          >
+            <summary>{t("devices.ssh.credentials")}</summary>
+            <small>{t("devices.ssh.credentialsHint", { example: "${LAB_SSH_PASSWORD}" })}</small>
+            <CredentialField
+              name="password"
+              label={t("devices.ssh.password")}
+              disabled={busy()}
+              saved={saved("password")}
+              onRemove={removeCredential}
+            />
+            <CredentialField
+              name="identityData"
+              label={t("devices.ssh.privateKey")}
+              multiline
+              disabled={busy()}
+              saved={saved("identityData")}
+              onRemove={removeCredential}
+            />
+            <CredentialField
+              name="identityPassphrase"
+              label={t("devices.ssh.passphrase")}
+              disabled={busy()}
+              saved={saved("identityPassphrase")}
+              onRemove={removeCredential}
+            />
+          </details>
           <Show
             when={error()}
             fallback={
