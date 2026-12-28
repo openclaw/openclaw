@@ -25,10 +25,11 @@ describe("X event configuration", () => {
         events: { mode, pollSeconds: 120 },
         accounts: { team: account, other: { events: { pollSeconds: 45 } } },
       });
+      const original = structuredClone(cfg);
       expect(XConfigSchema.safeParse(cfg.channels?.x).success).toBe(true);
       expect(resolveXAccount(cfg, "team").config.events).toEqual(expected);
       expect(resolveXAccount(cfg, "other").config.events).toEqual({ pollSeconds: 45 });
-      expect(cfg.channels?.x?.accounts?.team).toEqual(account);
+      expect(cfg).toEqual(original);
     },
   );
 });
