@@ -87,5 +87,7 @@ export type SandboxBackendHandle = {
     interrupt: (timeoutMs: number) => Promise<boolean>;
   };
   runShellCommand(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
+  /** Share workspace preparation only within one directory resolution and listing. */
+  withDirectoryListing?: <T>(list: () => Promise<T>) => Promise<T>;
   createFsBridge?: (params: { sandbox: SandboxFsBridgeContext }) => SandboxFsBridge;
 };

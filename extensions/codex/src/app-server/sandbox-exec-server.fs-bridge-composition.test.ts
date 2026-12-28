@@ -109,8 +109,13 @@ it.runIf(process.platform !== "win32")(
         return await runLocalShellScript(command, mountDir);
       },
     };
-    const runShell = (command: SandboxBackendCommandParams) =>
-      runLocalShellScript(command, mountDir);
+    let enumerations = 0;
+    const runShell = (command: SandboxBackendCommandParams) => {
+      if (command.script === SANDBOX_ADMITTED_DIRECTORY_SCRIPT) {
+        enumerations += 1;
+      }
+      return runLocalShellScript(command, mountDir);
+    };
     const fsBridge = createRemoteShellSandboxFsBridge({
       sandbox: {
         workspaceDir: mountDir,
@@ -130,6 +135,31 @@ it.runIf(process.platform !== "win32")(
         { path: specialPath("project_roots", ".git"), access: "read" },
       ],
     });
+    // Exercise the shipped exec-server WebSocket method with synthetic entries.
+    await mkdir("fixture/child");
+    await writeLocal("fixture/child/note.txt", "fixture");
+    await link("fixture", "fixture-alias");
+    const listFixture = (sandbox: unknown) =>
+      rpc(socket, "fs/readDirectory", {
+        path: "file:///workspace/fixture-alias/child",
+        sandbox,
+      });
+    await expect(listFixture(workspacePolicy)).resolves.toEqual({
+      entries: [{ fileName: "note.txt", isFile: true, isDirectory: false }],
+    });
+    expect(enumerations).toBe(1);
+    const deniedPolicy = codexFsSandboxContext({
+      entries: [
+        { path: specialPath("root"), access: "read" },
+        { path: { type: "path", path: "file:///workspace/fixture/child" }, access: "deny" },
+      ],
+    });
+    await expect(listFixture(deniedPolicy)).rejects.toMatchObject({
+      code: -32603,
+      message: expect.stringContaining("Codex fs sandbox denied read access"),
+    });
+    expect(enumerations).toBe(1);
+
     const write = (filePath: string, data: string) =>
       rpc(socket, "fs/writeFile", {
         path: `file:///workspace/${filePath}`,

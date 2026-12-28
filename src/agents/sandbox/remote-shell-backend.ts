@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -66,6 +67,7 @@ export async function createRemoteShellSandboxBackend(
 }
 
 class RemoteShellSandboxBackendImpl {
+  private readonly listing = new AsyncLocalStorage<{ refresh?: Promise<void> }>();
   private ensurePromise: Promise<void> | null = null;
   private refreshedSkillsForNextExecWorkdir: string | null = null;
   private readonly pendingExecs = new WeakMap<object, PendingExec>();
@@ -155,6 +157,7 @@ class RemoteShellSandboxBackendImpl {
           await pending.session.dispose();
         }
       },
+      withDirectoryListing: (list) => this.listing.run({}, list),
       runShellCommand: (command) => this.runRemoteShellScript(command),
       createFsBridge: ({ sandbox }) =>
         createRemoteShellSandboxFsBridge({
@@ -391,7 +394,15 @@ class RemoteShellSandboxBackendImpl {
     const session = await this.createSession();
     try {
       params.signal?.throwIfAborted();
-      await this.refreshRemoteSkillsWorkspace(session, params.signal);
+      // The bridge resolver and the backend enumeration use separate sessions.
+      // Keep cancellation and runtime validation per command, not per listing.
+      const scope = this.listing.getStore();
+      if (scope) {
+        scope.refresh ??= this.refreshRemoteSkillsWorkspace(session, params.signal);
+        await scope.refresh;
+      } else {
+        await this.refreshRemoteSkillsWorkspace(session, params.signal);
+      }
       params.signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
       return await session.runCommand({

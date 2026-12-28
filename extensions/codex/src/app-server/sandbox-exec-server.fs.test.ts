@@ -774,6 +774,45 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).not.toHaveBeenCalled();
   });
 
+  it.each(["Connection refused", "Permission denied (publickey)"])(
+    "redacts SSH enumeration failure after admission: %s",
+    async (diagnostic) => {
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
+        runShellCommand: async () => ({
+          code: 255,
+          stdout: Buffer.alloc(0),
+          stderr: Buffer.from("private.example: " + diagnostic),
+        }),
+      });
+      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+        code: -32603,
+        message: "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+      });
+      socket.close();
+    },
+  );
+
+  it("reports a guest non-directory without assuming the host directory is a link", async () => {
+    const mkdirp = vi.fn(async () => undefined);
+    const socket = await connect({
+      mkdirp,
+      stat: async () => ({ type: "directory", size: 0, mtimeMs: 0 }),
+      resolveDirectoryReadPolicyPath: async () => null,
+    });
+    await expect(
+      copy(socket, "alias-dir", "dest", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }),
+      }),
+    ).rejects.toThrow(
+      "Copy source is unavailable as a directory in the sandbox. Choose a directory",
+    );
+    expect(mkdirp).not.toHaveBeenCalled();
+    socket.close();
+  });
+
   it("does not create a directory for a no-follow copy source", async () => {
     const mkdirp = vi.fn(async () => undefined);
     const socket = await connect({ mkdirp, resolveDirectoryReadPolicyPath: async () => null });

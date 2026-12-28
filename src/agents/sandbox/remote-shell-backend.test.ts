@@ -151,6 +151,18 @@ describe("remote shell command cancellation", () => {
 });
 
 describe("remote skills refresh", () => {
+  it("shares a refresh between resolution and enumeration but not concurrent listings", async () => {
+    const { backend, session } = await createCommandCancellationFixture();
+    const list = () =>
+      backend.withDirectoryListing!(async () => {
+        await backend.runRemoteShellScript({ script: "true" });
+        await run(backend);
+      });
+    await Promise.all([list(), list()]);
+    expect(session.uploadDirectory).toHaveBeenCalledTimes(2);
+    await run(backend);
+    expect(session.uploadDirectory).toHaveBeenCalledTimes(3);
+  });
   it.each([
     {
       name: "one SSH destination",

@@ -617,6 +617,15 @@ export class CodexSandboxExecSession {
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
   ): Promise<DirectoryEntry[] | null> {
+    const list = () => this.resolveAndListDirectory(filePath, fsSandboxPolicy);
+    const backend = this.execServer.backend;
+    return backend.withDirectoryListing ? backend.withDirectoryListing(list) : list();
+  }
+
+  private async resolveAndListDirectory(
+    filePath: string,
+    fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
+  ): Promise<DirectoryEntry[] | null> {
     const fsBridge = this.execServer.fsBridge;
     if (fsBridge.resolveDirectoryReadPolicyPath) {
       assertDirectoryReadAccess(fsSandboxPolicy, filePath);
@@ -643,6 +652,9 @@ export class CodexSandboxExecSession {
       args: pinnedPath === undefined ? [resolved.containerPath] : [guestPath, pinnedPath],
       allowFailure: true,
     });
+    if (result.code === 255) {
+      throw directoryFailure("Sandbox connection failed", filePath);
+    }
     if (
       result.code !== 0 ||
       (pinnedPath !== undefined &&
@@ -751,7 +763,9 @@ export class CodexSandboxExecSession {
       }
       const entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
       if (!entries) {
-        throw new Error("Cannot copy a symbolic link as a directory");
+        throw new Error(
+          "Copy source is unavailable as a directory in the sandbox. Choose a directory, not a file or symbolic link.",
+        );
       }
       await fsBridge.mkdirp({
         filePath: params.destinationPath,
