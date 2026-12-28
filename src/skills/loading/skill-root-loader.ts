@@ -22,6 +22,7 @@ import {
   type SkillSourceInstall,
 } from "./skill-entry-metadata.js";
 import { compactSkillPath } from "./skill-paths.js";
+import { preferDirectorySkillRecords, skillRecordIdentity } from "./skill-precedence.js";
 import {
   canonicalSkillDirForSource,
   discoverPluginSkills,
@@ -51,6 +52,7 @@ type NameFilter = (name: string) => boolean;
 type DeferredSkill = {
   dir: string;
   sourceOrder?: number;
+  directory?: Parameters<typeof skillRecordIdentity>[0];
   read: (accept: NameFilter) => DeferredRecord | null;
 };
 
@@ -60,12 +62,16 @@ type SkillSourceRead = {
   confirmedLinks?: ReadonlyMap<string, number>;
 };
 
-function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: number): DeferredSkill {
+function deferSkill(
+  dir: string,
+  load: DeferredSkill["read"],
+  details?: Pick<DeferredSkill, "sourceOrder" | "directory">,
+): DeferredSkill {
   let record: DeferredRecord | null | undefined;
   let name: string | undefined;
   return {
     dir,
-    sourceOrder,
+    ...details,
     read(accept) {
       if (record !== undefined) {
         return record;
@@ -245,7 +251,10 @@ export function loadSkillRootRecords(
         candidate.fileName &&
         loadedSkills.some(
           ({ skill }) =>
-            skill.name === record.skill.name ||
+            (skill.name === record.skill.name &&
+              (!remaining ||
+                candidate.resourceScope !== "file" ||
+                skill.resourceScope !== "file")) ||
             (!params.markdown && isPathInside(candidate.skillDir, skill.baseDir)),
         )
       ) {
@@ -323,6 +332,22 @@ export function loadSkillRootRecords(
             ? path.join(candidate.skillDir, candidate.fileName)
             : candidate.skillDir,
           (accept) => loadCandidate(candidate, accept),
+          {
+            directory:
+              candidate.resourceScope === "file"
+                ? undefined
+                : {
+                    skill: {
+                      filePath: path.join(candidate.skillDir, candidate.fileName ?? "SKILL.md"),
+                      baseDir: candidate.skillDir,
+                      source: params.source,
+                    },
+                    syncSourceDir: canonicalSkillDirForSource(
+                      params.source,
+                      candidate.skillDirRealPath,
+                    ),
+                  },
+          },
         ),
       );
       continue;
@@ -403,7 +428,19 @@ function loadPublishedPluginSkills(
       return { ...record, syncSourceDir: candidate.skillDirRealPath, syncDirName: dirName };
     };
     if (entries.length >= input.limits.maxSkillsLoadedPerSource) {
-      remaining.push(deferSkill(published?.target ?? candidate.skillDir, read, sourceOrder));
+      remaining.push(
+        deferSkill(published?.target ?? candidate.skillDir, read, {
+          sourceOrder,
+          directory: {
+            skill: {
+              filePath: path.join(candidate.skillDir, "SKILL.md"),
+              baseDir: candidate.skillDir,
+              source: input.source,
+            },
+            syncSourceDir: candidate.skillDirRealPath,
+          },
+        }),
+      );
     } else {
       const record = read();
       if (record) {
@@ -423,25 +460,73 @@ type RankedPluginFile = {
   published: boolean;
   discoveryIndex: number;
   linkName?: string;
-} & ({ entry: SourceEntry } | Pick<DeferredSkill, "read">);
+} & ({ entry: SourceEntry } | Pick<DeferredSkill, "read" | "directory">);
 
 function selectPluginEntries(
   files: RankedPluginFile[],
   confirmedLinks?: ReadonlyMap<string, number>,
   selectedOrders?: ReadonlySet<number>,
 ): SourceEntry[] {
+  const inScope = (file: RankedPluginFile) =>
+    !selectedOrders || selectedOrders.has(file.sourceOrder);
+  const fileInstructions = new Set(
+    files.flatMap((file) =>
+      "entry" in file && file.entry.skill.resourceScope === "file"
+        ? [skillRecordIdentity(file.entry)]
+        : [],
+    ),
+  );
+  let candidates = files;
+  let seedEntries: Set<SourceEntry> | undefined;
+  if (fileInstructions.size) {
+    const admitted = files.map((file) => {
+      if (
+        "entry" in file ||
+        !file.directory ||
+        !fileInstructions.has(skillRecordIdentity(file.directory))
+      ) {
+        return file;
+      }
+      const record = file.read(() => true);
+      if (
+        !record ||
+        record.skill.resourceScope === "file" ||
+        !fileInstructions.has(skillRecordIdentity(record))
+      ) {
+        return file;
+      }
+      const entry = (record.entry ??= createSkillEntry(record));
+      return Object.assign({}, file, {
+        entry: Object.assign({}, entry, { sourceOrder: file.sourceOrder }),
+      });
+    });
+    const context = preferDirectorySkillRecords(
+      admitted.flatMap((file) => ("entry" in file ? [file.entry] : [])),
+    );
+    const retained = new Set(
+      selectedOrders
+        ? preferDirectorySkillRecords(
+            admitted.flatMap((file) => (inScope(file) && "entry" in file ? [file.entry] : [])),
+          )
+        : context,
+    );
+    seedEntries = new Set([...context, ...retained]);
+    candidates = admitted.filter(
+      (file) => !inScope(file) || !("entry" in file) || retained.has(file.entry),
+    );
+  }
   const unresolved = new Set<string>();
   const knownNames = new Map<string, string>();
-  for (const file of files) {
+  for (const file of candidates) {
     if (file.published || confirmedLinks?.get(file.dir) === file.sourceOrder) {
       file.linkName = path.basename(file.dir);
     }
-    if ("entry" in file) {
+    if ("entry" in file && (!seedEntries || seedEntries.has(file.entry))) {
       unresolved.add(file.entry.skill.name);
       knownNames.set(file.dir, file.entry.skill.name);
     }
   }
-  const strongestFirst = files.toSorted(
+  const strongestFirst = candidates.toSorted(
     (a, b) =>
       b.sourceOrder - a.sourceOrder ||
       comparePluginSkillDirNames(b.linkName ?? "", a.linkName ?? "") ||
@@ -536,6 +621,7 @@ export function loadWorkspaceSkillSourceEntries(
       pluginFiles.push({
         ...position(candidate.dir, directOrder ?? candidate.sourceOrder ?? -1),
         read: candidate.read,
+        directory: candidate.directory,
       });
     }
   };

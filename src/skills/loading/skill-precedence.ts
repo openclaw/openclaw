@@ -103,9 +103,12 @@ export function reportSkillPrecedenceCollisions(
   }
 }
 
-type SkillRecord = { skill: Skill; syncSourceDir?: string };
+type SkillRecord = {
+  skill: Pick<Skill, "filePath" | "baseDir" | "fileHost" | "source" | "resourceScope">;
+  syncSourceDir?: string;
+};
 
-function skillRecordIdentity(record: SkillRecord): string {
+export function skillRecordIdentity(record: SkillRecord): string {
   const filePath =
     record.syncSourceDir === undefined
       ? record.skill.filePath
@@ -125,23 +128,27 @@ export function shouldKeepDirectorySkill(
   );
 }
 
+export function preferDirectorySkillRecords<T extends SkillRecord>(records: T[]): T[] {
+  if (!records.some(({ skill }) => skill.resourceScope === "file")) {
+    return records;
+  }
+  const directoryFiles = new Set(
+    records.filter(({ skill }) => skill.resourceScope !== "file").map(skillRecordIdentity),
+  );
+  return records.filter(
+    (record) =>
+      record.skill.resourceScope !== "file" || !directoryFiles.has(skillRecordIdentity(record)),
+  );
+}
+
 export function mergeSkillRecords<T extends { skill: Skill }>(
   records: T[],
   sourceKey: string,
   collisions?: SkillCollision[] | false,
 ): T[] {
   const discoveredCollisions = collisions ?? [];
-  let directoryFiles: Set<string> | undefined;
   const merged = new Map<string, T>();
-  for (const record of records) {
-    if (record.skill.resourceScope === "file") {
-      directoryFiles ??= new Set(
-        records.filter(({ skill }) => skill.resourceScope !== "file").map(skillRecordIdentity),
-      );
-      if (directoryFiles.has(skillRecordIdentity(record))) {
-        continue;
-      }
-    }
+  for (const record of preferDirectorySkillRecords(records)) {
     const replaced = merged.get(record.skill.name);
     if (discoveredCollisions && replaced && record.skill.filePath !== replaced.skill.filePath) {
       discoveredCollisions.push({ winner: record.skill, loser: replaced.skill });
