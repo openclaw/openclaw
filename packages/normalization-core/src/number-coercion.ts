@@ -1,9 +1,8 @@
 import { normalizeOptionalString } from "./string-coerce.ts";
-import { MAX_TIMER_TIMEOUT_MS } from "./timeout-defaults.ts";
+import type { MAX_TIMER_TIMEOUT_MS as RuntimeTimerLimitMs } from "./timeout-defaults.ts";
 
 export {
   captureTimeoutEnvironmentData,
-  MAX_TIMER_TIMEOUT_MS,
   resolvePackageTimeoutMs,
   resolvePackageTimeoutSeconds,
   setRuntimeTimeoutDefaults,
@@ -122,6 +121,7 @@ export function asNonNegativeInteger(value: unknown): number | undefined {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
 }
 
+export const MAX_TIMER_TIMEOUT_MS = 2_147_000_000 satisfies typeof RuntimeTimerLimitMs;
 export const MAX_TIMER_TIMEOUT_SECONDS = Math.floor(MAX_TIMER_TIMEOUT_MS / 1000);
 
 export const MAX_DATE_TIMESTAMP_MS = 8_640_000_000_000_000;
