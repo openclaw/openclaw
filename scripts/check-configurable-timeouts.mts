@@ -2346,6 +2346,18 @@ function fixedTimeouts(
     }
     return binding && ts.isFunctionDeclaration(binding) ? binding : value.text;
   }
+  function canFallThrough(statement: ts.Statement): boolean {
+    if (ts.isBlock(statement)) {
+      return statement.statements.every(canFallThrough);
+    }
+    if (ts.isIfStatement(statement)) {
+      return (
+        canFallThrough(statement.thenStatement) &&
+        (!statement.elseStatement || canFallThrough(statement.elseStatement))
+      );
+    }
+    return ts.isExpressionStatement(statement) || ts.isVariableStatement(statement);
+  }
   function timerIntent(
     handler: ReturnType<typeof callbackIdentity>,
     idle?: {
@@ -2389,6 +2401,7 @@ function fixedTimeouts(
     }
     const socket = idle?.server && !seen.size ? handler.parameters[0] : undefined;
     const emitterThis = idle?.request && !seen.size && !ts.isArrowFunction(handler);
+    const suspension = idle?.request && controlPoints.get(handler)?.find(suspends);
     seen.add(handler);
     let possible = false;
     function provesDeadline(node: ts.Node): true | undefined {
@@ -2400,7 +2413,7 @@ function fixedTimeouts(
           if (provesDeadline(statement)) {
             return true;
           }
-          if (!ts.isExpressionStatement(statement) && !ts.isVariableStatement(statement)) {
+          if (!canFallThrough(statement)) {
             break;
           }
         }
@@ -2414,7 +2427,7 @@ function fixedTimeouts(
       ) {
         return undefined;
       }
-      if (ts.isCallExpression(node)) {
+      if (ts.isCallExpression(node) && (!suspension || node.end < suspension.end)) {
         const target = unwrapExpression(node.expression);
         const intent = timerIntent(callbackIdentity(target), idle, seen);
         if (intent === "deadline") {

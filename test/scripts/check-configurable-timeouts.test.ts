@@ -531,6 +531,39 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       'import net from "node:net";const socket=net.connect(443);const stop=()=>socket.destroy();const handler=stop;socket.on("timeout",handler);socket.setTimeout(5000);',
       true,
     ],
+    ...(
+      [
+        ["log-then-stop", "if (verbose) log.warn('idle'); req.destroy();", true],
+        ["log-only", "if (verbose) log.warn('idle');", false],
+        ["conditional-stop", "if (verbose) req.destroy();", false],
+        ["other-request", "if (verbose) log.warn('idle'); other.destroy();", false],
+        ["prior-stop", "req.destroy(); if (verbose) return;", true],
+        ["early-return", "if (verbose) return; req.destroy();", false],
+        ["early-throw", "if (verbose) log.warn('idle'); else throw error; req.destroy();", false],
+        ["early-await", "if (verbose) await ready(); req.destroy();", false],
+        ["late-stop", "await ready(); req.destroy();", false],
+        ["loop", "if (verbose) { for (;;) log.warn('idle'); } req.destroy();", false],
+        [
+          "deferred-stop",
+          "if (verbose) log.warn('idle'); queueMicrotask(() => req.destroy());",
+          false,
+        ],
+        [
+          "local-return",
+          "if (verbose) { queueMicrotask(() => { return; }); } req.destroy();",
+          true,
+        ],
+      ] as const
+    ).map(
+      ([name, body, blocks]) =>
+        [
+          "ts",
+          `http-timeout-handler-${name}`,
+          httpImport +
+            `const req = request(url), other = request(url); req.setTimeout(5000, async () => { ${body} });`,
+          blocks,
+        ] as const,
+    ),
     [
       "ts",
       "http-rearm",
