@@ -54,7 +54,14 @@ process.on('disconnect', () => {
 process.on('message', async (request) => {
   if (request.kind !== 'classify') {
     if (request.kind === 'init') eventsPath = join(request.config.modelDir, 'events.jsonl');
-    record({ kind: request.kind, mode: process.env.BUN_BE_BUN });
+    record({
+      kind: request.kind,
+      mode: process.env.BUN_BE_BUN,
+      proxy: process.env.HTTPS_PROXY === 'https://proxy.test',
+      managed: process.env.OPENCLAW_PROXY_ACTIVE === '1',
+      proxyCa: process.env.OPENCLAW_PROXY_CA_FILE === '/proxy-ca.pem',
+      inheritedSecret: Boolean(process.env.ONNX_CLIENT_TEST_SECRET),
+    });
     if (request.kind === 'init' && ${options.holdInit === true}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
     if (request.kind === 'prepare-embeddings' && ${options.holdPreparation === true}) return;
     if (request.kind === 'prepare-embeddings') process.send(${Boolean(options.embedError)}
@@ -73,7 +80,7 @@ process.on('message', async (request) => {
   }
   if (text === 'missing') { process.send({ kind: 'error', code: 'model-missing' }); return; }
   if (text === 'exit') process.exit(7);
-  const results = request.inputs.map(() => ({ logits: [process.pid, Number(Boolean(process.env.ONNX_CLIENT_TEST_SECRET))], inputTokens: 1 }));
+  const results = request.inputs.map(() => ({ logits: [process.pid, 0], inputTokens: 1 }));
   process.send({ kind: 'results', results });
 });
 `,
@@ -199,18 +206,25 @@ it.for([
 
 it("reuses a warm process, preserves known model errors, and excludes inherited credentials", async () => {
   vi.stubEnv("ONNX_CLIENT_TEST_SECRET", "synthetic");
+  vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+  vi.stubEnv("HTTPS_PROXY", "https://proxy.test");
+  vi.stubEnv("OPENCLAW_PROXY_CA_FILE", "/proxy-ca.pem");
   const { client, classify, events } = fixture();
   await client.warm(["test-model"], signal());
   const first = await classify("first");
   await rejectsCode(classify("missing"), "model-missing");
   const second = await classify("second");
   expect(first).toEqual(second);
-  expect(first[0]?.logits[1]).toBe(0);
-  expect(events("init")).toHaveLength(1);
+  expect(events("init")).toMatchObject([{ proxy: false, inheritedSecret: false }]);
   const pid = first[0]!.logits[0]!;
   expect(() => process.kill(pid, 0)).not.toThrow();
   await client.stop();
   expectDead(pid);
+  const preparation = fixture();
+  await preparation.client.prepareEmbeddings(signal());
+  expect(preparation.events("prepare-embeddings")).toMatchObject([
+    { proxy: true, managed: true, proxyCa: true, inheritedSecret: false },
+  ]);
 });
 
 it("preserves FIFO and active work when queued work is canceled", async (ctx) => {

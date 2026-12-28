@@ -28,9 +28,18 @@ type Worker = {
   resolveClosed: () => void;
 };
 
-function workerEnv(): NodeJS.ProcessEnv {
+function workerEnv(request: Operation): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const key of ["SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"]) {
+  const keys = ["SystemRoot", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "TMPDIR"];
+  if (request.kind === "prepare-embeddings" && process.env.OPENCLAW_PROXY_ACTIVE === "1") {
+    keys.push(
+      "OPENCLAW_PROXY_ACTIVE",
+      "HTTPS_PROXY",
+      "OPENCLAW_PROXY_CA_FILE",
+      "NODE_EXTRA_CA_CERTS",
+    );
+  }
+  for (const key of keys) {
     if (process.env[key]) {
       env[key] = process.env[key];
     }
@@ -199,7 +208,7 @@ export class InferenceWorkerClient {
 
   private start(request: Operation): void {
     const child = spawn(process.execPath, resolveRuntimeWorkerArgv(this.workerUrl), {
-      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv()),
+      env: resolveRuntimeWorkerEnv(this.workerUrl, workerEnv(request)),
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "ignore", "ignore", "ipc"],
