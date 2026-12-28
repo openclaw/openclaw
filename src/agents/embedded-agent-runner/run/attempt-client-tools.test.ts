@@ -455,7 +455,7 @@ describe("prepareEmbeddedAttemptClientTools", () => {
       createStubTool("tool_describe"),
       createStubTool("dispatch_action"),
     ];
-    catalogRef.directClientToolNames = new Set([record.name]);
+    catalogRef.clientToolNames = new Set([record.name]);
     applyToolSearchCatalog({ config, catalogRef, tools: [...controls, record] });
     const pin = {
       state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },

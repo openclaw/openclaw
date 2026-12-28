@@ -710,6 +710,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
   it.each([
     { exclude: "unrelated", expected: ["knowledge_record"] },
     { exclude: "knowledge_status", expected: ["knowledge_status"] },
+    { exclude: "knowledge_record", client: true, expected: ["knowledge_record"] },
     { exclude: "unrelated", client: true, expected: ["knowledge_lookup"] },
     { exclude: "unrelated", directOnly: true, expected: ["knowledge_status"] },
     { exclude: "unrelated", pinned: true, expected: [] },
@@ -725,7 +726,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
       const catalogRef = createToolSearchCatalogRef();
       onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
       if (client) {
-        catalogRef.directClientToolNames = new Set(["knowledge_record"]);
+        catalogRef.clientToolNames = new Set(["knowledge_record"]);
       }
       if (pinned !== undefined) {
         catalogRef.hasSessionToolListing = pinned;
@@ -765,9 +766,9 @@ describe("applyAgentToolSurfaceCatalog", () => {
       ]);
       expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
         new Set(
-          directOnly || exclude === "knowledge_status"
-            ? ["knowledge_record", "knowledge_lookup"]
-            : ["knowledge_record", "knowledge_status", "knowledge_lookup"],
+          ["knowledge_record", "knowledge_status", "knowledge_lookup"].filter(
+            (name) => name !== exclude && !(directOnly && name === "knowledge_status"),
+          ),
         ),
       );
     },

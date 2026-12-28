@@ -740,7 +740,7 @@ export function applyToolCatalogCompaction(
   });
   const shadowedByClient = (tool: AnyAgentTool) =>
     params.selectDirectTools !== undefined &&
-    catalogRef.directClientToolNames?.has(normalizeToolPolicyName(tool.name)) === true &&
+    catalogRef.clientToolNames?.has(normalizeToolPolicyName(tool.name)) === true &&
     isRoutineKnowledgeTool(tool);
   let promoted: ReadonlySet<string> | undefined;
   if (params.selectDirectTools && !catalogRef.hasSessionToolListing) {
@@ -748,7 +748,7 @@ export function applyToolCatalogCompaction(
     const isDirect = (tool: AnyAgentTool) =>
       !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
     const eligible = tools.filter(
-      (tool) => !shadowedByClient(tool) && (unique.has(tool.name) || isDirect(tool)),
+      (tool) => isDirect(tool) || (unique.has(tool.name) && !shadowedByClient(tool)),
     );
     promoted = new Set(params.selectDirectTools(eligible, isDirect));
   }
