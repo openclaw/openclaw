@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { matchPluginCommand, registerPluginCommand } from "../../plugins/commands.js";
+import { registerPluginCommand } from "../../plugins/commands.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
@@ -299,86 +299,44 @@ test.each([
   );
 });
 
-async function withTalkVoicePlugin(run: () => Promise<void>) {
-  setActivePluginRegistry(createEmptyPluginRegistry());
-  registerPluginCommand("talk-voice", {
-    name: "voice",
-    nativeNames: { discord: "talkvoice" },
-    description: "Talk voices",
-    acceptsArgs: true,
-    handler: async () => ({ text: "ok" }),
-  });
-  try {
-    await run();
-  } finally {
-    resetPluginRuntimeStateForTest();
-  }
-}
-
-async function resolveBundlePrompt(cfg: OpenClawConfig, text: string) {
-  return resolveSkillCommandInvocation({
-    commandBodyNormalized: text,
-    skillCommands: await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] }),
-  })?.command.promptTemplate;
-}
-
-test("claude bundle commands step aside for registered plugin commands", async () => {
+test("bundle commands shadowed by a plugin command are listed only under /skill", async () => {
   await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
-    withSkillState((root) =>
-      withTalkVoicePlugin(async () => {
-        const bundle = path.join(root, "bundle");
-        await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
-        await fs.mkdir(path.join(bundle, "commands"));
-        await fs.writeFile(path.join(bundle, ".claude-plugin", "plugin.json"), '{"name":"writer"}');
-        const files = {
-          "01-brand.md": "---\nname: voice\n---\nBrand voice: $ARGUMENTS",
-          "02-rewrite.md": "---\nname: voice_2\n---\nRewrite: $ARGUMENTS",
-          "talkvoice.md": "Talk notes: $ARGUMENTS",
-        };
-        for (const [file, content] of Object.entries(files)) {
-          await fs.writeFile(path.join(bundle, "commands", file), content);
-        }
-        const cfg = agentConfig(path.join(root, "workspace"));
-        cfg.plugins = {
-          allow: ["writer"],
-          load: { paths: [bundle] },
-          entries: { writer: { enabled: true } },
-        };
+    withSkillState(async (root) => {
+      const bundle = path.join(root, "bundle");
+      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+      await fs.mkdir(path.join(bundle, "commands"));
+      await fs.writeFile(path.join(bundle, ".claude-plugin", "plugin.json"), '{"name":"writer"}');
+      await fs.writeFile(path.join(bundle, "commands", "voice.md"), "Brand voice: $ARGUMENTS");
+      const cfg = agentConfig(path.join(root, "workspace"));
+      cfg.plugins = {
+        allow: ["writer"],
+        load: { paths: [bundle] },
+        entries: { writer: { enabled: true } },
+      };
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      registerPluginCommand("talk-voice", {
+        name: "voice",
+        description: "Talk voices",
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
+      try {
         const result = await listCommands(cfg, {});
         expect(result.error).toBeUndefined();
-        const commands = (result.payload as CommandsListResult).commands
-          .filter((command) => command.source === "skill" || command.source === "plugin")
-          .map(({ name, source }) => `${source}:${name}`);
-        expect(commands.toSorted()).toEqual([
-          "plugin:voice",
-          "skill:talkvoice",
-          "skill:voice_2",
-          "skill:voice_3",
-        ]);
-        expect(matchPluginCommand("/voice draft")?.command.pluginId).toBe("talk-voice");
-        expect(await resolveBundlePrompt(cfg, "/voice_3 draft")).toBe("Brand voice: $ARGUMENTS");
-        expect(await resolveBundlePrompt(cfg, "/voice_2 draft")).toBe("Rewrite: $ARGUMENTS");
-        expect(await resolveBundlePrompt(cfg, "/talkvoice draft")).toBe("Talk notes: $ARGUMENTS");
-      }),
-    ),
-  );
-});
-
-test("claude bundle named commands keep their allowlist name beside a plugin command", async () => {
-  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
-    withSkillState((root) =>
-      withTalkVoicePlugin(async () => {
-        const result = await listNamedMapBundle(
-          root,
-          { voice: { source: "./actions/brand.md" } },
-          { "actions/brand.md": "Brand voice: $ARGUMENTS" },
-          { skills: ["voice"] },
-        );
-        expect(skillCommands(result)).toEqual([
-          { name: "voice_2", description: "Brand voice: $ARGUMENTS" },
-        ]);
-      }),
-    ),
+        const voices = (result.payload as CommandsListResult).commands
+          .filter((command) => command.name === "voice")
+          .map(({ source, description }) => ({ source, description }));
+        expect(voices).toEqual([{ source: "plugin", description: "Talk voices" }]);
+        const invocation = resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill voice draft",
+          skillCommands: await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] }),
+        });
+        expect(invocation?.command.promptTemplate).toBe("Brand voice: $ARGUMENTS");
+        expect(invocation?.args).toBe("draft");
+      } finally {
+        resetPluginRuntimeStateForTest();
+      }
+    }),
   );
 });
 

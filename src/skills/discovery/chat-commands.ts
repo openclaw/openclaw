@@ -17,7 +17,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
-import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { dedupeByKey, indexFirstByKey } from "../../shared/dedupe-by-key.js";
 import { resolveSessionSkillExecutionWorkspace } from "../loading/workspace-skill-roots.js";
@@ -58,17 +57,6 @@ type WorkspaceSkillCommandParams = {
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
 };
-
-function listPluginCommandNames(): Set<string> {
-  const names = new Set<string>();
-  for (const { command } of getPluginRegistryForContext()?.commands ?? []) {
-    names.add(command.name);
-    if (command.nativeNames?.default) {
-      names.add(command.nativeNames.default);
-    }
-  }
-  return names;
-}
 
 function resolveSkillCommandEligibility(
   nodeSkills: ReturnType<typeof resolveNodeExecEligibilityLegacy>,
@@ -126,7 +114,6 @@ export function listSkillCommandsForWorkspace(
     ...resolveWorkspaceSkillCommandOptions(params),
     eligibility: resolveSkillCommandEligibility(resolveNodeExecEligibilityLegacy(params)),
     reservedNames: listReservedChatSlashCommandNames(),
-    pluginCommandNames: listPluginCommandNames(),
     gatewayOnly: hasRemoteWorkspace(params.workspaceDir),
   });
 }
@@ -146,7 +133,6 @@ export async function prepareSkillCommandsForWorkspace(
       ...resolveWorkspaceSkillCommandOptions(params),
       eligibility: resolveSkillCommandEligibility(nodeSkills),
       reservedNames: listReservedChatSlashCommandNames(),
-      pluginCommandNames: listPluginCommandNames(),
     },
     assertCurrent,
   );
@@ -163,7 +149,6 @@ export async function prepareBundledSkillCommandForWorkspace(
     ...resolveWorkspaceSkillCommandOptions(params),
     eligibility: resolveSkillCommandEligibility(nodeSkills),
     reservedNames: listReservedChatSlashCommandNames(),
-    pluginCommandNames: listPluginCommandNames(),
     bundledSkillName: params.skillName,
   });
   return commands.find(
@@ -275,7 +260,6 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
     replacement: "prepareSkillCommandsForAgents",
   });
   const reservedNames = listReservedChatSlashCommandNames();
-  const pluginCommandNames = listPluginCommandNames();
   const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
@@ -293,7 +277,6 @@ export function listSkillCommandsForAgents(params: AgentSkillCommandParams): Ski
         libraryOnly,
         gatewayOnly,
         reservedNames,
-        pluginCommandNames,
       }),
     );
   }
@@ -307,7 +290,6 @@ export async function prepareSkillCommandsForAgents(
   await prepareRemoteSkillConnections();
   params.signal?.throwIfAborted();
   const reservedNames = listReservedChatSlashCommandNames();
-  const pluginCommandNames = listPluginCommandNames();
   const entries: SkillCommandSpec[][] = [];
   for (const {
     workspaceDir,
@@ -327,7 +309,6 @@ export async function prepareSkillCommandsForAgents(
         libraryOnly,
         gatewayOnly,
         reservedNames,
-        pluginCommandNames,
       }),
       params.signal,
     );

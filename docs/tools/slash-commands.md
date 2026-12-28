@@ -312,8 +312,8 @@ QQBot-only: `/bot-ping`, `/bot-version`, `/bot-help`, `/bot-upgrade`, `/bot-logs
 
 - `/skill <name> [input]` always works. It also accepts a
   [Skill Library](/tools/skills#personal-skills-on-a-shared-gateway) slug that matches one skill.
-- Many skills also have their own command. Names use `a-z0-9_` (max 32 characters). A name taken by another skill,
-  a built-in or a plugin command gets a number. For example, a skill named `dashboard` gets `/dashboard_2`.
+- Many skills also have their own command. Names use `a-z0-9_` (max 32 characters), and duplicates get a number. For
+  example, a skill named `dashboard` gets `/dashboard_2`.
 - A skill that declares `command-dispatch: tool` runs a tool directly, without the model.
 - `commands.nativeSkills` and `channels.<provider>.commands.nativeSkills` control native registration.
 

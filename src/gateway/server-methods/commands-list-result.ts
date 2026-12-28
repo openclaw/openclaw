@@ -27,6 +27,7 @@ import {
   getPluginCommandEntrySpecs,
   getPluginCommandEntrySpecsFromRegistrations,
 } from "../../plugins/command-specs.js";
+import { pluginCommandSupportsChannel } from "../../plugins/plugin-command-metadata.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
@@ -55,6 +56,15 @@ export async function buildCommandsListResult(params: {
   });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
+  const gatewayRegistry = getPluginRegistryForContext();
+  const pluginTextNames = new Set(
+    (gatewayRegistry?.commands ?? []).flatMap(({ command }) =>
+      command.acceptsArgs &&
+      (!command.channels?.length || (provider && pluginCommandSupportsChannel(command, provider)))
+        ? [command.name.toLowerCase().replaceAll("-", "_")]
+        : [],
+    ),
+  );
 
   const commands: CommandEntry[] = [];
 
@@ -72,6 +82,9 @@ export async function buildCommandsListResult(params: {
     }
     const skill =
       cmd.nativeName && cmd.key.startsWith("skill:") ? skillsByName.get(cmd.nativeName) : undefined;
+    if (skill?.promptTemplate && pluginTextNames.has(skill.name)) {
+      continue;
+    }
     const baseName = cmd.nativeName ?? cmd.key;
     const nativeName =
       cmd.scope === "text"
@@ -158,7 +171,6 @@ export async function buildCommandsListResult(params: {
     });
   }
 
-  const gatewayRegistry = getPluginRegistryForContext();
   const pluginSpecs = gatewayRegistry
     ? getPluginCommandEntrySpecsFromRegistrations(gatewayRegistry.commands, provider, {
         config: params.cfg,
