@@ -466,6 +466,10 @@ const enPluginManagement = {
     detailDocumentation: "Documentation",
     detailCategories: "Categories",
     detailInstalledVersion: "Installed version",
+    updateVersions: "Installed {installed} · Running {running}",
+    updateWaiting: "Waiting for active work",
+    updateManual: "Automatic reload off",
+    updateFailed: "Update failed",
     detailSettings: "Settings",
     detailTools: "Tools",
     toolBlockUnavailable:

@@ -2,6 +2,7 @@ import type { JSX } from "@solidjs/web";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
+import type { PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -44,13 +45,23 @@ const INSTALLED_PLUGIN_STATUS_WORD = {
   error: ["pluginsPage.needsAttention", "danger"],
 } as const satisfies Record<InstalledPluginState, readonly [string, string]>;
 
-export function renderPluginStateWord(state: InstalledPluginState) {
-  const [wordKey, kind] = INSTALLED_PLUGIN_STATUS_WORD[state];
+const updateStatus = {
+  waiting: ["pluginsPage.updateWaiting", "warn"],
+  manual: ["pluginsPage.updateManual", "warn"],
+  failed: ["pluginsPage.updateFailed", "danger"],
+} as const;
+export function renderPluginStateWord(
+  state: InstalledPluginState,
+  update?: PluginCatalogItem["update"],
+) {
+  const [wordKey, kind] = update
+    ? updateStatus[update.status]
+    : INSTALLED_PLUGIN_STATUS_WORD[state];
   return (
     <span
       class="plugins-settings-row__status"
       data-plugin-state={state}
-      title={t(INSTALLED_PLUGIN_STATUS[state][0])}
+      title={update?.message ?? t(INSTALLED_PLUGIN_STATUS[state][0])}
     >
       <SettingsStatus kind={kind} label={t(wordKey)} />
     </span>

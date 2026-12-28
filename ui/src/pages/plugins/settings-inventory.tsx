@@ -106,6 +106,15 @@ function InstalledRows(
         <For each={visible.items()} keyed={(plugin) => plugin.id}>
           {(plugin) => {
             const state = createMemo(() => plugin().state);
+            const description = () => {
+              const update = plugin().update;
+              return update
+                ? t("pluginsPage.updateVersions", {
+                    installed: update.installedVersion,
+                    running: update.runningVersion,
+                  })
+                : plugin().description || t("pluginsPage.optionalCapability");
+            };
             return (
               <article
                 class="settings-row settings-row--nav plugins-settings-row oc-settings-row"
@@ -137,22 +146,17 @@ function InstalledRows(
                   >
                     <span class="settings-row__title oc-settings-row-title">{plugin().name}</span>
                     <span class="settings-row__desc oc-settings-row-description">
-                      {plugin().description || t("pluginsPage.optionalCapability")}
+                      {description()}
                     </span>
                   </a>
-                  <Show when={plugin().update}>
-                    {(update) => (
-                      <span role="status" class="settings-row__desc oc-settings-row-description">
-                        {update().message}
-                      </span>
-                    )}
-                  </Show>
                   {renderPluginCompatibilityNotices(plugin().compatibilityNotices)}
                 </div>
                 <div class="settings-row__control oc-settings-row-control">
                   {(() => {
                     const value = state();
-                    return value === "not-installed" ? null : renderPluginStateWord(value);
+                    return value === "not-installed"
+                      ? null
+                      : renderPluginStateWord(value, plugin().update);
                   })()}
                   <span class="settings-row__chevron" aria-hidden="true">
                     <i
