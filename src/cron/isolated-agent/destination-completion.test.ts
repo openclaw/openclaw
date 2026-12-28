@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../../agents/harness/transcript-visibility.js";
@@ -20,6 +21,7 @@ import {
   PlatformMessageNotDispatchedError,
 } from "../../infra/outbound/deliver-types.js";
 import * as deliveryQueueStorage from "../../infra/outbound/delivery-queue-storage.js";
+import { MEDIA_MAX_BYTES } from "../../media/store.js";
 import type { ChannelOutboundSessionRouteParams } from "../../plugin-sdk/core.js";
 import {
   buildChannelOutboundSessionRoute,
@@ -31,6 +33,7 @@ import { createHookRunner } from "../../plugins/hooks.js";
 import { addTestHook } from "../../plugins/hooks.test-helpers.js";
 import { getActivePluginRegistry } from "../../plugins/runtime.js";
 import * as backgroundResults from "../../sessions/background-session-result.js";
+import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { loadCronStore, saveCronStore } from "../store.js";
@@ -79,6 +82,24 @@ async function prepareDelivery(fixture: CompletionFixture, delivery = fixture.pa
     "main",
     { ...fixture.params.job, ...fixture.params.deliveryPlan },
   );
+}
+
+async function runInDestinationSession(fixture: CompletionFixture) {
+  const { params } = fixture;
+  usePerPeerSessions(params);
+  await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
+  const route = params.resolvedDelivery.ok && params.resolvedDelivery.sessionRoute;
+  assert(route);
+  const execution = { ...fixture.scope, sessionKey: route.sessionKey };
+  await replaceSessionEntry(execution, {
+    sessionId: params.sessionId,
+    lifecycleRevision: params.lifecycleRevision,
+    updatedAt: 1,
+  });
+  params.agentSessionKey = route.sessionKey;
+  params.runSessionKey = route.sessionKey;
+  fixture.job.sessionTarget = `session:${route.sessionKey}`;
+  return execution;
 }
 
 function setReport(fixture: CompletionFixture, text: string | undefined) {
@@ -255,20 +276,8 @@ it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] 
       );
       installCompletionChannel("telegram", { deliveryMode: "direct", sendText });
       params.deliveryBestEffort = kind === "best-effort";
-      usePerPeerSessions(params);
-      await prepareDelivery(fixture, { mode: "announce", channel: "telegram", to: "12345" });
+      const execution = await runInDestinationSession(fixture);
       setReport(fixture, "ACK report");
-      const route = params.resolvedDelivery.ok && params.resolvedDelivery.sessionRoute;
-      assert(route);
-      const execution = { ...fixture.scope, sessionKey: route.sessionKey };
-      await replaceSessionEntry(execution, {
-        sessionId: params.sessionId,
-        lifecycleRevision: params.lifecycleRevision,
-        updatedAt: 1,
-      });
-      params.agentSessionKey = route.sessionKey;
-      params.runSessionKey = route.sessionKey;
-      fixture.job.sessionTarget = `session:${route.sessionKey}`;
       params.deliveryPayloads.unshift({ text: "Hidden canceled payload" });
       const registry = getActivePluginRegistry();
       assert(registry);
@@ -314,6 +323,51 @@ it.each(["complete", "best-effort", "incomplete aggregate", "post-send marker"] 
       }
     }, "isolated"),
 );
+
+it("tells accepted files from refused ones in a persistent session's own conversation", () =>
+  withCompletionFixture(async (fixture, state) => {
+    const { params } = fixture;
+    const mediaUrls = ["accepted.gif", "refused.gif"].map((name) =>
+      path.join(state.workspaceDir, name),
+    );
+    for (const file of mediaUrls) {
+      await fs.writeFile(file, "GIF89a");
+      await fs.truncate(file, MEDIA_MAX_BYTES + 1);
+    }
+    installCompletionChannel("telegram", {
+      deliveryMode: "direct",
+      sendText: async () => ({ channel: "telegram", messageId: "text" }),
+      sendMedia: async ({ mediaUrl = "" }) => {
+        const result = { channel: "telegram", messageId: path.basename(mediaUrl) };
+        const kind = mediaUrl.includes("refused") ? "text" : "media";
+        return {
+          ...result,
+          receipt: createMessageReceiptFromOutboundResults({ results: [result], kind }),
+        };
+      },
+    });
+    const execution = await runInDestinationSession(fixture);
+    params.deliveryPayloads = [{ text: "Screen recordings", mediaUrls }];
+
+    expect(await dispatchCronDelivery(params)).toMatchObject({ delivered: true });
+    const [report] = await readConversationMessages(execution);
+    expect(readAssistantDisplayContent(readTranscriptEventMessage(report))).toEqual([
+      { type: "text", text: "Screen recordings" },
+      {
+        type: "attachment_error",
+        attachment: {
+          code: "file-too-large",
+          kind: "image",
+          label: "refused.gif",
+          mimeType: "image/gif",
+        },
+      },
+      {
+        type: "text",
+        text: "Attachment sent to the channel. Preview unavailable in chat history.",
+      },
+    ]);
+  }, "isolated"));
 
 it.each(["rejected", "uncertain"] as const)(
   "does not rebind remembered main coordinates when the recipient is %s",

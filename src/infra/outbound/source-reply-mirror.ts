@@ -557,20 +557,11 @@ export async function mirrorDeliveredSourceReplyToTranscript(
                     assertCurrent: () => params.abortSignal?.throwIfAborted(),
                     abortSignal: params.abortSignal,
                     includeSensitiveMedia: false,
+                    unreportedMediaDeliveryOutcome: deliveryFact?.primaryPlatformMessageId
+                      ? "sent"
+                      : undefined,
                   });
                   preparedBlocks = assistantContent ?? [];
-                  if (
-                    deliveryFact?.primaryPlatformMessageId &&
-                    assistantContent?.some((block) => block.type === "attachment_error")
-                  ) {
-                    return [
-                      ...assistantContent.filter((block) => block.type !== "attachment_error"),
-                      {
-                        type: "text",
-                        text: "Attachment sent to the channel. Preview unavailable in chat history.",
-                      },
-                    ];
-                  }
                   return assistantContent;
                 },
                 onMessageCommitted: (message, acceptCompletion) => {

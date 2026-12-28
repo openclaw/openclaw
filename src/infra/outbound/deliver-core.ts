@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { resolveChunkMode, resolveTextChunkLimit } from "../../auto-reply/chunk.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyMediaDeliveryOutcome,
+  type ReplyPayload,
+} from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
@@ -26,6 +31,7 @@ import {
   deliveryKindForPayload,
   maybeNotifyAfterDeliveredPayload,
   maybePinDeliveredMessage,
+  recordMediaDeliveryOutcomes,
   resolveChannelHandlerParams,
 } from "./deliver-payload.js";
 import {
@@ -453,6 +459,7 @@ export async function deliverOutboundPayloadsCore(
       const beforeCount = results.length;
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
+      const mediaDeliveryOutcomes = new Map<string, ReplyMediaDeliveryOutcome>();
       let mediaMessageIds: { first?: string; last?: string } | undefined;
       if (
         deliveryHandler.sendPayload &&
@@ -473,6 +480,13 @@ export async function deliverOutboundPayloadsCore(
             payloadEvidence.suppressionReason ?? "adapter_returned_no_identity",
           );
           continue;
+        }
+        if (payloadSummary.mediaUrls.length === 1 || deliveryHandler.supportsMediaPayload) {
+          recordMediaDeliveryOutcomes(
+            mediaDeliveryOutcomes,
+            payloadSummary.mediaUrls,
+            results.slice(beforeCount),
+          );
         }
       } else if (payloadSummary.mediaUrls.length === 0) {
         if (deliveryHandler.sendFormattedText) {
@@ -523,6 +537,11 @@ export async function deliverOutboundPayloadsCore(
           );
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
+          recordMediaDeliveryOutcomes(
+            mediaDeliveryOutcomes,
+            [unit.mediaUrl],
+            results.slice(resultIndex),
+          );
           if (recorded) {
             mediaMessageIds.first ??= delivery.messageId;
             mediaMessageIds.last = delivery.messageId;
@@ -541,7 +560,14 @@ export async function deliverOutboundPayloadsCore(
           reportedPlacement: payloadEvidence.placement.snapshot(preparedTarget.threadId),
         });
         if (!incompleteReason) {
-          await recordDeliveredPayload(deliveredPayload, deliveredSummary, payloadIndex);
+          await recordDeliveredPayload(
+            setReplyPayloadMetadata(
+              copyReplyPayloadMetadata(deliveredPayload, { ...deliveredPayload }),
+              { mediaDeliveryOutcomes },
+            ),
+            setReplyPayloadMetadata(deliveredSummary, { mediaDeliveryOutcomes }),
+            payloadIndex,
+          );
         }
       } else {
         recordSuppressedPayload(

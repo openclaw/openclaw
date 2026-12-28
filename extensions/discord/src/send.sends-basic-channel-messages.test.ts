@@ -704,6 +704,7 @@ it("reports a media-only upload rejected with HTTP 413", async () => {
   expect(posts[0]?.contentType).toMatch(/^multipart\/form-data/);
   const fallback = JSON.parse(posts[1]?.body ?? "{}");
   expect(res.messageId).toBe("fallback-msg");
+  expect(res.receipt.parts.map(({ kind }) => kind)).toEqual(["text"]);
   expect(fallback.content).toBe("Attachment skipped: Discord rejected the file as too large.");
   expect(fallback).not.toHaveProperty("files");
 });

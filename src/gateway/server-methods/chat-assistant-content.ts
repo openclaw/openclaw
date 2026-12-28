@@ -4,6 +4,7 @@ import {
   isReplyPayloadStatusNotice,
   readPairingQrReplyChannelData,
   stripReplyMediaFailureFallback,
+  type ReplyMediaDeliveryOutcome,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
@@ -27,6 +28,8 @@ import { formatForLog } from "../ws-log.js";
 import type { buildWebchatAssistantMessageFromReplyPayloads } from "./chat-webchat-media.js";
 
 const MANAGED_OUTGOING_MEDIA_PATH_PREFIX = "/api/chat/media/outgoing/";
+const SENT_WITHOUT_PREVIEW_TEXT =
+  "Attachment sent to the channel. Preview unavailable in chat history.";
 
 export type AssistantDisplayContentBlock = Record<string, unknown>;
 export type AssistantDisplayMediaBySource = ReadonlyMap<
@@ -113,6 +116,7 @@ type AssistantReplyContentParams = {
   mediaAccess?: OutboundMediaAccess;
   includeSensitiveMedia?: boolean;
   includeSensitiveDisplay?: boolean;
+  unreportedMediaDeliveryOutcome?: ReplyMediaDeliveryOutcome;
   onManagedMediaPrepareError?: (message: string) => void;
   onSensitiveDisplayPrepareError?: (message: string) => void;
   transcriptMediaMessage?: Awaited<
@@ -181,11 +185,13 @@ export async function buildAssistantReplyContentFromInputs(
       payload.sensitiveMedia === true &&
       (isMediaBearingPayload(payload) || Boolean(readPairingQrReplyChannelData(payload))),
   );
+  const sentWithoutPreview = new Set<AssistantDisplayContentBlock>();
   let strippedTextPayloadCount = 0;
   for (const entry of plan) {
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
     const mediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+    const deliveryOutcomes = getReplyPayloadMetadata(payload)?.mediaDeliveryOutcomes;
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
     const statusNoticeFields = statusNotice
@@ -251,8 +257,18 @@ export async function buildAssistantReplyContentFromInputs(
       mediaAccess: params.mediaAccess,
       continueOnPrepareError: true,
       onPrepared: (item, blocks) => {
-        for (const url of [item.url, ...(sourceMedia.get(item.url.trim()) ?? [])]) {
-          mediaBySource.set(normalizeMediaReferenceForComparison(url), blocks);
+        const keys = [item.url, ...(sourceMedia.get(item.url.trim()) ?? [])].map(
+          normalizeMediaReferenceForComparison,
+        );
+        for (const key of keys) {
+          mediaBySource.set(key, blocks);
+        }
+        const outcome =
+          keys.map((key) => deliveryOutcomes?.get(key)).find(Boolean) ??
+          params.unreportedMediaDeliveryOutcome;
+        const [block] = blocks;
+        if (outcome === "sent" && block?.type === "attachment_error") {
+          sentWithoutPreview.add(block);
         }
       },
       onPrepareError: (error) => {
@@ -270,15 +286,27 @@ export async function buildAssistantReplyContentFromInputs(
     const failureBlocks = mediaFailures.map((failure) => {
       const block = buildManagedMediaFailureBlock(failure);
       const source = failureSources?.get(failure);
-      if (source && failure.code === "unsupported-format") {
+      if (source) {
         const key = normalizeMediaReferenceForComparison(source);
-        mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
+        if (failure.code === "unsupported-format") {
+          mediaBySource.set(key, [...(mediaBySource.get(key) ?? []), block]);
+        }
+        if (deliveryOutcomes?.get(key) === "sent") {
+          sentWithoutPreview.add(block);
+        }
       }
       return block;
     });
-    const mediaContent = [...mediaBlocks, ...failureBlocks];
+    const mediaContent = [...mediaBlocks, ...failureBlocks].filter(
+      (block) => !sentWithoutPreview.has(block),
+    );
     content.push(...mediaContent);
     persistedContent.push(...mediaContent);
+  }
+  if (sentWithoutPreview.size > 0) {
+    const notice = { type: "text", text: SENT_WITHOUT_PREVIEW_TEXT };
+    content.push(notice);
+    persistedContent.push(notice);
   }
 
   const assistantContent =
@@ -343,7 +371,9 @@ export function stripManagedOutgoingAssistantContentBlocks(
 export function hasAssistantDisplayMediaContent(
   content: readonly AssistantDisplayContentBlock[] | undefined,
 ): boolean {
-  return Boolean(content?.some((block) => block?.type !== "text"));
+  return Boolean(
+    content?.some((block) => block?.type !== "text" || block.text === SENT_WITHOUT_PREVIEW_TEXT),
+  );
 }
 
 export function hasVisibleAssistantFinalMessage(

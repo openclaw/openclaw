@@ -1,9 +1,14 @@
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import { hasHttpUrlPrefix } from "@openclaw/net-policy/url-protocol";
+import {
+  copyReplyPayloadMetadata,
+  type ReplyMediaDeliveryOutcome,
+} from "../../auto-reply/reply-payload.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import type { ChannelOutboundTargetRef } from "../../channels/plugins/types.adapters.js";
 import type { ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
+import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { formatErrorMessage } from "../errors.js";
 import type {
@@ -35,6 +40,26 @@ export function deliveryKindForPayload(
     return "other";
   }
   return "text";
+}
+
+export function recordMediaDeliveryOutcomes(
+  outcomes: Map<string, ReplyMediaDeliveryOutcome>,
+  mediaUrls: readonly string[],
+  results: readonly OutboundDeliveryResult[],
+): void {
+  const kinds = results.flatMap(({ receipt }) =>
+    receipt?.parts.length ? receipt.parts.map(({ kind }) => kind) : ["unknown"],
+  );
+  const sentCount = kinds.filter((kind) => kind === "media" || kind === "voice").length;
+  const textOnly = kinds.length > 0 && kinds.every((kind) => kind === "text");
+  for (const url of mediaUrls) {
+    const key = normalizeMediaReferenceForComparison(url);
+    if (sentCount >= mediaUrls.length) {
+      outcomes.set(key, "sent");
+    } else if (textOnly && !hasHttpUrlPrefix(key)) {
+      outcomes.set(key, "not_sent");
+    }
+  }
 }
 
 export function normalizeTransformedPayloadForDelivery(

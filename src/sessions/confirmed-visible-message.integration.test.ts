@@ -7,10 +7,18 @@ import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { annotateCrossSessionMessages } from "../agents/replay-provenance.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
+import {
+  addReplyPayloadMediaFailures,
+  appendReplyMediaFailures,
+  type ReplyMediaFailure,
+  type ReplyPayload,
+} from "../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
+import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
-import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import type { MessageReceiptPartKind } from "../channels/message/types.js";
+import type { ChannelOutboundAdapter, ChannelPlugin } from "../channels/plugins/types.public.js";
 import { buildConversationIdentity } from "../config/sessions/conversation-identity.js";
 import {
   captureConversationBindingFacts,
@@ -37,10 +45,12 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import type { OutboundDeliveryResult } from "../infra/outbound/deliver-types.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
 import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
+import { MEDIA_MAX_BYTES } from "../media/store.js";
 import {
   sendDurableMessageBatch,
   withDurableMessageSendContext,
@@ -215,6 +225,114 @@ describe("confirmed visible message ownership", () => {
       ]);
       expect(JSON.stringify(messages)).not.toContain(state.workspaceDir);
     });
+  });
+
+  const tooLarge = (label: string): ReplyMediaFailure => ({
+    code: "file-too-large",
+    kind: "image",
+    label,
+    mimeType: "image/gif",
+  });
+  const notSent = (label: string) => ({ type: "attachment_error", attachment: tooLarge(label) });
+  const sentWithoutPreview = {
+    type: "text",
+    text: "Attachment sent to the channel. Preview unavailable in chat history.",
+  };
+  const sentAs = (...kinds: MessageReceiptPartKind[]): OutboundDeliveryResult => {
+    const parts = kinds.map((kind, index) => {
+      const part: OutboundDeliveryResult = { channel: "telegram", messageId: `${kind}-${index}` };
+      part.receipt = createMessageReceiptFromOutboundResults({ results: [part], kind });
+      return part;
+    });
+    return { ...parts[0]!, receipt: createMessageReceiptFromOutboundResults({ results: parts }) };
+  };
+
+  async function historyAfterSendingLargeGifs(
+    outbound: Omit<ChannelOutboundAdapter, "deliveryMode">,
+    preparePayload: (files: string[]) => ReplyPayload,
+  ) {
+    return await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { params, storePath } = setup();
+      const files = ["first.gif", "second.gif", "third.gif"].map((name) =>
+        path.join(state.workspaceDir, name),
+      );
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      for (const file of files) {
+        await fs.writeFile(file, "GIF89a");
+        await fs.truncate(file, MEDIA_MAX_BYTES + 1);
+      }
+      const plugin = createOutboundTestPlugin({
+        id: "telegram",
+        outbound: { deliveryMode: "direct", sendText: async () => sentAs("text"), ...outbound },
+        messaging: { resolveOutboundSessionRoute: () => route },
+      });
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      );
+      try {
+        await deliverOutboundPayloads({
+          cfg: { ...params.config, agents: { defaults: { workspace: state.workspaceDir } } },
+          channel: "telegram",
+          to: route.to,
+          threadId: route.threadId,
+          payloads: [preparePayload(files)],
+        });
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+      const entry = loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath });
+      const events = await loadTranscriptEvents({
+        sessionKey: route.sessionKey,
+        sessionId: entry!.sessionId,
+        storePath,
+      });
+      return readAssistantDisplayContent(events.map(readTranscriptEventMessage).find(Boolean));
+    });
+  }
+
+  it("tells files the channel accepted from files it refused or did not report", async () => {
+    const rejected = [tooLarge("first.gif")];
+    const receipts = new Map<string, OutboundDeliveryResult>([
+      ["first.gif", sentAs("media")],
+      ["second.gif", sentAs("text")],
+      ["third.gif", { channel: "telegram", messageId: "unreported" }],
+    ]);
+    expect(
+      await historyAfterSendingLargeGifs(
+        { sendMedia: async ({ mediaUrl = "" }) => receipts.get(path.basename(mediaUrl))! },
+        (mediaUrls) =>
+          addReplyPayloadMediaFailures(
+            { text: appendReplyMediaFailures("Screen recordings", rejected), mediaUrls },
+            rejected,
+          ),
+      ),
+    ).toEqual([
+      { type: "text", text: "Screen recordings" },
+      ...["first.gif", "second.gif", "third.gif"].map(notSent),
+      sentWithoutPreview,
+    ]);
+  });
+
+  it("trusts one send of several files only from a channel that groups and reports them all", async () => {
+    const historyFor = (sendPayloadGroupsMedia: boolean, ...kinds: MessageReceiptPartKind[]) =>
+      historyAfterSendingLargeGifs(
+        {
+          sendPayloadGroupsMedia,
+          deliveryCapabilities: { durableFinal: { text: true, media: true, payload: true } },
+          sendPayload: async () => sentAs(...kinds),
+        },
+        (files) => ({
+          text: "Screen recordings",
+          mediaUrls: files.slice(0, 2),
+          channelData: { telegram: { linkPreview: false } },
+        }),
+      );
+    const text = { type: "text", text: "Screen recordings" };
+    const uncertain = [text, notSent("first.gif"), notSent("second.gif")];
+    expect(await historyFor(true, "media", "media")).toEqual([text, sentWithoutPreview]);
+    expect(await historyFor(true, "text", "media")).toEqual(uncertain);
+    expect(await historyFor(false, "media", "media")).toEqual(uncertain);
   });
 
   it("keeps legacy SDK mirrors source-compatible without granting another transcript target", async () => {

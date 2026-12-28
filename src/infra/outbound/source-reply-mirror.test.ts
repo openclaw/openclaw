@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -368,9 +369,10 @@ it.each([
 });
 
 it.each([
-  ["with a platform receipt", { ok: true, messageId: "sent-1" }, true],
-  ["without a platform receipt", { ok: true }, false],
-] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, sent) =>
+  ["with a platform receipt", { ok: true, messageId: "sent-1" }, [], true],
+  ["sent as text only", { ok: true, messageId: "sent-1" }, ["not_sent"], false],
+  ["without a platform receipt", { ok: true }, [], false],
+] as const)("mirrors an untrusted local document %s", (_name, deliveredPayload, outcomes, sent) =>
   withOpenClawTestState({ label: "source-reply-document" }, async ({ workspaceDir }) => {
     const report = path.join(workspaceDir, "report.pdf");
     await fs.writeFile(report, "%PDF-1.4\n%%EOF\n");
@@ -378,7 +380,12 @@ it.each([
       mirrorDeliveredSourceReplyToTranscript({
         ...direct,
         deliveredPayload,
-        deliveredPayloads: [{ mediaUrl: report }],
+        deliveredPayloads: [
+          setReplyPayloadMetadata(
+            { mediaUrl: report },
+            { mediaDeliveryOutcomes: new Map(outcomes.map((outcome) => [report, outcome])) },
+          ),
+        ],
         mediaAccess: { localRoots: [workspaceDir] },
       }),
     ).resolves.toBe(true);

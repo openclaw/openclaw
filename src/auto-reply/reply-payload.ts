@@ -53,6 +53,8 @@ export function shouldSuppressReasoningPayload(payload: ReplyPayload): boolean {
   return payload.isReasoning === true;
 }
 
+export type ReplyMediaDeliveryOutcome = "sent" | "not_sent";
+
 export type ReplyMediaFailure = {
   code: ReplyMediaFailureCode;
   kind: "image" | "audio" | "video" | "document";
@@ -275,6 +277,7 @@ export type ReplyPayloadMetadata = {
   replyMediaSelectionChanged?: true;
   assistantMediaFailures?: ReplyMediaFailure[];
   assistantMediaFailureSources?: ReadonlyMap<ReplyMediaFailure, string>;
+  mediaDeliveryOutcomes?: ReadonlyMap<string, ReplyMediaDeliveryOutcome>;
   assistantTranscriptOwned?: boolean;
   localTranscriptDeliveryConfirmed?: true;
   responsePrefix?: string;
