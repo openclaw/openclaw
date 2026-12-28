@@ -154,6 +154,7 @@ export function previewModelFallbackAttempt(
           ...candidate,
           authScope: resolveFallbackAuthScope({
             userLockedAuthProfileId: profiles?.pin,
+            namedProfileId: candidate.configuredFallbackProfileId,
             profileIds,
           }),
         },

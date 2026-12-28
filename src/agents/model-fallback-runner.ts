@@ -318,6 +318,7 @@ async function runWithModelFallbackInternal<T>(
     }
     const candidateAuthScope = resolveFallbackAuthScope({
       userLockedAuthProfileId: eligiblePin,
+      namedProfileId: candidate.configuredFallbackProfileId,
       profileIds: candidateAuthProfileIds,
     });
 
@@ -617,7 +618,9 @@ async function runWithModelFallbackInternal<T>(
       markFallbackCandidateSkipped({
         sessionId: params.sessionId,
         ...candidateRef,
-        authScope: normalized.profileId?.trim() || candidateAuthScope,
+        authScope: candidate.configuredFallbackProfileId
+          ? candidateAuthScope
+          : normalized.profileId?.trim() || candidateAuthScope,
         reason: normalized.reason,
       });
     }

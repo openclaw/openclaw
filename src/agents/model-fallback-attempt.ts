@@ -96,9 +96,13 @@ export type ModelFallbackRunOptions = ModelFallbackProbeOptions & {
 
 export function resolveFallbackAuthScope(params: {
   userLockedAuthProfileId?: string;
+  namedProfileId?: string;
   profileIds?: readonly string[];
 }): string | undefined {
-  return params.userLockedAuthProfileId || params.profileIds?.find((id) => id.trim())?.trim();
+  const shared =
+    params.userLockedAuthProfileId || params.profileIds?.find((id) => id.trim())?.trim();
+  const named = params.namedProfileId;
+  return named && shared && named !== shared ? `${shared}+${named}` : shared || named;
 }
 
 export type ModelFallbackRuntimeContext = {
