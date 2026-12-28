@@ -16,7 +16,10 @@ import { resolveToolDisplay } from "../../lib/chat/tool-display.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { createMountedPanes, refreshPane } from "./chat-pane-mounted.test-support.ts";
 import { getPaneTestRuntime, nativeHistoryMessage } from "./chat-pane.test-support.ts";
-import { publishTranscriptScroll } from "./components/chat-transcript-scroll-events.ts";
+import {
+  publishTranscriptScroll,
+  subscribeTranscriptScroll,
+} from "./components/chat-transcript-scroll-events.ts";
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 
 vi.mock("../../../../src/agents/tool-display-exec-shell.ts", { spy: true });
@@ -404,6 +407,16 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   assertNoStaticWork();
   assertComposer();
   const thread = expectDefined(pane.transcript.scrollElement, "native transcript scrollport");
+  // A wheel can leave row corrections in a temporary margin until scrolling stops.
+  // Wait for this gesture to start and finish before comparing native offsets.
+  let scrolling: boolean | undefined;
+  onTestFinished(
+    subscribeTranscriptScroll(thread, (event) => {
+      if (event.type === "offset" && (event.scrolling || scrolling)) {
+        scrolling = event.scrolling;
+      }
+    }),
+  );
   thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -1000, bubbles: true }));
   thread.scrollTop = thread.scrollHeight / 2;
   await expect.poll(() => state.chatFollowLocked).toBe(true);
@@ -418,11 +431,15 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
       );
     });
   await expect.poll(() => visibleHistoryRow()?.textContent).toContain("Earlier message ");
+  await expect.poll(() => scrolling).toBe(false);
   await settleViewport();
   const historicalRow = expectDefined(visibleHistoryRow(), "visible historical row");
   const historicalText = historicalRow.textContent;
   const historicalKey = expectDefined(historicalRow.dataset.virtualRowKey, "historical row key");
   const historicalTop = thread.scrollTop;
+  const rowOffset = () =>
+    historicalRow.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+  const historicalOffset = rowOffset();
   output("Reader first stdout.");
   output("Reader second stdout.", "second");
   await expect
@@ -435,6 +452,8 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   );
   expect(historicalRow.textContent).toBe(historicalText);
   expect(thread.scrollTop).toBe(historicalTop);
+  expect(Math.abs(rowOffset() - historicalOffset)).toBeLessThanOrEqual(1);
+  expect(state.chatFollowLocked).toBe(true);
   assertComposer();
   const latest = expectDefined(
     pane.querySelector<HTMLButtonElement>(".chat-scroll-to-bottom"),
@@ -479,6 +498,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   await settleViewport();
   renders.mockClear();
   output("Adjacent reader stdout.");
+  scrolling = undefined;
   thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true }));
   thread.scrollTop -= 120;
   await expect.poll(() => state.chatFollowLocked).toBe(true);
@@ -491,6 +511,7 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
     pane.querySelector(".chat-command-trail__preview pre"),
     "reader command output",
   );
+  await expect.poll(() => scrolling).toBe(false);
   await settleViewport();
   const readerTop = thread.scrollTop;
   const outputHeight = readerPreview.getBoundingClientRect().height;

@@ -486,6 +486,7 @@ suite.define(() => {
           cursor: "accounts-page-2",
         });
         await expect.poll(() => loading.isVisible()).toBe(true);
+        await expect.poll(() => popover.getAttribute("data-phase")).toBe("open");
         await expect
           .poll(() =>
             loading.evaluate((loader) => {
@@ -500,12 +501,25 @@ suite.define(() => {
             }),
           )
           .toBe(true);
-        const lastAccount = popover.locator('[data-chat-account-option^="account:"]').last();
-        const [loaderBox, accountBox, manageBox] = await Promise.all(
-          [loading, lastAccount, manage].map((row) => row.boundingBox()),
-        );
-        expect(loaderBox!.y).toBeGreaterThanOrEqual(accountBox!.y + accountBox!.height - 1);
-        expect(loaderBox!.y + loaderBox!.height).toBeLessThanOrEqual(manageBox!.y + 1);
+        // A moving popover can put separate boundingBox reads in different frames.
+        const edges = await popover.evaluate((surface) => {
+          const accounts = surface.querySelectorAll('[data-chat-account-option^="account:"]');
+          const account = accounts.item(accounts.length - 1);
+          const loader = surface.querySelector(".chat-controls__account-page-loader");
+          const manageOption = surface.querySelector('[data-chat-account-option="manage"]');
+          if (!account || !loader || !manageOption) {
+            throw new Error("Expected the loader between the last account and Manage");
+          }
+          const { top, bottom } = loader.getBoundingClientRect();
+          return {
+            top,
+            bottom,
+            accountBottom: account.getBoundingClientRect().bottom,
+            manageTop: manageOption.getBoundingClientRect().top,
+          };
+        });
+        expect(edges.top).toBeGreaterThanOrEqual(edges.accountBottom - 1);
+        expect(edges.bottom).toBeLessThanOrEqual(edges.manageTop + 1);
         expect(await currentOption.isVisible()).toBe(true);
         expect(await gateway.getRequests(rpc)).toHaveLength(baseline + 1);
         await gateway.deferNext(rpc, { cursor: "accounts-page-3" });
