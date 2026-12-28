@@ -210,8 +210,12 @@ extension OpenClawChatViewModel {
 extension OpenClawChatMessage {
     /// Text blocks as sent, without Markdown parsing, for comparing transcript and streaming sources.
     var rawText: String {
+        self.untrimmedRawText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var untrimmedRawText: String {
         self.content.compactMap {
             ChatMessageVisibleText.isVisibleContentType($0.type, role: self.role) ? $0.text : nil
-        }.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        }.joined(separator: "\n")
     }
 }

@@ -411,17 +411,19 @@ final class ChatHistoryProjectionTests: XCTestCase {
         let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
         {"sessionKey":"main","messages":[
           {"role":"user","content":"Check the trip"},
-          {"role":"assistant","content":[{"type":"text","text":"Checking trains. "}]},
+          {"role":"assistant","content":[{"type":"text","text":"Checking trains. "}],
+           "__openclaw":{"runId":"route","importedFrom":"claude-cli"}},
           {"role":"assistant","content":[{"type":"toolCall","id":"map","name":"read"}]},
-          {"role":"assistant","content":"Reading the map"}
+          {"role":"assistant","content":"Reading the map","__openclaw":{"runId":"route","importedFrom":"claude-cli"}}
         ],"inFlightRun":{"runId":"route","text":"","textFromMessage":[1,3]}}
         """#.utf8))
         let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
         let decoded = await OpenClawChatViewModel.decodeMessages(history.messages ?? [])
-        enum HistoryArrival { case beforeReply, afterReply, afterTools }
-        for arrival in [HistoryArrival.beforeReply, .afterReply, .afterTools] {
+        enum HistoryArrival { case cached, beforeReply, afterReply, afterTools }
+        for arrival in [HistoryArrival.cached, .beforeReply, .afterReply, .afterTools] {
             let model = self.model()
             defer { model.detachTransport() }
+            if arrival == .cached { model.paintCachedTranscript(decoded, session: model.currentSessionSnapshot()) }
             let request = model.beginHistoryRequest()
             if arrival == .beforeReply {
                 model.applyInFlightRunSnapshot(history, for: request)
@@ -429,6 +431,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
                 model.handleTransportEvent(.chat(.init(
                     runId: "route", sessionKey: "main", state: "delta",
                     message: .init(["role": "assistant", "content": text]), errorMessage: nil)))
+                if arrival == .cached { XCTAssertEqual(model.streamingAssistantText, "Arriving at noon") }
             }
             model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
                 "itemId": .init("cli-assistant:route"), "text": .init(text),
