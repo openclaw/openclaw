@@ -453,7 +453,6 @@ async function drainStoredChatOutbox(
     if (saved && saved.current?.() === false) {
       holds.delete(item.id);
     } else if (saved) {
-      delete saved.current;
       reconcilePendingInputPage(host, undefined, undefined, undefined, [item]);
       if (holds.has(item.id)) {
         surfaceChatDeliveryFailure(host, route, outbox.agentId, chatQueueCleanupError(), item);

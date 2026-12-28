@@ -762,6 +762,7 @@ class ChatOutboxGatewayOwner {
     ) {
       return null;
     }
+    delete this.savedInputs.get(id)?.current;
     const located = captured
       ? { scope: captured.entry.scope, item: captured.item, durable: undefined }
       : this.locateResult(host, id);
