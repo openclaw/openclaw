@@ -415,6 +415,30 @@ export async function createTelegramQaTransportAdapter(
       return undefined;
     }
   };
+  const diagnosticPolls = () => {
+    try {
+      return activeApiProxy?.pollingCounts();
+    } catch {
+      return undefined;
+    }
+  };
+  let pollBaseline = diagnosticPolls();
+  const describePolls = () => {
+    const baseline = pollBaseline;
+    const current = diagnosticPolls();
+    if (!baseline || !current) {
+      return "unavailable";
+    }
+    const fields = [];
+    for (const [key, start] of Object.entries(baseline)) {
+      const end = current[key];
+      if (end === undefined || end < start) {
+        return "unavailable";
+      }
+      fields.push(`${key}=${renderTelegramQaDiagnosticCount(end - start)}`);
+    }
+    return fields.join(", ");
+  };
   const activeStateRoot = stateRoot;
   let observerStopped = false;
   let apiProxyClosed = false;
@@ -426,7 +450,7 @@ export async function createTelegramQaTransportAdapter(
     supportedActions: [],
     assertTransportHealthy,
     describeTransportState: () =>
-      describeTelegramQaObserverState(observerState, diagnosticWrites()),
+      `${describeTelegramQaObserverState(observerState, diagnosticWrites())}; proxy getUpdates=[${describePolls()}]`,
     async sendInbound(input) {
       leasedRuntime?.heartbeat.throwIfFailed();
       let observer = participants.findIndex(
@@ -592,6 +616,7 @@ export async function createTelegramQaTransportAdapter(
         primaryAlias = undefined;
         deferredReplies = [];
         observerState = createTelegramQaObserverState(diagnosticWrites()?.length);
+        pollBaseline = diagnosticPolls();
       } finally {
         resetting = false;
       }
