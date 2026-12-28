@@ -2215,6 +2215,7 @@ src/shared/assistant-error-format.ts
 src/shared/async-context.ts
 src/shared/async-store.ts
 src/shared/async-work-scope.ts
+src/shared/automation-channel-recovery.ts
 src/shared/avatar-limits.ts
 src/shared/avatar-policy.ts
 src/shared/dedupe-by-key.ts
