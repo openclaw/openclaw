@@ -479,6 +479,7 @@ async function fixture(
   const withTranscriptWrite = <T>(write: () => Promise<T>) =>
     withSessionManagerWrite(sessionManager, write);
   const onCompacted = vi.fn();
+  const onHistoryOmitted = vi.fn(async () => {});
   const boundary = options.compactBeforeRequest
     ? options.compactBeforeRequest(session)
     : options.boundary === false
@@ -500,6 +501,7 @@ async function fixture(
           assertActive: () => {},
           withTranscriptWrite,
           onCompacted,
+          onHistoryOmitted,
           onFallbackRequested: options.onFallbackRequested,
           summaryHandOff: options.summaryHandOff,
           ...(options.beforeBoundaryCompaction
@@ -580,6 +582,7 @@ async function fixture(
     events,
     onModelRequest,
     onCompacted,
+    onHistoryOmitted,
     submit,
     prepareRequest,
   };
@@ -1269,6 +1272,45 @@ describe("history guard compaction at the request boundary", () => {
     await expect(f.prepareRequest(130_000)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
     expect(requests).toHaveLength(3);
     expect(completedCompactions(f.events)).toHaveLength(1);
+  });
+
+  it("says once that older turns are missing when it replies without them", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const history = await open(scope);
+    const f = await run(history);
+    vi.spyOn(history, "getHistoryGuardPressure").mockReturnValueOnce({
+      shouldCompact: true,
+      historyDropped: true,
+    });
+    replies = ["length", "length"];
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+    expect(f.onHistoryOmitted).toHaveBeenCalledOnce();
+  });
+
+  it("still compacts for the window after a failed summary was handed back while the chat fit", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const f = await fixture({
+      history: await open(scope),
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+      summaryHandOff: { failed: new FailoverError("Overloaded", { reason: "overloaded" }) },
+    });
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(0);
+
+    replies = ["summary"];
+    await expect(f.prepareRequest(130_000)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests).toHaveLength(1);
   });
 
   it("replies when every guard summary fails and tries again after the chat is reopened", async () => {

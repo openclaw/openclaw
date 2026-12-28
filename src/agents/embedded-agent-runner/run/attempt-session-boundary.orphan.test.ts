@@ -364,6 +364,34 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
+  it.each([true, false])(
+    "restores the turns a size-limited reload leaves out when it repairs a turn (guard: %s)",
+    async (historyGuard) => {
+      const history = Array.from({ length: 14 }, (_, turn) => [
+        { role: "user" as const, content: `request ${turn}`, timestamp: turn },
+        makeAssistantMessageFixture({
+          content: [{ type: "text", text: `answer ${turn}` }],
+          timestamp: turn,
+        }),
+      ]).flat();
+      await withPersistedOrphanBoundary(
+        {
+          parent: false,
+          metadata: false,
+          history,
+          orphanProvenance: { kind: "internal_system" },
+        },
+        async ({ input }) => {
+          const boundary = await prepareEmbeddedAttemptSessionBoundary({ ...input, historyGuard });
+          expect(boundary.orphanRepair).toBeDefined();
+          const sent = JSON.stringify(input.activeSession.agent.state.messages);
+          expect(sent.includes('"request 0"')).toBe(historyGuard);
+          expect(sent).toContain('"request 13"');
+        },
+      );
+    },
+  );
+
   it.each([
     { parent: false, metadata: false, prompt: "orphan wake" },
     { parent: true, metadata: true, prompt: "new consult" },

@@ -50,6 +50,7 @@ import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcr
 import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
+import { reportOmittedHistory } from "./omitted-history-notice.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
 import {
   estimateLlmBoundaryTokenPressure,
@@ -593,7 +594,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 shortenedHistory:
                   forkHistoryBounded ||
                   preparedStreamRuntime.history.windowedHistory === true ||
-                  (activeContextEngine !== undefined && activeContextEngine.info.id !== "legacy"),
+                  preparedStreamRuntime.history.historyShortened === true,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
@@ -640,6 +641,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                onHistoryOmitted: () => reportOmittedHistory(attempt),
                 ...(attempt.summaryFallback
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {

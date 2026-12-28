@@ -203,9 +203,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         input.preparedStreamRuntime.history.windowedHistory = true;
       }
       if (kind === "engine") {
-        input.activeContextEngine = createContextEngine({
-          info: { id: "recent", name: "Recent history" },
-        });
+        input.preparedStreamRuntime.history.historyShortened = true;
       }
       using bounded = vi.spyOn(forkContext, "boundForkWorkingContext");
       if (kind === "forked") {

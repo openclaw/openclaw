@@ -146,6 +146,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
+  onHistoryOmitted?: () => Promise<void>;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
   beforeBoundaryCompaction?: () => Promise<string>;
@@ -178,7 +179,9 @@ export function createRequestBoundaryCompaction(params: {
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
   let guardSummaryFailed = failed;
-  let overWindowSummaryFailed = failed;
+  let overWindowSummaryFailed = false;
+  let liveHistoryDropped = false;
+  let omissionReported = false;
   const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
@@ -211,6 +214,7 @@ export function createRequestBoundaryCompaction(params: {
     const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
       resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
     );
+    liveHistoryDropped ||= historyGuard.historyDropped;
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
       params.assertActive();
@@ -648,7 +652,7 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = (compactionError?: Error) => {
+    const continueWithoutCompaction = async (compactionError?: Error) => {
       if (overWindow) {
         throw (
           compactionError ??
@@ -659,12 +663,17 @@ export function createRequestBoundaryCompaction(params: {
           )
         );
       }
-      return undefined;
+      if (liveHistoryDropped && !omissionReported) {
+        omissionReported = true;
+        await params.onHistoryOmitted?.();
+        assertActive();
+      }
     };
     const boundarySafe = params.isToolBoundarySafe?.() === true;
     const priorFailure = handedOffFailure;
     handedOffFailure = undefined;
     if (priorFailure) {
+      overWindowSummaryFailed = overWindow;
       return continueWithoutCompaction(priorFailure);
     }
     const requiredSummaryFailed = overWindow ? overWindowSummaryFailed : guardSummaryFailed;
@@ -681,7 +690,7 @@ export function createRequestBoundaryCompaction(params: {
     }
     const liveHistoryIncomplete =
       params.projectedHistory ||
-      historyGuard.historyDropped ||
+      liveHistoryDropped ||
       (historyGuard.shouldCompact && params.shortenedHistory);
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.

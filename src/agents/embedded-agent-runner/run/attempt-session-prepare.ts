@@ -142,12 +142,13 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionAgentId: input.sessionAgentId,
   };
 
+  const historyGuard =
+    compactionEnabled &&
+    !input.activeContextEngineInfo?.ownsCompaction &&
+    attempt.trigger !== "memory";
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
-    initialHistoryGuard:
-      compactionEnabled &&
-      !input.activeContextEngineInfo?.ownsCompaction &&
-      attempt.trigger !== "memory",
+    initialHistoryGuard: historyGuard,
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,
@@ -219,6 +220,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   return {
     activeSession,
     compactionEnabled,
+    historyGuard,
     allCustomTools,
     ...clientToolRuntime,
     hasDeliveredSourceReply: () => didDeliverSourceReplyViaMessageTool,
@@ -391,7 +393,8 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   }
   if (orphanRepair) {
     const repairedMessages = sanitizeCompactionReplayMessages(
-      (await sessionManager[sessionManagerReadInitialContext]()).messages,
+      (await sessionManager[sessionManagerReadInitialContext]({ historyGuard: input.historyGuard }))
+        .messages,
       { preserveSignedThinking: input.preserveSignedThinkingBeforeCompaction },
     );
     activeSession.agent.state.messages = orphanRepair.removeLeaf
