@@ -868,7 +868,6 @@ export function readSessionUsageSourceRowsInDatabase(
     for (const source of sources) {
       if (source.pendingPricing) {
         params.pendingPricing?.add(source.rollup_key);
-        continue;
       }
       const applied = source.appliedAt ?? undefined;
       const facts =

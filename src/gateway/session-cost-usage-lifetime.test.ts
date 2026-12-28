@@ -641,6 +641,10 @@ it.each(["unreadable", "memory", "filtered", "detail"] as const)(
       }
       const refreshAgent = aggregation.refreshCostUsageCacheForAgent;
       await refreshAgent({ config, agentId: held.agentId });
+      if (failure === "filtered" || failure === "detail") {
+        await writeUsage(held, state.workspaceDir, 40, timestamp + 1, 0.4);
+        await writeUsage(held, state.workspaceDir, 20, timestamp + 2, 0);
+      }
       const refresh = vi
         .spyOn(aggregation, "refreshCostUsageCacheForAgent")
         .mockImplementationOnce(async (params) => {
@@ -674,6 +678,9 @@ it.each(["unreadable", "memory", "filtered", "detail"] as const)(
           expect(
             result.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
           ).toMatchObject({ totalCost: 4, totalTokens: 200 });
+          expect
+            .soft(result.sessions.find((row) => row.sessionId === held.sessionId)?.usage)
+            .toMatchObject({ totalTokens: 160, totalCost: 1.4, missingCostEntries: 1 });
         }
         expect(refresh).toHaveBeenCalledTimes(1);
         return;

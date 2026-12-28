@@ -81,6 +81,7 @@ type UsageCostRefreshState = {
   pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
+  requestedSessionFiles: Set<string>;
   readingSessionFiles: Map<string, Deferred>;
   runningSessionFiles: Set<string> | "all";
   agentBusy: boolean;
@@ -182,6 +183,7 @@ async function flushPendingUsageCostRefresh(
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
   outstanding?: Set<string>,
+  publishing?: Set<string>,
 ): Promise<boolean> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
@@ -234,12 +236,16 @@ async function flushPendingUsageCostRefresh(
       undefined;
     if (!completed && outstanding && sessionFiles) {
       outstanding.clear();
-      for (const file of sessionFiles) {
-        if (
-          parseSqliteSessionFileMarker(file) &&
-          watching.some((state) => state.readingSessionFiles.has(file))
-        ) {
-          outstanding.add(file);
+      for (const state of watching) {
+        for (const file of sessionFiles) {
+          if (!state.readingSessionFiles.has(file)) {
+            continue;
+          }
+          if (state.requestedSessionFiles.has(file)) {
+            outstanding.add(file);
+          } else {
+            publishing?.add(file);
+          }
         }
       }
     }
@@ -506,6 +512,7 @@ async function readUsageProjection(
     return result;
   }
   const refused = sessionFiles.some((file) => !admitted.has(file));
+  const waiting = sessionFiles.filter((file) => admitted.has(file));
   let failed = false;
   let completed = false;
   try {
@@ -530,7 +537,7 @@ async function readUsageProjection(
       admitted.delete(file);
     }
   }
-  if (completed && sessionFiles.some((file) => !losses.missing.has(file))) {
+  if (!failed && waiting.some((file) => !admitted.has(file) && !losses.missing.has(file))) {
     return runUsageCostWorker(prepared, operation);
   }
   const degraded = failed || sessionFiles.some((file) => losses.missing.has(file));
@@ -555,10 +562,15 @@ function finishUsageProjection(
   { losses: { missing }, admitted, requestRefresh }: UsageProjectionRefresh,
 ) {
   if (missing.size || admitted.size) {
+    for (const file of missing) {
+      admitted.delete(file);
+    }
     result.staleSessionFiles = result.staleSessionFiles.filter(
       (file) => !missing.has(file) && !admitted.has(file),
     );
-    result.invalidRows = result.invalidRows.filter((row) => !missing.has(row.key));
+    result.invalidRows = result.invalidRows.filter(
+      (row) => !missing.has(row.key) && !admitted.has(row.key),
+    );
   }
   const { cacheStatus, staleSessionFiles, invalidRows } = result;
   const needsRefresh =
@@ -577,11 +589,7 @@ function finishUsageProjection(
   }
   if (admitted.size || missing.size || needsRefresh) {
     cacheStatus.pendingFiles = admitted.size;
-    const refreshing =
-      missing.size && result.kind === "sessions"
-        ? [...admitted].some((file) => parseSqliteSessionFileMarker(file))
-        : admitted.size > 0;
-    cacheStatus.status = refreshing ? "refreshing" : "partial";
+    cacheStatus.status = admitted.size > 0 ? "refreshing" : "partial";
   }
 }
 
@@ -634,12 +642,14 @@ export async function loadCapturedSessionCostSummariesFromCache(
     admitted: new Set<string>(),
     requestRefresh: params.requestRefresh,
   };
+  const publishing = new Set<string>();
   await flushPendingUsageCostRefresh(
     prepared,
     refresh.losses.record,
     params.sessions.map((session) => session.sessionFile),
     params.maxPublicationWaitMs,
     refresh.admitted,
+    publishing,
   );
   const pricingFingerprint = await resolveUsageCostPricingFingerprint(
     prepared.config,
@@ -663,6 +673,9 @@ export async function loadCapturedSessionCostSummariesFromCache(
   );
   if (result.kind !== "sessions") {
     throw new Error("Usage worker returned an invalid session summary");
+  }
+  if (publishing.size) {
+    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !publishing.has(file));
   }
   finishUsageProjection(prepared, result, refresh);
   if (
@@ -816,7 +829,7 @@ export async function loadUsageOverviewSqlFromCache(params: {
       {
         ...prepared.location,
         config: params.config,
-        sessionFiles: result.staleSessionFiles,
+        sessionFiles: result.staleSessionFiles.filter((file) => !admitted.has(file)),
       },
       admitted,
     );
@@ -916,6 +929,7 @@ function enqueueUsageCostCacheRefresh(
     pendingRebuildRows: new Map(),
     storePath: params.storePath,
     dirtySessionFiles: new Set(),
+    requestedSessionFiles: new Set(),
     readingSessionFiles: new Map(),
     lossReaders: new Set(),
     runningSessionFiles: new Set(),
@@ -938,6 +952,7 @@ function mergeUsageCostRefreshRequest(
   state.storePath = params.storePath;
   for (const row of params.rebuildRows ?? []) {
     state.pendingRebuildRows.set(row.key, row);
+    state.requestedSessionFiles.add(row.key);
     state.pendingSessionFiles.set(row.key, null);
   }
   if (!params.sessionFiles) {
@@ -954,6 +969,8 @@ function mergeUsageCostRefreshRequest(
         (state.runningSessionFiles !== "all" && state.runningSessionFiles.has(sessionFile)));
     if (params.coalesce) {
       state.dirtySessionFiles.add(sessionFile);
+    } else {
+      state.requestedSessionFiles.add(sessionFile);
     }
     state.pendingSessionFiles.set(
       sessionFile,
@@ -1227,8 +1244,16 @@ async function runQueuedUsageCostRefresh(
               state.pendingRebuildRows.delete(row.key);
             }
           }
+          if (fullRefreshRequested) {
+            for (const file of state.requestedSessionFiles) {
+              if (!state.pendingSessionFiles.has(file) && !state.readingSessionFiles.has(file)) {
+                state.requestedSessionFiles.delete(file);
+              }
+            }
+          }
           for (const file of sessionFiles) {
             if (!state.pendingSessionFiles.has(file)) {
+              state.requestedSessionFiles.delete(file);
               state.dirtySessionFiles.delete(file);
               state.readingSessionFiles.get(file)?.resolve();
               state.readingSessionFiles.delete(file);
@@ -1272,6 +1297,7 @@ async function runQueuedUsageCostRefresh(
             );
             state.pendingSessionFiles.delete(file);
             state.pendingRebuildRows.delete(file);
+            state.requestedSessionFiles.delete(file);
             state.dirtySessionFiles.delete(file);
             state.readingSessionFiles.get(file)?.resolve();
             state.readingSessionFiles.delete(file);

@@ -292,7 +292,9 @@ export async function projectSessionCostSummaries(
   params: UsageCostRollupRowSource & {
     sessions: ReadonlyArray<{ sessionId?: string; sessionFile: string }>;
     files: ReadonlyArray<UsageCostTranscriptFile | undefined>;
-    applied?: Array<{ rollup: SessionUsageRollupData; computedAt: number } | undefined>;
+    applied?: Array<
+      { rollup: SessionUsageRollupData; computedAt: number; staleSince?: number } | undefined
+    >;
     sqliteMutationTimes?: ReadonlyMap<string, number>;
     pricingFingerprint: string;
     startMs?: number;
@@ -346,6 +348,9 @@ export async function projectSessionCostSummaries(
         civilDays: params.dayBucket?.civilDays,
       }),
       computedAt: entry.computedAt,
+      ...(entry.staleSince !== undefined
+        ? { staleSince: entry.staleSince, refreshing: false }
+        : {}),
     };
     appliedAt = Math.max(appliedAt, entry.computedAt);
     cachedFiles++;

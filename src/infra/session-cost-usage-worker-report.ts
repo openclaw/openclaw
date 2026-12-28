@@ -285,7 +285,10 @@ export async function projectUsageCostSessionsInWorker(params: {
     pricingFingerprint: operation.pricingFingerprint,
   };
   const pendingPricing = operation.useAppliedUsage ? new Set<string>() : undefined;
-  const applied = new Map<string, { rollup: SessionUsageRollupData; computedAt: number }>();
+  const applied = new Map<
+    string,
+    { rollup: SessionUsageRollupData; computedAt: number; staleSince?: number }
+  >();
   const project = async (
     rows: SessionCostUsageRollupRow[],
     entries: Map<string, ReturnType<typeof prepareUsageCostReportEntry>>,
@@ -484,6 +487,7 @@ export async function projectUsageCostSessionsInWorker(params: {
                 applied.set(key, {
                   rollup: sessionUsageRollupFromRows(sourceEntry.rows),
                   computedAt: Math.max(sourceEntry.appliedAt, sourceEntry.facts?.scannedAt ?? 0),
+                  staleSince: pendingPricing?.has(key) ? sourceEntry.appliedAt : undefined,
                 });
                 continue;
               }

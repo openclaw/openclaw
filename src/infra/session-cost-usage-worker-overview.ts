@@ -790,7 +790,7 @@ export async function projectUsageCostQuartersInWorker(params: {
           const computedAt = Math.max(appliedAt ?? 0, facts?.scannedAt ?? 0);
           let fresh: boolean;
           if (appliedAt !== undefined) {
-            fresh = !facts || facts.includesTimedUsage === true;
+            fresh = (!facts || facts.includesTimedUsage === true) && !pendingPricing?.has(key);
           } else if (!facts || (mutation !== undefined && !checkedState)) {
             incomplete = true;
             counts.pending += 1;

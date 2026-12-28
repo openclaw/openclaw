@@ -28,7 +28,10 @@ import {
   refreshCostUsageCacheForAgent as refreshAgent,
   USAGE_COST_REFRESH_BATCH_SIZE,
 } from "./session-cost-usage-aggregation.js";
-import { requestCostUsageCacheRefresh as requestRefresh } from "./session-cost-usage-cache-runtime.js";
+import {
+  loadUsageOverviewSqlFromCache,
+  requestCostUsageCacheRefresh as requestRefresh,
+} from "./session-cost-usage-cache-runtime.js";
 import { acquireUsageLock } from "./session-cost-usage-cache.fixtures.test-support.js";
 import { createUsageOverviewBatchBuilder } from "./session-cost-usage-overview-batch.js";
 import { createEmptyCostUsageTotals } from "./session-cost-usage-totals.js";
@@ -479,18 +482,22 @@ test.for(["new", "joined"] as const)(
       ["sqlite", agentId, String(index), path.join(storePath, "sessions.json")].join(":"),
     );
     const last = hold("refreshed");
+    let committed = false;
     refresh
       .mockImplementationOnce(async ({ onUnreadableTranscripts }) => {
         onUnreadableTranscripts?.([files[0]!]);
+        committed = true;
         return "refreshed";
       })
       .mockReturnValueOnce(last.promise);
-    using worker = vi.spyOn(workerRuntime, "runUsageCostWorker").mockResolvedValue({
+    using worker = vi.spyOn(workerRuntime, "runUsageCostWorker").mockImplementation(async () => ({
       kind: "sessions",
-      summaries: files.map(() => ({
+      summaries: files.map((_, index) => ({
         ...createEmptyCostUsageTotals(),
-        staleSince: 1,
-        refreshing: false,
+        totalCost: committed && index > 0 && index < files.length - 1 ? 2 : 1,
+        ...(!committed || index === 0 || index === files.length - 1
+          ? { staleSince: 1, refreshing: false }
+          : {}),
       })),
       cacheStatus: {
         status: "stale",
@@ -498,9 +505,9 @@ test.for(["new", "joined"] as const)(
         pendingFiles: files.length,
         staleFiles: files.length,
       },
-      staleSessionFiles: files,
+      staleSessionFiles: committed ? [files[0]!, files.at(-1)!] : files,
       invalidRows: [],
-    });
+    }));
     if (mode === "joined") {
       request({ sessionFiles: files });
     }
@@ -521,6 +528,134 @@ test.for(["new", "joined"] as const)(
     expect(result.summaries.filter((summary) => summary?.refreshing)).toEqual([
       result.summaries.at(-1),
     ]);
+    expect(result.summaries[1]).toMatchObject({ totalCost: 2 });
+    expect(worker).toHaveBeenCalledTimes(mode === "joined" ? 1 : 2);
+  },
+);
+
+test("reads settled SQL Overview batches without requeueing the running batch", async ({
+  usage: { agentId, storePath, refresh, scope, hold },
+}) => {
+  const files = Array.from({ length: USAGE_COST_REFRESH_BATCH_SIZE + 1 }, (_, index) =>
+    ["sqlite", agentId, String(index), path.join(storePath, "sessions.json")].join(":"),
+  );
+  const last = hold("refreshed");
+  let pending = files;
+  refresh
+    .mockResolvedValue("refreshed")
+    .mockImplementationOnce(async () => {
+      pending = files.slice(-1);
+      return "refreshed";
+    })
+    .mockReturnValueOnce(last.promise);
+  using worker = vi.spyOn(workerRuntime, "runUsageCostWorker").mockImplementation(async () => ({
+    kind: "overview-sql",
+    dates: [],
+    staleSessionFiles: pending,
+    report: {
+      population: files.length,
+      instances: files.length,
+      pending: pending.length,
+      refreshedAt: 1,
+      counted: files.length,
+      longestDurationMs: 0,
+      durationMs: 0,
+      durationCount: 0,
+      tableTotals: { tokens: files.length, cost: files.length - pending.length, errors: 0 },
+      channels: [],
+      creators: [],
+      creatorOptions: [],
+      creatorDays: [],
+      creatorActivity: [],
+      filters: { provider: [], model: [], tool: [] },
+      page: [],
+      entries: {},
+      rangeKeys: [],
+      refresh: [],
+      pricingFiles: pending,
+      refreshFiles: pending,
+    },
+  }));
+  const reading = scope.track(() =>
+    loadUsageOverviewSqlFromCache({
+      agentId,
+      config,
+      startMs: 0,
+      endMs: Date.now(),
+      grouping: "instance",
+      page: { size: 50, sort: "recent", ascending: false, selected: [] },
+      publicationDeadline: performance.now() + 1000,
+    }),
+  );
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), { interval: 1 });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await reading).toMatchObject({
+    queued: 1,
+    report: { pricingFiles: files.slice(-1), tableTotals: { cost: USAGE_COST_REFRESH_BATCH_SIZE } },
+  });
+  expect(worker).toHaveBeenCalledTimes(2);
+  last.resolve("refreshed");
+  await tick(1, 2);
+});
+
+test.for(["new", "joined", "coalesced then requested"] as const)(
+  "reports admitted JSONL work after a %s detail read loses SQLite",
+  async (
+    mode,
+    {
+      usage: {
+        agentId,
+        storePath,
+        files: [archive],
+        refresh,
+        scope,
+        hold,
+        request,
+      },
+    },
+  ) => {
+    const lost = `sqlite:${agentId}:lost:${path.join(storePath, "sessions.json")}`;
+    const loss = hold("refreshed");
+    const pending = hold("refreshed");
+    refresh.mockImplementation(async (params) => {
+      if (params.sessionFiles?.includes(lost)) {
+        await loss.promise;
+        params.onUnreadableTranscripts?.([lost]);
+        return "refreshed";
+      }
+      return pending.promise;
+    });
+    using worker = vi.spyOn(workerRuntime, "runUsageCostWorker").mockResolvedValue({
+      kind: "sessions",
+      summaries: [null, { ...createEmptyCostUsageTotals(), staleSince: 1, refreshing: false }],
+      cacheStatus: { status: "partial", cachedFiles: 1, pendingFiles: 2, staleFiles: 2 },
+      staleSessionFiles: [lost, archive],
+      invalidRows: [],
+    });
+    if (mode !== "new") {
+      request({ sessionFiles: [lost] });
+      await tick(0, 1);
+      if (mode === "coalesced then requested") {
+        request({ sessionFiles: [archive], coalesce: true });
+      }
+      request({ sessionFiles: [archive] });
+    }
+    const reading = scope.track(() =>
+      loadSessions({
+        agentId,
+        config,
+        sessions: [{ sessionFile: lost }, { sessionFile: archive }],
+        maxPublicationWaitMs: 1000,
+      }),
+    );
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    loss.resolve("refreshed");
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), { interval: 1 });
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await reading;
+    expect(result.cacheStatus).toMatchObject({ status: "refreshing", pendingFiles: 1 });
+    expect(result.summaries[1]).toMatchObject({ staleSince: 1, refreshing: true });
     expect(worker).toHaveBeenCalledOnce();
   },
 );
