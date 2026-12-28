@@ -152,8 +152,8 @@ it("retires a capture shared by separately evaluated loaders after its last borr
         PluginInventoryRetiredError,
       );
       expect(second.nativeAdmissionStateFor(invocation)).toBe(admitted);
-      const closing = createDeferredCore<void>();
-      const finish = createDeferredCore<void>();
+      const closing = createDeferredCore();
+      const finish = createDeferredCore();
       admitted.inspectionNativeEsm = {
         workspaces: new Set(),
         sources: new Map(),
