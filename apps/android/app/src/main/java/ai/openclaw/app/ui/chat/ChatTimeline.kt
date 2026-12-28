@@ -14,10 +14,8 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 internal data class ChatTimelineTool(
   val key: String,
   val activity: ChatToolActivity,
-  val showCompletedOutcome: Boolean = false,
 ) {
   val identity: Pair<String, String?> get() = key to activity.toolCallId
-  val completedOutcome: WorkedToolOutcome? get() = if (showCompletedOutcome) workedToolOutcome(activity) else null
 }
 
 internal sealed class ChatTimelineItem {
@@ -174,17 +172,6 @@ internal fun prepareChatHistory(
   )
 }
 
-private fun ChatTimelineItem.ToolActivity.withCompletedOutcomes(): ChatTimelineItem.ToolActivity {
-  var marked: MutableList<ChatTimelineTool>? = null
-  tools.forEachIndexed { index, entry ->
-    if (workedToolOutcome(entry.activity) == WorkedToolOutcome.Unknown) {
-      if (marked == null) marked = tools.toMutableList()
-      checkNotNull(marked)[index] = entry.copy(showCompletedOutcome = true)
-    }
-  }
-  return marked?.let { copy(tools = it) } ?: this
-}
-
 internal fun PreparedChatHistory.buildTimeline(
   pendingRunCount: Int,
   pendingToolCalls: List<ChatPendingToolCall>,
@@ -217,20 +204,11 @@ internal fun PreparedChatHistory.buildTimeline(
           val live =
             (span.inLatestTurn && latestTurnLive) || (span.inLatestRunChain && pendingRunCount > 0) ||
               activeRunId?.let { (span.runLastTurnIndexes[it] ?: -1) >= span.turnIndex } == true
-          val showUnknown = !live && WorkedToolOutcome.Unknown in span.outcomes
           if (live || span.workRowIndexes.all { rows[it] is ChatTimelineItem.ToolActivity }) {
-            for (index in rowIndex downTo span.start) {
-              val row = rows[index]
-              add(if (showUnknown && index in span.workRowIndexes && row is ChatTimelineItem.ToolActivity) row.withCompletedOutcomes() else row)
-            }
+            for (index in rowIndex downTo span.start) add(rows[index])
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
-            if (span.key in expandedWorkKeys) {
-              span.workRowIndexes.asReversed().forEach {
-                val row = rows[it]
-                add(if (showUnknown && row is ChatTimelineItem.ToolActivity) row.withCompletedOutcomes() else row)
-              }
-            }
+            if (span.key in expandedWorkKeys) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
             add(ChatTimelineItem.WorkedSummary(span.key, span.durationMs, span.key in expandedWorkKeys, span.outcomes))
           }
           rowIndex = span.start - 1

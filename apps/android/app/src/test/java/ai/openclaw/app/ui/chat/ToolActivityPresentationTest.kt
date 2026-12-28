@@ -107,6 +107,13 @@ class ToolActivityPresentationTest {
     val semanticLookup = wrapper.copy(activity = checkNotNull(completed.activity).copy(name = "ToolSearch", title = "Find tools"), activityPrepared = true)
     assertEquals("Ran commands", summary(listOf(semanticCommand, semanticLookup)))
     assertEquals("Find tools", summary(listOf(semanticLookup)))
+    val terminalActivity = json.decodeFromString(ChatAgentActivity.serializer(), """{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}""")
+    val terminal = tool("terminal", json.parseToJsonElement("""{"action":"read","sessionId":"example-terminal"}""") as JsonObject, result = "Retained terminal buffer.").copy(activity = terminalActivity, activityPrepared = true)
+    assertEquals("Terminal", summary(listOf(terminal)))
+    assertEquals(CompletedToolKind.Command, completedToolKind(terminal.name))
+    assertEquals("Retained terminal buffer.", completedToolResultPresentation(terminal).output)
+    assertEquals("Ran commands", summary(listOf(terminal.copy(activity = terminalActivity.copy(commandBearing = true)))))
+
     val process = tool("process", result = "Process output retained.")
     assertEquals("", summary(listOf(process)))
     assertEquals("Commands", summary(listOf(cached, process)))

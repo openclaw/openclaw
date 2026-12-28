@@ -44,6 +44,7 @@ private fun summaryToolKind(
     return CompletedToolKind.Command
   }
   return when (normalized) {
+    "terminal" -> CompletedToolKind.Other
     "web_search" -> CompletedToolKind.Search
     "update_plan" -> CompletedToolKind.Progress
     else -> completedToolKind(normalized)
@@ -184,9 +185,6 @@ internal fun completedToolGroupSummary(
         }
       (titles ?: linkedSetOf<String>().also { titles = it }).add(named)
     }
-    if (entry.completedOutcome == WorkedToolOutcome.Unknown) {
-      (titles ?: linkedSetOf<String>().also { titles = it }).add(nativeString("Outcome unknown"))
-    }
   }
 
   for (entry in tools) {
@@ -196,7 +194,7 @@ internal fun completedToolGroupSummary(
     val kind = summaryToolKind(tool, name)
     val visible =
       when (kind) {
-        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && (!(it.status == null && it.unpairedCall) || (entry.completedOutcome == WorkedToolOutcome.Unknown && hasProgressContent(tool))) } ?: tool.isError
+        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.isError
         CompletedToolKind.Other -> tool.activity != null || tool.isError
         else -> true
       }
@@ -315,10 +313,7 @@ internal data class CompletedToolResultPresentation(
 internal val ChatToolActivity.hasFailedOutcome: Boolean
   get() = if (activity != null || activityPrepared) activity?.status == "failed" else isError
 
-internal fun completedToolResultPresentation(
-  tool: ChatToolActivity,
-  completedOutcome: WorkedToolOutcome? = null,
-): CompletedToolResultPresentation {
+internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedToolResultPresentation {
   val result = tool.result?.takeIf { it.isNotBlank() }
   val isError = tool.hasFailedOutcome
   return CompletedToolResultPresentation(
@@ -336,7 +331,6 @@ internal fun completedToolResultPresentation(
         tool.activity?.status == "skipped" -> nativeString("Skipped")
         tool.activity?.status == "blocked" -> nativeString("Blocked")
         isError -> nativeString("Failed")
-        completedOutcome == WorkedToolOutcome.Unknown -> nativeString("Outcome unknown")
         else -> null
       },
   )

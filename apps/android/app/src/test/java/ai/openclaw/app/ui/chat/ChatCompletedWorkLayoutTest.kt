@@ -537,7 +537,7 @@ class ChatCompletedWorkLayoutTest {
       liveGroup.performClick()
       capture("live-$argument-primitive")
       assertions.checkSucceeds { composeRule.onNodeWithText(value).assertDoesNotExist() }
-      assertions.checkSucceeds { composeRule.onNodeWithText("Exec").assertIsDisplayed() }
+      assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Running a script")).assertIsDisplayed() }
       composeRule.runOnIdle {
         controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"$rawName","toolCallId":"$id","isError":true}}""")
       }
@@ -569,8 +569,8 @@ class ChatCompletedWorkLayoutTest {
       }
       capture("live-$argument-result-preview")
       assertions.checkSucceeds { composeRule.onNodeWithText(value).assertDoesNotExist() }
-      assertions.checkSucceeds { composeRule.onNodeWithText("Exec").assertIsDisplayed() }
-      val outputRow = composeRule.onNode((hasText(value) or hasText("Exec")) and hasClickAction())
+      assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Script execution")).assertIsDisplayed() }
+      val outputRow = composeRule.onNode((hasText(value) or hasText(nativeString("Script execution"))) and hasClickAction())
       outputRow.performClick()
       composeRule.onNodeWithText("Live failure output retained.").assertIsDisplayed()
       capture("live-$argument-result-output")
@@ -769,6 +769,57 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
     capture("tool-only-command-output")
+    for ((id, payload, label) in listOf(
+      Triple("terminal-read", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"terminal-read","name":"terminal","arguments":{"action":"read","sessionId":"example-terminal"}}],"timestamp":1783555002000,"__openclaw":{"id":"terminal-read-start"}},{"role":"toolResult","toolCallId":"terminal-read","toolName":"terminal","content":"Retained terminal buffer.","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"terminal-read-result"}}],"activity":[{"messageId":"terminal-read-start","items":[{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}]},{"messageId":"terminal-read-result","items":[{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}]}]}""", "Terminal"),
+      Triple("titled-script", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"titled-script","name":"exec","arguments":{"title":"Inspect saved report","input":"console.log(\"report-ready\")"}}],"timestamp":1783555002000,"__openclaw":{"id":"titled-script-start"}},{"role":"toolResult","toolCallId":"titled-script","toolName":"exec","content":"report-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"titled-script-result"}}],"activity":[{"messageId":"titled-script-start","items":[{"itemId":"tool:titled-script","toolCallId":"titled-script","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]},{"messageId":"titled-script-result","items":[{"itemId":"tool:titled-script","toolCallId":"titled-script","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]}]}""", "Inspect saved report"),
+      Triple("actual-command", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"actual-command","name":"exec","arguments":{"title":"Inspect saved report","command":"printf command-ready"}}],"timestamp":1783555002000,"__openclaw":{"id":"actual-command-start"}},{"role":"toolResult","toolCallId":"actual-command","toolName":"exec","content":"command-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"actual-command-result"}}],"activity":[{"messageId":"actual-command-start","items":[{"itemId":"tool:actual-command","toolCallId":"actual-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]},{"messageId":"actual-command-result","items":[{"itemId":"tool:actual-command","toolCallId":"actual-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]}]}""", "printf command-ready"),
+    )) {
+      val record = Json.parseToJsonElement(payload).jsonObject
+      showToolResults(record.getValue("messages").jsonArray.map { it.jsonObject }, record.getValue("activity").jsonArray)
+      val details = toolGroup()
+      if (details.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Expanded")) details.performClick()
+      details.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
+      capture("detail-$id-collapsed")
+      assertions.checkSucceeds { details.assert(hasText(if (id == "terminal-read") "Terminal" else "Ran commands")) }
+      details.performClick()
+      capture("detail-$id-expanded")
+      assertions.checkSucceeds { composeRule.onNode(hasText(label) and hasClickAction() and hasText(nativeString("Tool activity")).not()).assertIsDisplayed() }
+      if (id != "actual-command") assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("\$"), useUnmergedTree = true).assertDoesNotExist() }
+      val row = composeRule.onNode((hasText(label) or hasText("Exec")) and hasClickAction() and hasText(nativeString("Tool activity")).not())
+      row.performClick()
+      val output =
+        if (id == "terminal-read") {
+          "Retained terminal buffer."
+        } else if (id == "titled-script") {
+          "report-ready"
+        } else {
+          "command-ready"
+        }
+      composeRule.onNodeWithText(output).assertIsDisplayed()
+      capture("detail-$id-output")
+      if (id != "actual-command") assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("\$"), useUnmergedTree = true).assertDoesNotExist() }
+      if (id == "titled-script") {
+        val restored = reloadCachedHistory()
+        assertions.checkSucceeds {
+          assertEquals(
+            "Inspect saved report",
+            restored
+              .first()
+              .arguments
+              ?.get("title")
+              ?.jsonPrimitive
+              ?.content,
+          )
+        }
+        val cachedDetails = toolGroup()
+        if (cachedDetails.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Collapsed")) cachedDetails.performClick()
+        assertions.checkSucceeds { composeRule.onNode(hasText(label) and hasClickAction() and hasText(nativeString("Tool activity")).not()).assertIsDisplayed() }
+        val cachedRow = composeRule.onNode((hasText(label) or hasText("Exec")) and hasClickAction() and hasText(nativeString("Tool activity")).not())
+        if (cachedRow.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Collapsed")) cachedRow.performClick()
+        composeRule.onNodeWithText(output).assertIsDisplayed()
+        capture("detail-title-offline-output")
+      }
+    }
   }
 
   @Test
@@ -812,40 +863,15 @@ class ChatCompletedWorkLayoutTest {
     val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"unresolved-command","name":"exec","arguments":{"command":"printf outcome-check"}}],"timestamp":1783555002000,"__openclaw":{"id":"unresolved-command-start","runId":"outcome-run"}}""").jsonObject
     val answer = Json.parseToJsonElement("""{"role":"assistant","content":"The check is complete.","phase":"final_answer","timestamp":1783555004000,"__openclaw":{"id":"unresolved-command-answer","runId":"outcome-run"}}""").jsonObject
     val unpaired = Json.parseToJsonElement("""[{"messageId":"unresolved-command-start","items":[{"itemId":"tool:unresolved-command","toolCallId":"unresolved-command","name":"exec","kind":"tool","phase":"end","title":"Exec","meta":"print text, `printf outcome-check`","commandBearing":true,"unpairedCall":true}]}]""").jsonArray
-    showToolResults(listOf(call), unpaired)
-    toolGroup().assert(hasText("Commands"))
-    composeRule.onNodeWithText(nativeString("Outcome unknown"), substring = true).assertDoesNotExist()
     showToolResults(listOf(call, answer), unpaired)
-    composeRule.runOnIdle {
-      val fact =
-        model.chatMessages.value
-          .first()
-          .activity!!
-          .single()
-      assertTrue(fact.unpairedCall)
-      assertEquals(null, fact.status)
-      assertEquals(null, fact.summary)
-      assertEquals(0, model.pendingRunCount.value)
-      assertTrue(model.chatPendingToolCalls.value.isEmpty())
-      assertEquals(null, model.chatStreamingAssistant.value)
-      val prepared = prepareChatHistory(model.chatMessages.value, SESSION, "main")
-      assertEquals(1, prepared.workSpans.sumOf { it.outcomes[WorkedToolOutcome.Unknown] ?: 0 })
-    }
     val direct = toolGroup().assertIsDisplayed()
-    composeRule.onNode(hasText(nativeString("Worked"), substring = true) and hasClickAction()).assertDoesNotExist()
-    capture("completed-unpaired-collapsed")
-    assertions.checkSucceeds { direct.assert(hasText(nativeString("Outcome unknown"), substring = true)) }
+    capture("unpaired-neutral-collapsed")
+    assertions.checkSucceeds { direct.assert(hasText("Commands")) }
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Outcome unknown"), substring = true).assertDoesNotExist() }
     direct.performClick()
-    val missingResult = composeRule.onNode(hasText("printf outcome-check") and hasClickAction())
-    assertions.checkSucceeds { missingResult.assert(hasText(nativeString("Outcome unknown"))) }
-    missingResult.performClick()
-    capture("completed-unpaired-open")
-    showToolResults(listOf(call, answer, Json.parseToJsonElement("""{"role":"toolResult","toolCallId":"unresolved-command","toolName":"exec","content":"Late result retained.","isError":false,"timestamp":1783555004500,"__openclaw":{"id":"unresolved-command-result","runId":"outcome-run"}}""").jsonObject), Json.parseToJsonElement("""[{"messageId":"unresolved-command-start","items":[{"itemId":"tool:unresolved-command","toolCallId":"unresolved-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"print text, `printf outcome-check`","commandBearing":true}]},{"messageId":"unresolved-command-result","items":[{"itemId":"tool:unresolved-command","toolCallId":"unresolved-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"print text, `printf outcome-check`","commandBearing":true}]}]""").jsonArray)
-    composeRule.onNodeWithText(nativeString("Outcome unknown"), substring = true).assertDoesNotExist()
-    direct.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    missingResult.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
-    composeRule.onNodeWithText("Late result retained.").assertIsDisplayed()
-    capture("late-unpaired-result-output")
+    composeRule.onNode(hasText("printf outcome-check") and hasClickAction()).performClick()
+    capture("unpaired-neutral-output")
+    assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("Outcome unknown"), substring = true).assertDoesNotExist() }
   }
 
   @Test
@@ -1401,8 +1427,8 @@ class ChatCompletedWorkLayoutTest {
       group.performClick()
       capture("strict-$key-offline-preview")
       assertions.checkSucceeds { composeRule.onNode(hasText(value) and hasClickAction()).assertDoesNotExist() }
-      assertions.checkSucceeds { composeRule.onNode(hasText("Exec") and hasClickAction()).assertIsDisplayed() }
-      val row = composeRule.onNode((hasText("Exec") or hasText(value)) and hasClickAction())
+      assertions.checkSucceeds { composeRule.onNode(hasText(nativeString("Script execution")) and hasClickAction()).assertIsDisplayed() }
+      val row = composeRule.onNode((hasText(nativeString("Script execution")) or hasText(value)) and hasClickAction())
       row.assertIsDisplayed().performClick()
       composeRule.onNodeWithText("Typed output retained.").assertIsDisplayed()
       capture("strict-$key-offline-output")

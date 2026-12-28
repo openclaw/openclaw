@@ -11,6 +11,7 @@ import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
 import ai.openclaw.app.SessionCatalog
+import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatCommandEntry
 import ai.openclaw.app.chat.ChatComposerOwner
@@ -2975,7 +2976,6 @@ private fun ToolActivityDisclosure(
               liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
-              completedOutcome = entry.completedOutcome,
             )
           }
         }
@@ -3017,13 +3017,12 @@ private fun ToolActivityItem(
   liveDiff: ChatDiffStat?,
   saveableKey: Pair<String, String?>,
   parentStableKey: String,
-  completedOutcome: WorkedToolOutcome?,
 ) {
   val kind = completedToolKind(tool.name)
-  val resultPresentation = completedToolResultPresentation(tool, completedOutcome)
-  val routineProgress = completedOutcome != WorkedToolOutcome.Unknown && (tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome)
+  val resultPresentation = completedToolResultPresentation(tool)
+  val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
   if ((kind == CompletedToolKind.Progress || (kind == CompletedToolKind.Other && normalizedToolName(tool.name) == "progress_card")) && (routineProgress || !resultPresentation.expandable)) {
-    ProgressToolReceipt(tool, resultPresentation.outcome)
+    ProgressToolReceipt(tool)
     return
   }
   val context = LocalContext.current
@@ -3036,9 +3035,25 @@ private fun ToolActivityItem(
       ?.lineSequence()
       ?.firstOrNull { it.isNotBlank() }
       ?.trim()
+  val command = if (kind == CompletedToolKind.Command) completedCommandText(tool, singleLine = false) else null
   val summary =
     if (kind == CompletedToolKind.Command) {
-      completedCommandText(tool) ?: tool.activity?.title ?: completedToolDisplayName(tool.name)
+      command?.lineSequence()?.firstOrNull()?.trim()
+        ?: if (normalizedToolName(tool.name) == "exec") {
+          tool.arguments
+            ?.get("title")
+            .asJsonStringOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.take(120)
+            ?: when {
+              running -> nativeString("Running a script")
+              tool.activity?.status == "completed" -> nativeString("Ran a script")
+              else -> nativeString("Script execution")
+            }
+        } else {
+          tool.activity?.title ?: completedToolDisplayName(tool.name)
+        }
     } else {
       val name = completedToolDisplayName(tool.name)
       preview?.substringAfter(": ", preview)?.let { "$name · $it" } ?: name
@@ -3085,7 +3100,7 @@ private fun ToolActivityItem(
           modifier = Modifier.weight(1f),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-          if (kind == CompletedToolKind.Command) {
+          if (command != null) {
             Text(
               text = nativeString("\$"),
               modifier = Modifier.alignByBaseline().padding(end = 2.dp),
@@ -3114,7 +3129,7 @@ private fun ToolActivityItem(
       }
     }
     if (expanded && kind == CompletedToolKind.Command) {
-      CompletedCommandOutput(tool, resultPresentation)
+      CompletedCommandOutput(command, resultPresentation)
     } else if (expanded) {
       tool.detail?.let { detail ->
         Text(
@@ -3158,7 +3173,7 @@ private fun ToolActivityItem(
 
 @Composable
 private fun CompletedCommandOutput(
-  tool: ChatToolActivity,
+  command: String?,
   resultPresentation: CompletedToolResultPresentation,
 ) {
   val shellShape = RoundedCornerShape(14.dp)
@@ -3175,18 +3190,20 @@ private fun CompletedCommandOutput(
   ) {
     SelectionContainer {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            text = nativeString("\$"),
-            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
-            color = ClawTheme.colors.textMuted,
-          )
-          Text(
-            text = completedCommandText(tool, singleLine = false).orEmpty(),
-            modifier = Modifier.weight(1f),
-            style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
-            color = ClawTheme.colors.text,
-          )
+        if (command != null) {
+          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+              text = nativeString("\$"),
+              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+              color = ClawTheme.colors.textMuted,
+            )
+            Text(
+              text = command,
+              modifier = Modifier.weight(1f),
+              style = ClawTheme.type.caption.copy(fontFamily = FontFamily.Monospace),
+              color = ClawTheme.colors.text,
+            )
+          }
         }
         resultPresentation.output?.let { result ->
           Text(
@@ -3208,10 +3225,7 @@ private fun CompletedCommandOutput(
 }
 
 @Composable
-private fun ProgressToolReceipt(
-  tool: ChatToolActivity,
-  outcome: String?,
-) {
+private fun ProgressToolReceipt(tool: ChatToolActivity) {
   Row(
     modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3224,7 +3238,7 @@ private fun ProgressToolReceipt(
       tint = ClawTheme.colors.textMuted,
     )
     Text(
-      text = outcome ?: progressReceiptLabel(tool),
+      text = progressReceiptLabel(tool),
       modifier = Modifier.weight(1f),
       style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
       color = ClawTheme.colors.textMuted,
