@@ -129,10 +129,11 @@ local `path`.
 video. One read covers at most 10 seconds. It needs:
 
 - FFmpeg and ffprobe on the Gateway host.
-- An image-capable Responses model on the OpenClaw runtime, not Codex. A model that declares
-  video input receives the video itself instead.
-- An MP4, MOV, MKV, or WebM attachment of 16 MiB or less. Reattach a Chat upload to inspect
-  it in a later turn.
+- An image-capable Responses model on the OpenClaw runtime, not Codex. Responses requests
+  cannot carry a video file, so the tool applies even if the model lists video input.
+- An MP4, MOV, MKV, or WebM attachment of 16 MiB or less that records its duration. Some
+  live recordings do not; re-export one with `ffmpeg -i input.webm -c copy output.webm`.
+  Reattach a Chat upload to inspect it in a later turn.
 - For sound, **Settings → Labs → Audio recordings** and a model with **Audio input**. Without
   both, a read returns pictures only and does not decode the soundtrack.
 

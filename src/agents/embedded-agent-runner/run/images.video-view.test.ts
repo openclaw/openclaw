@@ -272,3 +272,100 @@ it("does not offer a staged file that has no managed identity", async () => {
   });
   expect(JSON.stringify(result.messages)).not.toContain("source_ref=");
 });
+
+const MAX_VIDEO_BYTES = 16 * 1024 * 1024;
+const reattach = /is unavailable\. It may have expired.*attach the video again/;
+const oversized = /limited to 16 MiB\. Attach a shorter or smaller copy/;
+const oversizedClip = () => {
+  const clip = Buffer.alloc(MAX_VIDEO_BYTES + 1);
+  Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex").copy(clip);
+  return clip;
+};
+
+async function inspectAttachment(
+  media: Record<string, unknown>,
+  options: Partial<Parameters<typeof materializeProviderContext>[0]> = {},
+) {
+  const owner = new AbortController().signal;
+  const tool = createVideoViewTool(owner);
+  const result = await materializeProviderContext({
+    context: {
+      messages: [
+        { role: "user", content: "inspect", timestamp: 1, __openclaw: { media: [media] } } as never,
+      ],
+      tools: [tool],
+    },
+    workspaceDir: process.cwd(),
+    supportsNativeVideo: false,
+    videoViewOwner: owner,
+    ...options,
+  });
+  const source_ref = /source_ref=([0-9a-f]+)/.exec(JSON.stringify(result.messages))?.[1];
+  expect(source_ref).toBeTruthy();
+  return await tool.execute("inspect", { source_ref }).then(
+    () => "read",
+    (error: unknown) => (error as Error).message,
+  );
+}
+
+it.each([
+  { url: "media://inbound/expired.mp4" },
+  { path: path.join(getMediaDir(), "inbound", "expired.mp4") },
+])("asks to reattach a video that is gone: %o", async (source) => {
+  const message = await inspectAttachment({ kind: "video", ...source, contentType: "video/mp4" });
+  expect(message).toMatch(reattach);
+  expect(message).not.toContain("MiB");
+});
+
+it.each(["media-uri", "path"])("gives size advice for an oversized %s upload", async (form) => {
+  await mkdir(path.join(getMediaDir(), "inbound"), { recursive: true });
+  const file = path.join(getMediaDir(), "inbound", "oversized.mp4");
+  await writeFile(file, oversizedClip());
+  const source = form === "path" ? { path: file } : { url: "media://inbound/oversized.mp4" };
+  await expect(
+    inspectAttachment({ kind: "video", ...source, contentType: "video/mp4" }),
+  ).resolves.toMatch(oversized);
+});
+
+// The local sandbox bridge refuses with a RangeError; other bridges may return the whole file.
+it.each([
+  { bridge: "refuses", expected: oversized },
+  { bridge: "returns everything", expected: oversized },
+  { bridge: "lost the file", expected: reattach },
+])("explains a sandbox read when the bridge $bridge", ({ bridge, expected }) =>
+  withSandboxMediaTempHome("sandbox-video-", async (home) => {
+    const root = path.join(home, "sandbox");
+    await mkdir(path.join(root, "media", "inbound"), { recursive: true });
+    if (bridge !== "lost the file") {
+      await writeFile(path.join(root, "media", "inbound", "big.mp4"), oversizedClip());
+    }
+    const host = createHostSandboxFsBridge(root);
+    const message = await inspectAttachment(
+      {
+        kind: "video",
+        path: "media/inbound/big.mp4",
+        url: "media://inbound/big.mp4",
+        workspaceDir: root,
+        staged: true,
+        contentType: "video/mp4",
+      },
+      {
+        workspaceDir: root,
+        workspaceOnly: true,
+        sandbox: {
+          root,
+          bridge:
+            bridge === "refuses"
+              ? {
+                  ...host,
+                  readFile: async () => {
+                    throw new RangeError(`File exceeds ${MAX_VIDEO_BYTES} bytes`);
+                  },
+                }
+              : host,
+        },
+      },
+    );
+    expect(message).toMatch(expected);
+  }),
+);

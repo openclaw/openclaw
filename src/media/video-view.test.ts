@@ -570,3 +570,27 @@ it.skipIf(!ffmpeg || !ffprobe)(
   },
   30000,
 );
+
+// A WebM written to a pipe cannot be rewound to record its duration, like many live recordings.
+it.skipIf(!ffmpeg || !ffprobe)(
+  "explains how to re-export a WebM that records no duration",
+  async () => {
+    const { stdout: live } = await promisify(execFile)(
+      ffmpeg!,
+      ["-v", "error", ...source(red, 3), "-c:v", "libvpx", "-f", "webm", "pipe:1"],
+      { encoding: "buffer", timeout: 10000 },
+    );
+    const read = (bytes: Buffer) =>
+      readVideoPage(bytes, { source_ref, start: 0, end: 2 }, false, signal);
+    await expect(read(live)).rejects.toThrow(
+      /does not record its duration.*ffmpeg -i input\.webm -c copy output\.webm.*attach/,
+    );
+    const dir = await mkdtemp(path.join(tmpdir(), "video-view-test-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const input = path.join(dir, "input.webm");
+    await writeFile(input, live);
+    const fixed = await encode(["-i", input, "-c", "copy"], "output.webm");
+    expect((await read(fixed)).frames).toHaveLength(2);
+  },
+  30000,
+);

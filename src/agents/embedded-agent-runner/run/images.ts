@@ -222,11 +222,20 @@ function describeMediaLoadFailure(error: unknown): string {
     : "unknown";
 }
 
+// Size limits arrive as a coded error, or as a RangeError from the local sandbox bridge.
+function isMediaSizeLimitFailure(error: unknown): boolean {
+  return (
+    describeMediaLoadFailure(error) === "too-large" ||
+    (error instanceof RangeError && /^File exceeds \d+ bytes$/.test(error.message))
+  );
+}
+
 async function loadMediaFromRef(
   ref: MediaFileRef & { workspaceDir?: string },
   options: PromptMediaOptions,
   label: string,
   attachment = false,
+  onFailure?: (error: unknown) => void,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
   const gatewayAttachment =
@@ -306,6 +315,7 @@ async function loadMediaFromRef(
     return media;
   } catch (error) {
     options.signal?.throwIfAborted();
+    onFailure?.(error);
     log.warn(
       `${label}: failed to load (reason=${describeMediaLoadFailure(error)}, ref=${ref.type})`,
     );
@@ -851,15 +861,24 @@ async function materializePromptMediaMessages(
           ) {
             projected.push(
               options.videoView.offer(managed.resolved, async (signal) => {
+                let tooLarge = false;
                 const loaded = await loadMediaFromRef(
                   { ...ref, workspaceDir: fact.workspaceDir },
                   { ...options, signal, maxBytes: MAX_VIDEO_BYTES },
                   "Video attachment",
                   true,
+                  (error) => {
+                    tooLarge = isMediaSizeLimitFailure(error);
+                  },
                 );
-                if (loaded?.kind !== "video" || loaded.buffer.length > MAX_VIDEO_BYTES) {
+                if (tooLarge || (loaded && loaded.buffer.length > MAX_VIDEO_BYTES)) {
                   throw new Error(
-                    `Video attachment unavailable. Inspection is limited to ${MAX_VIDEO_BYTES / 1024 / 1024} MiB. Attach a shorter or smaller copy.`,
+                    `Video attachment is too large. Inspection is limited to ${MAX_VIDEO_BYTES / 1024 / 1024} MiB. Attach a shorter or smaller copy.`,
+                  );
+                }
+                if (loaded?.kind !== "video") {
+                  throw new Error(
+                    "Video attachment is unavailable. It may have expired or been removed. Ask the user to attach the video again.",
                   );
                 }
                 return loaded.buffer;

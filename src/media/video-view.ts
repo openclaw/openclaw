@@ -45,7 +45,8 @@ const request = z.strictObject({
 const probe = z.object({
   format: z.object({
     format_name: z.string(),
-    duration: z.coerce.number().positive(),
+    // Files written without seeking, such as live WebM recordings, record no duration.
+    duration: z.coerce.number().positive().optional().catch(undefined),
     start_time: z.coerce.number().catch(0),
   }),
   streams: z.array(
@@ -121,6 +122,11 @@ export async function readVideoPage(
     const video = streams.find((s) => s.codec_type === "video" && !s.disposition?.attached_pic);
     if (!video?.width || !video.height || video.width * video.height > 16_777_216) {
       throw new Error("Unsupported video dimensions");
+    }
+    if (format.duration === undefined) {
+      throw new Error(
+        "This video does not record its duration, so a time range cannot be read. Re-export it to a file, for example `ffmpeg -i input.webm -c copy output.webm` (keep the original extension), then ask the user to attach the new file.",
+      );
     }
     const hasAudio = streams.some((s) => s.codec_type === "audio");
     // Request times, frame times, sound and duration all count from a positive container start.

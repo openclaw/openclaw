@@ -1,5 +1,6 @@
 import {
   acceptsAudioBlocks,
+  transportMedia,
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
@@ -625,7 +626,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : undefined,
         supportsNativeAudio,
         videoViewOwner: input.abortSignal,
-        supportsNativeVideo: providerInput?.includes("video"),
+        // Models can declare video that a Responses request cannot carry.
+        supportsNativeVideo:
+          transportMedia(attempt.model.api)?.audio === "responses"
+            ? false
+            : providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
