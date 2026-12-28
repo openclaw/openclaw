@@ -724,24 +724,28 @@ describe("/model chat UX", () => {
   );
 
   it.each([
-    ["", undefined],
-    [" -a", "agent"],
-    [" -g", "defaults"],
+    ["webchat", "openai:work", "", undefined],
+    ["webchat", OPENAI_DATE_PROFILE_ID, "", undefined],
+    ["webchat", "openai:work", " -a", "agent"],
+    ["webchat", "openai:work", " -g", "defaults"],
+    ["telegram", "openai:work", "", "defaults"],
+    ["telegram", OPENAI_DATE_PROFILE_ID, "", "defaults"],
   ] as const)(
-    "keeps a forwarded account selection in the chat unless given an explicit scope: %j",
-    async (flag, target) => {
-      setAuthProfiles({ "openai:work": { type: "api_key", provider: "openai", key: "test-key" } });
+    "keeps the existing account selection scope for %s with %s%j",
+    async (channel, profileId, flag, target) => {
+      setAuthProfiles({ [profileId]: { type: "api_key", provider: "openai", key: "test-key" } });
       const sessionEntry = createSessionEntry();
       const input = createInlineDirectiveParams({
-        body: `/model openai/gpt-4o@openai:work${flag}`,
-        channel: "webchat",
-        gatewayClientScopes: ["operator.admin"],
+        body: `/model openai/gpt-4o@${profileId}${flag}`,
+        channel,
+        senderIsOwner: channel === "telegram",
+        gatewayClientScopes: channel === "webchat" ? ["operator.admin"] : undefined,
         cfg: { agents: { defaults: { modelSelectionScope: "global" } } },
         allowedModels: [{ provider: "openai", id: "gpt-4o", name: "GPT" }],
         sessionEntry,
       });
       await applyInlineDirectiveOverrides(input);
-      expect(sessionEntry.authProfileOverride).toBe("openai:work");
+      expect(sessionEntry.authProfileOverride).toBe(profileId);
       if (target) {
         expect(stickyModelMock.persistBestEffort).toHaveBeenCalledWith(
           expect.objectContaining({ target, model: "openai/gpt-4o" }),
@@ -794,6 +798,35 @@ describe("/model chat UX", () => {
       reply: { text: expect.stringContaining("Auth profile set") },
     });
     expect(sessionEntry.authProfileOverride).toBe("minimax-cn:work");
+  });
+
+  it("validates the inherited CLI credential when clearing an explicit runtime", async () => {
+    const execution = vi.spyOn(runtimeAliases, "resolveCliRuntimeExecutionProvider");
+    execution.mockImplementation(({ authProfileId }) =>
+      authProfileId === "anthropic:cli" ? "claude-cli" : undefined,
+    );
+    try {
+      const { sessionEntry } = await persistModelDirectiveForTest({
+        command: "/model anthropic/claude-opus-4-6@anthropic:cli --runtime default -s",
+        directiveOnly: true,
+        cfg: { agents: { defaults: { model: { primary: "anthropic/claude-opus-4-6" } } } },
+        profiles: { "anthropic:cli": { type: "api_key", provider: "anthropic", key: "test" } },
+        sessionEntry: createSessionEntry({
+          agentRuntimeOverride: "openclaw",
+          agentRuntimeOverrideSource: "user",
+        }),
+      });
+      expect(preparePublishedModelRuntimeChoice).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runtimeId: "claude-cli",
+          requiredAuthProfileId: "anthropic:cli",
+        }),
+      );
+      expect(sessionEntry.agentRuntimeOverride).toBeUndefined();
+      expect(sessionEntry.authProfileOverride).toBe("anthropic:cli");
+    } finally {
+      execution.mockRestore();
+    }
   });
 
   it("rejects account-only switches that would leave the current CLI runtime", async () => {
@@ -862,6 +895,33 @@ describe("/model chat UX", () => {
       expect.objectContaining({ provider, model, requiredAuthProfileId: "lab:work" }),
     );
     expect(sessionEntry).toMatchObject({ modelOverride: model, authProfileOverride: "lab:work" });
+  });
+
+  it("requires a model while a pinned selection has an active fallback notice", async () => {
+    const sessionEntry = createSessionEntry({
+      providerOverride: "openai",
+      modelOverride: "gpt-4o",
+      modelOverrideSource: "user",
+      fallbackNotice: {
+        kind: "active",
+        selectedModel: "openai/gpt-4o",
+        activeModel: "anthropic/claude-opus-4-6",
+      },
+    });
+    const initial = structuredClone(sessionEntry);
+    const { result } = await persistModelDirectiveForTest({
+      command: "/model @openai:work summarize this",
+      provider: "openai",
+      model: "gpt-4o",
+      profiles: { "openai:work": { type: "api_key", provider: "openai", key: "test-key" } },
+      sessionEntry,
+    });
+    expect(result).toMatchObject({
+      kind: "reply",
+      reply: { isError: true, text: expect.stringContaining("temporary fallback") },
+    });
+    expect(sessionEntry).toEqual(initial);
+    expect(queueMocks.refreshQueuedFollowupSession).not.toHaveBeenCalled();
   });
 
   it.each([

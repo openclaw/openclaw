@@ -351,8 +351,9 @@ To change profiles and overrides, use the Control UI Tools panel or config.
 | `-a`, `--agent`   | This session and the agent's default. Owner/admin only                 |
 | `-g`, `--global`  | This session and the shared global default. Owner/admin only           |
 
-For model-only commands, [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope)
-can default to `"agent"` or `"global"`. With `@profile`, changing a default requires an explicit `-a` or `-g`.
+[Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope) can default to
+`"agent"` or `"global"`. Compact `/model model@profile` picks in the Control UI and TUI stay in this chat.
+Add `-a` or `-g` to change a default.
 
 [Choose the model when starting a session](/concepts/models#choose-a-model-for-a-session)
 to avoid mid-chat changes to context limits, tool behavior, and prompt caching.

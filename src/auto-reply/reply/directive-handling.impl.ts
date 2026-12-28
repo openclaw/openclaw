@@ -37,6 +37,7 @@ import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-even
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
 import { sameModelRoute } from "../../shared/model-key.js";
+import { resolveActiveFallbackModel } from "../../status/fallback-notice-state.js";
 import { prepareThinkingPolicy } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
 import {
@@ -175,7 +176,16 @@ export async function handleDirectiveOnly(
   if (accountOnly && !model) {
     return rejectModelTransaction("Select a model before switching accounts.");
   }
-  if (accountOnly && hasSessionActiveAutoModelFallback(sessionEntry)) {
+  if (
+    accountOnly &&
+    (hasSessionActiveAutoModelFallback(sessionEntry) ||
+      resolveActiveFallbackModel({
+        selectedProvider: provider,
+        selectedModel: model,
+        config: params.cfg,
+        entry: sessionEntry,
+      }))
+  ) {
     return rejectModelTransaction(
       "This chat is using a temporary fallback. Choose both the model and account with /model <provider/model>@<profile-id> -s.",
     );

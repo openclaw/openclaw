@@ -15,6 +15,8 @@ import {
 } from "../../sessions/model-overrides.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import { hasNumericProfileSuffix } from "../model.js";
 import type { MsgContext } from "../templating.js";
 import type { ElevatedLevel } from "../thinking.js";
 import type { ReplyPayload } from "../types.js";
@@ -172,9 +174,16 @@ export async function applyInlineDirectiveOverrides(params: {
     directives = clearInlineDirectives(directives.cleaned);
   }
 
+  // Compact client picks used sessions.patch before chat took over profile validation.
+  const compactClientPick =
+    directives.hasModelDirective &&
+    isInternalMessageChannel(ctx.Provider ?? ctx.Surface) &&
+    (directives.rawModelProfile !== undefined ||
+      hasNumericProfileSuffix(directives.rawModelDirective)) &&
+    /^\/model(?:\s+|:\s*)\S+$/iu.test(command.commandBodyNormalized.trim());
   const modelSelectionScope = resolveStickyModelSelectionScope({
     cfg,
-    scope: directives.modelScope,
+    scope: directives.modelScope ?? (compactClientPick ? "session" : undefined),
   });
   const canWriteModelDefaults = Array.isArray(ctx.GatewayClientScopes)
     ? ctx.GatewayClientScopes.includes("operator.admin")

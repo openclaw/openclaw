@@ -267,7 +267,7 @@ export function extractModelDirective(
     rawProfile,
     ...(numericProfileConflict ? { numericProfileConflict } : {}),
     rawRuntime,
-    scope: scope ?? (rawProfile !== undefined ? "session" : undefined),
+    scope: scope ?? (accountOnly ? "session" : undefined),
     scopeConflict,
     hasDirective: true,
     source: modelMatch ? "model" : "alias",
