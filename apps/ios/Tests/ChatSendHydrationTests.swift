@@ -470,6 +470,14 @@ final class ChatSendHydrationTests: XCTestCase {
     }
 
     func testRemovedDraftAgentBlocksRetryButKeepsEdit() async throws {
+        try await self.checkFailedRetry(isDraft: true)
+    }
+
+    func testRetiredHomeBlocksRetryButKeepsEdit() async throws {
+        try await self.checkFailedRetry(isDraft: false)
+    }
+
+    private func checkFailedRetry(isDraft: Bool) async throws {
         let app = NodeAppModel()
         defer { app.voiceWake.stop() }
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
@@ -479,7 +487,7 @@ final class ChatSendHydrationTests: XCTestCase {
         let databases = try OpenClawClientDatabases(directoryURL: directory)
         defer { try? databases.close() }
         let store = databases.store(gatewayID: "retry")
-        let key = "agent:bravo:ios-draft"
+        let key = isDraft ? "agent:bravo:ios-draft" : "agent:bravo:main"
         let route = "per-sender|main|main"
         let command = OpenClawChatOutboxCommand(
             id: "refused",
@@ -488,7 +496,7 @@ final class ChatSendHydrationTests: XCTestCase {
             agentID: "bravo",
             text: "Keep this",
             thinking: "off",
-            newChatSettings: .init(),
+            newChatSettings: isDraft ? .init() : nil,
             createdAt: Date().timeIntervalSince1970,
             status: .failed,
             retryCount: OpenClawChatViewModel.maxOutboxSendAttempts,
@@ -506,26 +514,36 @@ final class ChatSendHydrationTests: XCTestCase {
         model.syncComposerDraftKey()
         await model.composerDraftSync.load?.value
         await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
-        XCTAssertTrue(model.ownsNewChatDraft)
-        XCTAssertTrue(model.startNewChatDraft(agentID: "bravo"))
-        XCTAssertNotEqual(model.sessionKey, key)
-        let pending = await store.pendingChats(agentID: "bravo")
-        try model.syncSession(to: XCTUnwrap(pending.first).session.key)
-        await model.pendingCachedSelection?.task.value
-        XCTAssertEqual(model.sessionKey, key)
-        await model.composerDraftSync.load?.value
-        await ChatSendHydrationObservation.wait { !model.messages.isEmpty }
-        XCTAssertTrue(model.ownsNewChatDraft)
+        if isDraft {
+            XCTAssertTrue(model.ownsNewChatDraft)
+            XCTAssertTrue(model.startNewChatDraft(agentID: "bravo"))
+            XCTAssertNotEqual(model.sessionKey, key)
+            let pending = await store.pendingChats(agentID: "bravo")
+            try model.syncSession(to: XCTUnwrap(pending.first).session.key)
+            await model.pendingCachedSelection?.task.value
+            XCTAssertEqual(model.sessionKey, key)
+            await model.composerDraftSync.load?.value
+            await ChatSendHydrationObservation.wait { !model.messages.isEmpty }
+            XCTAssertTrue(model.ownsNewChatDraft)
+        } else {
+            XCTAssertFalse(model.ownsNewChatDraft)
+            XCTAssertFalse(app.awaitingHomeRoster)
+        }
         let message = try XCTUnwrap(model.messages.first)
         let actions = try XCTUnwrap(ChatUserSendPresentation(message: message, viewModel: model)?.actions)
         var checkedKey: String?
-        let retry = try XCTUnwrap(actions.retryAction { key in
-            checkedKey = key
-            return app.isSelectableChatDraft(sessionKey: key)
+        let retry = try XCTUnwrap(actions.retryAction { chat in
+            checkedKey = chat.sessionKey
+            return app.allowsChatRetry(in: chat)
         })
 
-        app.applyGatewayAgentRoster([AgentSummary(id: "charlie", name: "Charlie")])
-        XCTAssertNil(actions.retryAction(isSelectableDraft: app.isSelectableChatDraft))
+        if isDraft {
+            app.applyGatewayAgentRoster([AgentSummary(id: "charlie", name: "Charlie")])
+        } else {
+            app.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+            XCTAssertTrue(app.awaitingHomeRoster)
+        }
+        XCTAssertNil(actions.retryAction(allowing: app.allowsChatRetry))
         checkedKey = nil
         retry()
         XCTAssertEqual(checkedKey, key)
@@ -1056,7 +1074,7 @@ final class ChatSendHydrationTests: XCTestCase {
         app.setScenePhase(.active)
         await fixture.waitForHeldHealth()
         app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
-        app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
+        try app.applyGatewayConnectConfig(XCTUnwrap(app.activeGatewayConnectConfig))
         XCTAssertTrue(app.isOperatorGatewayConnected)
         let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
         try await fixture.releaseHealth(ok: false, nextHealth: monitor)

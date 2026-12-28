@@ -610,7 +610,13 @@ final class NodeAppModel {
     var gatewayDefaultAgentId: String?
     private var reconnectRoster: [AgentSummary]?
     private var gatewayAgentRoster: [AgentSummary]?
-    private var requiresSelectableAgentRoster = false
+    private enum OfflineAgentAccess {
+        case legacy
+        case existingHome(agentID: String, binding: String?)
+        case needsRoster
+    }
+
+    private var offlineAgentAccess: OfflineAgentAccess = .legacy
     private var gatewayAgentRosterLoadFailed = false
     private var isRefreshingAgentRoster = false
     @ObservationIgnored private var admittedRosterBinding: String?
@@ -1259,7 +1265,7 @@ final class NodeAppModel {
     private func restoreSelectableAgentRoster() {
         guard let gatewayID = self.chatTranscriptCacheGatewayID else { return }
         let roster = GatewaySettingsStore.loadSelectableAgentRoster(stableID: gatewayID)
-        self.requiresSelectableAgentRoster = roster != nil
+        self.offlineAgentAccess = roster == nil ? .legacy : .needsRoster
         guard let roster else { return }
         guard let owner = roster.owner else {
             self.deferredRosterFocus = nil
@@ -1270,15 +1276,28 @@ final class NodeAppModel {
         let cached = self.cachedSidebarOwner
         let cachedProfile = cached?.gatewayOwner == self.chatViewModelOwnerID ? cached?.profileID : nil
         let profile = self.operatorConnected ? self.sidebarProfileID : self.sidebarProfileID ?? cachedProfile
+        let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
+        func restoreHomeIfUnchanged() {
+            guard !self.operatorConnected, !changedProfile, owner.credentialBinding == currentBinding,
+                  self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID),
+                  let home = self.activeAgentID,
+                  let saved = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
+                  ?? self.gatewayDefaultAgentId,
+                  saved == home else { return }
+            self.offlineAgentAccess = .existingHome(agentID: home, binding: currentBinding)
+        }
         // A pairing without a device token can confirm its owner only once connected.
         // Hold back its preferences, not a roster. Cold launch still starts on Home.
-        if case let .connectionLocal(savedProfile?, nil) = roster, self.lastKnownSelectableAgents == nil {
+        if case let .connectionLocal(savedProfile?, nil) = roster, currentBinding == nil,
+           !changedProfile, self.lastKnownSelectableAgents == nil
+        {
             let key = GatewayStableIdentifier.Key(gatewayID)
             guard self.operatorConnected, let liveProfile = self.sidebarProfileID else {
                 if let focus = self.focusedChatSessionKey {
                     self.deferredRosterFocus = (key, focus)
                 }
                 self.discardAgentRoster()
+                restoreHomeIfUnchanged()
                 return
             }
             defer { self.deferredRosterFocus = nil }
@@ -1304,7 +1323,6 @@ final class NodeAppModel {
             self.discardAgentRoster(preservingRoute: true)
             return
         }
-        let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
         guard owner.credentialBinding == currentBinding, !changedProfile else {
             if currentBinding != nil || self.operatorConnected || self.activeGatewayConnectConfig != nil {
                 GatewaySettingsStore.retireSelectableAgentRoster(stableID: gatewayID)
@@ -1315,6 +1333,7 @@ final class NodeAppModel {
         guard self.lastKnownSelectableAgents == nil else { return }
         guard case let .confirmed(_, _, ids) = roster else {
             self.discardAgentRoster(preservingRoute: currentBinding != nil)
+            restoreHomeIfUnchanged()
             return
         }
         guard !self.operatorConnected, self.chatSessionRoutingContract != nil else { return }
@@ -1325,7 +1344,7 @@ final class NodeAppModel {
     }
 
     private func discardAgentRoster(preservingRoute: Bool = false) {
-        self.requiresSelectableAgentRoster = true
+        self.offlineAgentAccess = .needsRoster
         self.clearLiveRoster(keepingRoute: false)
         if !preservingRoute {
             self.selectedAgentId = nil
@@ -2614,7 +2633,7 @@ final class NodeAppModel {
     }
 
     func applyGatewayAgentRoster(_ agents: [AgentSummary]) {
-        self.requiresSelectableAgentRoster = true
+        self.offlineAgentAccess = .needsRoster
         self.gatewayAgents = agents
         self.gatewayAgentRosterLoadFailed = false
         // A local draft has no session row to reopen. Keep its owner and contents
@@ -4243,7 +4262,8 @@ extension NodeAppModel {
         if let agents = self.newChatAgents {
             return agents.contains { $0.id == agentID }
         }
-        return !self.isOperatorGatewayConnected && !self.requiresSelectableAgentRoster && agentID == self.activeAgentID
+        guard case .legacy = self.offlineAgentAccess else { return false }
+        return !self.isOperatorGatewayConnected && agentID == self.activeAgentID
     }
 
     /// A cached default describes routing, not the new operator's permission to use Home.
@@ -4256,7 +4276,19 @@ extension NodeAppModel {
             let qualified = owner.map { SessionKey.makeAgentSessionKey(agentId: $0, baseKey: base) }
             guard focus == base || focus == "main" || focus == qualified else { return false }
         }
+        if case let .existingHome(agentID, binding) = self.offlineAgentAccess,
+           !self.isOperatorGatewayConnected, self.hasVerifiedChatOfflineRoutingIdentity,
+           self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID),
+           self.lastKnownSelectableAgents == nil, owner == agentID, self.sidebarCredentialBinding == binding
+        {
+            return false
+        }
         return !self.isSelectableChatAgent(owner)
+    }
+
+    func allowsChatRetry(in chat: OpenClawChatViewModel) -> Bool {
+        if chat.ownsNewChatDraft { return self.isSelectableChatDraft(sessionKey: chat.sessionKey) }
+        return chat.sessionKey == self.chatSessionKey && !self.awaitingHomeRoster
     }
 
     var canStartNewChat: Bool {

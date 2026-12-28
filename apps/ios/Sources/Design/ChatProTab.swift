@@ -860,7 +860,7 @@ struct ChatProTab: View {
                         action: start)
                 })
                 .environment(\.openClawChatAllowsSubmission, allowsSubmission)
-                .environment(\.openClawChatIsSelectableDraft, self.appModel.isSelectableChatDraft)
+                .environment(\.openClawChatAllowsRetry, self.appModel.allowsChatRetry)
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))
                 }

@@ -431,6 +431,10 @@ extension OpenClawChatViewModel {
     /// Tap-to-retry for a failed command: reset attempts, refresh createdAt
     /// (so even an expired row can send again), and flush if healthy.
     public func retryOutboxMessage(_ messageID: UUID) {
+        self.retryOutboxMessage(messageID, allowing: nil)
+    }
+
+    func retryOutboxMessage(_ messageID: UUID, allowing allowsRetry: (@MainActor (OpenClawChatViewModel) -> Bool)?) {
         guard !self.isSwitchingSessionBranch,
               let outbox,
               let commandID = self.outboxCommandIDsByMessageID[messageID],
@@ -472,6 +476,9 @@ extension OpenClawChatViewModel {
                         retryCount: command.retryCount,
                         lastError: command.lastError)
                 }
+            }
+            if let allowsRetry {
+                guard self.isCurrentSession(session), allowsRetry(self) else { return }
             }
             let result = await outbox.markCommandRetriedIfPresent(
                 id: commandID,

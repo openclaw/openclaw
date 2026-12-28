@@ -635,6 +635,59 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
+    @Test(arguments: [false, true])
+    @MainActor func `connection local roster keeps only the established offline Home route`(
+        tokenless: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+        defer {
+            DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID)
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            fixture.close()
+        }
+        if !tokenless {
+            DeviceAuthStore.storeToken(
+                deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        }
+        try await fixture.connectRoster(allowed: { "alpha" })
+        app.apply(.connected(.init(profileID: tokenless ? "owner" : nil)), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.newChatAgents?.map(\.id) == ["alpha"])
+        try #require(app.chatDeliveryAgentId == "alpha")
+        try #require(!app.awaitingHomeRoster)
+        await app.operatorSession.disconnect()
+
+        let cold = NodeAppModel()
+        defer {
+            cold.focusChatSession(nil)
+            cold.voiceWake.stop()
+        }
+        cold.connectedGatewayID = gatewayID
+        await cold.restoreChatSessionRoutingIdentityIfNeeded()
+        try #require(cold.hasVerifiedChatOfflineRoutingIdentity)
+        #expect(cold.chatSessionKey == app.chatSessionKey)
+        #expect(cold.chatDeliveryAgentId == "alpha")
+        #expect(!cold.awaitingHomeRoster)
+        #expect(cold.newChatAgents == nil)
+        #expect(!cold.canStartNewChat)
+        #expect(!cold.isSelectableChatDraft(sessionKey: "agent:alpha:ios-draft"))
+        cold.focusChatSession("agent:alpha:main")
+        #expect(!cold.awaitingHomeRoster)
+        cold.focusChatSession("agent:other:main")
+        #expect(cold.awaitingHomeRoster)
+        cold.focusChatSession(nil)
+        cold.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+        #expect(cold.awaitingHomeRoster)
+        if tokenless {
+            cold.apply(.dropped, to: .operator, route: nil)
+            #expect(cold.awaitingHomeRoster)
+        }
+    }
+
     @Test @MainActor func `a profile without a device token recovers its selection but not offline access`() async throws {
         let fixture = try RoutingRestoreFixture()
         let gatewayID = fixture.gatewayID
