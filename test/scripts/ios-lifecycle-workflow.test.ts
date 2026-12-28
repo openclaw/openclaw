@@ -72,7 +72,7 @@ function runSimulatorStep(
   for (const file of [
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
-    "ci-xcodebuild.py",
+    "ci-xcodebuild.mjs",
     "swift-build-cache-metadata.py",
     "ci-collect-checks.sh",
   ]) {
