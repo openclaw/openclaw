@@ -170,7 +170,7 @@ export async function collectPluginsCodeSafetyFindings(params: {
   stateDir: string;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { roots, pluginInstalls } = await listInstalledPluginDirs({
+  const { roots, pluginInstalls, extensionsDir } = await listInstalledPluginDirs({
     env: params.env,
     stateDir: params.stateDir,
     onReadError: (err, source) => {
@@ -209,7 +209,8 @@ export async function collectPluginsCodeSafetyFindings(params: {
     { installRecords: pluginInstalls },
     params.env,
   );
-  for (const [pluginPath, { id, recorded, directoryName }] of roots) {
+  for (const [root, { id, recorded, directoryName }] of roots) {
+    const pluginPath = directoryName ? path.join(extensionsDir, directoryName) : root;
     const pluginName = directoryName ?? (recorded && conflicts.has(id) ? pluginPath : id);
     const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;
     const removal =

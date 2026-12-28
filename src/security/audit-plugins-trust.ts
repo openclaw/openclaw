@@ -240,10 +240,11 @@ export async function collectPluginsTrustFindings(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { roots, pluginInstalls, extensionsDir, extensionCount } = await listInstalledPluginDirs({
-    env: params.env,
-    stateDir: params.stateDir,
-  });
+  const { roots, pluginInstalls, extensionsDir, extensionCount, inventoryComplete } =
+    await listInstalledPluginDirs({
+      env: params.env,
+      stateDir: params.stateDir,
+    });
   if (roots.size > 0) {
     const allow = params.cfg.plugins?.allow;
     const allowConfigured = Array.isArray(allow) && allow.length > 0;
@@ -263,6 +264,7 @@ export async function collectPluginsTrustFindings(params: {
 
     // A package can contribute several separately allowlisted runtime entries.
     const indexedExtensions = new Map<string, PluginRegistryRecord>();
+    const runtimeRootById = new Map<string, string>();
     const idsByRoot = new Map<string, string[]>();
     for (const plugin of pluginIndex.plugins) {
       if (!plugin.rootDir || plugin.origin === "bundled") {
@@ -274,6 +276,7 @@ export async function collectPluginsTrustFindings(params: {
       if (roots.has(root)) {
         const ids = idsByRoot.get(root) ?? [];
         indexedExtensions.set(plugin.pluginId, plugin);
+        runtimeRootById.set(plugin.pluginId.toLowerCase(), root);
         ids.push(plugin.pluginId);
         idsByRoot.set(root, ids);
       }
@@ -289,6 +292,10 @@ export async function collectPluginsTrustFindings(params: {
         continue;
       }
       for (const id of runtimeIds ?? [entry.id]) {
+        const selectedRoot = runtimeRootById.get(id.toLowerCase());
+        if (selectedRoot && selectedRoot !== root) {
+          continue;
+        }
         toolCandidates.add(id);
         if (entry.directoryName) {
           copiedDirectoryById.set(id.toLowerCase(), entry.directoryName.toLowerCase());
@@ -296,7 +303,7 @@ export async function collectPluginsTrustFindings(params: {
       }
     }
 
-    if (allowConfigured) {
+    if (allowConfigured && inventoryComplete) {
       const installedPluginIds = new Set(Array.from(toolCandidates, (id) => id.toLowerCase()));
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),
@@ -460,7 +467,9 @@ export async function collectPluginsTrustFindings(params: {
         }
         const labels = new Set(ids.map((id) => copiedDirectoryById.get(id) ?? id));
         findings.push({
-          checkId: "plugins.tools_reachable_permissive_policy",
+          checkId: copied
+            ? "plugins.tools_reachable_permissive_policy"
+            : "plugins.recorded_tools_reachable_permissive_policy",
           severity: "warn",
           title: "Extension plugin tools may be reachable under permissive tool policy",
           detail:

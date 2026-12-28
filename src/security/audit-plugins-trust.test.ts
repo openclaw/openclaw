@@ -184,7 +184,12 @@ describe("security audit install metadata findings", () => {
         "Found 1 extension(s)",
       );
       expect(
-        requireInstallFinding(trust, "plugins.tools_reachable_permissive_policy").detail,
+        requireInstallFinding(
+          trust,
+          layout === "copied"
+            ? "plugins.tools_reachable_permissive_policy"
+            : "plugins.recorded_tools_reachable_permissive_policy",
+        ).detail,
       ).toContain("Enabled extension plugins: some-plugin.");
       const deep = await collectPluginsCodeSafetyFindings({ stateDir });
       expect(deep.filter((item) => item.checkId === "plugins.code_safety")).toEqual([
@@ -206,7 +211,11 @@ describe("security audit install metadata findings", () => {
     });
     const warnings = async (cfg: OpenClawConfig) =>
       (await runInstallMetadataAudit(cfg, stateDir))
-        .filter((item) => item.checkId === "plugins.tools_reachable_permissive_policy")
+        .filter(
+          (item) =>
+            item.checkId === "plugins.tools_reachable_permissive_policy" ||
+            item.checkId === "plugins.recorded_tools_reachable_permissive_policy",
+        )
         .map((item) => item.detail.split("\n")[0]);
     const plugins = { allow: ["example-plugin", "some-plugin"] };
     expect(await warnings({ plugins })).toEqual([
@@ -250,10 +259,92 @@ describe("security audit install metadata findings", () => {
         detail: expect.stringContaining(detailIncludes),
       }),
     );
-    expect(report.findings.filter((entry) => entry.checkId === checkId)).toEqual([
+    expect(
+      report.findings.filter(
+        (entry) => entry.checkId === "plugins.recorded_tools_reachable_permissive_policy",
+      ),
+    ).toEqual([
       expect.objectContaining({
         detail: expect.stringContaining("Enabled extension plugins: some-plugin."),
       }),
+    ]);
+  });
+
+  it("keeps selected linked tools active under a saved selector for the same copied ID", async () => {
+    const stateDir = await makeTmpDir("collision");
+    await fs.mkdir(path.join(stateDir, "extensions", "some-plugin"), { recursive: true });
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("winner"));
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const report = await runSecurityAuditCore({
+      stateDir,
+      env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+      config: {
+        plugins: { allow: ["some-plugin"] },
+        security: {
+          audit: {
+            suppressions: [
+              {
+                checkId: "plugins.tools_reachable_permissive_policy",
+                detailIncludes: "Enabled extension plugins: some-plugin.",
+                reason: "accepted copied tools",
+              },
+            ],
+          },
+        },
+      },
+      sourceConfig: {},
+      plugins: [],
+    });
+    expect(
+      requireInstallFinding(report.findings, "plugins.recorded_tools_reachable_permissive_policy")
+        .detail,
+    ).toContain("some-plugin");
+    expect(report.suppressedFindings ?? []).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "avoids phantom claims when the copied inventory is unreadable",
+    async () => {
+      const stateDir = await makeTmpDir("denied");
+      const extensions = path.join(stateDir, "extensions");
+      await fs.mkdir(path.join(extensions, "hidden-copy"), { recursive: true });
+      mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("readable"));
+      await writePluginIndexInstallRecords(stateDir, {
+        "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+      });
+      await fs.chmod(extensions, 0);
+      try {
+        const trust = await runInstallMetadataAudit(
+          { plugins: { allow: ["hidden-copy", "some-plugin"] } },
+          stateDir,
+        );
+        expect(trust.map((item) => item.checkId)).not.toContain("plugins.allow_phantom_entries");
+        expect(
+          requireInstallFinding(trust, "plugins.recorded_tools_reachable_permissive_policy").detail,
+        ).toContain("some-plugin");
+      } finally {
+        await fs.chmod(extensions, 0o700);
+      }
+    },
+  );
+
+  it("reports the configured copied scan path through a symlinked extensions root", async () => {
+    const stateDir = await makeTmpDir("symlinked");
+    const extensions = path.join(stateDir, "extensions");
+    await fs.symlink(await makeTmpDir("physical"), extensions, "junction");
+    const copied = path.join(extensions, "copy");
+    await fs.mkdir(copied);
+    await writePluginIndexInstallRecords(stateDir, {
+      copy: { source: "path", installPath: copied },
+    });
+    for (let i = 0; i < 501; i++) {
+      await fs.writeFile(path.join(copied, i + ".js"), "void 0;");
+    }
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(deep.filter((item) => item.checkId === "plugins.code_safety.scan_truncated")).toEqual([
+      expect.objectContaining({ detail: expect.stringContaining(copied) }),
     ]);
   });
 
@@ -306,7 +397,7 @@ describe("security audit install metadata findings", () => {
     await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
     const trust = await runInstallMetadataAudit({ plugins: { allow: ["pack/one"] } }, stateDir);
     expect(
-      requireInstallFinding(trust, "plugins.tools_reachable_permissive_policy").detail,
+      requireInstallFinding(trust, "plugins.recorded_tools_reachable_permissive_policy").detail,
     ).toContain("Enabled extension plugins: pack/one.");
     const deep = await collectPluginsCodeSafetyFindings({ stateDir });
     for (const id of ["plugins.code_safety.manifest_parse_error", "plugins.code_safety"]) {
@@ -329,7 +420,7 @@ describe("security audit install metadata findings", () => {
       plugins: { allow: ["discord"], slots: { memory: "some-plugin" } },
       tools: { allow: ["some_plugin_tool"] },
     };
-    const checkId = "plugins.tools_reachable_permissive_policy";
+    const checkId = "plugins.recorded_tools_reachable_permissive_policy";
     const findings = await runInstallMetadataAudit(cfg, stateDir);
     expect(requireInstallFinding(findings, checkId).detail).toContain(
       "Enabled extension plugins: some-plugin.",
@@ -357,7 +448,7 @@ describe("security audit install metadata findings", () => {
       plugins: { allow: ["some-plugin"], slots: { memory: "none" } },
       tools: { allow: ["some_plugin_tool"] },
     };
-    const checkId = "plugins.tools_reachable_permissive_policy";
+    const checkId = "plugins.recorded_tools_reachable_permissive_policy";
     const trust = await runInstallMetadataAudit(cfg, stateDir);
     expect(trust.map((item) => item.checkId)).not.toContain(checkId);
     const deep = await collectPluginsCodeSafetyFindings({ stateDir });
@@ -397,7 +488,7 @@ describe("security audit install metadata findings", () => {
       stateDir,
     );
     expect(
-      requireInstallFinding(findings, "plugins.tools_reachable_permissive_policy").detail,
+      requireInstallFinding(findings, "plugins.recorded_tools_reachable_permissive_policy").detail,
     ).toContain("Enabled extension plugins: some-plugin.");
   });
 
@@ -414,7 +505,7 @@ describe("security audit install metadata findings", () => {
       "Found 1 extension(s)",
     );
     expect(trust.map((item) => item.checkId)).not.toContain(
-      "plugins.tools_reachable_permissive_policy",
+      "plugins.recorded_tools_reachable_permissive_policy",
     );
     const deep = await collectPluginsCodeSafetyFindings({ stateDir });
     expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain("broken-link");
