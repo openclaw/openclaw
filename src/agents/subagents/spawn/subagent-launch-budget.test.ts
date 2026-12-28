@@ -364,6 +364,38 @@ it("keeps a fresh root's first launch available after unrelated history was prun
   });
 });
 
+it("deduplicates no-spawn user turns and refuses launches without growing a full replay window", async () => {
+  const retained = Array.from({ length: DEDUPE_MAX - 1 }, (_, i) => ({
+    taskId: "recent-" + i,
+    updatedAt: Date.now(),
+    requests: [],
+  }));
+  await replaceSessionEntry(parent, {
+    sessionId: parent.sessionId,
+    updatedAt: 1,
+    subagentTaskLaunches: retained,
+  });
+  const prepare = (runId: string) => prepareLaunchTurn({ ...parent, runId, userTurn: true });
+  await prepare("last");
+  await prepare("last");
+  await prepare("over");
+  const atCap = await read(parent);
+  expect(atCap.subagentTaskLaunches).toHaveLength(DEDUPE_MAX);
+  expect(atCap.subagentTaskLaunches?.at(-1)).toMatchObject({ taskId: "last", requests: [] });
+  expect(atCap.subagentLaunchHistoryPruned).toBeUndefined();
+  expect(await launch(parent, "over", "extra")).toEqual({
+    error: expect.stringContaining("cannot safely track another task"),
+  });
+  expect((await read(parent)).subagentTaskLaunches).toEqual(atCap.subagentTaskLaunches);
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
+  await prepare("next");
+  const expired = await read(parent);
+  expect(expired.subagentTaskLaunches).toHaveLength(32);
+  expect(expired.subagentLaunchHistoryPruned).toBe(true);
+  expect(expired.subagentTaskLaunches?.every((row) => row.requests.length === 0)).toBe(true);
+});
+
 it("retains the original budget while a nested descendant is still active", async () => {
   await replaceSessionEntry(parent, {
     sessionId: parent.sessionId,
