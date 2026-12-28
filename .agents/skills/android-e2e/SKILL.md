@@ -13,7 +13,7 @@ Values used below:
 - `adb="$ANDROID_HOME/platform-tools/adb"`.
 - `$serial`: the emulator serial, `emulator-<port>` from the port you boot it on. Pass `-s "$serial"` to every `adb` command, including `reverse` and `emu kill`, so nothing reaches another attached device.
 - `$pkg`: `ai.openclaw.app.debug` for debug builds (`ai.openclaw.app` plus the debug suffix). The launcher activity is `ai.openclaw.app.MainActivity`.
-- `oc`: `node openclaw.mjs --profile android-emu`.
+- `oc`: `node openclaw.mjs --profile android-emu`. Run every `oc`, Gateway, mock and `ios:behavior` command in a shell prepared by [Setup](#setup) step 3.
 
 ## Build and run
 
@@ -28,26 +28,19 @@ Values used below:
    Turn off animations for stable screenshots: `"$adb" -s "$serial" shell settings put global window_animation_scale 0`, then the same for `transition_animation_scale` and `animator_duration_scale`.
 
 2. Build: `pnpm android:assemble` (phone Play debug, Wear and shared). The phone APK is `apps/android/app/build/outputs/apk/play/debug/openclaw-<version>-debug-play-debug.apk`.
-3. Install and launch:
-   - When the emulator is the only device attached: `ANDROID_SERIAL="$serial" pnpm android:run` installs and cold-launches the app.
-   - When other devices are attached, use `adb -s`:
-
-     ```sh
-     "$adb" -s "$serial" install -r apps/android/app/build/outputs/apk/play/debug/openclaw-<version>-debug-play-debug.apk
-     ```
-
-   After either path, clear the app's data and launch it again:
+3. Install, clear the app's data, then launch once:
 
    ```sh
+   "$adb" -s "$serial" install -r apps/android/app/build/outputs/apk/play/debug/openclaw-<version>-debug-play-debug.apk
    "$adb" -s "$serial" shell pm clear "$pkg"
    "$adb" -s "$serial" shell am start -W -n "$pkg/ai.openclaw.app.MainActivity"
    ```
 
-   Both install paths keep existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data.
+   `pm clear` must print `Success`; stop if it prints anything else. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
 
 ## Drive the UI
 
-1. See the screen: `"$adb" -s "$serial" exec-out screencap -p > .artifacts/android-e2e/<name>.png`, then view the PNG. `.artifacts/` is gitignored.
+1. Create the output folder before the first screenshot or pull: `mkdir -p .artifacts/android-e2e`. `.artifacts/` is gitignored. See the screen: `"$adb" -s "$serial" exec-out screencap -p > .artifacts/android-e2e/<name>.png`, then view the PNG.
 2. List elements: `"$adb" -s "$serial" exec-out uiautomator dump /dev/tty` prints the whole hierarchy (10–30 KB). For a short list, dump on the device, pull it, and filter on the host. Filtering through `adb shell grep` fails because the device shell re-parses the pattern.
 
    ```sh
@@ -85,7 +78,7 @@ grep -h -o '<testsuite [^>]*>' apps/android/app/build/test-results/testPlayDebug
 
 ## Prove a change end to end
 
-1. Use the `android-emu` profile from [Setup](#setup) step 3. Check that ports 19035 and 44180 are free with `lsof -nP -iTCP:<port> -sTCP:LISTEN`.
+1. Prepare the shell with [Setup](#setup) step 3 and run its check. Use the `android-emu` profile from Setup step 4. Check that ports 19035 and 44180 are free with `lsof -nP -iTCP:<port> -sTCP:LISTEN`.
 2. Start two long-running services, the mock first. Wait for it to print `QA mock OpenAI: http://127.0.0.1:44180` before starting the Gateway; its first run rebuilds `dist` with the private QA entry (about a minute).
 
    ```sh
@@ -110,7 +103,7 @@ grep -h -o '<testsuite [^>]*>' apps/android/app/build/test-results/testPlayDebug
    3. `"$adb" -s "$serial" emu kill`; with `-read-only` the emulator logs that the snapshot save was ignored.
    4. Check `lsof -nP -iTCP:19035 -iTCP:44180 -sTCP:LISTEN` prints nothing.
 
-Show the behavior on the change and its absence on `main` with screenshots or recorded output.
+State the specific difference this change makes: what `main` shows and what the change shows at the same step, each backed by a screenshot or recorded output from that step.
 
 ## Setup
 
@@ -118,48 +111,21 @@ Each step ends on a check.
 
 1. JDK 17, the Android SDK with `platform-tools` and `emulator`, and at least one AVD. Check: `java -version` reports 17, `"$adb" version` runs, and `"$ANDROID_HOME/emulator/emulator" -list-avds` lists an AVD.
 2. Checkout: `pnpm install --frozen-lockfile`. Check: `pnpm android:assemble` ends with `BUILD SUCCESSFUL`.
-3. The `android-emu` Gateway profile, created once, with the Gateway stopped:
-   1. `node scripts/run-node.mjs --profile android-emu config set gateway.mode local`. This builds `dist` on first use and creates `~/.openclaw-android-emu`.
-   2. Write this batch to a file outside the repo, with a token from `openssl rand -hex 24`, apply it with `oc config set --batch-file <file>`, then trash the file:
+3. Isolated environment, in every shell that runs `oc`, the Gateway, the mock or `ios:behavior`. `--profile` alone keeps an inherited `OPENCLAW_STATE_DIR` or `OPENCLAW_CONFIG_PATH`, and other inherited `OPENCLAW_*` variables can select another agent directory or Gateway. Clear them all, then set this task's paths:
 
-      ```json
-      [
-        { "path": "gateway.port", "value": 19035 },
-        { "path": "gateway.auth.mode", "value": "token" },
-        { "path": "gateway.auth.token", "value": "<token>" },
-        { "path": "models.mode", "value": "replace" },
-        {
-          "path": "models.providers.mock-openai",
-          "value": {
-            "baseUrl": "http://127.0.0.1:44180/v1",
-            "apiKey": "test",
-            "api": "openai-responses",
-            "request": { "allowPrivateNetwork": true },
-            "models": [
-              {
-                "id": "gpt-5.6-luna",
-                "name": "gpt-5.6-luna",
-                "api": "openai-responses",
-                "compat": { "sendSessionIdHeader": true },
-                "reasoning": true,
-                "input": ["text", "image"],
-                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
-                "contextWindow": 128000,
-                "maxTokens": 4096
-              }
-            ]
-          }
-        },
-        { "path": "agents.defaults.model", "value": { "primary": "mock-openai/gpt-5.6-luna" } },
-        {
-          "path": "agents.defaults.models",
-          "value": {
-            "mock-openai/gpt-5.6-luna": {
-              "params": { "transport": "sse", "openaiWsWarmup": false }
-            }
-          }
-        }
-      ]
-      ```
+   ```sh
+   for name in $(env | sed -n 's/^\(OPENCLAW_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$name"; done
+   unset PI_CODING_AGENT_DIR
+   export OPENCLAW_PROFILE=android-emu
+   export OPENCLAW_STATE_DIR="$HOME/.openclaw-android-emu"
+   export OPENCLAW_CONFIG_PATH="$OPENCLAW_STATE_DIR/openclaw.json"
+   export OPENCLAW_WORKSPACE_DIR="$OPENCLAW_STATE_DIR/workspace"
+   ```
 
-   The profile lives only in `~/.openclaw-android-emu` and never touches the operator's Gateway or `~/.openclaw`. Remove it with `trash ~/.openclaw-android-emu`. Check: `oc config set --batch-file` reports `Updated 7 config paths`, and `~/.openclaw-android-emu/openclaw.json` exists.
+   Check, before the first write in that shell: `env | grep -E '^(OPENCLAW_|PI_CODING_AGENT_DIR=)' | sort` prints exactly these four `OPENCLAW_` lines, each path absolute and under `~/.openclaw-android-emu`.
+
+4. The `android-emu` Gateway profile, created once, with the Gateway stopped:
+   1. Build `dist`: start the mock with the first command in [Prove a change end to end](#prove-a-change-end-to-end) step 2 and wait for its URL. `openclaw.mjs` fails without a built `dist`. The mock can keep running.
+   2. `pnpm ios:behavior --setup --profile android-emu --port 19035`. It writes local mode, port 19035, token auth with a random token, and the `mock-openai/gpt-5.6-luna` model at `http://127.0.0.1:44180/v1`, then exits before any simulator work.
+
+   Check: it prints `ios:behavior: profile android-emu uses mock-openai/gpt-5.6-luna on port 19035`, and `$OPENCLAW_CONFIG_PATH` exists. The profile never touches the operator's Gateway or `~/.openclaw`. Remove it with `trash ~/.openclaw-android-emu`.
