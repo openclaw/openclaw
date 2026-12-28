@@ -88,6 +88,8 @@ extension OpenClawChatViewModel {
               let hash = text.lastIndex(of: "#"),
               !self.isPickedMention(at: hash), text[..<hash].last?.isWhitespace != false else { return nil }
         let query = String(text[text.index(after: hash)...])
+        // An odd number of backticks before it: the "#" is inside code.
+        if text[..<hash].count(where: { $0 == "`" }) % 2 == 1 { return nil }
         // "#" typed in front of a number, as in "#123".
         if query.isEmpty, self.input[text.endIndex...].first?.isNumber == true { return nil }
         guard query.count <= 64, !query.contains(where: \.isNewline),

@@ -8,6 +8,7 @@ struct ChatSessionReferencePickerTests {
         ("#", ""),
         ("see #release check", "release check"),
         ("see #release ", "release "),
+        ("`a` #rel", "rel"),
         ("#12-hour clock", "12-hour clock"),
         ("#v2.1 notes", "v2.1 notes"),
     ])
@@ -25,6 +26,8 @@ struct ChatSessionReferencePickerTests {
         "C#",
         "https://a.b/#x",
         "[Fix \\#a](/chat) ",
+        "Use `text #rel",
+        "```\n#rel",
     ])
     func `other hashes stay text`(input: String) {
         #expect(self.query(in: input) == nil)
