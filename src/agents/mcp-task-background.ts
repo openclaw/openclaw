@@ -41,7 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
-import { presentToolError, shortenToolError } from "./tool-error-text.js";
+import { presentToolError } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -179,10 +179,12 @@ export async function followMcpTask(
         }),
     });
   };
-  const failure = (reason: string, exitReason?: "manual-cancel"): ExecProcessOutcome => {
-    const message = presentToolError({
+  const failure = async (
+    reason: string,
+    exitReason?: "manual-cancel",
+  ): Promise<ExecProcessOutcome> => {
+    const message = await presentToolError({
       toolName: `${call.serverName}/${call.toolName}`,
-      sessionKey: notifySessionKey,
       text: reason,
     });
     appendOutput(session, "stderr", `${message}\n`);
@@ -207,7 +209,7 @@ export async function followMcpTask(
     const text = session.backgrounded ? await renderResult(result, session) : "";
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
     if (result.isError) {
-      await finish(failure(text));
+      await finish(await failure(text));
       return;
     }
     appendOutput(session, "stdout", `\n${text}`);
@@ -225,7 +227,7 @@ export async function followMcpTask(
     try {
       const result = await task.settle({
         signal: stopController.signal,
-        onStatus: (message) => appendOutput(session, "stdout", `${shortenToolError(message)}\n`),
+        onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
       });
       if (!session.backgrounded) {
         settled.resolve(result);
@@ -240,7 +242,7 @@ export async function followMcpTask(
           result = await task.cancel();
         } catch (cancelError) {
           session.cleanupUncertain = true;
-          await finish(failure(describeUnconfirmedMcpStop(cancelError)));
+          await finish(await failure(describeUnconfirmedMcpStop(cancelError)));
           return;
         }
         if (
@@ -252,13 +254,16 @@ export async function followMcpTask(
           await complete(result);
         } else {
           await finish(
-            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
+            await failure(
+              "The MCP server confirmed that the job is no longer running.",
+              "manual-cancel",
+            ),
           );
         }
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();
       } else {
-        await finish(failure(redactMcpDiagnosticError(error)));
+        await finish(await failure(redactMcpDiagnosticError(error)));
       }
     } finally {
       requestSignal?.removeEventListener("abort", onRequestAbort);

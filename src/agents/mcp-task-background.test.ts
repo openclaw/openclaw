@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { ProtocolError } from "@modelcontextprotocol/client";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -191,10 +191,7 @@ it.each(["returned", "thrown"])("shortens the %s error of a background job", asy
       { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
       {
         cancel: vi.fn(),
-        settle: (options) => {
-          options?.onStatus?.(long);
-          return result.promise;
-        },
+        settle: () => result.promise,
       },
       {
         serverName: "research",
@@ -212,8 +209,11 @@ it.each(["returned", "thrown"])("shortens the %s error of a background job", asy
     }
     await waitForExecSession(job);
 
-    expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(4_100);
+    expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(2_100);
     expect(getFinishedSession(job.id)?.aggregated).toMatch(/FIRST[\s\S]*LAST\n\[Shortened/u);
+    const saved = /Full output: (.+)\]/u.exec(getFinishedSession(job.id)?.aggregated ?? "")?.[1];
+    expect(readFileSync(saved ?? "", "utf8")).toContain(long);
+    rmSync(saved ?? "");
   });
 });
 

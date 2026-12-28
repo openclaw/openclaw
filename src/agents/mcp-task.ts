@@ -152,7 +152,7 @@ export function createFollowedMcpTask(params: {
           if (lost) {
             return await stopAndFail(lost.error);
           }
-          if (task.statusMessage && task.statusMessage !== reported) {
+          if (task.status !== "failed" && task.statusMessage && task.statusMessage !== reported) {
             reported = task.statusMessage;
             onStatus?.(reported);
           }

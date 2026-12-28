@@ -5,7 +5,6 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  attachInternalToolResultLoggedError,
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
@@ -117,14 +116,14 @@ async function executeAdaptedToolOperation(params: {
     const operatorHint = described.operatorHint ? ` ${described.operatorHint}` : "";
     const name = readErrorName(err);
     const diagnostic = formatErrorMessage(err, { includeCode: true });
-    const logLabel = `[tools] ${params.normalizedToolName} failed`;
-    logError(`${logLabel}: ${name ? `${name}: ` : ""}${diagnostic}${operatorHint}`);
+    logError(
+      `[tools] ${params.normalizedToolName} failed: ${name ? `${name}: ` : ""}${diagnostic}${operatorHint}`,
+    );
     const result = buildToolExecutionErrorResult({
       toolName: params.normalizedToolName,
       message: described.message,
       cause: err,
     });
-    attachInternalToolResultLoggedError(result, { label: logLabel, error: err });
     return typeof err === "object" && err !== null
       ? copyInternalToolResultState(err, result)
       : result;

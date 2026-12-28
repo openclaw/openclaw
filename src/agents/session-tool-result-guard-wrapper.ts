@@ -398,12 +398,12 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: (result, spill) =>
+    bound: async (result, spill) =>
       boundToolResult(
-        presentToolErrorResult(result, {
+        await presentToolErrorResult(result, {
           toolName: result.toolName ?? "tool",
           toolCallId: result.toolCallId,
-          sessionKey,
+          spill,
         }),
         contextWindowTokens,
         spill,

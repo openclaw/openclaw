@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   consumeAdjustedParamsForToolCall,
@@ -260,7 +261,10 @@ describe("plugin tools MCP server", () => {
     const text = block?.type === "text" ? block.text : "";
 
     expect(text.length).toBeLessThanOrEqual(2_000);
-    expect(text).toMatch(/^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
+    expect(text).toMatch(/^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\. Full/u);
+    const saved = /Full output: (.+)\]$/u.exec(text)?.[1] ?? "";
+    expect(await fs.readFile(saved, "utf8")).toBe(`Tool error: ${error.message}`);
+    await fs.rm(saved);
   });
 
   it.each([false, true])(

@@ -9,127 +9,139 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { boundSessionToolResult } from "./sessions/session-tool-result-preparation.js";
-import { presentToolError, presentToolErrorResult, shortenToolError } from "./tool-error-text.js";
+import { presentToolError, presentToolErrorResult } from "./tool-error-text.js";
 import { jsonResult, textResult } from "./tools/tool-results.js";
 
-const logError = vi.hoisted(() => vi.fn());
+const { logError, save } = vi.hoisted(() => ({ logError: vi.fn(), save: vi.fn() }));
 vi.mock("../logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logger.js")>()),
   logError,
 }));
+vi.mock("./sessions/tools/private-temp-file.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sessions/tools/private-temp-file.js")>()),
+  writePrivateTempFile: save,
+}));
 
-beforeEach(() => logError.mockClear());
+beforeEach(() => {
+  logError.mockReset();
+  save.mockReset().mockResolvedValue("/saved/error.log");
+});
 
-const SESSION_KEY = "agent:main:main";
-const INCOGNITO_KEY = "agent:main:dashboard:incognito-test";
 const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
-const source = { toolName: "read", toolCallId: "call-7", sessionKey: SESSION_KEY };
+const source = { toolName: "read", toolCallId: "call-7" };
+const logLine = (chars: number) =>
+  `[tools] read failed (call call-7): ${chars} character error shortened, saved to /saved/error.log`;
 
 function textOf(result: { content: unknown[] }): string {
   return (result.content as Array<{ text?: string }>).map((block) => block.text ?? "").join("");
 }
 
-describe("shortened error text", () => {
-  it("returns text at the limit unchanged without logging", () => {
+const present = async (payload: unknown) =>
+  textOf(await presentToolErrorResult(jsonResult(payload), source));
+
+describe("presentToolError", () => {
+  it("returns text at the limit unchanged without saving it", async () => {
     const text = `Traceback (most recent call last):\n  frame\n${"x".repeat(1_900)}`;
-    expect(presentToolError({ ...source, text })).toBe(text);
+    expect(await presentToolError({ ...source, text })).toBe(text);
+    expect(save).not.toHaveBeenCalled();
     expect(logError).not.toHaveBeenCalled();
   });
 
-  it("drops JavaScript stack frames and keeps the messages", () => {
+  it("shows the reason, saves the full error and keeps its text out of the log", async () => {
+    const reason = "PermissionError: [Errno 1] hardlinked file is not allowed: 'note.txt'";
+    const text = `Sandbox read failed (1): Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    exec("${"import os; ".repeat(5_000)}")\n${reason}`;
+    const error = Object.assign(new Error(text), { name: "SandboxError", code: "EPERM_LINK" });
+    const full = `SandboxError EPERM_LINK: ${text}`;
+
+    expect(await presentToolError({ ...source, text, error })).toBe(
+      `SandboxError EPERM_LINK: Sandbox read failed (1):\n${reason}\n[Shortened from ${full.length} characters. Full output: /saved/error.log]`,
+    );
+    expect(save).toHaveBeenCalledExactlyOnceWith("openclaw-tool-result", full, undefined);
+    expect(logError).toHaveBeenCalledExactlyOnceWith(logLine(full.length));
+  });
+
+  it.each(["disabled", "failing"])("does not claim a file when saving is %s", async (state) => {
+    save.mockRejectedValue(new Error("disk full"));
+    const spill = state === "disabled" ? false : undefined;
+
+    expect(await presentToolError({ ...source, text: long, spill })).toMatch(
+      /^FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u,
+    );
+    expect(save).toHaveBeenCalledTimes(state === "disabled" ? 0 : 1);
+  });
+
+  it("drops JavaScript stack frames and keeps the messages", async () => {
     const frames = "\n    at run (/app/tool.js:10:5)\n    at async <anonymous>".repeat(500);
     const text = `Upload failed: 503${frames}\nCaused by: quota used up\n  at least 3 parts were lost${frames}`;
-    expect(shortenToolError(text)).toBe(
+    expect(await presentToolError({ ...source, spill: false, text })).toBe(
       `Upload failed: 503\nCaused by: quota used up\n  at least 3 parts were lost\n[Shortened from ${text.length} characters.]`,
     );
   });
 
-  it("keeps each message of a chained Python traceback", () => {
+  it("keeps each message of a chained Python traceback", async () => {
     const trace = `Traceback (most recent call last):\n${'  File "a.py", line 1, in f\n    call()\n'.repeat(100)}`;
     const text = `${trace}KeyError: 'a'\n\nDuring handling of the above exception, another exception occurred:\n\n${trace}ValueError: bad input`;
-    expect(shortenToolError(text)).toMatch(
+    expect(await presentToolError({ ...source, text })).toMatch(
       /^KeyError: 'a'\n\nDuring handling[^\n]*\n\nValueError: bad input\n\[Shortened/u,
     );
   });
 
-  it.each([1, 3])("keeps %s untrusted-content wrappers closed when cutting", (count) => {
+  it.each(["\n", '"', "\u001b"])("counts JSON escaping of %j toward the limit", async (char) => {
+    const shown = await presentToolError({ ...source, text: `FIRST ${char.repeat(1_900)} LAST` });
+
+    expect(JSON.stringify(shown).length).toBeLessThanOrEqual(2_002);
+    expect(shown).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
+  });
+
+  it.each([1, 3])("keeps %s untrusted-content wrappers closed when cutting", async (count) => {
     const frame = () => wrapExternalContent(`BODY ${"y".repeat(20_000)}`, { source: "api" });
     const text = `BEFORE ${"b".repeat(9_000)}${Array.from({ length: count }, frame).join("\n")}AFTER`;
-    const shown = presentToolError({ ...source, text });
+    const shown = await presentToolError({ ...source, text });
     const markers = [...shown.matchAll(/<<<(END_)?EXTERNAL_UNTRUSTED_CONTENT/gu)];
 
     expect(shown.length).toBeLessThanOrEqual(2_000);
     expect(findExternalContentFrames(shown).length).toBeGreaterThan(0);
     expect(markers).toHaveLength(findExternalContentFrames(shown).length * 2);
   });
-
-  it.each([INCOGNITO_KEY, undefined])("logs only the size when the session is %s", (sessionKey) => {
-    const shown = presentToolError({ ...source, sessionKey, text: long });
-
-    expect(shown).toMatch(/^FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
-    expect(logError).toHaveBeenCalledExactlyOnceWith(
-      `[tools] read failed (call call-7): ${long.length} character error, text not logged`,
-    );
-  });
 });
 
 describe("presentToolErrorResult", () => {
-  it("keeps a structured error within the limit with its code and full details", () => {
+  it("keeps a structured error within the limit with its code and full details", async () => {
     const error = {
       code: "E_UPSTREAM",
       name: "\\".repeat(100),
       status: 502,
-      type: "\\".repeat(100),
       message: `FIRST ${"\n".repeat(60_000)} LAST`,
     };
     const payload = { status: "error", error };
     const raw = attachInternalToolResultContentSource(jsonResult(payload), "network");
-    const result = presentToolErrorResult(raw, source);
+    const result = await presentToolErrorResult(raw, source);
     const shown = JSON.parse(textOf(result));
 
     expect(textOf(raw)).toBe(JSON.stringify(payload));
     expect(getInternalToolResultContentSource(result)).toBe("network");
-    expect(shown.error).not.toHaveProperty("name");
     expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
     expect(shown.error).toMatchObject({ code: error.code, status: 502 });
+    expect(shown.error).not.toHaveProperty("name");
     expect(shown.error.message).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
-    expect(result.details).toBe(payload);
-    expect(logError).toHaveBeenCalledExactlyOnceWith(
-      `[tools] read failed (call call-7): ${JSON.stringify(error)}`,
-    );
-  });
-
-  it("shortens text nested inside a structured error", () => {
-    const error = { code: "E_NESTED", message: "search is down", details: { trace: long } };
-    const shown = JSON.parse(
-      textOf(presentToolErrorResult(jsonResult({ status: "error", error }), source)),
-    );
-
-    expect(shown.error).toEqual({
-      code: "E_NESTED",
-      message: `search is down\n[Shortened from ${JSON.stringify(error).length} characters. Full error is in the OpenClaw log: "[tools] read failed (call call-7)".]`,
+    expect(result.details).toEqual({
+      ...payload,
+      spill: { path: "/saved/error.log", chars: textOf(raw).length },
     });
   });
 
-  it.each([
-    { label: "a long message beside a short code", error: "E_TIMEOUT" },
-    { label: "a long error and a long message", error: long },
-  ])("shortens $label and logs once", ({ error }) => {
-    const text = textOf(
-      presentToolErrorResult(jsonResult({ status: "error", error, message: long }), source),
-    );
+  it("shortens text nested inside a structured error", async () => {
+    const error = { code: "E_NESTED", message: "search is down", details: { trace: long } };
 
-    expect(text.length).toBeLessThanOrEqual(2_200);
-    expect(JSON.parse(text)).toMatchObject({ status: "error" });
-    expect(text).toContain(error === long ? "FIRST" : '"error":"E_TIMEOUT"');
-    expect(logError).toHaveBeenCalledOnce();
+    expect(JSON.parse(await present({ status: "error", error })).error).toEqual({
+      code: "E_NESTED",
+      message: `search is down\n[Shortened from ${JSON.stringify(error).length} characters. Full output: /saved/error.log]`,
+    });
   });
 
-  it("shortens a list of errors", () => {
+  it("shortens a list of errors", async () => {
     const error = Array.from({ length: 500 }, (_, index) => ({ path: `field_${index}` }));
-    const shown = JSON.parse(
-      textOf(presentToolErrorResult(jsonResult({ status: "error", error }), source)),
-    );
+    const shown = JSON.parse(await present({ status: "error", error }));
 
     expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
     expect(shown.error.message).toMatch(
@@ -137,34 +149,60 @@ describe("presentToolErrorResult", () => {
     );
   });
 
-  it("shortens the error of a tool called through Tool Search", () => {
+  it.each([
+    { label: "a long message beside a short code", error: "E_TIMEOUT", message: long },
+    { label: "two long fields", error: { code: "E_TIMEOUT", detail: long }, message: long },
+    {
+      label: "two fields that only fit alone",
+      error: "E_TIMEOUT".repeat(120),
+      message: "m".repeat(1_100),
+    },
+  ])("budgets $label together", async ({ error, message }) => {
+    const shown = JSON.parse(await present({ status: "error", error, message }));
+    const size = JSON.stringify(shown.error).length + JSON.stringify(shown.message).length;
+
+    expect(size).toBeLessThanOrEqual(2_000);
+    expect(typeof shown.error === "string" ? shown.error : shown.error.code).toMatch(/^E_TIMEOUT/u);
+    expect(shown.message).toContain("Full output: /saved/error.log");
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("shortens a failed payload that has no error status", async () => {
+    const shown = JSON.parse(await present({ ok: false, error: { message: long } }));
+
+    expect(shown.ok).toBe(false);
+    expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
+  });
+
+  it("shortens the error of a tool called through Tool Search", async () => {
     const called = projectMcpCallToolResult({
       content: [{ type: "text", text: long }],
       isError: true,
     });
     const result = { content: called.content, details: { result: called, status: "failed" } };
 
-    expect(textOf(presentToolErrorResult(result, source)).length).toBeLessThanOrEqual(2_000);
+    expect(textOf(await presentToolErrorResult(result, source)).length).toBeLessThanOrEqual(2_000);
   });
 
   it.each<[string, AgentToolResult<unknown>]>([
     ["a short error", jsonResult({ status: "error", error: "short" })],
     ["other fields of an error", jsonResult({ status: "error", error: "short", output: long })],
-    ["a successful payload", jsonResult({ status: "ok", error: { message: long } })],
+    ["a successful payload", jsonResult({ status: "ok", output: { message: long } })],
+    ["a refusal", jsonResult({ status: "blocked", error: long })],
     ["failed command output", textResult(long, { status: "failed", exitCode: 1 })],
-  ])("leaves %s unchanged", (_label, result) => {
-    expect(presentToolErrorResult(result, source)).toBe(result);
+  ])("leaves %s unchanged", async (_label, result) => {
+    expect(await presentToolErrorResult(result, source)).toBe(result);
+    expect(save).not.toHaveBeenCalled();
     expect(logError).not.toHaveBeenCalled();
   });
 });
 
 describe("embedded session delivery", () => {
-  const deliver = async (toolName: string, sessionKey: string) => {
+  const deliver = async (toolName: string) => {
     const manager = guardSessionManager(SessionManager.inMemory(), {
       contextWindowTokens: 1_000_000,
-      sessionKey,
     });
-    const message = {
+    const live = await boundSessionToolResult(manager, {
       role: "toolResult" as const,
       toolCallId: "call-7",
       toolName,
@@ -172,28 +210,20 @@ describe("embedded session delivery", () => {
       details: {},
       isError: true,
       timestamp: 1,
-    };
-    const live = await boundSessionToolResult(manager, message);
+    });
     return { live: textOf(live), stored: textOf(await boundSessionToolResult(manager, live)) };
   };
 
-  it("shortens a thrown error once and logs it in full", async () => {
-    const { live, stored } = await deliver("read", SESSION_KEY);
+  it("shortens a thrown error once", async () => {
+    const { live, stored } = await deliver("read");
 
     expect(live.length).toBeLessThanOrEqual(2_000);
-    expect(live).toContain(
-      'Full error is in the OpenClaw log: "[tools] read failed (call call-7)".',
-    );
+    expect(live).toContain("Full output: /saved/error.log");
     expect(stored).toBe(live);
-    expect(logError).toHaveBeenCalledExactlyOnceWith(`[tools] read failed (call call-7): ${long}`);
-  });
-
-  it("does not log Incognito error text", async () => {
-    await deliver("read", INCOGNITO_KEY);
-    expect(JSON.stringify(logError.mock.calls)).not.toContain("detail detail");
+    expect(logError).toHaveBeenCalledExactlyOnceWith(logLine(long.length));
   });
 
   it("leaves thrown command output alone", async () => {
-    expect((await deliver("exec", SESSION_KEY)).live).toBe(long);
+    expect((await deliver("exec")).live).toBe(long);
   });
 });

@@ -415,7 +415,6 @@ export async function buildAgentsApiToolSurface(
           cwd,
         },
         runId: params.runId,
-        sessionKey: params.sessionKey,
         signal,
         boundaries: executionBoundaries,
         resultBound: {

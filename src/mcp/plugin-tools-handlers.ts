@@ -65,13 +65,9 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
     }
     return wrapToolWithBeforeToolCallHook(tool, undefined, { approvalMode: "report" });
   });
-  const toolMap = new Map<
-    string,
-    { tool: AnyAgentTool; runId: string | undefined; sessionKey: string | undefined }
-  >();
+  const toolMap = new Map<string, { tool: AnyAgentTool; runId: string | undefined }>();
   for (const tool of wrappedTools) {
-    const context = getBeforeToolCallHookContext(tool);
-    toolMap.set(tool.name, { tool, runId: context?.runId, sessionKey: context?.sessionKey });
+    toolMap.set(tool.name, { tool, runId: getBeforeToolCallHookContext(tool)?.runId });
   }
   const automationsName = wrappedTools.find((tool) => isAutomationsToolName(tool.name))?.name;
   const automationsEntry = automationsName ? toolMap.get(automationsName) : undefined;
@@ -100,7 +96,7 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
         };
       }
       const toolCallId = `mcp-${randomUUID()}`;
-      const errorSource = { toolName: params.name, toolCallId, sessionKey: entry.sessionKey };
+      const errorSource = { toolName: params.name, toolCallId };
       try {
         const result = await entry.tool.execute(toolCallId, params.arguments ?? {}, signal);
         const isError = isToolResultError(result);
@@ -112,9 +108,11 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
           ? rawContent.map(toMcpContentBlock)
           : [{ type: "text", text: coerceChatContentText(rawContent) }];
         return {
-          content: presentToolErrorResult(
-            { content, details: readToolResultDetails(result), isError },
-            errorSource,
+          content: (
+            await presentToolErrorResult(
+              { content, details: readToolResultDetails(result), isError },
+              errorSource,
+            )
           ).content,
           ...(isError ? { isError: true } : {}),
         };
@@ -123,7 +121,7 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
           content: [
             {
               type: "text",
-              text: presentToolError({
+              text: await presentToolError({
                 ...errorSource,
                 text: `Tool error: ${formatErrorMessage(err)}`,
                 error: err,

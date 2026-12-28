@@ -364,7 +364,6 @@ it.each([4_000, 32_000, 1_000_000])(
         },
       },
       call: { ...call, arguments: {} },
-      sessionKey: "agent:main:main",
       signal: new AbortController().signal,
       boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
       applyMiddleware: async (event) => event.result,
@@ -376,12 +375,14 @@ it.each([4_000, 32_000, 1_000_000])(
     });
 
     expect(failure.message.length).toBeLessThanOrEqual(2_000);
-    expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      `[tools] exec failed (call call-1): ${message.length} character error shortened`,
+    );
     expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(window))).toBe(true);
     expect(failure.observerMessage.length).toBeGreaterThan(failure.message.length);
     expect(failure.message).toContain("FIRST-LINE");
     expect(failure.message).toContain("LAST-LINE");
-    expect(failure.message).toContain("[tools] exec failed (call call-1)");
+    expect(failure.message).toContain("[Shortened from");
   },
 );
 
@@ -396,7 +397,6 @@ it("shortens a returned error for the model but not for observers", async () => 
       execute: async () => ({ content: [{ type: "text", text }], details: { status: "error" } }),
     },
     call: { ...call, toolName: "docs", arguments: {} },
-    sessionKey: "agent:main:main",
     signal: new AbortController().signal,
     boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
     applyMiddleware: async (event) => event.result,

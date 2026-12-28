@@ -4,7 +4,14 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
-const logError = vi.hoisted(() => vi.fn());
+const { logError, save } = vi.hoisted(() => ({
+  logError: vi.fn(),
+  save: vi.fn(async () => "/saved/error.log"),
+}));
+vi.mock("../agents/sessions/tools/private-temp-file.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/sessions/tools/private-temp-file.js")>()),
+  writePrivateTempFile: save,
+}));
 vi.mock("../logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logger.js")>()),
   logError,
@@ -41,7 +48,6 @@ async function callLoopbackTool(tool: AnyAgentTool, options: LoopbackOptions = {
     },
     tools: [tool],
     toolSchema: buildMcpToolSchema([tool]),
-    hookContext: { sessionKey: "agent:main:main" },
     ...options,
   });
   return response as {
@@ -73,12 +79,13 @@ describe("Gateway MCP network execution error boundary", () => {
     const text = response.result.content[0]?.text ?? "";
 
     expect(text.length).toBeLessThanOrEqual(2_000);
-    const id = /^FIRST[\s\S]* LAST\n\[Shortened [\s\S]*\(call (mcp-[\w-]+)\)"\.\]$/u.exec(
-      text,
-    )?.[1];
-    expect(logError).toHaveBeenCalledExactlyOnceWith(
-      `[tools] network_probe failed (call ${id}): ${error.message}`,
+    expect(text).toMatch(
+      /^FIRST[\s\S]* LAST\n\[Shortened [^\n]*Full output: \/saved\/error\.log\]$/u,
     );
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^\[tools\] network_probe failed \(call mcp-[\w-]+\): \d+ character/u),
+    );
+    expect(save).toHaveBeenCalledWith("openclaw-tool-result", error.message, undefined);
     expect(onToolCallResult).toHaveBeenCalledWith(expect.objectContaining({ result: error }));
   });
 
@@ -110,7 +117,7 @@ describe("Gateway MCP network execution error boundary", () => {
     }
     expect(visible.length).toBeLessThanOrEqual(2_000);
     expect(visible).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
-    expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`): ${text}`));
+    expect(logError).toHaveBeenCalledOnce();
   });
 
   it("leaves trusted network preparation failures outside the external envelope", async () => {

@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { REQUIRED_PARAM_GROUPS, wrapToolParamValidation } from "./agent-tools.params.js";
-import { presentToolErrorResult } from "./tool-error-text.js";
 import { withToolOperatorHint } from "./tool-operator-hint.js";
 
 const mocks = vi.hoisted(() => ({ logDebug: vi.fn(), logError: vi.fn() }));
@@ -71,49 +70,6 @@ describe("agent tool definition adapter logging", () => {
     expect(result.details).toEqual({ status: "error", tool: "apply_patch", error: message });
     expect(JSON.stringify(result)).not.toContain("workspaceOnly");
   });
-
-  it("shows the model the reason and keeps the full error in the log", async () => {
-    const source = "import os; ".repeat(5_000);
-    const reason = "PermissionError: [Errno 1] hardlinked file is not allowed: 'note.txt'";
-    const message = `Sandbox read failed (1): Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    exec("${source}")\n${reason}`;
-    const error = Object.assign(new Error(message), { name: "SandboxError", code: "EPERM_LINK" });
-    const raw = await invoke("dispatch_action", {}, async () => {
-      throw error;
-    });
-    const payload = { status: "error", tool: "dispatch_action", error: message };
-    const delivered = presentToolErrorResult(raw, {
-      toolName: "dispatch_action",
-      sessionKey: "agent:main:main",
-    });
-    const [shown, full] = [delivered, raw].map(({ content: [block] }) =>
-      JSON.parse(block?.type === "text" ? block.text : "null"),
-    );
-
-    expect(shown).toEqual({
-      ...payload,
-      error: `SandboxError EPERM_LINK: Sandbox read failed (1):\n${reason}\n[Shortened from ${message.length + 25} characters. Full error is in the OpenClaw log: "[tools] dispatch_action failed".]`,
-    });
-    expect(full).toEqual(payload);
-    expect(delivered.details).toEqual(payload);
-    expect(mocks.logError).toHaveBeenCalledOnce();
-    expect(firstLog()).toContain("[tools] dispatch_action failed: SandboxError: ");
-    expect(firstLog()).toContain(message);
-  });
-
-  it.each(["\n", '"', "\u001b"])(
-    "counts JSON escaping of %j toward the model limit",
-    async (char) => {
-      const raw = await invoke("dispatch_action", {}, async () => {
-        throw new Error(`FIRST ${char.repeat(1_900)} LAST`);
-      });
-      const result = presentToolErrorResult(raw, { toolName: "dispatch_action" });
-      const block = result.content[0];
-      const encoded = block?.type === "text" ? block.text : "null";
-
-      expect(encoded.length).toBeLessThanOrEqual(2_100);
-      expect(JSON.parse(encoded).error).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
-    },
-  );
 
   it("logs publication error diagnostics without tool arguments or stack", async () => {
     const failure = Object.assign(new Error("Workspace capture stalled; retry publication."), {

@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import * as logger from "../../logger.js";
+import { afterEach, describe, expect, it } from "vitest";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
@@ -40,7 +39,6 @@ async function runTurn(
 ): Promise<TurnResult> {
   const sessionManager = guardSessionManager(SessionManager.inMemory(), {
     contextWindowTokens: testModel.contextWindow,
-    sessionKey: "agent:main:main",
   });
   mockToolTurn([{ type: "toolCall", id: "call_1", name: tool.name, arguments: {} }]);
   const { session } = await createTestSession({
@@ -68,39 +66,50 @@ async function runTurn(
 }
 
 describe("session tool-result bound", () => {
-  it("shortens a failure before execution and logs the full text", async () => {
-    const logged = vi
-      .spyOn(logger, "logError")
-      .mockReset()
-      .mockImplementation(() => {});
-    const { live, stored, sent, path } = await runTurn({
-      name: "strict_tool",
-      label: "Strict",
-      description: "Rejects its arguments",
-      parameters,
-      prepareArguments: () => {
-        throw new Error(huge);
-      },
-      execute: async () => ({ content: [{ type: "text", text: "unreachable" }], details: {} }),
-    });
+  it.each<[string, () => Promise<TurnResult>]>([
+    [
+      "a failure before execution",
+      () =>
+        runTurn({
+          name: "strict_tool",
+          label: "Strict",
+          description: "Rejects its arguments",
+          parameters,
+          prepareArguments: () => {
+            throw new Error(huge);
+          },
+          execute: async () => ({ content: [{ type: "text", text: "unreachable" }], details: {} }),
+        }),
+    ],
+    [
+      "a result hook replacement",
+      () =>
+        runTurn(
+          {
+            name: "small_tool",
+            label: "Small",
+            description: "Returns a short result",
+            parameters,
+            execute: async () => ({ content: [{ type: "text", text: "small" }], details: {} }),
+          },
+          (api) => {
+            api.on("tool_result", () => ({ content: [{ type: "text", text: huge }] }));
+          },
+        ),
+    ],
+  ])("bounds %s and saves the full text", async (_name, run) => {
+    const { live, stored, sent, path } = await run();
 
-    expect(live.length).toBeLessThanOrEqual(2_000);
-    expect(live).toMatch(
-      /^row of[\s\S]*LAST\n\[Shortened from \d+ characters\. Full error is in the OpenClaw log/u,
-    );
-    expect(path).toBe("");
+    expect(path).not.toBe("");
+    expect(live.length).toBeLessThan(huge.length);
+    expect(live).toContain(`Full output: ${path}`);
+    expect(live).toMatch(/LAST/u);
+    expect(await fs.readFile(path, "utf8")).toContain(huge);
     expect(stored).toBe(live);
     expect(sent).toBe(live);
-    expect(logged).toHaveBeenCalledExactlyOnceWith(
-      `[tools] strict_tool failed (call call_1): ${huge}`,
-    );
   });
 
-  it("gives result hooks the full thrown error and logs it once", async () => {
-    const logged = vi
-      .spyOn(logger, "logError")
-      .mockReset()
-      .mockImplementation(() => {});
+  it("shortens a thrown error for the model but not for result hooks", async () => {
     const seen: string[] = [];
     const [definition] = toToolDefinitions([
       {
@@ -113,7 +122,7 @@ describe("session tool-result bound", () => {
         },
       },
     ]);
-    const { live, sent } = await runTurn(definition!, (api) => {
+    const { live, stored, sent, path } = await runTurn(definition!, (api) => {
       api.on("tool_result", (event) => {
         seen.push(JSON.stringify(event.content));
       });
@@ -122,30 +131,7 @@ describe("session tool-result bound", () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.length).toBeGreaterThan(huge.length);
     expect(live.length).toBeLessThanOrEqual(2_100);
-    expect(live).toContain("[tools] failing_tool failed");
-    expect(sent).toBe(live);
-    expect(logged).toHaveBeenCalledOnce();
-  });
-
-  it("bounds a result hook replacement and saves the full text", async () => {
-    const { live, stored, sent, path } = await runTurn(
-      {
-        name: "small_tool",
-        label: "Small",
-        description: "Returns a short result",
-        parameters,
-        execute: async () => ({ content: [{ type: "text", text: "small" }], details: {} }),
-      },
-      (api) => {
-        api.on("tool_result", () => ({ content: [{ type: "text", text: huge }] }));
-      },
-    );
-
-    expect(path).not.toBe("");
-    expect(live.length).toBeLessThan(huge.length);
-    expect(live).toContain(`Full output: ${path}`);
-    expect(live).toMatch(/LAST/u);
-    expect(await fs.readFile(path, "utf8")).toContain(huge);
+    expect(JSON.parse(await fs.readFile(path, "utf8")).error).toBe(huge);
     expect(stored).toBe(live);
     expect(sent).toBe(live);
   });
