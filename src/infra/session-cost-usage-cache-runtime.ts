@@ -45,6 +45,7 @@ import type {
   UsageCostWorkerOperation,
   UsageCostWorkerResult,
   UsageCostWorkerSession,
+  UsageOverviewAppliedRows,
 } from "./session-cost-usage-worker.types.js";
 import type {
   CostUsageSummary,
@@ -180,6 +181,7 @@ async function flushPendingUsageCostRefresh(
   record: (files: string[]) => void,
   sessionFiles?: string[],
   maxPublicationWaitMs = Infinity,
+  outstanding?: Set<string>,
 ): Promise<boolean> {
   const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   signal?.throwIfAborted();
@@ -227,10 +229,21 @@ async function flushPendingUsageCostRefresh(
     return true;
   }
   try {
-    return (
+    const completed =
       (await waitForUsageCostPublication(Promise.all(pending), maxPublicationWaitMs, signal)) !==
-      undefined
-    );
+      undefined;
+    if (!completed && outstanding && sessionFiles) {
+      outstanding.clear();
+      for (const file of sessionFiles) {
+        if (
+          parseSqliteSessionFileMarker(file) &&
+          watching.some((state) => state.readingSessionFiles.has(file))
+        ) {
+          outstanding.add(file);
+        }
+      }
+    }
+    return completed;
   } finally {
     for (const state of watching) {
       state.lossReaders.delete(recordLoss);
@@ -443,19 +456,17 @@ export async function runUsageReportAfterRefresh<
   return second;
 }
 
+type UsageProjectionRefresh = {
+  losses: ReturnType<typeof collectMissingTranscripts>;
+  admitted: Set<string>;
+  requestRefresh?: boolean;
+};
+
 async function readUsageProjection(
   prepared: PreparedUsageCostWorker,
   deadline: number | undefined,
   operation: Extract<UsageCostWorkerOperation, { kind: "sessions" | "overview" | "overview-sql" }>,
-  {
-    losses = collectMissingTranscripts(),
-    admitted,
-    requestRefresh,
-  }: {
-    losses?: ReturnType<typeof collectMissingTranscripts>;
-    admitted?: Set<string>;
-    requestRefresh?: boolean;
-  } = {},
+  { losses, admitted, requestRefresh }: UsageProjectionRefresh,
 ) {
   const result = await runUsageCostWorker(prepared, operation);
   if (
@@ -494,6 +505,7 @@ async function readUsageProjection(
   if (!refresh) {
     return result;
   }
+  const refused = sessionFiles.some((file) => !admitted.has(file));
   let failed = false;
   let completed = false;
   try {
@@ -502,6 +514,7 @@ async function readUsageProjection(
       losses.record,
       sessionFiles,
       deadline - monotonicNow(),
+      admitted,
     );
   } catch (error) {
     (prepared.reportSignal ?? getAsyncWorkSignal())?.throwIfAborted();
@@ -511,7 +524,11 @@ async function readUsageProjection(
     failed = true;
   }
   if (completed || failed) {
-    admitted?.clear();
+    admitted.clear();
+  } else {
+    for (const file of losses.missing) {
+      admitted.delete(file);
+    }
   }
   if (completed && sessionFiles.some((file) => !losses.missing.has(file))) {
     return runUsageCostWorker(prepared, operation);
@@ -522,16 +539,50 @@ async function readUsageProjection(
   if ("invalidRows" in result) {
     result.invalidRows = result.invalidRows.filter((row) => !attempted.has(row.key));
   }
-  if (
-    result.kind === "overview-sql" &&
-    (degraded || sessionFiles.some((file) => !admitted?.has(file)))
-  ) {
+  if (result.kind === "overview-sql" && (degraded || refused)) {
     result.report.pricingFailed = true;
   }
   if ("cacheStatus" in result) {
-    result.cacheStatus.status = degraded ? "partial" : "refreshing";
+    result.cacheStatus.pendingFiles = admitted.size;
+    result.cacheStatus.status = admitted.size ? "refreshing" : "partial";
   }
   return result;
+}
+
+function finishUsageProjection(
+  prepared: PreparedUsageCostWorker,
+  result: Extract<UsageCostWorkerResult, { kind: "sessions" | "overview" }>,
+  { losses: { missing }, admitted, requestRefresh }: UsageProjectionRefresh,
+) {
+  if (missing.size || admitted.size) {
+    result.staleSessionFiles = result.staleSessionFiles.filter(
+      (file) => !missing.has(file) && !admitted.has(file),
+    );
+    result.invalidRows = result.invalidRows.filter((row) => !missing.has(row.key));
+  }
+  const { cacheStatus, staleSessionFiles, invalidRows } = result;
+  const needsRefresh =
+    requestRefresh !== false && (staleSessionFiles.length > 0 || invalidRows.length > 0);
+  if (needsRefresh) {
+    enqueueUsageCostCacheRefresh(
+      {
+        ...prepared.location,
+        config: prepared.config,
+        sessionFiles: staleSessionFiles,
+        rebuildRows: invalidRows,
+        sessionActor: prepared.sessionActor,
+      },
+      admitted,
+    );
+  }
+  if (admitted.size || missing.size || needsRefresh) {
+    cacheStatus.pendingFiles = admitted.size;
+    const refreshing =
+      missing.size && result.kind === "sessions"
+        ? [...admitted].some((file) => parseSqliteSessionFileMarker(file))
+        : admitted.size > 0;
+    cacheStatus.status = refreshing ? "refreshing" : "partial";
+  }
 }
 
 type SessionCostReadParams = {
@@ -575,17 +626,20 @@ export async function loadCapturedSessionCostSummariesFromCache(
   params: SessionCostReadParams,
   prepared: PreparedUsageCostWorker,
 ): Promise<Extract<UsageCostWorkerResult, { kind: "sessions" }>> {
-  const { databasePath, storePath } = prepared.location;
   const deadline = params.maxPublicationWaitMs
     ? monotonicDeadlineAfter(params.maxPublicationWaitMs)
     : undefined;
-  const losses = collectMissingTranscripts();
-  const { missing, record } = losses;
+  const refresh = {
+    losses: collectMissingTranscripts(),
+    admitted: new Set<string>(),
+    requestRefresh: params.requestRefresh,
+  };
   await flushPendingUsageCostRefresh(
     prepared,
-    record,
+    refresh.losses.record,
     params.sessions.map((session) => session.sessionFile),
     params.maxPublicationWaitMs,
+    refresh.admitted,
   );
   const pricingFingerprint = await resolveUsageCostPricingFingerprint(
     prepared.config,
@@ -605,47 +659,31 @@ export async function loadCapturedSessionCostSummariesFromCache(
       reportBudgetBytes: params.reportBudgetBytes,
       dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     },
-    { losses, requestRefresh: params.requestRefresh },
+    refresh,
   );
   if (result.kind !== "sessions") {
     throw new Error("Usage worker returned an invalid session summary");
   }
-  if (missing.size > 0) {
-    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !missing.has(file));
-    result.invalidRows = result.invalidRows.filter((row) => !missing.has(row.key));
-  }
-  const { cacheStatus, staleSessionFiles } = result;
-  const waitingForProjection = cacheStatus.status === "refreshing";
-  const refreshRequested =
-    params.requestRefresh !== false &&
-    staleSessionFiles.length > 0 &&
-    enqueueUsageCostCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      storePath,
-      sessionFiles: staleSessionFiles,
-      rebuildRows: result.invalidRows,
-      databasePath,
-      env: prepared.location.env,
-      sessionActor: prepared.sessionActor,
-    });
+  finishUsageProjection(prepared, result, refresh);
   if (
-    waitingForProjection ||
-    (staleSessionFiles.length > 0 &&
-      (refreshRequested ||
-        (prepared.memory
-          ? isSessionActorUsageRefreshRunning(prepared.memory)
-          : await isSessionCostUsageRefreshRunning(params.agentId, databasePath))))
+    params.requestRefresh === false &&
+    !refresh.losses.missing.size &&
+    result.staleSessionFiles.length > 0 &&
+    (prepared.memory
+      ? isSessionActorUsageRefreshRunning(prepared.memory)
+      : await isSessionCostUsageRefreshRunning(params.agentId, prepared.location.databasePath))
   ) {
-    cacheStatus.status = "refreshing";
-    for (const summary of result.summaries) {
-      if (summary?.staleSince !== undefined) {
+    result.cacheStatus.status = "refreshing";
+  }
+  if (result.cacheStatus.status === "refreshing") {
+    for (const [index, summary] of result.summaries.entries()) {
+      if (
+        summary?.staleSince !== undefined &&
+        (!refresh.admitted.size || refresh.admitted.has(params.sessions[index]!.sessionFile))
+      ) {
         summary.refreshing = true;
       }
     }
-  }
-  if (missing.size > 0 && !waitingForProjection) {
-    cacheStatus.status = "partial";
   }
   return result;
 }
@@ -653,7 +691,7 @@ export async function loadCapturedSessionCostSummariesFromCache(
 export async function loadSessionUsageOverviewFromCache(params: {
   families: UsageCostWorkerSession[][];
   publicationDeadline?: number;
-  useAppliedUsage?: boolean;
+  appliedUsage?: UsageOverviewAppliedRows;
   config?: OpenClawConfig;
   agentId: string;
   startMs: number;
@@ -687,14 +725,13 @@ export async function loadSessionUsageOverviewFromCache(params: {
     prepared.agentDir,
   );
   const families = compactUsageOverviewFamilies(params.families);
-  const losses = collectMissingTranscripts();
-  const admitted = new Set<string>();
+  const refresh = { losses: collectMissingTranscripts(), admitted: new Set<string>() };
   const result = await readUsageProjection(
     prepared,
     params.publicationDeadline,
     {
       kind: "overview",
-      useAppliedUsage: params.useAppliedUsage,
+      appliedUsage: params.appliedUsage,
       pricingFingerprint,
       ...families,
       startMs: params.startMs,
@@ -702,35 +739,13 @@ export async function loadSessionUsageOverviewFromCache(params: {
       includeUntimestamped: params.includeUntimestamped,
       dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
     },
-    { losses, admitted },
+    refresh,
   );
   if (result.kind !== "overview") {
     throw new Error("Usage worker returned an invalid overview");
   }
+  finishUsageProjection(prepared, result, refresh);
   const { batch, ...status } = result;
-  if (losses.missing.size) {
-    status.cacheStatus.status = "partial";
-    status.staleSessionFiles = status.staleSessionFiles.filter((file) => !losses.missing.has(file));
-    status.invalidRows = status.invalidRows.filter((row) => !losses.missing.has(row.key));
-    for (const file of losses.missing) {
-      admitted.delete(file);
-    }
-  }
-  if (status.staleSessionFiles.length || status.invalidRows.length) {
-    enqueueUsageCostCacheRefresh(
-      {
-        ...prepared.location,
-        config: params.config,
-        sessionFiles: status.staleSessionFiles,
-        rebuildRows: status.invalidRows,
-      },
-      admitted,
-    );
-  }
-  if (admitted.size || losses.missing.size || status.staleSessionFiles.length) {
-    status.cacheStatus.pendingFiles = admitted.size;
-    status.cacheStatus.status = admitted.size ? "refreshing" : "partial";
-  }
   return {
     ...status,
     usage: { kind: "packed", batch, refreshing: status.cacheStatus.status === "refreshing" },

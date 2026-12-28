@@ -472,6 +472,59 @@ test.for(["missing", "error", "timeout"] as const)(
   },
 );
 
+test.for(["new", "joined"] as const)(
+  "counts only unfinished %s detail work after a batch loses a transcript",
+  async (mode, { usage: { agentId, storePath, refresh, scope, hold, request } }) => {
+    const files = Array.from({ length: USAGE_COST_REFRESH_BATCH_SIZE + 1 }, (_, index) =>
+      ["sqlite", agentId, String(index), path.join(storePath, "sessions.json")].join(":"),
+    );
+    const last = hold("refreshed");
+    refresh
+      .mockImplementationOnce(async ({ onUnreadableTranscripts }) => {
+        onUnreadableTranscripts?.([files[0]!]);
+        return "refreshed";
+      })
+      .mockReturnValueOnce(last.promise);
+    using worker = vi.spyOn(workerRuntime, "runUsageCostWorker").mockResolvedValue({
+      kind: "sessions",
+      summaries: files.map(() => ({
+        ...createEmptyCostUsageTotals(),
+        staleSince: 1,
+        refreshing: false,
+      })),
+      cacheStatus: {
+        status: "stale",
+        cachedFiles: 0,
+        pendingFiles: files.length,
+        staleFiles: files.length,
+      },
+      staleSessionFiles: files,
+      invalidRows: [],
+    });
+    if (mode === "joined") {
+      request({ sessionFiles: files });
+    }
+    const reading = scope.track(() =>
+      loadSessions({
+        agentId,
+        config,
+        sessions: files.map((sessionFile) => ({ sessionFile })),
+        requestRefresh: mode !== "joined",
+        maxPublicationWaitMs: 1000,
+      }),
+    );
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2), { interval: 1 });
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual(files.slice(-1));
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await reading;
+    expect(result.cacheStatus).toMatchObject({ status: "refreshing", pendingFiles: 1 });
+    expect(result.summaries.filter((summary) => summary?.refreshing)).toEqual([
+      result.summaries.at(-1),
+    ]);
+    expect(worker).toHaveBeenCalledOnce();
+  },
+);
+
 test.for(["completes", "times out"] as const)(
   "reports a surviving SQLite session that %s after an earlier loss",
   async (outcome, { usage: { agentId, storePath, request, refresh, scope, hold } }) => {

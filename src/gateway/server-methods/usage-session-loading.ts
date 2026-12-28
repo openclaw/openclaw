@@ -4,6 +4,7 @@ import { racePromiseWithAbortSignal } from "../../../packages/retry/src/index.js
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { UsageOverviewLoad } from "../../infra/session-cost-usage-overview-load.js";
 import { createSessionCostSummaryAccumulator } from "../../infra/session-cost-usage-rollup.js";
+import type { UsageOverviewAppliedRows } from "../../infra/session-cost-usage-worker.types.js";
 import {
   discoverAllSessions,
   loadSessionCostSummariesFromCache,
@@ -211,7 +212,7 @@ export async function loadUsageSessionSummaries(params: {
 
 export async function loadUsageOverviewSummaries(params: {
   publicationDeadline?: number;
-  useAppliedUsage?: boolean;
+  appliedUsage: UsageOverviewAppliedRows;
   entries: Array<UsageSessionSummaryTarget & { key: string }>;
   read: <T>(load: () => Promise<T>, partial: () => T) => Promise<T>;
   config: OpenClawConfig;
@@ -244,7 +245,7 @@ export async function loadUsageOverviewSummaries(params: {
           loadSessionUsageOverviewFromCache({
             families,
             publicationDeadline: params.publicationDeadline,
-            useAppliedUsage: params.useAppliedUsage,
+            appliedUsage: params.appliedUsage,
             config: params.config,
             agentId,
             startMs: params.startMs,

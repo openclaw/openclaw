@@ -669,12 +669,8 @@ it.each(["unreadable", "memory", "filtered", "detail"] as const)(
             },
             [held, healthy],
           );
-        const first = await read();
-        expect(first.cacheStatus?.status).toBe("partial");
-        for (const result of failure === "filtered" ? [first, await read()] : [first]) {
-          if (failure === "filtered") {
-            expect(result.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
-          }
+        for (const result of [await read(), await read()]) {
+          expect.soft(result.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
           expect(
             result.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
           ).toMatchObject({ totalCost: 4, totalTokens: 200 });
@@ -864,6 +860,16 @@ it("keeps new and existing SQLite page rows and status current after the quiet p
           expect(changed.changes).toBe(1);
         }
         expect.soft(await statusUsage(target, config, at)).toMatchObject(sessionFresh(expected));
+        if (target === added) {
+          for (const filter of [{ key: target.sessionKey }, { query: target.sessionId }]) {
+            const report = await readUsageReport(target, config, {
+              projection: "overview",
+              ...filter,
+            });
+            expectFreshRow(report, target.sessionId, expected);
+            expect.soft(refresh).not.toHaveBeenCalled();
+          }
+        }
         vi.useFakeTimers();
         await appendUsage(target, at, 10);
         await vi.advanceTimersByTimeAsync(30_000);
