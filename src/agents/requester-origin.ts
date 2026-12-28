@@ -3,6 +3,9 @@ import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 
+/** A fact about a resumed turn that tool rules may depend on and nothing records any more. */
+export type UnknownPolicyFact = "senderAliases" | "chat" | "replyChat";
+
 export type RequesterOrigin = Readonly<{
   sessionKey: string;
   operatorProfileId?: string;
@@ -16,6 +19,8 @@ export type RequesterOrigin = Readonly<{
   groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
+  /** Every rule that these facts could select applies. Only a resumed turn's ceiling sets it. */
+  unknownPolicyFacts?: readonly UnknownPolicyFact[];
   senderId?: string | null;
   senderAliases?: readonly string[];
   senderName?: string | null;
@@ -107,6 +112,7 @@ export function captureRequesterOrigin(
     groupParentId: facts.groupParentId,
     groupChannel: facts.groupChannel,
     groupSpace: facts.groupSpace,
+    unknownPolicyFacts: facts.unknownPolicyFacts?.length ? facts.unknownPolicyFacts : undefined,
     senderId: facts.senderId,
     senderAliases: facts.senderAliases?.length ? facts.senderAliases : undefined,
     senderName: facts.senderName,

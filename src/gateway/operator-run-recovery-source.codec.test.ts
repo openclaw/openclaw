@@ -232,7 +232,32 @@ describe("shared operator recovery dialect", () => {
         senderAliases: ["x".repeat(65_536)],
       },
     );
-    expect(saved).toEqual({ kind: "channel-owner", sender, conversationId: "+15551234567" });
+    expect(saved).toEqual({
+      kind: "channel-owner",
+      sender,
+      conversationId: "+15551234567",
+      unsavedFacts: ["senderAliases"],
+    });
+  });
+
+  it("still names what an earlier restart could not save", () => {
+    const sender = { channelId: "signal", accountId: "default", senderId: "+15551234567" };
+    expect(
+      withChannelRequesterFacts(
+        { kind: "channel-owner", sender },
+        {
+          sessionKey: "agent:main:main",
+          conversationId: "+15551234567",
+          chatType: "direct",
+          unknownPolicyFacts: ["senderAliases", "replyChat"],
+        },
+      ),
+    ).toEqual({
+      kind: "channel-owner",
+      sender,
+      conversationId: "+15551234567",
+      unsavedFacts: ["senderAliases"],
+    });
   });
 
   it.each([
@@ -240,15 +265,20 @@ describe("shared operator recovery dialect", () => {
       name: "keeps a group's ids when aliases are too large",
       groupId: "902",
       senderAliases: ["x".repeat(65_536)],
-      facts: { groupId: "902", groupParentId: "901", groupSpace: "900" },
+      facts: {
+        groupId: "902",
+        groupParentId: "901",
+        groupSpace: "900",
+        unsavedFacts: ["senderAliases"],
+      },
       missing: "its sender's other addresses",
     },
     {
       name: "drops a group id that is too large and says so",
       groupId: "9".repeat(5_000),
       senderAliases: ["uuid:1"],
-      facts: {},
-      missing: "its chat's ids and its sender's other addresses",
+      facts: { unsavedFacts: ["senderAliases", "chat"] },
+      missing: "its sender's other addresses and its chat's ids",
     },
   ])("$name", async ({ groupId, senderAliases, facts, missing }) => {
     const capture = createDiagnosticLogRecordCapture();

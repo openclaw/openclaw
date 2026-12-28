@@ -146,6 +146,11 @@ const channelRequesterFactsSchema = z.strictObject({
   groupId: boundedString.optional(),
   groupParentId: boundedString.optional(),
   groupSpace: boundedString.optional(),
+  // What was too large to save. Every rule it could select applies when the turn resumes.
+  unsavedFacts: z
+    .array(z.enum(["senderAliases", "chat"]))
+    .min(1)
+    .optional(),
 });
 export type ChannelRequesterFacts = z.infer<typeof channelRequesterFactsSchema>;
 const queuedSourceSchema = z.discriminatedUnion("kind", [
@@ -220,11 +225,18 @@ export function splitChannelRequesterFacts(source: QueuedOperatorRecoverySource)
   if (source.kind !== "channel" && source.kind !== "channel-owner") {
     return { requester: source };
   }
-  const { senderAliases, conversationId, groupId, groupParentId, groupSpace, ...requester } =
-    source;
+  const {
+    senderAliases,
+    conversationId,
+    groupId,
+    groupParentId,
+    groupSpace,
+    unsavedFacts,
+    ...requester
+  } = source;
   return {
     requester,
-    facts: { senderAliases, conversationId, groupId, groupParentId, groupSpace },
+    facts: { senderAliases, conversationId, groupId, groupParentId, groupSpace, unsavedFacts },
   };
 }
 
@@ -235,12 +247,17 @@ function fitsStorageBound(value: unknown): boolean {
 
 export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
   // Bounded separately, so facts never refuse a requester that fits without them.
-  const { senderAliases, conversationId, groupId, groupParentId, groupSpace, ...requester } =
-    asOptionalRecord(value) ?? {};
-  if (
-    !fitsStorageBound(requester) ||
-    !fitsStorageBound({ senderAliases, conversationId, groupId, groupParentId, groupSpace })
-  ) {
+  const {
+    senderAliases,
+    conversationId,
+    groupId,
+    groupParentId,
+    groupSpace,
+    unsavedFacts,
+    ...requester
+  } = asOptionalRecord(value) ?? {};
+  const facts = { senderAliases, conversationId, groupId, groupParentId, groupSpace, unsavedFacts };
+  if (!fitsStorageBound(requester) || !fitsStorageBound(facts)) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");
   }
   const parsed = queuedSourceSchema.safeParse(withoutSnapshotRequesterBound(value));

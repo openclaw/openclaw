@@ -15,7 +15,12 @@ import {
 } from "../auto-reply/reply/session-event.test-support.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import {
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { shellCallReceipt } from "../config/sessions/transcript-shell-receipt.js";
@@ -115,13 +120,16 @@ type Row = {
   otherAccount?: true;
   // Another direct chat that shares the session took over its route, so the turn resumes there.
   otherChat?: true;
+  // The other group wrote to the session before, so its server and parent channel are stored.
+  otherGroupStored?: true;
+  // The sender has more aliases than the restart record can hold.
+  tooManyAliases?: true;
   // The restart record names the sender but no chat, as for a group turn or an older record.
   withoutChatId?: true;
   outcome: "ran" | "gated";
 };
 
 const GROUP = "telegram:-100500";
-const OTHER_GROUP = "telegram:-100600";
 const OTHER_CHAT = "3333";
 const groups = {
   telegram: { kind: "group", id: "-100500", from: "telegram:group:-100500", to: GROUP },
@@ -135,6 +143,14 @@ const groups = {
     to: "channel:902",
   },
 } as const;
+// The Discord one is a thread too, in another channel of another server.
+const otherGroups = {
+  telegram: { to: "telegram:-100600", routeContext: { peerId: "-100600" } },
+  discord: {
+    to: "channel:952",
+    routeContext: { peerId: "952", guildId: "950", parentPeerId: "951" },
+  },
+};
 const otherChatTarget = (channel: Row["channel"]) =>
   channel === "discord" ? `user:${OTHER_CHAT}` : `${channel}:${OTHER_CHAT}`;
 const externalDelivery = (
@@ -153,8 +169,12 @@ async function runRequesterTurn(
   { signal, onTestFinished }: TestContext,
 ) {
   const channel = row.channel;
-  const { plugin, sender, chatId } = requesters[channel];
+  const { plugin, sender: baseSender, chatId } = requesters[channel];
+  const sender: { id: string; aliases?: string[] } = row.tooManyAliases
+    ? { ...baseSender, aliases: [SIGNAL_UUID, "x".repeat(65_536)] }
+    : baseSender;
   const group = row.fromGroup && channel !== "signal" ? groups[channel] : undefined;
+  const otherGroup = otherGroups[channel === "discord" ? channel : "telegram"];
   const chatType = group?.kind ?? "direct";
   const target = {
     agentId: "main",
@@ -195,8 +215,31 @@ async function runRequesterTurn(
       updatedAt: Date.now(),
       permissionMode: "full",
       chatType,
-      delivery: externalDelivery(route, chatType),
+      delivery: externalDelivery(
+        row.otherGroupStored ? { ...route, to: otherGroup.to } : route,
+        chatType,
+      ),
     });
+    if (row.otherGroupStored) {
+      const scope = {
+        ...target,
+        storePath: resolveSessionStorePathCore(config.session?.store, { agentId: target.agentId }),
+      };
+      const snapshot = await loadReplySessionInitializationSnapshot(scope);
+      const committed = await commitReplySessionInitialization({
+        ...scope,
+        activeSessionKey: target.sessionKey,
+        expectedRevision: snapshot.revision,
+        snapshotEntry: snapshot.currentEntry,
+        sessionEntry: expectDefined(snapshot.currentEntry, "session entry"),
+        routeContext: otherGroup.routeContext,
+      });
+      expect(committed.ok).toBe(true);
+      await applySessionEntryOperation(target, {
+        kind: "fields",
+        patch: { delivery: externalDelivery(route, chatType) },
+      });
+    }
     const owner = expectDefined(
       decideChannelOwnerPrincipal(config, {
         channelId: channel,
@@ -308,7 +351,7 @@ async function runRequesterTurn(
                 ...route,
                 ...(row.otherAccount ? { accountId: "work" } : {}),
                 ...(row.otherChat ? { to: otherChatTarget(channel) } : {}),
-                ...(row.otherGroup ? { to: OTHER_GROUP } : {}),
+                ...(row.otherGroup ? { to: otherGroup.to } : {}),
               },
               row.otherChat ? "direct" : chatType,
             ),
@@ -683,6 +726,29 @@ it.for<Row>([
     otherAccount: true,
     outcome: "gated",
   },
+  {
+    label: "receiving thread's parent channel denies on its own Discord server",
+    channel: "discord",
+    channels: { discord: { guilds: { "950": { channels: { "951": denyExec } } } } },
+    otherGroup: true,
+    otherGroupStored: true,
+    outcome: "gated",
+  },
+  {
+    label: "only an unrelated Discord server denies",
+    channel: "discord",
+    channels: { discord: { guilds: { "960": denyExec } } },
+    otherGroup: true,
+    otherGroupStored: true,
+    outcome: "ran",
+  },
+  {
+    label: "receiving Discord server denies, but nothing stored names it",
+    channel: "discord",
+    channels: { discord: { guilds: { "950": denyExec, "*": {} } } },
+    otherGroup: true,
+    outcome: "gated",
+  },
 ])(
   "keeps the original group's tool rules when a turn resumes elsewhere: $label",
   async (row, context) => {
@@ -691,7 +757,7 @@ it.for<Row>([
       to: row.otherChat
         ? otherChatTarget(channel)
         : row.otherGroup
-          ? OTHER_GROUP
+          ? otherGroups[channel === "discord" ? channel : "telegram"].to
           : groups[channel === "discord" ? channel : "telegram"].to,
       offered: true,
       outcome: row.outcome,
@@ -729,6 +795,25 @@ it.for<Row>([
     ran: row.outcome === "ran",
     warn: 0,
   });
+});
+
+it.for<Row>([
+  {
+    label: "one alias is denied",
+    channel: "signal",
+    toolsBySender: senderRules("signal", SIGNAL_SENDER, SIGNAL_UUID),
+    outcome: "gated",
+  },
+  {
+    label: "no rule could name an alias",
+    channel: "signal",
+    toolsBySender: senderRules("signal", SIGNAL_SENDER),
+    outcome: "ran",
+  },
+])("resumes a turn whose sender has too many aliases to save: $label", async (row, context) => {
+  expect(
+    await runRequesterTurn({ ...row, tooManyAliases: true }, "resumed", context),
+  ).toMatchObject({ offered: true, outcome: row.outcome, ran: row.outcome === "ran", warn: 0 });
 });
 
 const signalAccounts = { signal: { accounts: { default: {}, work: {} } } };

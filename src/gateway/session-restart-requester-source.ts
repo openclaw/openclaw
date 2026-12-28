@@ -39,9 +39,15 @@ function captureChatFacts(origin: RequesterOrigin | undefined): ChannelRequester
   };
 }
 
+type UnsavedFact = NonNullable<ChannelRequesterFacts["unsavedFacts"]>[number];
+const UNSAVED_FACT_LABELS: Record<UnsavedFact, string> = {
+  senderAliases: "its sender's other addresses",
+  chat: "its chat's ids",
+};
+
 /**
- * Decodes as startup will. Facts that don't fit are left out, aliases first, so the requester still
- * resumes; the rules that need them are then missed, as they were before facts were saved.
+ * Decodes as startup will. Facts that don't fit are left out, aliases first, and named in the
+ * record: the requester still resumes, limited by every rule a missing fact could select.
  */
 export function withChannelRequesterFacts(
   source: QueuedOperatorRecoverySource,
@@ -52,15 +58,24 @@ export function withChannelRequesterFacts(
   }
   const chat = captureChatFacts(origin);
   const senderAliases = origin?.senderAliases?.length ? [...origin.senderAliases] : undefined;
-  const attempts: { facts: ChannelRequesterFacts; missing?: string }[] = [
-    { facts: senderAliases ? { senderAliases, ...chat } : chat },
-    { facts: chat, missing: "its sender's other addresses" },
-    { facts: {}, missing: "its chat's ids and its sender's other addresses" },
+  // A turn that already resumed without a fact still doesn't know it.
+  const alreadyUnsaved = (origin?.unknownPolicyFacts ?? []).filter((fact) => fact !== "replyChat");
+  const omissions: UnsavedFact[][] = [
+    [],
+    ...(senderAliases ? [["senderAliases" as const]] : []),
+    senderAliases ? ["senderAliases", "chat"] : ["chat"],
   ];
-  for (const { facts, missing } of attempts) {
+  for (const omitted of omissions) {
+    const unsavedFacts = [...new Set([...alreadyUnsaved, ...omitted])];
     try {
-      const decoded = decodeQueuedOperatorRecoverySource({ ...source, ...facts });
-      if (missing) {
+      const decoded = decodeQueuedOperatorRecoverySource({
+        ...source,
+        ...(senderAliases && !omitted.includes("senderAliases") ? { senderAliases } : {}),
+        ...(omitted.includes("chat") ? {} : chat),
+        ...(unsavedFacts.length > 0 ? { unsavedFacts } : {}),
+      });
+      if (omitted.length > 0) {
+        const missing = omitted.map((fact) => UNSAVED_FACT_LABELS[fact]).join(" and ");
         log.warn(`saved an interrupted turn without ${missing}: they are too large`);
       }
       return decoded;

@@ -802,7 +802,7 @@ export function enqueueSessionEventForHost(
         automationJob.createdActor,
       ),
     };
-    const { resolveCurrentSessionPrimaryConversation } =
+    const { readObservedConversationByDelivery, resolveCurrentSessionPrimaryConversation } =
       await import("../../config/sessions/conversation-registry.js");
     const scope = { agentId, sessionKey, storePath, sessionId: target.sessionId, env };
     const stored =
@@ -821,11 +821,22 @@ export function enqueueSessionEventForHost(
             conversationId: stored.target,
           },
         ));
-    const facts = sameChat ? stored.routeContext : undefined;
+    // A resumed turn can reply in a room that its session's key doesn't name.
+    const replyChat = sameChat
+      ? stored
+      : options.source === "restart" && route?.channel && route.to
+        ? await readObservedConversationByDelivery(scope, {
+            channel: route.channel,
+            accountId: normalizeAccountId(route.accountId),
+            target: route.to,
+            threadId: stringifyRouteThreadId(route.threadId),
+          })
+        : undefined;
+    const facts = replyChat?.routeContext;
     const room = facts && {
       groupSpace: facts.guildId ?? facts.teamId,
       groupParentId: facts.parentPeerId,
-      groupChannel: facts.parentPeerId ? undefined : target.groupChannel,
+      groupChannel: !sameChat || facts.parentPeerId ? undefined : target.groupChannel,
     };
     assertEffectCurrent();
     const ctx = buildSessionEventContext({
@@ -1006,7 +1017,12 @@ export function enqueueSessionEventForHost(
             options.source === "restart" && options.deliveryContext
               ? { replyToId: options.restartReplyToId }
               : undefined,
-          toolPolicyCeilingOrigin: resolveRestartToolPolicyCeiling(ctx, options, target),
+          toolPolicyCeilingOrigin: resolveRestartToolPolicyCeiling(
+            ctx,
+            options,
+            target,
+            replyChat?.routeContextObserved === true,
+          ),
           assertCurrent: assertEffectCurrent,
           ...(target.sessionId === "" && options.createIfMissing
             ? {

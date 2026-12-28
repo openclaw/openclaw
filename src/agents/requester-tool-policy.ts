@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
@@ -22,8 +23,9 @@ import {
   resolveDelegatedExecutionToolPolicy,
   type DelegatedToolPolicy,
 } from "./delegated-tool-policy.js";
+import { listChatToolPolicies, listSenderRuleIds } from "./possible-tool-policies.js";
 import { NO_REQUESTER_SENDER, type RequesterOrigin } from "./requester-origin.js";
-import { pickSandboxToolPolicy } from "./sandbox-tool-policy.js";
+import { pickSandboxToolPolicy, TOOL_OPT_INS } from "./sandbox-tool-policy.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { resolveSenderToolPolicy } from "./sender-tool-policy.js";
 import {
@@ -47,6 +49,7 @@ import { isToolExecutionAllowlist } from "./tool-policy-shared.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
+  collectExplicitAllowlist,
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "./tool-policy.js";
@@ -343,26 +346,118 @@ function intersectToolPolicies(
     );
   });
   const deny = [...(policy.deny ?? []), ...(ceiling.deny ?? [])];
-  return {
-    ...(limits.length > 0 ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) } : {}),
-    ...(deny.length > 0 ? { deny } : {}),
-  };
+  return Object.defineProperty(
+    {
+      ...(limits.length > 0
+        ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) }
+        : {}),
+      ...(deny.length > 0 ? { deny } : {}),
+    },
+    TOOL_OPT_INS,
+    { value: collectExplicitAllowlist([policy, ceiling]) },
+  );
+}
+
+function isSameToolPolicy(left?: SandboxToolPolicy, right?: SandboxToolPolicy): boolean {
+  return (
+    isDeepStrictEqual(left, right) &&
+    isDeepStrictEqual(collectExplicitAllowlist([left]), collectExplicitAllowlist([right]))
+  );
+}
+
+/** Keeps an entry that every list names, or that the others cover by allowing every plugin tool. */
+function intersectToolOptIns(lists: string[][]): string[] {
+  const covers = (list: string[], entry: string) =>
+    list.includes(entry) || list.includes("*") || list.includes("group:plugins");
+  return lists.reduce((left, right) => [
+    ...new Set([
+      ...left.filter((entry) => covers(right, entry)),
+      ...right.filter((entry) => covers(left, entry)),
+    ]),
+  ]);
+}
+
+/** Allows only what every policy allows; an optional tool needs all of them to opt in. */
+function requireEveryPolicy(
+  policies: Array<SandboxToolPolicy | undefined>,
+): SandboxToolPolicy | undefined {
+  const distinct: Array<SandboxToolPolicy | undefined> = [];
+  for (const policy of policies) {
+    if (!distinct.some((known) => isSameToolPolicy(known, policy))) {
+      distinct.push(policy);
+    }
+  }
+  return distinct.length === 1
+    ? distinct[0]
+    : Object.defineProperty(
+        { ...distinct.reduce((left, right) => intersectToolPolicies(left, right)) },
+        TOOL_OPT_INS,
+        {
+          value: intersectToolOptIns(distinct.map((policy) => collectExplicitAllowlist([policy]))),
+        },
+      );
+}
+
+/** A sender whose aliases are unknown gets only what every sender rule they could match allows. */
+function resolveForPossibleAliases(
+  params: RequesterToolPolicyParams,
+  resolve: (params: RequesterToolPolicyParams) => SandboxToolPolicy | undefined,
+): SandboxToolPolicy | undefined {
+  const ceiling = params.toolPolicyCeilingOrigin;
+  const known = resolve(params);
+  if (!ceiling?.unknownPolicyFacts?.includes("senderAliases")) {
+    return known;
+  }
+  const origin = params.requesterOrigin;
+  const possible = listSenderRuleIds(params.config, ceiling.messageProvider).map((alias) => {
+    const sender = { senderAliases: [alias] };
+    return resolve({
+      ...params,
+      ...(params.senderId ? sender : {}),
+      requesterOrigin: origin?.senderId ? { ...origin, ...sender } : origin,
+      toolPolicyCeilingOrigin: { ...ceiling, ...sender },
+    });
+  });
+  return requireEveryPolicy([known, ...possible]);
 }
 
 export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
+  return resolveForPossibleAliases(params, resolveCeiledConversationToolPolicy);
+}
+
+function resolveCeiledConversationToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
   const policy = resolveConversationToolPolicy(params);
   const ceiling = resolveCeilingRequester(params);
-  return ceiling
-    ? intersectToolPolicies(
-        policy,
-        resolveConversationToolPolicy({ config: params.config, requesterOrigin: ceiling }),
-      )
-    : policy;
+  if (!ceiling) {
+    return policy;
+  }
+  const unknown = new Set(ceiling.unknownPolicyFacts);
+  return requireEveryPolicy([
+    intersectToolPolicies(
+      policy,
+      resolveConversationToolPolicy({ config: params.config, requesterOrigin: ceiling }),
+    ),
+    ...(unknown.has("chat") ? listChatToolPolicies(params.config, ceiling) : []),
+    ...(unknown.has("replyChat")
+      ? listChatToolPolicies(params.config, {
+          ...(params.requesterOrigin ?? params),
+          senderPolicyMode: params.senderPolicyMode === "never" ? "never" : "always",
+        })
+      : []),
+  ]);
 }
 
 export function resolveRequesterSenderToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
+  return resolveForPossibleAliases(params, resolveCeiledSenderToolPolicy);
+}
+
+function resolveCeiledSenderToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
   const requester = params.requesterOrigin ?? params;

@@ -1,7 +1,12 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
-import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
+import {
+  captureRequesterOrigin,
+  type RequesterOrigin,
+  type UnknownPolicyFact,
+} from "../../agents/requester-origin.js";
 import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
+import { channelHasSpaces } from "../../config/sessions/conversation-route-context.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
@@ -532,6 +537,7 @@ export function resolveRestartToolPolicyCeiling(
   ctx: MsgContext,
   options: Pick<SessionEventOptions, "source" | "restartRequesterFacts">,
   target: SessionEventTarget,
+  replyChatObserved: boolean,
 ): RequesterOrigin | undefined {
   const facts = options.restartRequesterFacts;
   const authority = readSessionEventTargetOperatorAuthority(target);
@@ -548,7 +554,18 @@ export function resolveRestartToolPolicyCeiling(
       ? repliesToGroup(ctx, facts.groupId)
       : ctx.ChatType !== "direct" ||
         ctx.ChatId === normalizeEffectiveReplyTarget(sender.senderId, sender.channelId);
-  if (sameAccount && ownChat) {
+  const savedOwnGroup = sameAccount && ownChat && facts?.groupId;
+  const unknownPolicyFacts: UnknownPolicyFact[] = [
+    ...(facts?.unsavedFacts ?? []),
+    // The chat's server or team, or a thread's parent, may have rules of its own.
+    ...(!replyChatObserved &&
+    !savedOwnGroup &&
+    ctx.ChatType !== "direct" &&
+    channelHasSpaces(ctx.Provider)
+      ? ["replyChat" as const]
+      : []),
+  ];
+  if (sameAccount && ownChat && unknownPolicyFacts.length === 0) {
     return undefined;
   }
   return captureRequesterOrigin({
@@ -562,6 +579,7 @@ export function resolveRestartToolPolicyCeiling(
     groupId: facts?.groupId,
     groupParentId: facts?.groupParentId,
     groupSpace: facts?.groupSpace,
+    unknownPolicyFacts,
     senderId: sender.senderId,
     senderAliases: facts?.senderAliases,
   });

@@ -20,6 +20,7 @@ import {
   listConversations,
   registerConversationAddresses,
   readConversation,
+  readObservedConversationByDelivery,
   resolveCurrentConversationByDelivery,
   resolveCurrentSessionPrimaryConversation,
   withConversationAuthority,
@@ -493,6 +494,13 @@ describe("conversation registry", () => {
       { target: "channel:alpha", routeContext: { guildId: "guild-alpha" } },
       { target: "channel:beta", routeContext: { guildId: "guild-beta" } },
     ]);
+    expect(
+      await readObservedConversationByDelivery(scope, {
+        channel: "discord",
+        accountId: "default",
+        target: "channel:alpha",
+      }),
+    ).toMatchObject({ role: "related", routeContext: { guildId: "guild-alpha" } });
     await changeRows((db) =>
       db
         .updateTable("session_conversations")

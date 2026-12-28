@@ -647,6 +647,22 @@ export async function resolveCurrentConversationByDelivery(
   return { conversation };
 }
 
+/** The chat at this address as its channel last reported it, in any of the agent's sessions. */
+export async function readObservedConversationByDelivery(
+  scope: ConversationRegistryScope,
+  address: { channel: string; accountId: string; target: string; threadId?: string },
+): Promise<ConversationRecord | undefined> {
+  const conversations = await readConversationsAsync(scope, {
+    channel: address.channel,
+    deliveryAddress: {
+      accountId: address.accountId,
+      targets: [address.target],
+      threadId: address.threadId,
+    },
+  });
+  return conversations.find((conversation) => conversation.routeContextObserved);
+}
+
 export async function resolveCurrentSessionPrimaryConversation(
   scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
 ): Promise<ConversationRecord | undefined> {

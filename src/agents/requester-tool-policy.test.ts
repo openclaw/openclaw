@@ -14,10 +14,12 @@ import {
   prepareAgentHarnessNativeToolPolicies,
   resolvePluginHarnessToolPolicies,
 } from "./harness/execution-environment.js";
+import type { UnknownPolicyFact } from "./requester-origin.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { collectExplicitAllowlist, DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 const codex = await loadBundledPluginFacade<{
@@ -734,6 +736,132 @@ describe("resolveRequesterToolPolicies", () => {
       expect(admitted.inheritedToolPolicy).toEqual({ deny: ["message"] });
     },
   );
+
+  const denyExec = { deny: ["exec"] };
+  const resolveWithUnknown = (
+    overrides: OpenClawConfig,
+    unknownPolicyFacts: UnknownPolicyFact[],
+  ) => {
+    const sessionKey = "agent:main:main";
+    const sender = { sessionKey, messageProvider: "telegram", senderId: "alice" };
+    return resolvePolicy({
+      config: { ...overrides, session: { store: storePath } },
+      sessionKey,
+      requesterOrigin: { ...sender, chatType: "group", groupId: "ops" },
+      toolPolicyCeilingOrigin: { ...sender, unknownPolicyFacts },
+    });
+  };
+
+  it.each<{
+    name: string;
+    unknown: UnknownPolicyFact[];
+    cfg: OpenClawConfig;
+    allowed: boolean;
+  }>([
+    {
+      name: "unsaved aliases, a sender rule for another id",
+      unknown: ["senderAliases"],
+      cfg: { tools: { toolsBySender: { "id:alice": {}, "channel:telegram:lid:1": denyExec } } },
+      allowed: false,
+    },
+    {
+      name: "unsaved aliases, a group's sender rule for another id",
+      unknown: ["senderAliases"],
+      cfg: {
+        channels: { telegram: { groups: { ops: { toolsBySender: { "id:lid:1": denyExec } } } } },
+      },
+      allowed: false,
+    },
+    {
+      name: "unsaved aliases, sender rules for this sender only",
+      unknown: ["senderAliases"],
+      cfg: { tools: { toolsBySender: { "id:alice": {}, "*": denyExec } } },
+      allowed: true,
+    },
+    {
+      name: "an unsaved chat, a rule for another group",
+      unknown: ["chat"],
+      cfg: { channels: { telegram: { groups: { dev: { tools: denyExec } } } } },
+      allowed: false,
+    },
+    {
+      name: "an unsaved chat, a rule on another account",
+      unknown: ["chat"],
+      cfg: {
+        channels: {
+          telegram: { accounts: { default: {}, work: { groups: { dev: { tools: denyExec } } } } },
+        },
+      },
+      allowed: true,
+    },
+    {
+      name: "an unknown reply chat, a rule for another group",
+      unknown: ["replyChat"],
+      cfg: { channels: { telegram: { groups: { dev: { tools: denyExec } } } } },
+      allowed: false,
+    },
+    {
+      name: "nothing unknown, a rule for another group",
+      unknown: [],
+      cfg: { channels: { telegram: { groups: { dev: { tools: denyExec } } } } },
+      allowed: true,
+    },
+  ])("applies every rule a resumed turn might come under: $name", async (row) => {
+    const { groupPolicy, senderPolicy } = await resolveWithUnknown(row.cfg, row.unknown);
+    const isAllowed = (tool: string) => isToolAllowedByPolicies(tool, [groupPolicy, senderPolicy]);
+    expect({ exec: isAllowed("exec"), read: isAllowed("read") }).toEqual({
+      exec: row.allowed,
+      read: true,
+    });
+  });
+
+  it("does not offer an optional tool that only a possible sender rule adds", async () => {
+    const { senderPolicy } = await resolveWithUnknown(
+      { tools: { toolsBySender: { "id:lid:1": { alsoAllow: ["workboard"] } } } },
+      ["senderAliases"],
+    );
+    expect(collectExplicitAllowlist([senderPolicy])).toEqual([]);
+  });
+
+  it.each([
+    ["*", ["workboard"]],
+    ["group:plugins", ["workboard"]],
+    ["work*", []],
+  ])(
+    "combines an optional tool that one possible sender rule names with another that allows %s",
+    async (allow, expected) => {
+      const { senderPolicy } = await resolveWithUnknown(
+        {
+          tools: {
+            toolsBySender: {
+              "id:alice": { allow: [allow] },
+              "channel:telegram:lid:1": { allow: ["workboard"] },
+            },
+          },
+        },
+        ["senderAliases"],
+      );
+      expect(collectExplicitAllowlist([senderPolicy])).toEqual(expected);
+    },
+  );
+
+  it("offers no optional tools when one possible sender rule allows everything only by default", async () => {
+    const { senderPolicy } = await resolveWithUnknown(
+      {
+        tools: {
+          toolsBySender: {
+            "id:alice": { allow: ["*", "read"] },
+            "channel:telegram:lid:1": { alsoAllow: ["read"] },
+          },
+        },
+      },
+      ["senderAliases"],
+    );
+    expect(collectExplicitAllowlist([senderPolicy])).toEqual([
+      "read",
+      DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+    ]);
+  });
 
   it("fails closed when a trusted internal handoff has no configuration", () => {
     expect(() =>

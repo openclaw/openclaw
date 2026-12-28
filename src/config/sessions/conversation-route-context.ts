@@ -19,6 +19,13 @@ export type ConversationRouteContext = {
   memberRoleIds?: string[];
 };
 
+const TEAM_CHANNELS = new Set(["slack", "mattermost", "msteams"]);
+
+/** Whether this channel's chats belong to a server or team that their tool rules may name. */
+export function channelHasSpaces(channel: string | undefined): boolean {
+  return channel === "discord" || TEAM_CHANNELS.has(channel ?? "");
+}
+
 type ConversationRouteContextObservation = {
   context?: ConversationRouteContext;
 };
@@ -82,9 +89,7 @@ export function conversationRouteContextFromMsgContext(
   return parseConversationRouteContext({
     ...(ctx.ConversationRoutePeerId !== undefined ? { peerId: ctx.ConversationRoutePeerId } : {}),
     ...(channel === "discord" && spaceId ? { guildId: spaceId } : {}),
-    ...((channel === "slack" || channel === "mattermost" || channel === "msteams") && spaceId
-      ? { teamId: spaceId }
-      : {}),
+    ...(channel && TEAM_CHANNELS.has(channel) && spaceId ? { teamId: spaceId } : {}),
     ...(parentPeerId ? { parentPeerId } : {}),
     ...(ctx.MemberRoleIds !== undefined ? { memberRoleIds: ctx.MemberRoleIds } : {}),
   });

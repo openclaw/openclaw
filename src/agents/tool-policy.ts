@@ -4,7 +4,7 @@ import {
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
 import { sanitizeServerName, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
-import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW } from "./sandbox-tool-policy.js";
+import { IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW, TOOL_OPT_INS } from "./sandbox-tool-policy.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
 import {
   attachToolAllowlistIntersection,
@@ -29,6 +29,7 @@ export type ToolPolicyLike = {
   allow?: string[];
   deny?: string[];
   [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]?: true;
+  [TOOL_OPT_INS]?: string[];
 };
 
 export type PluginToolGroups = {
@@ -124,6 +125,10 @@ export function replaceWithEffectiveToolAllowlist(
 export function collectExplicitAllowlist(policies: Array<ToolPolicyLike | undefined>): string[] {
   const entries: string[] = [];
   for (const policy of policies) {
+    if (policy?.[TOOL_OPT_INS]) {
+      entries.push(...policy[TOOL_OPT_INS]);
+      continue;
+    }
     if (!policy?.allow) {
       continue;
     }
