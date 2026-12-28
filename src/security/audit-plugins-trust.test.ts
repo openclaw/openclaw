@@ -195,6 +195,41 @@ describe("security audit install metadata findings", () => {
     },
   );
 
+  it("keeps copied and linked tool warnings independently suppressible", async () => {
+    const stateDir = await makeTmpDir("mixed");
+    const root = await makeTmpDir("linked");
+    mockPackage.linkedRoot = await fs.realpath(root);
+    await fs.mkdir(path.join(stateDir, "extensions", "example-plugin"), { recursive: true });
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: root },
+    });
+    const warnings = async (cfg: OpenClawConfig) =>
+      (await runInstallMetadataAudit(cfg, stateDir))
+        .filter((item) => item.checkId === "plugins.tools_reachable_permissive_policy")
+        .map((item) => item.detail.split("\n")[0]);
+    const plugins = { allow: ["example-plugin", "some-plugin"] };
+    expect(await warnings({ plugins })).toEqual([
+      "Enabled extension plugins: example-plugin.",
+      "Enabled extension plugins: some-plugin.",
+    ]);
+    expect(await warnings({ plugins, tools: { allow: ["some_plugin_tool"] } })).toEqual([
+      "Enabled extension plugins: some-plugin.",
+    ]);
+  });
+
+  it("retains the copied directory title for a scoped install", async () => {
+    const stateDir = await makeTmpDir("encoded");
+    const name = "@scope-demo-6b73fbdcaf";
+    const root = path.join(stateDir, "extensions", name);
+    await fs.mkdir(root, { recursive: true });
+    await fs.writeFile(path.join(root, "index.js"), "function unused() { eval('1'); }");
+    await writePluginIndexInstallRecords(stateDir, {
+      "@scope/demo": { source: "path", installPath: root },
+    });
+    const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+    expect(requireInstallFinding(deep, "plugins.code_safety").title).toContain(name);
+  });
+
   it("separates copied warnings from external roots in the selected home", async () => {
     const stateDir = await makeTmpDir("selected-state");
     const home = await makeTmpDir("selected-home");

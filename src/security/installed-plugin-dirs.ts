@@ -21,13 +21,13 @@ function shouldIgnoreInstalledPluginDirName(name: string): boolean {
 export async function listInstalledPluginDirs(params: {
   env?: NodeJS.ProcessEnv;
   stateDir: string;
-  onReadError?: (error: unknown) => void;
+  onReadError?: (error: unknown, source: "extensions" | "record") => void;
 }) {
   const extensionsDir = path.join(params.stateDir, "extensions");
   const entries = await fs.readdir(extensionsDir, { withFileTypes: true }).catch((err: unknown) => {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code !== "ENOENT" && code !== "ENOTDIR") {
-      params.onReadError?.(err);
+      params.onReadError?.(err, "extensions");
     }
     return [];
   });
@@ -35,7 +35,7 @@ export async function listInstalledPluginDirs(params: {
     stateDir: params.stateDir,
     env: params.env,
   });
-  const roots = new Map<string, { id: string; recorded: boolean }>();
+  const roots = new Map<string, { id: string; recorded: boolean; directoryName?: string }>();
   for (const [id, record] of Object.entries(pluginInstalls)) {
     const location = record.installPath?.trim() || record.sourcePath?.trim();
     if (!location) {
@@ -49,7 +49,7 @@ export async function listInstalledPluginDirs(params: {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") {
-        params.onReadError?.(error);
+        params.onReadError?.(error, "record");
       }
     }
   }
@@ -64,9 +64,12 @@ export async function listInstalledPluginDirs(params: {
     }
     extensionCount++;
     const root = path.join(base, entry.name);
-    if (!roots.has(root)) {
-      roots.set(root, { id: entry.name, recorded: false });
-    }
+    const record = roots.get(root);
+    roots.set(root, {
+      id: record?.id ?? entry.name,
+      recorded: Boolean(record),
+      directoryName: entry.name,
+    });
   }
   return { roots, pluginInstalls, extensionsDir, extensionCount };
 }

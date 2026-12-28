@@ -279,6 +279,7 @@ export async function collectPluginsTrustFindings(params: {
       }
     }
     const toolCandidates = new Set<string>();
+    const copiedIds = new Set<string>();
     for (const [root, entry] of roots) {
       const runtimeIds = idsByRoot.get(root);
       // A recorded root can outlive discovery. Keep it in inventory and static scans,
@@ -289,6 +290,9 @@ export async function collectPluginsTrustFindings(params: {
       }
       for (const id of runtimeIds ?? [entry.id]) {
         toolCandidates.add(id);
+        if (entry.directoryName) {
+          copiedIds.add(id.toLowerCase());
+        }
       }
     }
 
@@ -430,8 +434,7 @@ export async function collectPluginsTrustFindings(params: {
         });
       }
 
-      const permissiveContexts: string[] = [];
-      for (const context of contexts) {
+      const policiesByContext = contexts.map((context) => {
         const sandboxMode = resolveSandboxConfigForAgent(params.cfg, context.agentId).mode;
         const policies = resolveConfiguredToolPolicies({
           cfg: params.cfg,
@@ -439,18 +442,28 @@ export async function collectPluginsTrustFindings(params: {
           sandboxMode,
           agentId: context.agentId,
         }).map((policy) => expandPolicyWithPluginGroups(policy, pluginGroups));
-        if (pluginGroups.all.some((tool) => isToolAllowedByPolicies(tool, policies))) {
-          permissiveContexts.push(context.label);
-        }
-      }
+        return { label: context.label, policies };
+      });
 
-      if (permissiveContexts.length > 0) {
+      // Expand policies against all plugins, but keep legacy suppressions
+      // from covering additional tools outside the extensions directory.
+      for (const copied of [true, false]) {
+        const ids = enabledExtensionPluginIds.filter((id) => copiedIds.has(id) === copied);
+        const tools = ids.flatMap(
+          (id) => pluginGroups.byPlugin.get(normalizePluginId(id).toLowerCase()) ?? [],
+        );
+        const permissiveContexts = policiesByContext
+          .filter(({ policies }) => tools.some((tool) => isToolAllowedByPolicies(tool, policies)))
+          .map(({ label }) => label);
+        if (!permissiveContexts.length) {
+          continue;
+        }
         findings.push({
           checkId: "plugins.tools_reachable_permissive_policy",
           severity: "warn",
           title: "Extension plugin tools may be reachable under permissive tool policy",
           detail:
-            `Enabled extension plugins: ${enabledExtensionPluginIds.join(", ")}.\n` +
+            `Enabled extension plugins: ${ids.join(", ")}.\n` +
             `Permissive tool policy contexts:\n${permissiveContexts.map((entry) => `- ${entry}`).join("\n")}`,
           remediation:
             "Use restrictive profiles (`minimal`/`coding`) or explicit tool allowlists that exclude plugin tools for agents handling untrusted input.",

@@ -173,12 +173,15 @@ export async function collectPluginsCodeSafetyFindings(params: {
   const { roots, pluginInstalls } = await listInstalledPluginDirs({
     env: params.env,
     stateDir: params.stateDir,
-    onReadError: (err) => {
+    onReadError: (err, source) => {
       findings.push({
         checkId: "plugins.code_safety.scan_failed",
         severity: "warn",
         title: "Plugin extensions directory scan failed",
-        detail: `Static code scan could not inspect a plugin directory: ${String(err)}`,
+        detail:
+          source === "extensions"
+            ? `Static code scan could not list extensions directory: ${String(err)}`
+            : `Static code scan could not inspect a plugin directory: ${String(err)}`,
         remediation:
           "Check file permissions and plugin layout, then rerun `openclaw security audit --deep`.",
       });
@@ -203,8 +206,9 @@ export async function collectPluginsCodeSafetyFindings(params: {
     { installRecords: pluginInstalls },
     params.env,
   );
-  for (const [pluginPath, { id, recorded }] of roots) {
-    const pluginName = recorded && conflicts.has(id) ? pluginPath : id;
+  for (const [pluginPath, { id, recorded, directoryName }] of roots) {
+    // Saved title selectors for copied installs use the on-disk name.
+    const pluginName = directoryName ?? (recorded && conflicts.has(id) ? pluginPath : id);
     const lifecycle = recorded ? ownership?.resolveLifecycle(id) : undefined;
     const removal =
       lifecycle && !lifecycle.ok && !conflicts.has(id)
