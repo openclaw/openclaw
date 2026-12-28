@@ -9,6 +9,7 @@ import type {
 import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
 import {
   PLUGIN_PANEL_TOGGLE_EVENT,
@@ -17,7 +18,11 @@ import {
 import { rememberSessionPanelToggle } from "../components/session-panel-toggle-buffer.ts";
 import { i18n } from "../i18n/index.ts";
 import { redactToolDetail } from "../lib/browser-redact.ts";
-import { openPreferredApplicationSession } from "../lib/sessions/route-navigation.ts";
+import {
+  findUiSessionRow,
+  openPreferredApplicationSession,
+  resolveSessionNavigationAgentId,
+} from "../lib/sessions/route-navigation.ts";
 import {
   normalizeSessionKeyForUiComparison,
   parseAgentSessionKey,
@@ -72,7 +77,7 @@ export function createControlUiPluginHost(
   let rosterSource: readonly ControlUiSession[] | undefined;
   let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
   let dockCloseRetained = false;
-  return {
+  const host: ControlUiHost = {
     apiVersion: 1,
     pluginId: owner.descriptor.pluginId,
     signal: owner.abort.signal,
@@ -217,7 +222,21 @@ export function createControlUiPluginHost(
         return { refresh, dispose };
       },
       open({ sessionKey, agentId }) {
-        openPreferredApplicationSession(current(), sessionKey, agentId);
+        const context = current();
+        if (isNativeMobileHost() && !context.routeOutlet && host.dock) {
+          const row = findUiSessionRow(context, sessionKey, agentId);
+          const target = resolveSessionNavigationAgentId(
+            context,
+            agentId ?? parseAgentSessionKey(sessionKey)?.agentId,
+          );
+          host.dock.openSession({
+            sessionKey,
+            agentId: target,
+            label: row?.label || row?.displayName || target,
+          });
+          return;
+        }
+        openPreferredApplicationSession(context, sessionKey, agentId);
       },
       create: (params) =>
         call((context) => context.sessions.create(params, { signal: owner.abort.signal })),
@@ -409,4 +428,5 @@ export function createControlUiPluginHost(
       },
     },
   };
+  return host;
 }
