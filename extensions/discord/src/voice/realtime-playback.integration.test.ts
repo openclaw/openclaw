@@ -402,6 +402,27 @@ it.each(["clear", "close"] as const)(
   },
 );
 
+it("keeps an answer's save result when another lane speaks it again", async () => {
+  const fixture = createRealtimePlaybackFixture();
+  const { playback: next } = fixture.createLane();
+  const { playback: first } = fixture;
+  const saved = Promise.resolve(true);
+  const save = vi.fn(() => saved);
+  try {
+    first.enqueueExactSpeechMessage("On it.");
+    first.enqueueExactSpeechMessage("On it.");
+    first.recordFinal("On it.", save);
+    first.close(true);
+    first.transferPendingSpeechTo(next);
+    next.recordFinal("On it.", save);
+    next.handleResponseDone({ status: "completed" });
+    next.recordFinal("On it.", save);
+    expect(save.mock.calls).toEqual([[undefined], [saved], [undefined]]);
+  } finally {
+    fixture.close();
+  }
+});
+
 it("does not deliver a cancelled lane's Idle or late terminal to its replacement", async () => {
   const fixture = createRealtimePlaybackFixture();
   const next = fixture.createLane();

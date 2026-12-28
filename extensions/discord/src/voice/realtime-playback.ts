@@ -36,11 +36,14 @@ const DISCORD_REALTIME_MAX_PENDING_OUTPUT_BYTES = DISCORD_RAW_PCM_FRAME_BYTES * 
 
 type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["realtime"];
 
+/** `saved` is set once this answer's final was recorded, so a replay can check the outcome. */
+type RetainedSpeech = { text: string; saved?: Promise<boolean> };
+
 type RealtimeExactSpeechState =
   | { status: "idle" }
   | {
       status: "active";
-      message: string;
+      message: RetainedSpeech;
       output?: DiscordRealtimeOutput;
       direct?: { clock: BigInt64Array; epoch: bigint };
     };
@@ -71,7 +74,7 @@ export class DiscordRealtimePlayback<TState> {
   private generatingOutput: DiscordRealtimeOutput | undefined;
   private responseAudio: "accepting" | "discarding" | "completed" = "completed";
   private readonly unregisterPlayerLane: () => void;
-  private queuedExactSpeechMessages: string[] = [];
+  private queuedExactSpeechMessages: RetainedSpeech[] = [];
   private speechSuccessor: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech"> | undefined;
   private retainedSpeechClosed = false;
   private exactSpeechState: RealtimeExactSpeechState = { status: "idle" };
@@ -190,14 +193,12 @@ export class DiscordRealtimePlayback<TState> {
 
   transferPendingSpeechTo(
     target: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech">,
-    moving?: (speech: readonly string[]) => void,
   ): void {
     this.speechSuccessor = target;
     const pending = this.queuedExactSpeechMessages;
     this.queuedExactSpeechMessages = [];
-    moving?.(pending);
-    for (const text of pending) {
-      target.deliverRetainedSpeech(text);
+    for (const speech of pending) {
+      target.deliverRetainedSpeech(speech.text, ...(speech.saved ? [speech.saved] : []));
     }
   }
 
@@ -391,18 +392,18 @@ export class DiscordRealtimePlayback<TState> {
     this.drainQueuedExactSpeechMessages();
   }
 
-  deliverRetainedSpeech(text: string): void {
+  deliverRetainedSpeech(text: string, saved?: Promise<boolean>): void {
     if (this.retainedSpeechClosed) {
       return;
     }
     if (this.speechSuccessor) {
-      this.speechSuccessor.deliverRetainedSpeech(text);
-    } else if (this.retainExactSpeechMessage(text)) {
+      this.speechSuccessor.deliverRetainedSpeech(text, saved);
+    } else if (this.retainExactSpeechMessage(text, saved)) {
       this.drainQueuedExactSpeechMessages();
     }
   }
 
-  private retainExactSpeechMessage(text: string): boolean {
+  private retainExactSpeechMessage(text: string, saved?: Promise<boolean>): boolean {
     if (!text.trim()) {
       return false;
     }
@@ -425,14 +426,14 @@ export class DiscordRealtimePlayback<TState> {
       );
       return false;
     }
-    this.queuedExactSpeechMessages.push(text);
+    this.queuedExactSpeechMessages.push({ text, saved });
     return true;
   }
 
   retainedExactSpeechTexts(): string[] {
     return [
-      ...(this.exactSpeechState.status === "active" ? [this.exactSpeechState.message] : []),
-      ...this.queuedExactSpeechMessages,
+      ...(this.exactSpeechState.status === "active" ? [this.exactSpeechState.message.text] : []),
+      ...this.queuedExactSpeechMessages.map((speech) => speech.text),
     ];
   }
 
@@ -519,6 +520,16 @@ export class DiscordRealtimePlayback<TState> {
       this.clearOutputAudio("duplicate-active-run-control"),
     );
     return true;
+  }
+
+  /** Keeps the save outcome with the exact answer being spoken, in case it is spoken again. */
+  recordFinal(text: string, save: (replayOf?: Promise<boolean>) => Promise<boolean> | undefined) {
+    const active = this.exactSpeechState.status === "active" ? this.exactSpeechState.message : null;
+    if (active && normalizeControlSpeechText(active.text) === normalizeControlSpeechText(text)) {
+      active.saved = save(active.saved) ?? active.saved;
+    } else {
+      void save();
+    }
   }
 
   resetProviderContinuity(reason: string): void {
@@ -621,19 +632,19 @@ export class DiscordRealtimePlayback<TState> {
     return output;
   }
 
-  private sendExactSpeechMessage(text: string): void {
-    if (this.params.stopped() || !text.trim()) {
+  private sendExactSpeechMessage(message: RetainedSpeech): void {
+    if (this.params.stopped() || !message.text.trim()) {
       return;
     }
     const direct = this.directOutput
       ? { clock: this.directOutput.clock, epoch: ++this.nextExactSpeechEpoch }
       : undefined;
-    this.exactSpeechState = { status: "active", message: text, direct };
+    this.exactSpeechState = { status: "active", message, direct };
     if (direct) {
       Atomics.store(direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, direct.epoch);
     }
     this.beginResponse();
-    this.params.bridge()?.sendUserMessage(this.params.buildSpeakExactMessage(text));
+    this.params.bridge()?.sendUserMessage(this.params.buildSpeakExactMessage(message.text));
   }
 
   private completeExactSpeechResponse(): void {

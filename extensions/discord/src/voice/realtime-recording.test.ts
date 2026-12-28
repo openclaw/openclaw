@@ -59,7 +59,10 @@ function meeting() {
     gate.resolve();
     await drains;
   };
-  return { saved, session, speak, stop, storage, roomDrains };
+  const replace = () => {
+    active = false;
+  };
+  return { saved, capture, replace, session, speak, stop, storage, roomDrains };
 }
 
 it("saves questions and replies accepted before stop in order", async () => {
@@ -91,53 +94,27 @@ it("saves a replayed answer once", async () => {
   const { saved, session, speak, stop } = meeting();
   const before = session();
   speak(before);
-  before.reply("Thursday at two.");
+  const first = before.reply("Thursday at two.");
   const after = session();
-  after.carryRepliesFrom(before, ["Thursday at two."]);
-  after.reply("Thursday at two.");
+  after.carryCaptureFrom(before);
+  after.reply("Thursday at two.", first);
   await stop();
   expect(saved).toEqual(["Thursday at two."]);
-});
-
-it("saves a new answer with the same words when the replay had no final", async () => {
-  const { saved, session, speak, stop } = meeting();
-  const before = session();
-  speak(before);
-  before.reply("Thursday at two.");
-  const after = session();
-  after.carryRepliesFrom(before, ["Thursday at two."]);
-  speak(after);
-  after.reply("Thursday at two.");
-  await stop();
-  expect(saved).toEqual(["Thursday at two.", "Thursday at two."]);
 });
 
 it("saves the replay when storing the first answer failed", async () => {
   const { saved, session, speak, stop, storage } = meeting();
   const before = session();
   speak(before);
-  before.reply("Thursday at two.");
+  const first = before.reply("Thursday at two.");
   await vi.waitFor(() => expect(storage.attempts).toBe(1));
   storage.fail();
   await vi.waitFor(() => expect(storage.failures).toBe(1));
   const after = session();
-  after.carryRepliesFrom(before, ["Thursday at two."]);
-  after.reply("Thursday at two.");
+  after.carryCaptureFrom(before);
+  after.reply("Thursday at two.", first);
   await stop();
   expect(saved).toEqual(["Thursday at two."]);
-});
-
-it("saves a new answer that repeats one the voice change did not move", async () => {
-  const { saved, session, speak, stop } = meeting();
-  const before = session();
-  speak(before);
-  before.reply("On it.");
-  const after = session();
-  after.carryRepliesFrom(before, ["Thursday at two."]);
-  after.reply("On it.");
-  after.reply("Thursday at two.");
-  await stop();
-  expect(saved).toEqual(["On it.", "On it.", "Thursday at two."]);
 });
 
 it("keeps questions within the shared limit by giving up the newest replies", async () => {
@@ -173,16 +150,56 @@ it("saves the replay when the first save fails after it", async () => {
   const { saved, session, speak, stop, storage } = meeting();
   const before = session();
   speak(before);
-  before.reply("Thursday at two.");
+  const first = before.reply("Thursday at two.");
   await vi.waitFor(() => expect(storage.attempts).toBe(1));
   const after = session();
-  after.carryRepliesFrom(before, ["Thursday at two."]);
-  after.reply("Thursday at two.");
+  after.carryCaptureFrom(before);
+  after.reply("Thursday at two.", first);
   after.reply("One moment.");
   storage.fail();
   await vi.waitFor(() => expect(storage.failures).toBeGreaterThan(0));
   await stop();
   expect(saved.toSorted()).toEqual(["One moment.", "Thursday at two."]);
+});
+
+it("saves a replayed answer once when someone speaks before its final", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const before = session();
+  speak(before);
+  const first = before.reply("On it.");
+  const after = session();
+  after.carryCaptureFrom(before);
+  speak(after);
+  after.reply("On it.", first);
+  after.reply("On it.");
+  await stop();
+  expect(saved).toEqual(["On it.", "On it."]);
+});
+
+it("drops a waiting reply when its speech is rejected", async () => {
+  const { saved, capture, session, stop } = meeting();
+  const recording = session();
+  const input = new DiscordRealtimeRecordingInput(true);
+  recording.attach(input, { id: "owner", label: "Owner" });
+  input.submit({ capture, recordingEpoch: 1n, startedAt: 0 });
+  recording.reply("Thursday at two.");
+  input.exclude();
+  await stop();
+  expect(saved).toEqual([]);
+});
+
+it("drops a waiting reply when another recording replaces its own", async () => {
+  const { saved, replace, session, speak, stop } = meeting();
+  const recording = session();
+  const end = speak(recording, false);
+  recording.reply("Thursday at two.");
+  replace();
+  end();
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  await stop();
+  expect(saved).toEqual([]);
 });
 
 it("does not let a reply being saved push out waiting questions", async () => {

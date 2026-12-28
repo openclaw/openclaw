@@ -276,7 +276,9 @@ export class DiscordRealtimeSpeakerSession {
         if (isFinal && role === "assistant") {
           const duplicate = this.playback.suppressDuplicateControlSpeech(text);
           if (!duplicate && this.outputEnabled && !this.policy.handlesAgentConsult && text.trim()) {
-            this.recording.reply(text.trim());
+            this.playback.recordFinal(text, (replayOf) =>
+              this.recording.reply(text.trim(), replayOf),
+            );
           }
         }
         if (this.lifecycle.status === "closing") {
@@ -485,9 +487,8 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    this.playback.transferPendingSpeechTo(replacement.playback, (speech) =>
-      replacement.recording.carryRepliesFrom(this.recording, speech),
-    );
+    replacement.recording.carryCaptureFrom(this.recording);
+    this.playback.transferPendingSpeechTo(replacement.playback);
   }
 
   readVoiceSelection(): RealtimeVoiceSelectionInfo {
