@@ -179,6 +179,7 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionAgentId,
     tools: toolBridge.availableSpecs,
+    nativeToolSurfaceEnabled: runtime.nativeToolSurfaceEnabled,
     ringZeroActive:
       isHostScopedAgentToolActive("openclaw") &&
       isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),

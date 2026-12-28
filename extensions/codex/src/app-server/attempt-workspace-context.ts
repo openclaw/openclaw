@@ -76,6 +76,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   sessionKey: string;
   sessionAgentId: string;
   tools: readonly CodexDynamicToolSpec[];
+  nativeToolSurfaceEnabled: boolean;
   ringZeroActive: boolean;
   sandboxed?: boolean;
 }): Promise<CodexWorkspaceBootstrapContext> {
@@ -87,15 +88,15 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   const executionWorkspace = params.executionWorkspace ?? params.resolvedWorkspace;
   const inheritsAgentWorkspace = executionWorkspace !== params.resolvedWorkspace;
   const injectOpenClawContext = shouldIncludeAgentHarnessRuntimeContext(params.params);
-  const restrictedProjectDocNeedsOpenClawCarrier =
-    params.params.pluginHarnessToolPolicyRestricted === true &&
+  const projectDocNeedsOpenClawCarrier =
+    !params.nativeToolSurfaceEnabled &&
     !params.params.disableTools &&
     !isMessageOnlyCodexSourceReply(params.params) &&
     params.params.bootstrapContextMode !== "lightweight";
   const includeAgentWorkspaceInstructions =
     injectOpenClawContext &&
     !params.ringZeroActive &&
-    (inheritsAgentWorkspace || restrictedProjectDocNeedsOpenClawCarrier);
+    (inheritsAgentWorkspace || projectDocNeedsOpenClawCarrier);
   try {
     const promptWorkspace = inheritsAgentWorkspace
       ? params.resolvedWorkspace
