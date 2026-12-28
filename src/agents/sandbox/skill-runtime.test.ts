@@ -181,10 +181,9 @@ it.each(["node", "bun"] as const)(
         JSON.stringify({ platform: "linux", supported: true, ...requiredRuntime }),
       ),
     });
-    expect(await admitSandboxSkillRuntime({ ...f.input, requiredRuntime })).toMatchObject({
-      kind: "installed",
-      ...requiredRuntime,
-    });
+    expect(await admitSandboxSkillRuntime({ ...f.input, requiredRuntime })).toMatchObject(
+      requiredRuntime,
+    );
     expect(f.run).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ args: [requiredRuntime.executable] }),
     );
@@ -302,7 +301,7 @@ it.skipIf(process.platform !== "linux")(
     const bin = path.join(root, "runtime with spaces");
     await fs.mkdir(bin);
     const wrapper = path.join(bin, "node");
-    const family = process.versions.bun ? "bun" : "node";
+    const family: "bun" | "node" = process.versions.bun ? "bun" : "node";
     await fs.writeFile(
       wrapper,
       `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"\n`,

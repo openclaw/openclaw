@@ -530,7 +530,9 @@ export async function syncWorkspaceSkills(params: {
                   generation.origin === source.relativePath &&
                   generation.contextKey === params.sandboxRuntime!.contextKey,
               ));
-          const usage = previous && (await readSyncedSkillGeneration(targetSkillsDir, previous));
+          const usage =
+            previous &&
+            (await readSyncedSkillGeneration(targetSkillsDir, previous, plan.entry.skill.filePath));
           const retainedAdmission =
             previous && usage && params.sandboxRuntime.backend
               ? await admit(previous.runtime)
@@ -539,6 +541,7 @@ export async function syncWorkspaceSkills(params: {
           if (
             previous &&
             usage &&
+            (previous.runtime.kind !== "bundled" || params.sandboxRuntime.implicitDefault) &&
             (!params.sandboxRuntime.backend ||
               (retainedAdmission && retainedAdmission.kind !== "pending"))
           ) {
@@ -616,16 +619,16 @@ export async function syncWorkspaceSkills(params: {
       }
       // Selection, including cold rollback, determines the current generation.
       // Retirement must not infer it from the newest source ever encountered.
-      for (const generation of selectedRuntime.values()) {
+      for (const selectedBundle of selectedRuntime.values()) {
         const previousIndex = generations.findIndex(
           (previous) =>
-            previous.destination === generation.destination &&
-            previous.contextKey === generation.contextKey,
+            previous.destination === selectedBundle.destination &&
+            previous.contextKey === selectedBundle.contextKey,
         );
         if (previousIndex >= 0) {
           generations.splice(previousIndex, 1);
         }
-        generations.push(generation);
+        generations.push(selectedBundle);
       }
     }
 
@@ -840,7 +843,11 @@ export async function syncWorkspaceSkills(params: {
       const runtimeSource = runtimeSources.get(entry);
       if (runtimeSource?.kind === "ready") {
         const generation = selectedRuntime.get(plan.identity)!;
-        const existing = await readSyncedSkillGeneration(targetSkillsDir, generation);
+        const existing = await readSyncedSkillGeneration(
+          targetSkillsDir,
+          generation,
+          entry.skill.filePath,
+        );
         assertCurrent?.();
         if (!existing) {
           if (children.has(path.basename(destinationPath))) {
@@ -858,7 +865,11 @@ export async function syncWorkspaceSkills(params: {
           runtimeSelectionChanged = true;
           assertCurrent?.();
         }
-        const copied = await readSyncedSkillGeneration(targetSkillsDir, generation);
+        const copied = await readSyncedSkillGeneration(
+          targetSkillsDir,
+          generation,
+          entry.skill.filePath,
+        );
         if (!copied) {
           throw new Error("Sandbox skill generation did not match its packaged source.");
         }

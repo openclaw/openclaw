@@ -17,7 +17,7 @@ import {
   remapSkillReferencePaths,
   resolveSandboxSkillRuntimeInputs,
 } from "./sandbox-skills.js";
-import { prepareEmbeddedSkills } from "./skill-runtime.js";
+import { prepareEmbeddedSkills, preparePluginHarnessSkills } from "./skill-runtime.js";
 import { prepareRuntimeSkillEntries, resolveRuntimeSkillsPrompt } from "./skills-prompt.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
@@ -197,6 +197,39 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       expect(text).toContain(sandbox.skillsPending);
       expect(text).not.toContain(hostSkillPath);
     }
+  });
+
+  it("prepares bound harness skills despite an unrelated read-only resource mount", async () => {
+    const workspace = temps.make("sandbox-harness-bound-");
+    const selected = path.join(workspace, "skills", "demo-revision", "SKILL.md");
+    await fs.mkdir(path.dirname(selected), { recursive: true });
+    await fs.writeFile(
+      selected,
+      "---\nname: demo\ndescription: Verified guest helper\n---\nGuest body\n",
+    );
+    const sandbox = {
+      ...createAgentToolsSandboxContext({ workspaceDir: workspace, skillsWorkspaceDir: workspace }),
+      skillsSelectionBound: true,
+      skillsPending: 'Unavailable sandbox skills: "pending": Repair this OpenClaw installation.',
+      skillUsagePaths: [{ ...usagePath("demo"), readPath: selected }],
+      readOnlyResourceMounts: [{ hostPath: "/host/git-shim", containerPath: "/guest/git-shim" }],
+    };
+    const prepared = await preparePluginHarnessSkills({
+      attempt: { config: { plugins: { enabled: false } }, skillsSnapshot: snapshot },
+      effectiveWorkspace: workspace,
+      sandbox,
+      sessionAgentId: "main",
+    });
+    expect(prepared.skillsSnapshot?.prompt).toContain("Verified guest helper");
+    expect(prepared.skillsSnapshot?.prompt).toContain(deliveredPath("demo-revision"));
+    expect(prepared.skillsSnapshot?.prompt).toContain(sandbox.skillsPending);
+    expect(prepared.skillsSnapshot?.prompt).not.toContain(hostSkillPath);
+    expect(prepared.skillReferencePaths).toEqual([
+      expect.objectContaining({
+        skillFile: hostSkillPath,
+        readPath: deliveredPath("demo-revision"),
+      }),
+    ]);
   });
 
   it.each([false, true])(

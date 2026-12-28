@@ -4,8 +4,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import type { ReadableStream } from "node:stream/web";
 import { constants, createZstdCompress, gunzipSync } from "node:zlib";
 import { create as createTar, Parser } from "tar/raw";
+import { hasErrnoCode } from "../src/infra/errno.js";
 import { settleWithCleanup } from "../src/infra/error-graph-internal.js";
 import {
   LINUX_NODE_RUNTIME_TARGETS,
@@ -90,7 +92,8 @@ async function downloadNodeArchive(destination: string, arch: LinuxNodeRuntimeAr
   }
   let bytes = 0;
   await pipeline(
-    Readable.fromWeb(response.body),
+    // Node fetch supplies a Node web stream; DOM fetch types use a different iterator signature.
+    Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
     new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         bytes += chunk.length;
@@ -105,9 +108,7 @@ async function downloadNodeArchive(destination: string, arch: LinuxNodeRuntimeAr
   );
 }
 
-export async function preparePackagedSandboxRuntime(rootDir: string): Promise<void> {
-  const output = path.join(rootDir, SANDBOX_NODE_ASSETS);
-  await fs.mkdir(output, { recursive: true });
+async function prepareSandboxNodeArchive(output: string): Promise<void> {
   const arches = Object.keys(LINUX_NODE_RUNTIME_TARGETS) as LinuxNodeRuntimeArch[];
   const destination = path.join(output, SANDBOX_NODE_ARCHIVE);
   try {
@@ -115,7 +116,7 @@ export async function preparePackagedSandboxRuntime(rootDir: string): Promise<vo
       await readSandboxNodePayload(destination, arch);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
     const temporary = await fs.mkdtemp(path.join(output, ".prepare-"));
@@ -164,7 +165,18 @@ export async function preparePackagedSandboxRuntime(rootDir: string): Promise<vo
       "Packaged runtime preparation and retirement both failed.",
     );
   }
+}
+
+export async function preparePackagedSandboxRuntime(rootDir: string): Promise<void> {
   const declarations = await collectBundledSandboxSkills(rootDir);
+  const output = path.join(rootDir, SANDBOX_NODE_ASSETS);
+  await fs.mkdir(output, { recursive: true });
+  if (Object.keys(declarations.skills).length > 0) {
+    await prepareSandboxNodeArchive(output);
+  } else {
+    await fs.rm(path.join(output, SANDBOX_NODE_ARCHIVE), { force: true });
+  }
+  // An empty manifest records withdrawn declarations without acquiring runtime assets.
   await fs.writeFile(
     path.join(output, SANDBOX_SKILL_MANIFEST),
     `${JSON.stringify(declarations)}\n`,

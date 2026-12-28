@@ -167,6 +167,7 @@ it.skipIf(process.platform === "win32")(
       assertCurrent: owner.assertCurrent,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      retireUnusedRuntime: async () => {},
       retain: () => {
         throw new Error("Unexpected retain");
       },
@@ -232,6 +233,7 @@ it("keeps managed workspace custody through awaited sandbox skill synchronizatio
       assertCurrent,
       reuseChecked: async () => false,
       protectRuntimeScope: async () => {},
+      retireUnusedRuntime: unexpected,
       retain: unexpected,
       provision: unexpected,
       checkpoint: unexpected,
@@ -279,6 +281,7 @@ it("restores skill folders that the background workspace check removed", async (
       return true;
     },
     protectRuntimeScope: async () => {},
+    retireUnusedRuntime: async () => {},
     retain: () => assert.fail("Unexpected retain"),
     provision: async () => {
       presentAtProvision = (await fs.stat(skills).catch(() => undefined))?.isDirectory() ?? false;

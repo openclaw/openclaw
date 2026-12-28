@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  remapExplicitSkillSelectionPath,
+  resolveSandboxSkillRuntimeInputs,
+} from "../../agents/embedded-agent-runner/sandbox-skills.js";
 import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { resolveRuntimeSkillsPrompt } from "../../agents/embedded-agent-runner/skills-prompt.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
@@ -9,6 +13,7 @@ import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as packageRoots from "../../infra/openclaw-root.js";
 import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
+import { recordExplicitSkillSelectionFileHost } from "../discovery/skill-command-provenance.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import * as refresh from "../runtime/refresh.js";
 import {
@@ -60,7 +65,11 @@ async function createFixture() {
     .mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
   const pending = vi.fn();
   const bound = vi.fn();
-  const selection: { contextKey: string; backend?: SandboxBackendHandle } = {
+  const selection: {
+    contextKey: string;
+    backend?: SandboxBackendHandle;
+    implicitDefault?: boolean;
+  } = {
     contextKey: "a".repeat(64),
   };
   const config: OpenClawConfig = {
@@ -78,7 +87,7 @@ async function createFixture() {
       eligibility,
       readOnlyTarget: true,
       sandboxRuntime: {
-        implicitDefault: true,
+        implicitDefault: selection.implicitDefault ?? true,
         guestSkillsDir: "/workspace/skills",
         contextKey: selection.contextKey,
         backend: selection.backend,
@@ -1084,5 +1093,80 @@ it.each([false, true])(
     expect(
       JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime.legacyRetirements,
     ).toBeUndefined();
+  },
+);
+
+it("maps explicit bundled selections through ready and retained source identities", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const explicit = recordExplicitSkillSelectionFileHost(
+    { name: "demo-alias", path: path.join(f.skill, "SKILL.md") },
+    "gateway",
+  );
+  for (const state of ["ready", "retained"]) {
+    if (state === "retained") {
+      await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+      f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    }
+    const usage = await f.sync();
+    expect(usage).toHaveLength(1);
+    const mapped = resolveSandboxSkillRuntimeInputs({
+      sandbox: {
+        ...createAgentToolsSandboxContext({
+          workspaceDir: f.workspace,
+          skillsWorkspaceDir: f.target,
+        }),
+        skillsSelectionBound: true,
+        skillUsagePaths: usage,
+      },
+      skillsAnchorWorkspace: f.workspace,
+    });
+    const selected = remapExplicitSkillSelectionPath(explicit, mapped.skillUsagePaths);
+    expect(selected).toBe(mapped.skillUsagePaths![0]!.readPath);
+    expect(selected).not.toBe(explicit.path);
+    expect(selected).toContain(path.basename(path.dirname(usage[0]!.readPath)));
+  }
+});
+
+it.each(["bundled", "installed"] as const)(
+  "applies explicit image policy to prompt-only retained %s runtime selection",
+  async (kind) => {
+    const f = await createFixture();
+    f.admission.mockResolvedValue(
+      kind === "bundled"
+        ? {
+            kind,
+            image: "image",
+            container: "container",
+            arch: "arm64",
+            version: "24.24.0",
+            executable: "/workspace/skills/.openclaw-runtime/qualified/bin/node",
+          }
+        : {
+            kind,
+            image: "image",
+            container: "container",
+            family: "node",
+            executable: "/usr/bin/node",
+          },
+    );
+    const [original] = await f.sync();
+    f.selection.implicitDefault = false;
+    f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    f.pending.mockClear();
+    const selected = await f.sync();
+    expect(selected).toEqual(kind === "bundled" ? [] : [original]);
+    if (kind === "bundled") {
+      expect(f.pending).toHaveBeenCalledWith("Guest is stopped.", "demo");
+    } else {
+      expect(f.pending).not.toHaveBeenCalled();
+    }
+    expect(await fs.readFile(original!.readPath, "utf8")).toContain("Packaged helper");
   },
 );

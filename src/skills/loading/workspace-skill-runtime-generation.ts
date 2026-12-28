@@ -75,6 +75,7 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
   ) {
     return undefined;
   }
+  // SAFETY: The guard validates every generation, invocation and optional retirement field.
   return value as SyncedSkillRuntime;
 }
 
@@ -103,11 +104,12 @@ export function replacedLegacySkillDestinations(runtime: SyncedSkillRuntime): Se
 
 export async function readSyncedSkillGeneration(
   directory: string,
-  generation: SyncedSkillGeneration,
+  bundle: SyncedSkillGeneration,
+  sourceFilePath: string,
 ): Promise<SkillUsagePath | undefined> {
-  const root = path.join(directory, generation.destination);
+  const root = path.join(directory, bundle.destination);
   try {
-    if (prepareSkillBundle(await readSkillBundleTree(root)).revision !== generation.revision) {
+    if (prepareSkillBundle(await readSkillBundleTree(root)).revision !== bundle.revision) {
       return undefined;
     }
   } catch {
@@ -116,11 +118,12 @@ export async function readSyncedSkillGeneration(
   const readPath = path.join(root, "SKILL.md");
   return {
     readPath,
-    skillFile: readPath,
-    skillName: generation.skillName,
+    sourceFilePath,
+    skillFile: sourceFilePath,
+    skillName: bundle.skillName,
     skillSource: "bundled",
-    sourceRevision: generation.sourceRevision,
-    sourceArtifact: generation.origin,
+    sourceRevision: bundle.sourceRevision,
+    sourceArtifact: bundle.origin,
   };
 }
 

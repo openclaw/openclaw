@@ -20,13 +20,17 @@ vi.mock("../../src/shared/node-runtime-release.js", async (importOriginal) => ({
   NODE_RUNTIME_LICENSE_SHA256: "18097fce1e5cc5962042659d0b20d7f687abdbfd92aba38068b073fbb6cbd28c",
 }));
 
-const { readOfficialSandboxNodePayload } =
+const { preparePackagedSandboxRuntime, readOfficialSandboxNodePayload } =
   await import("../../scripts/package-sandbox-runtime.mts");
 const { readSandboxNodePayload } = await import("../../src/shared/sandbox-node-runtime-files.js");
 const { verifyExistingSandboxNode } =
   await import("../../src/skills/loading/sandbox-node-files.js");
-const { sandboxNodeGeneration } = await import("../../src/shared/sandbox-node-runtime.js");
+const { SANDBOX_NODE_ARCHIVE, SANDBOX_NODE_ASSETS, sandboxNodeGeneration } =
+  await import("../../src/shared/sandbox-node-runtime.js");
+const { SANDBOX_SKILL_MANIFEST } =
+  await import("../../src/skills/loading/bundled-sandbox-runtime.js");
 const directories = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllGlobals());
 const prefix = "node-v24.24.0-linux-x64/";
 const executable = Buffer.from("node-fixture");
 const license = Buffer.from("license-fixture\n");
@@ -135,4 +139,127 @@ it("verifies retained bytes without creating or repairing a generation", async (
     "node-tamper!",
   );
   expect(current).toHaveBeenCalledOnce();
+});
+
+async function packageFixture(declared: boolean) {
+  const directory = directories.make("sandbox-runtime-package-");
+  const skill = path.join(directory, "skills", "sample");
+  await fs.mkdir(skill, { recursive: true });
+  await fs.writeFile(
+    path.join(skill, "SKILL.md"),
+    `---
+name: sample
+description: Sample helper.
+${declared ? 'metadata: {"openclaw":{"sandboxRuntime":"node"}}\n' : ""}---
+Run the helper.
+`,
+  );
+  await fs.writeFile(path.join(skill, "helper.mjs"), "console.log('sample');\n");
+  return directory;
+}
+
+async function preparedArchive(directory: string) {
+  const output = path.join(directory, SANDBOX_NODE_ASSETS);
+  await fs.mkdir(output, { recursive: true });
+  const destination = path.join(output, SANDBOX_NODE_ARCHIVE);
+  await fs.writeFile(
+    destination,
+    zstdCompressSync(
+      Buffer.concat([
+        entry("x64/bin/node", executable),
+        entry("arm64/bin/node", executable),
+        entry("LICENSE", license),
+        Buffer.alloc(1024),
+      ]),
+    ),
+  );
+  return destination;
+}
+
+it.each(["absent", "undeclared"])(
+  "prepares %s helpers offline without acquiring runtime assets",
+  async (kind) => {
+    const directory =
+      kind === "absent" ? directories.make("sandbox-runtime-empty-") : await packageFixture(false);
+    const fetchSource = vi.fn(() => {
+      throw new Error("Runtime download must not start without a declaration.");
+    });
+    vi.stubGlobal("fetch", fetchSource);
+    await preparePackagedSandboxRuntime(directory);
+    const output = path.join(directory, SANDBOX_NODE_ASSETS);
+    expect(await fs.readdir(output)).toEqual([SANDBOX_SKILL_MANIFEST]);
+    expect(
+      JSON.parse(await fs.readFile(path.join(output, SANDBOX_SKILL_MANIFEST), "utf8")),
+    ).toEqual({
+      version: 1,
+      nodeVersion: "24.24.0",
+      skills: {},
+    });
+    expect(fetchSource).not.toHaveBeenCalled();
+  },
+);
+
+it("verifies declared cached assets and records a whole-tree revision offline", async () => {
+  const directory = await packageFixture(true);
+  const destination = await preparedArchive(directory);
+  const original = await fs.readFile(destination);
+  const fetchSource = vi.fn();
+  vi.stubGlobal("fetch", fetchSource);
+  await preparePackagedSandboxRuntime(directory);
+  const manifestFile = path.join(directory, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+  const manifest = JSON.parse(await fs.readFile(manifestFile, "utf8"));
+  expect(manifest.skills).toEqual({
+    "skills/sample": { name: "sample", revision: expect.stringMatching(/^[a-f0-9]{64}$/u) },
+  });
+  await fs.writeFile(path.join(directory, "skills/sample/helper.mjs"), "console.log('updated');\n");
+  await preparePackagedSandboxRuntime(directory);
+  const changed = JSON.parse(await fs.readFile(manifestFile, "utf8"));
+  expect(changed.skills["skills/sample"].revision).not.toBe(
+    manifest.skills["skills/sample"].revision,
+  );
+  expect(await fs.readFile(destination)).toEqual(original);
+  expect(fetchSource).not.toHaveBeenCalled();
+});
+
+it("refuses corrupt declared assets without downloading or replacing the prior manifest", async () => {
+  const directory = await packageFixture(true);
+  const destination = await preparedArchive(directory);
+  await preparePackagedSandboxRuntime(directory);
+  const manifestFile = path.join(directory, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST);
+  const original = await fs.readFile(manifestFile);
+  await fs.writeFile(destination, "corrupted");
+  const fetchSource = vi.fn();
+  vi.stubGlobal("fetch", fetchSource);
+  await expect(preparePackagedSandboxRuntime(directory)).rejects.toThrow();
+  expect(fetchSource).not.toHaveBeenCalled();
+  expect(await fs.readFile(manifestFile)).toEqual(original);
+});
+
+it("refuses unavailable declared assets and settles preparation without publishing a manifest", async () => {
+  const directory = await packageFixture(true);
+  const fetchSource = vi.fn(async () => new Response(null, { status: 503 }));
+  vi.stubGlobal("fetch", fetchSource);
+  await expect(preparePackagedSandboxRuntime(directory)).rejects.toThrow("HTTP 503");
+  expect(fetchSource).toHaveBeenCalledOnce();
+  expect(await fs.readdir(path.join(directory, SANDBOX_NODE_ASSETS))).toEqual([]);
+});
+
+it("withdraws a previous declaration and its unused generated archive", async () => {
+  const directory = await packageFixture(true);
+  const destination = await preparedArchive(directory);
+  await preparePackagedSandboxRuntime(directory);
+  const document = path.join(directory, "skills/sample/SKILL.md");
+  await fs.writeFile(
+    document,
+    "---\nname: sample\ndescription: Original interpreter helper.\n---\nRun python3 helper.py.\n",
+  );
+  const fetchSource = vi.fn();
+  vi.stubGlobal("fetch", fetchSource);
+  await preparePackagedSandboxRuntime(directory);
+  await expect(fs.access(destination)).rejects.toMatchObject({ code: "ENOENT" });
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(directory, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST), "utf8"),
+  );
+  expect(manifest.skills).toEqual({});
+  expect(fetchSource).not.toHaveBeenCalled();
 });
