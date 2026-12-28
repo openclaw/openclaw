@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildMessagingTarget, ensureTargetId, requireTargetKind } from "./targets.js";
+import {
+  buildMessagingTarget,
+  ensureTargetId,
+  parseMentionPrefixOrAtUserTarget,
+  requireTargetKind,
+} from "./targets.js";
 
 describe("channel targets", () => {
   it("ensureTargetId returns the candidate when it matches", () => {
@@ -35,5 +40,26 @@ describe("channel targets", () => {
     expect(() => requireTargetKind({ platform: "Slack", target, kind: "channel" })).toThrow(
       /Slack channel id is required/,
     );
+  });
+
+  it.each([
+    ["User:U12345678", { kind: "user", id: "U12345678", normalized: "user:u12345678" }],
+    ["CHANNEL:C12345678", { kind: "channel", id: "C12345678", normalized: "channel:c12345678" }],
+    ["Slack: U999 ", { kind: "user", id: "U999", normalized: "user:u999" }],
+    ["USER:   ", undefined],
+    ["SLAC\u212A:U12345678", undefined],
+  ] as const)("parseMentionPrefixOrAtUserTarget matches %s case-insensitively", (raw, expected) => {
+    const target = parseMentionPrefixOrAtUserTarget({
+      raw,
+      mentionPattern: /^<@([A-Z0-9]+)>$/i,
+      prefixes: [
+        { prefix: "user:", kind: "user" },
+        { prefix: "channel:", kind: "channel" },
+        { prefix: "slack:", kind: "user" },
+      ],
+      atUserPattern: /^[A-Z0-9]+$/i,
+      atUserErrorMessage: "bad user",
+    });
+    expect(target).toEqual(expected ? { ...expected, raw } : undefined);
   });
 });

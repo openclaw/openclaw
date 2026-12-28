@@ -38,6 +38,10 @@ export function ensureTargetId(params: {
   return params.candidate;
 }
 
+function toAsciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (char) => char.toLowerCase());
+}
+
 export function parseMentionPrefixOrAtUserTarget(params: {
   raw: string;
   mentionPattern: RegExp;
@@ -50,7 +54,7 @@ export function parseMentionPrefixOrAtUserTarget(params: {
     return buildMessagingTarget("user", match[1], params.raw);
   }
   for (const { prefix, kind } of params.prefixes) {
-    if (params.raw.startsWith(prefix)) {
+    if (toAsciiLower(params.raw.slice(0, prefix.length)) === toAsciiLower(prefix)) {
       const id = params.raw.slice(prefix.length).trim();
       if (id) {
         return buildMessagingTarget(kind, id, params.raw);
