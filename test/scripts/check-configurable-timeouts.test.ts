@@ -450,6 +450,43 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
   const cases: [string, string, number[], number[]][] = [
     ["branch", "fetch(url, fast ? {signal:A} : {signal:B})", [1000, 5000], []],
     ["dead", "fetch(url, true ? {body:A} : {signal:B})", [], [1000, 5000]],
+    ["spread-list", "const parts=[A];fetch(url,{signal:AbortSignal.any([...parts])})", [1000], []],
+    [
+      "spread-alternatives",
+      "const parts=[A], alias=parts, nested=[...alias], picked=flag ? nested : [B]; fetch(url,{signal:AbortSignal.any([...picked])})",
+      [1000, 5000],
+      [],
+    ],
+    [
+      "spread-optional",
+      "fetch(url,{signal:AbortSignal.any([...(flag ? [A] : []), B])})",
+      [1000, 5000],
+      [],
+    ],
+    [
+      "spread-dead",
+      "const parts=[A]; fetch(url,{signal:AbortSignal.any([...(parts || [B])])})",
+      [1000],
+      [5000],
+    ],
+    [
+      "spread-mutated",
+      "const parts=[A], alias=parts; alias.pop(); fetch(url,{signal:AbortSignal.any([...parts,B])})",
+      [5000],
+      [1000],
+    ],
+    [
+      "spread-escaped",
+      "const parts=[A], picked=flag ? parts : [B]; mutate(picked); fetch(url,{signal:AbortSignal.any([...parts,...picked])})",
+      [],
+      [1000, 5000],
+    ],
+    [
+      "spread-data",
+      "const parts=[A]; fetch(url,{body:AbortSignal.any([...parts]),signal:AbortSignal.any([...choose([B])])})",
+      [],
+      [1000, 5000],
+    ],
     ["aliased-logical", "const opts=flag && {signal:A,body:B}; fetch(url,opts)", [1000], [5000]],
     [
       "spread-order",
@@ -659,6 +696,14 @@ it("checks both fixed deadlines in the config consumed by Axios", async () => {
       "function send(fallbackUrl){const url=process.env.ENDPOINT || fallbackUrl;axios(url,BAG)}",
       true,
     ],
+    ["mutable-env", 'let dest=process.env.STATUS_URL || "/status";axios(dest,BAG)', true],
+    [
+      "assigned-string",
+      'let target; target=process.env.ENDPOINT?.trim() ?? "/items";axios.request(target,BAG)',
+      true,
+    ],
+    ["mutable-config", "let url={url:path};axios(url,BAG)", false],
+    ["mutable-opaque", "let url=choose();axios.request(url,BAG)", false],
     ["env-object-fallback", "const url=process.env.ENDPOINT || {url:path};axios(url,BAG)", false],
     ["env-opaque-fallback", "const url=process.env.ENDPOINT ?? choose();axios(url,BAG)", false],
     [

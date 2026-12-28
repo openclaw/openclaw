@@ -1249,27 +1249,25 @@ function constantAt(value: ts.Identifier, constants: Map<string, ts.Expression>,
   return symbol?.valueDeclaration?.resolve() === initializer.parent ? initializer : undefined;
 }
 
-function unescapedLists(
+function escapedLists(
   source: ts.SourceFile,
   constants: Map<string, ts.Expression>,
-  checker: Checker,
+  arraysFor: (name: ts.Identifier) => ts.ArrayLiteralExpression[],
   listArgument: (call: ts.CallExpression) => ts.Expression | undefined,
 ) {
-  function arrayFor(expression: ts.Identifier) {
-    const seen = new Set<ts.Expression>();
-    let value: ts.Expression = expression;
-    while (ts.isIdentifier(value)) {
-      const initializer = constantAt(value, constants, checker);
-      if (!initializer || seen.has(initializer)) {
-        return undefined;
-      }
-      seen.add(initializer);
-      value = unwrapExpression(initializer);
-    }
-    return ts.isArrayLiteralExpression(value) ? value : undefined;
-  }
   const allowed = new Set<ts.Node>();
   const escaped = new Set<ts.ArrayLiteralExpression>();
+  function allow(expression: ts.Expression) {
+    const value = unwrapExpression(expression);
+    allowed.add(value);
+    if (optionAlternative(value) || ts.isSatisfiesExpression(value)) {
+      value.forEachChild((child) => {
+        if (ts.isExpression(child)) {
+          allow(child);
+        }
+      });
+    }
+  }
   for (const initializer of constants.values()) {
     const declaration = initializer.parent;
     if (
@@ -1280,27 +1278,24 @@ function unescapedLists(
       )
     ) {
       allowed.add(declaration.name);
-      allowed.add(unwrapExpression(initializer));
+      allow(initializer);
     }
   }
   function visit(node: ts.Node) {
     const argument = ts.isCallExpression(node) && listArgument(node);
     if (argument) {
-      allowed.add(unwrapExpression(argument));
-    }
-    if (ts.isIdentifier(node) && !allowed.has(node)) {
-      const array = arrayFor(node);
-      if (array) {
+      allow(argument);
+    } else if (ts.isSpreadElement(node) && ts.isArrayLiteralExpression(node.parent)) {
+      allow(node.expression);
+    } else if (ts.isIdentifier(node) && !allowed.has(node)) {
+      for (const array of arraysFor(node)) {
         escaped.add(array);
       }
     }
     node.forEachChild(visit);
   }
   visit(source);
-  return (name: ts.Identifier) => {
-    const array = arrayFor(name);
-    return array && !escaped.has(array) ? array : undefined;
-  };
+  return escaped;
 }
 
 function inputForm(
@@ -1602,17 +1597,34 @@ function fixedTimeouts(
       (ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isVoidExpression(node))
     );
   }
-  let lists: ReturnType<typeof unescapedLists> | undefined;
-  const namedList = (name: ts.Identifier) =>
-    constants.has(name.text)
-      ? (lists ??= unescapedLists(source, constants, checker, (call) =>
-          dataTransform(call.expression, checker) === "stringify"
-            ? call.arguments[1]
-            : signalMethod(call.expression) === "any"
-              ? call.arguments[0]
-              : undefined,
-        ))(name)
-      : undefined;
+  function listArrays(value: ts.Expression) {
+    return spreadResults(value).filter(
+      (item): item is ts.ArrayLiteralExpression =>
+        item !== null && typeof item === "object" && ts.isArrayLiteralExpression(item),
+    );
+  }
+  let escaped: ReturnType<typeof escapedLists> | undefined;
+  function unescaped(array: ts.ArrayLiteralExpression) {
+    escaped ??= escapedLists(
+      source,
+      constants,
+      (name) => {
+        const value = boundValue(name);
+        return value === name ? [] : listArrays(value);
+      },
+      (call) =>
+        dataTransform(call.expression, checker) === "stringify"
+          ? call.arguments[1]
+          : signalMethod(call.expression) === "any"
+            ? call.arguments[0]
+            : undefined,
+    );
+    return !escaped.has(array);
+  }
+  const namedList = (name: ts.Identifier) => {
+    const value = boundValue(name);
+    return ts.isArrayLiteralExpression(value) && unescaped(value) ? value : undefined;
+  };
   const deadlineField = /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u;
   const replacements = new Map<ts.Identifier, ts.BinaryExpression[]>();
   function resolveObjectInitializer(binding: ts.Identifier) {
@@ -1920,7 +1932,7 @@ function fixedTimeouts(
     if (literal !== unknownEntry) {
       return [literal == null ? literal : Boolean(literal)];
     }
-    if (ts.isArrayLiteralExpression(node) || ts.isTypeOfExpression(node)) {
+    if (ts.isTypeOfExpression(node)) {
       return [true];
     }
     if (
@@ -1933,7 +1945,11 @@ function fixedTimeouts(
     ) {
       return [true, false];
     }
-    if (ts.isObjectLiteralExpression(node) || ts.isNewExpression(node)) {
+    if (
+      ts.isObjectLiteralExpression(node) ||
+      ts.isNewExpression(node) ||
+      ts.isArrayLiteralExpression(node)
+    ) {
       return [node];
     }
     return [node, false, null];
@@ -3297,11 +3313,8 @@ function fixedTimeouts(
         if (!second) {
           return [0];
         }
-        const value = boundValue(input);
         const types =
-          !ts.isIdentifier(value) && checker.getTypeAtLocation(input).flags & TypeFlags.Any
-            ? standardTypes()
-            : checker;
+          checker.getTypeAtLocation(input).flags & TypeFlags.Any ? standardTypes() : checker;
         let url = input;
         const seen = new Set<ts.Expression>();
         while (!seen.has(url)) {
@@ -3408,16 +3421,26 @@ function fixedTimeouts(
       if (method === "timeout") {
         consumedSignals.add(value);
       } else if (method === "any" && value.arguments[0]) {
-        const input = unwrapExpression(value.arguments[0]);
-        const list = ts.isIdentifier(input) ? namedList(input) : input;
-        if (list && ts.isArrayLiteralExpression(list)) {
-          for (const element of list.elements) {
-            consumeSignal(element, seen);
-          }
-        }
+        consumeSignalList(value.arguments[0], seen);
       }
     }
     return alternatives.includes(undefined);
+  }
+  function consumeSignalList(input: ts.Expression, seen: Set<ts.Expression>) {
+    const value = unwrapExpression(input);
+    for (const list of listArrays(value)) {
+      if (seen.has(list) || (value !== list && !unescaped(list))) {
+        continue;
+      }
+      seen.add(list);
+      for (const element of list.elements) {
+        if (ts.isSpreadElement(element)) {
+          consumeSignalList(element.expression, seen);
+        } else {
+          consumeSignal(element, seen);
+        }
+      }
+    }
   }
   function consumeSignalClaim(claim?: OptionClaim) {
     let inherits = !claim || claim.optional;
