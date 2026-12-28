@@ -332,14 +332,14 @@ internal class ChatReaderAnchors(
   fun needsCorrection(): Boolean = current()?.let { (point, y) -> (point.targetY - y).roundToInt() != 0 } == true
 
   fun remeasureForDraw(): Boolean {
-    if (reading == null) return false
+    if (reading == null && pendingReply == null) return false
     val handle = remeasurement ?: return false
     handle.forceRemeasure()
     return true
   }
 
   fun settledForDraw(): Boolean {
-    val (point, y) = current() ?: return reading == null
+    val (point, y) = current() ?: return reading == null && pendingReply == null
     return (point.targetY - y).roundToInt() == 0
   }
 

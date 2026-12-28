@@ -77,6 +77,7 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
@@ -112,6 +113,7 @@ import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCompositionContext
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -124,9 +126,12 @@ import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.FontScale
@@ -204,6 +209,8 @@ import androidx.window.layout.WindowInfoTracker
 import androidx.window.layout.WindowInfoTrackerDecorator
 import androidx.window.layout.WindowLayoutInfo
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -216,6 +223,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -1028,7 +1036,7 @@ class ChatComposerLayoutTest {
   }
 
   @Test
-  fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply()
+  fun finishedReplyKeepsThePlaceYouRead() = checkFinishedReply(firstSavedDraw = true)
 
   @Test
   fun savedPreviewKeepsYourPlaceWhenAnotherParagraphStartsWithTheSameLetter() = checkFinishedReply(truncated = true)
@@ -1078,6 +1086,7 @@ class ChatComposerLayoutTest {
     otherRun: String? = null,
     newerParagraphs: Int = 0,
     send: LocalSend? = null,
+    firstSavedDraw: Boolean = false,
   ) {
     selectReaderGateway()
     val rekey = send == LocalSend.Acknowledge
@@ -1174,6 +1183,8 @@ class ChatComposerLayoutTest {
       fun passage() = readerMarkerBounds(marker, substring = continuous, occurrence = copy)
 
       val reading = passage()
+      val liveMarker = if (firstSavedDraw) composeRule.onNodeWithText(marker, useUnmergedTree = true).fetchSemanticsNode() else null
+      val originalAutoAdvance = composeRule.mainClock.autoAdvance
 
       fun streamOtherReply() {
         composeRule.runOnIdle { controller.handleGatewayEvent("chat", chatDeltaPayload(session, secondRun, 1, null, "Another reply.")) }
@@ -1237,10 +1248,22 @@ class ChatComposerLayoutTest {
         if (send == LocalSend.JumpAfterFinish) return@withReaderHistory jumpToOtherReply()
         composeRule.mainClock.advanceTimeBy(3_000)
         assertEquals("Keep the selected passage while waiting for history", reading, passage())
+        if (firstSavedDraw) composeRule.mainClock.autoAdvance = false
       } finally {
         releaseHistory.complete(Unit)
       }
-      composeRule.waitUntil(timeoutMillis = 5_000) { composeRule.runOnIdle { model.chatMessages.value.any { it.role == "assistant" && it.runId == run } } }
+      try {
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          shadowOf(Looper.getMainLooper()).idle()
+          model.chatMessages.value.any { it.role == "assistant" && it.runId == run }
+        }
+        if (liveMarker != null) {
+          val drawn = firstSavedReaderDraw(liveMarker, marker)
+          assertEquals("The first saved-content draw must preserve the reading glyph", reading.top.value, drawn.top.value, 1f / composeRule.density.density)
+        }
+      } finally {
+        composeRule.mainClock.autoAdvance = originalAutoAdvance
+      }
       composeRule.waitForIdle()
       assertEquals("Keep the same passage in the saved answer", reading.top.value, passage().top.value, 1f / composeRule.density.density)
       readerHeaderControl("Jump to latest").performClick()
@@ -7244,6 +7267,45 @@ class ChatComposerLayoutTest {
       assertTrue(geometryFailures.joinToString("\n"), geometryFailures.isEmpty())
     }
 
+  private fun firstSavedReaderDraw(live: SemanticsNode, marker: String): DpRect {
+    val root = checkNotNull(live.root) as ViewRootForTest
+    val bitmap = Bitmap.createBitmap(root.view.width, root.view.height, Bitmap.Config.ARGB_8888)
+    var drawn: DpRect? = null
+    try {
+      composeRule.runOnUiThread { Snapshot.sendApplyNotifications() }
+      composeRule.mainClock.advanceTimeBy(0, ignoreFrameDuration = true)
+      for (frame in 0 until 3) {
+        val traversal =
+          composeRule.runOnUiThread {
+            CoroutineScope(StandardTestDispatcher(composeRule.mainClock.scheduler)).launch(start = CoroutineStart.UNDISPATCHED) {
+              delay(16)
+              root.measureAndLayoutForTest()
+              val cancelled = root.view.viewTreeObserver.dispatchOnPreDraw()
+              if (!cancelled) {
+                root.view.draw(Canvas(bitmap))
+                val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                val saved = nodes.any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "The final paragraph." } == true }
+                val target = nodes.singleOrNull { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == marker } == true }
+                if (saved && target != null && target.id != live.id) {
+                  val layouts = mutableListOf<TextLayoutResult>()
+                  check(checkNotNull(target.config[SemanticsActions.GetTextLayoutResult].action)(layouts))
+                  drawn = readerMarkerBounds(marker, layouts.single(), target.positionInRoot, substring = false)
+                }
+              }
+              println("READER_SAVED_DRAW frame=$frame cancelled=$cancelled passage=$drawn")
+            }
+          }
+        composeRule.mainClock.advanceTimeByFrame()
+        assertTrue("The saved-reply traversal must execute", traversal.isCompleted)
+        if (drawn != null) break
+      }
+      assertTrue("Saved content must reach an actual non-vetoed native draw", drawn != null)
+      return checkNotNull(drawn)
+    } finally {
+      bitmap.recycle()
+    }
+  }
+
   private fun readerMarkerBounds(
     marker: String,
     speaker: String = "OpenClaw",
@@ -7255,12 +7317,19 @@ class ChatComposerLayoutTest {
       if (occurrence == null) composeRule.onNode(match, useUnmergedTree = true) else composeRule.onAllNodes(match, useUnmergedTree = true)[occurrence]
     val layouts = mutableListOf<TextLayoutResult>()
     target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
-    val layout = layouts.single()
+    return readerMarkerBounds(marker, layouts.single(), target.fetchSemanticsNode().positionInRoot, substring)
+  }
+
+  private fun readerMarkerBounds(
+    marker: String,
+    layout: TextLayoutResult,
+    position: Offset,
+    substring: Boolean,
+  ): DpRect {
     val text = layout.layoutInput.text.text
     if (!substring) assertEquals("The rendered marker must remain intact", marker, text)
     val start = text.indexOf(marker)
     assertTrue("The rendered marker must be present", start >= 0)
-    val position = target.fetchSemanticsNode().positionInRoot
     val glyphs = marker.indices.filterNot { marker[it].isWhitespace() }.map { layout.getBoundingBox(start + it).translate(position) }
     assertTrue(
       "Marker glyphs need finite positive geometry: $glyphs",
