@@ -18,6 +18,8 @@ installation and the desktop app, see [Linux](/platforms/linux).
   Omarchy has included both in its base install since 4.5. On 4.0.x or a customized
   installation, check with `pacman -Q base-devel qt6-base`. If either is missing,
   install it through your package manager before updating the plugin.
+- A plugin directory on a filesystem that permits execution. Upgrading an
+  existing plugin on a `noexec` mount stops before replacing its files.
 - Either a connected OpenClaw Linux desktop app with Omarchy integration, or an
   `openclaw` CLI with a configured, reachable Gateway and support for
   `openclaw gateway call --expect-url`.

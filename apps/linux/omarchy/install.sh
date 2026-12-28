@@ -81,6 +81,11 @@ for file in "${files[@]:1}"; do
 done
 "$source_dir/build-worker.sh" "$candidate/openclaw-panel"
 chmod 755 "$candidate/openclaw-panel"
+# Effective access also accounts for a noexec mount at the destination.
+[[ -x $candidate/openclaw-panel ]] || {
+  echo "Cannot execute the panel worker from $plugin_dir. Choose a plugin directory on a filesystem that permits execution." >&2
+  exit 1
+}
 omarchy plugin validate "$candidate"
 [[ $registered -ef /proc/$$/fd/$plugin_lock ]] || { echo "The registered plugin directory changed during installation." >&2; exit 1; }
 

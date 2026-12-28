@@ -22,7 +22,9 @@ and enables it through Omarchy. It installs no dependencies and does not start,
 restart, or reconfigure a Gateway. Run it again to update the installed files;
 existing placement is preserved. Before replacing plugin files or enabling the
 plugin, it backs up the affected existing files under Omarchy’s `backups`
-directory and prints the location.
+directory and prints the location. The plugin directory must allow executable
+files. If its filesystem is mounted with `noexec`, the installer stops before
+changing an existing installation.
 
 Other user plugins, including earlier private OpenClaw widgets, are left alone.
 If you previously installed one, disable its separate bar entry yourself to

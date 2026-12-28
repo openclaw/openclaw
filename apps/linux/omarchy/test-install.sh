@@ -30,7 +30,7 @@ printf '%s\n' '{"operatorPlacement":"left"}' > "$config_dir/shell.json"
 cp -- "$config_dir/shell.json" "$scratch/layout"
 
 run_install() {
-  env -i HOME="$fixture_home" XDG_CONFIG_HOME="$config_home" \
+  env -i HOME="$fixture_home" XDG_CONFIG_HOME="${1:-$config_home}" \
     OMARCHY_TEST_VALIDATOR="${OMARCHY_TEST_VALIDATOR:-}" PATH="$commands:/usr/bin:/bin" "$source_dir/install.sh"
 }
 expect_failure() {
@@ -89,6 +89,25 @@ rm -- "$fixture_home/reject-live"
 touch "$fixture_home/reject-enable"
 expect_failure enable
 rm -- "$fixture_home/reject-enable"
+
+# A script-based installation on a noexec mount must survive a refused upgrade.
+if [[ ,$(findmnt -n -o OPTIONS -T "$config_home"), == *,noexec,* ]]; then
+  noexec_config=$config_home/noexec
+  noexec_plugin=$noexec_config/omarchy/plugins/openclaw.desktop
+  mkdir -p -- "$noexec_plugin"
+  cp -a -- "$plugin_dir/." "$noexec_plugin/"
+  cp -- "$scratch/layout" "$noexec_config/omarchy/shell.json"
+  if run_install "$noexec_config" > "$scratch/noexec.log" 2>&1; then
+    echo "Expected the upgrade on a noexec mount to fail." >&2
+    exit 1
+  fi
+  grep -Fq 'Cannot execute the panel worker' "$scratch/noexec.log"
+  diff -r -- "$plugin_dir/" "$noexec_plugin/"
+  cmp "$noexec_config/omarchy/shell.json" "$scratch/layout"
+  test ! -e "$noexec_config/omarchy/backups"
+else
+  echo "Skipped noexec upgrade check because /dev/shm permits execution."
+fi
 
 # The operator can edit the live directory while the compiler runs. Its
 # unrelated files and open handles must refer to the same entries afterwards.
