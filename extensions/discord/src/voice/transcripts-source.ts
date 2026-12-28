@@ -505,6 +505,7 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
       onStatus: request.onStatus,
       sessionId: request.session.sessionId,
       replyDrains: new Set(),
+      onAcceptedReply: request.onUtterance,
       isCurrent: () => captures.get(key) === capture,
       onBatchUnavailable: () => {
         if (!capture.isCurrent() || capture.warning) {
@@ -579,14 +580,13 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     if (capture?.sessionId !== request.sessionId) {
       return { ok: false, error: "Transcripts session is not active in this voice channel." };
     }
-    await Promise.all([...capture.replyDrains].map((drain) => drain()));
-    if (captures.get(key) !== capture) {
-      return { ok: true, sessionId: request.sessionId, stoppedAt: new Date().toISOString() };
-    }
     captures.delete(key);
     publishCaptureEpoch(key);
+    await Promise.all([...capture.replyDrains].map((drain) => drain()));
     notifyCaptureRetired(capture);
-    await managersByAccountId.get(accountId)?.stopTranscriptsCapture(source);
+    if (!captures.has(key)) {
+      await managersByAccountId.get(accountId)?.stopTranscriptsCapture(source);
+    }
     return { ok: true, sessionId: request.sessionId, stoppedAt: new Date().toISOString() };
   },
   async status(source) {

@@ -485,6 +485,7 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
+    replacement.recording.carryCaptureFrom(this.recording);
     this.playback.transferPendingSpeechTo(replacement.playback);
   }
 

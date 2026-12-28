@@ -1,8 +1,19 @@
+import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createDiscordRecordingFixture } from "./transcripts-recording.test-support.js";
 import { defineDiscordVoiceTests } from "./voice-test-harness.test-support.js";
 
 const OWNER = "100000000000000001";
+const unavailable = {
+  text: undefined,
+  decision: {
+    capability: "audio",
+    outcome: "skipped",
+    attachments: [{ attachmentIndex: 0, attempts: [] }],
+    attachmentDispositions: { 0: { kind: "no-model" } },
+    attachmentProcessing: { 0: "omitted" },
+  },
+} satisfies Awaited<ReturnType<PluginRuntime["mediaUnderstanding"]["transcribeAudioFile"]>>;
 
 defineDiscordVoiceTests((harness) => {
   const {
@@ -14,6 +25,7 @@ defineDiscordVoiceTests((harness) => {
     transcribeAudioFileMock,
     lastRealtimeBridgeParams,
     resolveConfiguredRealtimeVoiceProviderMock,
+    registerRealtimeVoiceSelectionMock,
   } = harness;
   const fixture = createDiscordRecordingFixture(harness);
 
@@ -102,6 +114,84 @@ defineDiscordVoiceTests((harness) => {
       stored.resolve();
       batch.resolve();
     }
+  });
+
+  it("stops recording other speakers while a received reply is still being saved", async () => {
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    const stored = createDeferred<void>();
+    f.sink.mockImplementation(() => stored.promise);
+    try {
+      provider.onTranscript?.("assistant", "Thursday at two.", true);
+      const stopped = stopTranscripts();
+      await vi.waitFor(() => expect(rows()).toHaveLength(1));
+      const ignored = f.begin("guest");
+      expect(f.streams.has("guest")).toBe(false);
+      await ignored;
+      stored.resolve();
+      await stopped;
+      expect(rows()).toEqual([["Assistant", "Thursday at two."]]);
+    } finally {
+      stored.resolve();
+      batch.resolve();
+    }
+  });
+
+  it("writes a reply after questions that are already waiting to be saved", async () => {
+    const f = await fixture();
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const stored = createDeferred<void>();
+    f.sink.mockImplementationOnce(() => stored.promise);
+    const provider = lastRealtimeBridgeParams();
+    provider.onTranscript?.("user", "First question?", true);
+    provider.onTranscript?.("user", "Second question?", true);
+    provider.onTranscript?.("assistant", "Both answers.", true);
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalled());
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    stored.resolve();
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(3));
+    expect(f.sink.mock.calls.map(([utterance]) => utterance.text)).toEqual([
+      "First question?",
+      "Second question?",
+      "Both answers.",
+    ]);
+  });
+
+  it("saves an answer that a voice change carries to the next session", async () => {
+    resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => ({
+      provider: { id: "openai" },
+      capabilities: { supportsActivationNameGating: true, voices: ["marin", "cedar"] },
+      providerConfig: {
+        model: "gpt-realtime-2",
+        voice: "marin",
+        ...params?.providerConfigOverrides,
+      },
+    }));
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    batch.resolve();
+    await f.entry.processingQueue;
+    const selection = registerRealtimeVoiceSelectionMock.mock.calls.at(-1)![0];
+    await selection.changeVoice("cedar", { assertCurrent: () => {} });
+    const replacement = lastRealtimeBridgeParams();
+    expect(replacement).not.toBe(provider);
+    replacement.onTranscript?.("assistant", "Thursday at two.", true);
+    await vi.waitFor(() => expect(rows()).toContainEqual(["Assistant", "Thursday at two."]));
+  });
+
+  it("limits replies waiting on blocked storage", async () => {
+    const { f, batch, provider } = await askWithPendingBatch();
+    for (let index = 0; index < 1_100; index += 1) {
+      provider.onTranscript?.("assistant", `Reply ${index}.`, true);
+    }
+    batch.resolve();
+    await f.entry.processingQueue;
+    await stopTranscripts();
+    expect(f.sink.mock.calls.filter(([row]) => row.speaker?.id === "assistant")).toHaveLength(
+      1_000,
+    );
   });
 
   it("keeps a reply out of a recording that replaced its own", async () => {
