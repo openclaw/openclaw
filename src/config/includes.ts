@@ -89,6 +89,7 @@ export type ConfigIncludeOwnership = {
   path: readonly string[];
   kind: "single" | "multiple";
   hasSiblingOverrides: boolean;
+  shadowedMcpTraceTargets?: readonly string[];
   hasArrayAncestor?: boolean;
   targetPath?: string;
   targetPaths?: readonly string[];

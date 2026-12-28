@@ -1,6 +1,7 @@
 import OpenClawProtocol
 
 public enum GatewayServerCapability: String, CaseIterable, Sendable {
+    case controlUIDashboardPanels = "control-ui-dashboard-panels"
     case gatewayHTTPAuthorization = "gateway-http-authorization-v1"
     case iosAgentFinished = "ios-agent-finished-v1"
     case chatInputCustody = "chat-input-custody-v1"

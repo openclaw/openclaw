@@ -1,4 +1,4 @@
-import { isAgentExecCommandArgv } from "./cli-root-options.mjs";
+import { isLocalAgentExecCommandArgv } from "./cli-root-options.mjs";
 import { GATEWAY_SHUTDOWN_RESERVE_MS } from "./gateway-shutdown-budget.mjs";
 
 const parentKey = Symbol.for("openclaw.cliRespawnParent");
@@ -147,7 +147,7 @@ export function watchCliRespawnParent() {
     return;
   }
   parent.watching = true;
-  if (process.platform === "win32" && isAgentExecCommandArgv(process.argv)) {
+  if (process.platform === "win32" && isLocalAgentExecCommandArgv(process.argv)) {
     parent.agentExecSignalOwner = true;
     process.on("message", (message) => {
       if (isAgentExecParentSignal(message) && !parent.pendingSignal) {

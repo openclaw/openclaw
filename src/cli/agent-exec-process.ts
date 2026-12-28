@@ -10,6 +10,7 @@ import {
   requestCliParentTermination,
 } from "../../cli-parent-lifetime.mjs";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { getAgentExecOutputMode } from "../infra/cli-root-options.js";
 import {
   AGENT_EXEC_RETIRE_TIMEOUT_MS,
   AGENT_EXEC_CANCEL_TIMEOUT_MS,
@@ -33,7 +34,9 @@ const signalType = "openclaw.agent-exec.signal";
 const unhandledSignalType = "openclaw.agent-exec.unhandled-signal";
 
 /** Consume the one-child role before command parsing, discovery or plugin evaluation. */
-export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSupervisor> {
+export async function admitAgentExecWorker(
+  argv: string[],
+): Promise<AgentExecSupervisor & Disposable> {
   if (
     argv[2] !== AGENT_EXEC_WORKER_ARG ||
     !isStandaloneAgentExec(argv.toSpliced(2, 1)) ||
@@ -133,13 +136,18 @@ export async function admitAgentExecWorker(argv: string[]): Promise<AgentExecSup
   });
   // The parent renders startup failures until this child commits to running the CLI.
   await deliver({ type: acceptedType, token });
-  process.channel?.unref();
+  // A pending disposer and its deadline can both be unreferenced. Keep the owner
+  // channel alive until the terminal receipt, or until this entry abandons the worker.
+  process.channel?.ref();
+  const release = () => process.channel?.unref();
   return {
+    [Symbol.dispose]: release,
     cleanupDeadline: (deadline) => {
       void deliver({ type: cleanupType, token, deadline }).catch(() => {});
     },
     state: (state) => deliver({ type: stateType, token, ...state }),
-    terminal: (code, drained) => deliver({ type: terminalType, token, code, drained }),
+    terminal: (code, drained) =>
+      deliver({ type: terminalType, token, code, drained }).finally(release),
   };
 }
 
@@ -150,11 +158,10 @@ export async function runStandaloneAgentExec(argv: string[]): Promise<number> {
       admitted = true;
     });
   } catch (error) {
-    const [{ formatCliFailureLines, formatCliJsonFailure }, { hasJsonOutputFlag }] =
-      await Promise.all([import("./failure-output.js"), import("./json-output-mode.js")]);
+    const { formatCliFailureLines, formatCliJsonFailure } = await import("./failure-output.js");
     // Only the worker writes a command envelope after admission. A later owner
     // failure remains observable on stderr without appending a second JSON value.
-    if (!admitted && hasJsonOutputFlag(argv)) {
+    if (!admitted && getAgentExecOutputMode(argv) === "json") {
       process.stdout.write(JSON.stringify(formatCliJsonFailure(error)) + "\n");
     }
     for (const line of formatCliFailureLines({

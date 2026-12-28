@@ -5,7 +5,7 @@ import {
   forwardAgentExecSignal,
   createAgentExecLauncherBackstop,
 } from "../../cli-parent-lifetime.mjs";
-import { isAgentExecCommandArgv, isUpdateCommandArgv } from "../infra/cli-root-options.js";
+import { isLocalAgentExecCommandArgv, isUpdateCommandArgv } from "../infra/cli-root-options.js";
 import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
@@ -31,7 +31,7 @@ export function runRespawnChildWithSignalBridge(params: {
     windowsHide: !stdioIsTerminal,
   });
 
-  const agentExec = isAgentExecCommandArgv(process.argv);
+  const agentExec = isLocalAgentExecCommandArgv(process.argv);
   const signalExitGraceMs =
     resolveLauncherStopTimeoutMs({
       platform: process.platform,
