@@ -167,6 +167,12 @@ export function trimEndWhitespaceGraphemes(text: string, end = text.length): str
   if (!/\s/u.test(text.charAt(end - 1))) {
     return text.slice(0, end);
   }
+  if (end === text.length) {
+    const trimmed = text.trimEnd();
+    if (!trimmed || trimmed.charCodeAt(trimmed.length - 1) <= 0x7f) {
+      return trimmed;
+    }
+  }
   for (let span = INITIAL_WINDOW; ; span *= 2) {
     let from = Math.max(0, end - span);
     if ((text.codePointAt(from - 1) ?? 0) > 0xffff) {

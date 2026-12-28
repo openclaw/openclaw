@@ -28,6 +28,14 @@ describe("long text work volume", () => {
     expect(skipWhitespaceGraphemes("a\r\nb", 2)).toBe(2);
   });
 
+  it("trims complete whitespace suffixes after ASCII without segmentation", () => {
+    using segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    expect(trimEndWhitespaceGraphemes("report  ")).toBe("report");
+    expect(trimEndWhitespaceGraphemes("a\u00a0\r\n")).toBe("a");
+    expect(trimEndWhitespaceGraphemes("\ufeff\u3000")).toBe("");
+    expect(segment).not.toHaveBeenCalled();
+  });
+
   it("segments a bounded window per chunk, not the remaining text", () => {
     const text = `${"a".repeat(3990)} `.repeat(300);
     const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
@@ -47,6 +55,8 @@ describe("long text work volume", () => {
   });
 
   it("keeps whitespace graphemes whole across a window edge", () => {
+    expect(trimEndWhitespaceGraphemes("a \u0301x", 2)).toBe("a ");
+    expect(trimEndWhitespaceGraphemes("a\r\nb", 2)).toBe("a\r");
     const text = `${"x".repeat(10)}${" ".repeat(600)}\u0301y`;
     expect(trimEndWhitespaceGraphemes(text, text.length - 1)).toBe(text.slice(0, -1));
     expect(skipWhitespaceGraphemes(text, 10)).toBe(609);
