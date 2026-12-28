@@ -840,6 +840,71 @@ function waitForRelease(release: string) {
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
 
+test("sends a marked final once when the same text is offered as a streaming block", async ({
+  signal,
+}) => {
+  const sessionKey = "agent:main:telegram:direct:streaming";
+  const route = { channel: "telegram", to: "1001", accountId: "default" };
+  const streaming = {
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        blockStreamingDefault: "on" as const,
+        blockStreamingChunk: { minChars: 1, maxChars: 160 },
+        blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(streaming);
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({
+      id: "telegram",
+      config: { resolveOutboundSenderId: () => "poster" },
+    }),
+  );
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey },
+    {
+      sessionId: "streaming",
+      updatedAt: Date.now(),
+      permissionMode: "full",
+      chatType: "direct",
+      delivery: normalizeSessionDeliveryState({ context: route }),
+    },
+  );
+  const final = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const progress = vi
+    .spyOn(replyRoutes, "routeReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const text = "All 18 checks passed.";
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    await params.onBlockReply?.({ text });
+    await params.onBlockReplyFlush?.();
+    return {
+      payloads: [{ text }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
+    };
+  });
+  await backgroundExec(sessionKey, {
+    config: streaming,
+    agentId: "main",
+    messageProvider: route.channel,
+    currentChannelId: route.to,
+    accountId: route.accountId,
+  })("check", "process.stdout.write('done')", true);
+  await withinTest(waitForExecScope(sessionKey), signal);
+  const outcome = await completion(signal);
+  expect(progress).not.toHaveBeenCalled();
+  expect(final).toHaveBeenCalledOnce();
+  expect(JSON.stringify(final.mock.calls[0]?.[0].plan)).toContain(text);
+  expect(outcome.delivered).toBe(true);
+});
+
 test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
   const sessionKey = "agent:main:telegram:group:-100001:topic:42";
   const runId = "parent-followup";
