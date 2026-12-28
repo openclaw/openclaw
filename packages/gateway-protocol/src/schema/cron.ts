@@ -558,7 +558,11 @@ const CronJobResultSchema = closedObject({
 export const CronJobSchema = closedObject({
   ...CronJobResultSchema.properties,
   recoverExecutionAccount: Type.Optional(
-    Type.Union([Type.Literal("available"), Type.Literal("access-program")]),
+    Type.Union([
+      Type.Literal("available"),
+      Type.Literal("all-tools"),
+      Type.Literal("access-program"),
+    ]),
   ),
   canAcceptTransfer: Type.Optional(Type.Boolean()),
   transferBlockedBySuspension: Type.Optional(Type.Literal(true)),

@@ -1227,3 +1227,29 @@ it("lets the owner pause a host command while only administrators can enable or 
   await page.settle();
   expect(await controls(paused)).toEqual({ disabled: false, run: true });
 });
+
+it("explains account recovery blocked by a retained draft without losing edits", async () => {
+  const job: CronJob = {
+    ...scheduledJob("garden"),
+    ownerProfileId: "alice",
+    configRevision: "saved",
+    canManage: true,
+    recoverExecutionAccount: "available",
+  };
+  const request = cronRpc({
+    "cron.list": () => cronListResponse([job]),
+    "cron.get": () => job,
+  });
+  const { page } = await mountOwner(request, "alice", 1, ["operator.read", "operator.write"]);
+  page.selectJob(job);
+  await page.settle();
+  page.patchForm({ name: "Unsaved changes" });
+  await page.settle();
+  const action = page.querySelector<HTMLButtonElement>('[data-test-id="cron-recover-account"]');
+  expect(action).toBeTruthy();
+  action?.click();
+  await page.settle();
+  expect(page.textContent).toContain("Save or discard your draft");
+  expect(page.cron.cronForm.name).toBe("Unsaved changes");
+  expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
+});

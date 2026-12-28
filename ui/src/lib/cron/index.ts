@@ -221,7 +221,7 @@ export async function recoverCronAccount(state: CronState, job: CronJob) {
     state.cronEditingJob !== job ||
     state.cronFormEdited ||
     state.cronTransferConflict ||
-    job.recoverExecutionAccount !== "available" ||
+    (job.recoverExecutionAccount !== "available" && job.recoverExecutionAccount !== "all-tools") ||
     !job.configRevision
   ) {
     return;

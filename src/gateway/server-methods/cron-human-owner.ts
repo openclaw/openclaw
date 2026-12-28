@@ -11,6 +11,7 @@ import {
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
+import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
@@ -146,7 +147,8 @@ export function cronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
     source?.kind !== "gateway" ||
     source.snapshot.profileId !== GATEWAY_OWNER_PROFILE_ID ||
     !source.snapshot.localOperator ||
-    source.snapshot.sourceIngress !== "internal" ||
+    (source.snapshot.authPolicy?.authMethod !== "password" &&
+      source.snapshot.authPolicy?.authMethod !== "token") ||
     source.snapshot.openclawIdPrincipal ||
     source.snapshot.participationCeiling ||
     source.snapshot.grant ||
@@ -189,7 +191,7 @@ export function cronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
   ) {
     return undefined;
   }
-  return "available";
+  return resolveCronRunToolsAllow(job)?.includes("*") ? "all-tools" : "available";
 }
 
 export function assertCronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {

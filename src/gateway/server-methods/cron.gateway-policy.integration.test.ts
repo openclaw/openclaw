@@ -3147,7 +3147,11 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
       const snapshot = {
         ...source.snapshot,
         profileId: "gateway-owner",
-        sourceIngress: "internal" as const,
+        sourceIngress: script ? ("internal" as const) : ("control-ui" as const),
+        authPolicy: {
+          ...source.snapshot.authPolicy,
+          authMethod: script ? ("password" as const) : ("token" as const),
+        },
         localOperator: true,
         openclawIdPrincipal: undefined,
       };
@@ -3207,6 +3211,22 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
           usesSharedGatewayAuth: true,
           authPolicy: { ...client.authPolicy!, authMethod: "trusted-proxy" },
         });
+        const automatic: CronStoredJob = {
+          ...before,
+          trigger: undefined,
+          payload: {
+            kind: "agentTurn",
+            message: "Check",
+            toolsAllow: ["read"],
+            toolsAllowIsDefault: true,
+          },
+        };
+        expect(cronViewerAccess(optedIn, view, automatic)).toMatchObject({
+          recoverExecutionAccount: "all-tools",
+        });
+        expect(
+          cronViewerAccess(optedIn, view, { ...automatic, trigger: before.trigger }),
+        ).toMatchObject({ recoverExecutionAccount: "available" });
         expect(cronViewerAccess(optedIn, view, before)).toMatchObject({
           recoverExecutionAccount: "available",
         });

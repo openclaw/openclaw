@@ -145,6 +145,7 @@ describe("cron protocol validators", () => {
     );
     for (const field of [
       { recoverExecutionAccount: "available" },
+      { recoverExecutionAccount: "all-tools" },
       { recoverExecutionAccount: "access-program" },
       { canAcceptTransfer: true },
       { canAcceptTransfer: false },

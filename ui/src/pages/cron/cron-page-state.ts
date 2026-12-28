@@ -815,13 +815,14 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       }
       if (cron.cronFormEdited || cron.cronTransferConflict) {
         cron.cronNotice = t("cron.form.recoverDraft");
+        publishCronState();
         return;
       }
       const tools = "toolsAllow" in job.payload ? job.payload.toolsAllow : undefined;
       const confirmed = await showConfirmDialog({
         details: t("cron.form.recoverTools", {
           tools:
-            !tools || tools.includes("*")
+            job.recoverExecutionAccount === "all-tools" || !tools || tools.includes("*")
               ? t("cron.form.recoverAllTools")
               : tools.join(", ") || t("cron.form.recoverNoTools"),
         }),
