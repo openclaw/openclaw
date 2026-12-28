@@ -984,9 +984,13 @@ final class NodeAppModel {
     private(set) var sidebarProfileID: String? {
         willSet {
             guard let profile = self.sidebarProfileID, profile != newValue else { return }
-            self.chatPresentation.viewModel?.protectPendingImageComment { [weak self] in
-                self?.sidebarProfileID == profile
-            }
+            self.protectPendingImageComment(ownedBy: profile)
+        }
+    }
+
+    private func protectPendingImageComment(ownedBy profile: String) {
+        self.chatPresentation.viewModel?.protectPendingImageComment { [weak self] in
+            self?.sidebarProfileID == profile
         }
     }
 
@@ -1441,11 +1445,15 @@ final class NodeAppModel {
     private func pendingChatRoute(
         for gateway: GatewayStableIdentifier.Key,
         profileID: String?,
-        binding: String?) -> PausedChatRoute?
+        binding: String?,
+        changedBinding: Bool) -> PausedChatRoute?
     {
         guard let profileID, self.chatPresentation.ownerID == self.chatViewModelOwnerID,
-              let chat = self.chatPresentation.viewModel, !chat.isQuestionAuthorityRetired,
-              Self.hasPendingChatWork(chat) else { return nil }
+              let chat = self.chatPresentation.viewModel, !chat.isQuestionAuthorityRetired else { return nil }
+        if self.operatorConnected, self.sidebarProfileID == nil {
+            self.protectPendingImageComment(ownedBy: profileID)
+        }
+        guard Self.hasPendingChatWork(chat) || (changedBinding && chat.hasPendingImageComment) else { return nil }
         let target = chat.currentSessionTarget
         let agent = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
         let home = self.focusedChatSessionKey == nil ? agent : self.activeAgentID
@@ -1484,7 +1492,8 @@ final class NodeAppModel {
         let pending = self.pendingChatRoute(
             for: gatewayKey,
             profileID: owner.profileID,
-            binding: live == nil ? owner.credentialBinding : currentBinding)
+            binding: live == nil ? owner.credentialBinding : currentBinding,
+            changedBinding: changedBinding)
         let sameRoute = self.chatSessionRoutingGatewayKey == gatewayKey &&
             state.identity?.contract == self.chatSessionRoutingContract
         let keepFocus = sameRoute && !self.isHomeChat && self.explicitChatFocus?.ownerID == self.chatViewModelOwnerID

@@ -26,10 +26,14 @@ public final class OpenClawChatViewModel {
     #if os(iOS)
     @ObservationIgnored weak var imageCommentViewer: ChatImageViewerChrome?
 
+    public var hasPendingImageComment: Bool {
+        guard let viewer = self.imageCommentViewer else { return false }
+        return viewer.commentOpen || !viewer.commentText.isEmpty || viewer.submittingComment
+    }
+
     public func protectPendingImageComment(allowing isOriginalOwner: @escaping @MainActor () -> Bool) {
-        guard let viewer = self.imageCommentViewer, viewer.commentOwnerIsCurrent == nil,
-              viewer.commentOpen || !viewer.commentText.isEmpty || viewer.submittingComment else { return }
-        viewer.commentOwnerIsCurrent = isOriginalOwner
+        guard self.hasPendingImageComment, self.imageCommentViewer?.commentOwnerIsCurrent == nil else { return }
+        self.imageCommentViewer?.commentOwnerIsCurrent = isOriginalOwner
     }
 
     var resolvedFailureRunID: String?

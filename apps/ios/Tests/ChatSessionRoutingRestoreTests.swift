@@ -662,6 +662,45 @@ struct ChatSessionRoutingRestoreTests {
 
     @Test(arguments: ["owner", "replacement", "erase", "dismiss", "switch", "idle", "anonymous"])
     @MainActor func `a retained image comment waits for the original Bravo profile`(scenario: String) async throws {
+        try await self.checkImageComment(scenario: scenario, route: .selected)
+    }
+
+    @Test(arguments: ["owner", "replacement"])
+    @MainActor func `a cold image comment waits for its stored owner`(profile: String) async throws {
+        try await self.checkImageComment(scenario: profile, route: .cold)
+        try await self.checkImageComment(scenario: profile, route: .reopened)
+    }
+
+    @Test(arguments: ["issued", "renewed", "lost"], ["owner", "replacement"])
+    @MainActor func `an implicit Home image comment survives pairing changes`(
+        change: String, profile: String) async throws
+    {
+        try await self.checkImageComment(scenario: profile, change: change, immediate: true, rejection: "refresh")
+        try await self.checkImageComment(scenario: profile, change: change)
+    }
+
+    @Test(arguments: ["owner", "replacement"])
+    @MainActor func `renewal keeps a viewer on its original route`(profile: String) async throws {
+        try await self.checkImageComment(scenario: profile, route: .selected, change: "renewed")
+        try await self.checkImageComment(scenario: profile, route: .cold, change: "renewed", rejection: "refresh")
+        try await self.checkImageComment(scenario: profile, change: "renewed", immediate: true, rejection: "marker")
+    }
+
+    @Test @MainActor func `the original viewer cannot submit to a replacement agent`() async throws {
+        try await self.checkImageComment(scenario: "changed agent", change: "renewed")
+    }
+
+    private enum ViewerRoute {
+        case cold, reopened, selected, implicit
+    }
+
+    @MainActor private func checkImageComment(
+        scenario: String,
+        route: ViewerRoute = .implicit,
+        change: String = "same",
+        immediate: Bool = false,
+        rejection: String? = nil) async throws
+    {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         defer {
@@ -669,25 +708,41 @@ struct ChatSessionRoutingRestoreTests {
             GatewaySettingsStore.clearGatewayChatSelection(stableID: fixture.gatewayID)
             fixture.closeConnectionLocalRoster()
         }
-        _ = fixture.connectionLocalPairing(tokenless: false)
-        let binding = try #require(app.sidebarCredentialBinding)
+        let gatewayID = fixture.gatewayID
+        _ = fixture.connectionLocalPairing(tokenless: change == "issued")
+        let binding = app.sidebarCredentialBinding
+        try #require((binding == nil) == (change == "issued"))
         let anonymous = scenario == "anonymous"
         let profile = scenario == "replacement" ? "replacement" : "owner"
-        try await fixture.connectRoster()
-        app.apply(.connected(.init(profileID: anonymous ? nil : "owner")), to: .operator, route: nil)
-        await app.refreshGatewayOverviewIfConnected()
-        app.setSelectedAgentId("bravo")
+        let cold = route == .cold || route == .reopened
+        let key = route == .reopened ? "agent:bravo:reopened" : "agent:bravo:main"
+        if cold {
+            let identity = try #require(OpenClawChatSessionRoutingIdentity(
+                scope: "per-sender", mainSessionKey: "main", defaultAgentID: "alpha"))
+            try fixture.databases.saveSessionRoutingState(
+                gatewayID: gatewayID, identity: identity,
+                roster: .connectionLocal(profileID: "owner", credentialBinding: binding, homeAgentID: "bravo"))
+            await app.restoreChatSessionRoutingIdentityIfNeeded()
+            try #require(app.sidebarProfileID == nil)
+            if route == .reopened { app.openChat(sessionKey: key, preview: .init(key: key, agentId: "bravo")) }
+        } else {
+            try await fixture.connectRoster()
+            app.apply(.connected(.init(profileID: anonymous ? nil : "owner")), to: .operator, route: nil)
+            await app.refreshGatewayOverviewIfConnected()
+            if route == .selected { app.setSelectedAgentId("bravo") }
+        }
         let photo = OpenClawChatMessageContent(type: "image", mimeType: "image/png", url: "media://inbound/photo.png")
         app.chatPresentation.sync(appModel: app)
         let chat = try #require(app.chatPresentation.viewModel)
         await chat.bootstrapTask?.value
         await chat.composerDraftSync.load?.value
+        await chat.restoreOutboxMessages(session: chat.currentSessionSnapshot())?.value
         try #require(chat.hasRestoredOutboxMessages)
         chat.showRestoredTranscript([
             .init(role: "user", content: [photo], timestamp: 1),
             .init(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
         ])
-        let store = fixture.databases.store(gatewayID: fixture.gatewayID)
+        let store = try #require(app.makeChatOfflineStore())
         let image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).pngData { _ in }
         let imageLoad = RoutingRestoreGate()
         defer { imageLoad.release() }
@@ -699,7 +754,7 @@ struct ChatSessionRoutingRestoreTests {
                 viewModel: chat, session: chat.currentSessionSnapshot(), sourceID: nil, dictation: nil,
                 allowsSubmission: app.allowsChatSubmission),
             load: { _ in
-                if imageLoad.requests > 0 { await imageLoad.didLoad() }
+                if imageLoad.requests > 0, imageLoad.reads == 0 { await imageLoad.didLoad() }
                 return .data(.init(data: image, mimeType: "image/png"))
             })
         viewer.loadViewIfNeeded()
@@ -713,37 +768,88 @@ struct ChatSessionRoutingRestoreTests {
             viewer.chrome.commentText = "Only in the viewer"
         }
         try #require(comment.canSubmit)
-        try #require(chat.sessionKey == "agent:bravo:main")
+        try #require(chat.sessionKey == key)
         try #require(chat.input.isEmpty && !chat.hasDraftToSend && !chat.ownsNewChatDraft)
         try #require(await store.loadCommands().isEmpty)
-        app.apply(.dropped, to: .operator, route: nil)
-        await app.operatorSession.disconnect()
-        #expect(comment.canSubmit)
-        app.prepareForGatewayConnect(stableID: fixture.gatewayID, preservingFocusedChatSession: true)
+        let sending = route == .reopened ? Task {
+            imageLoad.requests += 1
+            try await footer.submit(viewer.chrome.commentText)
+        } : nil
+        if sending != nil { await imageLoad.waitUntilRead() }
+        if !cold {
+            app.apply(.dropped, to: .operator, route: nil)
+            await app.operatorSession.disconnect()
+            #expect(comment.canSubmit)
+        }
+        app.prepareForGatewayConnect(stableID: gatewayID, preservingFocusedChatSession: true)
         fixture.profileAvailable = false
-        try await fixture.connectRoster(recoveredProfile: profile)
-        app.apply(.connected(.init()), to: .operator, route: nil)
+        try await fixture.connectRoster(recoveredProfile: profile) {
+            scenario == "changed agent" ? "charlie" : "bravo"
+        }
+        if change == "lost" {
+            DeviceAuthStore.clearToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId, role: "operator", gatewayID: gatewayID)
+        } else if change != "same" {
+            _ = fixture.connectionLocalPairing(tokenless: false)
+        }
+        let admitted = app.sidebarCredentialBinding
+        try #require((binding == admitted) == (change == "same"))
+        if let rejection {
+            let column = rejection == "marker" ? "selectable_agent_roster_json" : "scope"
+            try await store.databases.stateQueue.write { db in
+                try db.execute(sql: """
+                CREATE TEMP TRIGGER reject_viewer BEFORE UPDATE OF \(column) ON gateway_routing_identity
+                BEGIN SELECT RAISE(ABORT, 'route unavailable'); END
+                """)
+            }
+        }
+        app.apply(.connected(.init(profileID: immediate ? profile : nil)), to: .operator, route: nil)
         func checkDenied() async {
             #expect(!comment.canSubmit)
             await #expect(throws: ChatImageComment.Failure.self) { try await footer.submit(viewer.chrome.commentText) }
             #expect(await store.loadCommands().isEmpty)
             #expect(fixture.chatSendCount == 0)
         }
-        if scenario != "idle" { await checkDenied() }
-        for _ in 0..<2 {
-            await app.refreshGatewayOverviewIfConnected()
+        func checkRoute() {
             app.chatPresentation.sync(appModel: app)
-            #expect(app.sidebarProfileID == nil)
-            #expect(app.sidebarCredentialBinding == binding)
+            #expect(app.sidebarCredentialBinding == admitted)
             #expect(app.chatPresentation.viewModel === chat)
-            #expect(app.chatSessionKey == "agent:bravo:main")
-            #expect(app.canStartNewChat)
-            if anonymous || scenario == "idle" {
-                #expect(comment.canSubmit)
-            } else {
-                await checkDenied()
-                viewer.chrome.commentText += "!"
+            #expect(app.chatSessionKey == key)
+            #expect(app.chatDeliveryAgentId == "bravo")
+        }
+        if !immediate || profile == "owner" { checkRoute() }
+        if scenario != "idle" { await checkDenied() }
+        if immediate, profile == "owner", rejection != "marker" {
+            #expect(try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID).roster ==
+                .connectionLocal(profileID: "owner", credentialBinding: admitted, homeAgentID: nil))
+        }
+        if let rejection {
+            if rejection == "refresh" { await app.refreshGatewayOverviewIfConnected() }
+            if rejection == "refresh" || profile == "owner" { #expect(app.failedToSaveAgentRoster) }
+            if !immediate || profile == "owner" { checkRoute() }
+            await checkDenied()
+            try await store.databases.stateQueue.write { db in
+                try db.execute(sql: "DROP TRIGGER temp.reject_viewer")
             }
+        }
+        if !immediate {
+            for _ in 0..<2 {
+                await app.refreshGatewayOverviewIfConnected()
+                checkRoute()
+                #expect(app.sidebarProfileID == nil)
+                if change == "same" { #expect(app.canStartNewChat) }
+                if anonymous || scenario == "idle" {
+                    #expect(comment.canSubmit)
+                } else {
+                    await checkDenied()
+                    viewer.chrome.commentText += "!"
+                }
+            }
+        }
+        if let sending {
+            imageLoad.release()
+            await #expect(throws: ChatImageComment.Failure.self) { try await sending.value }
+            await checkDenied()
         }
         if !anonymous, scenario != "idle", scenario != "erase" {
             fixture.profileAvailable = true
@@ -753,7 +859,8 @@ struct ChatSessionRoutingRestoreTests {
             #expect(await store.loadCommands().isEmpty)
             #expect(fixture.chatSendCount == 0)
         }
-        if scenario == "replacement" {
+        if scenario == "replacement" || scenario == "changed agent" {
+            if scenario == "changed agent" { #expect(app.chatDeliveryAgentId == "charlie") }
             #expect(app.chatPresentation.viewModel !== chat)
             await checkDenied()
             return await app.operatorSession.disconnect()
@@ -767,6 +874,7 @@ struct ChatSessionRoutingRestoreTests {
                 await chat.pendingCachedSelection?.task.value
                 try #require(chat.sessionKey == key)
             }
+            #expect(!chat.hasPendingImageComment)
             #expect(app.allowsChatSubmission(in: chat))
             await checkDenied()
             return await app.operatorSession.disconnect()
@@ -792,11 +900,13 @@ struct ChatSessionRoutingRestoreTests {
             await #expect(throws: ChatImageComment.Failure.self) { try await sending.value }
             #expect(root.presentedViewController == nil)
             await checkDenied()
+            #expect(!chat.hasPendingImageComment)
             #expect(app.allowsChatSubmission(in: chat))
             return await app.operatorSession.disconnect()
         }
         try await footer.submit(viewer.chrome.commentText)
         #expect(fixture.chatSendCount == 1)
+        #expect(!chat.hasPendingImageComment)
         #expect(!comment.canSubmit)
         #expect(await store.loadCommands().isEmpty)
         await app.operatorSession.disconnect()

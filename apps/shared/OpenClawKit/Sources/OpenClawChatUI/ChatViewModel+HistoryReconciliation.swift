@@ -890,6 +890,7 @@ extension OpenClawChatViewModel {
         self.cancelTranscriptCacheRead()
         #if os(iOS)
         self.pendingRewind = nil
+        self.imageCommentViewer = nil
         #endif
         self.runsHeldAcrossGap = nil
         self.sessionGeneration &+= 1
