@@ -330,7 +330,7 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       itemIndex += 1;
     }
     openItems = openItems.filter((item) => item.end > start);
-    const edits =
+    let edits =
       openItems.length > 0
         ? findListContinuationEdits(text, splitSpans, openItems, start, normalizedLimit)
         : [];
@@ -338,7 +338,11 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       ? resolveFenceReopenPrefix(reopenFence, start, normalizedLimit, isMidLine(text, start, edits))
       : "";
     const contentLimit = Math.max(1, normalizedLimit - reopenPrefix.length);
-    const windowEnd = Math.max(start + 1, resolveSourceEnd(start, contentLimit, edits));
+    if (resolveSourceEnd(start, contentLimit, edits) === start) {
+      // The first edit is longer than a message. Send the source as it is, so nothing gets lost.
+      edits = [];
+    }
+    const windowEnd = resolveSourceEnd(start, contentLimit, edits);
     if (text.length <= windowEnd) {
       const finalChunk = `${reopenPrefix}${sliceWithEdits(text, start, text.length, edits)}`;
       if (finalChunk.length > 0) {
@@ -349,7 +353,9 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
     reopenFence = undefined;
     const softBreak = pickSafeBreakIndex(text, start, windowEnd, breakSpans);
-    let breakIdx = findEnd(start, windowEnd, softBreak);
+    // A break inside a line prefix that gets replaced would drop the prefix.
+    const cutsPrefix = edits.some((edit) => edit.start < softBreak && softBreak < edit.end);
+    let breakIdx = findEnd(start, windowEnd, cutsPrefix ? -1 : softBreak);
     let link = links[linkIndex];
     while (link && link[1] <= breakIdx) {
       linkIndex += 1;

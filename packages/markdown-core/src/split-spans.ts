@@ -1,6 +1,6 @@
 import { fromMarkdown, type CompileContext, type Token } from "mdast-util-from-markdown";
 import { findFenceSpanAt, scanFenceSpans, type FenceScanState, type FenceSpan } from "./fences.js";
-import { isMarkdownLinkNode } from "./link-spans.js";
+import { findMarkdownLinkSourceSpans, isMarkdownLinkNode } from "./link-spans.js";
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
 type MarkdownNode = MarkdownRoot | MarkdownRoot["children"][number];
@@ -29,14 +29,26 @@ export type MarkdownSplitSpans = {
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
+const INDENTED_OR_NESTED_FENCE_RE = /^[^`~\n]+(?:`{3}|~{3})/m;
 const JOINS_PRECEDING_PARAGRAPH_RE =
   /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
-export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
+export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
+  // The parser drops a leading BOM. A line break in its place keeps offsets and indentation right.
+  const markdown = source.replace(BYTE_ORDER_MARK_RE, "\n");
+  // Lists and quotes only matter here when a fence sits inside one.
+  if (!INDENTED_OR_NESTED_FENCE_RE.test(markdown)) {
+    return {
+      links: findMarkdownLinkSourceSpans(markdown),
+      fences: scanFenceSpans(markdown).spans,
+      listItems: [],
+      containerLines: [],
+    };
+  }
   const lines = new Map<number, ContainerLine>();
   const fencedCode = new WeakMap<MarkdownCode, boolean>();
   const scanIndent = createIndentScanner(markdown, lines);
-  const tree = fromMarkdown(markdown.replace(BYTE_ORDER_MARK_RE, " "), {
+  const tree = fromMarkdown(markdown, {
     mdastExtensions: [
       {
         enter: {
@@ -193,6 +205,12 @@ export function findListContinuationEdits(
     const line = containerLines[index];
     if (!line || line.start >= end) {
       break;
+    }
+    // A message can start inside a list marker that did not fit. Keep the rest of that line.
+    if (
+      line.containers.some(({ itemStart = start }) => itemStart >= line.start && itemStart < start)
+    ) {
+      continue;
     }
     const open = line.containers.filter(({ itemStart = start }) => itemStart >= start);
     if (open.length < line.containers.length) {

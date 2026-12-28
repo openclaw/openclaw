@@ -364,9 +364,26 @@ describe("chunkMarkdownText", () => {
     const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\u00a0\n11. Done`;
 
     expect(chunkMarkdownText(text, 4_000)).toEqual([
-      `10. Run:\n    \`\`\`sh\n    ${"x".repeat(3_969)}\n    \`\`\``,
-      `\`\`\`sh\n${"x".repeat(131)}\n\`\`\`\u00a0\n\`\`\`\n11. Done`,
+      "10. Run:",
+      `\`\`\`sh\n${"x".repeat(3_990)}\n\`\`\``,
+      `\`\`\`sh\n${"x".repeat(110)}\n\`\`\`\u00a0\n\`\`\`\n11. Done`,
     ]);
+  });
+
+  it.each<[string, number, string[]]>([
+    [
+      "10. Run:\n\n    > > > > > > > draft\n\n    ```\n    go\n    ```",
+      12,
+      ["10. Run:\n", "    > > > >", "> > > draft", "```\ngo\n```"],
+    ],
+    [
+      "- > one\n  > abcdefghijklmnop\n\n  ```\n  go\n  ```",
+      12,
+      ["- > one", "> abcdefghij", "klmnop\n", "```\ngo\n```"],
+    ],
+    ["1. 10. ```\n       go\n       ```", 5, ["1. 10", ". ```", "\ngo\n`", "``"]],
+  ])("keeps every list and quote marker of %j at %i characters", (text, limit, expected) => {
+    expect(chunkMarkdownText(text, limit)).toEqual(expected);
   });
 
   runChunkCases(chunkMarkdownText, [
