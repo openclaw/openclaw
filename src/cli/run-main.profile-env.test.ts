@@ -211,6 +211,61 @@ describe("runCli environment and passive startup", () => {
     expect(existsSync(path.join(home, ".openclaw-work"))).toBe(false);
   });
 
+  it.each([
+    { argv: ["config", "get", "gateway.mode"], json: false },
+    { argv: ["status", "--json"], json: true },
+  ])(
+    "rejects an invalid OPENCLAW_PROFILE loaded by ordinary CLI dotenv before database/config imports: %j",
+    async ({ argv, json }) => {
+      const home = tempDirs.make("cli-dotenv-invalid-profile-");
+      setTestEnvValue("HOME", home);
+      deleteTestEnvValue("OPENCLAW_HOME");
+      deleteTestEnvValue("OPENCLAW_PROFILE");
+      deleteTestEnvValue("OPENCLAW_STATE_DIR");
+      deleteTestEnvValue("OPENCLAW_WORKSPACE_DIR");
+      const cwd = tempDirs.make("cli-dotenv-cwd-");
+      writeFileSync(path.join(cwd, ".env"), 'OPENCLAW_PROFILE="my profile"\n');
+      const originalCwd = process.cwd();
+      const originalExitCode = process.exitCode;
+      let suppressedDuringError = false;
+      const stderr = vi.spyOn(console, "error").mockImplementation(() => {
+        suppressedDuringError = isFileLoggingSuppressed();
+      });
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      startup.loadDotEnv.mockImplementationOnce(() => {
+        process.env.OPENCLAW_PROFILE = "my profile";
+        return "my profile";
+      });
+      try {
+        process.chdir(cwd);
+        await runCli(["node", "openclaw", ...argv]);
+        expect(process.exitCode).toBe(2);
+        expect(suppressedDuringError).toBe(true);
+        expect(process.env.OPENCLAW_PROFILE).toBeUndefined();
+        expect(startup.prepareDatabase).not.toHaveBeenCalled();
+        expect(stderr).toHaveBeenCalledWith(
+          expect.stringContaining('[openclaw] Invalid OPENCLAW_PROFILE "my profile"'),
+        );
+        if (json) {
+          const jsonText = stdout.mock.calls.map(([chunk]) => String(chunk)).join("");
+          expect(JSON.parse(jsonText)).toMatchObject({
+            ok: false,
+            error: {
+              message: expect.stringContaining('Invalid OPENCLAW_PROFILE "my profile"'),
+            },
+          });
+        } else {
+          expect(stdout).not.toHaveBeenCalled();
+        }
+      } finally {
+        process.chdir(originalCwd);
+        process.exitCode = originalExitCode;
+        stderr.mockRestore();
+        stdout.mockRestore();
+      }
+    },
+  );
+
   it("preserves container dispatch for an invalid OPENCLAW_PROFILE", async () => {
     setTestEnvValue("OPENCLAW_PROFILE", "my profile");
     using containerSpy = vi

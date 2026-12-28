@@ -850,6 +850,24 @@ async function runCliWithPreparedOutputMode(
     await startupTrace.measure("dotenv", () =>
       loadCliStartupDotEnv(normalizedInvocation, loadGlobalEnv),
     );
+    if (!isGatewayRunInvocation && !options.containerDispatchActive) {
+      const dotenvProfileError = resolveCliProfileEnvError();
+      if (dotenvProfileError) {
+        dropInvalidCliProfileEnv();
+        await installConsoleCapture();
+        await configureStartupTraces();
+        if (isJsonOutputModeActive(normalizedArgv)) {
+          const [{ formatCliJsonFailure }, { defaultRuntime }] = await Promise.all([
+            import("./failure-output.js"),
+            import("../runtime.js"),
+          ]);
+          defaultRuntime.writeJson(formatCliJsonFailure(dotenvProfileError));
+        }
+        withoutFileLogging(() => console.error(`[openclaw] ${dotenvProfileError}`));
+        process.exitCode = 2;
+        return;
+      }
+    }
   }
   if (!offlineSetup) {
     if (!isHelpOrVersionInvocation) {
