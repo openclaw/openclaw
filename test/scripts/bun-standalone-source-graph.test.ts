@@ -199,6 +199,8 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
           source === relaySource ? ["dist/native-hook-relay/entry.js"] : [],
       },
       embeddedPaths: {},
+      resolveSource: (specifier: string, directory: string) =>
+        path.resolve(directory, specifier).replace(/\.js$/u, ".ts"),
     });
     const call = requireFilename(graph.resolveExternal("../gateway/call.js", relaySource, relay));
     expect(graph.files.get(call)?.context.config).toBe(unified);

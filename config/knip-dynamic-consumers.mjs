@@ -283,6 +283,42 @@ function emittedSelfNamedImportNames(source) {
   );
 }
 
+function cachedPreloadMemberEdges(source) {
+  const edges = new Map();
+  const ast = parse(source, { sourceType: "module" });
+  traverse(ast, {
+    CallExpression(call) {
+      const member = source
+        .slice(call.node.start, call.node.end)
+        .match(
+          /^createRequire\(\s*import\.meta\.url\s*\)\.cache\[\s*([A-Za-z_$][\w$]*)\s*\]\.exports\.([A-Za-z_$][\w$]*)\(\s*path\s*\)$/u,
+        );
+      if (!member) {
+        return;
+      }
+      const binding = call.scope.getBinding(member[1]);
+      if (!binding?.constant || !binding.path.isVariableDeclarator()) {
+        return;
+      }
+      const initializer = binding.path.node.init;
+      const target =
+        initializer &&
+        source
+          .slice(initializer.start, initializer.end)
+          .match(
+            /^join\(\s*dirname\(\s*path\s*\)\s*,\s*["'](scripts\/pr-lib\/[^"'\r\n]+\.cjs)["']\s*\)$/u,
+          )?.[1];
+      if (target) {
+        const targetFile = path.resolve(target);
+        const names = edges.get(targetFile) ?? new Set();
+        names.add(member[2]);
+        edges.set(targetFile, names);
+      }
+    },
+  });
+  return edges;
+}
+
 function prToolingNamedImportEdges(source) {
   // The wrapper supplies quoted argv to these stdin modules. Keep each
   // import and its path argument attached to the same live heredoc launch.
@@ -873,6 +909,12 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
         path.resolve(path.dirname(telemetryTestPath), specifier),
       );
     }
+  }
+
+  for (const [targetFile, names] of cachedPreloadMemberEdges(
+    fs.readFileSync("scripts/pr-lib/cache-lifetime.mjs", "utf8"),
+  )) {
+    addNamedImport([...names], targetFile);
   }
 
   for (const [targetFile, names] of prToolingNamedImportEdges(

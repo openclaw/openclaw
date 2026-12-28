@@ -7,10 +7,8 @@ read_when:
 title: "Configuration — GitHub identity for agent tools"
 ---
 
-`tools.github` selects the GitHub account that agents use for `gh` commands, GitHub
-reads, and **Publish PR**. This page covers how to connect that account, where its
-credential goes, and how agents work with issues and pull requests through
-`github_publish`.
+`tools.github` sets the GitHub account that agents use for `gh` commands, GitHub
+reads, and **Publish PR**.
 
 ## `tools.github`
 
@@ -20,26 +18,24 @@ author comes from the agent's workspace.
 
 ### Connect an account
 
-Open **Settings → Profile → GitHub accounts**. It shows **My GitHub**, the **Shared
-agent account** (`tools.github`), and each agent's account. An administrator can
-change the shared account, or give one agent its own account from that agent's row.
-**Agents → Tools** shows the selected agent's account read-only.
+Open **Settings → Profile → GitHub accounts**. An administrator can change the
+**Shared agent account** (`tools.github`), or give one agent its own account from that
+agent's row.
 
 1. Start the connection and select **Copy code**.
 2. Open `https://github.com/login/device`, paste the code, and approve `repo`,
    `workflow`, `read:org`, and `gist`.
 
 To use a fine-grained personal access token, choose **Use a PAT instead**. Neither
-method changes the host's own `gh` login or keyring, and neither puts credentials in
-config, logs, or transcripts. Managed accounts work with `github.com` only; GitHub
-Enterprise needs a native credential for that host.
+method changes the host's own `gh` login. Managed accounts work with `github.com`
+only. GitHub Enterprise needs a native login for that host.
 
-**My GitHub** is separate. It publishes as you when you choose it, and does not change
-agent credentials. See [GitHub connections](/concepts/user-model#github-connections).
+**My GitHub** is separate. It lets you publish as yourself. See
+[GitHub connections](/concepts/user-model#github-connections).
 
 ### Configuration
 
-The setup flow writes this config. It contains no secrets.
+Setup writes this config. It contains no secrets.
 
 ```json5
 {
@@ -78,9 +74,8 @@ Omit it to inherit the shared account.
 
 ### Check and repair
 
-Settings and `github_identity_status` show the account, credential kind, expiry,
-scopes, and Git author. A verified account does not prove access to a given
-repository.
+Settings and `github_identity_status` show the account, expiry, scopes, and Git
+author. They do not show whether the account can access a given repository.
 
 | Symptom                                                 | Action                                                                                             |
 | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -90,11 +85,11 @@ repository.
 | Host `gh auth login`, `logout`, or `switch` not visible | Wait up to 60 seconds.                                                                             |
 | “GitHub request is no longer active”                    | Open the preview again. You do not need to reconnect GitHub.                                       |
 
-OAuth access tokens last about eight hours, and the Gateway refreshes them. A changed
-account applies to new runs; admitted runs and started commands keep the old one,
-so a change is not immediate revocation.
-Removing an account deletes the local record, not the authorization at GitHub. To
-revoke access, also revoke it in the OAuth application's GitHub settings.
+OAuth access tokens refresh automatically. A changed account applies to new runs.
+Work that is already running keeps the old one.
+
+Removing an account in OpenClaw does not revoke it at GitHub. To revoke access, also
+revoke the OAuth application in GitHub's settings.
 
 ### Which executions get the credential
 
@@ -107,17 +102,13 @@ revoke access, also revoke it in the OAuth application's GitHub settings.
 
 For `exec`, OpenClaw sets `GH_CONFIG_DIR`, `GH_HOST`, and one token: `GH_TOKEN` for
 `github.com` and `*.ghe.com`, or `GH_ENTERPRISE_TOKEN` for GitHub Enterprise Server.
-It clears the other token, `GITHUB_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN`. It does not
-change SSH remotes, credential helpers, or other Git network credentials.
+It clears the other one, `GITHUB_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN`. It does not change SSH remotes or Git
+credential helpers.
 
-On Linux and macOS, `gh` and `git` called through `PATH` in a running command pick up
-refreshed tokens. These keep the launch token:
-
-- `$GH_TOKEN` and `$GH_ENTERPRISE_TOKEN` in the shell. For each direct request, get a
-  current token with `gh auth token`.
-- An absolute path to `gh`, or a nested interactive, `zsh`, or `sh` shell that puts
-  another `gh` first. Use `bash -c` or `bash -lc`, or start the command again.
-- Windows, sandbox, and cloud worker commands.
+On Linux and macOS, `gh` and `git` pick up refreshed tokens in a long-running command.
+If a direct request with `$GH_TOKEN` starts to fail, get a current token with
+`gh auth token`. In a nested `zsh` or `sh` shell, on Windows, and in a sandbox or cloud
+worker, start the command again.
 
 <Warning>
 A managed account is not a security boundary. A process with unrestricted host
@@ -135,16 +126,16 @@ account, they use the first of these:
 2. For `github.com`, the Gateway's native login.
 3. Anonymous public access.
 
-For Enterprise, set `gateway.controlUi.github.host` to match `gateway.github.host`; an
-omitted host means `github.com`. Previews show public content only. Project discovery
-always uses `gateway.controlUi.github.token`. OpenClaw hides that SecretRef's variable
-from agents, so a ref named `GH_TOKEN` or `GITHUB_TOKEN` also hides that variable.
+For Enterprise, set `gateway.controlUi.github.host` to match `gateway.github.host`.
+Previews show public content only. Project discovery always uses
+`gateway.controlUi.github.token`. If that SecretRef is named `GH_TOKEN` or
+`GITHUB_TOKEN`, agents cannot see that variable.
 
 ### Session GitHub App reader
 
-`kind: "app-installation"` selects a GitHub App for session reads. It does not run
-agent tools, publish, or give commands a token; use an OAuth or native account for
-those. The `app` object takes:
+`kind: "app-installation"` selects a GitHub App for session reads only. It cannot run
+agent tools or publish. Use an OAuth or native account for those. The `app` object
+takes:
 
 | Key                                    | Description                                              |
 | -------------------------------------- | -------------------------------------------------------- |
@@ -154,16 +145,13 @@ those. The `app` object takes:
 | `privateKey`                           | Signing key, as a SecretRef or resolved key.             |
 | `keyVersion`                           | Version of the signing key.                              |
 
-Each read gets a short-lived token, and a read of one repository gets a token for that
-repository only. Agents never receive the signing-key SecretRefs. In Factory GitHub
-mode, the person also needs a verified account on the configured Enterprise host, and
-there is no fallback to another token.
+Agents never receive the signing key. In Factory GitHub mode, the person also needs a
+verified account on the configured Enterprise host.
 
 ## Sandbox opt-in
 
 Set `agents.entries.<id>.tools.github.allowInSandbox: true` when an agent needs GitHub
-access inside its own Docker or Podman sandbox. The default is `false`:
-`GH_CONFIG_DIR` is absent, and `GH_TOKEN` and `GITHUB_TOKEN` are blank.
+access inside its own Docker or Podman sandbox. The default is `false`.
 
 <Warning>
 Sandboxed code can read and use this credential. Enable it only for agents whose
@@ -191,30 +179,25 @@ agent that uses it.
 ```
 
 Use the agent's own `profileId`. The setting is not accepted under global
-`tools.github`. Reconnecting the account keeps it; removing the agent override clears
-it.
+`tools.github`.
 
 1. Use a sandbox image that includes `gh`, and allow network access to GitHub.
 2. If the sandbox is running, run `openclaw sandbox recreate --agent <id>` after each
    change to this setting.
-3. Connect and rotate the account through the Gateway. The profile is mounted
-   read-only at `/openclaw/github`, so `gh auth login` inside the sandbox does not
-   work.
+3. Connect and change the account in the Gateway. `gh auth login` inside the sandbox
+   does not work.
 
-Git itself uses the remotes and credential helpers configured in the sandbox. A
-missing or invalid account refuses execution. Running processes keep their launch
-token.
+Git uses the remotes and credential helpers configured in the sandbox.
 
-An effective `scope: "shared"` refuses the account and logs a warning, because other
-agents can use that container. Sandboxes required by a role are per person and support
-the opt-in. Other sandbox backends refuse to start with it.
+`scope: "shared"` does not get the account, because other agents can use that
+container. Other sandbox backends refuse to start with this setting.
 
 ## Work with GitHub through `github_publish`
 
-The Gateway runs `github_publish` with the agent's selected account, so the agent and
-its sandbox need no GitHub credentials. The tool is available in managed Gateway
-conversations, including sandboxed and `remote-exec` ones, unless a tool policy denies
-it. Standalone local runs and detached runs do not have it.
+The Gateway runs `github_publish` with the agent's account, so the agent and its
+sandbox need no GitHub credentials. It works in managed Gateway conversations,
+including sandboxed and remote ones. Standalone local runs and detached runs do not
+have it.
 
 | Action                    | Use                                                                        | Main parameters                                             |
 | ------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -246,8 +229,8 @@ Three rules apply to every write:
 
 ### Who can do what
 
-OpenClaw checks the person who asked, on every action. An administrator who joins a
-conversation does not raise a guest's access.
+OpenClaw checks the person who asked, on every action. If an administrator joins a
+conversation, a guest's access does not change.
 
 | Person                                 | Can act on                                                                                                                                                                                                                   |
 | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -256,12 +239,10 @@ conversation does not raise a guest's access.
 
 - Private repositories also need repository access for the linked account.
 - To update the shared account's PR from another workspace, your linked account must be
-  a verified contributor, or your profile must have published it. Operator write alone
-  is not enough.
-- A PR that the shared account authored in another conversation is not yours without
-  commit credit. Continue in the original conversation, or ask a maintainer. Do not
-  use `inspect_pr` to test the shared account's credentials.
-- `rebase` also needs the shared account to have write access to the PR's source branch.
+  a verified contributor, or you must have published it.
+- A PR that the shared account opened in another conversation is not yours without
+  commit credit. Continue in that conversation, or ask a maintainer.
+- `rebase` also needs the shared account to have write access to the PR's branch.
 
 <Warning>
 Merging runs through the shared account. Give full operator write only to people who
@@ -270,50 +251,45 @@ may merge every repository that account can merge.
 
 ### File an issue from a project conversation
 
-Ask the agent to file an issue. `create_issue` posts to the conversation's registered
-GitHub project and returns the issue URL. Guests can use it from their own conversation
-in a public project. The agent cannot choose another repository.
+Ask the agent to file an issue. `create_issue` posts to the conversation's GitHub
+project and returns the URL. Guests can use it from their own conversation in a public
+project. The agent cannot choose another repository.
 
-If the project is missing, ask an administrator to
-[register the repository](/web/control-ui/sessions-and-sidebar#register-an-existing-repository),
-then open a conversation in it.
+If the conversation is archived, unarchive it. If the repository is not registered, ask
+an administrator to
+[register it](/web/control-ui/sessions-and-sidebar#register-an-existing-repository),
+then open a conversation in that project.
 
-`create_comment` posts a top-level comment (Markdown `body`) in the same repository
-without a separate approval.
+`create_comment` posts a comment in the same repository without asking for approval.
 
 ### Publish a pull request
 
 Ask the agent to publish, or use **Publish PR** in the Control UI. OpenClaw commits the
-remaining changes, pushes the session branch, and creates or reuses a PR. New PRs are
-open; set `draft: true` for a draft. An update keeps the PR's current state.
+remaining changes, pushes the session branch, and creates or updates a PR. New PRs are
+ready for review unless you set `draft: true`.
 
-- A missing `title` or `body` comes from the branch's first commit. A branch without
-  commits is titled `Publish <branch>`. `title` and `body` apply only to a new PR; use
-  `edit` later.
-- To update a specific PR, send `pullRequestUrl`, and `workspacePath` for the workspace
-  with your commits. The work must include the current PR head. OpenClaw never creates
-  a replacement PR.
-- Repository-backed cloud sessions target the default branch, or the parent
-  repository's default branch for a fork. A continued PR keeps its base.
-- An accepted request has status `requested` or `publishing`. Keep its `requestId`,
-  finish the turn, and wait for the result in the conversation. Clients
-  subscribed to session messages get a `session.message` event. The result does not
-  start another agent turn, so arrange a follow-up for review, CI repair, or merging.
-- OpenClaw never force-pushes. A branch that was rebased, is behind, or is unrelated is
-  refused. Apply your edits on top of the published head. If you rewrote history on
-  purpose, use a new session branch and PR.
-- `no_changes` means the published tree already matches.
+- Without a `title` or `body`, a new PR uses the branch's first commit. To change them
+  later, use `edit`.
+- To update a specific PR, send `pullRequestUrl` and the `workspacePath` with your
+  commits. The work must include the PR's current head.
+- Cloud sessions target the default branch, or the parent repository's default branch
+  for a fork.
+- A status of `requested` or `publishing` means the request was accepted. Keep its
+  `requestId` and wait for the result in the conversation. Clients get a
+  `session.message` event. The result does not start another agent turn, so ask for any
+  follow-up yourself.
+- OpenClaw never force-pushes. It refuses a branch that was rebased or is behind. Apply
+  your edits on top of the published head, or use a new session branch and PR.
+- `no_changes` means the published files already match.
 
-**Commit credit and signatures.** An SSH-signed HEAD in a clean worktree is pushed
-unchanged when it has all required `Co-authored-by:` trailers. If credit is missing, amend and
-sign the commit again. If the branch is already published, add a new signed commit with
-the trailers instead; it can be empty.
+**Commit credit and signatures.** A signed commit is pushed unchanged when it has all
+required `Co-authored-by:` trailers. If credit is missing, amend and sign it again. If
+the branch is already published, add a new signed commit with the trailers.
 
 ### Continue an existing PR
 
-`prepare_pr` imports a PR so that later publications append to its original branch. It
-needs a writable managed, Docker, or Podman sandbox. It is not offered in sessions that
-run directly on the host.
+`prepare_pr` imports a PR so that you can add commits to its branch. It needs a writable
+managed, Docker, or Podman sandbox.
 
 1. Call `prepare_pr` with `pullRequestUrl`. A conversation without a project moves to a
    new workspace for the PR; earlier files stay readable.
@@ -332,19 +308,15 @@ Preparation keeps your work and refuses when:
 | The project does not match the PR's repositories                | Start a session in the matching project.  |
 | The commit fetch timed out                                      | Start a session in the PR's base project. |
 
-If someone else pushed to the PR, publication refuses to overwrite their commits. Call
-`prepare_pr` again to merge them.
+If someone else pushed to the PR, call `prepare_pr` again to merge their commits.
 
-To take in a newer base branch, call `refresh_base`. Resolve any conflicts, then repeat
-with `conflictsResolved: true` and the returned `baseCommit`. Finish one conflicted
-operation before you start the other.
+To merge a newer base branch, call `refresh_base`. Resolve any conflicts, then repeat
+with `conflictsResolved: true` and the returned `baseCommit`.
 
-To rebase on GitHub instead, call `rebase` once to read the PR, then again with the
-returned `headCommit` as `expectedHeadCommit`. It uploads no local changes. Read the PR
-back to confirm the new head.
+To rebase on GitHub instead, call `rebase` to read the PR, then again with the returned
+`headCommit` as `expectedHeadCommit`. It uploads no local changes.
 
-Do not downgrade the Gateway while you work on an imported PR; older versions do not
-recognize it.
+Do not downgrade the Gateway while you work on an imported PR.
 
 ### Edit a pull request
 
@@ -352,26 +324,24 @@ recognize it.
 2. Call it again with the returned `headCommit` as `expectedHeadCommit`, the new
    `title` or `body`, and the values you read as `expectedTitle` or `expectedBody`.
 
-Keep the attribution, marker, and footer in the body. `edit` never pushes files or
-changes PR state, and closed PRs are read-only. It is not atomic: another edit on GitHub
-can still race it.
+Keep the attribution, marker, and footer in the body. Closed PRs are read-only. If
+someone edits the PR on GitHub at the same time, one edit can overwrite the other.
 
 ### Add a pull request assignee
 
-Inspect the open PR, then call `add_assignee` with the same `pullRequestUrl`, its
-`expectedHeadCommit`, and one GitHub login in `assignee`. If GitHub does not confirm the
-assignment, check the PR and the shared account's permissions before you retry.
+Inspect the open PR, then call `add_assignee` with its `pullRequestUrl`,
+`expectedHeadCommit`, and one GitHub login in `assignee`. If the assignment does not
+appear, check the shared account's permissions.
 
 ### Request a review and upload evidence
 
-`request_review` posts exactly `@clawsweeper re-review` and returns the comment URL. It
-does not confirm that a review was accepted. Use `github_read` to read feedback. Closed
-and merged PRs are refused.
+`request_review` posts `@clawsweeper re-review` on an open PR and returns the comment
+URL. Read the feedback with `github_read`.
 
-`upload_evidence` attaches proof from the sandbox workspace to a shared `github.com` PR.
-It works only in sandboxed sessions. `evidence` takes a workspace-relative `path`, the
-lowercase `sha256`, and `sizeBytes`. PNG, JPEG, GIF, WebP, MP4, MOV, and WebM files up to
-10 MB are supported.
+`upload_evidence` attaches a file from the sandbox workspace to a shared `github.com`
+PR. It works only in sandboxed sessions. `evidence` takes a workspace-relative `path`,
+the lowercase `sha256`, and `sizeBytes`. PNG, JPEG, GIF, WebP, MP4, MOV, and WebM files
+up to 10 MB are supported.
 
 1. Inspect and redact the file, then upload it.
 2. On `evidence.status: "uploaded"`, add the returned URL to the PR body with `edit`.
@@ -386,9 +356,8 @@ After `unconfirmed`, look for the attachment before you upload again.
 3. Call `merge` with `expectedHeadCommit` and `mergeMethod` (`merge`, `squash`, or
    `rebase`), or `close` to close without merging.
 
-GitHub enforces its own permissions and merge requirements. These actions do not enable
-auto-merge or delete the branch, workspace, or conversation. A squash merge uses the
-current PR title as its subject and keeps contributor trailers.
+GitHub's own permissions and merge rules apply. Merging does not delete the branch or
+the conversation.
 
 For a PR from a child session, the parent conversation sends `publishingSessionKey`. For
 a PR this conversation did not publish, send `pullRequestUrl` on each call, without
@@ -403,31 +372,20 @@ succeeded.
 2. Inspect the branch and PR on GitHub.
 3. Fix the reported access, network, or repository problem. The Gateway log has the
    recovery warning, and accounts are in **Settings → Profile → GitHub accounts**.
-4. Let recovery finish the original request. A publish call in the same worktree
-   recovers an unfinished one before it accepts new work.
+4. Let OpenClaw finish the original request. It retries up to three times, then marks
+   the request failed. Your work is kept, but the push or PR may still have succeeded, so
+   check GitHub.
 
-Automatic recovery waits one minute after the first failure and two minutes after the
-second. It stops after three failures, or after one failure for a request at least one
-hour old, and marks the request failed with an unconfirmed outcome. Saved work is kept.
-If the PR closed after it received the update, recovery reports the update as published;
-check the PR's state.
-
-If the shared request was unavailable before anything was pushed, retry it with the same
-content and idempotency key from the original account. For cloud sessions, the execution
-account must be able to read the source and target repositories. For personal requests,
-see [Publish with your account](/concepts/user-model#publish-with-your-account).
-
-Saving a large workspace can take up to ten minutes, with a three-minute limit without
-progress. The error names the stage and what to check.
+If the request failed before anything was pushed, retry it with the same content and
+idempotency key from the original account. For personal requests, see
+[Publish with your account](/concepts/user-model#publish-with-your-account).
 
 ### Workflow and CI changes
 
-A person with session-only write access can publish ordinary changes from their own
-sessions. Changes to `.github/workflows/*.yml` or `.github/workflows/*.yaml`, including
-deletions and renames, need full operator write. Otherwise publication keeps the work and
-asks for a maintainer, or for the files to be restored. Workflow updates inherited
-unchanged from the target branch are allowed when their history is clear. Reconnecting
-the GitHub account or adding token scopes does not change this check.
+People with session-only write access can publish ordinary changes. Changes to
+`.github/workflows/*.yml` or `.github/workflows/*.yaml`, including deletions and
+renames, need full operator write. Otherwise OpenClaw keeps the work and asks for a
+maintainer. Reconnecting the GitHub account does not change this.
 
 <Warning>
 This check covers only workflow definition files. Workflows often run code from the PR

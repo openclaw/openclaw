@@ -1,77 +1,20 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import {
-  createConnectionBootstrapCoordinator,
-  releasePendingReconnectReply,
-} from "../../app/connection-bootstrap.ts";
-import { createGatewayHarness } from "./config-test-harness.ts";
+import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { makeSnapshot } from "./config-write.test-support.ts";
-import { createRuntimeConfigCapability } from "./runtime-config-capability.ts";
-
-function createHarness(options?: {
-  needsApply?: boolean;
-  scheduleBackground?: (task: () => Promise<void>) => Promise<void>;
-}) {
-  const snapshot = makeSnapshot({
-    raw: '{"count":1}',
-    configRevisionHash: "hash-1",
-    appliedConfigHash: options?.needsApply ? "old" : "hash-1",
-  });
-  const request = vi.fn(async (method: string): Promise<unknown> => {
-    if (method === "config.get") {
-      return snapshot;
-    }
-    if (method === "config.schema") {
-      return { schema: { type: "object" }, uiHints: {}, version: "schema-1" };
-    }
-    return {};
-  });
-  const auth = { role: "operator", scopes: ["operator.read"] };
-  const client = { request, auth } as unknown as GatewayBrowserClient;
-  const { gateway, publish } = createGatewayHarness(client);
-  const tasks: Array<() => Promise<void>> = [];
-  const runtimeConfig = createRuntimeConfigCapability(gateway, {
-    current: () => null,
-    subscribe: () => () => undefined,
-    scheduleBackground:
-      options?.scheduleBackground ??
-      ((task) =>
-        new Promise<void>((resolve, reject) => {
-          tasks.push(() => task().then(resolve, reject));
-        })),
-  });
-  const count = (method: string) => request.mock.calls.filter(([m]) => m === method).length;
-  return { auth, client, publish, runtimeConfig, request, tasks, count };
-}
-
-function foregroundHold(
-  coordinator: ReturnType<typeof createConnectionBootstrapCoordinator>,
-  client: GatewayBrowserClient,
-) {
-  const sessionKey = "agent:main:current";
-  const owner = {};
-  const host = {};
-  const runId = "foreground-run";
-  coordinator.setForegroundRoute(sessionKey);
-  coordinator.setForegroundPane(owner, {
-    sessionKey,
-    client,
-    ready: true,
-    replyHost: host,
-    replyRunId: () => runId,
-  });
-  coordinator.prioritizeReconnect(client);
-  coordinator.synchronize({ client, connected: true });
-  return () => releasePendingReconnectReply(client, host, runId);
-}
+import {
+  createEditorHarness,
+  foregroundHold,
+  reconnectWithForegroundHold,
+  reconnectConfig,
+} from "./runtime-config-background.test-support.ts";
 
 describe("activated editor with reconnect coordinator", () => {
   it.each([false, true])("holds reconnect reads and honors explicit demand: %s", async (demand) => {
     const coordinator = createConnectionBootstrapCoordinator();
     const scheduled: Promise<void>[] = [];
-    const h = createHarness({
+    const h = createEditorHarness({
       scheduleBackground: (task) => {
         const result = coordinator.run(task, task, { background: true });
         scheduled.push(result);
@@ -83,10 +26,7 @@ describe("activated editor with reconnect coordinator", () => {
       await h.runtimeConfig.ensureSchemaLoaded();
       expect(h.count("config.get")).toBe(1);
       expect(h.count("config.schema")).toBe(1);
-      h.publish(false);
-      coordinator.synchronize({ client: h.client, connected: false });
-      const release = foregroundHold(coordinator, h.client);
-      h.publish(true);
+      const release = reconnectWithForegroundHold(coordinator, h);
       await Promise.resolve();
       expect(scheduled.length).toBeGreaterThanOrEqual(2);
       expect(h.count("config.get")).toBe(1);
@@ -119,7 +59,7 @@ describe("activated editor with reconnect coordinator", () => {
     vi.useFakeTimers();
     const coordinator = createConnectionBootstrapCoordinator();
     const scheduled: Promise<void>[] = [];
-    const h = createHarness({
+    const h = createEditorHarness({
       needsApply: true,
       scheduleBackground: (task) => {
         const result = coordinator.run(task, task, { background: true });
@@ -150,7 +90,7 @@ describe("activated editor with reconnect coordinator", () => {
 describe("activated editor background polling and schema refresh", () => {
   it("schedules applied-config polling instead of dispatching during foreground work", async () => {
     vi.useFakeTimers();
-    const h = createHarness({ needsApply: true });
+    const h = createEditorHarness({ needsApply: true });
     try {
       await h.runtimeConfig.ensureLoaded();
       expect(h.count("config.get")).toBe(1);
@@ -166,7 +106,7 @@ describe("activated editor background polling and schema refresh", () => {
 
   it("applies the polling result after scheduled dispatch", async () => {
     vi.useFakeTimers();
-    const h = createHarness({ needsApply: true });
+    const h = createEditorHarness({ needsApply: true });
     try {
       await h.runtimeConfig.ensureLoaded();
       h.request.mockResolvedValueOnce(
@@ -182,7 +122,7 @@ describe("activated editor background polling and schema refresh", () => {
 
   it("lets an explicit config refresh supersede queued polling", async () => {
     vi.useFakeTimers();
-    const h = createHarness({ needsApply: true });
+    const h = createEditorHarness({ needsApply: true });
     try {
       await h.runtimeConfig.ensureLoaded();
       await vi.advanceTimersByTimeAsync(250);
@@ -196,13 +136,12 @@ describe("activated editor background polling and schema refresh", () => {
   });
 
   it("schedules automatic schema re-admission on reconnect", async () => {
-    const h = createHarness();
+    const h = createEditorHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
       await h.runtimeConfig.ensureSchemaLoaded();
       expect(h.count("config.schema")).toBe(1);
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.count("config.schema")).toBe(1);
       expect(h.count("config.get")).toBe(1);
       expect(h.tasks).toHaveLength(2);
@@ -216,7 +155,7 @@ describe("activated editor background polling and schema refresh", () => {
   });
 
   it("schedules the schema follow-up after an automatic plugin config refresh", async () => {
-    const h = createHarness();
+    const h = createEditorHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
       await h.runtimeConfig.ensureSchemaLoaded();
@@ -233,7 +172,7 @@ describe("activated editor background polling and schema refresh", () => {
   });
 
   it("does not make explicit schema refresh wait for a queued automatic follow-up", async () => {
-    const h = createHarness();
+    const h = createEditorHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
       await h.runtimeConfig.ensureSchemaLoaded();
@@ -250,7 +189,7 @@ describe("activated editor background polling and schema refresh", () => {
   });
 
   it("admits a schema explicitly requested offline without waiting for background work", async () => {
-    const h = createHarness();
+    const h = createEditorHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
       h.publish(false);
@@ -264,7 +203,7 @@ describe("activated editor background polling and schema refresh", () => {
   });
 
   it("preserves an explicit offline schema demand after an earlier admitted schema", async () => {
-    const h = createHarness();
+    const h = createEditorHarness();
     try {
       await h.runtimeConfig.ensureLoaded();
       await h.runtimeConfig.ensureSchemaLoaded();
@@ -281,7 +220,7 @@ describe("activated editor background polling and schema refresh", () => {
   it.each(["access", "reconnect", "dispose"] as const)(
     "does not dispatch an obsolete schema follow-up after %s",
     async (retirement) => {
-      const h = createHarness();
+      const h = createEditorHarness();
       try {
         await h.runtimeConfig.ensureLoaded();
         await h.runtimeConfig.ensureSchemaLoaded();
@@ -291,8 +230,7 @@ describe("activated editor background polling and schema refresh", () => {
         if (retirement === "access") {
           h.auth.scopes = ["operator.sessions.read"];
         } else if (retirement === "reconnect") {
-          h.publish(false);
-          h.publish(true);
+          reconnectConfig(h);
         } else {
           h.runtimeConfig.dispose();
         }
@@ -307,7 +245,7 @@ describe("activated editor background polling and schema refresh", () => {
   it("does not deadlock a serial coordinator when config schedules schema", async () => {
     const gate = createDeferred();
     let tail = gate.promise;
-    const h = createHarness({
+    const h = createEditorHarness({
       scheduleBackground: (task) => {
         const scheduled = tail.then(task);
         tail = scheduled;
@@ -331,7 +269,7 @@ describe("activated editor background polling and schema refresh", () => {
 
   it("reports a schema scheduling failure and permits an explicit retry", async () => {
     let calls = 0;
-    const h = createHarness({
+    const h = createEditorHarness({
       scheduleBackground: () => {
         calls += 1;
         if (calls === 1) {
@@ -343,8 +281,7 @@ describe("activated editor background polling and schema refresh", () => {
     try {
       await h.runtimeConfig.ensureLoaded();
       await h.runtimeConfig.ensureSchemaLoaded();
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       await vi.waitFor(() =>
         expect(h.runtimeConfig.state.lastError).toContain("background admission failed"),
       );
@@ -359,7 +296,7 @@ describe("activated editor background polling and schema refresh", () => {
   });
 
   it("does not defer interrupted-write recovery config reads", async () => {
-    const h = createHarness();
+    const h = createEditorHarness();
     const ack = createDeferred<unknown>();
     h.request.mockImplementation(async (method) => {
       if (method === "config.set") {
@@ -376,8 +313,7 @@ describe("activated editor background polling and schema refresh", () => {
       h.runtimeConfig.patchForm(["count"], 2);
       const save = h.runtimeConfig.save();
       await vi.waitFor(() => expect(h.count("config.set")).toBe(1));
-      h.publish(false);
-      h.publish(true);
+      reconnectConfig(h);
       expect(h.count("config.get")).toBe(2);
       expect(h.count("config.schema")).toBe(1);
       ack.resolve({ config: { count: 2 }, hash: "hash-2" });

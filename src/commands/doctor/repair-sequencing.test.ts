@@ -687,6 +687,19 @@ describe("doctor repair sequencing", () => {
     const deferrals = () =>
       vi.mocked(recordUpdateModelRetirement).mock.calls.filter(([status]) => status === "deferred");
 
+    it.each(["path", "archive"] as const)(
+      "skips a second Doctor for an unchanged %s install",
+      async (source) => {
+        mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
+          changes: [],
+          warnings: [],
+          records: { notes: { source, installPath: "notes" } },
+        });
+        await runRepairs(modelConfig(), { env: swapEnv });
+        expect(deferrals()).toStrictEqual([]);
+      },
+    );
+
     it("does not wait for plugin convergence when it has nothing to change", async () => {
       mocks.repairMissingConfiguredPluginInstalls.mockResolvedValueOnce({
         changes: [],

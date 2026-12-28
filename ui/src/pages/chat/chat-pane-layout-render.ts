@@ -234,7 +234,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         (this.inputRegion === "dock" &&
           !this.subagentReader &&
           this.context.assistantDock?.homeOpen)
-          ? this.mobileChatActivities(state, selectedSession, chatProps)
+          ? this.mobileChatActivities(chatProps)
           : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
@@ -272,7 +272,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
+        isPresented: () =>
+          (this.active ||
+            Boolean(this.subagentReader) ||
+            this.element.hasAttribute("data-outgoing")) &&
+          this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),

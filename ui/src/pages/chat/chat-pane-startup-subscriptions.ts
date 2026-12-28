@@ -20,8 +20,12 @@ export function subscribeChatPaneSnapshotInvalidation(
   return subscribeSnapshotInvalidation(({ sessionKey, scopePrefix, reason }) => {
     const state = getState();
     if (
-      reason === "cache-eviction" ||
       !state ||
+      (reason === "cache-eviction" &&
+        (!scopePrefix ||
+          (state.connected &&
+            state.client?.recoveryScopeReady &&
+            !state.client.offlineRecoveryRetired))) ||
       (scopePrefix &&
         !resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }).startsWith(scopePrefix)) ||
       (sessionKey && resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }) !== sessionKey)

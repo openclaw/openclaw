@@ -3,13 +3,17 @@ import type {
   AdmittedRunOperatorAuthority,
 } from "../../agents/admitted-run-context.js";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
-import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
+import type {
+  MessagingToolSend,
+  MessagingToolSourceReplyPayload,
+} from "../../agents/embedded-agent-messaging.types.js";
 import type {
   EmbeddedAgentRunMeta,
   EmbeddedAgentRunPayload,
 } from "../../agents/embedded-agent-runner/result.types.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ResolvedToolPromptFinalizer } from "../../agents/resolved-tool-prompt.types.js";
 import type { SessionEntryCreationOperation } from "../../config/sessions/session-accessor.sqlite-entry-cache.types.js";
@@ -90,6 +94,7 @@ export type SessionEventTarget = {
   generation: string;
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
+  groupChannel?: string;
   settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
   toolsAllow?: ToolGrant;
   agentId?: string;
@@ -132,14 +137,11 @@ export type SessionEventOptions = {
   contextKey?: string;
   sourceTurnId?: string;
   internalPluginId?: string;
-  workerReview?: {
-    resultId: string;
-    assignment: import("../../gateway/session-send-delivery.js").WorkerAssignment;
-    consume: () => boolean;
-  };
   sourceRunId?: string;
+  resumesRunId?: string;
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
+  mcpTask?: true;
   handoffLane?: ReplyRunLane;
   deliveryContext?: DeliveryContext;
   /** Conversation scope the producer verified, read by channel group tool policy. */
@@ -155,7 +157,7 @@ export type SessionEventOptions = {
       params: RestartProgressTarget & {
         replyToId?: string;
         text: string;
-        idempotencyKey: string;
+        idempotencyKey: `main-session-restart-recovery:${string}`;
       },
     ) => Promise<unknown>;
   };
@@ -173,6 +175,7 @@ export type SessionEventOptions = {
   replyExpectation?: "optional";
   assertCurrent?: () => void;
   recoverScriptWake?: { row: SessionPendingInputRow; origin: ScriptWakeOrigin };
+  recoverQueuedInput?: SessionPendingInputRow;
 };
 
 export type SessionEventSourcePolicy = Readonly<
@@ -180,6 +183,9 @@ export type SessionEventSourcePolicy = Readonly<
 >;
 
 export type ScheduledSessionAutomation = {
+  /** Read once at turn admission, after any wait for the destination. */
+  readOwnerReadOnly?: () => Promise<boolean>;
+  ownerReadOnly?: true;
   job: CronStoredJob;
   occurrence: import("../../cron/scheduled-occurrence.js").ScheduledOccurrence;
   modelFallbackPolicy?: {
@@ -229,8 +235,9 @@ export type ScheduledSessionAutomation = {
 
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
-  workerReview?: SessionEventOptions["workerReview"];
+  execCompletion?: true;
   execSourceRunId?: string;
+  resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;
   producingRunModel?: ModelRef;
@@ -259,6 +266,10 @@ export type SessionEventExecution = {
     runId: string,
     outcome: "completed" | "failed" | "aborted",
     deliveryEvidence?: {
+      didDeliverSourceReplyViaMessageTool?: boolean;
+      messagingToolSourceReplyPayloads?: MessagingToolSourceReplyPayload[];
+      sourceReplyDelivered?: true;
+      sourceReplyDeliveryState?: ReplyDeliveryState;
       didSendViaMessagingTool?: boolean;
       messagingToolSentTargets?: MessagingToolSend[];
       meta?: EmbeddedAgentRunMeta;

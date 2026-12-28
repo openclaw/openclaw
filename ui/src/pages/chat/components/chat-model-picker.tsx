@@ -37,7 +37,7 @@ import { createChatPickerOverlay } from "./chat-picker-overlay.ts";
 
 registerEnglishCatalog(registerModelControlsEnglish);
 
-const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"), {
+export const ChatModelPickerPanel = lazy(() => import("./chat-model-picker-panel.tsx"), {
   export: "ChatModelPickerPanel",
 });
 

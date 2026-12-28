@@ -1,8 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatCliCommand } from "../cli/command-format.js";
 import { parseJsonWithJson5Fallback } from "../utils/parse-json-compat.js";
 import { resolveConfigIncludes } from "./includes.js";
+import { createInvalidConfigError, formatInvalidConfigDetails } from "./io.invalid-config.js";
 import { resolveConfigForRead } from "./io.read-helpers.js";
 import { resolveConfigPath, resolveIncludeRoots } from "./paths.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
@@ -58,7 +60,16 @@ function readRawGatewayDispatchConfig(options: GatewayDispatchConfigReadOptions 
   }
 
   const raw = fs.readFileSync(configPath, "utf-8");
-  const parsed = parseJsonWithJson5Fallback(raw);
+  let parsed: unknown;
+  try {
+    parsed = parseJsonWithJson5Fallback(raw);
+  } catch (error) {
+    const message = `JSON5 parse failed: ${String(error)}`;
+    const issue = formatInvalidConfigDetails([{ path: "", message }]);
+    const command = formatCliCommand("openclaw config validate", env);
+    const details = `${issue}\nRun "${command}" for steps to fix it.`;
+    throw createInvalidConfigError(configPath, details, { recovery: "manual" });
+  }
   const resolvedIncludes = resolveConfigIncludes(parsed, configPath, undefined, {
     allowedRoots: resolveIncludeRoots(env),
   });

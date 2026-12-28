@@ -106,15 +106,13 @@ and web search via Gemini Grounding.
       </Step>
     </Steps>
 
-    See [CLI backends](/gateway/cli-backends) for argv, parsing, sessions and compaction. Existing Gemini CLI OAuth profiles work. Replace broken profiles with API keys. Creation and repair are unavailable. Use `google/*` with the runtime above. `google-gemini-cli/*` remains a legacy alias.
+    See [CLI backends](/gateway/cli-backends). An existing Gemini CLI OAuth profile still works, but you cannot create or repair one. Use an API key instead. `google-gemini-cli/*` is a legacy alias for `google/*` with this runtime.
 
   </Tab>
 </Tabs>
 
 `google/gemini-3-pro-preview` is retired; use `google/gemini-4-carbon`. Re-running
-API key setup (`openclaw onboard --auth-choice gemini-api-key` or
-`openclaw models auth login --provider google --method api-key`) sets the
-primary model to `google/gemini-4-carbon`.
+API key setup sets the primary model to `google/gemini-4-carbon`.
 
 ## Google AI Ultra plan
 
@@ -151,21 +149,20 @@ the `google/gemini-4` shorthand select it; on Vertex AI use
 `google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`. It costs $4 input,
 $20 output, and $0.20 cached per million tokens.
 
+If you pinned `google/gemini-4-argon`, switch to Carbon.
 [Google deprecated Argon](https://ai.google.dev/gemini-api/docs/changelog#12-15-2026)
-on December 15, 2026. New projects cannot call it, and Google serves existing
-projects' Argon requests with Carbon at Carbon rates. If you pinned
-`google/gemini-4-argon`, switch to Carbon.
+on December 15, 2026. New projects cannot call it, and requests from existing projects run on Carbon at Carbon rates.
 
 ### Other models
 
-| Model                                              | Notes                                                                                                                                                                                                                                                        |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `google/gemini-helium`                             | Gemini Helium. 1,048,576-token context, 65,536 output tokens; thinking minimal/low/medium/high/xhigh; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens. `google/gemini-4-helium` selects it                                |
-| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (bundled row sends `xhigh` as high unless opting in with `thinkingLevelMap: { xhigh: "xhigh" }`); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens |
-| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                                                                                                        |
-| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                                                                                                          |
-| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                                                                                                    |
-| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                                                                                                  |
+| Model                                              | Notes                                                                                                                                                                                 |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `google/gemini-helium`                             | Gemini Helium. 1,048,576-token context, 65,536 output tokens; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens. `google/gemini-4-helium` selects it |
+| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens                                                     |
+| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                                 |
+| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                                   |
+| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                             |
+| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                           |
 
 See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 
@@ -187,49 +184,21 @@ See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 | Thinking/reasoning     | Yes (Gemini 2.5+ / Gemini 3+) |
 | Gemma 4 models         | Yes                           |
 
-Responses that stop with `MAX_TOKENS` or `CONTINUATION` keep their partial
-content and report a length-limited result; incomplete function calls are not run.
-
 <a id="mid-conversation-instructions" />
-
-OpenClaw sends runtime context as user-side content and keeps it in the same
-position on later requests.
 
 ## Thinking
 
-- Gemini 3, Gemini 4, and Gemini Helium (including `gemini-*-latest` aliases)
-  use `thinkingLevel`; Gemini 2.5 uses `thinkingBudget`.
-- `/think adaptive` is supported on Gemini 2.5 (`thinkingBudget: -1`, Google's
-  dynamic thinking budget). Gemini 3, Gemini 4, Gemini Helium, and Gemma 4 use
-  discrete `thinkingLevel` values and do not offer `adaptive`; `openclaw doctor --fix`
-  and upgrade/startup migrations rewrite saved `adaptive` settings for those
-  models to the fixed level they previously ran (`high` on the official AI
-  Studio Interactions route, or Google's server default on Vertex, Gemini CLI,
-  and explicit `google-generative-ai` routes: `high` for Neon, Hydrogen,
-  Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`,
-  and Gemma 4; `minimal` for Gemini 3.1/3.5 Flash-Lite and
-  `gemini-flash-lite-latest`; `medium` for Carbon, Argon, and Gemini 3.5-3.8
-  Flash) while keeping `adaptive` intact for Gemini 2.5 and non-Google models.
-- Gemini Hydrogen and Gemini Helium default to `high` across Google providers
-  (`google`, `google-vertex`, `google-gemini-cli`); Gemini Neon and Carbon
-  default to `medium`. Use `/think medium` or `/think low` to reduce reasoning
-  effort.
-- Gemini Helium supports `minimal`, `low`, `medium`, `high` (Google's default),
-  and `xhigh`; `off` sends `minimal`.
-- Only model rows with `thinkingLevelMap: { xhigh: "xhigh" }` (included on the
-  bundled `gemini-helium` row; add it to custom `models.providers.*.models` rows
-  such as a Vertex `gemini-4-hydrogen` row to opt in) offer `/think xhigh` and
-  send `thinkingLevel: XHIGH`; other rows send `HIGH`.
-- Gemini Carbon supports `low`, `medium`, and `high`; `minimal` and `off` map
-  to `low` because thinking cannot be disabled.
-- Gemma 4 models (for example `gemma-4-26b-a4b-it`) map budgets to a supported
-  `thinkingLevel`; `off` keeps thinking disabled.
-- Gemini 2.5 Pro rejects `thinkingBudget: 0`. With an explicit `maxTokens` and
-  thinking off, OpenClaw sends the minimum budget of 128.
-- On GenerateContent and Vertex requests with a fixed numeric thinking budget,
-  OpenClaw adds the budget to `maxTokens`, capped at the model's output limit,
-  because Google counts thinking as output. Thinking levels, adaptive thinking,
-  and Interactions requests keep your `maxTokens` unchanged.
+| Model      | Default  | Notes                                                                                                                           |
+| ---------- | -------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Helium     | `high`   | `minimal`, `low`, `medium`, `high`, `xhigh`. `off` sends `minimal`.                                                             |
+| Hydrogen   | `high`   | `low`, `medium`, `high`. For `xhigh`, add `thinkingLevelMap: { xhigh: "xhigh" }` to a custom `models.providers.*.models` entry. |
+| Neon       | `medium` |                                                                                                                                 |
+| Carbon     | `medium` | `low`, `medium`, `high`. Thinking cannot be disabled: `minimal` and `off` send `low`.                                           |
+| Gemini 2.5 |          | Also supports `/think adaptive`. On 2.5 Pro, thinking cannot be fully disabled.                                                 |
+| Gemma 4    |          | `off` disables thinking.                                                                                                        |
+
+If you saved `adaptive` for a Gemini 3, Gemini 4, Helium, or Gemma 4 model, `openclaw doctor --fix`
+and upgrades change it to a fixed level.
 
 See [Thinking](/tools/thinking).
 
@@ -332,7 +301,7 @@ Select `google/gemini-omni-1.2-flash` per request, as primary or as fallback. A 
 
 URI delivery stores the interaction, including prompt and reference image. Review [Google’s retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sharing private material.
 
-Replace retired `google/veo-*` selections with Omni. OpenClaw rejects them locally. Custom `models.providers.google.baseUrl` must support Interactions and Files for creation, status and downloads. Veo-only proxies cannot serve Omni.
+Replace retired `google/veo-*` selections with Omni; OpenClaw rejects them. A custom `models.providers.google.baseUrl` must support Google's Interactions and Files APIs.
 
 To make Omni the primary video model, use this configuration.
 
@@ -354,14 +323,14 @@ See [Video generation](/tools/video-generation).
 
 ## Music generation
 
-| Setting    | Value                                                    |
-| ---------- | -------------------------------------------------------- |
-| Default    | `google/lyria-3-clip-preview`                            |
-| Also       | `google/lyria-3-pro-preview`, `google/lyria-4`           |
-| Prompt     | `lyrics`, `instrumental`                                 |
-| Format     | `mp3` by default; `wav` on `google/lyria-3-pro-preview`  |
-| References | Up to 10 images on Lyria 3; Lyria 4 takes a text prompt  |
-| Status     | Session-backed runs detach; poll with `action: "status"` |
+| Setting    | Value                                                   |
+| ---------- | ------------------------------------------------------- |
+| Default    | `google/lyria-3-clip-preview`                           |
+| Also       | `google/lyria-3-pro-preview`, `google/lyria-4`          |
+| Prompt     | `lyrics`, `instrumental`                                |
+| Format     | `mp3` by default; `wav` on `google/lyria-3-pro-preview` |
+| References | Up to 10 images on Lyria 3; Lyria 4 takes a text prompt |
+| Status     | Check a running job with `action: "status"`             |
 
 ```json5
 {
@@ -493,10 +462,8 @@ prebuilt voice without losing the conversation; see
 }
 ```
 
-Leave `temperature` unset unless you need it; non-positive values are omitted
-because Google Live can return transcripts without audio at `0`. Prefer
-`thinkingLevel`; a positive `thinkingBudget` maps to the nearest level and `-1`
-keeps Google's default.
+Leave `temperature` unset unless you need it; `0` is ignored. Prefer `thinkingLevel` to
+`thinkingBudget`.
 
 | Model                               | Notes                                                                                                                                            |
 | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -508,11 +475,7 @@ keeps Google's default.
 | `gemini-4-live-translate`           | Audio interpreter                                                                                                                                |
 
 In Control UI Video Talk, the browser sends up to one JPEG frame per second
-directly to Google Live with a single-use token; frames do not pass through the
-Gateway, and the `describe_view` function reports whether the camera is active.
-Backend-only providers can use the Gateway relay, which keeps credentials on
-the Gateway. Maintainers can run the
-[Talk live smoke test](/web/control-ui/development#talk-live-smoke-test).
+directly to Google. Frames do not pass through the Gateway.
 
 ### Gemini 4 Live: optional proactive video
 
@@ -575,9 +538,9 @@ consent before streaming their speech or replicating their voice.
 
 <AccordionGroup>
   <Accordion title="Gemini text interactions (stateless)">
-    On the official AI Studio endpoint, `google` defaults to Interactions for Gemini text. Gemma and custom proxies use `google-generative-ai` (GenerateContent). Vertex AI, Gemini CLI, media, speech, Live, embeddings and web search retain separate routes. GenerateContent, music and video default to `v1beta` on unversioned URLs. Vertex uses `v1`.
+    On the official AI Studio endpoint, Gemini text uses Google's Interactions API with `store: false`. Gemma and custom proxies use `google-generative-ai` (GenerateContent).
 
-    Text interactions use `store: false` and implicit caching, ignoring `cachedContent`. For explicit handles, select GenerateContent.
+    Interactions ignores `cachedContent`. To use it, select GenerateContent:
 
     ```json5
     {
@@ -607,12 +570,12 @@ consent before streaming their speech or replicating their voice.
     }
     ```
 
-    Model `api` overrides provider `api`, which overrides defaults. Set `api: "google-interactions"` per model or provider-wide through compatible proxies. Interactions supports `request.proxy`, `request.tls`, local-service settings, tools, thinking levels, images, native video ([processing settings](https://ai.google.dev/gemini-api/docs/video-understanding#customize-video-processing)) and streaming. Rate-limit key rotation requires the official endpoint.
+    A model's `api` overrides the provider's. For a proxy that supports Interactions, set `api: "google-interactions"`. Rate-limit key rotation requires the official endpoint.
 
   </Accordion>
 
   <Accordion title="Direct Gemini cache reuse">
-    `api: "google-generative-ai"` forwards `cachedContent` on supported models. Model params override global params. Within each scope legacy `cached_content` takes precedence, so set one spelling. Hits count as `cacheRead`. Gemini 4 Argon supports only implicit caching.
+    With `api: "google-generative-ai"`, set `cachedContent` in the model's params. Hits count as `cacheRead`.
 
     ```json5
     {
@@ -632,9 +595,6 @@ consent before streaming their speech or replicating their voice.
 
   </Accordion>
 
-  <Accordion title="Gemini CLI usage notes">
-    `google-gemini-cli` reads Gemini CLI `stream-json` or, with legacy `--output-format json`, the `response` field. Final `stats.cached` supplies `cacheRead`. Missing `stats.input` defaults to `stats.input_tokens - stats.cached`.
-  </Accordion>
 </AccordionGroup>
 
 ## Related

@@ -4,11 +4,52 @@ import { afterEach, expect, it, vi } from "vitest";
 import { prepareColdArchiveInProcess } from "./session-cold-storage-prepare-process.js";
 
 const spawn = vi.fn();
+const fork = vi.fn();
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  fork: (...args: unknown[]) => fork(...args),
+}));
 vi.mock("../../process/spawn-broker/context-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/spawn-broker/context-state.js")>()),
   getSpawnBroker: () => ({ spawn }),
 }));
 afterEach(() => vi.unstubAllGlobals());
+
+const archiveInput = {
+  databaseOptions: { agentId: "main", path: "archive.sqlite" },
+  source: { readIdentity: { canonicalPath: "archive.sqlite", key: "file:1:1" } },
+  admissionIdentities: [],
+  liveSessionKeys: [],
+  cooledSessionIds: [],
+  beforeMs: 1,
+  maxTranscripts: 1,
+  maxBytes: 1024,
+};
+
+it.each(["broker", "fork"])("dispatches the embedded archive entry first via %s", async (route) => {
+  vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+  vi.stubGlobal("__openclawStandaloneIsEmbeddedModule", (file: string) =>
+    file.includes("sqlite-archive.worker"),
+  );
+  vi.stubGlobal(
+    "process",
+    Object.create(process, { versions: { value: { ...process.versions, bun: "1.5.0" } } }),
+  );
+  const child = Object.assign(new EventEmitter(), { send() {} });
+  spawn.mockReturnValueOnce(route === "broker" ? child : undefined);
+  if (route === "fork") {
+    fork.mockReturnValueOnce(child);
+  }
+  const preparing = prepareColdArchiveInProcess(archiveInput, new AbortController().signal);
+  child.emit("spawn");
+  child.emit("message", { type: "cold-prepared", results: [] });
+  child.emit("close", 0);
+  await expect(preparing).resolves.toEqual([]);
+  const [entry, args, options] = (route === "broker" ? spawn : fork).mock.lastCall!;
+  expect(options.env.BUN_BE_BUN).toBe("0");
+  const argv = route === "broker" ? args : [...options.execArgv, entry.href];
+  expect(argv.find((arg: string) => arg !== "--no-install")).toContain("sqlite-archive.worker");
+});
 
 it.each([false, true])("pipes archive stderr to a busy stream (failed: %s)", async (failed) => {
   const output = new PassThrough().setMaxListeners(1);
@@ -18,19 +59,7 @@ it.each([false, true])("pipes archive stderr to a busy stream (failed: %s)", asy
   const stderr = new PassThrough();
   const child = Object.assign(new EventEmitter(), { stderr, send() {} });
   spawn.mockReturnValueOnce(child);
-  const preparing = prepareColdArchiveInProcess(
-    {
-      databaseOptions: { agentId: "main", path: "archive.sqlite" },
-      source: { readIdentity: { canonicalPath: "archive.sqlite", key: "file:1:1" } },
-      admissionIdentities: [],
-      liveSessionKeys: [],
-      cooledSessionIds: [],
-      beforeMs: 1,
-      maxTranscripts: 1,
-      maxBytes: 1024,
-    },
-    new AbortController().signal,
-  );
+  const preparing = prepareColdArchiveInProcess(archiveInput, new AbortController().signal);
   child.emit("spawn");
   expect(output.getMaxListeners()).toBe(1);
 

@@ -25,6 +25,8 @@ function isTestCommand(command: Command) {
     command.args.some((arg) => arg === "test" || arg === "test-without-building")
   );
 }
+const startsSimulator = ({ tool, args }: Command) =>
+  tool === "simslim" || (tool === "xcrun" && args.includes("bootstatus"));
 const argsFor = (commands: Command[], tool: string) =>
   commands.filter((command) => command.tool === tool).map((command) => command.args);
 const selectedTests = (args: string[]) => args.filter((arg) => arg.startsWith("-only-testing:"));
@@ -52,7 +54,8 @@ const iosStep = findStep("Run focused iOS lifecycle simulator tests");
 const prepareStep = findStep("Prepare iOS simulator");
 const buildStep = findStep("Build iOS app");
 const configureStep = findStep("Configure iOS build and report simulator selection");
-const configuredSteps = [configureStep, prepareStep, buildStep];
+const bootStep = findStep("Boot iOS simulator");
+const configuredSteps = [configureStep, prepareStep, buildStep, bootStep];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let pythonExecutable: string | undefined;
 
@@ -69,7 +72,7 @@ function runSimulatorStep(
   for (const file of [
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
-    "ci-xcodebuild.py",
+    "ci-xcodebuild.mjs",
     "swift-build-cache-metadata.py",
     "ci-collect-checks.sh",
   ]) {
@@ -307,12 +310,14 @@ it.skipIf(process.platform === "win32")(
     ).toEqual(["OpenClaw"]);
     expect(environment).not.toContain("IOS_TEST_BUILD_PREPARED=true");
     expect(commands.filter(isTestCommand)).toHaveLength(0);
+    expect(commands.filter(startsSimulator)).toHaveLength(0);
   },
 );
 
 describe("iOS simulator owner selection", () => {
   it.each([
     "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/ci-xcodebuild.mjs",
     "scripts/lib/swift-toolchain.sh",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",
@@ -402,6 +407,7 @@ it.skipIf(process.platform === "win32").each([
   const steps = admittedSimulatorSteps(selection);
   expect(steps).toContain(buildStep);
   expect(steps.includes(prepareStep)).toBe(groups.length > 0);
+  expect(steps.includes(bootStep)).toBe(groups.length > 0);
   const { result, commands, summary } = runSimulatorStep("voice-slim", steps, {
     IOS_SIMULATOR_SELECTION: JSON.stringify(selection),
   });
@@ -410,6 +416,7 @@ it.skipIf(process.platform === "win32").each([
     ({ tool, args }) => tool === "xcodebuild" && args.includes("build-for-testing"),
   );
   expect(builds).toHaveLength(1);
+  expect(commands.slice(0, commands.indexOf(builds[0]!)).some(startsSimulator)).toBe(false);
   expect(builds[0]?.settings).toBe(buildSettings);
   expect(builds[0]?.args).toContain(
     groups.length

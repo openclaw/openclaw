@@ -102,3 +102,20 @@ export function helpText(options: SlashCommandOptions = {}): string {
     "Ctrl+V or Alt+V: paste image from clipboard (or paste/drop image file paths)",
   ].join("\n");
 }
+
+export function isTuiCommandImmediateWhileBusy(input: string, local: boolean): boolean {
+  if (resolveTuiCommandDescriptor(parseCommand(input).name)?.handler) {
+    return true;
+  }
+  const resolved = resolveTextCommand(input);
+  if (!resolved) {
+    return false;
+  }
+  const { key, activeRunSafe } = resolved.command;
+  return (
+    local ||
+    key === "steer" ||
+    activeRunSafe === true ||
+    (typeof activeRunSafe === "function" && activeRunSafe(resolved.args ?? ""))
+  );
+}

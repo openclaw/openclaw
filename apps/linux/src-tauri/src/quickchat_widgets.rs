@@ -22,50 +22,6 @@ const QUICKCHAT_WIDGET_LABEL_PREFIX: &str = "quickchat-widget-";
 const QUICKCHAT_WIDGET_MAX_COUNT: usize = 32;
 const QUICKCHAT_WIDGET_MAX_URL_BYTES: usize = 4096;
 
-#[cfg(target_os = "linux")]
-mod compact_content {
-    use gtk::glib;
-    use gtk::subclass::prelude::*;
-
-    #[derive(Default)]
-    pub struct Content;
-
-    #[glib::object_subclass]
-    impl ObjectSubclass for Content {
-        const NAME: &'static str = "OpenClawQuickChatContent";
-        type Type = super::QuickChatContent;
-        type ParentType = gtk::Box;
-    }
-
-    impl ObjectImpl for Content {}
-
-    impl WidgetImpl for Content {
-        fn request_mode(&self) -> gtk::SizeRequestMode {
-            gtk::SizeRequestMode::ConstantSize
-        }
-
-        fn preferred_width(&self) -> (i32, i32) {
-            let width = super::QUICKCHAT_WIDTH as i32;
-            (width, width)
-        }
-
-        fn preferred_height(&self) -> (i32, i32) {
-            let height = super::QUICKCHAT_COMPACT_WINDOW_HEIGHT as i32;
-            (height, height)
-        }
-    }
-
-    impl ContainerImpl for Content {}
-    impl BoxImpl for Content {}
-}
-
-#[cfg(target_os = "linux")]
-gtk::glib::wrapper! {
-    pub struct QuickChatContent(ObjectSubclass<compact_content::Content>)
-        @extends gtk::Box, gtk::Container, gtk::Widget,
-        @implements gtk::Buildable, gtk::Orientable;
-}
-
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickChatWidgetLayout {
@@ -143,84 +99,47 @@ async fn on_main_thread<T: Send + 'static>(
 }
 
 #[cfg(target_os = "linux")]
-async fn with_gtk_widget(
-    webview: &Webview,
-    update: impl FnOnce(gtk::Widget) -> Result<(), String> + Send + 'static,
-) -> Result<(), String> {
-    let (reply, response) = tokio::sync::oneshot::channel();
-    webview
+pub(crate) fn install_widget_escape_handler(window: &tauri::WebviewWindow) -> Result<(), String> {
+    let app = window.app_handle().clone();
+    window
         .with_webview(move |platform| {
-            let _ = reply.send(update(platform.inner().upcast()));
-        })
-        .map_err(|error| format!("Could not access the Quick Chat native view: {error}"))?;
-    response
-        .await
-        .map_err(|_| "Quick Chat native view closed before layout completed.".to_string())?
-}
-
-#[cfg(target_os = "linux")]
-async fn prepare_widget_surface(webview: &Webview) -> Result<(), String> {
-    let app = webview.app_handle().clone();
-    with_gtk_widget(webview, move |primary| {
-        let parent = primary
-            .parent()
-            .ok_or_else(|| "Quick Chat native view has no layout container.".to_string())?;
-        if parent.is::<QuickChatContent>() {
-            return Ok(());
-        }
-        let vbox = parent
-            .downcast::<gtk::Box>()
-            .map_err(|_| "Quick Chat native layout container is unavailable.".to_string())?;
-        let window = primary
-            .toplevel()
-            .and_then(|widget| widget.downcast::<gtk::Window>().ok())
-            .ok_or_else(|| "Quick Chat native window is unavailable.".to_string())?;
-        let overlay = gtk::Overlay::new();
-        let fixed = gtk::Fixed::new();
-        let content: QuickChatContent = gtk::glib::Object::new();
-        // Reparenting clears GTK focus even when the WebView's DOM remains focused.
-        let focused = window
-            .focused_widget()
-            .filter(|focus| focus == &primary || focus.is_ancestor(&primary));
-        vbox.remove(&primary);
-        // The app owns preferred size; WebKit's natural size must not raise compact-window hints.
-        content.set_orientation(gtk::Orientation::Vertical);
-        content.pack_start(&primary, true, true, 0);
-        overlay.add(&content);
-        fixed.set_halign(gtk::Align::Fill);
-        fixed.set_valign(gtk::Align::Fill);
-        overlay.add_overlay(&fixed);
-        // Only the overlay's wrapper passes input through; WebKit's own GdkWindows retain input.
-        overlay.set_overlay_pass_through(&fixed, true);
-        vbox.pack_start(&overlay, true, true, 0);
-        content.show();
-        fixed.show();
-        overlay.show();
-        if let Some(focused) = focused {
-            focused.grab_focus();
-        }
-        let fixed = fixed.downgrade();
-        // Give WebKit's IME and widget handlers first refusal; an unhandled key is replayed by WebKit.
-        // Primary-view popovers keep their own Escape handling.
-        window.connect_key_press_event(move |window, event| {
-            if event.keyval() == gtk::gdk::keys::constants::Escape
-                && fixed.upgrade().is_some_and(|fixed| {
-                    window
-                        .focused_widget()
-                        .is_some_and(|focus| focus.is_ancestor(&fixed))
-                })
-            {
-                if !window.propagate_key_event(event) {
-                    crate::quickchat::request_hide(&app);
+            let primary: gtk::Widget = platform.inner().upcast();
+            let Some(container) = primary.parent() else {
+                return;
+            };
+            let Some(window) = primary
+                .toplevel()
+                .and_then(|widget| widget.downcast::<gtk::Window>().ok())
+            else {
+                return;
+            };
+            let primary = primary.downgrade();
+            let container = container.downgrade();
+            // Tauri 2.13's GTK container also ignores child preferred sizes, so
+            // the window can return to compact height. Only a child widget's unhandled
+            // Escape hides Quick Chat. The primary view handles its own popovers.
+            window.connect_key_press_event(move |window, event| {
+                if event.keyval() == gtk::gdk::keys::constants::Escape
+                    && primary.upgrade().zip(container.upgrade()).is_some_and(
+                        |(primary, container)| {
+                            window.focused_widget().is_some_and(|focus| {
+                                focus.is_ancestor(&container)
+                                    && focus != primary
+                                    && !focus.is_ancestor(&primary)
+                            })
+                        },
+                    )
+                {
+                    if !window.propagate_key_event(event) {
+                        crate::quickchat::request_hide(&app);
+                    }
+                    gtk::glib::Propagation::Stop
+                } else {
+                    gtk::glib::Propagation::Proceed
                 }
-                gtk::glib::Propagation::Stop
-            } else {
-                gtk::glib::Propagation::Proceed
-            }
-        });
-        Ok(())
-    })
-    .await
+            });
+        })
+        .map_err(|error| format!("Could not access the Quick Chat native view: {error}"))
 }
 
 async fn set_widget_bounds(
@@ -229,20 +148,12 @@ async fn set_widget_bounds(
     size: LogicalSize<f64>,
 ) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    return with_gtk_widget(webview, move |widget| {
-        crate::native_browser_platform::set_gtk_child_bounds(
-            &widget,
-            position,
-            size,
-            [
-                "Quick Chat widget has no layout container.",
-                "Quick Chat widget layout container is unavailable.",
-                "Quick Chat widget surface is unavailable.",
-                "Quick Chat widget layout is unavailable.",
-            ],
-        )
-    })
-    .await;
+    return webview
+        .set_bounds(tauri::Rect {
+            position: position.into(),
+            size: size.into(),
+        })
+        .map_err(|error| format!("Could not lay out the Quick Chat widget: {error}"));
     #[cfg(not(target_os = "linux"))]
     {
         webview
@@ -326,8 +237,6 @@ impl QuickChatWidgetState {
             })?;
         }
         Self::close_views(window.app_handle(), &mut state.views, true)?;
-        #[cfg(target_os = "linux")]
-        prepare_widget_surface(webview).await?;
         state.active_session = Some(RendererSession {
             id: session_id.to_string(),
             epoch: renderer_epoch,
@@ -912,21 +821,18 @@ mod tests {
         }
 
         async fn child_visible(app: &AppHandle, label: &str, hide: bool) -> bool {
-            let visible = Arc::new(AtomicBool::new(false));
-            let observed = visible.clone();
-            with_gtk_widget(
-                &app.get_webview(label).expect("native child"),
-                move |widget| {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            app.get_webview(label)
+                .expect("native child")
+                .with_webview(move |platform| {
+                    let widget = platform.inner();
                     if hide {
                         widget.hide();
                     }
-                    observed.store(widget.is_visible(), Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
-            visible.load(Ordering::SeqCst)
+                    let _ = reply.send(widget.is_visible());
+                })
+                .expect("inspect native child");
+            result.await.expect("native child visibility")
         }
 
         async fn exercise(app: AppHandle) {
@@ -1038,10 +944,8 @@ mod tests {
                         .unwrap();
                 } else {
                     if phase == "before-show" {
-                        // Poll the real sync once per native stage. UI barriers complete child
-                        // creation and GTK layout without polling the future into its show stage.
-                        assert!(futures_util::poll!(sync.as_mut()).is_pending());
-                        on_main_thread(&app, || Ok(())).await.unwrap();
+                        // Complete child creation and leave the future suspended before
+                        // it queues the authorized show on the UI thread.
                         assert!(futures_util::poll!(sync.as_mut()).is_pending());
                         on_main_thread(&app, || Ok(())).await.unwrap();
                         assert!(!child_visible(&app, &label, true).await);

@@ -46,6 +46,7 @@ export const SessionsListParamsSchema = closedObject({
   projectId: Type.Optional(NonEmptyString),
   workspaceDir: Type.Optional(NonEmptyString),
   group: Type.Optional(Type.String()),
+  environmentId: Type.Optional(NonEmptyString),
   pinned: Type.Optional(Type.Boolean()),
   boardFace: Type.Optional(stringLiteralUnion(["chat", "dashboard"])),
   hasBoard: Type.Optional(Type.Boolean()),
