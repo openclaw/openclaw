@@ -158,6 +158,27 @@ describe.each([
       expected: { mode: ["Question 1: Draft"], status: ["Question 2: Final"] },
     },
     {
+      name: "keeps values that look like labels",
+      questions: [
+        {
+          ...question("mode", "Mode"),
+          options: [
+            { label: "Draft mode", value: "Question 1: Draft" },
+            { label: "Plain draft", value: "Draft" },
+          ],
+        },
+        {
+          ...question("status", "Status"),
+          options: [
+            { label: "Final status", value: "Question 2: Final" },
+            { label: "Plain final", value: "Final" },
+          ],
+        },
+      ],
+      reply: "Question 1: Draft\nQuestion 2: Final",
+      expected: { mode: ["Question 1: Draft"], status: ["Question 2: Final"] },
+    },
+    {
       name: "keeps headers that look like labels",
       questions: [
         question("first", "Question 2", ["Yes", "No"]),

@@ -132,12 +132,16 @@ function buildAgentHarnessQuestionPresentation(params: {
   if (!question || question.multiSelect || question.isSecret || options.length === 0) {
     return undefined;
   }
+  const bulleted = options.some(({ label, description }) =>
+    [label, description ?? ""].some((text) => /[\r\n]|^\s*\d+[.)]\s/.test(text)),
+  );
+  const separator = bulleted ? ": " : " - ";
   const optionGuidance = [
-    ...(hasNumberedList(question) ? ["Options:"] : []),
+    ...(!bulleted && hasNumberedList(question) ? ["Options:"] : []),
     ...options.map(
       (option, optionIndex) =>
-        `${optionIndex + 1}. ${formatText(option.label)}${
-          option.description ? ` - ${formatText(option.description)}` : ""
+        `${bulleted ? "-" : `${optionIndex + 1}.`} ${formatText(option.label)}${
+          option.description ? `${separator}${formatText(option.description)}` : ""
         }`,
     ),
     "",
@@ -320,7 +324,9 @@ function readNumberedReply(
   readAnswer: (answer: string, question: AgentHarnessUserInputQuestion) => string[],
 ): string[][] | undefined {
   const names = questions.flatMap(({ id, header, question }) => [id, header, question]);
-  const labels = questions.flatMap(({ options }) => options?.map(({ label }) => label) ?? []);
+  const labels = questions.flatMap(
+    ({ options }) => options?.flatMap(({ label, value }) => [label, value ?? ""]) ?? [],
+  );
   if (
     questions.some(({ presentation, allowEmpty }) => presentation === "form" || allowEmpty) ||
     names.some((name) => /^\s*\d+\s*$/.test(name)) ||

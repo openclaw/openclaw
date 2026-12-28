@@ -131,6 +131,25 @@ it("restarts option numbers on a card", async () => {
   expect(numberedLines((await renderCard(payload))?.text)).toEqual(listThenOptions);
 });
 
+it("keeps bullets for multiline options", async () => {
+  const payload = buildAgentHarnessQuestionPromptPayload({
+    questionId,
+    questions: [
+      {
+        ...listQuestion,
+        question: "Where should this go?",
+        options: [
+          { label: "Staging", description: "Smoke test\n2. Review logs" },
+          { label: "Production" },
+        ],
+      },
+    ],
+  });
+  const text = (await renderCard(payload))?.text;
+  expect(text).toContain("- Staging: Smoke test\n2. Review logs\n- Production");
+  expect(numberedLines(text).join("\n")).not.toContain("Production");
+});
+
 it("resolves canonical option C when rendered option A repeats across blocks", async () => {
   const scheduler = createTestGatewayScheduler();
   const manager = new QuestionManager(scheduler);
