@@ -307,7 +307,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
         await sessionManager.reloadPersistedTranscriptAsync(input.abortSignal);
         if (
           input.historyGuard &&
-          sessionManager.getHistoryGuardPressure(resolveEmbeddedSessionContextLimits(attempt))
+          sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
             .historyDropped
         ) {
           await sessionManager.loadCompactionHistory(input.abortSignal);
