@@ -1,15 +1,19 @@
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
+import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import type { StreamFn } from "../runtime/index.js";
 import { AuthStorage } from "../sessions/auth-storage.core.js";
 import { ModelRegistry } from "../sessions/model-registry.core.js";
 import { SettingsManager } from "../sessions/settings-manager.js";
+import type { PromptPreparationResult, PromptPreparationTask } from "./provider-prompt-state.js";
 
 const sent: unknown[] = [];
 const transport: StreamFn = async (model, _context, options) => {
@@ -127,4 +131,58 @@ it("sends compaction requests unchanged without a plugin", async () => {
   const streamFn = await prepare();
   await streamFn(model, { messages: [] }, {});
   expect(sent).toEqual([{ input: "API_TOKEN=fixture-value", shaped: true }]);
+});
+
+it("keeps cold compaction within its own timeout during worker saturation", async () => {
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      {
+        hookName: "before_model_request",
+        handler: async (raw) => {
+          const event = raw as { payload: { input: string } };
+          return { payload: { ...event.payload, input: "API_TOKEN=[REDACTED]" } };
+        },
+      },
+    ]),
+  );
+  const streamFn = await prepare();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const capacity = createDeferred();
+  const pool = resolveGlobalSingleton<
+    WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
+  >(Symbol.for("openclaw.providerPromptHashPool"), () => {
+    throw new Error("Expected provider prompt hash pool");
+  });
+  const worker = vi.spyOn(pool, "run").mockRejectedValue(
+    new WorkerTaskError("worker task capacity reached", "overloaded", {
+      capacityAvailable: capacity.promise,
+    }),
+  );
+  const controller = new AbortController();
+  const watchdog = setTimeout(() => controller.abort(new Error("compaction timed out")), 1_000);
+  try {
+    const startedAt = performance.now();
+    let done = false;
+    const pending = Promise.resolve(
+      streamFn(model, { messages: [] }, { signal: controller.signal }),
+    ).then(() => {
+      done = true;
+    });
+    const settled = Promise.allSettled([pending]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(done).toBe(true);
+    expect(performance.now() - startedAt).toBe(0);
+    expect(controller.signal.aborted).toBe(false);
+    expect(worker).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([{ input: "API_TOKEN=[REDACTED]", shaped: true }]);
+    clearTimeout(watchdog);
+    await settled;
+  } finally {
+    clearTimeout(watchdog);
+    await vi.advanceTimersByTimeAsync(2_000);
+    capacity.resolve();
+    worker.mockRestore();
+    vi.useRealTimers();
+  }
 });

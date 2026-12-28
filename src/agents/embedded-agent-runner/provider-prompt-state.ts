@@ -90,6 +90,13 @@ const thinkingAttempt = Symbol.for("openclaw.thinkingAttempt");
 // the entire remaining response window on an optional worker admission wait;
 // leave enough time for inline preparation and a fast provider dispatch.
 const PROVIDER_DISPATCH_RESERVE_MS = 250;
+const PROMPT_RESPONSE_HEADROOM_MS = 2_000;
+
+function optionalCapacityWaitMs(remainingBudgetMs: number): number {
+  return remainingBudgetMs >= SESSION_READ_CAPACITY_WAIT_MS + PROMPT_RESPONSE_HEADROOM_MS
+    ? SESSION_READ_CAPACITY_WAIT_MS
+    : 0;
+}
 
 export type ProviderPromptState = {
   [thinkingAttempt]?: {
@@ -355,6 +362,9 @@ async function recordProviderPrompt(params: {
   const inputBytes = providerPromptWorkerBytes(params.payload);
   const task = { payload: params.payload, encode: params.encode === true };
   const preparationBudgetMs = () => {
+    if (params.firstEventTimeoutMs === undefined && params.getTurnDeadlineAtMs === undefined) {
+      return 0;
+    }
     const firstEventBudget =
       params.firstEventTimeoutMs === undefined
         ? Number.POSITIVE_INFINITY
@@ -367,10 +377,7 @@ async function recordProviderPrompt(params: {
         : (params.getTurnDeadlineAtMs() ?? Number.POSITIVE_INFINITY) -
           Date.now() -
           PROVIDER_DISPATCH_RESERVE_MS;
-    const remainingBudget = Math.min(firstEventBudget, turnBudget);
-    // Optional backpressure is only safe when the caller can absorb the whole
-    // wait window; otherwise keep ordinary admission and fail inline at once.
-    return remainingBudget >= SESSION_READ_CAPACITY_WAIT_MS ? SESSION_READ_CAPACITY_WAIT_MS : 0;
+    return optionalCapacityWaitMs(Math.min(firstEventBudget, turnBudget));
   };
   let payload;
   if (inputBytes === undefined) {
@@ -783,11 +790,7 @@ export async function preparePromptCacheHistory(
     turnDeadlineAtMs === undefined
       ? Number.POSITIVE_INFINITY
       : turnDeadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS;
-  // Do not spend a short turn on optional backpressure; ordinary admission
-  // still runs and a capacity refusal falls back inline immediately.
-  const capacityWaitDeadline =
-    performance.now() +
-    (remainingTurnBudget >= SESSION_READ_CAPACITY_WAIT_MS ? SESSION_READ_CAPACITY_WAIT_MS : 0);
+  const capacityWaitDeadline = performance.now() + optionalCapacityWaitMs(remainingTurnBudget);
   // Preserve the sealed-history contract from #173913: ordinary admission
   // still prepares off-thread, cancellation aborts without local fallback,
   // and non-capacity worker failures warn and keep requests available. Only

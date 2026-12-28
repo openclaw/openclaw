@@ -697,6 +697,76 @@ describe("gateway prompt worker capacity behavior", () => {
         }
       }, 90_000);
 
+      it("H: sealed history with a three-second turn deadline preserves response headroom under saturation", async () => {
+        const sessionKey = `agent:main:capacity-h-${randomUUID()}`;
+        await sendChatAndWait(
+          fixture.client,
+          sessionKey,
+          "Seed sealed history for the three-second turn deadline.",
+          30_000,
+        );
+        resetCounters();
+        await patchAgentTimeoutSeconds(3);
+        beginScenario("H", { timeoutSeconds: 3, providerReplyDelayMs: 1_200 });
+        providerResponseDelayMs = 1_200;
+        try {
+          const blocker = await startBudgetBlocker();
+          try {
+            const startedAt = performance.now();
+            const pending = sendChatAndWait(
+              fixture.client,
+              sessionKey,
+              "Follow up with sealed history within three seconds.",
+              30_000,
+            );
+            await waitForWorkerTask((event) => event.outcome === "failed");
+            const refusedAt = performance.now();
+            traceEvent("history_refused_short_turn", {
+              elapsedMs: roundedMs(refusedAt - startedAt),
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
+            await pending;
+            const elapsed = performance.now() - startedAt;
+            traceEvent("chat_settled", {
+              elapsedMs: roundedMs(elapsed),
+              providerRequests: counters.providerRequests,
+              inlineHistory: counters.inlineHistory,
+              inlineProvider: counters.inlineProvider,
+              workerFailed: counters.workerFailed,
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
+            expect(counters.providerRequests).toBe(1);
+            expect(counters.inlineHistory).toBeGreaterThanOrEqual(1);
+            expect(counters.inlineProvider).toBe(1);
+            expect(performance.now() - refusedAt).toBeLessThan(2_000);
+            const historySubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "history",
+            );
+            expect(historySubmissions).toHaveLength(1);
+            expect(historySubmissions[0]!.timeoutMs).toBeUndefined();
+            const providerSubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "provider",
+            );
+            expect(providerSubmissions).toHaveLength(1);
+            expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
+          } finally {
+            providerResponseDelayMs = 0;
+            blocker.release();
+          }
+        } finally {
+          providerResponseDelayMs = 0;
+          await patchAgentTimeoutSeconds(30);
+        }
+      }, 90_000);
+
       it("E: turn cancellation propagates without leaked tasks or late provider dispatch", async () => {
         resetCounters();
         beginScenario("E");
@@ -811,15 +881,20 @@ describe("gateway prompt worker capacity behavior", () => {
             "Reply when admitted worker execution is blocked.",
             30_000,
           );
-          await vi.waitFor(() => {
-            const providerSubmission = promptSubmissions.find((entry) => entry.kind === "provider");
-            expect(providerSubmission).toBeDefined();
-            expect(providerSubmission?.timeoutMs).toBeUndefined();
-            const admission = promptPoolAdmission();
-            expect(admission.tasks).toBeGreaterThanOrEqual(1);
-            expect(admission.inputBytes).toBeGreaterThan(0);
-            expect(capacity.getSnapshot().active).toBe(holders.limit);
-          });
+          await vi.waitFor(
+            () => {
+              const providerSubmission = promptSubmissions.find(
+                (entry) => entry.kind === "provider",
+              );
+              expect(providerSubmission).toBeDefined();
+              expect(providerSubmission?.timeoutMs).toBeUndefined();
+              const admission = promptPoolAdmission();
+              expect(admission.tasks).toBeGreaterThanOrEqual(1);
+              expect(admission.inputBytes).toBeGreaterThan(0);
+              expect(capacity.getSnapshot().active).toBe(holders.limit);
+            },
+            { timeout: 5_000 },
+          );
           traceEvent("provider_admitted_while_compute_held", {
             ...promptPoolAdmission(),
             active: capacity.getSnapshot().active,
