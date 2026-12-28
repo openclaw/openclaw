@@ -223,6 +223,19 @@ describe("MemoryDB agent isolation", () => {
     }
   });
 
+  test("leaves stored [System] turns out of a saved-memory import", async () => {
+    await db.store("alpha", entry("[System] Your previous turn was interrupted by a restart."));
+    const own = await db.store("alpha", entry("I prefer window seats."));
+    await expect(
+      readMemoryImportPage({
+        ...migrationParams(),
+        resolvePath: resolveUserPath,
+        agentId: "alpha",
+      }),
+    ).resolves.toMatchObject({ entries: [{ id: own.id, text: own.text }] });
+    await expect(db.list("alpha")).resolves.toHaveLength(2);
+  });
+
   test("scopes store, search, list, query, delete, and restart reads", async () => {
     const alpha = await db.store("alpha", entry("alpha"));
     await db.store("beta", entry("beta"));

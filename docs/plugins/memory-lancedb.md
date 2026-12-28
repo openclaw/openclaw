@@ -208,9 +208,12 @@ queries, and `openclaw ltm search`. Automatic recall and `memory_recall` each ha
 Auto-capture considers messages with built-in English, Czech, Chinese, Japanese,
 and Korean memory phrases (`remember`, `prefer`, `记住`, `覚えて`, `기억해`, and
 similar) plus your `customTriggers`. It saves at most 3 memories per turn, and
-skips text that looks like transport metadata or prompt injection. It requires
-`memory_store` to be allowed for that turn. A message is not captured twice while
-it stays in the conversation.
+skips text that looks like transport metadata or prompt injection. It also skips
+messages that start with `[System]`, which OpenClaw adds to turns it writes itself.
+Memories already stored with that prefix are left out of recall and Knowledge
+imports, but still show in `openclaw ltm list`. Capture requires `memory_store` to
+be allowed for that turn. A message is not captured twice while it stays in the
+conversation.
 
 Every memory belongs to one agent, and other agents cannot read or delete it. An
 agent with memory search disabled (`memory.search.enabled: false`) gets no memory

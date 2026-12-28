@@ -174,17 +174,12 @@ export function looksLikePromptInjection(text: string): boolean {
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-// Core's formatSystemTurnPrompt prefixes every turn OpenClaw writes itself (stranded-reply retry,
-// restart recovery, transcript follow-ups) with this marker and sends it as a user-role message.
-// A plugin cannot import that helper, so the marker is matched here.
 const SYSTEM_TURN_PROMPT_PREFIX = "[System]";
 
-/** True for an OpenClaw-generated system turn, which is not something the user said. */
 function isSystemTurnPromptText(text: string): boolean {
   return stripLeadingTimestampPrefix(text.trimStart()).startsWith(SYSTEM_TURN_PROMPT_PREFIX);
 }
 
-// System turns stored before capture rejected them stay out of recall and duplicate matching.
 export function isRecallableMemoryText(text: string): boolean {
   return text.trim().length > 0 && !looksLikeEnvelopeSludge(text) && !isSystemTurnPromptText(text);
 }
@@ -253,9 +248,7 @@ function matchesCustomTrigger(text: string, customTriggers?: string[]): boolean 
   return customTriggers.some((trigger) => lower.includes(trigger.toLocaleLowerCase()));
 }
 
-/** The user's own text to run capture rules on, or undefined for an OpenClaw system turn. */
 export function userTextForCapture(text: string): string | undefined {
-  // Check the raw turn: sanitizing can drop the marker line along with a quoted context block.
   if (isSystemTurnPromptText(text)) {
     return undefined;
   }
