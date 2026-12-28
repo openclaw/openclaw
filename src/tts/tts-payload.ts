@@ -205,7 +205,7 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
 
-  if (speechAvailable && textForAudio.length > maxLength) {
+  if (textForAudio.length > maxLength && (speechAvailable || !summarize)) {
     if (!summarize) {
       logVerbose(
         `TTS: truncating long text (${textForAudio.length} > ${maxLength}), summarization disabled.`,

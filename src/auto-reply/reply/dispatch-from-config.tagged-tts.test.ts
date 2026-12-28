@@ -1,5 +1,6 @@
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
+import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -139,6 +140,7 @@ const spokenOnlyCases: {
   metadata?: Parameters<typeof setReplyPayloadMetadata>[1];
   directives?: NonNullable<Parameters<typeof setReplyPayloadMetadata>[1]["tts"]>["directives"];
   inboundAudio?: boolean;
+  prefs?: { maxLength: number; summarize: boolean };
   spoken: boolean;
 }[] = [
   { name: "tagged", spoken: true },
@@ -157,11 +159,26 @@ const spokenOnlyCases: {
   { name: "media", payload: { mediaUrl: audioPath }, spoken: false },
   { name: "punctuation", text: "…", spoken: false },
   { name: "blank", text: " ", spoken: false },
+  {
+    name: "words within the limit",
+    text: "Sleep well. ".repeat(20).trim(),
+    prefs: { maxLength: 100, summarize: false },
+    spoken: true,
+  },
+  {
+    name: "words only past the limit",
+    text: `${"…".repeat(100)}\n${speech}`,
+    prefs: { maxLength: 100, summarize: false },
+    spoken: false,
+  },
 ];
 
 it.each(spokenOnlyCases)(
   "uses one speech decision with and without a speech runtime ($name)",
-  async ({ tts, text = speech, payload, metadata, directives, inboundAudio, spoken }) => {
+  async ({ tts, text = speech, payload, metadata, directives, inboundAudio, prefs, spoken }) => {
+    if (prefs) {
+      fs.writeFileSync(process.env.OPENCLAW_TTS_PREFS!, JSON.stringify({ tts: prefs }));
+    }
     const apply = (cfg: Record<string, unknown>, kind: "block" | "final" = "block") =>
       maybeApplyTtsToPayloadCore(
         {
