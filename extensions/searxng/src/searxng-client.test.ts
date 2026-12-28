@@ -122,27 +122,29 @@ it("retries an empty category search with general results", async () => {
   expect(result).toMatchObject({ count: 1, results: [{ url: "https://example.com/rain" }] });
 });
 
-it.each([false, true])(
-  "preserves a category timeout unless general returns hits (hits: %s)",
-  async (hasHits) => {
-    const fetch = mockFetch(
-      Response.json({ results: [], unresponsive_engines: [["news-engine", "timeout"]] }),
-      hasHits ? [row("report")] : [],
-    );
-    const result = search({ categories: "news" });
-    if (hasHits) {
-      await expect(result).resolves.toMatchObject({
-        results: [{ url: "https://example.com/report" }],
-      });
-    } else {
-      await expect(result).rejects.toMatchObject({
-        name: "TimeoutError",
-        message: expect.stringContaining("news-engine (timeout)"),
-      });
-    }
-    expectRequests(fetch, `${requestUrl}&categories=news`, `${requestUrl}&categories=general`);
-  },
-);
+it.each([
+  { reason: "timeout", hasHits: false },
+  { reason: "délai dépassé", hasHits: false },
+  { reason: "délai dépassé", hasHits: true },
+  { reason: "timeout", hasHits: true },
+])("preserves a category timeout unless general returns hits %j", async ({ reason, hasHits }) => {
+  const fetch = mockFetch(
+    Response.json({ results: [], unresponsive_engines: [["news-engine", reason]] }),
+    hasHits ? [row("report")] : [],
+  );
+  const result = search({ categories: "news" });
+  if (hasHits) {
+    await expect(result).resolves.toMatchObject({
+      results: [{ url: "https://example.com/report" }],
+    });
+  } else {
+    await expect(result).rejects.toMatchObject({
+      name: "TimeoutError",
+      message: expect.stringContaining(`news-engine (${reason})`),
+    });
+  }
+  expectRequests(fetch, `${requestUrl}&categories=news`, `${requestUrl}&categories=general`);
+});
 
 it("preserves the upstream HTTP error status", async () => {
   mockFetch(new Response("upstream rejected search", { status: 429 }));
@@ -168,6 +170,10 @@ it("rejects invalid, incomplete, and failed-engine responses", async () => {
 
 it.each([
   ["timeout", "TimeoutError"],
+  ["délai dépassé", "TimeoutError"],
+  ["Zeitüberschreitung", "TimeoutError"],
+  ["超时", "TimeoutError"],
+  ["accès refusé", "Error"],
   ["access denied", "Error"],
 ])("preserves the failed engine reason %s", async (reason, name) => {
   mockFetch(Response.json({ results: [], unresponsive_engines: [["engine", reason]] }));
