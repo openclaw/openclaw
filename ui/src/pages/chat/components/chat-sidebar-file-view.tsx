@@ -16,6 +16,7 @@ import { getSafeLocalStorage } from "../../../local-storage.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
 import "../../../styles/session-panel-rail.css";
 
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { measureFileScroll } from "./chat-file-scroll.ts";
 import { HtmlPreview, HtmlPreviewSourceFallback } from "./chat-html-preview-view.tsx";
@@ -295,6 +296,19 @@ export function SidebarFile(props: {
                 <FileCopyButton controls={props.controls} />
               </div>
             </Show>
+            <Show
+              when={props.controls?.readingMode === "preview" && props.controls.filePreviewRenderer}
+            >
+              {(renderer) => (
+                <FilePluginPreview
+                  renderer={renderer()}
+                  name={props.content.name}
+                  source={props.content}
+                  active={props.controls?.active}
+                  onFailure={() => props.controls?.onReadingModeChange?.("highlighted")}
+                />
+              )}
+            </Show>
             <Show when={props.controls?.markdown && props.controls.readingMode === "preview"}>
               <FileMarkdown controls={props.controls!} onSelect={selectMarkdown} />
             </Show>
@@ -329,7 +343,7 @@ export function SidebarFile(props: {
                 active={controls().active !== false}
                 mode={
                   controls().htmlPreview ??
-                  (controls().markdown
+                  (controls().markdown || controls().filePreviewRenderer
                     ? {
                         source: mobileSource(),
                         onToggle: () =>

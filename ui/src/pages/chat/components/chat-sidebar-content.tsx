@@ -39,6 +39,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import type { AttachmentDownload } from "./chat-attachment-download.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
+import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { FileSessionMenu } from "./chat-file-session-menu.tsx";
 import { openInlineChatImage } from "./chat-image-lightbox.ts";
@@ -574,33 +575,40 @@ export function SidebarPanel(props: SidebarPanelProps) {
                         </Show>
                       </div>
                     </Show>
-                    <Show
-                      when={content().content.trim()}
-                      fallback={
-                        <div class="sidebar-markdown-empty">
-                          {t("chat.detailPanel.noPreviewableMarkdown")}
-                        </div>
-                      }
+                    <FilePluginPreview
+                      renderer={props.fileView?.filePreviewRenderer}
+                      name={title()}
+                      source={content().file}
+                      active={props.fileView?.active}
                     >
-                      {(_visible) => {
-                        const markdown = createMarkdownRef(() => ({
-                          incremental: true,
-                          content: toSanitizedMarkdownHtml(content().content, {
-                            codeBlockInteraction: "interactive",
-                            fileLinks: true,
-                            interactiveImages: props.onOpenImage !== undefined,
-                            sessionLinks: true,
-                          }),
-                        }));
-                        return (
-                          <article
-                            ref={markdown}
-                            class="sidebar-markdown-reader sidebar-markdown"
-                            dir={detectTextDirection(content().content)}
-                          />
-                        );
-                      }}
-                    </Show>
+                      <Show
+                        when={content().content.trim()}
+                        fallback={
+                          <div class="sidebar-markdown-empty">
+                            {t("chat.detailPanel.noPreviewableMarkdown")}
+                          </div>
+                        }
+                      >
+                        {(_visible) => {
+                          const markdown = createMarkdownRef(() => ({
+                            incremental: true,
+                            content: toSanitizedMarkdownHtml(content().content, {
+                              codeBlockInteraction: "interactive",
+                              fileLinks: true,
+                              interactiveImages: props.onOpenImage !== undefined,
+                              sessionLinks: true,
+                            }),
+                          }));
+                          return (
+                            <article
+                              ref={markdown}
+                              class="sidebar-markdown-reader sidebar-markdown"
+                              dir={detectTextDirection(content().content)}
+                            />
+                          );
+                        }}
+                      </Show>
+                    </FilePluginPreview>
                     <Show when={props.filePresentation === "mobile" && content().fileDownload}>
                       {(file) => (
                         <div class="sidebar-file-mobile__fallback-download">
