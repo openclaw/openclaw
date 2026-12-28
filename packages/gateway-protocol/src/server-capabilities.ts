@@ -4,7 +4,7 @@ export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
 export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
-export const SESSION_MESSAGE_ORDER = "session-message-order-v1";
+const SESSION_MESSAGE_ORDER = "session-message-order-v1";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
@@ -15,6 +15,7 @@ export const GATEWAY_SERVER_CAPS = {
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
   COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
+  CONTROL_UI_DASHBOARD_PANELS: "control-ui-dashboard-panels",
   GATEWAY_HTTP_AUTHORIZATION,
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",
   IOS_AGENT_FINISHED: "ios-agent-finished-v1",

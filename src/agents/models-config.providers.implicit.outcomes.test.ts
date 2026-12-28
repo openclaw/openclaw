@@ -273,9 +273,12 @@ it("refreshes the canonical hook for a manifest-only alias offline", async () =>
       { refresh: true, providerIds: ["alias"] },
     );
     expect(run).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(value.pluginCatalogs[0]!.contents).providers.canonical.models).toMatchObject([
-      { id: "listed" },
-    ]);
+    const planned = value.plannedCatalogs?.pluginCatalogs.find(
+      (entry) => entry.pluginId === pluginId,
+    );
+    expect(planned?.catalog).toMatchObject({
+      providers: { canonical: { models: [{ id: "listed" }] } },
+    });
     expect(sibling).not.toHaveBeenCalled();
   });
 });

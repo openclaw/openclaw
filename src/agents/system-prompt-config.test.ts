@@ -431,7 +431,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     modelIds?: string[];
     agentId?: string;
     provider?: string;
-    metadata?: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+    metadata?: Parameters<typeof createPluginMetadataSnapshotFixture>[0];
     alias: string;
     model?: string;
     excluded?: string[];
@@ -442,7 +442,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       return {
         name: `authored ${kind} alias`,
         provider,
-        metadata: createPluginMetadataSnapshotFixture({
+        metadata: {
           plugins: [
             {
               id: "fixture",
@@ -456,7 +456,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
                 : { modelCatalog: { aliases: { "legacy-fixture": { provider: "fixture" } } } }),
             },
           ],
-        }),
+        },
         config: modelConfig(
           { [authoredRef]: "Friendly" },
           { model: `${provider}/current`, modelPolicy: { allow: ["Friendly"] } },
@@ -531,7 +531,13 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       model = "current",
       excluded = [],
     }) => {
-      const owner = preparedOwner(config, modelIds, agentId, metadata, provider);
+      const owner = preparedOwner(
+        config,
+        modelIds,
+        agentId,
+        createPluginMetadataSnapshotFixture(metadata),
+        provider,
+      );
       const prompt = await buildPrompt({
         config,
         agentId,

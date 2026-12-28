@@ -10,7 +10,7 @@ export const SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY = "Read sanitized session his
 export const SESSIONS_SEARCH_TOOL_DISPLAY_SUMMARY = "Search past chats.";
 export const SESSIONS_SEND_TOOL_DISPLAY_SUMMARY = "Run same-Gateway session/agent.";
 export const SESSIONS_SEND_RESULT_GUIDANCE =
-  'Accepted results report target admission as `targetDisposition: "queued"` or `"steered"`; `delivery.status` is only later reply delivery state, and neither proves target completion.';
+  'Report a queued turn only on `status: "accepted"` with `targetDisposition: "queued"`. A runId alone can accompany an error. `"steered"` joins a run. `delivery.status` tracks reply delivery, not completion.';
 export const SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY =
   "Spawn hidden subagent (ephemeral) or visible work session (durable).";
 export const SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY = "Spawn subagent session.";
@@ -105,7 +105,10 @@ export function describeSessionsSendTool(options?: { allowThreadTargets?: boolea
     "A session identifies model context, not an external address. A send does not wait for a reply unless you set timeoutSeconds above 0. A peer session's reply comes back only inline, within that wait; otherwise nothing is sent back, so read it later with sessions_history. Your own child's result and a self-send's result still arrive once. Continue with another sessions_send; post to channels with message.",
     SESSIONS_SEND_RESULT_GUIDANCE,
     "Omit mode to automatically continue your paused native child task; returns runId/taskRunId with task-owned completion instead of an inline wait. A timeoutSeconds:0 send to a busy session joins its active run at the next step, under that run's own permissions, without a separate completion notice; use mode:followup when the work needs its own separate turn. A waiting peer send (timeoutSeconds above 0) starts a separate turn. As a supervised child, a send to the parent that receives your final result starts no parent turn and gets no reply: it joins the parent's active run or is recorded in its history for the parent's next turn. A send to your own busy child steers its active run instead of queueing a turn for after it ends. An idle recipient or a default self-send starts a new turn; timeoutSeconds bounds waiting for the separately admitted turn’s reply. mode:notify queues ephemeral context for the next turn without waking or starting work (bounded process memory, not a durable inbox). mode:steer joins an active run that accepts the input; otherwise it starts a new turn as a zero-wait followup, and targetDisposition reports which happened. mode:followup always starts a separate turn and preserves its independent reply; it does not resume a paused task. mode:resume requires a paused native child task and rejects positive timeoutSeconds.",
-    `${options?.allowThreadTargets ? "" : "Thread chats rejected: target parent channel. "}Missing configured-agent main created. status "no_reply" is terminal, so do not wait for another reply.`,
+    ...(options?.allowThreadTargets
+      ? []
+      : ["Thread chats rejected. Continue in the original thread."]),
+    'Missing configured-agent main created. status "no_reply" is terminal, so do not wait for another reply.',
     "A timeoutSeconds:0 send that starts a new turn for your existing native child gives this turn a completion to await with sessions_yield, even while queued.",
   ].join(" ");
 }

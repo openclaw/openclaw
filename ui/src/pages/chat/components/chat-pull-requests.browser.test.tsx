@@ -460,6 +460,79 @@ it.each([
   },
 );
 
+it("continues keyboard focus into revealed pull requests and keeps the active pull request in the preview", async () => {
+  await page.viewport(900, 900);
+  document.body.append(container);
+  const pullRequest = (number: number, state: "open" | "merged" = "open") => ({
+    number,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: `fix/${number}`,
+    title: `Change ${number}`,
+    url: `https://github.com/openclaw/openclaw/pull/${number}`,
+    state,
+  });
+  const open = [1, 2, 3, 4, 5, 6, 7].map((number) => pullRequest(number));
+  let update!: (value: typeof open) => void;
+  mounted = mountSolid(
+    () => {
+      const [pullRequests, setPullRequests] = createSignal(open);
+      update = setPullRequests;
+      return (
+        <ChatPullRequests
+          compact
+          previewLimit={5}
+          pullRequests={pullRequests()}
+          status="ready"
+          onDismiss={() => {}}
+        />
+      );
+    },
+    { container },
+  );
+  const links = () => [...container.querySelectorAll<HTMLAnchorElement>(".chat-pr__link")];
+  const more = () => container.querySelector<HTMLButtonElement>(".chat-details__more")!;
+  await waitForSolid(() => expect(links()).toHaveLength(5));
+  more().focus();
+  await userEvent.keyboard("{Enter}");
+  await waitForSolid(() => expect(document.activeElement).toBe(links()[5]));
+  expect(links()).toHaveLength(7);
+  await page.elementLocator(more()).click();
+  expect(links()).toHaveLength(5);
+
+  const urls = (...numbers: number[]) => numbers.map((number) => pullRequest(number).url);
+  const shown = () => links().map((link) => link.href);
+  const merged = open.map((entry) => (entry.number === 5 ? pullRequest(5, "merged") : entry));
+  const fifth = links()[4]!;
+  fifth.focus();
+  flush();
+  update(merged.slice(0, 6));
+  flush();
+  expect(shown()).toEqual(urls(1, 2, 3, 4, 5));
+  expect(document.activeElement).toBe(fifth);
+  expect(more().textContent).toBe("Show 1 more");
+  await userEvent.keyboard("{Tab}");
+  const trigger = fifth.closest(".chat-pr")!.querySelector(".chat-pr__actions-trigger");
+  expect(document.activeElement).toBe(trigger);
+  await userEvent.keyboard("{Enter}");
+  const copy = page.getByRole("menuitem", { name: "Copy PR link" });
+  await expect.element(copy).toBeVisible();
+  (document.activeElement as HTMLElement).blur();
+  flush();
+  update(merged);
+  flush();
+  await expect.element(copy).toBeVisible();
+  expect(shown()).toEqual(urls(1, 2, 3, 4, 5));
+  expect(more().textContent).toBe("Show 2 more");
+  (copy.element() as HTMLElement).focus();
+  await userEvent.keyboard("{Escape}");
+  await waitForSolid(() => expect(document.activeElement).toBe(trigger));
+  expect(shown()).toEqual(urls(1, 2, 3, 4, 5));
+  await userEvent.keyboard("{Tab}");
+  await waitForSolid(() => expect(shown()).toEqual(urls(1, 2, 3, 4, 6)));
+  expect(document.activeElement).toBe(more());
+});
+
 it("keeps verified task PR facts visible without checkout CI actions and removes orphan separators when metadata is absent", async () => {
   await page.viewport(900, 700);
   document.body.append(container);

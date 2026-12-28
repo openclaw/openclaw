@@ -73,10 +73,9 @@ graphql_push_to_fork() {
   fi
 
   local additions="[]"
-  local deletions="[]"
 
   local added_files
-  added_files=$(pr_git diff --no-renames --name-only --diff-filter=AM "$expected_oid" HEAD)
+  added_files=$(pr_git diff --no-renames --name-only --diff-filter=AM "$expected_oid" HEAD) || return 1
   if [ -n "$added_files" ]; then
     additions="["
     local first=true
@@ -106,17 +105,7 @@ graphql_push_to_fork() {
   fi
 
   local deleted_files
-  deleted_files=$(pr_git diff --no-renames --name-only --diff-filter=D "$expected_oid" HEAD)
-  if [ -n "$deleted_files" ]; then
-    deletions="["
-    local first=true
-    while IFS= read -r fpath; do
-      [ -n "$fpath" ] || continue
-      if [ "$first" = true ]; then first=false; else deletions+=","; fi
-      deletions+=$(jq -nc --arg path "$fpath" '{path: $path}') || return 1
-    done <<< "$deleted_files"
-    deletions+="]"
-  fi
+  deleted_files=$(pr_git diff --no-renames --name-only --diff-filter=D "$expected_oid" HEAD) || return 1
 
   local commit_headline
   commit_headline=$(pr_git log -1 --format=%s HEAD)
@@ -133,41 +122,34 @@ mutation($input: CreateCommitOnBranchInput!) {
 GRAPHQL
 )
 
-  local additions_file deletions_file
-  additions_file=$(mktemp)
-  deletions_file=$(mktemp)
-  printf '%s\n' "$additions" >"$additions_file"
-  printf '%s\n' "$deletions" >"$deletions_file"
+  local additions_file
+  additions_file=$(mktemp) || return 1
+  printf '%s\n' "$additions" >"$additions_file" || { rm -f "$additions_file"; return 1; }
 
-  local variables
-  variables=$(jq -n \
+  local payload_file
+  payload_file=$(mktemp) || { rm -f "$additions_file"; return 1; }
+  if ! jq -Rn \
+    --arg query "$query" \
     --arg nwo "$repo_nwo" \
     --arg branch "$branch" \
     --arg oid "$expected_oid" \
     --arg headline "$commit_headline" \
     --arg body "$commit_body" \
     --slurpfile additions "$additions_file" \
-    --slurpfile deletions "$deletions_file" \
-    '{input: {
+    '{query: $query, variables: {input: {
       branch: { repositoryNameWithOwner: $nwo, branchName: $branch },
       message: { headline: $headline, body: $body },
-      fileChanges: { additions: $additions[0], deletions: $deletions[0] },
+      fileChanges: {
+        additions: $additions[0],
+        deletions: [inputs | select(length > 0) | {path: .}]
+      },
       expectedHeadOid: $oid
-    }}')
-  rm -f "$additions_file" "$deletions_file"
+    }}}' <<< "$deleted_files" > "$payload_file"; then
+    rm -f "$additions_file" "$payload_file"
+    return 1
+  fi
+  rm -f "$additions_file"
 
-  local variables_file
-  variables_file=$(mktemp)
-  printf '%s\n' "$variables" >"$variables_file"
-
-  local payload
-  payload=$(jq -n --arg query "$query" --slurpfile variables "$variables_file" \
-    '{query: $query, variables: $variables[0]}')
-  rm -f "$variables_file"
-
-  local payload_file
-  payload_file=$(mktemp) || return 1
-  printf '%s\n' "$payload" > "$payload_file"
   if ! revalidate_pr_publication "$pr" "$observation" "$branch" "$expected_oid" "$prepared_head"; then
     rm -f "$payload_file"
     return 1

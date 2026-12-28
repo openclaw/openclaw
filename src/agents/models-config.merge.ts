@@ -634,10 +634,14 @@ export function preserveSavedOutputLimits(
   return Object.fromEntries(
     Object.entries(providers).map(([id, provider]): [string, ProviderConfig] => {
       const saved = savedProviders[id];
-      if (!saved?.models?.length) {
+      if (!Array.isArray(saved?.models) || saved.models.length === 0) {
         return [id, provider];
       }
-      const savedModels = new Map(saved.models.map((model) => [model.id, model]));
+      const savedModels = new Map(
+        saved.models
+          .filter((model) => typeof model?.id === "string")
+          .map((model) => [model.id, model]),
+      );
       let changed = false;
       const models = provider.models.map((model) => {
         const previous = savedModels.get(model.id);

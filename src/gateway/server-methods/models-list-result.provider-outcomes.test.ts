@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
 import {
   clearRuntimeAuthProfileStoreSnapshotCore,
@@ -42,7 +42,10 @@ import {
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture();
+let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+beforeEach(() => {
+  metadataSnapshot = createPluginMetadataSnapshotFixture();
+});
 const modelConfig: OpenClawConfig = {
   agents: {
     defaults: {
