@@ -12,10 +12,15 @@ export type AgentExecState =
   | { disposition: "temporary" | "durable" | "retained"; directory: string }
   | { disposition: "removed" };
 export type AgentExecSupervisor = {
+  cleanupDeadline?: (deadline: number) => void;
   state: (state: AgentExecState) => Promise<void>;
   terminal: (code: number, drained: boolean) => Promise<void>;
 };
 const agentExecOwner = new AsyncLocalStorage<AgentExecSupervisor>();
+
+export function reportAgentExecCleanupDeadline(deadline: number): void {
+  agentExecOwner.getStore()?.cleanupDeadline?.(deadline);
+}
 
 export function reportAgentExecState(state: AgentExecState): Promise<void> | undefined {
   return agentExecOwner.getStore()?.state(state);
@@ -108,12 +113,12 @@ export async function runCliWithExitFinalization(params: {
     throw finalizationFailure.error;
   }
   if (params.supervisor && runtime === defaultRuntime) {
-    const drained = await new Promise<boolean>((resolve) =>
+    const drained = await new Promise<boolean>((resolve) => {
       drainProcessOutput(
         () => resolve(true),
         () => resolve(false),
-      ),
-    );
+      );
+    });
     await params.supervisor.terminal(resolveProcessExitCode(), drained);
   }
 }

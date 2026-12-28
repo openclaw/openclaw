@@ -299,13 +299,17 @@ it.each([false, true])(
 );
 
 it(
-  "reports an unreadable candidate root instead of declaring cleanup empty",
+  "reports an unreadable capture root and still retires an independently owned npm install",
   withFixture(async ({ state, log }) => {
     const root = resolvePluginSourceCapturesDirectory(state.stateDir);
     fs.mkdirSync(path.dirname(root), { recursive: true });
     fs.writeFileSync(root, "not a directory");
+    const retired = writePlugin(state.stateDir, "retired");
+    await markRetained(retired);
     await cleanup(log);
-    expectWarning(log, "retired plugin cleanup unavailable");
+    expectWarning(log, "failed to inspect retired plugin captures");
+    expect(log.info).toHaveBeenCalledWith("cleaned 1 retained npm plugin generation(s)");
+    expect(fs.existsSync(retired)).toBe(false);
     expect(fs.readFileSync(root, "utf8")).toBe("not a directory");
   }),
 );

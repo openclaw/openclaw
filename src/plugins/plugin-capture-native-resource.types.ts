@@ -17,7 +17,12 @@ export type PluginCaptureResourceCommand =
   | { type: "commit-native" | "release-native"; rootId: number }
   | { type: "loaded"; filename: string };
 export type PluginCaptureResourceRequest = { id: number; command: PluginCaptureResourceCommand };
-export type PluginCaptureResourceRoot = { id: number; directory: string; managedRoot?: string };
+export type PluginCaptureResourceRoot = {
+  id: number;
+  directory: string;
+  managedRoot?: string;
+  generationRoot?: string;
+};
 export type PluginCaptureResourceReply =
   | {
       id: number;

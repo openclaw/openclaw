@@ -16,18 +16,17 @@ const temp = useAutoCleanupTempDirTracker(afterEach);
 
 it("preserves the logical UUID and fits the installed SDK beneath the state owner", () => {
   const state = path.win32.join("C:\\", "s".repeat(94));
-  const temp = path.win32.join("C:\\", "t".repeat(52), "oc-vt-aBc123");
+  const nestedTemp = path.win32.join("C:\\", "t".repeat(52), "oc-vt-aBc123");
   expect(state).toHaveLength(97);
-  expect(temp).toHaveLength(68);
+  expect(nestedTemp).toHaveLength(68);
   const uuid = "c8106fcc-d152-474b-84a7-c7061c1e9611";
   const id = compactPluginGenerationId(uuid);
   expect(id).toHaveLength(25);
-  expect(
-    [...id]
-      .reduce((value, digit) => value * 36n + BigInt(Number.parseInt(digit, 36)), 0n)
-      .toString(16)
-      .padStart(32, "0"),
-  ).toBe(uuid.replaceAll("-", ""));
+  let decoded = 0n;
+  for (const digit of id) {
+    decoded = decoded * 36n + BigInt(Number.parseInt(digit, 36));
+  }
+  expect(decoded.toString(16).padStart(32, "0")).toBe(uuid.replaceAll("-", ""));
   const suffix = [
     "node_modules",
     "@openclaw",
@@ -52,7 +51,7 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
   );
   expect(stateBefore).toHaveLength(318);
   const temporaryQualification = path.win32.join(
-    temp,
+    nestedTemp,
     "ocpc-" + "f".repeat(32) + "-dEf456",
     "captures",
     "p-gHi789",
@@ -61,18 +60,19 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     ...suffix,
   );
   expect(temporaryQualification).toHaveLength(260);
+  const preparation = path.win32.join(state, "tmp", "pg", id, "captures", "pgHi789");
   const compact = path.win32.join(
-    state,
-    "tmp",
-    "pg",
-    id,
-    "captures",
-    "pgHi789",
-    pluginSourceBuildDirectoryPrefix("module-preparation", "win32") + "jKl012",
+    preparation,
+    pluginSourceBuildDirectoryPrefix(preparation, "module-preparation", "win32") + "jKl012",
   );
   expect(path.win32.join(compact, "0", ...suffix)).toHaveLength(247);
-  expect(pluginSourceBuildDirectoryPrefix(undefined, "win32")).toBe(PLUGIN_SOURCE_CAPTURE_PREFIX);
-  expect(pluginSourceBuildDirectoryPrefix("module-preparation", "linux")).toBe(
+  expect(pluginSourceBuildDirectoryPrefix(preparation, undefined, "win32")).toBe(
+    PLUGIN_SOURCE_CAPTURE_PREFIX,
+  );
+  expect(pluginSourceBuildDirectoryPrefix(stateBefore, "module-preparation", "win32")).toBe(
+    PLUGIN_SOURCE_CAPTURE_PREFIX,
+  );
+  expect(pluginSourceBuildDirectoryPrefix(preparation, "module-preparation", "linux")).toBe(
     PLUGIN_SOURCE_CAPTURE_PREFIX,
   );
   expect(isCompactPluginSourceBuildPath(compact)).toBe(true);
@@ -81,6 +81,9 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     const jsx = compact.replaceAll("\\", sep) + sep + "entry.tsx";
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(jsx)).toBe(true);
     expect(isCompactPluginSourceBuildPath(jsx)).toBe(true);
+    const mixedCase = jsx.replace(["tmp", "pg"].join(sep), ["TMP", "Pg"].join(sep));
+    expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(mixedCase)).toBe(true);
+    expect(isCompactPluginSourceBuildPath(mixedCase)).toBe(true);
     const unrelated = ["other", "captures", "pgHi789", "bjKl012", "entry.tsx"].join(sep);
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(unrelated)).toBe(false);
     expect(isCompactPluginSourceBuildPath(unrelated)).toBe(false);

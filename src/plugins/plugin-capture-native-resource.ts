@@ -165,7 +165,7 @@ export function createNativeWorkerResource(
       const announcement = {
         id,
         captureId: command.captureId,
-        root: { id: rootId, directory: root.directory },
+        root: { id: rootId, directory: root.directory, generationRoot: root.generationRoot },
       } satisfies PluginCaptureRootAnnouncement & { id: number };
       sendOwnerMessage(announcement);
       const reply = await response.promise;

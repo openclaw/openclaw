@@ -256,6 +256,7 @@ async function reclaimInstances(
 
 export async function hasPluginNativeCaptureCleanupCandidates(stateDir: string): Promise<boolean> {
   const fallback = resolvePluginSourceCaptureFallbackPrefix(stateDir);
+  let failure: unknown;
   for (const { directory: root, admits } of [
     ...(await managedPluginCaptureRoots(stateDir)),
     { directory: tmpdir(), admits: (name: string) => name.startsWith(fallback) },
@@ -264,7 +265,9 @@ export async function hasPluginNativeCaptureCleanupCandidates(stateDir: string):
     try {
       entries = await fsPromises.readdir(root, { withFileTypes: true });
     } catch (error) {
-      ignoreMissingPath(error);
+      if (!hasErrnoCode(error, "ENOENT")) {
+        failure ??= error;
+      }
       continue;
     }
     for (const entry of entries) {
@@ -281,9 +284,14 @@ export async function hasPluginNativeCaptureCleanupCandidates(stateDir: string):
           return true;
         }
       } catch (error) {
-        ignoreMissingPath(error);
+        if (!hasErrnoCode(error, "ENOENT")) {
+          failure ??= error;
+        }
       }
     }
+  }
+  if (failure !== undefined) {
+    throw failure instanceof Error ? failure : new Error(formatErrorMessage(failure));
   }
   return false;
 }
@@ -325,7 +333,7 @@ export async function prunePluginNativeCaptureDirectories(
   stateDir: string,
   retainedPaths: ReadonlySet<string>,
   assertCurrent: () => void | Promise<void>,
-  options: { startup?: boolean } = {},
+  options: { startup?: boolean; stateRoots?: readonly string[] } = {},
 ) {
   const removed: string[] = [];
   const warnings: string[] = [];
@@ -337,6 +345,9 @@ export async function prunePluginNativeCaptureDirectories(
     process.platform,
     recordFailure,
   )) {
+    if (options.stateRoots && !options.stateRoots.includes(directory)) {
+      continue;
+    }
     await reclaimInstances(directory, recordFailure, false, maintenance, admits).catch(
       recordFailure,
     );
@@ -436,16 +447,16 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       return mkdtempPluginCaptureSync(path.join(captures, prefix));
     }
   }
-  const prepare = (fallback: boolean): string => {
+  const prepare = (target: "compact" | "ordinary" | "temporary"): string => {
     let directory: string | undefined;
     let token: SqliteStagingToken | undefined;
     try {
-      if (fallback) {
+      if (target === "temporary") {
         directory = mkdtempPluginCaptureSync(
           path.join(tmpdir(), resolvePluginSourceCaptureFallbackPrefix(stateDir)),
         );
       } else {
-        if (instance.compactGeneration) {
+        if (target === "compact") {
           instance.managedRoot = createPluginGenerationParent(stateDir);
         } else {
           const parent = resolvePluginSourceCapturesDirectory(stateDir);
@@ -455,7 +466,7 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
         const uuid = randomUUID();
         const candidate = path.join(
           instance.managedRoot,
-          instance.compactGeneration ? compactPluginGenerationId(uuid) : uuid,
+          target === "compact" ? compactPluginGenerationId(uuid) : uuid,
         );
         fs.mkdirSync(candidate, { mode: 0o700 });
         directory = candidate;
@@ -466,7 +477,7 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       const captures = path.join(canonical, kind);
       fs.mkdirSync(captures, { mode: 0o700 });
       const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));
-      if (instance.compactGeneration && fallback) {
+      if (instance.compactGeneration && target === "temporary") {
         instance.managedRoot = canonical;
       }
       instance.root = canonical;
@@ -500,32 +511,40 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
     }
   };
   if (placement === "temporary") {
-    return prepare(true);
+    return prepare("temporary");
+  }
+  // A compact generation must stay under physical state. Existing installations can
+  // still allocate the ordinary canonical capture on a redirected state volume.
+  const stateTargets = instance.compactGeneration
+    ? (["compact", "ordinary"] as const)
+    : (["ordinary"] as const);
+  for (const target of stateTargets) {
+    try {
+      return prepare(target);
+    } catch (error) {
+      if (instance.closing) {
+        throw error;
+      }
+      warn(error);
+    }
   }
   try {
-    return prepare(false);
+    return prepare("temporary");
   } catch (error) {
-    if (instance.closing) {
+    if (!instance.compactGeneration || instance.closing || isPluginSourceAcquisitionError(error)) {
       throw error;
     }
-    warn(error);
-    try {
-      return prepare(true);
-    } catch (fallbackError) {
-      if (
-        !instance.compactGeneration ||
-        instance.closing ||
-        isPluginSourceAcquisitionError(fallbackError)
-      ) {
-        throw fallbackError;
-      }
-      throw markPluginSourceAcquisitionError(
-        new Error(
-          "Cannot allocate Windows plugin capture storage. Check the Gateway state directory and configured TEMP, then retry.",
-          { cause: fallbackError },
-        ),
-      );
+    let guidance = "Check the Gateway state directory and configured TEMP, then retry.";
+    if (hasErrnoCode(error, "EACCES") || hasErrnoCode(error, "EPERM")) {
+      guidance =
+        "The configured TEMP directory denied the write. Select a writable TEMP directory for the Gateway and retry.";
+    } else if (hasErrnoCode(error, "ENOSPC") || hasErrnoCode(error, "EDQUOT")) {
+      guidance =
+        "The configured TEMP volume has no available space or quota. Free space or select another TEMP volume and retry.";
     }
+    throw markPluginSourceAcquisitionError(
+      new Error(`Cannot allocate Windows plugin capture storage. ${guidance}`, { cause: error }),
+    );
   }
 }
 
@@ -651,7 +670,11 @@ export function retainPluginSourceCaptureInstance(
       }
       const directory = createCaptureDirectory(retained, "admission-", "native");
       retained.pendingNative.add(directory);
-      return { directory, commit: () => retained.pendingNative.delete(directory) };
+      return {
+        directory,
+        generationRoot: retained.root!,
+        commit: () => retained.pendingNative.delete(directory),
+      };
     },
     release() {
       const root = retire();
@@ -708,6 +731,7 @@ export function createPluginNativeCaptureRoot(
     let disposed = false;
     return {
       directory: root.directory,
+      generationRoot: root.generationRoot,
       commit(): void {
         if (disposed) {
           throw new Error("Plugin native capture has been disposed");

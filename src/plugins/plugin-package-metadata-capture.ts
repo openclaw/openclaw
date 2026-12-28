@@ -690,7 +690,10 @@ export function createPluginSourceCapture() {
     created =
       override !== undefined
         ? mkdtempPluginCaptureSync(
-            path.join(override.directory, pluginSourceBuildDirectoryPrefix(override.purpose)),
+            path.join(
+              override.directory,
+              pluginSourceBuildDirectoryPrefix(override.directory, override.purpose),
+            ),
           )
         : instance!.createDirectory();
     directory = fs.realpathSync.native(created);

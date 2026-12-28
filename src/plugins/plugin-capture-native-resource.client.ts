@@ -204,6 +204,7 @@ export async function createPluginCaptureOwner(
         })());
       const root = {
         directory: announcement.root.directory,
+        generationRoot: announcement.root.generationRoot,
         commit() {
           committed ??= client.request({ type: "commit-native", rootId }).then(() => {});
           void committed.catch(() => {});

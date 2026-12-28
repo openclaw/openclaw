@@ -29,6 +29,11 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     if (!name || !process.connected) {
       throw new Error("Windows command Job handoff is missing");
     }
+    // A foreground CLI, relay and worker share a console. The owning CLI forwards
+    // cancellation and retires the Job after the worker finishes its cleanup.
+    if (process.argv[3] === "--parent-console-interrupt") {
+      process.on("SIGINT", () => {});
+    }
     const job = WindowsJob.open(name);
     if (!job) {
       throw new Error("Windows command Job owner is gone");

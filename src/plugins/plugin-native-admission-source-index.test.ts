@@ -9,6 +9,71 @@ import {
   overlayPluginNativeAdmissions,
 } from "./plugin-native-admission-state.js";
 import { createPluginNativeAdmission } from "./plugin-native-admission.js";
+import { pluginNativeNamespaceIsCurrent } from "./plugin-native-namespace.js";
+import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import { createPluginGenerationParent } from "./plugin-source-capture-path.js";
+
+it.each(["inside", "outside"] as const)(
+  "checks source beside a redirected ordinary capture directory %s the package",
+  async (placement) => {
+    await withOpenClawTestState({ label: "native-capture-placement" }, async (fixture) => {
+      const root = fixture.path("plugin");
+      const stateDir = path.join(root, ".state");
+      const compact = createPluginGenerationParent(stateDir);
+      const capture = fixture.path("capture");
+      const sibling =
+        placement === "inside" ? path.join(root, "vendor-data") : fixture.path("outside");
+      fs.mkdirSync(capture);
+      fs.mkdirSync(sibling);
+      fs.symlinkSync(sibling, path.join(stateDir, "tmp", "plugin-captures"), "junction");
+      fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-native-placement"}');
+      const companion = path.join(sibling, "notice.txt");
+      const addon = path.join(root, "addon.node");
+      fs.writeFileSync(companion, "package notice");
+      fs.writeFileSync(addon, "fixture native member");
+      await using cache = createPluginCache();
+      withPluginSourceCaptureStorage({ stateDir, placement: "state" }, () =>
+        withPluginCache(cache, () => {
+          const admission = createPluginNativeAdmission(
+            root,
+            capture,
+            undefined,
+            undefined,
+            compact,
+          );
+          const isOutput = admission.outputFilter(root);
+          const materialize = () =>
+            admission.materialize(
+              addon,
+              root,
+              path.join(capture, "addon.node"),
+              fs.statSync(addon, { bigint: true }),
+            );
+          if (placement === "outside") {
+            expect(materialize).toThrow("leaves its package");
+            return;
+          }
+          materialize();
+          const state = nativeAdmissionStateFor();
+          const generation = [...state.roots][0]?.generationRoot;
+          expect(generation).toBeDefined();
+          expect(isOutput(generation!)).toBe(true);
+          expect(isOutput(companion)).toBe(false);
+          const prepared = admission.resolvePreparedSource(companion);
+          expect(fs.readFileSync(prepared!.path, "utf8")).toBe("package notice");
+          const namespace = [...state.namespaces.values()][0]!;
+          expect(pluginNativeNamespaceIsCurrent(namespace, root, [compact, generation!])).toBe(
+            true,
+          );
+          fs.writeFileSync(companion, "changed notice");
+          expect(pluginNativeNamespaceIsCurrent(namespace, root, [compact, generation!])).toBe(
+            false,
+          );
+        }),
+      );
+    });
+  },
+);
 
 it("bounds native source reads across capture misses and preserves canonical companion paths", async () => {
   await withOpenClawTestState({ label: "native-source-index" }, async (state) => {

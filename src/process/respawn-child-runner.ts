@@ -1,6 +1,10 @@
 import childProcess from "node:child_process";
 import os from "node:os";
-import { bindAgentExecParentSignals, forwardAgentExecSignal } from "../../cli-parent-lifetime.mjs";
+import {
+  bindAgentExecParentSignals,
+  forwardAgentExecSignal,
+  createAgentExecLauncherBackstop,
+} from "../../cli-parent-lifetime.mjs";
 import { isAgentExecCommandArgv, isUpdateCommandArgv } from "../infra/cli-root-options.js";
 import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
@@ -41,6 +45,7 @@ export function runRespawnChildWithSignalBridge(params: {
   let hardKillBackstopStarted = false;
   let childExited = false;
   const clearSignalTimers = (): void => {
+    backstop?.dispose();
     clearTimeout(signalExitTimer);
     clearTimeout(signalForceKillTimer);
     signalExitTimer = undefined;
@@ -55,22 +60,30 @@ export function runRespawnChildWithSignalBridge(params: {
       }
     } catch {}
   };
+  const requestChildTermination = () => {
+    signalChild("SIGTERM");
+    signalForceKillTimer = setTimeout(() => {
+      hardKillBackstopStarted = true;
+      signalChild("SIGKILL");
+    }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
+    signalForceKillTimer.unref?.();
+  };
+  const backstop = agentExec
+    ? createAgentExecLauncherBackstop(child, signalExitGraceMs, requestChildTermination, true)
+    : undefined;
   const scheduleParentExit = (signal: NodeJS.Signals): void => {
     if (childExited) {
       return;
     }
     firstForwardedSignal ??= signal;
+    if (backstop) {
+      backstop.start();
+      return;
+    }
     if (signalExitTimer) {
       return;
     }
-    signalExitTimer = setTimeout(() => {
-      signalChild("SIGTERM");
-      signalForceKillTimer = setTimeout(() => {
-        hardKillBackstopStarted = true;
-        signalChild("SIGKILL");
-      }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
-      signalForceKillTimer.unref?.();
-    }, signalExitGraceMs);
+    signalExitTimer = setTimeout(requestChildTermination, signalExitGraceMs);
     signalExitTimer.unref?.();
   };
 

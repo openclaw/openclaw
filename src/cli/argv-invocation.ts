@@ -1,6 +1,7 @@
 import {
   consumeRootOptionToken,
   FLAG_TERMINATOR,
+  getAgentSubcommand,
   isAgentExecCommandArgv,
 } from "../infra/cli-root-options.js";
 import {
@@ -17,9 +18,7 @@ import { SUB_CLI_COMMAND_METADATA } from "./program/subcli-command-metadata.js";
 const HELP_FLAGS = new Set(["-h", "--help"]);
 export const AGENT_EXEC_WORKER_ARG = "--openclaw-agent-exec-worker";
 
-export function isStandaloneAgentExec(argv: string[]): boolean {
-  return isAgentExecCommandArgv(argv) && !isHelpOrVersionInvocation(argv);
-}
+export { isAgentExecCommandArgv as isStandaloneAgentExec };
 
 const ROOT_COMMAND_DESCRIPTORS = [...CORE_CLI_COMMAND_DESCRIPTORS, ...SUB_CLI_COMMAND_METADATA];
 const KNOWN_ROOT_COMMANDS: ReadonlySet<string> = new Set(
@@ -32,6 +31,9 @@ const ROOT_COMMANDS_WITH_SUBCOMMANDS: ReadonlySet<string> = new Set(
 );
 
 export function isHelpOrVersionInvocation(argv: string[]): boolean {
+  if (getAgentSubcommand(argv) === "exec") {
+    return !isAgentExecCommandArgv(argv);
+  }
   if (isRootVersionInvocation(argv)) {
     return true;
   }

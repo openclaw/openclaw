@@ -1,141 +1,42 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
-import { buildFakeProvider, writeReply } from "../../test/helpers/fake-model-transports.js";
+import { writeReply } from "../../test/helpers/fake-model-transports.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { readRegistry } from "../agents/sandbox/registry.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  beginPhase,
+  createAgentExecSandboxFixture,
+} from "./agent-exec-sandbox-backend.e2e.test-support.js";
 
-const dirs = useAutoCleanupTempDirTracker(afterEach);
-const cli = fileURLToPath(new URL("../../openclaw.mjs", import.meta.url));
+const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(() => {
+    const finish = beginPhase("fixture removal");
+    try {
+      cleanup();
+    } finally {
+      finish();
+    }
+  }),
+);
 
 it("activates only the installed sandbox for a cold agent exec with no reviewer tools", async () => {
   const root = dirs.make("agent-exec-sandbox-");
-  const plugin = path.join(root, "plugin");
-  const state = path.join(root, "operator");
-  const cwd = path.join(root, "review-workspace");
-  const temp = path.join(root, "temp");
-  const persistent = path.join(root, "persistent");
-  await Promise.all([plugin, state, cwd, temp, persistent].map((dir) => fs.mkdir(dir)));
-  const id = "Fixture-Sandbox";
-  const receipt = path.join(root, "fixture-events");
-  await fs.writeFile(
-    path.join(plugin, "package.json"),
-    JSON.stringify({
-      name: "fixture-sandbox",
-      version: "1.0.0",
-      type: "module",
-      openclaw: { extensions: ["./index.js"] },
-    }),
-  );
-  await fs.writeFile(
-    path.join(plugin, "openclaw.plugin.json"),
-    JSON.stringify({
-      id,
-      activation: { onStartup: false, onConfigPaths: [`plugins.entries.${id}`] },
-      configSchema: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          durable: { type: "boolean" },
-          failCleanup: { enum: ["error", "falsy"] },
-          failRegistration: { type: "boolean" },
-          slowDisposal: { type: "boolean" },
-          parkedDisposal: { type: "boolean" },
-        },
-      },
-    }),
-  );
-  await fs.writeFile(
-    path.join(plugin, "index.js"),
-    `
-    import fs from "node:fs";
-    import { registerSandboxBackend } from "openclaw/plugin-sdk/sandbox";
-    export default { id: "${id}", register(api) {
-      if (api.registrationMode !== "full") return;
-      const record = (value) => fs.appendFileSync(${JSON.stringify(receipt)}, value + "\\n");
-      record("activated");
-      const unregister = registerSandboxBackend("${id}", {
-        ...(api.pluginConfig?.durable ? {} : { capabilities: {runtimeLifetime: "command"} }),
-        ...(api.pluginConfig?.durable ? { reserveRuntimeId() { record("reserved"); return "fixture"; } } : {}),
-        factory: async ({cfg}) => {
-        record("provisioned " + cfg.workspaceAccess);
-        const unavailable = () => { throw new Error("The fixture provides no command access."); };
-        return { id: "${id}", runtimeId: "fixture", runtimeLabel: "fixture", workdir: "/workspace",
-          buildExecSpec: unavailable, runShellCommand: unavailable };
-        },
-      });
-      api.lifecycle.registerRuntimeLifecycle({
-        id: "release-backend",
-        cleanup({reason}) { record("gateway cleanup " + reason); },
-        dispose() {
-          unregister(); record("released");
-          if (api.pluginConfig?.failCleanup === "error") {
-            record("rejected disposal " + process.pid);
-            setInterval(() => {}, 30_000);
-            throw new Error("fixture release failed");
-          }
-          if (api.pluginConfig?.failCleanup === "falsy") return Promise.reject(false);
-          if (api.pluginConfig?.parkedDisposal) {
-            record("parked disposal " + process.pid);
-            return new Promise(() => { setInterval(() => {}, 30_000); });
-          }
-          if (api.pluginConfig?.slowDisposal) {
-            return new Promise((resolve) => setTimeout(() => {
-              record("slow disposal complete " + process.pid);
-              resolve();
-            }, 3_000));
-          }
-        },
-      });
-      if (api.pluginConfig?.failRegistration) {
-        api.lifecycle.onDispose(() => {
-          record("registration rollback " + Date.now() + " " + process.pid);
-          return new Promise(() => { setInterval(() => {}, 30_000); });
-        });
-        throw new Error("fixture registration refused");
-      }
-    }};
-  `,
-  );
-  const configFile = path.join(state, "openclaw.json");
-  const launch = (args: string[], input?: string, cleanupTimeoutMs = 5_000) => {
-    const running = promisify(execFile)(process.execPath, [cli, ...args], {
-      cwd,
-      timeout: 60_000,
-      maxBuffer: 128_000,
-      env: {
-        ...process.env,
-        NODE_ENV: undefined,
-        VITEST: undefined,
-        VITEST_POOL_ID: undefined,
-        VITEST_WORKER_ID: undefined,
-        OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS: String(cleanupTimeoutMs),
-        OPENCLAW_STATE_DIR: state,
-        OPENCLAW_CONFIG_PATH: configFile,
-        TMPDIR: temp,
-        TEMP: temp,
-        TMP: temp,
-      },
-    });
-    if (input !== undefined) {
-      running.child.stdin!.end(input);
-    }
-    return running;
-  };
+  const { cwd, id, installProvider, launch, persistent, receipt, reviewArgs, temp } =
+    await createAgentExecSandboxFixture(root);
   const requests: unknown[] = [];
   const prompt = 'Review without tools.\nPreserve "quotes" and spaces.';
   let receivedPrompt = false;
   let pendingModel: ReturnType<typeof createDeferredCore<void>> | undefined;
+  let serverClosing: (() => void) | undefined;
   await withServer(
     (req, res) => {
+      const finish = beginPhase("provider request");
       void text(req)
         .then((body) => {
           const request = JSON.parse(body);
@@ -156,45 +57,16 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         })
         .catch((error: unknown) =>
           res.destroy(error instanceof Error ? error : new Error("Invalid fixture request")),
-        );
+        )
+        .finally(finish);
     },
     async (url) => {
-      const provider = buildFakeProvider("openai-completions", url);
-      await fs.writeFile(
-        configFile,
-        JSON.stringify({
-          agents: {
-            defaults: {
-              model: { primary: provider.modelRef },
-              models: { [provider.modelRef]: { agentRuntime: { id: "openclaw" } } },
-              skipBootstrap: true,
-              sandbox: { mode: "all", backend: id, workspaceAccess: "none" },
-            },
-          },
-          models: { providers: { [provider.providerId]: provider.config } },
-          tools: { deny: ["*"], toolSearch: false, codeMode: { enabled: false } },
-        }),
-      );
-      await launch(["plugins", "install", "--link", "--force", "--accept-capabilities", plugin]);
-      const reviewArgs = (...args: string[]) => [
-        "agent",
-        "exec",
-        "Review without tools.",
-        "--cwd",
-        cwd,
-        "--json",
-        "--code-mode",
-        "direct",
-        ...args,
-      ];
-      const review = (...args: string[]) => launch(reviewArgs(...args));
-      const coldStart = performance.now();
+      await installProvider(url);
+      const review = (phase: string, ...args: string[]) => launch(phase, reviewArgs(...args));
       const { stdout } = await launch(
+        "cold restricted CLI",
         ["agent", "exec", "--message-file", "-", "--cwd", cwd, "--json", "--code-mode", "direct"],
         prompt,
-      );
-      console.info(
-        `[agent-exec] cold restricted CLI success ${Math.round(performance.now() - coldStart)} ms`,
       );
       expect(receivedPrompt).toBe(true);
       expect(
@@ -211,8 +83,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       expect(events).toContain("provisioned none\n");
       expect(events.trimEnd()).toMatch(/released$/);
       expect(events).not.toContain("gateway cleanup");
-      async function declinedProcess(...args: string[]) {
-        const failure = await review(...args).then(
+      async function declinedProcess(phase: string, ...args: string[]) {
+        const failure = await review(phase, ...args).then(
           () => {
             throw new Error("Expected agent exec to refuse");
           },
@@ -225,17 +97,18 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         });
         return failure as { stdout: string; stderr: string };
       }
-      const declined = async (...args: string[]) =>
-        JSON.parse((await declinedProcess(...args)).stdout);
+      const declined = async (phase: string, ...args: string[]) =>
+        JSON.parse((await declinedProcess(phase, ...args)).stdout);
       const override = (cfg: unknown) => ["--config-override", JSON.stringify(cfg)];
-      for (const [policy, message] of [
-        [{ plugins: { deny: [id] } }, /sandbox backend.*not registered/i],
+      for (const [phase, policy, message] of [
+        ["denied backend", { plugins: { deny: [id] } }, /sandbox backend.*not registered/i],
         [
+          "missing backend",
           { agents: { defaults: { sandbox: { backend: "missing-backend" } } } },
           /installed operator plugin/i,
         ],
       ] as const) {
-        expect(await declined(...override(policy))).toMatchObject({
+        expect(await declined(phase, ...override(policy))).toMatchObject({
           status: "error",
           error: { message: expect.stringMatching(message) },
         });
@@ -249,7 +122,9 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         slowDisposal?: boolean;
         parkedDisposal?: boolean;
       }) => override({ plugins: { entries: { [id]: { config } } } });
-      expect(await declined(...pluginConfig({ durable: true }))).toMatchObject({
+      expect(
+        await declined("temporary durable backend", ...pluginConfig({ durable: true })),
+      ).toMatchObject({
         status: "error",
         error: { message: expect.stringMatching(/Update the installed .* plugin.*--state-dir/u) },
       });
@@ -258,6 +133,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       expect(requests).toEqual([[]]);
       expect(
         await declined(
+          "canonical manifest mismatch",
           "--state-dir",
           persistent,
           ...override({
@@ -268,7 +144,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       ).toMatchObject({ error: { message: expect.stringContaining("exact same manifest ID") } });
       expect(await fs.readFile(receipt, "utf8")).toBe(durableEvents);
       expect(requests).toEqual([[]]);
-      const plain = await launch([
+      const plain = await launch("durable backend", [
         "agent",
         "exec",
         prompt,
@@ -286,7 +162,11 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       );
       const inspectRetained = async (dir: string) => {
         const env = { OPENCLAW_STATE_DIR: dir };
-        const registry = await readRegistry({ path: resolveOpenClawStateSqlitePath(env), env });
+        const finish = beginPhase("SQLite registry read");
+        const registry = await readRegistry({
+          path: resolveOpenClawStateSqlitePath(env),
+          env,
+        }).finally(finish);
         expect(registry.entries).toEqual([
           expect.objectContaining({ backendId: id, containerName: "fixture" }),
         ]);
@@ -296,7 +176,9 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
         ["error", "fixture release failed"],
         ["falsy", "Plugin inspection disposal failed"],
       ] as const) {
-        expect(await declined(...pluginConfig({ failCleanup: mode }))).toMatchObject({
+        expect(
+          await declined(`disposal ${mode}`, ...pluginConfig({ failCleanup: mode })),
+        ).toMatchObject({
           final: "restricted review complete",
           status: "error",
           error: { kind: "cleanup", message: expect.stringContaining(message) },
@@ -314,7 +196,10 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       }
       expect(requests).toEqual([[], [], [], []]);
       const previousEvents = await fs.readFile(receipt, "utf8");
-      const failedRegistration = await declinedProcess(...pluginConfig({ failRegistration: true }));
+      const failedRegistration = await declinedProcess(
+        "registration rollback",
+        ...pluginConfig({ failRegistration: true }),
+      );
       const childExitedAt = Date.now();
       expect(JSON.parse(failedRegistration.stdout)).toMatchObject({
         status: "error",
@@ -337,7 +222,7 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
       expect(requests).toEqual([[], [], [], []]);
       pendingModel = createDeferredCore();
       try {
-        const timeout = await review("--timeout", "1").then(
+        const timeout = await review("model timeout", "--timeout", "1").then(
           () => undefined,
           (error: unknown) => error,
         );
@@ -357,11 +242,12 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
             const beforeState = await fs.readdir(temp);
             const parked = signal === "SIGTERM";
             const running = launch(
+              `interrupted review ${signal}`,
               reviewArgs(
                 ...pluginConfig(parked ? { parkedDisposal: true } : { slowDisposal: true }),
               ),
               undefined,
-              parked ? 30_000 : 5_000,
+              parked ? 5_000 : 30_000,
             );
             const result = running.then(
               () => undefined,
@@ -374,7 +260,8 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
               }),
             ]);
             expect(running.child.kill(signal)).toBe(true);
-            const outcome = await result;
+            const finish = beginPhase(`shutdown ${signal}`);
+            const outcome = await result.finally(finish);
             expect(outcome).toMatchObject({ code, signal: null, stderr: expect.any(String) });
             const afterSignal = (await fs.readFile(receipt, "utf8")).slice(beforeSignal.length);
             const worker = afterSignal.match(
@@ -388,17 +275,16 @@ it("activates only the installed sandbox for a cold agent exec with no reviewer 
               );
               expect(remains).toHaveLength(1);
               const stderr = (outcome as { stderr: string }).stderr;
-              expect(
-                stderr.split(
-                  `Inspect this state directory if present: ${path.join(temp, remains[0]!)}`,
-                ),
-              ).toHaveLength(2);
+              expect(stderr.split(`Retained state: ${path.join(temp, remains[0]!)}`)).toHaveLength(
+                2,
+              );
             }
           }
         }
       } finally {
         pendingModel = undefined;
+        serverClosing = beginPhase("provider shutdown");
       }
     },
-  );
+  ).finally(() => serverClosing?.());
 }, 180_000);
