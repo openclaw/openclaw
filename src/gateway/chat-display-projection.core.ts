@@ -8,12 +8,12 @@ import {
 } from "../agents/failover/assistant-request-failure-copy.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { projectPreservedCatalogMessageForDisplay } from "../chat/session-catalog-display.js";
-import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import {
   projectAgentHistoryActivity,
   type AgentHistoryActivity,
 } from "../infra/agent-activity-events.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import type { PendingTurnBoundary } from "../sessions/chat-turn-boundary.types.js";
 import {
   readNestedToolActivity,
   nestedToolActivityContent,

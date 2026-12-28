@@ -9,9 +9,9 @@ import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/hea
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
-import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
+import type { PendingTurnBoundary } from "../sessions/chat-turn-boundary.types.js";
 import {
   INTER_SESSION_PROMPT_PREFIX_BASE,
   isCompletionReportInputProvenance,

@@ -351,7 +351,12 @@ export function buildChatItems(
       !props.revealedMessageKeys?.has(itemKey) &&
       isHiddenChatCommentary(props, msg, activeCommentaryRunId)
     ) {
-      items.push(buildActivityBoundary(item));
+      items.push(
+        buildActivityBoundary(
+          item,
+          readProjectedContinuation(msg) ? transcriptRunId(msg) : undefined,
+        ),
+      );
       continue;
     }
     const raw = asRecord(msg) ?? {};

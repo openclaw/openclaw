@@ -70,6 +70,24 @@ export function isInternalPluginEvent(provenance: InputProvenance | undefined): 
   );
 }
 
+const INDEPENDENT_WAKE_SOURCES = new Set([
+  "plugin",
+  CRON_EXECUTION_SOURCE_TOOL,
+  "cron_failure_repair",
+  "cron",
+  "hook",
+  "plugin-command-schedule",
+  "session",
+  "session_state",
+]);
+
+export function isIndependentWake(provenance: InputProvenance | undefined): boolean {
+  return (
+    provenance?.kind === "internal_system" &&
+    INDEPENDENT_WAKE_SOURCES.has(provenance.sourceTool ?? "")
+  );
+}
+
 export function toolHandoffAttribution(provenance: InputProvenance | undefined) {
   return provenance?.kind === "internal_system" &&
     provenance.sourceTool === "tool_handoff" &&
@@ -79,31 +97,39 @@ export function toolHandoffAttribution(provenance: InputProvenance | undefined) 
 }
 
 export type ChatReplyAttribution =
+  | { turnBoundary: true }
   | { continuation: { source: "exec" | "restart" } }
   | { handoffSourceRunId: string };
+
+function chatReplyAttribution(
+  provenance: InputProvenance | undefined,
+): ChatReplyAttribution | undefined {
+  if (isIndependentWake(provenance)) {
+    return { turnBoundary: true };
+  }
+  const source = provenance?.sourceTool;
+  return provenance?.kind === "internal_system" && (source === "exec" || source === "restart")
+    ? { continuation: { source } }
+    : toolHandoffAttribution(provenance);
+}
 
 export function internalTurnRunProjection(
   provenance: InputProvenance | undefined,
   controlUiVisible = true,
 ) {
-  const source = provenance?.sourceTool;
-  const replyAttribution: ChatReplyAttribution | undefined =
-    provenance?.kind === "internal_system" && (source === "exec" || source === "restart")
-      ? { continuation: { source } }
-      : toolHandoffAttribution(provenance);
-  if (replyAttribution) {
-    return { replyAttribution };
-  }
+  const replyAttribution = chatReplyAttribution(provenance);
   const plugin = isInternalPluginEvent(provenance);
-  return isProgressCardRefreshInputProvenance(provenance) || plugin
-    ? {
-        projectNodePermissionNotices: plugin && controlUiVisible,
-        isControlUiVisible: false,
-        projectSessionMessages: false,
-        projectSessionActive: false,
-        projectSessionLifecycle: false,
-      }
-    : undefined;
+  if (isProgressCardRefreshInputProvenance(provenance) || plugin) {
+    return {
+      ...(replyAttribution && { replyAttribution }),
+      projectNodePermissionNotices: plugin && controlUiVisible,
+      isControlUiVisible: false,
+      projectSessionMessages: false,
+      projectSessionActive: false,
+      projectSessionLifecycle: false,
+    };
+  }
+  return replyAttribution ? { replyAttribution } : undefined;
 }
 
 export const INTERNAL_PROVENANCE_SOURCE_CHANNEL = "internal" as const;

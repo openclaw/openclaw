@@ -28,6 +28,7 @@ export function sameChatItemsStructuralInput(
     previous.runId === next.runId &&
     previous.liveHandoffSourceRunId === next.liveHandoffSourceRunId &&
     previous.liveContinuation === next.liveContinuation &&
+    previous.liveTurnBoundary === next.liveTurnBoundary &&
     previous.soleActiveRunId === next.soleActiveRunId &&
     previous.compactionStatus === next.compactionStatus &&
     previous.locale === next.locale &&

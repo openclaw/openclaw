@@ -53,12 +53,14 @@ export type ReplyAttributionContext = {
   items?: ChatItem[];
   handoffSources?: ReadonlyMap<string, string>;
   liveContinuationRunId?: string;
+  liveWakeRunId?: string;
   people?: readonly string[];
   localPerson?: string;
   facts?: ReplyAttributionFacts;
 };
 
 export type ReplyAttributionFacts = {
+  handoffSources?: ReadonlyMap<string, string>;
   people?: ReadonlySet<string>;
   prompts?: ReadonlyMap<string, number>;
   lastReplyByPromptRun?: ReadonlyMap<string, unknown>;
@@ -267,7 +269,12 @@ export function groupPreparedChatMessages(
   const shared = people.size >= 2;
   const lastReplyByPromptRun = new Map<string, unknown>();
   if (replyContext.facts) {
-    Object.assign(replyContext.facts, { people, prompts: promptCounts, lastReplyByPromptRun });
+    Object.assign(replyContext.facts, {
+      people,
+      prompts: promptCounts,
+      lastReplyByPromptRun,
+      handoffSources: replyContext.handoffSources,
+    });
   }
 
   const states: ReplyState[] = [];
@@ -344,6 +351,15 @@ export function groupPreparedChatMessages(
     }
     if (shared) {
       const prompt = replyRun && steerTarget !== replyRun ? runPrompts.get(replyRun) : undefined;
+      if (
+        item.kind === "stream" &&
+        item.runId &&
+        item.runId === replyContext.liveWakeRunId &&
+        !prompt &&
+        steerTarget !== item.runId
+      ) {
+        continue;
+      }
       if (replyRun && !prompt && !continued) {
         const turnRun = steerTarget ?? userTurnRunId(turnSource?.message);
         if (turnRun && turnRun !== replyRun) {

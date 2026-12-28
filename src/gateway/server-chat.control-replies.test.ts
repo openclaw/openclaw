@@ -51,10 +51,12 @@ it.each([
 });
 
 it.each([
+  ["plugin", { turnBoundary: true }],
+  ["cron_execution", { turnBoundary: true }],
   ["tool_handoff", { handoffSourceRunId: "ask" }],
   ["exec", { continuation: { source: "exec" } }],
   ["restart", { continuation: { source: "restart" } }],
-] as const)("links %s to its source on live and final replies", async (sourceTool, expected) => {
+] as const)("projects %s attribution on live and final replies", async (sourceTool, expected) => {
   setup();
   registerAgentRunContext(runId, {
     sessionKey,

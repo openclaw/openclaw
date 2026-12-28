@@ -21,6 +21,10 @@ import type {
   SessionTranscriptSummaryResult,
 } from "../../gateway/session-transcript-summary.js";
 import type { AgentHistoryActivity } from "../../infra/agent-activity-events.js";
+import type {
+  PendingTurnBoundary,
+  ProjectedContinuationSource,
+} from "../../sessions/chat-turn-boundary.types.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
 import type { LegacyCompactionMetrics } from "./legacy-compaction-history.js";
 import type {
@@ -122,13 +126,6 @@ export type ChatHistoryPageParams = {
   ignoreCliSessionImports?: boolean;
   cliHistoryProjectsDir?: string;
 };
-
-type ProjectedContinuationSource = "exec" | "restart" | "subagent";
-
-export type PendingTurnBoundary =
-  | boolean
-  | ProjectedContinuationSource
-  | { handoffSourceRunId: string };
 
 type SessionHistoryTranscriptMeta = {
   idempotencyKey?: string;

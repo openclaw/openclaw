@@ -328,6 +328,25 @@ it.each(["exec", "restart"] as const)(
   },
 );
 
+it("keeps the original prompt when the continuation is on hidden commentary", () => {
+  const prompt = namedPrompt("Status?", 1, "alice", "Alice", { idempotencyKey: "ask:user" });
+  const replies = assistantGroups({
+    persistCommentary: false,
+    replyPeople: [profileKey("bob")],
+    messages: [
+      prompt,
+      assistantMessage("Checking", 2, {
+        __openclaw: { runId: "resume", turnBoundary: true, continuation: { source: "exec" } },
+        openclawStreamFallback: { source: "segment", itemId: "step", replacementText: "Checking" },
+      }),
+      assistantMessage("Done", 3, { runId: "resume" }),
+    ],
+  });
+  expect(replies).toMatchObject([
+    { replyToSender: { name: "Alice" }, replyToMessage: { message: prompt } },
+  ]);
+});
+
 it("follows chained handoffs to the original prompt live and after reload", () => {
   const prompt = namedPrompt("Check?", 1, "alice", "Alice", { idempotencyKey: "ask:user" });
   const messages = [

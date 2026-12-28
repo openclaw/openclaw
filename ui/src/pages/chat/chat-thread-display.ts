@@ -16,6 +16,7 @@ export type ChatThreadDisplayProps = {
   runId?: string | null;
   liveHandoffSourceRunId?: string;
   liveContinuation?: ProjectedContinuationSource;
+  liveTurnBoundary?: boolean;
   soleActiveRunId?: string;
   reasoning?: ChatReasoning | null;
   showReasoning?: boolean;
@@ -85,6 +86,7 @@ export function groupChatDisplayItems(
       facts,
       handoffSources,
       liveContinuationRunId: props.liveContinuation ? (props.runId ?? undefined) : undefined,
+      liveWakeRunId: props.liveTurnBoundary ? (props.runId ?? undefined) : undefined,
     },
     props.showReasoning ? props.reasoning : undefined,
     props.showReasoning,

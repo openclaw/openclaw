@@ -5,12 +5,12 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
 import type {
   PaginatedSessionHistory,
-  PendingTurnBoundary,
   SessionHistoryMessage,
   SessionHistoryReadParams,
   SessionHistorySnapshot,
   SessionHistoryTranscriptTarget,
 } from "../config/sessions/session-history-types.js";
+import type { PendingTurnBoundary } from "../sessions/chat-turn-boundary.types.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import {
   projectChatDisplayMessages,

@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
-import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
+import type { PendingTurnBoundary } from "../sessions/chat-turn-boundary.types.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { isPendingAssistantError } from "./chat-display-projection.core.js";

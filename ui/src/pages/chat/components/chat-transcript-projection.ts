@@ -27,7 +27,11 @@ import {
   syncToolCardExpansionState,
   toggleExpansionState,
 } from "../chat-thread.ts";
-import { readHandoffSourceRunId, readProjectedContinuation } from "../chat-turn-boundary.ts";
+import {
+  messageStartsProjectedTurnBoundary,
+  readHandoffSourceRunId,
+  readProjectedContinuation,
+} from "../chat-turn-boundary.ts";
 import { getChatRunProjection } from "../history-merge.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
 import { buildChatArchiveNotice } from "./chat-divider.ts";
@@ -133,6 +137,7 @@ export function projectChatTranscript(
     sessionKey: props.sessionKey,
     liveHandoffSourceRunId: readHandoffSourceRunId(liveMessage),
     liveContinuation: readProjectedContinuation(liveMessage),
+    liveTurnBoundary: messageStartsProjectedTurnBoundary(liveMessage),
     archiveNotice: buildChatArchiveNotice(props.transcriptMetadata ?? activeSession),
     runId: props.runId ?? null,
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,

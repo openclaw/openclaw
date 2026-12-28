@@ -5,9 +5,9 @@ import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/rec
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
-import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
+import type { PendingTurnBoundary } from "../sessions/chat-turn-boundary.types.js";
 import {
-  CRON_EXECUTION_SOURCE_TOOL,
+  isIndependentWake,
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
   stripInterSessionPromptPrefixForDisplay,
@@ -349,17 +349,6 @@ export function projectPluginSteeringMessage(message: Record<string, unknown>) {
   };
 }
 
-const INDEPENDENT_WAKE_SOURCES = new Set([
-  "plugin",
-  CRON_EXECUTION_SOURCE_TOOL,
-  "cron_failure_repair",
-  "cron",
-  "hook",
-  "plugin-command-schedule",
-  "session",
-  "session_state",
-]);
-
 export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBoundary {
   const record = readRecord(message);
   const roleContent = record && asRoleContentMessage(record);
@@ -379,7 +368,7 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
       return toolHandoffAttribution(provenance) ?? false;
     }
     return (
-      INDEPENDENT_WAKE_SOURCES.has(sourceTool) &&
+      isIndependentWake(provenance) &&
       !isSteeredTurnInput(record) &&
       isHiddenChatMessage(record, roleContent, false)
     );

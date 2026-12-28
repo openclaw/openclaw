@@ -423,10 +423,28 @@ const deliveredSend = (automation?: object) => ({
 });
 
 it("shows a background wake without a reply header while streaming and after persistence", async () => {
-  const messages = [turn("p1", "user", "Earlier", bob), prompt];
+  const messages = [
+    turn("p1", "user", "Earlier", bob),
+    turn("p2", "user", "Status?", alice),
+    turn("a3", "assistant", "Ready"),
+  ];
+  const runId = "wake";
+  const historyState = createState({
+    sessionKey: "agent:main:main",
+    chatRunId: runId,
+    chatMessages: messages,
+  });
+  handleChatGatewayEvent(historyState, {
+    runId,
+    sessionKey: historyState.sessionKey,
+    state: "delta",
+    seq: 1,
+    message: turn("a4", "assistant", "Scheduled check", { turnBoundary: true }),
+  });
   const props = replyProps(messages, {
-    runId: "wake",
-    stream: "Scheduled check",
+    historyState,
+    runId,
+    stream: historyState.chatStream,
     streamStartedAt: 3,
   });
   const { container, start, rerender } = threadView(props);
@@ -435,7 +453,10 @@ it("shows a background wake without a reply header while streaming and after per
   expect(container.textContent).not.toContain("Replying to");
   props.stream = null;
   props.runId = null;
-  props.messages = [...messages, turn("a4", "assistant", "Check finished", { runId: "wake" })];
+  props.messages = [
+    ...messages,
+    turn("a4", "assistant", "Check finished", { runId, turnBoundary: true }),
+  ];
   rerender();
   await flushDeferredRowPrune();
   expectEntryText(container, "a4", "Check finished");
