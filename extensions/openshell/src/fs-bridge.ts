@@ -502,10 +502,15 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     }
     const depth = (remote: string) => remote.split("/").filter(Boolean).length;
     const maxDepth = Math.max(...matches.map((mount) => depth(mount.remote)));
-    return matches
-      .filter((mount) => depth(mount.remote) === maxDepth)
-      .toSorted((a, b) => (a.owner === "workspace" ? 0 : 1) - (b.owner === "workspace" ? 0 : 1))
-      .at(-1);
+    const deepest = matches.filter((mount) => depth(mount.remote) === maxDepth);
+    const winner = deepest.at(-1);
+    if (winner?.owner === "agent") {
+      return (
+        deepest.find((mount) => mount.owner === "workspace" && mount.remote === winner.remote) ??
+        winner
+      );
+    }
+    return winner;
   }
 
   private mirrorSkillsWorkspacePublicationState(): OpenShellSkillsWorkspacePublication {
@@ -603,12 +608,22 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           "/",
         ),
       });
-    const orderedRoots: MirrorPublicationRoot[] = plan.workspaces.map((root) => ({
-      remote: normalizeMirrorContainerPath(root.remote),
-      owner: root.owner,
-      value: path.resolve(root.local),
-      hostBacked: true,
-    }));
+    // Agent uploads last at equal guest roots, but host filesystem operations belong to the primary workspace.
+    const primary = plan.workspaces.find((root) => root.owner === "workspace");
+    const orderedRoots: MirrorPublicationRoot[] = plan.workspaces
+      .filter(
+        (root) =>
+          root.owner !== "agent" ||
+          !primary ||
+          normalizeMirrorContainerPath(root.remote) !==
+            normalizeMirrorContainerPath(primary.remote),
+      )
+      .map((root) => ({
+        remote: normalizeMirrorContainerPath(root.remote),
+        owner: root.owner,
+        value: path.resolve(root.local),
+        hostBacked: true,
+      }));
     if (plan.skills) {
       const skillsPublication = this.mirrorSkillsWorkspacePublicationState();
       if (skillsPublication !== "absent") {

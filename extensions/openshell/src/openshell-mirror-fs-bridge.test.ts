@@ -413,7 +413,7 @@ it("includes and traverses publication-created nested mirror directories", async
   ).resolves.toEqual([{ name: "agent.txt", isDirectory: false, isFile: true }]);
 });
 
-it("uses publisher inventory for equal-root mirror copies", async () => {
+it("uses the primary host owner for equal-root mirror copies", async () => {
   backend.remoteAgentWorkspaceDir = "/sandbox";
   bridge = createBridge({
     agentWorkspaceDir: agentDir(),
@@ -430,25 +430,31 @@ it("uses publisher inventory for equal-root mirror copies", async () => {
       expectedPolicyPath: "/sandbox",
     }),
   ).resolves.toEqual([
-    { name: "agent-only.txt", isDirectory: false, isFile: true },
+    { name: "primary-only.txt", isDirectory: false, isFile: true },
     { name: "shared.txt", isDirectory: false, isFile: true },
   ]);
   await expect(bridge.stat({ filePath: "/sandbox/agent-only.txt" })).resolves.toBeNull();
-  await expect(
-    bridge.statCopySource({ filePath: "/sandbox/agent-only.txt" }),
-  ).resolves.toMatchObject({ type: "file" });
+  await expect(bridge.statCopySource({ filePath: "/sandbox/agent-only.txt" })).resolves.toBeNull();
   await expect(
     bridge.readFile({
       filePath: "/sandbox/agent-only.txt",
       expectedPolicyPath: "/sandbox/agent-only.txt",
     }),
-  ).resolves.toEqual(Buffer.from("agent"));
+  ).rejects.toThrow();
+  const filePath = "/sandbox/shared.txt";
+  const paths = await bridge.copySourceAdmission.resolvePolicyPaths({ filePath });
+  expect(paths).toEqual([filePath]);
+  await expect(bridge.statCopySource({ filePath })).resolves.toMatchObject({
+    type: "file",
+    size: Buffer.byteLength("primary-shared"),
+  });
   await expect(
     bridge.readFile({
       filePath: "/sandbox/shared.txt",
-      expectedPolicyPath: "/sandbox/shared.txt",
+      expectedPolicyPath: paths[0],
+      expectedPolicyPaths: paths,
     }),
-  ).resolves.toEqual(Buffer.from("agent-shared"));
+  ).resolves.toEqual(Buffer.from("primary-shared"));
   await expect(bridge.readFile({ filePath: "/sandbox/shared.txt" })).resolves.toEqual(
     Buffer.from("primary-shared"),
   );
