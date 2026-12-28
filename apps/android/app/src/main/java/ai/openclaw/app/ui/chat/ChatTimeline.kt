@@ -405,7 +405,7 @@ private fun isRecoveryOutboxItem(item: ChatOutboxItem): Boolean {
 }
 
 private fun stableMessageVersion(message: ChatMessage): String {
-  val role = message.role.trim().lowercase()
+  val role = if (message.isForwardedBoundary()) "assistant:forwarded" else message.role.trim().lowercase()
   val idempotencyKey = message.idempotencyKey?.trim().orEmpty()
   if (idempotencyKey.isNotEmpty()) return "$role:idempotency:$idempotencyKey"
   message.entryId?.let { return "$role:entry:$it" }

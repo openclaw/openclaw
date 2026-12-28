@@ -942,6 +942,33 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun aForwardedPromptCannotClaimAnIdenticalClippedReply() {
+    val text = listOf(ChatMessageContent(text = "Done"))
+    val forwarded = ChatMessageProvenance(kind = "inter_session", sourceTool = "sessions_send")
+    val cache = (1..30).map { if (it == 20) row(it).copy(entryId = null, timestampMs = null, content = text) else row(it).copy(entryId = null) }
+    val newer = (31..60).map { if (it == 50) row(it).copy(timestampMs = null, content = text, provenance = forwarded) else row(it) }
+    val tail = reconcileMessageIds(cache, newer)
+    val older = cache.map { it.copy(id = "live-" + it.id.removePrefix("row-"), entryId = "entry-" + it.id) }
+    checkCollapsedHistoryRestore(cache, listOf(tail, older + tail), restoredKey = "message:live-20")
+  }
+
+  @Test
+  fun cachedForwardedPromptsAndRepliesRemainDistinctWithOrWithoutImages() {
+    val reply = row(2).copy(entryId = null, timestampMs = null)
+    val prompt = reply.copy(provenance = ChatMessageProvenance(kind = "inter_session", sourceTool = "sessions_send"))
+    for ((cached, other) in listOf(reply to prompt, prompt to reply)) {
+      val item = timeline(listOf(cached)).items.single()
+      val state = ChatReaderState(readingItemKey = chatTimelineItemKey(item), readingItemVersion = chatTimelineItemVersion(item))
+      for (images in listOf(emptyList(), listOf(ChatMessageContent(type = "image", base64 = "YQ==")))) {
+        val wrong = other.copy(id = "other", entryId = "other", content = other.content + images)
+        val correct = cached.copy(id = "original", entryId = "original", content = cached.content + images)
+        assertEquals(-1, timeline(listOf(wrong)).readingIndex(state))
+        assertEquals(0, timeline(listOf(correct)).readingIndex(state))
+      }
+    }
+  }
+
+  @Test
   fun anUntimedReplyAfterAForwardedTurnKeepsItsOwnPrompt() {
     fun message(index: Int) =
       when (index) {
