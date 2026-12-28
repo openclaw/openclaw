@@ -90,9 +90,10 @@ describe("apply_patch ambiguous hunk matching", () => {
     const removed = Array.from({ length: 300 }, (_, index) => `-old line ${index} value`).join(
       "\n",
     );
-    const error = await applyTo("section\nold line 0 valve\n", `@@\n${removed}\n+new`).catch(
-      (err: unknown) => String(err),
+    const outcome = await applyTo("section\nold line 0 valve\n", `@@\n${removed}\n+new`).catch(
+      (err: unknown) => err,
     );
+    const error = String(outcome);
 
     expect(error.length).toBeLessThan(2_000);
     expect(error).toMatch(/Failed to find expected lines in [\s\S]*\.\.\. \(truncated\)/);

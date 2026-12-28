@@ -113,7 +113,7 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
           : [{ type: "text", text: coerceChatContentText(rawContent) }];
         return {
           content: presentToolErrorResult(
-            { content, details: readToolResultDetails(result) },
+            { content, details: readToolResultDetails(result), isError },
             errorSource,
           ).content,
           ...(isError ? { isError: true } : {}),

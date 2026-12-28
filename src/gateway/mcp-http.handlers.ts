@@ -148,6 +148,7 @@ export async function handleMcpJsonRpc(params: {
                 {
                   content: normalizeToolCallContent(result),
                   details: readToolResultDetails(result),
+                  isError,
                 },
                 errorSource,
               ).content,
