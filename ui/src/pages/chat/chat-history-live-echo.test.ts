@@ -122,8 +122,7 @@ it.each(["committed", "idle", "add", "idless", "cleanup"])("early echo: %s", asy
   await chat.settle();
   const message = { role: "assistant", content: "In ten minutes." };
   const answer = { ...message, stopReason: "stop", __openclaw: { id: "answer", seq: 3, runId } };
-  const fields = { runId, messageId: "answer", messageSeq: 3 };
-  chat.deliver(answer, fields);
+  chat.deliver(answer, { runId, messageId: "answer", messageSeq: 3 });
   await chat.settle();
   expect.soft(chat.reads()).toHaveLength(0);
   const idle = { status: "done", hasActiveRun: false, activeRunIds: [], lastRunId: runId };
@@ -152,7 +151,7 @@ it.each(["committed", "idle", "add", "idless", "cleanup"])("early echo: %s", asy
   expect(chat.host.chatDisplayedLeafEntryId).toBe("reply-anchor");
   const correction = { ...answer, content: "In five minutes." };
   chat.host.request.mockClear().mockResolvedValue({ ...saved, messages: [seed, user, correction] });
-  chat.deliver(correction, { ...fields, session });
+  chat.deliver(correction, { runId, messageId: "answer", messageSeq: 3, session });
   await chat.settle();
   expect(chat.reads()).toHaveLength(1);
   expect(chat.host.chatMessages.at(-1)).toEqual(correction);

@@ -433,7 +433,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     if (
-      (saved && (!visible || !sameQueuedDeliveryVersion(item, saved.item))) ||
+      (saved && !sameQueuedDeliveryVersion(item, saved.item)) ||
       (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
       (item.sendState === "held" &&
         !(
@@ -449,7 +449,7 @@ async function drainStoredChatOutbox(
       blockRoute();
       continue;
     }
-    if (saved && saved.current?.() !== false) {
+    if (saved && (!visible || saved.current?.() !== false)) {
       reconcilePendingInputPage(host, undefined, undefined, undefined, item);
       if (holds.has(item.id)) {
         surfaceChatDeliveryFailure(host, route, scope.agentId, t("chat.queue.cleanupFailed"), item);

@@ -259,7 +259,7 @@ export function reconcilePendingInputPage(
   }
   for (const item of saved ? [saved] : state.chatQueue) {
     const runId = item.sendRunId;
-    if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
+    if (!runId || (!saved && item.sessionId && item.sessionId !== state.currentSessionId)) {
       continue;
     }
     const accepted = saved !== undefined || acceptedRunIds.has(runId);

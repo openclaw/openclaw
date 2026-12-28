@@ -208,9 +208,8 @@ function reconcileProjectedInput(
   if (state.chatDisplayedLeafEntryId === input.id) {
     return true;
   }
-  const leaf = item && submittedChatLeaves.get(item)?.();
-  const prior = leaf && leaf === accepted.activeLeafEntryId && receivedTails.get(accepted);
-  const saved = readSessionMessageIdentity(prior);
+  const submitted = item && submittedChatLeaves.get(item)?.(accepted.activeLeafEntryId);
+  const saved = submitted ? readSessionMessageIdentity(receivedTails.get(accepted)) : null;
   const adjacent = saved?.sequence === input.sequence - 1 && previous?.sequence === saved.sequence;
   const anchor = adjacent && sameTranscriptIdentity(saved, previous);
   return Boolean(

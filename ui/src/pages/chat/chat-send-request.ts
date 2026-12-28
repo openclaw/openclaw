@@ -176,7 +176,7 @@ export async function requestChatSend(
           : undefined;
     const head = canReuseCurrentSessionId && state.chatQueue[0];
     if (head && head.sendRunId === params.runId && head.sessionId === sessionId) {
-      submittedChatLeaves.set(head, () => expectedLeafEntryId);
+      submittedChatLeaves.set(head, (leaf) => Boolean(leaf) && leaf === expectedLeafEntryId);
     }
     payload = await client.request(
       "chat.send",
