@@ -190,7 +190,16 @@ export function resolveWorkingProgress(
     : (runId ?? soleActiveRunId ?? segmentRunId ?? toolRunId ?? gatewayStart?.runId);
   const start = gatewayStart?.runId === explicitRunId ? gatewayStart : undefined;
   const localSend =
-    pending || (queuedRunId && queuedRunId === explicitRunId) ? queuedProgress : undefined;
+    pending || (queuedRunId && queuedRunId === explicitRunId)
+      ? queuedProgress
+      : explicitRunId
+        ? visibleSends.find(
+            (item) =>
+              item.sendState === "waiting-reconnect" &&
+              item.id !== placementTurnId &&
+              item.sendRunId === explicitRunId,
+          )
+        : undefined;
   const cached = workingProgressBySession.get(sessionKey);
   const compatibleCached =
     cached &&

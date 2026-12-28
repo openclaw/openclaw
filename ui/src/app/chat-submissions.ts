@@ -17,7 +17,7 @@ type Submission = {
   sessionKey: string;
   owner: object;
 } & (
-  | { kind: "initial"; sessionId?: string }
+  | { kind: "initial"; sessionId?: string; attemptStartedAt?: number }
   | {
       kind: "delivered";
       deliveryKey: string;

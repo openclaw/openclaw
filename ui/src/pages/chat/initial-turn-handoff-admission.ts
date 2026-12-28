@@ -85,6 +85,7 @@ export function readAcknowledgedInitialRun(host: Parameters<typeof adoptStartedC
     ? {
         id: initial.pendingRunId,
         startedAt: initial.message.timestamp,
+        attemptStartedAt: initial.attemptStartedAt,
         sessionId: initial.sessionId,
       }
     : undefined;
@@ -96,13 +97,24 @@ export function admitInitialChatTurn(
 ): boolean {
   admitInitialTurnHandoff(host, host.sessionKey);
   const admitted = admitChatSubmission(host, getChatPendingInputs(host)?.page.items);
-  if (
-    run &&
-    !host.chatRunId &&
-    (!run.sessionId || !host.currentSessionId || run.sessionId === host.currentSessionId)
-  ) {
-    adoptStartedChatRun(host, run.id, run.startedAt);
-    return admitted || host.chatRunId === run.id;
+  if (!run || (run.sessionId && host.currentSessionId && run.sessionId !== host.currentSessionId)) {
+    return admitted;
   }
-  return admitted;
+  const needsAdoption = !host.chatRunId;
+  if (needsAdoption) {
+    adoptStartedChatRun(host, run.id, run.attemptStartedAt ?? run.startedAt);
+  }
+  if (
+    host.chatRunId === run.id &&
+    run.attemptStartedAt != null &&
+    Number.isFinite(run.attemptStartedAt)
+  ) {
+    host.chatSnapshotStart = {
+      sessionKey: host.sessionKey,
+      runId: run.id,
+      startedAt: run.attemptStartedAt,
+      source: "local",
+    };
+  }
+  return admitted || (needsAdoption && host.chatRunId === run.id);
 }

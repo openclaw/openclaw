@@ -228,7 +228,13 @@ export default function createApplicationPlacementStartupRuntime(
             result.messageId,
           );
           params.chatSubmissions.retain(
-            submission ? { ...submission, sessionId: currentRecovery.sessionId } : null,
+            submission
+              ? {
+                  ...submission,
+                  sessionId: currentRecovery.sessionId,
+                  attemptStartedAt: entry.attemptStartedAt,
+                }
+              : null,
           );
         } else if (!lifecycleCurrent(entry) && result.status === "interrupted") {
           return;

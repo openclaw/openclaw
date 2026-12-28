@@ -203,6 +203,29 @@ it("keeps a queued follow-up's elapsed time through acknowledgment and a later r
   await render("1m 2s");
 });
 
+it.each([false, true])(
+  "keeps a retained follow-up's wait on first render with snapshot=%s",
+  async (snapshot) => {
+    const { state, render, sessionInfo } = workingTimer([98_000]);
+    sessionInfo.activeRunStart = { runId: "live", startedAt: 98_000 };
+    state.sessionsResult = sessionsResult([sessionInfo]);
+    state.chatQueue = ["other", "live"].map((sendRunId, index) => ({
+      id: sendRunId,
+      text: "Follow up",
+      createdAt: index === 0 ? 1_000 : 38_000,
+      sendState: "waiting-reconnect",
+      sendRunId,
+      sendAttempts: 1,
+    }));
+    if (snapshot) {
+      await loadChatHistory(state);
+    } else {
+      expect(state.chatRunId).toBeNull();
+    }
+    await render("1m 2s");
+  },
+);
+
 it.each([
   { name: "no snapshot", starts: [null], elapsed: ["1m 15s"] },
   { name: "no snapshot start", starts: [undefined], elapsed: ["1m 15s"] },
