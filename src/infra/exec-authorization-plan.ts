@@ -713,6 +713,27 @@ function unanalyzablePlan(params: {
   };
 }
 
+function canBindLocalizedOutput(explanation: CommandExplanation): boolean {
+  const [step] = explanation.topLevelCommands;
+  if (!step || explanation.topLevelCommands.length !== 1 || hasCommandPrelude(step)) {
+    return false;
+  }
+  if (step.executable !== "echo") {
+    const format = step.argv[1];
+    if (
+      step.executable !== "printf" ||
+      !format ||
+      format.startsWith("-") ||
+      step.argvSource?.[1]?.startsWith('$"')
+    ) {
+      return false;
+    }
+  }
+  return explanation.risks.every(
+    (risk) => risk.kind === "dynamic-argument" && /^\$"[^"$`\\]*"$/u.test(risk.text),
+  );
+}
+
 async function planFromExplanation(params: {
   command: string;
   explanation: CommandExplanation;
@@ -736,7 +757,15 @@ async function planFromExplanation(params: {
       !params.explanation.shapes.includes("top-level-special-assignment") &&
       !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
-  if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {
+  const bindOutput =
+    params.context.localFileBinding &&
+    blockingRisk === "dynamic-argument" &&
+    canBindLocalizedOutput(params.explanation);
+  if (
+    !params.explanation.ok ||
+    !topLevelStep ||
+    (blockingRisk && !canFallBackToExactWrapper && !bindOutput)
+  ) {
     const inspection: ExecCommandSegment[] = [];
     for (const step of [
       ...params.explanation.topLevelCommands,

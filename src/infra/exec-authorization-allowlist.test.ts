@@ -569,6 +569,27 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ]);
   });
 
+  it("keeps locale-dependent output out of saved argument rules", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "printf"), argPattern: "^%s text$" }],
+    };
+    expect((await evaluate('printf %s "text"', options)).allowlistSatisfied).toBe(true);
+    const command = 'printf %s $"text"';
+    const result = await evaluate(command, options);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(
+      await resolveAllowAlwaysPersistenceDecision({
+        segments: result.segments,
+        authorizationPlan: result.authorizationPlan,
+        commandText: command,
+        cwd,
+      }),
+    ).toMatchObject({ kind: "one-shot" });
+  });
+
   it("keeps glued allowlisted inline-eval commands one-shot in strict mode", async () => {
     const dir = makeExecApprovalsTempDir();
     const pythonPath = makeExecutable(dir, "python3");

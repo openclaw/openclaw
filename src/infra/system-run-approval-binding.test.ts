@@ -1163,6 +1163,20 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "binds localized output for review without trusting a translated script or payload",
+    async () => {
+      for (const text of ['printf %s $"two words"', 'echo $"text"']) {
+        const binding = await bind({ kind: "shell", text });
+        await expectRevalidation(binding);
+      }
+      for (const text of ['sh $"script"', 'sh -c $"true"', 'printf %s $"text" $HOME']) {
+        const command = { kind: "shell", text } as const;
+        expect((await prepareSystemRunMutableFileBinding({ command })).ok, text).toBe(false);
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rechecks literal dollar scripts during approval",
     async () => {
       await withTempDir("exec-literal-script-", async (root) => {

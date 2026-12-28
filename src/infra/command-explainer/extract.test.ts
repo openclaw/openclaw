@@ -191,6 +191,8 @@ describe("command explainer tree-sitter runtime", () => {
       String.raw`printf \u03bb\U0001F980`,
     ],
     ["bash -c 'printf λ🦀'", ["printf", "λ🦀"], "printf λ🦀"],
+    ['sh -c true""', ["true"], "true"],
+    ["sh -c \"true\"''", ["true"], "true"],
     ["sh -c 'printf %s '\\$", ["printf", "%s", "$"], "printf %s '\\$"],
     ["sh -c 'printf %s '\"value\"", ["printf", "%s", "value"], "printf %s '\"value"],
     ['bash -c "printf a\\\nb"', ["printf", "ab"], "printf a\\\nb"],
@@ -200,6 +202,8 @@ describe("command explainer tree-sitter runtime", () => {
     expect(explanation.ok).toBe(true);
     expectCommand(explanation.nestedCommands, argv);
     const command = explanation.nestedCommands[0]!;
+    const executable = command.executableSpan;
+    expect(source.slice(executable.startIndex, executable.endIndex)).toBe(argv[0]);
     expect(source.slice(command.span.startIndex, command.span.endIndex)).toBe(rawCommand);
     expect(command.span.startIndex).toBe(source.indexOf(rawCommand));
     expect(command.span.startPosition).toEqual({ row: 0, column: source.indexOf(rawCommand) });

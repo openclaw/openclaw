@@ -223,19 +223,22 @@ function decodedSourceOffsets(argument: CommandArgument): number[] {
   for (const part of parts) {
     const start = part.startIndex - argument.node.startIndex;
     const text = part.text;
-    offsets.pop();
+    const relative: number[] = [];
     if (part.type === "raw_string") {
       for (let index = 1; index < text.length; index++) {
-        offsets.push(start + index);
+        relative.push(index);
       }
     } else {
-      const relative: number[] = [];
       const quoting =
         part.type === "string" ? "double" : part.type === "ansi_c_string" ? "ansi-c" : "unquoted";
       decodeShellText(text, quoting, relative);
-      for (const offset of relative) {
-        offsets.push(start + offset);
-      }
+    }
+    if (relative.length <= 1) {
+      continue;
+    }
+    offsets.pop();
+    for (const offset of relative) {
+      offsets.push(start + offset);
     }
   }
   return offsets;
