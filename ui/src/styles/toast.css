@@ -252,7 +252,8 @@
     --app-toast-shell-top: calc(var(--shell-content-top, var(--safe-area-top)) + 62px);
   }
 
-  &:not(.shell--merged-chat-chrome) main.content {
+  &:not(.shell--merged-chat-chrome) main.content:not(.content--new-session),
+  &:not(.shell--merged-chat-chrome) .new-session-page {
     margin-top: var(--update-strip-space);
   }
 

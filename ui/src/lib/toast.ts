@@ -1,3 +1,4 @@
+import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import type { AgentIdentity } from "./identity-avatar-view.ts";
 import { acquireNativeOverlayCutouts } from "./native-overlay-occlusion.ts";
 import { listen } from "./reactive/listener.ts";
@@ -204,21 +205,20 @@ class ToastOwner {
     }
     const homeLayer = this.homeLayer;
     if (inModal && homeLayer) {
-      const syncPlacement = () =>
+      const syncPlacement = () => {
+        this.host.toggleAttribute("data-mobile-update", isMobileNavLayout());
         this.host.style.setProperty(
           "--app-toast-shell-top",
           getComputedStyle(homeLayer).getPropertyValue("--app-toast-shell-top"),
         );
+      };
       syncPlacement();
       this.stopPlacementSync = listen(window, "resize", syncPlacement);
     } else {
+      this.host.removeAttribute("data-mobile-update");
       this.host.style.removeProperty("--app-toast-shell-top");
     }
     this.host.popover = "manual";
-    this.host.toggleAttribute(
-      "data-mobile-update",
-      inModal && Boolean(this.updateShell?.classList.contains("shell--mobile-nav")),
-    );
     this.host.dataset.toastPlacement = this.homeLayer?.matches(".shell") ? "shell" : "overlay";
     this.syncPresentation();
     this.focused.clear();
@@ -273,7 +273,9 @@ class ToastOwner {
     return true;
   }
 
-  moveToActiveModal(updateRun = this.live.some((entry) => entry.options.updateRun)): boolean {
+  moveToActiveModal(
+    updateRun = this.live.some((entry) => entry.options.updateRun && !entry.options.dismissible),
+  ): boolean {
     const modal = activeModalToastLayer();
     if (
       !modal ||
@@ -509,7 +511,7 @@ export function showToast(options: ToastOptions): boolean {
     return false;
   }
   const owner = toastOwnerFor(host);
-  owner.moveToActiveModal(Boolean(options.updateRun));
+  owner.moveToActiveModal(Boolean(options.updateRun && !options.dismissible));
   owner.show(options);
   return true;
 }
