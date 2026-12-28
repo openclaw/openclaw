@@ -562,8 +562,7 @@ export function createResponsesOutputTracker(
           const projectedReplay =
             event.type === "text_delta" &&
             event.buffered === true &&
-            options?.projectSnapshotText !== undefined &&
-            options.requestObservation !== undefined;
+            options?.projectSnapshotText !== undefined;
           const pendingOutput =
             projectedEnd || projectedReplay
               ? "text"

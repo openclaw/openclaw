@@ -282,12 +282,16 @@ export class AssistantMessageEventStream
         previous.contentIndex === event.contentIndex
       ) {
         const first = previous.delta ? previous : event;
+        const start = assistantEventTimes.get(first);
+        const end = assistantEventTimes.get(event);
+        if (start?.pendingOutput !== end?.pendingOutput) {
+          super.push(event);
+          return;
+        }
         const combined = { ...first, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);
         }
-        const start = assistantEventTimes.get(first);
-        const end = assistantEventTimes.get(event);
         if (start && end) {
           assistantEventTimes.set(combined, {
             first: start.first,

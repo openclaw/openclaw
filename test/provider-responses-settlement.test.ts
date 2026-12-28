@@ -1084,6 +1084,121 @@ it.each(
   });
 });
 
+const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
+  (["removed", "retained", "replaced"] as const).flatMap((prefix) =>
+    (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
+  ),
+);
+
+it.each(replaySchedules)(
+  "Responses replay $prefix before live text / $boundary / $schedule reader",
+  async ({ schedule, prefix, boundary }) => {
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const model = makeProviderModelFixture({
+      provider: "synthetic",
+      baseUrl: "https://example.test/v1",
+      id: "test",
+      api: "openai-responses",
+    });
+    const source = createAssistantMessageEventStream();
+    let options: Parameters<StreamFn>[2];
+    const produce: StreamFn = (_model, _context, request) => {
+      options = request;
+      return source;
+    };
+    const output = [
+      { from: "DRAFTy", to: "" },
+      ...(prefix === "removed" ? [{ from: "DRAFTx", to: "" }] : []),
+    ];
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({ streamFn: produce, output }),
+      {
+        runId: "replay",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await call(model, { messages: [] });
+    const reader = stream[Symbol.asyncIterator]();
+    const seen: string[] = [];
+    async function readThroughDelta() {
+      for (;;) {
+        const next = await reader.next();
+        if (next.done) {
+          return false;
+        }
+        if (next.value.type === "text_delta") {
+          seen.push(next.value.delta);
+          return true;
+        }
+      }
+    }
+    const item = (id: string, value: string) => ({
+      type: "message",
+      role: "assistant",
+      id,
+      content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
+    });
+    const prior = item("prior", "DRAFTy");
+    const final = item("next", prefix === "replaced" ? "Ready" : "DRAFTxReady");
+    async function* wire() {
+      now = start + 20;
+      yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
+      yield { type: "response.output_item.done", output_index: 0, item: prior };
+      yield { type: "response.output_item.added", output_index: 1, item: item("next", "") };
+      for (const [at, delta] of [
+        [40, "DRAFT"],
+        [50, "x"],
+        [60, "Ready"],
+      ] as const) {
+        now = start + at;
+        yield {
+          type: "response.output_text.delta",
+          output_index: 1,
+          content_index: 0,
+          item_id: "next",
+          delta,
+        };
+        if (schedule === "immediate" && at === 50) {
+          expect(await readThroughDelta()).toBe(true);
+        }
+      }
+      if (boundary === "item") {
+        now = start + 90;
+        yield { type: "response.output_item.done", output_index: 1, item: final };
+      }
+      now = start + 100;
+      yield {
+        type: "response.completed",
+        response: { id: "resp", status: "completed", output: [prior, final] },
+      };
+    }
+    const message = makeAssistantMessageFixture({ content: [], stopReason: "stop" });
+    const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+      requestObservation: providerRequestObservation.get(options),
+      projectSnapshotText: providerSnapshotText.get(options),
+    });
+    source.push({ type: "done", reason: "stop", message }, terminalAt);
+    source.end(message);
+    while (await readThroughDelta()) {}
+    expect(seen.join("")).toBe(prefix === "removed" ? "Ready" : "DRAFTxReady");
+    expect((await stream.result()).content).toMatchObject([
+      { type: "text", text: "" },
+      { type: "text", text: prefix === "retained" ? "DRAFTxReady" : "Ready" },
+    ]);
+    expect(await exportedTiming()).toEqual(
+      prefix === "retained"
+        ? { bound: 50, first: undefined, generation: undefined }
+        : { bound: undefined, first: 60, generation: 40 },
+    );
+  },
+);
+
 it.each(matrix)(
   "Responses settlement: $kind / $seed / $boundary / $outcome",
   async ({

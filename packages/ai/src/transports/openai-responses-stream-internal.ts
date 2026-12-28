@@ -199,6 +199,9 @@ export async function processResponsesStream<TApi extends Api>(
     outputs.set(slot.item, slot.contentIndex, slot.outputIndex);
     stream.push({ type: "text_start", contentIndex: slot.contentIndex, partial: output });
     if (text) {
+      if (buffered && options?.projectSnapshotText) {
+        outputs.observeTextSnapshot(slot.item, slot.item.content ?? []);
+      }
       stream.push(
         {
           type: "text_delta",
