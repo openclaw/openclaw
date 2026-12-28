@@ -963,7 +963,7 @@ it.each([
   if (ultrafast || resumeCatalog) {
     const stale = scenario.endsWith("-invalidated") || scenario === "resume-catalog-expired";
     expect(requestsFor(harness, "model/list")).toHaveLength(textOnly || stale ? 1 : 2);
-    expect(reads).toBe(textOnly ? 0 : 1);
+    expect(reads).toBe(textOnly ? 0 : stale ? 1 : 2);
     if (ultrafast && scenario !== "ultrafast-text") {
       expect(turns).toMatchObject([{ params: { serviceTier: "ultrafast" } }]);
     }
@@ -976,7 +976,9 @@ it.each([
   ) {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
     expect(turns).toMatchObject([{ params: { threadId: "thread-1", input: [{ type: "text" }] } }]);
-    expect(requestsFor(harness, "account/read")).toHaveLength(1);
+    expect(requestsFor(harness, "account/read")).toHaveLength(
+      scenario === "resume-catalog-cached-audio" ? 2 : 1,
+    );
   } else if (
     (catalog && scenario !== "catalog-audio") ||
     scenario === "ultrafast-text" ||
@@ -1065,20 +1067,34 @@ describe("pre-dispatch recording refusals", () => {
     });
   }
 
-  function fixture(params: ReturnType<typeof recordingParams>, mismatch: boolean) {
+  function fixture(
+    params: ReturnType<typeof recordingParams>,
+    mismatch: boolean,
+    duringRefresh?: () => void,
+  ) {
+    let listed = false;
+    let switched = mismatch;
     return createStartedThreadHarness(
       async (method) => {
         if (method === "thread/resume") {
           return threadStartResult("thread-1");
         }
         if (method === "model/list") {
-          return { data: [createModelFixture(params.modelId, ["text"])], nextCursor: null };
+          if (listed && duringRefresh) {
+            duringRefresh();
+            switched = true;
+          }
+          listed = true;
+          return {
+            data: [createModelFixture(params.modelId, switched ? ["text", "audio"] : ["text"])],
+            nextCursor: null,
+          };
         }
         if (method === "account/read") {
           return {
             requiresOpenaiAuth: true,
             account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
-            userId: mismatch ? "other" : "approved-user",
+            userId: switched ? "other" : "approved-user",
             workspaceRouting: { chatgptAccountId: "approved" },
           };
         }
@@ -1088,27 +1104,59 @@ describe("pre-dispatch recording refusals", () => {
     );
   }
 
+  async function send(
+    harness: ReturnType<typeof fixture>,
+    params: ReturnType<typeof recordingParams>,
+    runId: string,
+  ) {
+    const run = runCodexAppServerAttempt(
+      { ...params, runId },
+      {
+        pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+      },
+    );
+    await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
+    if (harness.requests.some(({ method }) => method === "turn/start")) {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    }
+    return run;
+  }
+
   const unsupported =
     "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.";
+
+  it.each(["switch", "cancel"])(
+    "does not start or interrupt a turn on a model refresh %s",
+    async (action) => {
+      const params = recordingParams(false);
+      await seed(params);
+      const controller = new AbortController();
+      const harness = fixture(params, false, () => {
+        if (action === "cancel") {
+          controller.abort("cancel lookup");
+        }
+      });
+      const outcome: unknown = await send(
+        harness,
+        { ...params, abortSignal: controller.signal },
+        action,
+      ).catch((error: unknown) => error);
+      expect(requestsFor(harness, "model/list")).toHaveLength(2);
+      expect(requestsFor(harness, "turn/start")).toHaveLength(0);
+      expect(requestsFor(harness, "turn/interrupt")).toHaveLength(0);
+      expect(outcome).toMatchObject(
+        action === "cancel"
+          ? { mayHaveWritten: true }
+          : { userMessage: expect.stringContaining("recording destination changed") },
+      );
+    },
+  );
 
   it("checks an observed text-only model in a fresh chat on the same client", async () => {
     const first = recordingParams(false);
     await seed(first);
     const harness = fixture(first, false);
-    const send = async (params: typeof first, runId: string) => {
-      const run = runCodexAppServerAttempt(
-        { ...params, runId },
-        {
-          pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
-        },
-      );
-      await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
-      if (harness.requests.some(({ method }) => method === "turn/start")) {
-        await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-      }
-      return run;
-    };
-    await expect(send(first, "observed")).rejects.toThrow(unsupported);
+    await expect(send(harness, first, "observed")).rejects.toThrow(unsupported);
     const fresh = {
       ...recordingParams(false),
       sessionId: "fresh-audio",
@@ -1116,7 +1164,7 @@ describe("pre-dispatch recording refusals", () => {
       sessionFile: path.join(tempDir, "fresh-audio.jsonl"),
     };
     expect(await readCodexAppServerBinding(fresh.sessionFile)).toBeUndefined();
-    const refusal: unknown = await send(fresh, "fresh").catch((error: unknown) => error);
+    const refusal: unknown = await send(harness, fresh, "fresh").catch((error: unknown) => error);
     expect(requestsFor(harness, "thread/start")).toHaveLength(1);
     expect(requestsFor(harness, "model/list")).toHaveLength(2);
     expect(requestsFor(harness, "turn/start")).toHaveLength(0);
@@ -1142,25 +1190,14 @@ describe("pre-dispatch recording refusals", () => {
         await seed(params);
       }
       const harness = fixture(params, !retry);
-      const send = async (runId: string) => {
-        const run = runCodexAppServerAttempt(
-          { ...params, runId },
-          {
-            pluginConfig: { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
-          },
-        );
-        await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
-        if (harness.requests.some(({ method }) => method === "turn/start")) {
-          await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
-        }
-        return run;
-      };
       if (retry) {
-        await expect(send("first")).rejects.toThrow(unsupported);
+        await expect(send(harness, params, "first")).rejects.toThrow(unsupported);
         expect((await readCodexAppServerBinding(params.sessionFile))?.model).toBe(params.modelId);
         expect(harness.client.getCloseError()).toBeUndefined();
       }
-      const error: unknown = await send("recording").catch((caught: unknown) => caught);
+      const error: unknown = await send(harness, params, "recording").catch(
+        (caught: unknown) => caught,
+      );
       expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(0);
       expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(
         retry ? 2 : 0,

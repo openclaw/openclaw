@@ -334,6 +334,13 @@ export async function prepareCodexAttemptTurnRequest(
         ? JSON.stringify(value)
         : "";
     const accountKey = keyForAccount(account);
+    const confirmRecordingAccount = async (key: string, signal = runAbortController.signal) => {
+      const verified = await verifyAccount(signal);
+      assertTurnCurrent();
+      if (keyForAccount(verified.account) !== key) {
+        throw recordingAccountChanged();
+      }
+    };
     const currentCatalog = (key: string) => {
       const catalog = readCodexAccessProgramCatalog(turnClient);
       return catalog?.account === key ? catalog : undefined;
@@ -355,6 +362,9 @@ export async function prepareCodexAttemptTurnRequest(
           includeHidden: true,
         });
         assertTurnCurrent();
+        if (verifyRecording) {
+          await confirmRecordingAccount(accountKey);
+        }
         catalog = { account: accountKey, models: listed.models, ...listing, isCurrent };
         turnCatalog = catalog;
         rememberCodexAccessProgramCatalog(turnClient, catalog);
@@ -393,12 +403,18 @@ export async function prepareCodexAttemptTurnRequest(
         model: selectedModel,
         account: key,
         published: currentCatalog(key)?.audioInputs,
-        request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
-          turnClient.request<T>(method, requestParams, {
+        request: async <T>({
+          method,
+          requestParams,
+        }: Parameters<CodexAppServerScopedRequest>[0]) => {
+          const page = await turnClient.request<T>(method, requestParams, {
             assertCurrent: assertTurnCurrent,
             signal,
             timeoutMs: params.timeoutMs,
-          }),
+          });
+          await confirmRecordingAccount(key, signal);
+          return page;
+        },
       });
     assertTurnCurrent();
     if (cyberAccessProgram === undefined) {
@@ -537,6 +553,7 @@ export async function prepareCodexAttemptTurnRequest(
       },
     });
     let acceptedTurnId: string | undefined;
+    let turnStartRequested = false;
     const upstreamUserText = turnStartParams.input
       .flatMap((item) => (item.type === "text" ? [item.text] : []))
       .join("\n");
@@ -606,6 +623,7 @@ export async function prepareCodexAttemptTurnRequest(
         checkDestination(selection, key);
       });
       assertRecordingDestination();
+      turnStartRequested = true;
       const startedTurn = assertCodexTurnStartResponse(
         await turnClient.request("turn/start", turnStartParams, {
           timeoutMs: params.timeoutMs,
@@ -693,7 +711,10 @@ export async function prepareCodexAttemptTurnRequest(
       }
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
-      if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {
+      if (
+        acceptedTurnId ||
+        (turnStartRequested && isCodexAppServerIndeterminateRequestCancellationError(error))
+      ) {
         try {
           resourceState.startupClientUnsafe = !(await interruptCodexTurnAndWaitBestEffort(
             turnClient,

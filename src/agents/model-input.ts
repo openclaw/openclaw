@@ -216,11 +216,16 @@ export function nativeRuntimeRejectsAudio(
     if (discovered === undefined || discovered === profileId) {
       return true;
     }
-    const profiles = auth?.authStore?.profiles;
-    return sameRecordingApiKey(
-      profiles?.[discovered],
-      profileId ? profiles?.[profileId] : undefined,
-      auth?.cfg?.secrets?.defaults,
+    return Boolean(
+      profileId &&
+      auth?.authStore &&
+      sameRecordingApiKey(
+        discovered,
+        profileId,
+        auth.authStore.profiles,
+        auth.cfg?.secrets?.defaults,
+        auth.agentDir,
+      ),
     );
   }
   if (account && profileId && auth?.authStore?.profiles[profileId]?.type === "api_key") {

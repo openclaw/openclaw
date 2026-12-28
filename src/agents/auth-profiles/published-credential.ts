@@ -12,7 +12,7 @@ import {
   readRuntimeAuthProfileCredential,
 } from "./runtime-snapshots.js";
 import { getSetupCredentialRuntimeProfile } from "./setup-access.js";
-import type { AuthProfileCredential } from "./types.js";
+import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
 type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
 
@@ -84,10 +84,14 @@ export function resolvePublishedProfileCredential(
 }
 
 export function sameRecordingApiKey(
-  first: AuthProfileCredential | undefined,
-  second: AuthProfileCredential | undefined,
+  firstId: string,
+  secondId: string,
+  profiles: AuthProfileStore["profiles"],
   defaults: SecretDefaults,
+  agentDir?: string,
 ) {
+  const first = profiles[firstId];
+  const second = profiles[secondId];
   if (
     first?.type !== "api_key" ||
     second?.type !== "api_key" ||
@@ -97,10 +101,25 @@ export function sameRecordingApiKey(
   }
   const left = authProfileSecretRefKey(first, defaults);
   const right = authProfileSecretRefKey(second, defaults);
-  if (left || right) {
-    return left === right;
+  if (left && left === right) {
+    return true;
   }
-  return Boolean(first.key?.trim() && first.key.trim() === second.key?.trim());
+  const effectiveKey = (profile: typeof first, id: string, ref: string | undefined) => {
+    if (!ref) {
+      return profile.key?.trim();
+    }
+    const { published, degraded, cred } = resolvePublishedProfileCredential(
+      profile,
+      id,
+      resolveRuntimeAuthProfileAgentDir(agentDir),
+      defaults,
+    );
+    return published && !degraded && cred.type === "api_key" && !parseSecretRef(cred.key, defaults)
+      ? cred.key?.trim()
+      : undefined;
+  };
+  const key = effectiveKey(first, firstId, left);
+  return Boolean(key && key === effectiveKey(second, secondId, right));
 }
 
 export function resolveRecordingAccountIdentity(params: {

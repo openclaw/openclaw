@@ -1,5 +1,10 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
+import {
+  clearRuntimeAuthProfileStoreSnapshotCore,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../../agents/auth-profiles/runtime-snapshots.js";
 import {
   nativeRuntimeRejectsAudio,
   resolveAttemptProviderInput,
@@ -138,12 +143,20 @@ it.each([
   },
 );
 
-it("applies an owned key's recording restriction to its alias, not a different key", () => {
-  const profile = (key: string) => ({ type: "api_key" as const, provider: "openai", key });
+it("applies an owned key's recording restriction to its alias, not a different key", async () => {
+  const profile = (key: string, id?: string) => ({
+    type: "api_key" as const,
+    provider: "openai",
+    key,
+    ...(id ? { keyRef: { source: "env" as const, provider: "default", id } } : {}),
+  });
   const authStore = modelAuthStore({
     [work]: profile("one"),
     [backup]: profile("one"),
-    "openai:other": profile("two"),
+    other: profile("two"),
+    ref: profile("one", "TEST_ONE"),
+    alias: profile("one", "TEST_TWO"),
+    separate: profile("two", "TEST_THREE"),
   });
   const row = {
     ...model,
@@ -153,9 +166,23 @@ it("applies an owned key's recording restriction to its alias, not a different k
     input: ["text" as const],
     [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: work,
   };
-  expect(
-    [work, backup, "openai:other"].map((id) =>
-      nativeRuntimeRejectsAudio(row, row, id, { authStore }),
-    ),
-  ).toEqual([true, true, false]);
+  const agentDir = "/tmp/recording-alias-fixture";
+  const denies = (id: string) => nativeRuntimeRejectsAudio(row, row, id, { authStore, agentDir });
+  expect([work, backup, "other", "ref"].map(denies)).toEqual([true, true, false, false]);
+  await prepareSharedAuthStoreOwnership();
+  setRuntimeAuthProfileStoreSnapshot(authStore, agentDir);
+  try {
+    expect.soft(denies("ref")).toBe(true);
+    const referenced = {
+      ...row,
+      [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: "ref",
+    };
+    expect(
+      ["alias", "separate"].map((id) =>
+        nativeRuntimeRejectsAudio(referenced, row, id, { authStore, agentDir }),
+      ),
+    ).toEqual([true, false]);
+  } finally {
+    clearRuntimeAuthProfileStoreSnapshotCore(agentDir);
+  }
 });
