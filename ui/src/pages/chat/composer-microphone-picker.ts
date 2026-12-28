@@ -376,8 +376,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
     } finally {
       if (request === this.catalogRequest) {
         this.#automaticRead = undefined;
-        this.#refreshAt = this.#failed || cold ? 0 : Date.now() + READINESS_REFRESH_MS;
         if (this.catalogRead != null) {
+          this.#refreshAt = this.#failed || cold ? 0 : Date.now() + READINESS_REFRESH_MS;
           sharedRefreshAt.set(this.catalogRead, this.#refreshAt);
         }
         this.notify();
