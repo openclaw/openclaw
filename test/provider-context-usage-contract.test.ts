@@ -215,6 +215,7 @@ describe("Ollama sanitizer timing", () => {
         "held pattern",
         "held capture",
         "held named capture",
+        "held contiguous capture",
         "held partial",
         "held replacement",
         "held trimmed",
@@ -243,9 +244,11 @@ describe("Ollama sanitizer timing", () => {
       const replace = rewrite === "held replacement";
       const replacements = capture
         ? [
-            rewrite === "held capture"
-              ? { from: /^Hello (.*)$/u, to: "$1" }
-              : { from: /^Hello (?<live>.*)$/u, to: "$<live>" },
+            rewrite === "held contiguous capture"
+              ? { from: /^Hello (\S+)(.*)$/u, to: "$1$2" }
+              : rewrite === "held capture"
+                ? { from: /^Hello (.*)$/u, to: "$1" }
+                : { from: /^Hello (?<live>.*)$/u, to: "$<live>" },
           ]
         : trimmed
           ? [{ from: "Answer:", to: "" }, ...(held ? [{ from: /^ {2}/u, to: "" }] : [])]

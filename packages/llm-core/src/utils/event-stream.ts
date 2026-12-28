@@ -397,6 +397,7 @@ type ToolPreview = {
   name: string;
   raw: string;
   prefix: string;
+  fragment: boolean;
   decision: { confirmed?: boolean };
 };
 
@@ -405,6 +406,9 @@ function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
     return false;
   }
   try {
+    if (!preview.fragment) {
+      return preview.raw === stableStringify(tool.arguments);
+    }
     const encoded = JSON.stringify(tool.arguments);
     const signature = tool.argumentsSignature;
     const value = preview.prefix + preview.raw;
@@ -466,17 +470,27 @@ export class AssistantMessageEventStream
         event.type === "toolcall_delta" &&
         seed?.id === block.id &&
         seed.name === block.name &&
+        seed.fragment &&
         block.partialJson !== event.delta
           ? seed.raw
           : "";
-      preview = { id: block.id, name: block.name, raw: "", prefix, decision: {} };
+      preview = {
+        id: block.id,
+        name: block.name,
+        raw: "",
+        prefix,
+        fragment: event.type === "toolcall_delta",
+        decision: {},
+      };
       pending[key] = preview;
     }
     if (event.type === "toolcall_delta") {
       preview.raw += event.delta;
     } else {
       try {
-        preview.raw = block.partialJson || JSON.stringify(block.arguments);
+        const fragment = event.type === "toolcall_start" ? block.partialJson : undefined;
+        preview.fragment = Boolean(fragment);
+        preview.raw = fragment || stableStringify(block.arguments);
       } catch {
         preview.decision.confirmed = false;
       }
@@ -681,10 +695,15 @@ export class AssistantMessageEventStream
             retained.async === true))
           ? retained
           : undefined;
-      for (const preview of [pending.seed, pending.live, pending.end]) {
+      const retainedEnd = !pending.end || confirmsPreview(pending.end, accepted);
+      if (pending.end) {
+        pending.end.decision.confirmed = retainedEnd;
+      }
+      for (const preview of [pending.seed, pending.live]) {
         if (preview) {
           preview.decision.confirmed =
-            preview.decision.confirmed !== false && confirmsPreview(preview, accepted);
+            retainedEnd &&
+            (preview.decision.confirmed === true || confirmsPreview(preview, accepted));
         }
       }
     }

@@ -122,8 +122,12 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
-      if (token.index === 0 && offset === to.length && span[0] >= start && span[1] <= end) {
-        capture = span;
+      if (span[0] >= start && span[1] <= end) {
+        if (retained === 0) {
+          capture = span;
+        } else if (capture && capture[1] === span[0]) {
+          capture = [capture[0], span[1]];
+        }
       }
       if (start >= sourceStart && span[0] < sourceStart && span[1] > span[0]) {
         pendingStart ??= retained;
@@ -154,7 +158,7 @@ function replacementWidth(
     copied,
     pendingStart,
     pendingEnd,
-    capture,
+    capture: capture && capture[1] - capture[0] === retained ? capture : undefined,
   };
 }
 

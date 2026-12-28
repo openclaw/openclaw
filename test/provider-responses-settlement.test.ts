@@ -2279,6 +2279,9 @@ it.each(
         "prefix revised",
         "signature retained",
         "signature revised",
+        "signature after end",
+        "buffered object",
+        "prefix end revised",
         ...(resultOnly ? [] : ["ended retained", "ended revised"]),
       ].map((mode) => ({ reason, resultOnly, mode })),
     ),
@@ -2316,6 +2319,15 @@ it.each(
         : {}),
     };
     const partial = makeAssistantMessageFixture({ content: [tool] });
+    if (mode === "buffered object") {
+      clock.mockReturnValue(start + 40);
+      source.push({
+        type: "toolcall_start",
+        contentIndex: 0,
+        partial: makeAssistantMessageFixture({ content: [{ ...tool, arguments: {} }] }),
+        buffered: true,
+      });
+    }
     if (mode.startsWith("nested ")) {
       clock.mockReturnValue(start + 40);
       source.push({
@@ -2344,7 +2356,14 @@ it.each(
           : mode.startsWith("split ")
             ? ['{"q":"', 'ready"}']
             : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
-    if (mode.startsWith("seed ")) {
+    if (mode === "prefix end revised") {
+      source.push({
+        type: "toolcall_end",
+        contentIndex: 0,
+        partial,
+        toolCall: { ...tool, async: true, partialJson: '{"q":' },
+      });
+    } else if (mode.startsWith("seed ")) {
       source.push({ type: "toolcall_start", contentIndex: 0, partial, buffered: true });
     } else {
       for (const delta of fragments) {
@@ -2352,7 +2371,7 @@ it.each(
         clock.mockReturnValue(start + 70);
       }
     }
-    if (mode.startsWith("early ")) {
+    if (mode.startsWith("early ") || mode === "signature after end") {
       source.push({
         type: "toolcall_end",
         contentIndex: 0,
@@ -2402,6 +2421,8 @@ it.each(
               "signature retained",
               "early retained",
               "nested retained",
+              "signature after end",
+              "buffered object",
             ].includes(mode)
           ? 60
           : 80;
