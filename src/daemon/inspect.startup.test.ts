@@ -950,12 +950,25 @@ describe("inventory projections", () => {
     }
   });
 
-  it("requires inspected actions for an unbranded registered task in a complete inventory", async () => {
+  it("ignores consistently unreadable actions on an unrelated registered task", async () => {
     const name = "\\Group\\Unrelated Name";
     vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([{ taskPath: name, state: null }]);
     expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
       services: [],
-      errors: [{ source: name, message: "Scheduled Task action could not be inspected." }],
+      errors: [],
+    });
+  });
+
+  it("rejects action drift even for a task whose opening actions could not be inspected", async () => {
+    const name = "\\Group\\Unrelated Name";
+    vi.mocked(taskProbe.listScheduledTasks)
+      .mockReturnValueOnce([{ taskPath: name, state: null }])
+      .mockReturnValueOnce([task(name)]);
+    expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
+      services: [],
+      errors: [
+        { source: "schtasks", message: "Scheduled Task inventory could not be revalidated." },
+      ],
     });
   });
 
