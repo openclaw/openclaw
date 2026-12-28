@@ -887,7 +887,11 @@ suite.define(() => {
         .tap();
       await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
 
-      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      const composer = page.locator(
+        '.agent-chat__composer-combobox textarea[name="openclaw-route-composer"]',
+      );
+      await expect(composer).toHaveCount(1);
+      await expect(composer).toBeVisible();
       await composer.fill("frame draft");
       await navigationDrawerToggle(page).tap();
       await expectDrawerState(page, true);

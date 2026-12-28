@@ -1,19 +1,27 @@
-import { expect, type JSHandle, type Page } from "playwright/test";
+import { expect, type Disposable, type JSHandle, type Page } from "playwright/test";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 
+type NavigationAttempt = {
+  key: string;
+  index: number;
+  url: string;
+  cancelable: boolean;
+  sameDocument: boolean;
+  prevented: boolean;
+};
+
 type NavigationObservation = {
-  event: {
-    key: string;
-    cancelable: boolean;
-    sameDocument: boolean;
-    prevented: boolean;
-  } | null;
+  attempts: NavigationAttempt[];
   navigationErrors: string[];
   errors: string[];
   commits: number;
   popstates: number;
-  continued: boolean;
-  stop(): void;
+  cancellation: {
+    event: NavigationAttempt;
+    history: Awaited<ReturnType<typeof historySnapshot>>;
+    commits: number;
+    popstates: number;
+  } | null;
 };
 
 async function historySnapshot(page: Page) {
@@ -44,83 +52,111 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
     throw new Error("No preceding top-level history entry");
   }
   const browser = await page.context().newCDPSession(page);
-  let observation: JSHandle<NavigationObservation> | undefined;
+  let stopObservation: JSHandle<() => void> | undefined;
+  let binding: Disposable | undefined;
+  let observed: NavigationObservation | undefined;
   return runQaGatewayFixture(
     async () => {
-      observation = await page.evaluateHandle(
-        ({ destinationKey, continueAfterCancellation }) => {
+      binding = await page.exposeBinding(
+        "__openclawDrawerHistoryReceipt",
+        ({ frame }, value: NavigationObservation) => {
+          expect(frame).toBe(page.mainFrame());
+          observed = value;
+        },
+      );
+      stopObservation = await page.evaluateHandle(
+        ({ destinationKey }) => {
           const navigation = window.navigation;
           if (!navigation) {
             throw new Error("Navigation API disappeared before traversal");
           }
           const result: NavigationObservation = {
-            event: null,
+            attempts: [],
             navigationErrors: [],
             errors: [],
             commits: 0,
             popstates: 0,
-            continued: false,
-            stop() {
-              navigation.removeEventListener("navigate", attempt);
-              navigation.removeEventListener("navigateerror", navigationError);
-              navigation.removeEventListener("currententrychange", commit);
-              window.removeEventListener("popstate", popstate);
-              window.removeEventListener("error", error);
-              window.removeEventListener("unhandledrejection", rejection);
-            },
+            cancellation: null,
           };
-          let observed: NavigateEvent | undefined;
+          const report = () => {
+            void (
+              window as Window & {
+                __openclawDrawerHistoryReceipt(value: NavigationObservation): Promise<void>;
+              }
+            ).__openclawDrawerHistoryReceipt(result);
+          };
+          const describe = (event: NavigateEvent): NavigationAttempt => ({
+            key: event.destination.key,
+            index: event.destination.index,
+            url: event.destination.url,
+            cancelable: event.cancelable,
+            sameDocument: event.destination.sameDocument,
+            prevented: event.defaultPrevented,
+          });
+          let firstAttempt: NavigateEvent | undefined;
           const attempt = (event: NavigateEvent) => {
-            if (
-              !observed &&
-              event.navigationType === "traverse" &&
-              event.destination.key === destinationKey
-            ) {
-              observed = event;
+            if (event.navigationType === "traverse") {
+              if (!firstAttempt && event.destination.key === destinationKey) {
+                firstAttempt = event;
+              }
               queueMicrotask(() => {
-                result.event = {
-                  key: event.destination.key,
-                  cancelable: event.cancelable,
-                  sameDocument: event.destination.sameDocument,
-                  prevented: event.defaultPrevented,
-                };
+                result.attempts.push(describe(event));
+                report();
               });
             }
           };
           const navigationError = (event: ErrorEvent) => {
             result.navigationErrors.push(String(event.error?.name));
-            if (
-              continueAfterCancellation &&
-              !result.continued &&
-              event.error?.name === "AbortError" &&
-              observed?.defaultPrevented &&
-              observed.cancelable &&
-              observed.destination.sameDocument &&
-              observed.destination.key === destinationKey
-            ) {
-              result.continued = true;
-              history.back();
+            if (!result.cancellation && firstAttempt) {
+              result.cancellation = {
+                event: describe(firstAttempt),
+                history: {
+                  key: navigation.currentEntry!.key,
+                  index: navigation.currentEntry!.index,
+                  url: location.href,
+                  state: history.state,
+                  length: history.length,
+                  entries: navigation.entries().map(({ key, index, url }) => ({ key, index, url })),
+                },
+                commits: result.commits,
+                popstates: result.popstates,
+              };
             }
+            report();
           };
-          const error = (event: ErrorEvent) => result.errors.push(event.message);
-          const rejection = (event: PromiseRejectionEvent) =>
+          const error = (event: ErrorEvent) => {
+            result.errors.push(event.message);
+            report();
+          };
+          const rejection = (event: PromiseRejectionEvent) => {
             result.errors.push(String(event.reason));
-          const commit = () => result.commits++;
-          const popstate = () => result.popstates++;
+            report();
+          };
+          const commit = () => {
+            result.commits++;
+            report();
+          };
+          const popstate = () => {
+            result.popstates++;
+            report();
+          };
           navigation.addEventListener("navigate", attempt);
           navigation.addEventListener("navigateerror", navigationError);
           navigation.addEventListener("currententrychange", commit);
           window.addEventListener("popstate", popstate);
           window.addEventListener("error", error);
           window.addEventListener("unhandledrejection", rejection);
-          return result;
+          return () => {
+            navigation.removeEventListener("navigate", attempt);
+            navigation.removeEventListener("navigateerror", navigationError);
+            navigation.removeEventListener("currententrychange", commit);
+            window.removeEventListener("popstate", popstate);
+            window.removeEventListener("error", error);
+            window.removeEventListener("unhandledrejection", rejection);
+          };
         },
-        {
-          destinationKey: previous.key,
-          continueAfterCancellation: returned !== undefined,
-        },
+        { destinationKey: previous.key },
       );
-      const observed = observation;
       const { currentIndex, entries } = await browser.send("Page.getNavigationHistory");
       if (!Number.isInteger(steps) || steps <= 0) {
         throw new Error("Browser Back step count must be a positive integer");
@@ -130,30 +166,44 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
         throw new Error("No browser history entry at the requested offset");
       }
       await browser.send("Page.navigateToHistoryEntry", { entryId: target.id });
-      await expect.poll(() => observed.evaluate(({ event }) => event !== null)).toBe(true);
-      expect(await observed.evaluate(({ event }) => event)).toEqual({
+      await expect
+        .poll(() => observed?.cancellation !== null && observed?.cancellation !== undefined)
+        .toBe(true);
+      const first = observed!.cancellation!;
+      const expected = {
         key: previous.key,
+        index: previous.index,
+        url: previous.url,
         cancelable: true,
         sameDocument: true,
         prevented: true,
+      };
+      expect(first.event).toEqual(expected);
+      expect(first.history).toEqual(before);
+      expect({ commits: first.commits, popstates: first.popstates }).toEqual({
+        commits: 0,
+        popstates: 0,
       });
-      await expect
-        .poll(() => observed.evaluate(({ navigationErrors }) => navigationErrors))
-        .toEqual(["AbortError"]);
+      expect(observed!.navigationErrors).toEqual(["AbortError"]);
+      expect(observed!.errors).toEqual([]);
       if (returned) {
-        expect(await observed.evaluate(({ continued }) => continued)).toBe(true);
+        // Avoid issuing another traversal reentrantly from navigateerror.
+        // Send the next Back after copying the cancellation receipt to Node.
+        await page.goBack();
+        await expect
+          .poll(() => observed?.attempts)
+          .toEqual([expected, { ...expected, prevented: false }]);
         await returned();
       }
-      expect(await observed.evaluate(({ navigationErrors }) => navigationErrors)).toEqual([
-        "AbortError",
-      ]);
-      expect(await observed.evaluate(({ errors }) => errors)).toEqual([]);
-      expect(await observed.evaluate(({ commits, popstates }) => ({ commits, popstates }))).toEqual(
-        {
-          commits: returned ? 1 : 0,
-          popstates: returned ? 1 : 0,
-        },
-      );
+      await expect
+        .poll(() => observed?.attempts)
+        .toEqual(returned ? [expected, { ...expected, prevented: false }] : [expected]);
+      expect(observed!.navigationErrors).toEqual(["AbortError"]);
+      expect(observed!.errors).toEqual([]);
+      expect({ commits: observed!.commits, popstates: observed!.popstates }).toEqual({
+        commits: returned ? 1 : 0,
+        popstates: returned ? 1 : 0,
+      });
       const after = await historySnapshot(page);
       if (returned) {
         expect(after).toMatchObject({
@@ -168,8 +218,9 @@ async function browserBackThroughDrawer(page: Page, steps: number, returned?: ()
       }
       return { before, after };
     },
-    () => observation?.evaluate((value) => value.stop()),
-    () => observation?.dispose(),
+    () => stopObservation?.evaluate((stop) => stop()),
+    () => stopObservation?.dispose(),
+    () => binding?.dispose(),
     () => browser.detach(),
   );
 }
