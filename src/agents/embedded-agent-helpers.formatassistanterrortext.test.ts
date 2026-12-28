@@ -947,23 +947,31 @@ describe("formatAssistantErrorText", () => {
   );
 
   it.each([
-    [{ detail: "Upstream connect error." }, {}, "server_error"],
-    [{}, { body: JSON.stringify({ error: "Service temporarily unavailable." }) }, "overloaded"],
-    [{}, { body: { error: { detail: "Upstream connect error." } } }, "server_error"],
+    [{ detail: "Upstream connect error." }, {}, {}, "server_error"],
+    [{}, { body: JSON.stringify({ error: "HTTP 503: Dependency incident." }) }, {}, "server_error"],
+    [{}, {}, { detail: { message: "Service temporarily unavailable." } }, "overloaded"],
+    [{}, {}, { body: "HTTP 503: Dependency incident." }, "server_error"],
+    [{}, {}, { detail: { message: 'Invalid value for retry: "HTTP 503: Failed"' } }, "format"],
+    [{}, { body: JSON.stringify({ error: "Service temporarily unavailable." }) }, {}, "overloaded"],
+    [{}, { body: { error: { detail: "Upstream connect error." } } }, {}, "server_error"],
     [
       {},
       { body: JSON.stringify({ error: 'Invalid value for mode: "Upstream connect error."' }) },
+      {},
       "format",
     ],
   ] as const)(
-    "reads independent proxy diagnostics before clipping (%j, %j)",
-    (outer, inner, reason) => {
+    "reads independent proxy diagnostics before clipping (%j, %j, %j)",
+    (outer, inner, selected, reason) => {
       for (const length of [0, 800, 5200]) {
         const error = {
           message: "Request rejected",
           attempts: [
             { status: 503, details: { message: "Bad gateway", padding: "x".repeat(length) } },
-            { status: 503, details: { error: { message: 'Invalid value for mode: "ordinary"' } } },
+            {
+              status: 503,
+              details: { error: { message: 'Invalid value for mode: "ordinary"' }, ...selected },
+            },
           ],
           ...inner,
         };

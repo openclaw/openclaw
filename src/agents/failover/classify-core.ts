@@ -269,13 +269,14 @@ function isServerFailure(reason: FailoverReason | null) {
 }
 
 function proxyProseReason(raw: string, provider: string | undefined) {
-  const text = stripRetryTiming(extractErrorHttpStatus(raw, "rejection")?.rest ?? raw);
-  const wrapper = readDiagnostic(text);
+  const text = stripRetryTiming(raw);
+  const body = extractErrorHttpStatus(text, "rejection")?.rest ?? text;
+  const wrapper = readDiagnostic(body);
   // A clipped JSON envelope can still contain a superseded attempt.
   const prose = wrapper
     ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
       readStringField(wrapper, "message"))
-    : text.trimStart().startsWith("{") || text.trimStart().startsWith("[")
+    : body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
       ? undefined
       : text;
   return prose
@@ -315,8 +316,12 @@ function classifySelectedProxyFailure(
     return null;
   }
   const proseReason = (raw: string) => proxyProseReason(raw, signal.provider);
+  // The transport prefixes the display message with its own status.
+  // An HTTP status in another diagnostic belongs to that diagnostic.
+  const message =
+    signal.message && (extractErrorHttpStatus(signal.message)?.rest ?? signal.message);
   const wrapperReason =
-    (signal.message && proseReason(signal.message)) ??
+    (message && proseReason(message)) ??
     (selected.proxy.message && proseReason(selected.proxy.message));
   if (wrapperReason === "format" || failoverReasonFromClassification(classification) === "format") {
     return toReasonClassification("format");

@@ -247,9 +247,8 @@ function boundedDetail(text: string, filter: boolean) {
   return truncateUtf16Safe(filter ? withoutRejectedInput(text) : text, MAX_DETAIL_CHARS);
 }
 
-// Follow the same diagnostic fields before and after projection. A proxy
-// contributes only prose outside its attempt list. The selected attempt
-// supplies its own labels and status separately.
+// Only apiErrorInfo selects attempts. Following attempt lists here would
+// let a superseded failure turn a rejection into a retry.
 export function extractProviderFailureDetails(values: unknown[], scope: "signal" | "proxy") {
   const proxy = scope === "proxy";
   const fields = proxy
@@ -295,10 +294,10 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
   return candidates.size ? [...candidates] : undefined;
 }
 
-function proxyFailure(payload: ErrorPayload, status: number) {
+function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayload[]) {
   const wrapper = asOptionalRecord(payload.error) ?? payload;
   const message = status >= 500 && readStringField(wrapper, "message");
-  const details = status >= 500 && extractProviderFailureDetails([payload], "proxy");
+  const details = status >= 500 && extractProviderFailureDetails([payload, ...selected], "proxy");
   return {
     status,
     code: readStringField(wrapper, "code") ?? readStringField(payload, "code"),
@@ -314,6 +313,7 @@ export function apiErrorInfo(
 ) {
   let payload = initialPayload;
   let selectedAttempt: ErrorPayload | undefined;
+  const selectedPath: ErrorPayload[] = [];
   const statuses: unknown[] = [];
   const httpCode = status === undefined ? undefined : String(status);
   const maxDepth = 4;
@@ -342,7 +342,12 @@ export function apiErrorInfo(
     selectedAttempt = finalAttempt;
     payload =
       typeof details === "string" ? { message: details } : (asOptionalRecord(details) ?? {});
-    statuses.push(purpose === "rejection" ? rejectionStatus(finalAttempt) : finalAttempt.status);
+    if (purpose === "rejection") {
+      selectedPath.push(finalAttempt, payload);
+      statuses.push(rejectionStatus(finalAttempt));
+    } else {
+      statuses.push(finalAttempt.status);
+    }
   }
 
   const attemptStatus = selectFailureStatus(statuses);
@@ -355,7 +360,8 @@ export function apiErrorInfo(
           rejectionStatus(error),
         ])
       : undefined;
-  const proxy = finalStatus === undefined ? undefined : proxyFailure(initialPayload, finalStatus);
+  const proxy =
+    finalStatus === undefined ? undefined : proxyFailure(initialPayload, finalStatus, selectedPath);
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
   const nestedType = error
