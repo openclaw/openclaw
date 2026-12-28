@@ -325,6 +325,14 @@ export async function runWithSessionSourceScope<T>(
   }
 }
 
+/**
+ * Runs work that may outlast a prepared source receipt, such as a model call. The receipt ends at
+ * the next write to the source; checks inside use the live source, which only a real loss refuses.
+ */
+export function runWithoutSessionSourceScope<T>(run: () => Promise<T>): Promise<T> {
+  return runWithAsyncStore(sessionSourceScopes, new Map(), run);
+}
+
 export function createDynamicSessionSourceAssertion(
   select: () => SessionSourceAssertion | undefined,
   refuse: () => never,

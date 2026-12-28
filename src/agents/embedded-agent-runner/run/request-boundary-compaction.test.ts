@@ -14,6 +14,10 @@ import { makeCompletionsChunk } from "../../../../packages/ai/src/transports/ope
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../../config/sessions/session-message-rewrite.js";
+import {
+  composeSessionSourceAssertion,
+  type SessionSourceAssertion,
+} from "../../../config/sessions/session-source-authority.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
 import * as transcriptAnchors from "../../../config/sessions/session-transcript-anchor-read.js";
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
@@ -414,6 +418,7 @@ async function fixture(
       typeof createRequestBoundaryCompaction
     >[0]["onFallbackRequested"];
     summaryHandOff?: Parameters<typeof createRequestBoundaryCompaction>[0]["summaryHandOff"];
+    assertHostActive?: SessionSourceAssertion;
   } = {},
 ) {
   const systemPrompt = options.systemPrompt ?? "stable system";
@@ -495,7 +500,7 @@ async function fixture(
           projectedHistory: options.projectedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
-          assertActive: () => {},
+          assertActive: () => options.assertHostActive?.(),
           withTranscriptWrite,
           onCompacted,
           onFallbackRequested: options.onFallbackRequested,
@@ -525,6 +530,7 @@ async function fixture(
         replayCurrentTranscript: options.replayCurrentTranscript,
       },
       activeSession: session,
+      assertHostActive: options.assertHostActive,
       contextTokenBudget,
       ...(boundary ? { compactBeforeRequest: boundary } : {}),
       images: [],
@@ -693,6 +699,92 @@ describe("history guard compaction at the request boundary", () => {
       ).not.toHaveProperty("qualityDegraded");
     },
   );
+
+  describe("for a fork of a chat that changes during the summary", () => {
+    /** Like a session fork: a prepared receipt ends at the next write to the source chat. */
+    function forkSource() {
+      let revision = 0;
+      let deleted = false;
+      const assertLive = () => {
+        if (deleted) {
+          throw new Error("source chat deleted");
+        }
+      };
+      const assertHostActive = composeSessionSourceAssertion([
+        Object.assign(() => assertLive(), {
+          assertScopeCurrent: assertLive,
+          prepareSessionSourceScope: async () => {
+            assertLive();
+            const receipt = revision;
+            return {
+              assertCurrent: () => {
+                assertLive();
+                if (receipt !== revision) {
+                  throw new Error("source receipt expired");
+                }
+              },
+              checks: [],
+            };
+          },
+        }),
+      ]);
+      return {
+        assertHostActive,
+        write: () => {
+          revision++;
+        },
+        delete: () => {
+          deleted = true;
+        },
+      };
+    }
+    async function guardedFork(source: ReturnType<typeof forkSource>, duringSummary: () => void) {
+      const { scope, writer } = await stored();
+      for (let i = 0; i < 16; i++) {
+        await appendTurn(writer, i);
+      }
+      const f = await fixture({
+        history: await open(scope),
+        initialHistoryGuard: true,
+        model: guardModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        assertHostActive: source.assertHostActive,
+      });
+      f.session.subscribe((event) => {
+        if (event.type === "compaction_start") {
+          duringSummary();
+        }
+      });
+      return f;
+    }
+
+    it.each(["nothing", "a new message"] as const)(
+      "keeps the summary after %s arrives in the source chat",
+      async (arrival) => {
+        const source = forkSource();
+        const f = await guardedFork(source, () => {
+          if (arrival === "a new message") {
+            source.write();
+          }
+        });
+        replies = ["summary"];
+        await f.submit("review this chat");
+        expect(requests.map(isSummaryRequest)).toEqual([true]);
+        expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+        expect(f.onCompacted).toHaveBeenCalled();
+      },
+    );
+
+    it("stops when the source chat is deleted during the summary", async () => {
+      const source = forkSource();
+      const f = await guardedFork(source, source.delete);
+      replies = ["summary"];
+      await f.submit("review this chat").catch(() => {});
+      expect(requests.filter((request) => !isSummaryRequest(request))).toHaveLength(0);
+      expect(f.onCompacted).not.toHaveBeenCalled();
+    });
+  });
 
   it("retains adjacent model and thinking state after a guarded checkpoint and reopen", async () => {
     const { scope, writer } = await stored();
