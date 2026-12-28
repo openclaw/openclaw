@@ -19,7 +19,10 @@ import {
   buildHarnessHostRequester,
   readCurrentUserInputProvenance,
 } from "../harness/host-requester.js";
-import { hasSingleImageRequester } from "../image-completion-steering.js";
+import {
+  hasSingleImageRequester,
+  imageCompletionSteeringOrigin,
+} from "../image-completion-steering.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
@@ -43,7 +46,8 @@ export function finalizeCliMcpGrant(
     | "abortSignal"
     | "toolAuthorityFingerprint"
     | "replyOperation"
-  > = {},
+  > &
+    Partial<Pick<RunCliAgentParams, "sessionId" | "sessionKey" | "inputProvenance">> = {},
 ) {
   if (!context) {
     return undefined;
@@ -51,6 +55,13 @@ export function finalizeCliMcpGrant(
   const cronRequesterGrantIssuer = captureCronRequesterGrantIssuer(context.runId);
   const withCronManagementToolConstruction = bindCronManagementToolConstruction(context.runId);
   const { replyOperation } = source;
+  const imageOrigin = source.sessionId
+    ? imageCompletionSteeringOrigin({
+        sessionId: source.sessionId,
+        sessionKey: source.sessionKey,
+        inputProvenance: source.inputProvenance,
+      })
+    : undefined;
   const personalToolParticipants = source.toolAuthorityFingerprint
     ? source.replyOperation?.personalToolParticipants
     : undefined;
@@ -71,7 +82,7 @@ export function finalizeCliMcpGrant(
     ...(replyOperation
       ? {
           imageRequesterMatches: () =>
-            hasSingleImageRequester(context.requesterOrigin, replyOperation),
+            hasSingleImageRequester(imageOrigin ?? context.requesterOrigin, replyOperation),
         }
       : {}),
   };

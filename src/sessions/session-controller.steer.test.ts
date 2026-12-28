@@ -1097,7 +1097,7 @@ it("returns a proven withdrawn accepted steer to runnable followup custody", asy
   });
   const origin = { sessionKey: key, operatorProfileId: "alice", messageProvider: "webchat" };
   const grant = finalizeCliMcpGrant(
-    { sessionKey: key, agentId: "main", requesterOrigin: origin },
+    { sessionKey: key, agentId: "main", senderIsOwner: false, requesterOrigin: origin },
     undefined,
     false,
     { replyOperation: operation },
