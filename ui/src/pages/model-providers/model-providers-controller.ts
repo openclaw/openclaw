@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -9,7 +10,6 @@ import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { modelCatalogEventInvalidation } from "../../lib/model-catalog-cache.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
 import {
@@ -20,7 +20,6 @@ import {
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
-import { showToast } from "../../lib/toast.ts";
 import { navigateToAgent } from "../agents/route-navigation.ts";
 import { UsageRefreshPolicy } from "../usage/refresh-policy.ts";
 import type { AccountUsageScope } from "./account-usage.tsx";
@@ -30,7 +29,6 @@ import {
   modelProviderConfigBusy,
   modelProviderConfigMutationBlockedReason,
   modelDefaultsActions,
-  modelProviderErrorMessage,
   readModelBehaviorConfig,
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
@@ -41,12 +39,12 @@ import {
   type ModelProviderRefreshReason,
 } from "./core-load.ts";
 import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
-import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
 import { connectAction, pendingModelConnection } from "./login-providers.ts";
 import { createModelPullSection } from "./model-pull-section.tsx";
+import { openModelProviderSettings } from "./navigation.ts";
 import type { ModelProvidersState } from "./page-state.ts";
 import { createModelProviderProfileActions } from "./profile-actions-controller.ts";
 import { updateRecordEntry } from "./record-state.ts";
@@ -95,7 +93,7 @@ export function createModelProviders(
   let profilesVisible = false;
   let readAccess = false;
   let stopCatalog: (() => void) | undefined;
-  let catalogSearch: HTMLInputElement | undefined;
+  const [catalogSearch, setCatalogSearch] = createSignal<HTMLInputElement>();
 
   let dataClient: GatewayBrowserClient | null = null;
   let routeDataObserved = false;
@@ -234,22 +232,6 @@ export function createModelProviders(
     setProbeResult,
     getConfig: () => context.runtimeConfig,
   });
-  const discovery = createModelProviderDiscovery({
-    canOpen: canMutate,
-    getOwner: () => ({
-      client: context.gateway.snapshot.client,
-      agentId: context.settingsAgentSelection.state.selectedId,
-    }),
-    onClose: () => void refresh("replacement"),
-    onError: (error, phase) => {
-      const text = modelProviderErrorMessage(error);
-      if (phase === "loading") {
-        showToast({ message: text, severity: "error" });
-      } else {
-        setMessage("connection", { kind: "error", text });
-      }
-    },
-  });
   function openApiKey(provider: string, profileId?: string) {
     state.addProvider = { provider, profileId };
     state.addProviderKey = "";
@@ -311,7 +293,7 @@ export function createModelProviders(
     if (routeChanged && data) {
       pendingConnection = pendingModelConnection(data, previous, pendingConnection);
       if (data.provider !== previous?.provider) {
-        setProviderQuery(canonicalModelAuthProviderId(data.provider ?? ""));
+        setProviderQuery(normalizeProviderId(data.provider ?? ""));
       }
       core.invalidate();
       routeDataObserved = true;
@@ -360,8 +342,9 @@ export function createModelProviders(
       configRevision: runtimeConfig.revision(),
       overlayRevision: overlays.revision(),
       loginBusy: login.busy,
+      search: catalogSearch(),
     }),
-    ({ loginBusy }) => {
+    ({ loginBusy, search }) => {
       if (!connected) {
         return;
       }
@@ -376,15 +359,15 @@ export function createModelProviders(
       const connect = connectAction(
         pendingConnection,
         login,
-        catalogSearch,
+        search,
         state.data?.authStatus,
         openApiKey,
       );
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
-        const { search, hash } = context.router.getState().location;
-        const query = new URLSearchParams(search);
+        const { search: currentSearch, hash } = context.router.getState().location;
+        const query = new URLSearchParams(currentSearch);
         if (query.get("connect") === "1" && query.has("provider")) {
           query.delete("connect");
           query.delete("connectProfile");
@@ -409,7 +392,6 @@ export function createModelProviders(
     void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     let location = context.router.getState().location;
     const syncAgent = () => {
-      discovery.synchronize();
       syncSelectedAgent();
       installedAgents.synchronize();
       login.synchronize();
@@ -513,7 +495,6 @@ export function createModelProviders(
     state.data = null;
     dataClient = null;
     refreshPolicy.resetPayload();
-    discovery.cancelLoading();
     installedAgents.reset();
     resetAgentScopeState();
     profileActions.resetProbes();
@@ -652,6 +633,7 @@ export function createModelProviders(
       data: {
         ...(providerData() ?? EMPTY_MODEL_PROVIDERS_DATA),
         authStatus: mutations.authStatus(),
+        profilesRedacted: readAccess && !profilesVisible,
       },
       agentsState: context.agents.state,
       agentId: selectedAgentId(),
@@ -717,6 +699,7 @@ export function createModelProviders(
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
+      onManageProvider: (providerId: string) => openModelProviderSettings(context, providerId),
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
       basePath: context.basePath,
       credentialAgentLabel: agentLabel,
@@ -724,6 +707,7 @@ export function createModelProviders(
       cards: noSelectableAgents ? [] : installedAgents.filterProviders(cards),
       ...values,
       catalogReceipt: core.catalogReceipt,
+      initialCatalogPending: core.catalogLoading && !catalog.hasSnapshot,
       catalogDiscovering: core.catalogLoading || Boolean(catalog?.pendingProviders?.length),
       catalogDiscoveryError: core.catalogLoading ? null : (core.catalogError ?? data.catalogError),
       configBusy: modelProviderConfigBusy(context),
@@ -769,22 +753,22 @@ export function createModelProviders(
       ...configActions.addProviderActions,
       ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
       onCatalogRetry: () => retryCatalog(),
-      onDiscover: () => {
-        setMessage("connection", null);
-        discovery.open();
-      },
       catalogSearchRef: (element: HTMLInputElement) => {
-        catalogSearch = element;
+        setCatalogSearch(element);
       },
       ...login.providerActions,
     };
     return {
       props,
       cards,
+      initialConfigPending: context.runtimeConfig.state.configLoading && !mutations.configObject(),
       installedAgentsAvailable: installedAgents.available(),
       loginMessage: state.messages.connection ?? login.loginMessage,
       discovery: {
+        agentId: state.selectedAgentId,
         agentLabel,
+        canAdmin: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
+        supported: isGatewayMethodAdvertised(gatewaySnapshot, "openclaw.setup.detect") === true,
         credentialChoices:
           data.authStatus?.providerCapabilities?.flatMap(
             (provider) =>
@@ -801,7 +785,6 @@ export function createModelProviders(
     ModelPullSection: createModelPullSection(context.gateway),
     viewProps,
     installedAgents,
-    discovery,
     login,
     mutations,
     logoutSaving: mutations.logoutSaving,

@@ -9,7 +9,6 @@ import {
   validateSystemAgentSetupActivateStartParams,
   validateSystemAgentSetupAuthStartParams,
   validateSystemAgentSetupRuntimeStartParams,
-  validateSystemAgentSetupDetectParams,
   validateSystemAgentSetupAutoParams,
   validateSystemAgentSetupVerifyParams,
   type SystemAgentChatQuestion,
@@ -142,23 +141,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       );
       authority.assertCurrent();
       respond(true, { turns }, undefined);
-    },
-  ),
-  "openclaw.setup.detect": defineValidatedGatewayHandler(
-    "openclaw.setup.detect",
-    validateSystemAgentSetupDetectParams,
-    async ({ params, respond }) => {
-      const { detectSetupInference } = await import("../../system-agent/setup-inference.js");
-      respond(true, await detectSetupInference(params.agentId), undefined);
-    },
-  ),
-  "openclaw.setup.options": defineValidatedGatewayHandler(
-    "openclaw.setup.options",
-    validateSystemAgentSetupDetectParams,
-    async ({ params, respond }) => {
-      const { listManualSetupInferenceDetection } =
-        await import("../../system-agent/setup-inference.js");
-      respond(true, await listManualSetupInferenceDetection(params.agentId), undefined);
     },
   ),
   "openclaw.setup.auto": defineValidatedGatewayHandler(

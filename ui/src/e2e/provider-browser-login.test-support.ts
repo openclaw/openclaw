@@ -33,6 +33,7 @@ type ProviderBrowserLoginBootstrap = (context: {
 }) => Promise<void>;
 
 export type ProviderBrowserLoginOptions = {
+  savedModelAccess?: string;
   cwd?: string;
   entrypoint?: string[];
   bootstrap?: ProviderBrowserLoginBootstrap;
@@ -119,7 +120,11 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
             codes.delete(code);
             return json({ key: loginCredential });
           }
-          if (request.headers.authorization !== `Bearer ${loginCredential}`) {
+          const savedListing =
+            url.pathname === "/models" &&
+            options.savedModelAccess &&
+            request.headers.authorization === `Bearer ${options.savedModelAccess}`;
+          if (!savedListing && request.headers.authorization !== `Bearer ${loginCredential}`) {
             return response.writeHead(401).end();
           }
           if (url.pathname === "/models") {

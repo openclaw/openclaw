@@ -3,6 +3,7 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { withPluginMetadataSnapshotScope } from "./current-plugin-metadata-snapshot.js";
 import { enablePluginInConfig, enablePluginWithCapabilityConsent } from "./enable.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
 import { createPluginCache, withPluginCache } from "./plugin-cache.js";
@@ -67,7 +68,7 @@ export async function probeSetupProviderChoices<T>(
     }),
   );
   params.signal?.throwIfAborted();
-  return await withPluginCache(cache, () =>
+  const runProbes = () =>
     Promise.all(
       discovery.choices.map((choice) =>
         probe(
@@ -85,7 +86,17 @@ export async function probeSetupProviderChoices<T>(
           },
         ),
       ),
-    ),
+    );
+  return await withPluginCache(cache, () =>
+    params.metadataSnapshot
+      ? withPluginMetadataSnapshotScope(params.metadataSnapshot, runProbes, {
+          cache,
+          config: params.config,
+          compatibleConfigs: [discovery.config],
+          env,
+          workspaceDir: params.workspaceDir,
+        })
+      : runProbes(),
   );
 }
 

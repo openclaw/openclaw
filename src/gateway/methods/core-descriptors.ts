@@ -68,7 +68,7 @@ export const CORE_GATEWAY_METHOD_SPECS = [
   ["openclaw.chat.history", "system-agent", "operator.admin", "2026.7"],
   ["openclaw.changes.list", "system-changes", "operator.admin", "<=2026.7"],
   ["openclaw.approval.list", "system-agent-approvals", "operator.approvals", "<=2026.7"],
-  ["openclaw.setup.detect", "system-agent", "operator.admin", "<=2026.7"],
+  ["openclaw.setup.detect", "setup-discovery", "operator.admin", "<=2026.7"],
   ["openclaw.setup.activate", "system-agent", "operator.admin", "<=2026.7"],
   ["openclaw.setup.activate.start", "system-agent", "operator.admin", "2026.8"],
   ["openclaw.setup.auth.start", "system-agent", "operator.admin", "<=2026.7"],

@@ -28,6 +28,11 @@ vi.mock("../session-create-service.js", () => {
   return {};
 });
 
+// mock-isolation: Fail if setup discovery loads the system-agent chat runtime.
+vi.mock("./system-agent.js", () => {
+  throw new Error("System-agent chat is unavailable");
+});
+
 vi.mock("./chat.js", () => {
   throw new Error("Chat history handlers are unavailable");
 });
@@ -101,6 +106,13 @@ function expectInvalid(respond: ReturnType<typeof vi.fn>) {
 }
 
 describe("lazy core handler families", () => {
+  it.each(["openclaw.setup.detect", "openclaw.setup.options"])(
+    "validates %s without loading system-agent chat",
+    async (method) => {
+      expectInvalid(await invoke(method, { agentId: 42 }));
+    },
+  );
+
   it.each([
     { method: "plugins.list", params: { unexpected: true } },
     { method: "plugins.inspect", params: { pluginId: 42 } },

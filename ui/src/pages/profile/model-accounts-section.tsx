@@ -16,7 +16,6 @@ import { SettingsSectionHelp } from "../../components/solid/settings-section-hel
 import {
   LearnMoreLink,
   SettingsEmpty,
-  SettingsLoadingSkeleton,
   SettingsRow,
   SettingsSection,
   SettingsValue,
@@ -401,7 +400,15 @@ export function ModelAccountInventory(props: StateProps & { pending: boolean }) 
         fallback={
           <Show
             when={state().inventoryLoaded || state().inventoryError}
-            fallback={<SettingsLoadingSkeleton label={t("common.loading")} rows={2} />}
+            fallback={
+              <SettingsEmpty
+                message={
+                  <span role="status" aria-busy="true">
+                    {t("common.loading")}
+                  </span>
+                }
+              />
+            }
           >
             {}
             <Show when={!state().inventoryError}>
@@ -592,7 +599,16 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
           </>
         }
       >
-        {props.inventory}
+        <div
+          style={{
+            "min-block-size": state().inventoryError
+              ? undefined
+              : "calc(2 * (var(--settings-control-height) + 2 * var(--space-3)))",
+            "align-content": "center",
+          }}
+        >
+          {props.inventory}
+        </div>
         <Show when={state().signIn}>
           <SignIn
             readState={props.readState}

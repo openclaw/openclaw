@@ -6,12 +6,108 @@ import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-scr
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { emptyUsage } from "./model-catalog-fixtures.test-support.ts";
+import {
+  emptyUsage,
+  keyCapabilities,
+  providerPageOptions,
+} from "./model-catalog-fixtures.test-support.ts";
+import { observeModelsEntry } from "./model-providers.test-support.ts";
+import {
+  localPrepareOptions,
+  localSetupFeatures,
+  makeDetection,
+  setupRpc,
+} from "./model-setup-fixtures.test-support.ts";
+import { installSetupGateway } from "./model-setup.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Models provider inventory readiness" });
+
 suite.define(() => {
+  it.each([400, 820, 1280])(
+    "settles both catalogs without a live scan at %i px",
+    async (width) => {
+      const module = controlUiE2eBuiltModuleRequest(
+        "ui/src/pages/model-setup/model-setup-page.tsx",
+      );
+      const options = "openclaw.setup.options";
+      const model = "openai/gpt-5";
+      const height = width === 400 ? 844 : width === 820 ? 1180 : 900;
+      for (const entry of ["direct", "profile"]) {
+        const visits: number[] = [];
+        for (let visit = 0; visit < 3; visit++) {
+          await suite.withPage(
+            providerPageOptions(width, height, { reducedMotion: "reduce" }),
+            async ({ page }) => {
+              const gateway = await installSetupGateway(page, {
+                agentModel: model,
+                featureMethods: [
+                  ...new Set([...defaultControlUiFeatureMethods, ...localSetupFeatures, options]),
+                ],
+                methodResponses: {
+                  "config.get": sourceConfigSnapshot({ agents: { defaults: { model } } }),
+                  "models.authStatus": {
+                    ts: 1,
+                    providers: [],
+                    providerCapabilities: keyCapabilities("openai", "openrouter"),
+                  },
+                  [options]: makeDetection({
+                    configuredModel: model,
+                    setupComplete: true,
+                    prepareOptions: localPrepareOptions(),
+                  }),
+                  ...emptyUsage(Date.now()),
+                },
+              });
+              let loadedSetup = false;
+              page.on("response", (response) => {
+                if (module.test(new URL(response.url()).pathname) && response.ok()) {
+                  loadedSetup = true;
+                }
+              });
+              await page.addInitScript(
+                observeModelsEntry,
+                ["openrouter", "ollama", "llama-cpp", "lmstudio"].map(
+                  (id) => `[data-models-catalog-provider="${id}"] button`,
+                ),
+              );
+              await page.goto(
+                suite.server.baseUrl +
+                  (entry === "direct" ? "settings/model-providers" : "settings/profile"),
+              );
+              if (entry === "profile") {
+                await waitForControlUiRoute(page, {
+                  pathname: "/settings/profile",
+                  routeId: "profile",
+                });
+                if (width < 1280) {
+                  await page.locator(".topbar-nav-toggle").click();
+                }
+                await page.getByRole("link", { name: "Models", exact: true }).click();
+              }
+              const sample = await page.waitForFunction(
+                () => performance.getEntriesByName("models-ready")[0]?.duration,
+              );
+              const duration = await sample.jsonValue();
+              if (!duration || duration <= 0) {
+                throw new Error("Missing Models readiness duration");
+              }
+              visits.push(duration);
+              expect(loadedSetup).toBe(true);
+              expect(await gateway.getRequests(setupRpc.detect)).toHaveLength(0);
+              expect(await gateway.getRequests(options)).toHaveLength(1);
+            },
+          );
+        }
+        console.log("[models-ready]", entry, width, visits.map((ms) => ms.toFixed(1)).join(","));
+      }
+    },
+    120_000,
+  );
+
   it("does not claim no configured providers after their inventory read fails", async () => {
     await suite.withPage(
       {

@@ -355,6 +355,8 @@ export function GitHubConnections() {
     };
   });
   const personalView = personal.read;
+  const personalActionLabel = () =>
+    !view().account ? "manageShort" : view().connected ? "changeShort" : "connectShort";
   const systemView = system.read;
   const openSetup = (next: SetupKey) => {
     const currentAccess = access(context.gateway.snapshot);
@@ -533,15 +535,20 @@ export function GitHubConnections() {
                           : "githubConnections.connectMine",
                     )}
                     onClick={() => openSetup("personal")}
+                    style={{ display: "inline-grid" }}
                   >
-                    {}
-                    {t(
-                      !view().account
-                        ? "githubConnections.manageShort"
-                        : view().connected
-                          ? "githubConnections.changeShort"
-                          : "githubConnections.connectShort",
-                    )}
+                    <For each={["manageShort", "changeShort", "connectShort"] as const}>
+                      {(label) => (
+                        <span
+                          style={{
+                            "grid-area": "1 / 1",
+                            visibility: label === personalActionLabel() ? undefined : "hidden",
+                          }}
+                        >
+                          {t(`githubConnections.${label}`)}
+                        </span>
+                      )}
+                    </For>
                   </button>
                 ) : undefined
               }

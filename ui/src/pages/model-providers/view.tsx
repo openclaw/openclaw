@@ -1,4 +1,5 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import { pathForRoute } from "../../app-route-paths.ts";
 import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
 import { IconButton } from "../../components/solid/icon-button.tsx";
@@ -28,6 +29,7 @@ import type { JSX } from "../../types/solid-elements.js";
 import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
+import type { ModelProviderCard } from "./data.ts";
 import { DefaultModels } from "./default-models-view.tsx";
 import { ProviderCatalog } from "./provider-catalog.tsx";
 import {
@@ -176,23 +178,84 @@ function renderProviderNoticeRow(text: string, detail?: string) {
   );
 }
 
+function actionableProviderIds(card: ModelProviderCard) {
+  return [
+    ...card.credentialProviderIds,
+    ...Object.values(card.profileProviderIds),
+    ...(card.catalogProviderIds ?? []),
+  ];
+}
+
+function searchableProviderIds(card: ModelProviderCard) {
+  return [...card.configKeys, ...actionableProviderIds(card)];
+}
+
 export function ModelProviders(props: ModelProvidersViewProps) {
+  const [manageRequest, setManageRequest] = createSignal<{ id: string; provider: string }>();
   const connected = createMemo(() => {
-    const ids = new Set<string>();
+    const ids = new Map<string, string>();
     for (const card of props.cards) {
-      if (!isProviderUsable(card) || providerSignInRejected(card)) {
+      if (!isProviderUsable(card)) {
         continue;
       }
-      for (const id of [card.id, ...card.credentialProviderIds]) {
-        ids.add(canonicalModelAuthProviderId(id));
+      for (const id of new Set(actionableProviderIds(card))) {
+        if (!providerSignInRejected(card, id)) {
+          ids.set(normalizeProviderId(id), card.id);
+        }
       }
     }
     return ids;
   });
+  const accessQuery = createMemo(() => {
+    const provider = normalizeProviderId(props.providerQuery ?? "");
+    const fallback = canonicalModelAuthProviderId(provider);
+    if (!props.renderCatalog || provider === fallback) {
+      return fallback;
+    }
+    return props.cards.some((card) =>
+      searchableProviderIds(card).some((id) => normalizeProviderId(id) === provider),
+    )
+      ? provider
+      : fallback;
+  });
   const providerSetUp = () => props.cards.some(isProviderUsable);
-  const first = createMemo<boolean | undefined>((previous) =>
-    props.providerDetailsReady === false || props.loading ? previous : !providerSetUp(),
+  // Keep section order stable while provider details reload.
+  const placement = createMemo<"pending" | "search" | "new" | "listed" | "connected" | undefined>(
+    (previous) => {
+      if (previous === "search" || props.providerDetailsReady === false || props.loading) {
+        return previous;
+      }
+      if (props.renderCatalog && props.localDiscoveryAvailable && previous === "new") {
+        return previous;
+      }
+      if (providerSetUp()) {
+        return "connected";
+      }
+      if (props.renderCatalog && previous !== "new") {
+        if (
+          props.cards.length > 0 &&
+          (props.localDiscoveryAvailable ||
+            props.cards.some((card) => card.configKeys.length > 0 || card.profiles.length > 0))
+        ) {
+          return "listed";
+        }
+        if (props.cards.length === 0) {
+          if (props.initialConfigPending && props.catalogProviders.length > 0) {
+            return "search";
+          }
+          if (
+            props.initialConfigPending ||
+            (props.localDiscoveryAvailable && props.agentModelRef && props.initialCatalogPending)
+          ) {
+            return previous ?? "pending";
+          }
+        }
+      }
+      return "new";
+    },
   );
+  const catalogFirst = () => placement() === "new" || placement() === "search";
+  const needsProvider = () => catalogFirst() || placement() === "listed";
   const available = (model: { available?: boolean }) => model.available !== false;
   const savedDefaults = () => {
     const saved = props.defaultModels;
@@ -213,7 +276,8 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.configuredModels.some(available) ||
     providerSetUp() ||
     props.decisionModels.length > 0;
-  const defaultsBelow = () => first() === true && !savedDefaults();
+  const defaultsFirst = () =>
+    placement() !== "search" && (placement() === "connected" || savedDefaults());
   const defaults = () => (
     <div id={MODEL_SETTINGS_TARGET_IDS.behavior}>
       <DefaultModels
@@ -233,49 +297,86 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const catalog = () => (
-    <ProviderCatalog
-      providers={props.catalogProviders}
-      connected={connected()}
-      first={first() === true}
-      agentLabel={props.credentialAgentLabel}
-      disabled={
-        configMutationDisabled(props) ||
-        props.loginBusy ||
-        props.addProviderOpen ||
-        props.firstRunUnresolved === true
-      }
-      loading={props.loading}
-      providerQuery={props.providerQuery}
-      searchRef={props.catalogSearchRef}
-      onConnect={props.onCatalogConnect}
-      onDiscover={props.onDiscover}
-      discoverDisabled={props.discoverDisabled}
-    />
-  );
-  const providerDetails = () => (
-    <>
-      <Show when={props.loading && first() === false}>
-        <SettingsLoadingSkeleton rows={2} />
-      </Show>
-      <Show
-        when={
-          !props.loading &&
-          (props.cards.length > 0 ||
-            props.error ||
-            props.providerUsageFailed ||
-            props.providerUsageStalled)
+  const hasProviderDetails = () =>
+    props.cards.length > 0 ||
+    props.error ||
+    props.providerUsageFailed ||
+    props.providerUsageStalled;
+  const makeCatalog = (Catalog: NonNullable<ModelProvidersViewProps["renderCatalog"]>) => {
+    return (
+      <Catalog
+        presented={placement() !== undefined && placement() !== "pending"}
+        providers={props.catalogProviders}
+        connected={connected()}
+        first={needsProvider()}
+        disabled={
+          configMutationDisabled(props) ||
+          props.loginBusy ||
+          props.addProviderOpen ||
+          props.firstRunUnresolved === true
         }
-      >
-        <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
-          <ProviderAccess {...props} />
-        </div>
-      </Show>
-      {props.installedAgents}
-      {props.modelPull}
-      <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
-    </>
+        loading={props.loading}
+        providerQuery={props.providerQuery}
+        providerFilter={accessQuery()}
+        pendingConfigActions={
+          placement() === "search"
+            ? props.initialConfigPending && !hasProviderDetails()
+              ? "loading"
+              : providerDetails
+            : undefined
+        }
+        searchRef={props.catalogSearchRef}
+        onManage={(providerId) => {
+          const provider = normalizeProviderId(providerId);
+          const match = connected().get(provider);
+          if (match) {
+            const request = { id: match, provider };
+            setManageRequest(request);
+            props.onManageProvider(provider);
+            onSettled(() => {
+              setManageRequest((current) => (current === request ? undefined : current));
+            });
+          }
+        }}
+        onConnect={props.onCatalogConnect}
+        onDiscover={props.onDiscover}
+        discoverDisabled={props.discoverDisabled}
+      />
+    );
+  };
+  const settingsCatalog = (
+    <Show keyed when={props.renderCatalog}>
+      {(Catalog) => makeCatalog(Catalog)}
+    </Show>
   );
+  const loading = () => (
+    <div class="model-providers__loading">
+      <SettingsLoadingSkeleton rows={2} />
+    </div>
+  );
+  const catalog = () => (props.renderCatalog ? settingsCatalog : makeCatalog(ProviderCatalog));
+  function providerDetails() {
+    return (
+      <>
+        {placement() === "search" && !props.initialConfigPending ? props.modelPull : undefined}
+        <Show when={props.loading && placement() === "connected"}>
+          <SettingsLoadingSkeleton rows={2} />
+        </Show>
+        <Show when={!props.loading && hasProviderDetails()}>
+          <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
+            <ProviderAccess {...props} filter={accessQuery()} manageRequest={manageRequest()} />
+          </div>
+        </Show>
+        {props.renderCatalog ? undefined : props.installedAgents}
+        {props.renderCatalog && (catalogFirst() || placement() === "pending")
+          ? undefined
+          : props.modelPull}
+        <Show when={placement() !== "search" && hasDefaults() && !defaultsFirst()}>
+          {defaults()}
+        </Show>
+      </>
+    );
+  }
   return (
     <>
       <SettingsPage carapace>
@@ -286,18 +387,22 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             {t("modelProviders.readiness.signedInNoModels")}
           </InlineAlert>
         </Show>
-        <Show when={hasDefaults() && (first() === false || savedDefaults())}>{defaults()}</Show>
-        <Show
-          when={first() !== undefined}
-          fallback={
-            <div class="model-providers__loading">
-              <SettingsLoadingSkeleton rows={2} />
-            </div>
-          }
-        >
-          <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
+        <Show when={hasDefaults() && defaultsFirst()}>{defaults()}</Show>
+        <Show when={placement() !== undefined} fallback={loading()}>
+          {props.renderCatalog ? props.installedAgents : undefined}
+          {props.renderCatalog && placement() === "new" ? props.modelPull : undefined}
+          <For
+            each={
+              placement() === "search"
+                ? [catalog]
+                : catalogFirst()
+                  ? [catalog, providerDetails]
+                  : [providerDetails, placement() === "pending" ? loading : catalog]
+            }
+          >
             {(renderSection) => renderSection()}
           </For>
+          <Show when={placement() === "search" && hasDefaults()}>{defaults()}</Show>
           {props.providerUsageStalled ? (
             <InlineAlert tone="warning" role="status">
               {t("usage.providerUsage.stalled")}
@@ -310,14 +415,25 @@ export function ModelProviders(props: ModelProvidersViewProps) {
   );
 }
 
-function ProviderAccess(props: ModelProvidersViewProps) {
+function ProviderAccess(
+  props: ModelProvidersViewProps & {
+    filter: string;
+    manageRequest?: { id: string; provider: string };
+  },
+) {
   const targetId = createSettingsTargetId();
   const routeQuery = createMemo(() => props.providerQuery ?? "");
-  const [search, setSearch] = createSignal(() => routeQuery());
+  const request = createMemo(() => props.manageRequest);
+  const [draft, setSearch] = createSignal<string | undefined>(() => {
+    request();
+    routeQuery();
+    return undefined;
+  });
+  const search = () => draft() ?? props.filter;
   const query = () => search().trim().toLocaleLowerCase().normalize("NFC");
   const matchingCards = createMemo(() =>
     props.cards.filter((card) =>
-      [card.id, card.displayName, ...card.credentialProviderIds].some((value) =>
+      [card.id, card.displayName, ...searchableProviderIds(card)].some((value) =>
         value.toLocaleLowerCase().normalize("NFC").includes(query()),
       ),
     ),
@@ -404,6 +520,8 @@ function ProviderAccess(props: ModelProvidersViewProps) {
                   <ProviderRow
                     {...props}
                     card={card()}
+                    providerQuery={canonicalModelAuthProviderId(routeQuery())}
+                    manageRequest={request()?.id === card().id ? request() : undefined}
                     revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
                   />
                 )}

@@ -308,7 +308,9 @@ function Ready(props: ModelSetupViewProps & { result: SystemAgentSetupDetectResu
         <CandidateRows {...props} />
         <Prepare {...props} />
         <SignIn {...props} />
-        <Manual {...props} detected={props.result} />
+        <Show when={props.discoveryOpen}>
+          <Manual {...props} detected={props.result} />
+        </Show>
       </Show>
     </>
   );
@@ -513,7 +515,7 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
         return null;
       }) ?? null,
   );
-  const content = (
+  const renderContent = () => (
     <div
       class="model-setup"
       aria-busy={props.detecting || props.page.phase === "loading" ? "true" : "false"}
@@ -566,9 +568,35 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
       <ModelSetupBody {...props} detection={detection} />
     </div>
   );
+  const content = <Show when={props.discoveryOpen}>{renderContent()}</Show>;
   const wizardOpen = () => props.wizard.phase !== "idle" || props.activation.phase === "success";
   return (
     <>
+      <Show keyed when={props.inlineCatalog}>
+        {(InlineCatalog) => <InlineCatalog {...props} />}
+      </Show>
+      <Show when={props.inlineCatalog && !props.discoveryOpen}>
+        <Show keyed when={props.detectionIdentity()}>
+          <Errored
+            fallback={(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {formatModelSetupError(error())}{" "}
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.detecting || props.actionsDisabled}
+                  onClick={() => props.onDetect()}
+                >
+                  {t("modelSetup.retry")}
+                </button>
+              </InlineAlert>
+            )}
+          >
+            <Loading>{detection()}</Loading>
+          </Errored>
+        </Show>
+        <ActivationNotices {...props} />
+      </Show>
       <Show when={props.firstRun}>
         <FirstRunSummary {...props} />
       </Show>
@@ -576,6 +604,11 @@ export function ModelSetupView(props: ModelSetupViewProps): JSX.Element {
         <openclaw-modal-dialog
           ref={(element) => props.onWizardDialog?.(element)}
           label={t("modelSetup.discovery.title")}
+          prop:onOpenChange={(open) => {
+            if (open) {
+              props.onDiscoveryOpen?.();
+            }
+          }}
           onModal-cancel={() => props.onClose?.()}
           onOverlay-after-show={(event: Event) =>
             event.target === event.currentTarget ? props.onDiscoveryShown?.() : undefined

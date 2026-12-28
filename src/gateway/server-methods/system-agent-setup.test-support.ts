@@ -7,6 +7,7 @@ import type {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/schema/wizard.js";
 import type { WizardSession } from "../../wizard/session.js";
+import { setupDiscoveryHandlers } from "./setup-discovery.js";
 import { systemAgentHandlers } from "./system-agent.js";
 import type { GatewayRequestContext } from "./types.js";
 import { wizardHandlers } from "./wizard.js";
@@ -31,7 +32,10 @@ export async function invoke(method: string, context: GatewayRequestContext, par
   const respond = (ok: boolean, payload?: unknown, error?: unknown) => {
     calls.push({ ok, payload, error });
   };
-  const handler = expectDefined(systemAgentHandlers[method] ?? wizardHandlers[method], method);
+  const handler = expectDefined(
+    systemAgentHandlers[method] ?? setupDiscoveryHandlers[method] ?? wizardHandlers[method],
+    method,
+  );
   await handler({ params, respond, context } as never);
   return calls;
 }

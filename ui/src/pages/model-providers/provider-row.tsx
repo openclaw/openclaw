@@ -129,7 +129,22 @@ function hiddenCredentialSummary(card: ModelProviderCard): string | undefined {
   );
 }
 
-function ProviderCredentials(props: ProviderRowProps) {
+function ProviderCredentials(props: ProviderRowProps & { manageRequest?: { provider: string } }) {
+  const managedProfile = createMemo(() => {
+    const request = props.manageRequest;
+    if (!request) {
+      return undefined;
+    }
+    const owner = props.authStatus?.providers.find(
+      (entry) => normalizeProviderId(entry.provider) === request.provider,
+    );
+    const profile = owner
+      ? owner.profiles[0]
+      : props.card.profiles.find(
+          (entry) => props.card.profileProviderIds[entry.profileId] === request.provider,
+        );
+    return profile ? { id: profile.profileId, request } : undefined;
+  });
   const showProfiles = () => props.card.profiles.length > 0 && props.canViewProfiles;
   const keyAction = () =>
     hasKeyRow(props.card, showProfiles()) ? <KeyButton {...props} replace /> : undefined;
@@ -145,6 +160,7 @@ function ProviderCredentials(props: ProviderRowProps) {
       >
         <ProviderProfiles
           {...props}
+          managedProfile={managedProfile()}
           canMutate={props.canMutate && !props.configBusy}
           keyAction={keySource(props.card) === undefined ? keyAction : undefined}
         />
@@ -630,7 +646,12 @@ function ProviderListItem(props: {
   );
 }
 
-export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean }) {
+export function ProviderRow(
+  props: ProviderRowProps & {
+    revealOrder?: boolean;
+    manageRequest?: { id: string; provider: string };
+  },
+) {
   let summary: HTMLButtonElement | undefined;
   const card = () => props.card;
   const message = () => props.messages[`key:${card().id}`] ?? props.messages[card().id];
@@ -668,8 +689,9 @@ export function ProviderRow(props: ProviderRowProps & { revealOrder?: boolean })
     (hasProviderUsageDetails(card().usage) || (accountScoped() && card().usage?.plan))
       ? card().usage
       : undefined;
+  const managed = createMemo(() => props.manageRequest);
   const [expanded, setExpanded] = createSignal<boolean | undefined>(
-    (previous) => props.revealOrder || previous,
+    (previous) => props.revealOrder || Boolean(managed()) || previous,
   );
   const startsOpen = () =>
     keyEditorOpen(props) ||

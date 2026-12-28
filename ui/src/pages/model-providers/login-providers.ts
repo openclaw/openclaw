@@ -207,12 +207,41 @@ export function connectAction(
   return undefined;
 }
 
-export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {
-  return authStatus
-    ? buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter((card) =>
-        group.authProviders.some((owner) => card.id === canonicalModelAuthProviderId(owner)),
-      )
-    : [];
+export function providerAccounts(
+  group: LoginProvider,
+  authStatus?: ModelAuthStatusResult | null,
+  recoveryProvider?: string,
+) {
+  if (!authStatus) {
+    return [];
+  }
+  if (
+    recoveryProvider &&
+    group.authProviders.some((owner) => canonicalModelAuthProviderId(owner) === recoveryProvider)
+  ) {
+    return buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter(
+      (card) => card.id === recoveryProvider,
+    );
+  }
+  const owners = new Set(group.authProviders.map(normalizeProviderId));
+  const providers: ModelAuthStatusResult["providers"] = [];
+  for (const entry of authStatus.providers) {
+    const ownsKey = owners.has(normalizeProviderId(entry.provider));
+    const ownsProfiles = owners.has(normalizeProviderId(entry.authProvider ?? entry.provider));
+    if (ownsKey && ownsProfiles) {
+      providers.push(entry);
+    } else if (ownsProfiles && entry.profiles.length) {
+      const { apiKey: _key, ...profiles } = entry;
+      providers.push(profiles);
+    } else if (ownsKey && entry.apiKey) {
+      providers.push({ ...entry, profiles: [] });
+    }
+  }
+  return buildModelProviderCards({
+    authStatus: { ...authStatus, providers },
+    models: null,
+    providerUsage: null,
+  });
 }
 
 export function filterLoginProviders(groups: LoginProvider[], query: string): LoginProvider[] {

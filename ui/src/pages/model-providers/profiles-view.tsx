@@ -7,7 +7,9 @@ import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { profileIdentity } from "../../lib/model-account-label.ts";
+import { focusProgrammatically } from "../../lib/programmatic-focus.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
 import { AccountUsageBars } from "./account-usage-bars.tsx";
@@ -256,6 +258,7 @@ export function ProviderAccountSummary(props: {
 export function ProviderProfiles(
   props: ProviderProfilesViewProps & {
     card: ModelProviderCard;
+    managedProfile?: { id: string; request: { provider: string } };
     keyAction?: () => JSX.Element;
   },
 ) {
@@ -399,6 +402,11 @@ export function ProviderProfiles(
                 <ProviderProfileRow
                   {...props}
                   row={row()}
+                  focusRequest={
+                    props.managedProfile?.id === row().profile.profileId
+                      ? props.managedProfile.request
+                      : undefined
+                  }
                   usageRead={reads().get(row().profile.profileId)}
                   grouped={grouped() && row().group === subscriptionGroup()}
                   identity={identity(row().profile)}
@@ -415,6 +423,7 @@ export function ProviderProfiles(
 function ProviderProfileRow(
   props: ProviderProfilesViewProps & {
     row: { profile: ProviderProfile; group: ReturnType<typeof profileGroups>[number] };
+    focusRequest?: { provider: string };
     card: ModelProviderCard;
     identity: string;
     usageRead?: AccountUsageRead;
@@ -423,6 +432,10 @@ function ProviderProfileRow(
   },
 ) {
   let rowElement!: HTMLElement;
+  createPendingFocus(() => props.focusRequest, {
+    requested: (request, previous) => Boolean(request && request !== previous),
+    focus: () => focusProgrammatically(rowElement),
+  });
   const drag = createPointerDrag({ cancelOnEscape: true });
   const profile = () => props.row.profile;
   const [draft, setDraft] = createSignal<string>();
@@ -496,6 +509,7 @@ function ProviderProfileRow(
       class="model-providers__profile"
       ref={(element) => (rowElement = element)}
       role="listitem"
+      tabindex={-1}
       data-profile-id={profile().profileId}
       data-profile-provider={provider()}
     >

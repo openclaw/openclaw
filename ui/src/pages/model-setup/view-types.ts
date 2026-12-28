@@ -6,7 +6,9 @@ type ModelSetupOwnerView = ReturnType<ReturnType<typeof createModelSetup>["view"
 type IconProps = Parameters<typeof renderProviderIcon>[0];
 type OptionalOwnerProps =
   | "detecting"
+  | "preparedChoice"
   | "embedded"
+  | "inlineCatalog"
   | "discoveryOpen"
   | "resultsBelow"
   | "onFeedback"
@@ -14,6 +16,7 @@ type OptionalOwnerProps =
   | "agentLabel"
   | "credentialChoices"
   | "onClose"
+  | "onDiscoveryOpen"
   | "onDiscoveryShown"
   | "cancellationNotice"
   | "activationUnresolved"

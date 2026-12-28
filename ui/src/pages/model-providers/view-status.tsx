@@ -8,7 +8,7 @@ import { hasRoutineOAuthExpiry, isOAuthRefreshPending } from "../../lib/model-au
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import type { AccountUsageScope } from "./account-usage.tsx";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
-import type { ModelProviderAuthKind, ModelProviderCard } from "./data.ts";
+import { hasMissingApiKey, type ModelProviderAuthKind, type ModelProviderCard } from "./data.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -125,6 +125,7 @@ function renderAuthStatus(auth: ModelProviderCard["auth"]) {
 
 export function isProviderUsable(card: ModelProviderCard): boolean {
   return (
+    (card.auth?.kind === "ok" && card.credentialProviderIds.length > 0) ||
     card.configApiKeys.length > 0 ||
     Boolean(card.apiKey) ||
     card.profiles.length > 0 ||
@@ -134,16 +135,13 @@ export function isProviderUsable(card: ModelProviderCard): boolean {
   );
 }
 
-export function providerSignInRejected(card: ModelProviderCard): boolean {
-  return (
-    card.auth?.kind === "missing" &&
-    card.profiles.some(
-      (profile) =>
-        profile.type === "api_key" &&
-        profile.status === "missing" &&
-        profile.reasonCode !== "setup_inactive",
-    )
-  );
+export function providerSignInRejected(card: ModelProviderCard, owner?: string): boolean {
+  if (owner !== undefined && card.rejectedKeyProviders) {
+    return card.rejectedKeyProviders.some(
+      (id) => normalizeProviderId(id) === normalizeProviderId(owner),
+    );
+  }
+  return card.auth?.kind === "missing" && hasMissingApiKey(card.profiles);
 }
 
 export function needsAuthAttention(card: ModelProviderCard): boolean {

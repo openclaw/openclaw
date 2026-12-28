@@ -30,7 +30,9 @@ Form edits save automatically. These need **Save**: **Advanced → Raw**, **Chan
 
 ## Models and accounts
 
-Choosing **Set up a model** from a chat or new session opens **Models** for that agent.
+**Set up a model** in chat or a new session opens **Models** for that agent.
+
+**Search providers…** finds local and remote providers. **Refresh local models** scans without connecting. After local setup, choose **Test & use for this agent** in **Available models** to switch, or close it to keep your model. **Advanced setup** offers more options.
 
 **Add account** saves a provider sign-in or API key for an agent. It does not select a model. If model restrictions hide every model of that provider, saving adds `<provider>/*` so its models appear. **Add account → On this Gateway** finds existing connections or opens [setup](/start/onboarding).
 
