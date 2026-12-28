@@ -327,6 +327,7 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
+    host.chatQueuedEdit?.verify?.();
     this.admissions.verifyPaused(host);
     this.syncSending(host);
     const previousQueue = host.chatQueue;

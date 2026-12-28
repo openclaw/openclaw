@@ -76,6 +76,7 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
+import { settleDeliverySettings } from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -241,6 +242,9 @@ async function submitChat(
   const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
   if (requestedEditId != null && inlineEdit?.id !== requestedEditId) {
     return undefined;
+  }
+  if (inlineEdit?.verify && inlineEdit.verify() !== "missing") {
+    return false;
   }
   const editsFailedDraft = inlineEdit && chatOutboxOwner(host).failedDraft(inlineEdit.id);
   const editRevision = inlineEdit?.revision;
@@ -945,12 +949,15 @@ async function submitChat(
       inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
     );
     const admittedDurably = admissionResult === "admitted";
-    const settleDraft = () => {
+    const settleDraft = (target: ChatHost, durable: boolean) => {
+      if (inlineEdit) {
+        retireEditedQueuedMessageSource(target, durable, queued, inlineEdit, editRevision);
+      }
       if (settleAfterAdmission && savedDraft?.current() !== false) {
-        const target = matchingOwner();
-        if (target) {
+        const pane = matchingOwner();
+        if (pane) {
           recovery = {
-            ...clearComposer(keepsReference ? "references" : "none", Boolean(replyTarget), target),
+            ...clearComposer(keepsReference ? "references" : "none", Boolean(replyTarget), pane),
             previousGoalDraftMode,
           };
         } else if (savedDraft && !original?.resolveOwner() && accountIsCurrent()) {
@@ -962,54 +969,85 @@ async function submitChat(
       }
       return undefined;
     };
-    if (admittedDurably) {
-      const settling = settleDraft();
+    if (admissionResult === "unverified") {
+      const error = formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit));
+      const claim = inlineEdit ?? (settleAfterAdmission && reservation);
+      if (claim) {
+        const custody = inlineEdit ? host.captureComposerRecoveryOwner?.() : original;
+        if (inlineEdit) {
+          inlineEdit.replacementId = queued.id;
+        }
+        claim.verify = () => {
+          const target = custody?.resolveOwner() ?? host;
+          if (
+            !accountIsCurrent() ||
+            (inlineEdit && activeQueuedMessageEdit(target) !== inlineEdit)
+          ) {
+            return "unverified";
+          }
+          const result = verifyStoredChatQueueItem(host, admission.scope, queued);
+          if (result === "unverified") {
+            return result;
+          }
+          if (inlineEdit) {
+            delete inlineEdit.verify;
+            delete inlineEdit.replacementId;
+          } else {
+            claim.verify = () => result;
+          }
+          if (target.chatError === error && foreground()) {
+            setChatError(target, null);
+          }
+          if (result === "missing") {
+            reservation?.release();
+            forgetParkedChatQueueItem(owner.ownerGatewayKey, admission.scope, queued.id);
+            owner.change(host, queued.id);
+            retireOutboxPayload(queued);
+          } else {
+            const settling = settleDraft(target, true);
+            if (settling && reservation) {
+              void settling.then(reservation.release, reservation.release);
+            } else {
+              reservation?.release();
+            }
+            if (pendingSettings || inlineEdit) {
+              void settleDeliverySettings(
+                target,
+                queued,
+                "durable",
+                admission.scope.sessionKey,
+                { ...recovery, pendingSettings, routingSessionKey: submittedSessionKey },
+                () => {
+                  if (!isParked() && accountIsCurrent()) {
+                    void scheduleStoredChatOutboxDrain(
+                      target,
+                      admission.scope,
+                      chatOutboxDrainDependencies,
+                    );
+                  }
+                  return "pending";
+                },
+              );
+            }
+          }
+          return result;
+        };
+      }
+      if (foreground()) {
+        setChatError(host, error);
+      }
+      return false;
+    }
+    if (admittedDurably || (inlineEdit && !editsFailedDraft)) {
+      const settling = settleDraft(host, admittedDurably);
       if (settling) {
         await settling;
       }
       releaseAdmittedInput();
-    } else if (admissionResult === "unverified" && settleAfterAdmission && reservation) {
-      reservation.verify = () => {
-        const result = accountIsCurrent()
-          ? verifyStoredChatQueueItem(host, admission.scope, queued)
-          : "unverified";
-        if (result === "unverified") {
-          return result;
-        }
-        reservation.verify = () => result;
-        if (result === "missing") {
-          reservation.release();
-          forgetParkedChatQueueItem(owner.ownerGatewayKey, admission.scope, queued.id);
-          owner.change(host, queued.id);
-          retireOutboxPayload(queued);
-        } else {
-          const settling = settleDraft();
-          if (settling) {
-            void settling.then(reservation.release, reservation.release);
-          } else {
-            reservation.release();
-          }
-        }
-        return result;
-      };
-    }
-    if (
-      inlineEdit &&
-      (editsFailedDraft
-        ? admittedDurably || admissionResult === "unverified"
-        : admissionResult !== "unverified")
-    ) {
-      retireEditedQueuedMessageSource(
-        host,
-        admittedDurably || admissionResult === "unverified",
-        queued.attachments,
-        inlineEdit,
-      );
     }
     if (
       !admittedDurably &&
-      (admissionResult === "unverified" ||
-        earlier ||
+      (earlier ||
         isParked() ||
         !foreground() ||
         queued.attachments?.length ||
@@ -1019,16 +1057,14 @@ async function submitChat(
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
       const error = formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit));
-      if (admissionResult !== "unverified" && reservation?.ordered) {
+      if (reservation?.ordered) {
         return failWaiting(error);
       }
-      if (admissionResult !== "unverified") {
-        retireOutboxPayload(queued);
-        if (foreground()) {
-          cancelChatDelivery(host, queued, recovery);
-        } else {
-          owner.change(host, queued.id);
-        }
+      retireOutboxPayload(queued);
+      if (foreground()) {
+        cancelChatDelivery(host, queued, recovery);
+      } else {
+        owner.change(host, queued.id);
       }
       if (foreground()) {
         setChatError(host, error);

@@ -12,13 +12,14 @@ import {
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
+import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 
 export type ChatOutboxHost = ChatComposerScope & {
   chatQueue: ChatQueueItem[];
   sessionKey: string;
   chatSending?: boolean;
   chatSendingScopeKey?: string | null;
-  chatQueuedEdit?: { id: string } | null;
+  chatQueuedEdit?: Pick<QueuedMessageEdit, "id" | "verify"> | null;
   outboxRecovery?: ChatOutboxReloadBinding;
 };
 

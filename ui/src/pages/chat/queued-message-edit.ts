@@ -44,6 +44,8 @@ export type QueuedMessageEdit = {
   readonly paneSessionKey: string;
   source: ChatQueueItem;
   sourceWasDurable: boolean;
+  replacementId?: string;
+  verify?: () => "admitted" | "missing" | "unverified";
 };
 
 type QueuedMessageEditHost = ChatQueueScopedSessionHost & {
@@ -123,8 +125,8 @@ export function isQueuedMessageBeingEdited(
 ): boolean {
   const gatewayOwner = storageTargetForGateway(host.settings?.gatewayUrl).gatewayOwner;
   return anyChatOutboxPaneMatches(host, (pane) => {
-    const edit = activeQueuedMessageEdit(pane);
-    return edit?.id === id && edit.gatewayOwner === gatewayOwner;
+    const edit = pane.chatQueuedEdit?.verify ? pane.chatQueuedEdit : activeQueuedMessageEdit(pane);
+    return edit?.gatewayOwner === gatewayOwner && (edit.id === id || edit.replacementId === id);
   });
 }
 
@@ -164,6 +166,7 @@ export function beginQueuedMessageEdit(
     !owner ||
     !item ||
     !isEditableQueuedItem(item) ||
+    host.chatQueuedEdit?.verify ||
     activeQueuedMessageEdit(host) ||
     isQueuedMessageBeingEdited(host, id)
   ) {
@@ -205,7 +208,8 @@ export function updateQueuedMessageEdit(
 }
 
 export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
-  if (!activeQueuedMessageEdit(host)) {
+  const edit = activeQueuedMessageEdit(host);
+  if (!edit || edit.verify?.() === "unverified") {
     return false;
   }
   host.chatQueuedEdit = null;
@@ -216,11 +220,11 @@ export function cancelQueuedMessageEdit(host: QueuedMessageEditHost): boolean {
 export function retireEditedQueuedMessageSource(
   host: QueuedMessageEditHost,
   admittedDurably: boolean,
-  nextAttachments: readonly ChatAttachment[] = [],
-  editOverride?: QueuedMessageEdit,
+  replacement: ChatQueueItem,
+  edit: QueuedMessageEdit,
+  revision: number | undefined,
 ): void {
-  const edit = editOverride ?? activeQueuedMessageEdit(host);
-  if (!edit || (editOverride && host.chatQueuedEdit !== edit)) {
+  if (host.chatQueuedEdit !== edit) {
     return;
   }
   if (!admittedDurably) {
@@ -234,8 +238,13 @@ export function retireEditedQueuedMessageSource(
       return;
     }
   }
-  host.chatQueuedEdit = null;
+  host.chatQueuedEdit =
+    edit.revision === revision
+      ? null
+      : { ...edit, id: replacement.id, source: replacement, sourceWasDurable: admittedDurably };
   chatOutboxOwner(host).remove(host, edit.id);
-  releaseDisplacedChatAttachmentPayloads(edit.attachments, [nextAttachments]);
+  if (!host.chatQueuedEdit) {
+    releaseDisplacedChatAttachmentPayloads(edit.attachments, [replacement.attachments ?? []]);
+  }
   publishQueuedMessageEdit(host);
 }
