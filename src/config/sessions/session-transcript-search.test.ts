@@ -813,9 +813,16 @@ describe("searchSessionTranscripts", () => {
       search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
     ).toEqual([expect.objectContaining({ messageId: "best" })]);
 
-    const substring = search("开会", { sessionKeys, recentWindow });
+    const substring = search("开会", {
+      sessionKeys: [...sessionKeys, "agent:main:empty"],
+      recentWindow,
+    });
     expect(substring.hits).toEqual([]);
     expect(substring.truncated).toBe(true);
+    expect(substring.metadataSessionKeys?.toSorted()).toEqual([
+      "agent:main:archive",
+      "agent:main:recent",
+    ]);
     expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);

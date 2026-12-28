@@ -122,6 +122,7 @@ function owed(
     requester?: string;
     request?: ExecRequestOwner;
     sourceRunId?: string;
+    execDelivery?: SessionEventOptions["execDelivery"];
     mcpTask?: true;
     replies?: ReadonlySet<never>;
   } = {},
@@ -133,7 +134,11 @@ function owed(
       to: chatRef({ agentId: "main", sessionKey, storePath }),
       kind: "exec",
       text: id,
-      originFacts: { sourceRunId: options.sourceRunId, mcpTask: options.mcpTask },
+      originFacts: {
+        execDelivery: options.execDelivery,
+        sourceRunId: options.sourceRunId,
+        mcpTask: options.mcpTask,
+      },
     },
     requester: options.requester ?? "owner",
     options: {
@@ -495,6 +500,15 @@ test.each([{ sessionId: "replacement" }, { lifecycleRevision: "second" }])(
     expect(turns()).toEqual(["a", "b"]);
   },
 );
+
+test("keeps a marked command separate from private results by the same requester", async () => {
+  const execDelivery = { visibility: "parent", reportRoute: "topic" } as const;
+  owed("requested", { execDelivery });
+  owed("internal", { execDelivery: { visibility: "parent" } });
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(turns()).toEqual(["requested", "internal"]);
+  expect(mocks.enqueue.mock.calls[0]?.[1].execDelivery).toEqual(execDelivery);
+});
 
 test("a finished MCP job gets its own turn beside finished commands", async () => {
   owed("command");

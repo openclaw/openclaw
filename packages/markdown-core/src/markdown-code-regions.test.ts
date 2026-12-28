@@ -1,8 +1,10 @@
+import { fromMarkdown } from "mdast-util-from-markdown";
 import { parse } from "micromark";
 import { describe, expect, it, vi } from "vitest";
 import { findMarkdownCodeRegions } from "./markdown-code-regions.js";
 import { findMarkdownCodeRegions as findTreeCodeRegions } from "./reasoning-tags.js";
 
+vi.mock("mdast-util-from-markdown", { spy: true });
 vi.mock("micromark", { spy: true });
 
 describe("range-only Markdown ownership", () => {
@@ -15,6 +17,12 @@ describe("range-only Markdown ownership", () => {
       { start: 0, end: 9, block: true, fence: { openEnd: 3, closeStart: 6 } },
     ]);
     expect(parse).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fromMarkdown).mockClear();
+    expect(findTreeCodeRegions("~/report.csv ~~old~~")).toEqual([]);
+    expect(fromMarkdown).not.toHaveBeenCalled();
+    expect(findTreeCodeRegions("~~~\nx\n~~~")).toEqual([{ start: 0, end: 9, block: true }]);
+    expect(fromMarkdown).toHaveBeenCalledTimes(1);
   });
 
   it("protects link text and unresolved image text, but not resolved image alt text", () => {

@@ -91,7 +91,13 @@ function fixture(
     getActiveCalls: () => calls,
     endCall,
     processEvent,
-    createAutoResponseGuard: () => ({ isCurrent: () => true, release: () => {} }),
+    createAutoResponseGuard: () => ({
+      isCurrent: () => true,
+      waitForPlayback: async () => () => true,
+      release: () => {},
+    }),
+    pauseAutoResponse: () => {},
+    resumeAutoResponse: () => {},
     invalidateAutoResponse: () => {},
     ...overrides,
   } as unknown as CallManager;
@@ -145,7 +151,7 @@ function internals(server: VoiceCallWebhookServer) {
       req: IncomingMessage,
       path: string,
     ) => Promise<{ statusCode: number; body: string }>;
-    handleInboundResponse: (callId: string, message: string) => Promise<void>;
+    handleInboundResponse: (callId: string, message: string, paused?: boolean) => Promise<void>;
     resolveMediaStreamClientIp: (request: {
       headers: Record<string, string>;
       socket: { remoteAddress?: string };
@@ -785,7 +791,7 @@ it("answers caller speech while a reply plays after the greeting failed", async 
   internals(server).handleInboundResponse = respond;
   media(server).onTranscript?.("provider-call-1", "are you still there", "stream");
   await vi.waitFor(() =>
-    expect(respond).toHaveBeenCalledExactlyOnceWith(call.callId, "are you still there"),
+    expect(respond).toHaveBeenCalledExactlyOnceWith(call.callId, "are you still there", false),
   );
 });
 
@@ -849,6 +855,6 @@ it("suppresses outbound greeting barge-in until the initial message finishes", a
     }),
   );
   await vi.waitFor(() =>
-    expect(respond).toHaveBeenCalledExactlyOnceWith(call.callId, "hello after greeting"),
+    expect(respond).toHaveBeenCalledExactlyOnceWith(call.callId, "hello after greeting", false),
   );
 });

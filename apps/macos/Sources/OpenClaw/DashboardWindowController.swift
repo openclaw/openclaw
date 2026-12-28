@@ -1262,6 +1262,35 @@ extension DashboardWindowController {
         self.updateToolbarVisibility(isFullScreen: false)
     }
 
+    func windowDidBecomeKey(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidResignKey(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidChangeOcclusionState(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidMiniaturize(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    func windowDidDeminiaturize(_: Notification) {
+        self.publishWindowActivity()
+    }
+
+    private func publishWindowActivity() {
+        guard self.documentHost.hasLiveContent, self.isTrustedDashboardDocument,
+              let window = self.window else { return }
+        let active = window.isKeyWindow && window.isVisible && !window.isMiniaturized &&
+            window.occlusionState.contains(.visible)
+        self.webView.evaluateJavaScript(ControlUIDocumentHost.scopedDashboardScript(
+            "document.documentElement.dataset.nativeWindowActive = '\(active)';", url: self.currentURL))
+    }
+
     func windowDidUpdate(_: Notification) {
         // Full-screen transitions can finish laying out AppKit's traffic lights
         // after the web view's bounds have stopped changing.
@@ -1680,6 +1709,7 @@ extension DashboardWindowController {
         self.documentHost.hasLiveContent = true
         guard self.isTrustedDashboardDocument else { return }
         self.deviceSettingsMessageHandler.refresh(refreshAvailability: true)
+        self.publishWindowActivity()
         self.lastPublishedNativeTitlebarInset = nil
         self.publishNativeTitlebarInset()
         self.publishNativeHistoryState()

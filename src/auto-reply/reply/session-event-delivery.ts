@@ -11,6 +11,7 @@ import {
   setReplyPayloadMetadata,
 } from "../reply-payload.js";
 import { settleReplyPendingFinalDelivery } from "./dispatch-from-config.pending-final.js";
+import { checkExecReportRoute, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { getSessionEventRuntimeConfig } from "./session-event-target.js";
 
@@ -103,6 +104,7 @@ export function createSessionEventReplyDelivery(params: {
       const target = params.target();
       const route = params.route() ?? target?.deliveryContext;
       return params.options.deliver === false ||
+        params.options.execDelivery !== undefined ||
         target?.deliver === false ||
         !route?.channel ||
         route.channel === INTERNAL_MESSAGE_CHANNEL
@@ -122,7 +124,6 @@ export function createSessionEventReplyDelivery(params: {
       if (failed) {
         state.deliveryError = formatErrorMessage(failed.reason);
       }
-      // A wake with no waiting request keeps what its own route reported.
       if (taken) {
         for (const payload of new Set(replies.flatMap((reply) => reply.finals))) {
           try {
@@ -143,7 +144,7 @@ export function createSessionEventReplyDelivery(params: {
       if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
-      const route = state.channelRoute;
+      let route: DeliveryContext | undefined;
       const metadata = getReplyPayloadMetadata(payload);
       const terminalAnswer =
         kind === "final" &&
@@ -153,6 +154,7 @@ export function createSessionEventReplyDelivery(params: {
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         !metadata?.continuationStatus;
+      const saved = params.options.execDelivery;
       const sourceReplies = params.options.readYieldedSourceReplies?.();
       if (sourceReplies?.size) {
         // The "still running" status is not the answer that the request waits for.
@@ -166,9 +168,40 @@ export function createSessionEventReplyDelivery(params: {
         }
         return WITHHELD_PROGRESS;
       }
+      if (saved?.reportRoute !== undefined) {
+        const target = params.target();
+        if (
+          !terminalAnswer ||
+          isHostNoticePayload(payload) ||
+          !target ||
+          metadata?.precedingInputAnswer
+        ) {
+          return;
+        }
+        if (params.sourceReplyDelivered()) {
+          params.onDelivered?.();
+          return;
+        }
+        route = resolveExecExitDelivery(
+          params.options,
+          target,
+          params.route() ?? target.deliveryContext,
+        ).destination;
+        if (
+          !route ||
+          !(await checkExecReportRoute(target, saved.reportRoute, params.assertEffectCurrent))
+        ) {
+          state.deliveryError =
+            "Background command update withheld because the original conversation or its delivery policy changed.";
+          return;
+        }
+      } else {
+        route = state.channelRoute;
+      }
       if (!route) {
         if (
           terminalAnswer &&
+          !saved &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&
           metadata?.localTranscriptDeliveryConfirmed === true &&

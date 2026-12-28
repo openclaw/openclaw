@@ -1,5 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getActiveDiagnosticTraceContext } from "openclaw/plugin-sdk/diagnostic-runtime";
+import {
+  registerDiagnosticTracePropagationBridge,
+  runWithDiagnosticTraceContext,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createWorkboardAutomationNudgeService } from "./automation-nudge.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
@@ -720,18 +725,30 @@ it("keeps a live worker start pending across an empty recovery sweep", async () 
   });
   const requested = Promise.withResolvers<void>();
   const accepted = Promise.withResolvers<{ runId: string }>();
-  const dispatch = dispatchAndStartWorkboardCards({
-    store,
-    subagent: {
-      run: () => {
-        requested.resolve();
-        return accepted.promise;
+  const parentTrace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+  onTestFinished(
+    registerDiagnosticTracePropagationBridge({ resolveTraceContext: (active) => active }),
+  );
+  let workerTrace: typeof parentTrace | undefined;
+  const dispatch = runWithDiagnosticTraceContext(parentTrace, () =>
+    dispatchAndStartWorkboardCards({
+      store,
+      subagent: {
+        run: () => {
+          const active = getActiveDiagnosticTraceContext();
+          if (active?.spanId) {
+            workerTrace = { traceId: active.traceId, spanId: active.spanId };
+          }
+          requested.resolve();
+          return accepted.promise;
+        },
       },
-    },
-    options: { maxStarts: 1 },
-  });
+      options: { maxStarts: 1 },
+    }),
+  );
   try {
     await requested.promise;
+    expect(workerTrace).toEqual(parentTrace);
     await runSessionSweep({ sessions: [] });
     await expect(store.get(card.id)).resolves.toMatchObject({
       status: "running",

@@ -352,11 +352,13 @@ it("emits legacy, full and compact feature catalogs through the hello response",
     helloFeatureCatalogRevision?: string,
     caps?: string[],
     browser = false,
+    controlUi?: { enabled?: boolean; root?: string },
   ) => {
     const base = createFailedHelloContext(async () => {});
     const context = {
       ...base,
       helloFeatureCatalogRevision,
+      configSnapshot: { gateway: { controlUi } },
       connectParams: {
         ...base.connectParams,
         caps,
@@ -399,6 +401,12 @@ it("emits legacy, full and compact feature catalogs through the hello response",
   expect(catalogRevision).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(legacy.features).toEqual(legacyFeatures);
   expect(legacy.features).toMatchObject({ methods: ["chat.history"], events: ["chat"] });
+
+  expect(full.features.capabilities).toContain("control-ui-dashboard-panels");
+  for (const controlUi of [{ enabled: false }, { root: "/custom-ui" }]) {
+    const other = await sendHello(catalogRevision, undefined, false, controlUi);
+    expect(other.features.capabilities).not.toContain("control-ui-dashboard-panels");
+  }
 
   const compact = await sendHello(catalogRevision);
   expect(compact.features).toEqual({
