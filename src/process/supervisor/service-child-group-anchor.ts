@@ -10,7 +10,6 @@ import type * as lineageWriter from "../../node-host/node-worker-lineage-complet
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicNow, remainingMonotonicMs as left } from "../../shared/monotonic-time.js";
 import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
-import { EXIT_STDIO_MAX_DRAIN_MS } from "../child-process.js";
 import { enterAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
 import { releaseProcessStdin } from "../release-stdin.js";
@@ -29,6 +28,8 @@ import {
   delay,
   finishAnchorTransport,
   relayCommandOutput,
+  waitForCommandOutput,
+  type CommandOutputRelay,
 } from "./service-child-group-anchor-io.js";
 import {
   describeReleasedProcesses,
@@ -68,7 +69,7 @@ export function runServiceChildGroupAnchor(): void {
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const pendingOutput = new Set(["stdout", "stderr"] as const);
-  let releaseOutput: Array<() => Promise<void>> = [];
+  let outputRelays: CommandOutputRelay[] = [];
   let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
@@ -425,7 +426,7 @@ export function runServiceChildGroupAnchor(): void {
     await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
-    const drained = Promise.all(releaseOutput.map((release) => release()));
+    const drained = Promise.all(outputRelays.map((relay) => relay.release()));
     command.unref();
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
@@ -684,7 +685,7 @@ export function runServiceChildGroupAnchor(): void {
       }
     };
     const outputCommand = command;
-    releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
+    outputRelays = (["stdout", "stderr"] as const).map((stream) =>
       relayCommandOutput(outputCommand[stream]!, process[stream], () => {
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
@@ -752,7 +753,7 @@ export function runServiceChildGroupAnchor(): void {
       settleRoot();
       if (next.releaseOnRootExit && !next.terminateOnHostLoss && state === "active") {
         void (async () => {
-          await Promise.race([rootSettledDone.promise, delay(EXIT_STDIO_MAX_DRAIN_MS)]);
+          await waitForCommandOutput(outputRelays, rootSettledDone.promise);
           await rootResultDelivery;
           await settleDescendants();
         })();

@@ -1,15 +1,18 @@
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { finished } from "node:stream/promises";
-import { expect, it } from "vitest";
-import { relayCommandOutput } from "./service-child-group-anchor-io.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
+import { relayCommandOutput, waitForCommandOutput } from "./service-child-group-anchor-io.js";
+
+afterEach(restoreTimersAndMocks);
 
 it("flushes handed-off output while keeping the service writer open", async () => {
   const source = new PassThrough();
   const destination = new PassThrough();
   const output: Buffer[] = [];
   destination.on("data", (chunk: Buffer) => output.push(chunk));
-  const release = relayCommandOutput(source, destination, () => undefined);
+  const { release } = relayCommandOutput(source, destination, () => undefined);
   source.write("before handoff");
   const drained = release();
   await finished(destination);
@@ -29,4 +32,51 @@ it("still closes the owned source when its output destination fails", async () =
   destination.destroy(new Error("output lost"));
   await closed;
   expect(source.destroyed).toBe(true);
+});
+
+it("hands off quiet output after the short grace period", async () => {
+  vi.useFakeTimers();
+  const relay = relayCommandOutput(new PassThrough(), new PassThrough(), () => undefined);
+  const done = vi.fn();
+  void waitForCommandOutput([relay], new Promise(() => {})).then(done);
+  await vi.advanceTimersByTimeAsync(249);
+  expect(done).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(done).toHaveBeenCalledOnce();
+});
+
+it("keeps the end of command output that is still backed up after the grace period", async () => {
+  vi.useFakeTimers();
+  const source = new PassThrough();
+  const destination = new PassThrough();
+  const relay = relayCommandOutput(source, destination, () => undefined);
+  source.write("x".repeat(500_000));
+  source.write("REASON");
+  const done = vi.fn();
+  const handedOff = waitForCommandOutput([relay], new Promise(() => {})).then(done);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(done).not.toHaveBeenCalled();
+  let output = "";
+  destination.on("data", (chunk: Buffer) => (output += chunk.toString()));
+  await vi.advanceTimersByTimeAsync(100);
+  await handedOff;
+  const drained = relay.release();
+  await finished(destination);
+  expect(output.endsWith("REASON")).toBe(true);
+  source.end();
+  await drained;
+});
+
+it("stops waiting for output that stays backed up", async () => {
+  vi.useFakeTimers();
+  const source = new PassThrough();
+  const relay = relayCommandOutput(source, new PassThrough(), () => undefined);
+  source.write("x".repeat(500_000));
+  source.write("REASON");
+  const done = vi.fn();
+  void waitForCommandOutput([relay], new Promise(() => {})).then(done);
+  await vi.advanceTimersByTimeAsync(975);
+  expect(done).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(done).toHaveBeenCalledOnce();
 });
