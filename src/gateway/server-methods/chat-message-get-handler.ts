@@ -220,10 +220,6 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
             ])
           )[0],
         );
-        if (recoveryRequested && !(await selection.readTranscriptOwner())) {
-          await withCurrentSession(respondNotFound);
-          return;
-        }
         const publish = (verifiedCurrent: boolean) => {
           const projectionOptions = {
             includeCommentaryFallbacks: true,

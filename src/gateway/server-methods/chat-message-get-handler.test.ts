@@ -99,7 +99,11 @@ it("limits verified details to scoped browser reads within the response budget",
     }
     const body = saved(legacy);
     const meta = { ...asOptionalRecord(body["__openclaw"]), recovery: { current: true } };
+    using bindings = vi.spyOn(historyWorker, "readSessionHistoryPageInWorker");
     expect(await read(id)).toEqual({ ok: true, message: { ...body, __openclaw: meta } });
+    expect(
+      bindings.mock.calls.filter(([input]) => input.kind === "transcript-binding"),
+    ).toHaveLength(1);
     const size = jsonBytes.jsonUtf8Bytes;
     using budget = vi
       .spyOn(jsonBytes, "jsonUtf8Bytes")
