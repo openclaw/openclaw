@@ -305,6 +305,15 @@ describe("resolveBuildAllSteps", () => {
     expect(signatures[1]).toBe(signatures[0]);
   });
 
+  it("prepares the detached skill CLI for source and packaged runtimes", () => {
+    for (const profile of ["full", "package", "runtime", "ciArtifacts"]) {
+      expect(
+        resolveBuildAllSteps(profile, {}).map((step) => step.label),
+        profile,
+      ).toContain("skills:creator:gen");
+    }
+  });
+
   it("plans protocol validators and native models before compilation", () => {
     for (const profile of ["full", "package", "ciArtifacts"]) {
       for (const skipDts of ["0", "1"]) {
