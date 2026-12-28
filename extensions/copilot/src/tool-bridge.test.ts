@@ -515,7 +515,7 @@ describe("createCopilotToolBridge tool conversion", () => {
     const text = (result as { textResultForLlm: string }).textResultForLlm;
 
     expect(text.length).toBeLessThanOrEqual(2_000);
-    expect(text).toMatch(/FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\. Full error is in/u);
+    expect(text).toMatch(/FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
     expect(result).toMatchObject({ resultType: "failure", error: error.message });
   });
 
