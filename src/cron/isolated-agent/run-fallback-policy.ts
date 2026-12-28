@@ -220,7 +220,6 @@ export function resolveCronFallbackPolicy(
   current: {
     provider: string;
     authProfileId?: string;
-    resumedProfileId?: string;
     configuredProfileId?: string;
   },
   promotedByPreflight = false,
@@ -238,7 +237,7 @@ export function resolveCronFallbackPolicy(
   let substitute: string | undefined;
   let nextSubscription: (() => string | undefined) | undefined;
   let recovering = false;
-  let overloaded = false;
+  let capacityFailure = false;
   let namedKeyRemaining = false;
   let requireNamedKey = false;
   let retryableRefresh: Error | undefined;
@@ -248,8 +247,9 @@ export function resolveCronFallbackPolicy(
   }
   return {
     onAttemptFailure(attempt, error, pin) {
+      const busy = attempt.reason === "overloaded" || attempt.reason === "rate_limit";
       if (error !== undefined) {
-        overloaded = attempt.reason === "overloaded";
+        capacityFailure = busy;
       }
       const saved = resolveCronSubscriptionPin(job, attempt.provider);
       const renewal = classifyOAuthRefreshFailureError(error);
@@ -276,6 +276,12 @@ export function resolveCronFallbackPolicy(
         if (namedKeyRemaining) {
           return finishRecovery();
         }
+        if (busy) {
+          if (error instanceof Error) {
+            throw error;
+          }
+          return "stop";
+        }
         const unavailable = createSelectedAuthProfileUnavailableError({
           provider: attempt.provider,
           modelId: attempt.model,
@@ -295,8 +301,7 @@ export function resolveCronFallbackPolicy(
     resolveCandidatePin(candidate, auth, remaining = []) {
       const nextCandidate = remaining[0];
       const saved = resolveCronSubscriptionPin(job, candidate.provider);
-      const resumed = candidate.routeOrigin === "requested" ? current.resumedProfileId : undefined;
-      const fallback = resumed ?? candidate.configuredFallbackProfileId;
+      const fallback = candidate.configuredFallbackProfileId;
       const pin = fallbackPin(candidate.provider, fallback);
       const selected =
         pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
@@ -334,7 +339,7 @@ export function resolveCronFallbackPolicy(
         return null;
       }
       if (selected && failed && (!automatic || selected !== saved)) {
-        if (overloaded) {
+        if (capacityFailure) {
           recovering = false;
           return null;
         }
@@ -358,7 +363,7 @@ export function resolveCronFallbackPolicy(
           (!original || original.type === "api_key" || expired));
       const blockedKey = credential?.type === "api_key" && selected === recorded;
       if (fallback && (blockedKey || (replacing && !credential))) {
-        if (!nextCandidate && !overloaded) {
+        if (!nextCandidate && !capacityFailure) {
           throw retryableRefresh ?? unavailable(recorded);
         }
         return null;
@@ -427,7 +432,7 @@ export function resolveCronFallbackPolicy(
         if (substitute) {
           return substitute;
         }
-        if (overloaded) {
+        if (capacityFailure) {
           return null;
         }
         if (

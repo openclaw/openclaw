@@ -16,6 +16,7 @@ import {
 import type { RunEmbeddedAgentInternalParams as AgentRequest } from "../agents/embedded-agent-runner/run/internal-params.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { markFallbackCandidateSkipped } from "../agents/fallback-skip-cache.js";
+import { LiveSessionModelSwitchError } from "../agents/live-model-switch-error.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import {
   runFallbackModelAttempt,
@@ -181,6 +182,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     await state.cleanup();
   });
 
+  async function resumeAfterCommand() {
+    const wake = await import("../agents/bash-process-registry.js");
+    vi.spyOn(wake, "openExecYieldResume").mockReturnValueOnce({
+      next: async () => "Command completed",
+      [Symbol.dispose]: vi.fn(),
+    });
+  }
+
   const savedCases = [
     "user",
     "auto",
@@ -327,11 +336,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       });
     }
     if (kind === "fallback" || resumed) {
-      const wake = await import("../agents/bash-process-registry.js");
-      vi.spyOn(wake, "openExecYieldResume").mockReturnValueOnce({
-        next: async () => "Command completed",
-        [Symbol.dispose]: vi.fn(),
-      });
+      await resumeAfterCommand();
     }
     if (kind === "fallback") {
       h.runWithModelFallbackMock.mockImplementationOnce(
@@ -414,7 +419,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     const { runWithModelFallback } = await vi.importActual<
       typeof import("../agents/model-fallback-runner.js")
     >("../agents/model-fallback-runner.js");
-    h.runWithModelFallbackMock.mockImplementationOnce(runWithModelFallback);
+    h.runWithModelFallbackMock.mockImplementation(runWithModelFallback);
     return runWithConfig(
       cfg,
       makeAuthJob({
@@ -427,6 +432,31 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       }),
     );
   }
+
+  it.each([
+    ["gpt-4.1", platformId, platformId],
+    ["gpt-4o", undefined, subscriptionId],
+  ] as const)(
+    "uses the current account on a live switch to %s",
+    async (model, account, expected) => {
+      const cfg = config();
+      await saveProfiles({ [subscriptionId]: oauth(), [platformId]: apiKey() });
+      h.runEmbeddedAgentMock.mockRejectedValueOnce(
+        new LiveSessionModelSwitchError({
+          provider: "openai",
+          model,
+          authProfileId: account,
+          authProfileIdSource: account ? "user" : undefined,
+        }),
+      );
+      const result = await runSubscriptionJob(cfg);
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+        ["gpt-4.1", subscriptionId],
+        [model, expected],
+      ]);
+    },
+  );
 
   it.each(["unnamed", "also refused"])(
     "keeps a rate-limited substitute on the same model with a backup that is %s",
@@ -526,14 +556,20 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["promoted refused", [platformId], "ok"],
     ["expired then busy", [backupId, platformId], "ok"],
     ["missing key", [backupId], "error"],
+    ["missing key after rate limit", [backupId], "error"],
     ["refused then named key", [subscriptionId, backupId, platformId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
     ["offline primary", [subscriptionId, backupId], "ok"],
     ["backup busy", [backupId], "error"],
+    ["backup limited", [backupId], "error"],
   ] as const)("selects the renewal fallback (%s)", async (kind, ids, status) => {
     const cfg = config();
-    const expiredBusy = kind === "expired then busy" || kind === "missing key";
+    const capacity = kind === "backup busy" || kind === "backup limited";
+    const resetAt = Date.now() + 120_000;
+    const missingKey = kind === "missing key" || kind === "missing key after rate limit";
+    const limited = kind === "backup limited" || kind === "missing key after rate limit";
+    const expiredBusy = kind === "expired then busy" || missingKey;
     cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
     cfg.auth!.order!.openai = [platformId, subscriptionId, backupId];
     if (kind === "backup timeout") {
@@ -544,7 +580,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     cfg.agents!.defaults!.model = {
       primary: "openai/gpt-4.1",
       fallbacks:
-        kind === "pinned" || kind === "both refused" || kind === "backup busy"
+        kind === "pinned" || kind === "both refused" || capacity
           ? ["openai/gpt-4o"]
           : [`openai/gpt-4o@${platformId}`],
     };
@@ -567,11 +603,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       };
     }
     await saveProfiles({
-      ...(kind === "missing key" ? {} : { [platformId]: apiKey() }),
+      ...(missingKey ? {} : { [platformId]: apiKey() }),
       [subscriptionId]:
         kind === "already refused" ||
         kind === "promoted refused" ||
-        kind === "backup busy" ||
+        capacity ||
         kind === "backup timeout"
           ? failedRenewal(subscriptionId)
           : kind === "expired grant" || kind === "promoted expired" || expiredBusy
@@ -583,6 +619,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       request.userTurnTranscriptRecorder?.markBlocked();
       if (kind === "backup timeout" && request.authProfileId === backupId) {
         throw refreshTimeout(backupId);
+      }
+      if (limited && request.authProfileId === backupId) {
+        throw new FailoverError("429 Too Many Requests", {
+          reason: "rate_limit",
+          profileId: backupId,
+          status: 429,
+          rateLimitResetAt: resetAt,
+        });
       }
       if ((kind === "backup busy" || expiredBusy) && request.authProfileId === backupId) {
         throw new FailoverError("Busy", { reason: "overloaded", profileId: backupId });
@@ -609,11 +653,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       ]),
     ).toEqual(ids.map((id) => [id === platformId ? "gpt-4o" : "gpt-4.1", id, false]));
     expect(result.status, result.error).toBe(status);
+    if (limited) {
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
+      expect(result.rateLimitResetAt).toBe(resetAt);
+    }
     if (kind === "backup busy" || kind === "missing key") {
-      expect(result.errorClassification).toEqual({
-        kind: "reason",
-        reason: kind === "missing key" ? "overloaded" : "auth",
-      });
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
       expect(result.error).toContain("Busy");
     }
   });
@@ -873,6 +918,34 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       ]);
     },
   );
+
+  it("resumes a keyless local backup without the key promoted during preflight", async () => {
+    const cfg = config();
+    await saveProfiles({ [subscriptionId]: oauth(), [platformId]: apiKey() });
+    cfg.agents!.defaults!.model = {
+      primary: claudeRef,
+      fallbacks: [`openai/gpt-4o@${platformId}`, "ollama/local"],
+    };
+    cfg.models = { providers: { ollama: { ...localProvider("local"), api: "ollama" } } };
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "anthropic", model: claudeModel });
+    h.preflightCronModelProviderMock.mockResolvedValueOnce({
+      status: "unavailable",
+      reason: "offline",
+    });
+    h.runEmbeddedAgentMock
+      .mockRejectedValueOnce(
+        new FailoverError("Busy", { reason: "overloaded", profileId: platformId }),
+      )
+      .mockResolvedValueOnce({ payloads: [], meta: { yielded: true } });
+    await resumeAfterCommand();
+    const result = await runSubscriptionJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+      ["gpt-4o", platformId],
+      ["local", undefined],
+      ["local", undefined],
+    ]);
+  });
 
   it("keeps a promoted account on its own model after a local outage", async () => {
     const work = "anthropic:work";

@@ -95,20 +95,9 @@ export function createCronPromptExecutor(
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
     resolveCronFallbacksOverride({ ...params, selectedModel: params.liveSelection });
-  const jobAuth: typeof params.liveSelection & { resumedProfileId?: string } = {
-    ...params.liveSelection,
-  };
-  const fallbackPolicy = resolveCronFallbackPolicy(
-    params.job,
-    jobAuth,
-    params.modelFallbacksOverride !== undefined,
-  );
-  const promotedProfile =
-    fallbackPolicy && params.modelFallbacksOverride ? jobAuth.configuredProfileId : undefined;
-  if (promotedProfile) {
-    jobAuth.authProfileId = resolveCronSubscriptionPin(params.job, jobAuth.provider);
-    jobAuth.authProfileIdSource = jobAuth.authProfileId ? "user" : undefined;
-  }
+  let nextRoute = params.modelFallbacksOverride
+    ? { profileId: params.liveSelection.configuredProfileId }
+    : undefined;
   const fastModeStartedAtMs = Date.now();
   const fastModeAutoProgressState: FastModeAutoProgressState = {
     offAnnounced: false,
@@ -166,23 +155,32 @@ export function createCronPromptExecutor(
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
 
-  const resolveLiveAuth = (provider: string, fallbackId?: string) => {
-    const selection = fallbackPolicy ? jobAuth : params.liveSelection;
-    const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId);
-    if (auth) {
-      return auth;
-    }
-    const scope = { config: params.cfgWithAgentDefaults };
-    return resolveProviderIdForAuth(provider, scope) ===
-      resolveProviderIdForAuth(selection.provider, scope)
-      ? selection
-      : undefined;
-  };
   return async (
     promptText: string,
     runStartedAt: number,
     workspaceNotice?: string,
   ): Promise<CronCompletedPromptRun> => {
+    const route = nextRoute;
+    nextRoute = undefined;
+    const selection = { ...params.liveSelection };
+    const fallbackPolicy = resolveCronFallbackPolicy(params.job, selection, route !== undefined);
+    const requestedProfileId = fallbackPolicy ? route?.profileId : undefined;
+    if (fallbackPolicy && (route || !selection.authProfileId)) {
+      selection.configuredProfileId = requestedProfileId;
+      selection.authProfileId = resolveCronSubscriptionPin(params.job, selection.provider);
+      selection.authProfileIdSource = selection.authProfileId ? "user" : undefined;
+    }
+    const resolveLiveAuth = (provider: string, fallbackId?: string) => {
+      const auth = resolveCronFallbackAuth(params.job, selection, provider, fallbackId);
+      if (auth) {
+        return auth;
+      }
+      const scope = { config: params.cfgWithAgentDefaults };
+      return resolveProviderIdForAuth(provider, scope) ===
+        resolveProviderIdForAuth(selection.provider, scope)
+        ? selection
+        : undefined;
+    };
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
@@ -284,13 +282,13 @@ export function createCronPromptExecutor(
         model: params.liveSelection.model,
         sessionEntry: params.cronSession.sessionEntry,
         requestedRouteResolution: "resolved",
-        requestedProfileId: promotedProfile,
+        requestedProfileId,
         pinnedHarnessId: resolveSessionPinnedHarnessId(params.cronSession.sessionEntry),
         cyberAccessProgram: params.job.cyberAccessProgram,
         agentDir: params.agentDir,
         userLockedAuthProfileId:
-          !promotedProfile && params.liveSelection.authProfileIdSource === "user"
-            ? params.liveSelection.authProfileId
+          !requestedProfileId && selection.authProfileIdSource === "user"
+            ? selection.authProfileId
             : undefined,
         fallbacksOverride: cronFallbacksOverride,
         ...fallbackPolicy,
@@ -629,10 +627,8 @@ export function createCronPromptExecutor(
         const result = await runCronEmbeddedAgent(embeddedRunParams, params, (snapshot) => {
           currentContextSnapshot = snapshot;
         });
-        if (fallbackPolicy) {
-          jobAuth.resumedProfileId = result.meta?.yielded
-            ? embeddedRunParams.authProfileId
-            : undefined;
+        if (fallbackPolicy && result.meta?.yielded) {
+          nextRoute = { profileId: embeddedRunParams.authProfileId };
         }
         bootstrapPromptWarningSignaturesSeen = resolveBootstrapWarningSignaturesSeen(
           result.meta?.systemPromptReport,
