@@ -6,10 +6,10 @@ import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
 import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
-import { forceKillAdmittedSession } from "../../../gateway/session-force-kill.js";
 import {
   admittedSessionSnapshot,
   forceKillTestContext,
+  forceKillWithSnapshot,
 } from "../../../gateway/session-force-kill.test-support.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
@@ -287,7 +287,7 @@ it("force-kill lets a recovered chat start helpers while an old result is still 
     const next = { ...child, runId: "new-run", childSessionKey: "agent:main:subagent:new" };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      forceKillAdmittedSession({
+      await forceKillWithSnapshot({
         context: forceKillTestContext(),
         sessionKey: scope.sessionKey,
         snapshot: admittedSessionSnapshot(scope),
