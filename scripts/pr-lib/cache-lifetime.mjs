@@ -1507,7 +1507,15 @@ function collectDependencyRetirements(lock, current, retired) {
       }
       if (present) {
         directory(row.path);
-        rmdirSync(row.path);
+        try {
+          rmdirSync(row.path);
+        } catch (error) {
+          if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST") {
+            throw error;
+          }
+          warnCollection(error);
+          continue;
+        }
         budget--;
       }
       removeTransition.run(row.path);

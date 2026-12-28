@@ -264,9 +264,24 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           }
           return undefined;
         };
+        const findPublishedOrCheckSpace = (directory) => {
+          const ready = findPublished();
+          if (ready) {
+            return ready;
+          }
+          try {
+            assertDependencyInstallSpace(directory);
+          } catch (error) {
+            const peer = error.code === "ERR_DEPENDENCY_INSTALL_SPACE" && findPublished();
+            if (!peer) {
+              throw error;
+            }
+            return peer;
+          }
+          return undefined;
+        };
         const prepareShared = () => {
           // Install beside the published path so a concurrent launch never sees a partial tree.
-          assertDependencyInstallSpace(parent);
           const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
           const remove = (directory) => {
             const removed = git(canonical, ["worktree", "remove", "--force", directory], 600_000);
@@ -287,12 +302,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           }
           try {
             qualify(staging);
-            const peer = findPublished();
+            const peer = findPublishedOrCheckSpace(staging);
             if (peer) {
               remove(staging);
               return peer;
             }
-            assertDependencyInstallSpace(staging);
           } catch (error) {
             remove(staging);
             throw error;
@@ -353,7 +367,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
             return target;
           }
         };
-        root = findPublished() ?? prepareShared();
+        root = findPublishedOrCheckSpace(parent) ?? prepareShared();
         if (requested && !process.env.OPENCLAW_PR_TOOLING_ROOT) {
           const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
           if (selected.status !== 0) {

@@ -196,6 +196,8 @@ Shared-tooling replacements check before creating their checkout and again
 before pnpm. After qualifying the staging checkout, the resolver checks the
 keyed and numbered installations again. If a peer published a matching
 installation, the resolver uses it and removes only its own staging checkout.
+If either capacity check refuses a new install, the resolver checks once
+more for a matching publication before reporting the refusal.
 Matching installed donors and existing cache hits skip both capacity checks.
 Unavailable or invalid capacity readings refuse a new installation.
 A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
@@ -249,7 +251,9 @@ regardless of filename order. The installer receives a stage only after its
 directory identity is recorded. An intent with no recorded identity, no stage
 and a verified lease cannot own a published directory or block its recovery.
 The collector clears that intent only after its lease settles. If the private
-stage already exists, it must also be empty.
+stage already exists, it must also be empty. A nonempty stage triggers a
+warning and retains its lease and transition. The collector leaves any
+competing publication in place and continues unrelated evictions.
 
 Lookup and standalone collection recheck ownership under the lock after
 settlement. A failed installer can remove its stage, so exactly one missing

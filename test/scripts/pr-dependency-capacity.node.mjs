@@ -154,6 +154,13 @@ if (${JSON.stringify(blockedRetired)}) {
 const repo = ${JSON.stringify(repo)}, revision = ${JSON.stringify(revision)};
 const parent = process.argv[1] === '-' ? join(${JSON.stringify(root)}, '.cache/openclaw/pr-dependencies/v3') : ${JSON.stringify(root)};
 let stage;
+const publishPeer = (probe) => {
+  const peer = process.env.PR_TEST_TOOLING_PUBLICATION;
+  if (peer && Number(process.env.PR_TEST_PUBLICATION_PROBE) === probe) {
+    assert.ok(peer.startsWith(join(parent, 'shared-pr-tooling-')));
+    fs.renameSync(join(parent, 'ready-peer'), peer);
+  }
+};
 const git = (args) => {
   const [option, cwd, command, ...rest] = args;
   assert.equal(option, '-C');
@@ -164,11 +171,7 @@ const git = (args) => {
   if (command === 'ls-tree') return ${JSON.stringify(listing)};
   if (command === 'rev-parse') {
     if (rest.includes('--git-common-dir')) {
-      const peer = process.env.PR_TEST_TOOLING_PUBLICATION;
-      if (peer && cwd === stage) {
-        assert.ok(peer.startsWith(join(parent, 'shared-pr-tooling-')));
-        fs.renameSync(join(parent, 'ready-peer'), peer);
-      }
+      if (cwd === stage) publishPeer(0);
       return join(repo, '.git');
     }
     if (rest.includes('--is-inside-work-tree')) return 'true';
@@ -244,6 +247,7 @@ fs.statfsSync = (path) => {
   assert.equal(path, calls === 0 ? parent : stage);
   assert.ok(calls < readings.length, 'unexpected capacity probe');
   const value = readings[calls++];
+  publishPeer(calls);
   if (value === 'error') throw new Error('fixture statfs failure');
   if (value === 'invalid') return {bsize: 0n, bavail: 99n};
   return {bsize: 1n, bavail: BigInt(value), bfree: 100n * 1024n ** 3n};
@@ -638,8 +642,8 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
   },
 );
 
-function seedInstallations(cache, db, start = 0) {
-  for (let index = start; index < 5; index++) {
+function seedInstallations(cache, db, start = 0, end = 5) {
+  for (let index = start; index < end; index++) {
     const entry = join(cache, key(index));
     mkdirSync(entry, { mode: 0o700 });
     db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
@@ -766,7 +770,7 @@ assert.throws(() => ${create}, error => error === failure);`
       db.exec("COMMIT");
     });
   };
-  return { api, cache, db, requested, kinds, stage, miss, collect, interruptDetach };
+  return { api, cache, db, requested, kinds, stage, run, miss, collect, interruptDetach };
 }
 
 test(
@@ -968,10 +972,10 @@ test(
 );
 
 test(
-  "interrupted staging cannot remove partially recorded or nonempty unrecorded stages",
+  "interrupted staging retains nonempty stages without blocking independent eviction",
   { skip: process.platform === "win32" },
   async (t) => {
-    const { api, cache, db, kinds, stage } = await replayFixture(t);
+    const { api, cache, db, requested, kinds, stage, run } = await replayFixture(t);
     const pending = stage("a");
     pending.release();
     const collect = () =>
@@ -983,9 +987,54 @@ test(
     db.exec("UPDATE dependency_transitions SET ino = NULL, uid = NULL, mode = NULL");
     const marker = join(pending.path, "replacement");
     writeFileSync(marker, "retain");
-    assert.throws(collect, /ENOTEMPTY|EEXIST/);
-    assert.equal(readFileSync(marker, "utf8"), "retain");
-    assert.deepEqual(kinds(), ["install"]);
+    const publisher = stage("b");
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    publisher.release();
+    const leases = db.prepare("SELECT lease_path FROM operation_lifetimes ORDER BY lease_path");
+    const protectedPaths = () => [
+      pending.path,
+      requested,
+      ...leases.all().map((row) => row.lease_path),
+    ];
+    const before = protectedPaths().map(identity);
+    assert.equal(before.length, 4);
+    seedInstallations(cache, db, 1);
+    const commands = {
+      lookup: "api.collectAndHoldDependencyCache(cache, entry, anchor);",
+      sweep: "api.sweepDependencyCaches();",
+      direct:
+        "process.stdout.write(JSON.stringify(api.withDependencyCacheLock(cache, lock => api.collectUnusedDependencyCaches(lock))));",
+    };
+    for (const [index, [role, body]] of Object.entries(commands).entries()) {
+      seedInstallations(cache, db, index + 5, index + 6);
+      const oldest = join(cache, key(index + 1));
+      const previous = identity(oldest);
+      const result = run(role, body);
+      if (role === "lookup") {
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /installation ledger differs/);
+      } else {
+        succeeded(result);
+      }
+      assert.match(
+        result.stderr,
+        /Warning: retaining PR dependency cache entries: (?:ENOTEMPTY|EEXIST)/,
+      );
+      assert.deepEqual(protectedPaths().map(identity), before);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      assert.deepEqual(kinds(), ["install", "install", "retire"]);
+      assert.equal(existsSync(oldest), false);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
+      const detached = db
+        .prepare("SELECT path FROM dependency_transitions WHERE kind = 'retire'")
+        .get();
+      if (role === "direct") {
+        assert.deepEqual(JSON.parse(result.stdout), [detached.path]);
+        assert.deepEqual(identity(detached.path), previous);
+      } else {
+        assert.equal(existsSync(detached.path), false);
+      }
+    }
   },
 );
 
@@ -1203,7 +1252,7 @@ test(
     }
     const baseline = readdirSync(f.root).toSorted();
     const moduleUrl = pathToFileURL(resolve("scripts/lib/tooling-dependencies.mjs")).href;
-    const run = (readings, requested = donor, refuseRemoval = false, peer = "") =>
+    const run = (readings, requested = donor, refuseRemoval = false, peer = "", probe = 0) =>
       measured(
         f.run(
           process.execPath,
@@ -1221,15 +1270,16 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
               ...f.env,
               OPENCLAW_PR_TOOLING_ROOT: requested,
               PR_TEST_TOOLING_PUBLICATION: peer,
+              PR_TEST_PUBLICATION_PROBE: String(probe),
             },
           },
         ),
-        peer ? [floor] : readings,
+        peer && !probe ? [floor] : readings,
       );
-    const publishDuringCheckout = (peer, available, refuseRemoval = false) => {
+    const publishDuringSetup = (peer, readings, probe = 0, refuseRemoval = false) => {
       const before = identity(peer);
       renameSync(peer, join(f.root, "ready-peer"));
-      const result = run([floor, available], donor, refuseRemoval, peer);
+      const result = run(readings, donor, refuseRemoval, peer, probe);
       succeeded(result, "peer published while preparing shared tooling");
       assert.ok(result.stderr.includes("tooling root " + peer + "\n"));
       assert.doesNotMatch(result.stderr, /installing matching shared tooling/);
@@ -1283,7 +1333,8 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
     );
     assert.equal(ready.length, 1);
     const published = join(f.root, ready[0]);
-    publishDuringCheckout(published, floor - 1);
+    publishDuringSetup(published, [floor, floor - 1]);
+    publishDuringSetup(published, [floor - 1], 1);
     for (const requested of [published, donor, ""]) {
       succeeded(run([], requested), "donor or keyed cache hit");
     }
@@ -1291,8 +1342,10 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
     const stale = identity(published);
     succeeded(run([floor, floor], ""), "numbered replacement");
     const numbered = published + "-1";
-    publishDuringCheckout(numbered, floor);
-    publishDuringCheckout(numbered, floor - 1, true);
+    publishDuringSetup(numbered, [floor, floor]);
+    publishDuringSetup(numbered, [floor, floor - 1], 0, true);
+    publishDuringSetup(numbered, [floor, floor - 1], 2);
+    publishDuringSetup(numbered, [floor, "error"], 2, true);
     assert.deepEqual(identity(published), stale);
     assert.equal(existsSync(join(numbered, "node_modules/.pnpm/lock.yaml")), true);
     assert.equal(existsSync(join(published, "node_modules")), true);
