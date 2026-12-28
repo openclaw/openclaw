@@ -116,6 +116,14 @@ export function firstGraphemeClusterLength(text: string): number {
 const WHITESPACE_GRAPHEME_RE = /^\s+$/u;
 const INITIAL_WINDOW = 256;
 
+function whitespaceContinuesCluster(text: string, start: number): boolean {
+  const lead = Math.min(start, 2);
+  const owner = getGraphemeSegmenter()
+    .segment(text.slice(start - lead, start + 1))
+    .containing(lead);
+  return Boolean(owner && owner.index < lead);
+}
+
 export function skipWhitespaceGraphemes(
   text: string,
   start = 0,
@@ -132,11 +140,7 @@ export function skipWhitespaceGraphemes(
   ) {
     return start + 1;
   }
-  const lead = Math.min(start, 2);
-  const owner = getGraphemeSegmenter()
-    .segment(text.slice(start - lead, start + 1))
-    .containing(lead);
-  if (owner && owner.index < lead) {
+  if (whitespaceContinuesCluster(text, start)) {
     return start;
   }
   let cursor = start;
@@ -164,14 +168,16 @@ export function skipWhitespaceGraphemes(
 }
 
 export function trimEndWhitespaceGraphemes(text: string, end = text.length): string {
-  if (!/\s/u.test(text.charAt(end - 1))) {
-    return text.slice(0, end);
-  }
   if (end === text.length) {
     const trimmed = text.trimEnd();
-    if (!trimmed || trimmed.charCodeAt(trimmed.length - 1) <= 0x7f) {
+    const start = trimmed.length;
+    if (start === end || start === 0 || trimmed.charCodeAt(start - 1) <= 0x7f) {
       return trimmed;
     }
+    return whitespaceContinuesCluster(text, start) ? text.slice(0, start + 1) : trimmed;
+  }
+  if (!/\s/u.test(text.charAt(end - 1))) {
+    return text.slice(0, end);
   }
   for (let span = INITIAL_WINDOW; ; span *= 2) {
     let from = Math.max(0, end - span);

@@ -36,6 +36,14 @@ describe("long text work volume", () => {
     expect(segment).not.toHaveBeenCalled();
   });
 
+  it("only checks ownership at the start of trailing whitespace after non-ASCII text", () => {
+    const spaces = " ".repeat(600);
+    using segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
+    expect(trimEndWhitespaceGraphemes("日" + spaces)).toBe("日");
+    expect(trimEndWhitespaceGraphemes("a\u0600" + spaces)).toBe("a\u0600 ");
+    expect(segment.mock.calls.every(([input]) => input.length <= 3)).toBe(true);
+  });
+
   it("segments a bounded window per chunk, not the remaining text", () => {
     const text = `${"a".repeat(3990)} `.repeat(300);
     const segment = vi.spyOn(Intl.Segmenter.prototype, "segment");
