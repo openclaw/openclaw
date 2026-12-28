@@ -17,7 +17,7 @@ import {
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
-import { keepToolErrorTextEnds, MAX_TOOL_ERROR_TEXT_CHARS } from "./tool-error-text.js";
+import { boundToolErrorText } from "./tool-error-text.js";
 import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import type {
   AgentContext,
@@ -250,7 +250,7 @@ export function createErrorToolResult(
   details: unknown = {},
 ): AgentToolResult<unknown> {
   return {
-    content: [{ type: "text", text: keepToolErrorTextEnds(message, MAX_TOOL_ERROR_TEXT_CHARS) }],
+    content: [{ type: "text", text: boundToolErrorText(message) }],
     details,
   };
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createToolExecutionErrorResult } from "../../packages/agent-core/src/tool-call-outcome.js";
 import { findExternalContentFrames, wrapExternalContent } from "../security/external-content.js";
 import { boundToolErrorText } from "./tool-error-text.js";
 
@@ -28,5 +29,15 @@ describe("boundToolErrorText", () => {
     expect(bounded.length).toBeLessThanOrEqual(8_000);
     expect(markers).toHaveLength(findExternalContentFrames(bounded).length * 2);
     expect(bounded).toContain("chars omitted]");
+  });
+
+  it("keeps wrappers closed in errors thrown through agent-core", () => {
+    const body = wrapExternalContent("y".repeat(20_000), { source: "api" });
+    const result = createToolExecutionErrorResult(new Error(`${body}${"z".repeat(9_000)}`));
+    const [block] = result.content;
+    const text = block?.type === "text" ? block.text : "";
+
+    expect(text.length).toBeLessThanOrEqual(8_000);
+    expect(findExternalContentFrames(text)).toHaveLength(1);
   });
 });
