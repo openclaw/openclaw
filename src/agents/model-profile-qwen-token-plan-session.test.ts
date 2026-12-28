@@ -329,11 +329,11 @@ function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown
 function captureConfiguredTemplate(
   level: "off" | "high",
   body: Record<string, unknown>,
-  compat = binaryTemplate,
+  compat: Model<"openai-completions">["compat"] = binaryTemplate,
+  route = { id: "qwen4-max", provider: "qwen" },
 ) {
   const model = makeProviderModelFixture<"openai-completions">({
-    id: "qwen4-max",
-    provider: "qwen",
+    ...route,
     api: "openai-completions",
     reasoning: true,
     baseUrl: "https://example.invalid/v1",
@@ -373,6 +373,29 @@ it.each([
   expect(await completion.sendCopies(stream)).toEqual(expected);
   expect(extraParams.extra_body).toEqual(body);
 });
+
+it.each(["qwen", "qwen-chat-template"] as const)(
+  "keeps Token Plan Kimi cleanup on a copied clear with %s",
+  async (thinkingFormat) => {
+    const body = { ...clearEffort, ...disabledSwitch };
+    const { completion, stream } = captureConfiguredTemplate(
+      "high",
+      body,
+      { ...binaryTemplate, thinkingFormat },
+      { provider: "qwen-token-plan", id: "kimi-k2.5" },
+    );
+    const direct = await completion.send(stream);
+    expect(direct).toMatchObject(body);
+    expect(direct).toMatchObject(
+      thinkingFormat === "qwen" ? { enable_thinking: true } : templateOn,
+    );
+    assert(direct && typeof direct === "object");
+    const expected = { ...direct };
+    Reflect.deleteProperty(expected, "thinking");
+    expect(await completion.sendCopies(stream)).toEqual(expected);
+    expect(await completion.send(stream)).toEqual(direct);
+  },
+);
 
 it("isolates annotated Qwen template settings across requests", async () => {
   const settings = { language: "en" };
@@ -795,7 +818,7 @@ it.each([
   ],
   ["qwen", "qwen3.7-plus", "high", {}, budgetWithClear, budget, undefined],
   ["qwen", "qwen3.8-flash", "high", {}, budgetWithClear, budget, undefined],
-  ["qwen", "qwen4-max", "high", binaryTemplate, budgetWithClear, budget, undefined],
+  ["qwen", "qwen4-max", "high", binaryTemplate, budgetWithClear, budgetWithClear, null],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
   [
     "qwen",
@@ -850,8 +873,8 @@ it.each([
     "off",
     binaryTemplate,
     { ...templateWithClear, ...budget },
-    { ...budget, chat_template_kwargs: templateWithClear.chat_template_kwargs },
-    undefined,
+    { ...templateWithClear, ...budget },
+    null,
   ],
   ["zai", "glm-5.3", "high", {}, clearEffort, clearEffort, null],
   ["xiaomi", "mimo-v2.5", "high", highOnly, clearEffort, clearEffort, null],
@@ -1169,16 +1192,7 @@ it.each([
   ],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
   ["qwen", "qwen3.7-plus", "high", "extra_body", {}, budgetWithClear, undefined, budget],
-  [
-    "qwen-token-plan",
-    "qwen4-max",
-    "high",
-    "extraBody",
-    binaryTemplate,
-    budgetWithClear,
-    undefined,
-    budget,
-  ],
+  ["qwen-token-plan", "qwen4-max", "high", "extraBody", binaryTemplate, budgetWithClear],
   ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
   [
     "qwen-token-plan",
@@ -1258,8 +1272,8 @@ it.each([
     if ("reasoning_effort" in body && body.reasoning_effort === null) {
       assert(payload && typeof payload === "object");
       expect(await completion.sendCopies(stream)).toEqual({ ...payload, ...copyOverrides });
-      if ("thinking_budget" in body) {
-        expect(payload).not.toHaveProperty("reasoning_effort");
+      if ("thinking_budget" in body && compat === binaryTemplate) {
+        expect(payload).toHaveProperty("reasoning_effort", null);
       }
       if (providerId === "deepseek") {
         const plain = await completion.send(stream, (input) => {

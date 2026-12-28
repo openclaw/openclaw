@@ -322,9 +322,12 @@ function patchTokenPlanEffortPayload(
 function patchTokenPlanKimiPayload(
   payload: Record<string, unknown>,
   enableThinking: boolean,
+  source: "selection" | "copy" = "selection",
 ): void {
   delete payload.thinking;
-  delete payload.reasoning_effort;
+  if (source !== "copy") {
+    delete payload.reasoning_effort;
+  }
   if (enableThinking) {
     normalizeOpenAICompatibleReasoningReplay(payload, {
       thinkingEnabled: true,
@@ -375,12 +378,6 @@ function setThinkingEnabled(
   }
 }
 
-function omitBudgetedClear(payload: Record<string, unknown>) {
-  if (payload.thinking_budget !== undefined && payload.reasoning_effort === null) {
-    delete payload.reasoning_effort;
-  }
-}
-
 function patchQwenThinkingPayload(
   payloadObj: Record<string, unknown>,
   selection: ReturnType<typeof resolveQwenThinking>,
@@ -403,7 +400,6 @@ function patchQwenThinkingPayload(
   } else if (!selection.clearsEffort?.(payloadObj.reasoning_effort)) {
     delete payloadObj.reasoning_effort;
   }
-  omitBudgetedClear(payloadObj);
   delete payloadObj.reasoningEffort;
   delete payloadObj.reasoning;
 }
@@ -440,8 +436,15 @@ export function createQwenThinkingWrapper(
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       (payload, restore, source) => {
-        omitBudgetedClear(payload);
+        const nativeBudget =
+          selection.format === undefined && payload.thinking_budget !== undefined;
+        if (nativeBudget && payload.reasoning_effort === null) {
+          delete payload.reasoning_effort;
+        }
         if (source === "copy") {
+          if (contract?.family === "kimi") {
+            patchTokenPlanKimiPayload(payload, false, source);
+          }
           delete payload.reasoningEffort;
           retainOpenAICompatibleReasoningOptions(payload);
           if (selection.format === "qwen-chat-template") {
