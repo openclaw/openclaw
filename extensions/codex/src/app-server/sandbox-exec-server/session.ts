@@ -99,7 +99,7 @@ async function authorizePhysicalCopySourceReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   sourcePath: string,
   signal?: AbortSignal,
-): Promise<{ expectedPolicyPath?: string }> {
+): Promise<{ expectedPolicyPath?: string; expectedPolicyPaths?: readonly string[] }> {
   if (!policy || policy.unrestricted) {
     return {};
   }
@@ -123,7 +123,7 @@ async function authorizePhysicalCopySourceReadPath(
     for (const alternatePolicyPath of alternatePolicyPaths) {
       assertNoExplicitFsSandboxReadDeny(policy, alternatePolicyPath);
     }
-    return { expectedPolicyPath: requiredPolicyPath };
+    return { expectedPolicyPath: requiredPolicyPath, expectedPolicyPaths: policyPaths };
   } catch (error) {
     if (
       error instanceof Error &&
@@ -638,8 +638,9 @@ export class CodexSandboxExecSession {
       params.sourcePath,
       params.signal,
     );
+    const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;
     const sourceStat =
-      readPolicy.expectedPolicyPath !== undefined && fsBridge.statCopySource
+      expectedPolicyPath !== undefined && fsBridge.statCopySource
         ? await fsBridge.statCopySource({ filePath: params.sourcePath, signal: params.signal })
         : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
@@ -680,7 +681,7 @@ export class CodexSandboxExecSession {
       const admission = fsBridge.copySourceAdmission;
       const readAdmittedDirectory = admission?.readDirectory.bind(admission);
       let entries: DirectoryEntry[];
-      if (readPolicy.expectedPolicyPath !== undefined) {
+      if (expectedPolicyPath !== undefined) {
         if (!readAdmittedDirectory) {
           throw new Error(
             `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
@@ -688,7 +689,8 @@ export class CodexSandboxExecSession {
         }
         const listed = await readAdmittedDirectory({
           filePath: params.sourcePath,
-          expectedPolicyPath: readPolicy.expectedPolicyPath,
+          expectedPolicyPath,
+          ...(expectedPolicyPaths === undefined ? {} : { expectedPolicyPaths }),
           signal: params.signal,
         });
         entries = listed.map((entry) => ({
@@ -736,7 +738,7 @@ export class CodexSandboxExecSession {
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
         signal: params.signal,
-        ...readPolicy,
+        ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
       });
       return;
     }
@@ -746,7 +748,8 @@ export class CodexSandboxExecSession {
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
       signal: params.signal,
-      ...readPolicy,
+      ...(expectedPolicyPath === undefined ? {} : { expectedPolicyPath }),
+      ...(expectedPolicyPaths === undefined ? {} : { expectedPolicyPaths }),
     });
     await fsBridge.writeFile({
       filePath: params.destinationPath,

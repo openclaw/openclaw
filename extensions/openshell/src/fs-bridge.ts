@@ -97,10 +97,13 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     (target) => this.resolveTarget(target),
     (target, action) => this.ensureWritable(target, action, true),
   );
-  private readonly admittedCopyPolicyPaths = new Map<string, readonly string[]>();
+  private readonly admittedPolicyViews = new WeakMap<
+    readonly string[],
+    OpenShellSkillsWorkspacePublication | undefined
+  >();
 
   readonly copySourceAdmission: CopySourceAdmissionContract = {
-    resolvePolicyPaths: (params) => this.resolveCopySourcePolicyPaths(params, true),
+    resolvePolicyPaths: (params) => this.resolveCopySourcePolicyPaths(params),
     readDirectory: (params) => this.readAdmittedDirectory(params),
   };
 
@@ -209,62 +212,51 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private finalizeCopySourcePolicyPaths(params: {
     containerPath: string;
     policyPaths: [string, ...string[]];
-    expectedPolicyPath?: string;
-    recordAdmission: boolean;
+    expectedPolicyPaths?: readonly string[];
+    publicationState?: OpenShellSkillsWorkspacePublication;
   }): [string, ...string[]] {
-    if (params.recordAdmission) {
-      const key = `${params.containerPath}\0${params.policyPaths[0]}`;
-      if (this.admittedCopyPolicyPaths.size >= 256) {
-        const oldest = this.admittedCopyPolicyPaths.keys().next().value;
-        if (oldest !== undefined) {
-          this.admittedCopyPolicyPaths.delete(oldest);
-        }
-      }
-      this.admittedCopyPolicyPaths.set(key, params.policyPaths);
-      return params.policyPaths;
-    }
-    const expected = params.expectedPolicyPath
-      ? normalizeMirrorContainerPath(params.expectedPolicyPath)
-      : undefined;
-    if (expected !== undefined) {
-      const key = `${params.containerPath}\0${expected}`;
-      const admitted = this.admittedCopyPolicyPaths.get(key);
+    const admitted = params.expectedPolicyPaths;
+    if (admitted !== undefined) {
+      const hasAdmitted = this.admittedPolicyViews.has(admitted);
+      const admittedState = this.admittedPolicyViews.get(admitted);
       if (
-        admitted &&
-        (admitted.length !== params.policyPaths.length ||
-          admitted.some((admittedPath, index) => admittedPath !== params.policyPaths[index]))
+        !hasAdmitted ||
+        admittedState !== params.publicationState ||
+        admitted.length !== params.policyPaths.length ||
+        admitted.some((admittedPath, index) => admittedPath !== params.policyPaths[index])
       ) {
         throw new Error(`Sandbox copy source changed after authorization: ${params.containerPath}`);
       }
-      if (admitted) {
-        this.admittedCopyPolicyPaths.delete(key);
-      }
+      return params.policyPaths;
     }
+    this.admittedPolicyViews.set(params.policyPaths, params.publicationState);
     return params.policyPaths;
   }
 
   async resolveCopySourcePolicyPaths(
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0] & {
       expectedPolicyPath?: string;
+      expectedPolicyPaths?: readonly string[];
     },
-    recordAdmission = false,
   ): Promise<[string, ...string[]]> {
     const rawTarget = this.resolveTarget(params);
     if (this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)) {
       await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
     }
     const target = this.resolveCopySourceTarget(params);
+    const publicationState = this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)
+      ? this.mirrorSkillsWorkspacePublicationState()
+      : undefined;
+    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
+      throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
+    }
     if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
-      const publicationState = this.mirrorSkillsWorkspacePublicationState();
-      if (publicationState === "incomplete") {
-        throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
-      }
       if (publicationState !== "uploaded") {
         return this.finalizeCopySourcePolicyPaths({
           containerPath: rawTarget.containerPath,
           policyPaths: [normalizeMirrorContainerPath(target.containerPath)],
-          expectedPolicyPath: params.expectedPolicyPath,
-          recordAdmission,
+          expectedPolicyPaths: params.expectedPolicyPaths,
+          publicationState,
         });
       }
     }
@@ -290,8 +282,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       return this.finalizeCopySourcePolicyPaths({
         containerPath: rawTarget.containerPath,
         policyPaths: [normalizeMirrorContainerPath(target.containerPath)],
-        expectedPolicyPath: params.expectedPolicyPath,
-        recordAdmission,
+        expectedPolicyPaths: params.expectedPolicyPaths,
+        publicationState,
       });
     }
     const canonicalHostPath = await canonicalMirrorHostPath(target.hostPath);
@@ -444,8 +436,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     return this.finalizeCopySourcePolicyPaths({
       containerPath: rawTarget.containerPath,
       policyPaths: paths,
-      expectedPolicyPath: params.expectedPolicyPath,
-      recordAdmission,
+      expectedPolicyPaths: params.expectedPolicyPaths,
+      publicationState,
     });
   }
 
@@ -506,8 +498,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   }
 
   private mirrorSkillsPublicationIncompleteFor(containerPath: string): boolean {
+    if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
+      return false;
+    }
     return (
-      this.mirrorSkillsPublicationAffectsPath(containerPath) &&
+      isOpenShellRemotePathInside(this.mirrorMaterializedSkillsRemotePath(), containerPath) &&
       this.mirrorSkillsWorkspacePublicationState() === "incomplete"
     );
   }
@@ -746,8 +741,22 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ? path.resolve(listingHostRoot, ...relativeDir.split("/"))
         : listingHostRoot;
     try {
+      const unresolvedSkillsRoot =
+        this.mirrorSkillsWorkspacePublicationState() === "incomplete"
+          ? this.mirrorMaterializedSkillsRemotePath()
+          : undefined;
+      const publishedRoots = applyPublicationExclusions
+        ? this.mirrorPublishRoots()
+            .map((mount) => mount.remote)
+            .filter((remote) => remote !== unresolvedSkillsRoot)
+        : [];
       const hasNestedPublishedRoot =
-        applyPublicationExclusions && this.hasNestedPublishedRoot(target.containerPath);
+        applyPublicationExclusions &&
+        publishedRoots.some(
+          (root) =>
+            root !== target.containerPath &&
+            isOpenShellRemotePathInside(target.containerPath, root),
+        );
       const shadowPaths = applyPublicationExclusions
         ? this.mirrorShadowPathsForRoot(listingHostRoot)
         : undefined;
@@ -776,9 +785,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         rootDirectory,
         directoryPath,
         directoryRemotePath: target.containerPath,
-        publishedRoots: applyPublicationExclusions
-          ? this.mirrorPublishRoots().map((mount) => mount.remote)
-          : [],
+        publishedRoots,
         shadowPaths,
         hostDirectoryMissing: !hostDirectoryVisible,
         applyPublicationExclusions,

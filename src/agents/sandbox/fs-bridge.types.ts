@@ -70,6 +70,7 @@ export type CopySourceAdmission = {
     filePath: string;
     cwd?: string;
     expectedPolicyPath: string;
+    expectedPolicyPaths?: readonly string[];
     signal?: AbortSignal;
   }): Promise<AdmittedDirectoryEntry[]>;
 };
@@ -110,6 +111,7 @@ export type SandboxFsBridge = {
     signal?: AbortSignal;
     maxBytes?: number;
     expectedPolicyPath?: string;
+    expectedPolicyPaths?: readonly string[];
   }): Promise<Buffer>;
   readFileWithSource?(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<{
     data: Buffer;

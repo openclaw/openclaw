@@ -101,7 +101,7 @@ async function skillsManifest(root: string): Promise<string> {
       Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
     );
     for (const name of names) {
-      const lower = name.trim().toLowerCase();
+      const lower = top ? name.trim().toLowerCase() : name.toLowerCase();
       if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
         continue;
       }
@@ -1295,6 +1295,7 @@ it("matches publisher eligibility when the legacy host skills tree contains an o
     "skills/demo/SKILL.md": "# Owned\n",
     "skills/.openclaw-mirror-stage/.openclaw-mirror-owner/.git": "",
     "skills/.openclaw-mirror-incomplete/.openclaw-mirror-owner/keep.txt": "keep",
+    "skills/demo/.git /nested.txt": "nested",
     "hooks /skip.txt": "skip",
   });
   const scopeKey = "agent:skills-legacy-owned";
@@ -1622,6 +1623,46 @@ it("allows recursive copy admission of a workspace ancestor before first skills 
   expect(seedUploadCalls()).toHaveLength(0);
 });
 
+it("rejects copy consumption when the mirror publication view changed after admission", async () => {
+  const workspaceDir = await createWorkspace();
+  await writeFiles(workspaceDir, {
+    ".openclaw/settings.json": "{}",
+    "note.txt": "note",
+  });
+  const skillsWorkspaceDir = await createWorkspace("skills-admission-binding");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Binding\n" });
+  const publicationStore = createMemoryPublicationStore();
+  const backend = await createBackend("agent:skills-admission-binding", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "admission-binding",
+    publicationStore,
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "admission binding bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "admission binding admission");
+  const admittedPaths = await admission.resolvePolicyPaths({ filePath: "/sandbox/.openclaw" });
+  expect(admittedPaths).toEqual(["/sandbox/.openclaw"]);
+  await withExec(backend);
+  await expect(
+    admission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: admittedPaths[0],
+      expectedPolicyPaths: admittedPaths,
+    }),
+  ).rejects.toThrow("changed after authorization");
+});
+
 it("clears stale publication metadata when a runtime is not registered", async () => {
   const workspaceDir = await createWorkspace();
   const skillsWorkspaceDir = await createWorkspace("skills-stale-state");
@@ -1715,6 +1756,10 @@ it("settles runtime removal even when publication metadata cleanup fails", async
 
 it("keeps a mismatched legacy guest skills view unresolved instead of presenting host content", async () => {
   const workspaceDir = await createWorkspace();
+  await writeFiles(workspaceDir, {
+    ".openclaw/settings.json": "{}",
+    "note.txt": "note",
+  });
   const skillsWorkspaceDir = await createWorkspace("skills-legacy-mismatch");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Host\n" });
   const otherSkillsDir = await createWorkspace("skills-legacy-other");
@@ -1766,6 +1811,12 @@ it("keeps a mismatched legacy guest skills view unresolved instead of presenting
   await expect(
     mismatchedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
   ).rejects.toThrow("publication is incomplete");
+  await expect(
+    mismatchedAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "settings.json", isDirectory: false, isFile: true }]);
   expect(seedUploadCalls()).toHaveLength(uploadsBefore);
   expect(sshCalls("rm -rf")).toHaveLength(clearsBefore);
   expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
@@ -1868,6 +1919,12 @@ it("keeps ordinary mirror attachment available when the publication store fails"
     lookupAdmission.readDirectory({
       filePath: "/sandbox/.openclaw",
       expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "settings.json", isDirectory: false, isFile: true }]);
+  await expect(
+    lookupAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw/sandbox-skills",
+      expectedPolicyPath: "/sandbox/.openclaw/sandbox-skills",
     }),
   ).rejects.toThrow("publication is incomplete");
 

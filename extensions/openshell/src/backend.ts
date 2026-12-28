@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
@@ -261,10 +262,14 @@ async function hostSkillsContentManifest(
         lines.push(`d:${rel}`);
         await walk(full, rel, false);
       } else if (stats.isFile()) {
-        const digest = createHash("sha256")
-          .update(await fs.readFile(full, { signal }))
-          .digest("hex");
-        lines.push(`f:${rel}:${digest}`);
+        const digest = createHash("sha256");
+        for await (const chunk of createReadStream(full, {
+          highWaterMark: 256 * 1024,
+          signal,
+        })) {
+          digest.update(chunk);
+        }
+        lines.push(`f:${rel}:${digest.digest("hex")}`);
       }
     }
   };
