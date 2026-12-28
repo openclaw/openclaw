@@ -274,25 +274,30 @@ function proxyProseReason(raw: string, provider: string | undefined) {
   const status = extractErrorHttpStatus(text, "rejection");
   const body = status?.rest ?? text;
   const wrapper = readDiagnostic(body);
-  if (!wrapper) {
-    // A clipped JSON envelope can still contain a superseded attempt.
-    return body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
-      ? null
-      : failoverReasonFromClassification(classifyFailoverClassificationFromMessage(text, provider));
+  // A clipped JSON envelope can still contain a superseded attempt.
+  if (!wrapper && (body.trimStart().startsWith("{") || body.trimStart().startsWith("["))) {
+    return null;
   }
-  const info = apiErrorInfo(wrapper, status?.code, "rejection");
-  const prose = (info.proxy ?? info).message;
+  const info = wrapper ? apiErrorInfo(wrapper, status?.code, "rejection") : undefined;
+  const serverStatus = status && status.code >= 500 && status.code < 600 ? status : undefined;
+  const prose = info ? (info.proxy ?? info).message : (serverStatus?.rest ?? text);
   const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;
-  if (match || !status || info.proxy || (prose && REJECTED_LABEL.test(prose))) {
+  if (!status || info?.proxy || (match && !serverStatus) || (prose && REJECTED_LABEL.test(prose))) {
     return failoverReasonFromClassification(match);
   }
   const label =
-    classifyFailoverReasonFromCode(info.code) ??
-    classifyCoreFailoverReasonFromErrorType(info.type, false);
+    classifyFailoverReasonFromCode(info?.code) ??
+    classifyCoreFailoverReasonFromErrorType(info?.type, false);
   return (
     label ??
     failoverReasonFromClassification(
-      classifyFailoverClassificationFromHttpStatus(status.code, prose, null, undefined, provider),
+      classifyFailoverClassificationFromHttpStatus(
+        status.code,
+        prose,
+        match,
+        status.code,
+        provider,
+      ) ?? match,
     )
   );
 }
