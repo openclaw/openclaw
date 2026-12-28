@@ -444,6 +444,86 @@ describe("resolvePluginSkillRoots", () => {
       }
     },
   );
+  it("keeps flat-agent name collisions consistent across inspection and preview", async () => {
+    const files = [
+      ["skills/reviewer/SKILL.md", "reviewer", "Directory review"],
+      ["agents/reviewer.md", "reviewer", "Flat review"],
+      ["ordered/first.md", "ordered-review", "Explicit first"],
+      ["ordered-skills/reviewer/SKILL.md", "ordered-review", "Later directory"],
+      ["first-file/reviewer.md", "file-review", "First flat"],
+      ["second-file/reviewer.md", "file-review", "Second flat"],
+    ] as const;
+    for (const [file, name, description] of files) {
+      await fs.mkdir(path.dirname(path.join(f.p, file)), { recursive: true });
+      await fs.writeFile(
+        path.join(f.p, file),
+        `---\nname: ${name}\ndescription: ${description}\n---\nInstructions for ${file}.\n`,
+      );
+    }
+    for (const dir of ["skills/reviewer", "ordered-skills/reviewer"]) {
+      await fs.writeFile(path.join(f.p, dir, "reference.txt"), `Support for ${dir}`);
+    }
+    await fs.mkdir(path.join(f.p, ".claude-plugin"));
+    await fs.writeFile(
+      path.join(f.p, ".claude-plugin/plugin.json"),
+      JSON.stringify({
+        name: "helper",
+        agents: [
+          "ordered-skills/reviewer/SKILL.md",
+          "ordered/first.md",
+          "ordered-skills",
+          "first-file/reviewer.md",
+          "second-file/reviewer.md",
+        ],
+      }),
+    );
+    const bundle = loadBundleManifest({ rootDir: f.p, bundleFormat: "claude" });
+    if (!bundle.ok) {
+      throw new Error(bundle.error);
+    }
+    const plugin = makePlugin(f.p, {
+      ...bundle.manifest,
+      format: "bundle",
+      bundleCapabilities: bundle.manifest.capabilities,
+    });
+    register(plugin);
+    const details = inspectSkills(plugin).skillDetails;
+    const runtime = loadWorkspaceSkills(f.w, {
+      config: f.config,
+      pluginSkillsDir: f.m,
+      bundledSkillsDir: f.o,
+      managedSkillsDir: f.o,
+    });
+    for (const [file, name, description] of [files[0], files[2], files[4]]) {
+      const preview = await readPluginSkill(plugin, name);
+      const content = await fs.readFile(path.join(f.p, file), "utf8");
+      expect(preview.rootPath).toBe(path.posix.dirname(file));
+      expect(preview.entryPath).toBe(path.basename(file));
+      expect(preview.files.find((entry) => entry.path === preview.entryPath)).toMatchObject({
+        status: "ready",
+        content,
+      });
+      expect(details?.filter((entry) => entry.name === name)).toEqual([{ name, description }]);
+      const selected = runtime.find(({ skill }) => skill.name === name)!.skill;
+      expect(selected.description).toBe(description);
+      expect(await fs.readFile(selected.filePath, "utf8")).toBe(content);
+    }
+    const companion = await readPluginSkill(plugin, "reviewer", { path: "reference.txt" });
+    expect(companion.files.find((file) => file.path === "reference.txt")).toMatchObject({
+      status: "ready",
+      content: "Support for skills/reviewer",
+    });
+    await expect(
+      readPluginSkill(plugin, "ordered-review", { path: "reference.txt" }),
+    ).rejects.toThrow("Plugin skill file not found");
+    await write(
+      path.join(f.s, "duplicate"),
+      await fs.readFile(path.join(f.s, "reviewer", "SKILL.md"), "utf8"),
+    );
+    await expect(
+      withPluginCache(createPluginCache(), () => readPluginSkill(plugin, "reviewer")),
+    ).rejects.toThrow("Plugin skill name is ambiguous");
+  });
   it("keeps package targets stable across config changes while publishing live selection", async () => {
     const original = await write(path.join(f.s, "original"));
     f.use();

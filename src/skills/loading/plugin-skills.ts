@@ -21,7 +21,7 @@ import { isPathInside } from "../../security/scan-paths.js";
 import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { PluginSkillRoot, ResolvedPluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
-import { shouldKeepDirectorySkill } from "./skill-precedence.js";
+import { mergeSkillRecords, shouldKeepDirectorySkill } from "./skill-precedence.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 const log = createSubsystemLogger("skills");
@@ -250,21 +250,62 @@ type PluginSkillManifest = Pick<
 
 function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {
   const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
+  const roots: ReturnType<typeof loadSkillRootRecords>[] = [];
   for (const root of resolveDeclaredPluginSkillRoots(record, record.skills)) {
-    for (const loaded of loadSkillRootRecords({
+    const loadedRecords = loadSkillRootRecords({
       ...root,
       source: record.origin === "bundled" ? "bundled" : "plugin",
       mode: "audit",
       ...(record.bundleFormat === "agent"
         ? { config, acceptDirectChild: isAgentPluginSkillChild }
         : {}),
-    })) {
+    });
+    roots.push(loadedRecords);
+    for (const loaded of loadedRecords) {
       if (!shouldKeepDirectorySkill(records.get(loaded.skill.filePath), loaded)) {
         records.set(loaded.skill.filePath, loaded);
       }
     }
   }
-  return [...records.values()];
+  const candidates = [...records.values()];
+  const flatNames = new Set(
+    candidates.filter(({ skill }) => skill.resourceScope === "file").map(({ skill }) => skill.name),
+  );
+  if (!flatNames.size) {
+    return candidates;
+  }
+  const directoryNames = new Set<string>();
+  for (const { skill } of candidates) {
+    if (skill.resourceScope !== "file") {
+      if (directoryNames.has(skill.name)) {
+        flatNames.delete(skill.name);
+      }
+      directoryNames.add(skill.name);
+    }
+  }
+  if (!flatNames.size) {
+    return candidates;
+  }
+  const selectedFiles = new Map(
+    mergeSkillRecords(
+      roots
+        .toReversed()
+        .flat()
+        .filter((loaded) => {
+          const retained = records.get(loaded.skill.filePath);
+          return (
+            flatNames.has(loaded.skill.name) &&
+            retained?.skill.name === loaded.skill.name &&
+            retained?.skill.resourceScope === loaded.skill.resourceScope
+          );
+        }),
+      record.rootDir,
+      false,
+    ).map(({ skill }) => [skill.name, skill.filePath]),
+  );
+  return candidates.filter(
+    ({ skill }) => !flatNames.has(skill.name) || selectedFiles.get(skill.name) === skill.filePath,
+  );
 }
 
 export function resolvePluginSkillDetails(

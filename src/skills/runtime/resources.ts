@@ -561,13 +561,20 @@ export async function materializeSkillResources(
         });
       }
       const filePath = path.join(baseDir, "SKILL.md");
+      const sourceFileName = path.win32.basename(skill.sourcePath ?? "");
+      const exactAgentReferences =
+        skill.sourcePath !== undefined &&
+        (path.posix.isAbsolute(skill.sourcePath) || path.win32.isAbsolute(skill.sourcePath)) &&
+        path.win32.basename(path.win32.dirname(skill.sourcePath)).toLowerCase() === "agents" &&
+        path.win32.extname(sourceFileName).toLowerCase() === ".md" &&
+        !/^skills?\.md$/i.test(sourceFileName);
       const virtualPath = resolveSkillReadPath(
         { name: skill.name, filePath: skill.sourcePath ?? filePath },
         "workspace",
       );
       for (const source of skill.sourcePath ? [virtualPath, skill.sourcePath] : [virtualPath]) {
         pathMappings.push([source, filePath, skill.name]);
-        if (bundle.files.length > 1) {
+        if (!exactAgentReferences) {
           pathMappings.push([
             source.slice(0, -path.win32.basename(source).length),
             `${baseDir}${path.sep}`,

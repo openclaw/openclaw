@@ -119,7 +119,11 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
 
 it("delivers the selected flat Markdown instructions rather than a sibling SKILL.md", async () => {
   const directory = path.join(workspace, "agents");
+  const manualDirectory = path.join(workspace, "manual");
   await fs.mkdir(directory);
+  await fs.mkdir(manualDirectory);
+  const instructionFile = (file: string) =>
+    path.join(file === "skill.md" ? manualDirectory : directory, file);
   const files = new Map([
     [
       "reviewer.md",
@@ -141,11 +145,11 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
     ),
   );
   for (const [file, content] of files) {
-    await fs.writeFile(path.join(directory, file), content);
+    await fs.writeFile(instructionFile(file), content);
   }
   const entries = [...files.keys()].flatMap((file) =>
     loadSkillRootRecords({
-      dir: path.join(directory, file),
+      dir: instructionFile(file),
       source: "openclaw-extra",
       markdown: true,
     }),
@@ -169,23 +173,25 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   expect(prepareSkillReadResources(snapshot, [])?.hostRoots).toEqual([]);
   expect(resolveSkillReadIndex(snapshot).has(path.join(directory, "SKILL.md"))).toBe(false);
   const delivery = (await prepare(snapshot, [
-    { name: "skill", path: path.join(directory, "skill.md") },
+    { name: "skill", path: instructionFile("skill.md") },
   ]))!;
   const worker = await materialize(delivery);
   for (const [file, content] of files) {
     const name = path.basename(file, ".md");
-    const explicit = await resolveExplicitSkillResource({ name, path: path.join(directory, file) });
+    const explicit = await resolveExplicitSkillResource({ name, path: instructionFile(file) });
     expect(explicit?.name).toBe(name);
-    expect(explicit?.filePath).toBe(path.join(directory, file));
+    expect(explicit?.filePath).toBe(instructionFile(file));
     const skill = worker.snapshot.resolvedSkills.find((entry) => entry.name === name)!;
     await expectFile(skill.baseDir, "SKILL.md", content);
-    expect(await read(worker.rewriteReferences(path.join(directory, file)))).toBe(content);
-    for (const reference of [
-      path.join(directory, file) + ".bak",
-      path.join(directory, file) + "-notes",
-      "/other" + path.join(directory, file),
-    ]) {
-      expect(worker.rewriteReferences(reference)).toBe(reference);
+    expect(await read(worker.rewriteReferences(instructionFile(file)))).toBe(content);
+    if (file !== "skill.md") {
+      for (const reference of [
+        instructionFile(file) + ".bak",
+        instructionFile(file) + "-notes",
+        "/other" + instructionFile(file),
+      ]) {
+        expect(worker.rewriteReferences(reference)).toBe(reference);
+      }
     }
     expect(
       delivery.skills.find((entry) => entry.name === name)?.files.map((entry) => entry.path),
@@ -193,14 +199,26 @@ it("delivers the selected flat Markdown instructions rather than a sibling SKILL
   }
   const unselected = path.join(directory, "unrelated.bin");
   expect(worker.rewriteReferences(unselected)).toBe(unselected);
+  expect(worker.rewriteReferences(`${directory}${path.sep}`)).toBe(`${directory}${path.sep}`);
+  const reviewerLocation = "workspace-skill://workspace/reviewer/SKILL.md";
+  expect(await read(worker.rewriteReferences(reviewerLocation))).toBe(files.get("reviewer.md"));
+  const siblingLocation = "workspace-skill://workspace/reviewer/sibling.md";
+  expect(worker.rewriteReferences(siblingLocation)).toBe(siblingLocation);
   const declared = delivery.skills.find(
     (entry) => entry.sourcePath === path.join(declaredDir, "SKILL.md"),
   )!;
   expect(declared.files.map((entry) => entry.path)).toEqual(["SKILL.md"]);
-  expect(await read(worker.rewriteReferences(path.join(declaredDir, "SKILL.md")))).toBe(markdown);
-  expect(worker.rewriteReferences(path.join(declaredDir, "unselected.txt"))).toBe(
-    path.join(declaredDir, "unselected.txt"),
-  );
+  const declaredFile = worker.rewriteReferences(path.join(declaredDir, "SKILL.md"));
+  const declaredRoot = path.dirname(declaredFile);
+  expect(await read(declaredFile)).toBe(markdown);
+  expect(await fs.readdir(declaredRoot)).toEqual(["SKILL.md"]);
+  const rewrittenSibling = worker.rewriteReferences(path.join(declaredDir, "unselected.txt"));
+  expect(rewrittenSibling).toBe(path.join(declaredRoot, "unselected.txt"));
+  await expect(read(rewrittenSibling)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(worker.rewriteReferences(`${declaredDir}${path.sep}`)).toBe(`${declaredRoot}${path.sep}`);
+  await expect(
+    readInstalledSkill(catalog, declared.name, undefined, "unselected.txt"),
+  ).rejects.toThrow("instruction-only");
   const unlistedCatalog = prepareInstalledSkillCatalog({
     snapshot: { ...snapshot, prompt: "" },
     workspaceDir: workspace,
@@ -398,7 +416,7 @@ it("reserves delivery slots for prompted and explicit skills before additional d
 it("recreates stable session paths and prompt bytes independent of delivery order", async () => {
   privateInputs("skill-stable-inputs-&-");
   const scope = { sessionId: "stable-session", workspaceDir: workspace };
-  await writeSkill("beta");
+  const beta = await writeSkill("beta");
   const alpha = await writeSkill("alpha&tools");
   const support = path.join(alpha, "reference.md");
   await fs.writeFile(support, "original reference");
@@ -416,6 +434,12 @@ it("recreates stable session paths and prompt bytes independent of delivery orde
     "System instructions after the catalog.",
   ].join("\n");
   const first = await materialize(delivery, scope);
+  const betaRoot = first.snapshot.resolvedSkills.find((skill) => skill.name === "beta")!.baseDir;
+  expect(
+    delivery.skills.find((skill) => skill.name === "beta")!.files.map((file) => file.path),
+  ).toEqual(["SKILL.md"]);
+  expect(first.rewriteReferences(`cd "${beta}${path.sep}"`)).toBe(`cd "${betaRoot}${path.sep}"`);
+  expect(await read(path.join(betaRoot, "SKILL.md"))).toBe(markdown);
   const previousPrompt = first.snapshot.prompt;
   const previousRewrittenPrompt = first.rewriteReferences(gatewayPrompt);
   let expectedPrompt = gatewayPrompt;
@@ -462,19 +486,27 @@ it("rewrites exact skill locations before directory aliases without choosing bet
       { ...source, name, displayName: "first", sourcePath: "/first/SKILL.md" },
       { ...source, name, displayName: "second", sourcePath: "/second&source/SKILL.md" },
       { ...source, name: name.toLowerCase(), sourcePath: "/first/SKILL.md" },
-      { ...source, name: "zz-flat", sourcePath: "/first/agent.md" },
+      { ...source, name: "zz-flat", sourcePath: "/first/agents/agent.md" },
+      { ...source, name: "legacy", sourcePath: "/legacy/agents/skills.md" },
     ],
   });
   const skills = materialized.snapshot.resolvedSkills!;
   const flat = skills.find((skill) => skill.name === "zz-flat")!;
-  expect(materialized.rewriteReferences("/first/agent.md")).toBe(flat.filePath);
-  expect(materialized.rewriteReferences("/first/agent.md.bak")).toBe("/first/agent.md.bak");
-  expect(materialized.rewriteReferences('Read "/first/agent.md" now.')).toBe(
+  const first = skills.find((skill) => skill.displayName === "first")!;
+  expect(materialized.rewriteReferences("/first/agents/agent.md")).toBe(flat.filePath);
+  expect(materialized.rewriteReferences("/first/agents/agent.md.bak")).toBe(
+    `${first.baseDir}${path.sep}agents/agent.md.bak`,
+  );
+  expect(materialized.rewriteReferences('Read "/first/agents/agent.md" now.')).toBe(
     'Read "' + flat.filePath + '" now.',
   );
+  const legacy = skills.find((skill) => skill.name === "legacy")!;
+  expect(materialized.rewriteReferences("/legacy/agents/")).toBe(`${legacy.baseDir}${path.sep}`);
+  expect(materialized.rewriteReferences("/legacy/agents/skills.md")).toBe(legacy.filePath);
+  expect(await read(legacy.filePath)).toBe(markdown);
   const second = skills.find((skill) => skill.displayName === "second")!;
   expect
-    .soft(materialized.rewriteReferences("Read /first/agent.md."))
+    .soft(materialized.rewriteReferences("Read /first/agents/agent.md."))
     .toBe("Read " + flat.filePath + ".");
   expect
     .soft(materialized.rewriteReferences("Read /second&source/SKILL.md. Next step."))

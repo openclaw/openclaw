@@ -152,6 +152,25 @@ describe("node Claude Workshop result settlement", () => {
 });
 
 describe("node Claude skill artifact cleanup", () => {
+  it("rewrites one-file directory references for paired Claude", async () => {
+    const session = await prepareSession({ resources }).session;
+    try {
+      const instruction = session.rewriteReferences(sourcePath);
+      const sourceDirectory = `${path.dirname(sourcePath)}${path.sep}`;
+      const stagedDirectory = `${path.dirname(instruction)}${path.sep}`;
+      expect(session.rewriteReferences(`cd "${sourceDirectory}"`)).toBe(`cd "${stagedDirectory}"`);
+      expect(instruction).not.toBe(sourcePath);
+      expect(await fs.readFile(instruction, "utf8")).toBe(markdown);
+      expect((await fs.stat(path.dirname(instruction))).isDirectory()).toBe(true);
+    } finally {
+      try {
+        await session.close();
+      } finally {
+        await session.cleanup();
+      }
+    }
+  });
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
     "grants only the artifact root and cleans independent inputs after close",
     async () => {
