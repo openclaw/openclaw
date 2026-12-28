@@ -47,5 +47,3 @@ export function retiredAccessPluginLocation(
     search: accessSearch(params),
   };
 }
-
-export const accessPageBack: { go?: () => void } = {};

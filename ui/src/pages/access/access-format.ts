@@ -111,16 +111,25 @@ export function roleTitle(role: string): string {
 
 const ACCESS_ORDER = ["none", "invited", "view", "suggest", "write"];
 const INVITED_ORDER = ["read", "suggest", "send"];
+const PERMISSION_ORDER = ["read-only", "guarded", "workspace", "full"];
 
 export function rolesByAccess(roles: readonly Role[]) {
   const rank = (role: Extract<Role, { defined: true }>) =>
     role.admin ? ACCESS_ORDER.length : ACCESS_ORDER.indexOf(role.sessions);
   const invitedRank = (role: Extract<Role, { defined: true }>) =>
     role.maxInvitedAccess ? INVITED_ORDER.indexOf(role.maxInvitedAccess) : INVITED_ORDER.length;
+  const permissionRank = (role: Extract<Role, { defined: true }>) =>
+    role.maxInvitedAccess === "send"
+      ? PERMISSION_ORDER.indexOf(role.invitedPermission ?? "workspace")
+      : 0;
   return roles
     .filter((role) => role.defined)
     .toSorted(
-      (a, b) => rank(a) - rank(b) || invitedRank(a) - invitedRank(b) || (a.name < b.name ? -1 : 1),
+      (a, b) =>
+        rank(a) - rank(b) ||
+        invitedRank(a) - invitedRank(b) ||
+        permissionRank(a) - permissionRank(b) ||
+        (a.name < b.name ? -1 : 1),
     );
 }
 

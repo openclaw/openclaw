@@ -14,9 +14,8 @@ import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-doc
 import { sectionListsItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
-import { settingsParentTarget } from "../lib/settings-navigation.ts";
+import { accessPageBack, settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
-import { accessPageBack } from "../pages/access/access-location.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
 import { isPluginPromptLink } from "../pages/plugins/route-data.ts";
 import { isTemplatesAvailable } from "../pages/templates/availability.ts";

@@ -18,8 +18,14 @@ export function ShareAddress(props: { hostname: string }) {
   const reset = createTimeout(() => setOutcome(undefined));
   const share = async () => {
     if (canShare) {
-      await navigator.share({ url: address() }).catch(() => undefined);
-      return;
+      try {
+        await navigator.share({ url: address() });
+        return;
+      } catch (failure) {
+        if (failure instanceof DOMException && failure.name === "AbortError") {
+          return;
+        }
+      }
     }
     setOutcome((await copyToClipboard(address())) ? "copied" : "copyFailed");
     reset.schedule(2500);

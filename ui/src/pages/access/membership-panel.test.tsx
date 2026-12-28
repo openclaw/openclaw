@@ -973,3 +973,48 @@ it("leaves join requests to the popup on a claw that keeps the old page", async 
   await waitForSolid(() => expect(container.querySelector(".ocid-access__group")).not.toBeNull());
   expect(accessPageView.requestView("?request=member%3Ainv-a")).toBe("hidden");
 });
+
+it("starts an invite from the role that may do the least in invited conversations", () => {
+  const roles = (["read-only", "guarded", undefined, "full"] as const).map(
+    (invitedPermission, index) => ({
+      name: String(9 - index),
+      defined: true as const,
+      admin: false,
+      requiresSandbox: false,
+      sessions: "invited" as const,
+      maxInvitedAccess: "send" as const,
+      invitedPermission,
+    }),
+  );
+  expect(rolesByAccess(roles.toReversed())).toEqual(roles);
+});
+
+it.each([
+  ["copies the address when sharing it fails", "NotAllowedError", 1],
+  ["does nothing more when sharing is canceled", "AbortError", 0],
+] as const)("%s", async (_name, reason, copies) => {
+  const share = vi.fn(async () => {
+    throw new DOMException("no", reason);
+  });
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal(
+    "navigator",
+    Object.create(navigator, {
+      share: { value: share },
+      clipboard: { value: { writeText } },
+    }),
+  );
+  try {
+    const { container } = setup();
+    const shareButton = () => container.querySelector<HTMLElement>(".access-share");
+    await waitForSolid(() => expect(shareButton()).not.toBeNull());
+    shareButton()!.click();
+    await waitForSolid(() => expect(share).toHaveBeenCalledOnce());
+    await waitForSolid(() => expect(writeText).toHaveBeenCalledTimes(copies));
+    await waitForSolid(() =>
+      expect(shareButton()!.getAttribute("aria-label")).toBe(copies ? "Copied" : "Share"),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

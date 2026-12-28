@@ -15,10 +15,11 @@ import {
 } from "../../lib/openclaw-id/membership.ts";
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { accessPageBack } from "../../lib/settings-navigation.ts";
 import { sessionTitleFrom } from "./access-format.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import { AddressStatus, WaitingRows, waitingDeviceRow } from "./access-list.tsx";
-import { accessPageBack, type AccessParams } from "./access-location.ts";
+import type { AccessParams } from "./access-location.ts";
 import { accessParent } from "./access-params.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
