@@ -229,12 +229,18 @@ export function createPluginNativeAdmission(
   const publishAdmission =
     owner && !state.artifactPreservingReadOnly ? getPluginSourceAdmissionPublisher() : undefined;
   const prepared = recovery?.receipt ?? state.receipts.get(key);
+  const receiptPrefix = path.resolve(rootDir) + "\0";
+  const installedReceipts = owner
+    ? [...state.receipts]
+        .filter(([receiptKey]) => receiptKey.startsWith(receiptPrefix))
+        .map(([, receipt]) => receipt)
+    : [];
   const explicitEntries = [owner?.source, owner?.setupSource, ...(entryFiles ?? [])].filter(
     (file): file is string => Boolean(file),
   );
   const outputFilter = (boundary: string) => {
     const retained = retainedPluginGenerationOutputs(
-      owner?.sourceAdmissions,
+      installedReceipts,
       state.captureStorage.stateDir,
       boundary,
       explicitEntries,

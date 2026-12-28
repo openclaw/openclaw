@@ -27,7 +27,7 @@ it.each([
   "declared source",
 ])("checks a prior redirected generation during cold admission: %s", async (mode) => {
   await withOpenClawTestState({ label: "redirected-ordinary-generations" }, async (fixture) => {
-    const root = fixture.path("package");
+    let root = fixture.path("package");
     const vendor = path.join(root, "vendor-data");
     fs.mkdirSync(vendor, { recursive: true });
     fs.mkdirSync(path.join(fixture.stateDir, "tmp"), { recursive: true });
@@ -182,5 +182,30 @@ it.each([
     );
     expect(tokenMember).toBe(false);
     expect(priorMember).toBe(false);
+    // The first generation is no longer referenced by this entry after the
+    // second publication. Its token is still present, so do not copy its bytes.
+    const thirdFile = path.join(root, "third.node");
+    fs.writeFileSync(thirdFile, "third synthetic native member");
+    await expect(capture(thirdFile)).rejects.toThrow(
+      "Restart the Gateway to reclaim unused captures",
+    );
+    expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+      "first synthetic native member",
+    );
+    const oldRoot = root;
+    root = fixture.path("clean-package");
+    fs.mkdirSync(path.join(root, "vendor-data"), { recursive: true });
+    for (const file of ["index.js", "package.json", "third.node", "vendor-data/notice.txt"]) {
+      fs.copyFileSync(path.join(oldRoot, file), path.join(root, file));
+    }
+    record.rootDir = root;
+    record.source = path.join(root, "index.js");
+    delete record.sourceAdmissions;
+    const relocated = await capture(path.join(root, "third.node"));
+    expect(
+      Object.values(relocated.members).some(
+        (member) => member.source === path.join(root, "vendor-data", "notice.txt"),
+      ),
+    ).toBe(true);
   });
 });

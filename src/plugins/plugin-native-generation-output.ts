@@ -10,10 +10,10 @@ import type {
 import { resolvePluginSourceCapturesDirectory } from "./plugin-source-capture-path.js";
 
 const relocation =
-  "OpenClaw could not verify earlier capture storage inside this plugin. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
+  "OpenClaw could not verify earlier capture storage inside this plugin. Restart the Gateway to reclaim unused captures. Reinstall the plugin from a clean source directory outside the configured capture storage, then reload it.";
 
 export function retainedPluginGenerationOutputs(
-  receipts: Readonly<Record<string, PluginSourceAdmissionReceipt>> | undefined,
+  receipts: readonly PluginSourceAdmissionReceipt[],
   stateDir: string,
   boundary: string,
   entries?: readonly string[],
@@ -21,7 +21,7 @@ export function retainedPluginGenerationOutputs(
   // Never query state storage for unrelated packages. The installation owner's
   // records identify candidates, but only the live directory and token can exclude one.
   const candidates = new Map<string, PluginNativeNamespaceFact>();
-  for (const receipt of Object.values(receipts ?? {})) {
+  for (const receipt of receipts) {
     for (const fact of Object.values(receipt.nativeNamespaces)) {
       const native = path.dirname(fact.capturedRoot);
       const root = path.dirname(native);
@@ -36,6 +36,7 @@ export function retainedPluginGenerationOutputs(
     return undefined;
   }
   const owned: Array<[string, PluginNativeNamespaceFact]> = [];
+  const managedParents = new Set<string>();
   for (const [root, fact] of candidates) {
     // Reclamation is normal. A missing directory grants no exclusion. A
     // substituted directory or junction must never inherit the old receipt.
@@ -54,10 +55,24 @@ export function retainedPluginGenerationOutputs(
     }
     assertGeneration(root, fact, physicalParent, entries);
     owned.push([root, fact]);
+    managedParents.add(physicalParent);
   }
   return (file: string) => {
     const match = owned.find(([root]) => isPathInside(root, file));
     if (!match) {
+      // Replacing an installed receipt can leave its previous output awaiting
+      // startup reclamation. An ambiguous subtree is neither input nor exempt.
+      if (
+        managedParents.has(path.dirname(file)) &&
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u.test(path.basename(file)) &&
+        fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory() &&
+        fs.lstatSync(path.join(file, "native"), { throwIfNoEntry: false })?.isDirectory() &&
+        fs
+          .lstatSync(path.join(file, SQLITE_STAGING_TOKEN_FILES[0]), { throwIfNoEntry: false })
+          ?.isFile()
+      ) {
+        throw new Error(relocation);
+      }
       return false;
     }
     // A source scan and its later consistency check may straddle a replacement.
