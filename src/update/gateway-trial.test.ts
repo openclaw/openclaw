@@ -569,8 +569,7 @@ it.each([false, true])(
   },
 );
 
-it("logs consent advice when boot maintenance has no update history", async () => {
-  await useState("openclaw-boot-plugin-consent-");
+function mockConsentDenial() {
   vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
     stdout: JSON.stringify(
       createPostCorePluginUpdateResult({
@@ -594,6 +593,11 @@ it("logs consent advice when boot maintenance has no update history", async () =
     killed: false,
     termination: "exit",
   });
+}
+
+it("logs consent advice when boot maintenance has no update history", async () => {
+  await useState("openclaw-boot-plugin-consent-");
+  mockConsentDenial();
 
   await bootReady();
   await Promise.all(backgroundWork);
@@ -602,6 +606,57 @@ it("logs consent advice when boot maintenance has no update history", async () =
     "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
   );
 });
+
+it.each([false, true])(
+  "persists consent advice without plugin detail (stale=%s)",
+  async (stale) => {
+    await useState("openclaw-boot-plugin-consent-run-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.finishUpdateRunAsync(run.runId, {
+      status: "succeeded",
+      after: { version: VERSION },
+    });
+    if (stale) {
+      await writes.recordUpdateRunStepAsync(run.runId, {
+        step: "plugins",
+        status: "failed",
+        loadWarningOnly: true,
+        failureFacts: [createPluginMaintenanceRetry("load", ["previous"]).fact],
+        detail: "Plugins not loaded: previous.",
+      });
+    }
+    const pluginStep = async () =>
+      (await getUpdateRunAsync(run.runId))?.steps.find(({ step }) => step === "plugins");
+    if (stale) {
+      expect((await pluginStep())?.detail).toBe("Plugins not loaded: previous.");
+    }
+    mockConsentDenial();
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const denied = await pluginStep();
+    expect(denied?.status).toBe("failed");
+    expect(denied?.failureFacts).toEqual([
+      createPluginMaintenanceRetry("update", ["linear"], true).fact,
+    ]);
+    expect(denied?.detail).toBeUndefined();
+
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok" })),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const recovered = await pluginStep();
+    expect(recovered?.status).toBe("completed");
+    expect(recovered?.failureFacts).toEqual([]);
+    expect(recovered?.detail).toBeUndefined();
+  },
+);
 
 it.each([
   { serving: "a plugin that failed to load", status: "error", activated: true, failed: true },

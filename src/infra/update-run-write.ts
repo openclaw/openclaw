@@ -80,6 +80,10 @@ export function applyUpdateRunStep(
   record: UpdateRunRecord,
   { reason, settlePluginConvergence, loadWarningOnly, ...step }: UpdateRunStepInput,
 ): void {
+  if (step.step === "plugins" && step.detail === "") {
+    // Overwrite any earlier detail during upsert without persisting an empty string.
+    step.detail = undefined;
+  }
   const settle = () => {
     if (settlePluginConvergence && step.step === "plugins") {
       upsertStep(record, { ...updateOwedStepRow("plugin-convergence"), detail: "" });
