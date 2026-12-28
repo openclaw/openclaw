@@ -160,6 +160,14 @@ function cutFrames<T extends { content: unknown[] }>(
   return { ...result, content };
 }
 
+export function isMcpServerErrorResult(result: { details?: unknown }): boolean {
+  return (
+    isRecord(result.details) &&
+    typeof result.details.mcpServer === "string" &&
+    result.details.status === "error"
+  );
+}
+
 export async function boundToolResult<T extends { content: unknown[]; details?: unknown }>(
   result: T,
   contextWindowTokens: number | undefined,
@@ -171,7 +179,7 @@ export async function boundToolResult<T extends { content: unknown[]; details?: 
     maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
     maxContextChars: Infinity,
   };
-  if (kind === "error") {
+  if (kind === "error" || isMcpServerErrorResult(result)) {
     budget.maxChars = Math.min(budget.maxChars, MAX_TOOL_ERROR_TEXT_CHARS);
   }
   budget.maxChars = Math.max(0, budget.maxChars - reservedChars);

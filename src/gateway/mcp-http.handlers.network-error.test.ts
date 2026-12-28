@@ -1,4 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
+import { projectMcpCallToolResult } from "../agents/mcp-content.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
@@ -65,6 +67,33 @@ describe("Gateway MCP network execution error boundary", () => {
     expect(text.length).toBeLessThanOrEqual(8_000);
     expect(text).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]* LAST$/u);
     expect(onToolCallResult).toHaveBeenCalledWith(expect.objectContaining({ result: error }));
+  });
+
+  it.each([
+    { label: "MCP server error", mcp: true, isError: true, bounded: true },
+    { label: "MCP server success", mcp: true, isError: false, bounded: false },
+    { label: "failed command output", mcp: false, isError: true, bounded: false },
+  ])("limits a returned $label only when expected", async ({ mcp, isError, bounded }) => {
+    const text = `FIRST ${"server detail\n".repeat(4_000)} LAST`;
+    const tool = createFailingTool({ error: new Error("unused") });
+    const content = [{ type: "text" as const, text }];
+    tool.execute = vi.fn(async () =>
+      mcp
+        ? projectMcpCallToolResult({ content, isError }, { mcpServer: "docs" })
+        : { content, details: { status: "failed", exitCode: 1 } },
+    );
+    const response = await callLoopbackTool(tool);
+    const visible = response.result.content[0]?.text ?? "";
+
+    expect(response.result.isError).toBe(isError);
+    if (!bounded) {
+      expect(visible).toBe(text);
+      return;
+    }
+    expect(visible.length).toBeLessThanOrEqual(8_000);
+    expect(visible).toMatch(/^FIRST[\s\S]* LAST/u);
+    const path = /(\/\S*openclaw-tool-result\S*?\.\w+)/u.exec(visible)?.[1];
+    expect(await readFile(path ?? "", "utf8")).toBe(text);
   });
 
   it("leaves trusted network preparation failures outside the external envelope", async () => {

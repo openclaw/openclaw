@@ -8,6 +8,10 @@ import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-r
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
+import {
+  boundToolResult,
+  isMcpServerErrorResult,
+} from "../agents/embedded-agent-runner/tool-result-bound.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
@@ -138,13 +142,19 @@ export async function handleMcpJsonRpc(params: {
         authorizeToolCall: params.authorizeToolCall,
         onToolCallResult: params.onToolCallResult,
         onToolCallPrepared: params.onToolCallPrepared,
-        present: (result, isError) =>
-          copyInternalToolResultState(
-            result,
-            jsonRpcResult(id, { content: normalizeToolCallContent(result), isError }),
-          ),
+        present: (result, isError) => ({ result, isError }),
       });
-      return "message" in execution ? toolError(execution.message) : execution.value;
+      if ("message" in execution) {
+        return toolError(execution.message);
+      }
+      const { result, isError } = execution.value;
+      const visible = isMcpServerErrorResult(result)
+        ? await boundToolResult(result, undefined)
+        : result;
+      return copyInternalToolResultState(
+        result,
+        jsonRpcResult(id, { content: normalizeToolCallContent(visible), isError }),
+      );
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
