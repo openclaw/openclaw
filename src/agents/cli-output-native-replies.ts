@@ -71,6 +71,9 @@ export function createClaudeNativeReplies(
       }
       return covered.length ? covered : undefined;
     },
+    get lastResponseId() {
+      return [...response.keys()].at(-1);
+    },
     get rejectedAt() {
       return rejectedAt;
     },

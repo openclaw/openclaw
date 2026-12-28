@@ -1,4 +1,4 @@
-import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
+import { markdownToIR, type MarkdownLinkSpan } from "../../../packages/markdown-core/src/ir.js";
 import { findMarkdownLinkSourceSpans } from "../../../packages/markdown-core/src/link-spans.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
@@ -49,8 +49,50 @@ function includeStreamedNarration(
     : replies;
 }
 
-function renderedText(text: string): string {
-  return markdownToIR(text, { tableMode: "block" }).text.trim();
+function projectLinkLabels(text: string) {
+  const links: (MarkdownLinkSpan & { sourceStart: number; sourceEnd: number })[] = [];
+  let search = "";
+  let offset = 0;
+  for (const [sourceStart, sourceEnd] of findMarkdownLinkSourceSpans(text)) {
+    if (text[sourceStart] !== "[") {
+      continue;
+    }
+    const label = markdownToIR(text.slice(sourceStart, sourceEnd), { tableMode: "block" });
+    const href = label.links[0]?.href;
+    if (!href || !label.text) {
+      continue;
+    }
+    search += text.slice(offset, sourceStart);
+    const start = search.length;
+    search += label.text;
+    links.push({ start, end: search.length, href, sourceStart, sourceEnd });
+    offset = sourceEnd;
+  }
+  const sourceOffset = (position: number, nextStart?: number) => {
+    const link = links.findLast((candidate) => candidate.start <= position);
+    if (!link) {
+      return position;
+    }
+    if (position >= link.end) {
+      return link.sourceEnd + position - link.end;
+    }
+    return position > link.start && nextStart !== undefined && nextStart >= link.end
+      ? link.sourceEnd
+      : link.sourceStart;
+  };
+  return { search: search + text.slice(offset), links, sourceOffset };
+}
+
+function linksMatch(
+  source: readonly MarkdownLinkSpan[],
+  fragment: readonly MarkdownLinkSpan[],
+  offset: number,
+) {
+  return fragment.every(({ start, end, href }) =>
+    source.some(
+      (link) => link.start === start + offset && link.end === end + offset && link.href === href,
+    ),
+  );
 }
 
 function isStandaloneVisibleText(text: string): boolean {
@@ -92,16 +134,9 @@ function mergeInterimAnswers(
       end: number;
       visible: string;
     }[] = [];
-    const links =
-      text.includes("](") && idsByPart[index]?.length
-        ? findMarkdownLinkSourceSpans(text).flatMap(([start, end]) => {
-            if (text[start] !== "[") {
-              return [];
-            }
-            const label = markdownToIR(text.slice(start, end), { tableMode: "block" });
-            return label.links.length ? [{ start, end, text: label.text }] : [];
-          })
-        : [];
+    const projection =
+      text.includes("](") && idsByPart[index]?.length ? projectLinkLabels(text) : undefined;
+    const search = projection?.search ?? text;
     let offset = 0;
     let interimIndex = index;
     const addGap = (gap: string) => {
@@ -122,26 +157,42 @@ function mergeInterimAnswers(
       if (!reply || !fragment) {
         continue;
       }
-      const rawStart = text.indexOf(fragment, offset);
-      const visible = renderedText(fragment);
-      const link = links.find((span) => span.start >= offset && span.text === visible);
-      const useLink =
-        link !== undefined &&
-        (rawStart < 0 ||
-          link.start <= rawStart ||
-          links.some((span) => span.start < rawStart && span.end > rawStart));
-      const start = useLink ? link.start : rawStart;
+      const ir = markdownToIR(fragment, { tableMode: "block" });
+      const visible = ir.text.trim();
+      let start = search.indexOf(fragment, offset);
+      let length = fragment.length;
+      if (projection && visible && visible !== fragment) {
+        let label = search.indexOf(visible, offset);
+        while (label >= 0 && (start < 0 || label < start)) {
+          if (
+            projection.links.some(
+              (link) => label < link.end && label + visible.length > link.start,
+            ) &&
+            linksMatch(projection.links, ir.links, label - ir.text.indexOf(visible))
+          ) {
+            start = label;
+            length = visible.length;
+            break;
+          }
+          label = search.indexOf(visible, label + 1);
+        }
+      }
       if (start < 0) {
         continue;
       }
-      offset = useLink ? link.end : start + fragment.length;
-      matches.push({
-        position,
-        reply: useLink ? { ...reply, text: text.slice(start, offset) } : reply,
-        start,
-        end: offset,
-        visible,
-      });
+      offset = start + length;
+      matches.push({ position, reply, start, end: offset, visible });
+    }
+    if (projection) {
+      for (const [i, match] of matches.entries()) {
+        match.start = projection.sourceOffset(match.start);
+        match.end = projection.sourceOffset(match.end, matches[i + 1]?.start ?? Infinity);
+        const source = text.slice(match.start, match.end).trim();
+        if (source !== match.reply.text.trim()) {
+          match.reply = { ...match.reply, text: source || SILENT_REPLY_TOKEN };
+          match.visible = markdownToIR(source, { tableMode: "block" }).text.trim();
+        }
+      }
     }
     const last = matches.at(-1);
     const split = last && (matches.length > 1 || last.start > 0 || last.end < text.length);
@@ -206,9 +257,11 @@ function mergeInterimAnswers(
         offset = text.length;
         continue;
       }
-      addUncovered(match.start, match.visible);
+      if (match.end > match.start) {
+        addUncovered(match.start, match.visible);
+        offset = match.end;
+      }
       rows.push(match.reply);
-      offset = match.end;
     }
     rows.push(...replies.slice(next, afterPart));
     next = afterPart;
@@ -231,18 +284,23 @@ function confirmedTaskEchoIds(
     if (!mirrored.has(text)) {
       continue;
     }
-    let remaining = renderedText(text);
+    const sent = markdownToIR(text, { tableMode: "block" });
+    let remaining = sent.text.trimEnd();
     const matched: string[] = [];
     for (const id of nativeIds.toReversed()) {
       const reply = byId.get(id);
       if (!reply || reply.phase === "commentary") {
         continue;
       }
-      const part = renderedText(prepareAgentRunTerminalReply({ rawText: reply.text }).text);
+      const native = markdownToIR(prepareAgentRunTerminalReply({ rawText: reply.text }).text, {
+        tableMode: "block",
+      });
+      const part = native.text.trim();
       if (!part) {
         continue;
       }
-      if (!remaining.endsWith(part)) {
+      const offset = remaining.length - part.length - native.text.indexOf(part);
+      if (!remaining.endsWith(part) || !linksMatch(sent.links, native.links, offset)) {
         break;
       }
       matched.push(id);

@@ -542,7 +542,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         ...(taskEchoes && { taskEchoes }),
         ...(!interim &&
           output?.answerNativeIds && {
-            finalNativeId: [...resultNativeIds].at(-1) ?? null,
+            finalNativeId: nativeReplies.lastResponseId ?? null,
           }),
         ...(output?.taskNotificationParts && {
           taskNotificationParts: output.taskNotificationParts,

@@ -93,6 +93,16 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
 const titledLink = '[Details](https://example.com "Release notes")';
 it.each([
   { link: "[Details](https://example.com)", tail: [] },
+  { link: "[Build report](https://example.com)", tail: [], label: "Build" },
+  { link: "[Build report](https://example.com)", tail: [], label: "report" },
+  { link: "[Build report](https://example.com)", tail: [], label: "Build", continuation: "report" },
+  {
+    link: "[**Build** report](https://example.com)",
+    tail: ["[Follow-up](https://example.org)"],
+    label: "**Build**",
+    continuation: "report",
+    second: true,
+  },
   { link: "[**Details**](https://example.com)", tail: [] },
   { link: "[**Details**](https://example.com)", tail: [], label: "**Details**" },
   {
@@ -115,7 +125,7 @@ it.each([
   },
 ])(
   "keeps links on separate records through a transcript hook %j",
-  async ({ link, tail, second, label = "Details" }) => {
+  async ({ link, tail, second, label = "Details", continuation }) => {
     const { persist, target } = await transcriptFixture("native-link");
     const registry = createEmptyPluginRegistry();
     const seen: string[] = [];
@@ -133,6 +143,9 @@ it.each([
     initializeGlobalHookRunner(registry);
     const native = { cliSessionId: "session", timestamp: 10, externalId: "label", text: label };
     const labels = [native];
+    if (continuation) {
+      labels.push({ ...native, externalId: "continuation", text: continuation });
+    }
     if (second) {
       labels.push({ ...native, externalId: "next", text: "Follow-up" });
     }
@@ -145,9 +158,15 @@ it.each([
         nativeFallbackParts: [[link, ...tail].join("\n\n"), ""],
       }),
     );
-    expect(seen).toEqual([link, ...tail, "NO_REPLY"]);
+    expect(seen).toEqual([...(continuation ? ["NO_REPLY"] : []), link, ...tail, "NO_REPLY"]);
     expect(await transcriptMessages(target)).toMatchObject([
-      { content: [{ text: link }], __openclaw: { externalId: "label" } },
+      ...(continuation
+        ? [{ content: [{ text: "NO_REPLY" }], __openclaw: { externalId: "label" } }]
+        : []),
+      {
+        content: [{ text: link }],
+        __openclaw: { externalId: continuation ? "continuation" : "label" },
+      },
       ...tail.map((text) => ({
         content: [{ text }],
         ...(second && { __openclaw: { externalId: "next" } }),

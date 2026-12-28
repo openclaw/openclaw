@@ -523,6 +523,24 @@ describe("CLI message send evidence", () => {
   it.each([
     { sent: "Done.", echo: "NO_REPLY\nDone.", native: ["NO_REPLY\nDone."], saved: ["NO_REPLY"] },
     {
+      sent: "[Details](https://example.com/first)",
+      echo: "[Details](https://example.com/first)",
+      native: ["[Details](https://example.com/second)"],
+      saved: ["[Details](https://example.com/second)"],
+    },
+    {
+      sent: "[Details](https://example.com/first)",
+      echo: "[Details](https://example.com/first)",
+      native: ["[**Details**](https://example.com/first)"],
+      saved: ["NO_REPLY"],
+    },
+    {
+      sent: "Build passed.\n[Details](https://example.com/first)",
+      echo: "Build passed.\n[Details](https://example.com/first)",
+      native: ["Build passed.", "[Details](https://example.com/second)"],
+      saved: ["Build passed.", "[Details](https://example.com/second)"],
+    },
+    {
       sent: "**Build passed.**\nTests passed.",
       echo: "**Build passed.**\nTests passed.",
       native: ["Build passed.", "Tests passed."],
@@ -1041,6 +1059,25 @@ describe("CLI message send evidence", () => {
     },
   );
 
+  it("keeps surrounding words once when native writes split a link in a sentence", () => {
+    const text = "Read [Build report](https://example.com) today.";
+    const first = { cliSessionId: "s", externalId: "start", timestamp: 1, text: "Read Build" };
+    const last = { ...first, externalId: "end", text: "report today." };
+    const closing = { ...first, externalId: "closing", text: "NO_REPLY" };
+    const rows = resolveCliAssistantRows({
+      output: { text: "NO_REPLY", answerNativeIds: { 0: ["start", "end"] } },
+      nativeReplies: [first, last, closing],
+      nativeFallbackParts: [text, ""],
+      preserveNativeWrites: true,
+      sourceReplyWasDelivered: false,
+    });
+    expect(rows.nativeReplies).toEqual([
+      { ...first, text: "Read" },
+      { ...last, text: "[Build report](https://example.com) today." },
+      closing,
+    ]);
+  });
+
   it("keeps each native record for transcript hooks and falls back for a result-only answer", () => {
     const native = (text: string, externalId: string) => ({
       text,
@@ -1071,6 +1108,61 @@ describe("CLI message send evidence", () => {
     ]);
     expect(rows.nativeIdentity?.externalId).toBe("closing");
   });
+
+  it.each(["separate", "inline"])(
+    "keeps commentary from a tool call (%s) off a result-only close",
+    (mode) => {
+      const replies: CliNativeReply[] = [];
+      const parser = createClaudeParser({
+        onNativeReply: (reply) => replies.push(reply),
+        onNativeReplyPhase: (ids, phase) => {
+          for (const reply of replies) {
+            if (ids.includes(reply.externalId)) {
+              reply.phase = phase;
+            }
+          }
+        },
+      });
+      const result = { type: "result", subtype: "success", session_id: "session" };
+      const row = (uuid: string, id: string, ...content: unknown[]) => ({
+        type: "assistant",
+        uuid,
+        session_id: "session",
+        message: { role: "assistant", id, content },
+      });
+      const progress = { type: "text", text: "Checking." };
+      const tool = { type: "tool_use", name: "Read", id: "tool1", input: {} };
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "session" },
+          row("first", "answer", { type: "text", text: "First." }),
+          { ...result, result: "First.", openclaw_interim_result: true },
+          ...(mode === "separate"
+            ? [row("note", "progress", progress), row("tool", "progress", tool)]
+            : [row("note", "progress", progress, tool)]),
+          { ...result, result: "Closing." },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = parser.getOutput()!;
+      expect(output.resumeCheckpointId).toBe(mode === "separate" ? "tool" : "note");
+      const rows = resolveCliAssistantRows({
+        output,
+        cliSessionId: "session",
+        nativeReplies: replies,
+        nativeFallbackParts: ["First.", ""],
+        finalMessageText: "Closing.",
+        sourceReplyWasDelivered: false,
+      });
+      expect(rows.nativeReplies).toMatchObject([
+        { externalId: "first", text: "First." },
+        { externalId: "note", text: "Checking.", phase: "commentary" },
+      ]);
+      expect(rows.text).toBe("Closing.");
+      expect(rows.nativeIdentity).toBeUndefined();
+    },
+  );
 
   it.each(["First.", "Unmatched."])(
     "keeps the interim checkpoint for %s off a result-only close",
