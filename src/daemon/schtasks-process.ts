@@ -328,7 +328,7 @@ export async function readBoundedScheduledTaskProcess(
   env: GatewayServiceEnv,
   deadlineMs: number,
   installedCommand?: GatewayServiceCommandConfig | null,
-): Promise<{ port: number; pid: number | null; command: GatewayServiceCommandConfig } | null> {
+): Promise<{ port: number; pid?: number | null; command: GatewayServiceCommandConfig } | null> {
   const remaining = () => {
     const value = deadlineMs - performance.now();
     if (!Number.isFinite(value) || value <= 0) {
@@ -404,9 +404,13 @@ export async function readBoundedScheduledTaskProcess(
   if (pid === null && gateway && hasInstalledGatewayLauncher(snapshot, command.programArguments)) {
     return null;
   }
-  const complete =
-    pid !== null || isCompleteWindowsProcessSnapshot(snapshot, command.programArguments[0]);
+  const executable = command.programArguments[0];
+  const complete = pid !== null || isCompleteWindowsProcessSnapshot(snapshot, executable);
+  const readable = snapshot.filter((e) => e.CommandLine || getSnapshotProcessId(e) === null);
   remaining();
+  if (!complete && gateway && isCompleteWindowsProcessSnapshot(readable, executable)) {
+    return { port, command };
+  }
   return complete ? { port, pid, command } : null;
 }
 

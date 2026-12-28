@@ -342,6 +342,18 @@ export async function resolveFallbackRuntime(
     status: "unknown",
     detail: `Startup-folder login item installed; ${detail}`,
   });
+  const readOwner = (ownerCommand: GatewayServiceCommandConfig | null) =>
+    awaitWithinDeadline(
+      () =>
+        readActiveGatewayLockIdentity({
+          env: mergeGatewayServiceEnv(env, ownerCommand),
+          includeEmbedded: true,
+          requireInspection: true,
+          ...(deadlineMs && { timeoutMs: deadlineMs - performance.now() }),
+        }),
+      deadlineMs,
+      () => performance.now(),
+    );
   if (
     !installedCommand &&
     mode !== "observe" &&
@@ -349,13 +361,7 @@ export async function resolveFallbackRuntime(
     !isUpdateOwnedGatewayServiceCommand() &&
     (await hasOrphanedGatewayLauncher(env, deadlineMs))
   ) {
-    const owner = await readActiveGatewayLockIdentity({
-      env,
-      includeEmbedded: true,
-      requireInspection: true,
-      ...(deadlineMs === undefined ? {} : { timeoutMs: deadlineMs - performance.now() }),
-    });
-    return owner
+    return (await readOwner(null))
       ? unknownRuntime("The previous Gateway owner has not been verified stopped.")
       : { status: "stopped" };
   }
@@ -376,7 +382,9 @@ export async function resolveFallbackRuntime(
         };
       }
       const portState = readWindowsPortUsageSync(observed.port, deadlineMs - performance.now());
-      if (performance.now() < deadlineMs && portState === "free") {
+      const free = portState === "free" && performance.now() < deadlineMs;
+      const owner = free && observed.pid === undefined && (await readOwner(observed.command));
+      if (free && !owner && performance.now() < deadlineMs) {
         return {
           status: "stopped",
           detail: `Startup-folder login item installed; no gateway process or listener detected for port ${observed.port}.`,
@@ -650,7 +658,7 @@ async function resolveListenerBackedScheduledTaskRuntime(
     inspectionDeadlineMs,
     installedCommand,
   );
-  if (!observed) {
+  if (!observed || observed.pid === undefined) {
     return {
       status: "unknown",
       detail: "Scheduled Task process inspection could not verify its current command.",
