@@ -89,10 +89,11 @@ Doctor leaves the folder in place and names the cause; fix it and run
 
 The folders are renamed inside the same agent folder, so nothing is copied to
 another disk. If `agent/` or `sessions/` is itself a mount point, Doctor leaves
-the folder in place.
+the folder in place before moving anything.
 
 The originals that the import keeps stay in `session-sqlite-import-archive/` in
-the same folder, so `openclaw doctor --session-sqlite restore` still finds them.
+the same folder, at the paths the import recorded. Restoring the chats of an
+archived folder is not supported.
 
 Nothing is deleted, and an existing archive is never overwritten. With a
 PostgreSQL session engine the history stays in PostgreSQL and the archive holds the
@@ -107,7 +108,7 @@ Doctor leaves the folder in place, and reports why, when a setting,
 `sessions/`, when another agent registered the same file or another database
 there is registered, when the file is hard linked, when the folder or either
 directory or the database file is a symbolic link, when one of those directories
-is on another filesystem, when memory search indexes a
+is on another filesystem or is a mount point, when memory search indexes a
 folder that contains them, when an agent workspace inside `agents/` contains
 the folder, when the database records a different owner or cannot be read, when
 an interrupted move does not match the database recorded in `archive.json`

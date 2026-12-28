@@ -395,6 +395,26 @@ it("leaves a folder whose sessions directory is on another filesystem", async ()
   });
 });
 
+it("leaves a folder whose sessions directory is a mount point", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions);
+    const mounted = fs.realpathSync(sessions).replaceAll(" ", "\\040");
+    const read = fs.readFileSync.bind(fs);
+    vi.spyOn(fs, "readFileSync").mockImplementation(((
+      target: fs.PathOrFileDescriptor,
+      o?: never,
+    ) =>
+      target === "/proc/self/mountinfo"
+        ? `36 35 8:1 /data ${mounted} rw - ext4 /dev/sda1 rw\n`
+        : read(target, o)) as typeof fs.readFileSync);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("is a mount point");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(fs.existsSync(archiveOf(stateDir, 1))).toBe(false);
+  });
+});
+
 it("does not change the archive when Doctor runs again", async () => {
   await withFormerStore(async ({ stateDir, current }) => {
     const sessions = path.join(stateDir, "agents", "former", "sessions");

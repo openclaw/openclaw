@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveAgentAvatar } from "../agents/identity-avatar.js";
@@ -166,6 +167,15 @@ function collectStrings(value: unknown, strings: string[] = []): string[] {
   return strings;
 }
 
+function readMountPoints(): Set<string> {
+  try {
+    const mounts = fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n");
+    return new Set(mounts.map((line) => decodeMountInfoPath(line.split(" ")[4] ?? "")));
+  } catch {
+    return new Set();
+  }
+}
+
 function findHolder(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -184,13 +194,16 @@ function findHolder(
   if ([agentRoot, ...owned, path.join(agentRoot, ARCHIVE_DIRECTORY)].some(isLink)) {
     return "its folder is a symbolic link";
   }
+  const mountPoints = readMountPoints();
   if (
     owned.some(
       (directory) =>
-        fs.existsSync(directory) && fs.statSync(directory).dev !== fs.statSync(agentRoot).dev,
+        fs.existsSync(directory) &&
+        (fs.statSync(directory).dev !== fs.statSync(agentRoot).dev ||
+          mountPoints.has(fs.realpathSync(directory))),
     )
   ) {
-    return "part of its folder is on another filesystem";
+    return "part of its folder is on another filesystem or is a mount point";
   }
   if (isLink(candidate.path)) {
     return "the database file is a symbolic link";
