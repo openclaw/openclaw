@@ -62,6 +62,7 @@ import {
   verifyDecisionEarlyReloadRecovery,
 } from "./server-plugin-reload.decisions.test-support.js";
 import {
+  heldWork,
   pluginInstance,
   rejectWith,
   observeSettlement,
@@ -84,6 +85,7 @@ import {
 } from "./server-plugin-reload.memory.test-support.js";
 import {
   createRecoveryChannelManager,
+  invokeReloadMethod,
   observeRetainedWork,
   waitForChannelAbort,
   createPluginReloadRecoveryFixture,
@@ -795,11 +797,28 @@ it.each([
   {
     reload: "an overlapping plugin that adds a command",
     adapter: bundled,
+    overlap: true,
     addsCommand: true,
     restarts: ["native", "plain"],
   },
+  {
+    reload: "an overlapping plugin that adds a command and fails to start",
+    adapter: bundled,
+    overlap: true,
+    addsCommand: true,
+    failure: "candidate start failed",
+    restarts: ["native", "plain"],
+  },
+  {
+    reload: "an overlapping plugin that is still handling a call",
+    adapter: bundled,
+    overlap: true,
+    holdsCall: true,
+    restarts: [],
+  },
 ])("restarts $restarts when reloading $reload", async (row) => {
   const starts: string[] = [];
+  const call = heldWork();
   let firstLoads = 0;
   let runRetained = async (): Promise<unknown> => undefined;
   const makeSnapshot = (generation: 0 | 1) => {
@@ -836,11 +855,16 @@ it.each([
   const fixture = await createRecoveryFixture({
     pluginMetadataSnapshot: makeSnapshot(0),
     abortOnCandidateStart: false,
-    generationOverlap: row.addsCommand,
+    generationOverlap: row.overlap,
+    candidateStart: row.failure ? () => assert.fail(row.failure) : undefined,
     register(api, owner, record) {
       const handler = async () => ({ text: "ok" });
       if (owner === "first") {
         firstLoads += 1;
+        api.registerGatewayMethod("first.hold", async ({ respond }) => {
+          await call.run();
+          respond(true);
+        });
         if (row.addsCommand && firstLoads > 1) {
           api.registerCommand({ name: "added", description: "k", handler });
         }
@@ -879,10 +903,29 @@ it.each([
   try {
     await manager.startChannel("plain");
     await manager.startChannel("native");
-    await fixture.reload(undefined, undefined, row.changedPaths);
+    const held = row.holdsCall && invokeReloadMethod(fixture.previousRegistry, "first.hold");
+    if (held) {
+      await call.entered;
+    }
+    const reloading = fixture.reload(undefined, undefined, row.changedPaths);
+    if (row.failure) {
+      await expect(reloading).rejects.toThrow(row.failure);
+      expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+    } else {
+      await reloading;
+    }
     expect(starts.slice(2).toSorted()).toEqual(row.restarts);
     await expect(runRetained()).resolves.toEqual({ text: "ok" });
+    if (held) {
+      expect(fixture.firstStop).not.toHaveBeenCalled();
+      call.release();
+      await held;
+      await fixture.runtime.kernel.pluginMetadata.waitForRetirement();
+      expect(fixture.firstStop).toHaveBeenCalledOnce();
+      await expect(runRetained()).resolves.toEqual({ text: "ok" });
+    }
   } finally {
+    call.release();
     await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
   }
 });

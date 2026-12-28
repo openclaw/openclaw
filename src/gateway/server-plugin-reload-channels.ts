@@ -211,7 +211,6 @@ export function createPluginReloadChannels({
   };
   return {
     channelTargets,
-    hasNativeCommandChannels: nativeCommandChannels.length > 0,
     stopPrevious,
     collectTargets,
     stopAdditional,

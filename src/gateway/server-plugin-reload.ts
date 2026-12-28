@@ -347,11 +347,7 @@ export async function reloadGatewayPlugins(
           channelTargets.clear();
           channels.collectTargets(registry, nextMetadata, changedPluginIds);
           overlap =
-            canOverlap(
-              registry,
-              channelTargets.size > 0 || channels.hasNativeCommandChannels,
-              params.restartServiceIds,
-            ) &&
+            canOverlap(registry, channelTargets.size > 0, params.restartServiceIds) &&
             !params.changedPaths.some(
               (key) => key === "transcripts" || key.startsWith("transcripts."),
             );
@@ -510,8 +506,7 @@ export async function reloadGatewayPlugins(
         nextRegistry = loaded.pluginRegistry;
         const { resolvedConfig } = loaded;
         if (overlap) {
-          channels.collectTargets(nextRegistry, nextMetadata, changedPluginIds);
-          if (!canOverlap(nextRegistry, channelTargets.size > 0, params.restartServiceIds)) {
+          if (!canOverlap(nextRegistry, false, params.restartServiceIds)) {
             throw new Error(
               "Plugin generation overlap registered an exclusive host resource; remove generationOverlap from its manifest and reload serially.",
             );
