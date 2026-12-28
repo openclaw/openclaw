@@ -5,6 +5,7 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.ui.chat.ChatScrollFollowTarget
 import ai.openclaw.app.ui.chat.PreviousChatReader
 import android.content.ContentProvider
 import android.content.ContentValues
@@ -235,7 +236,14 @@ class MainActivityLifecycleTest {
   @Config(shadows = [StartupApplication::class])
   fun previousReaderUsesTheVerifiedCurrentChatBeforeItsListIsCached() = checkPreviousConversation(cached = false)
 
-  private fun checkPreviousConversation(cached: Boolean) {
+  @Test
+  @Config(shadows = [StartupApplication::class])
+  fun previousReaderReopensTheCachedConversationAtLatestContent() = checkPreviousConversation(cached = true, following = true)
+
+  private fun checkPreviousConversation(
+    cached: Boolean,
+    following: Boolean = false,
+  ) {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val gateway = "manual|harbor.example.test|443"
     val session = "agent:scout:dashboard:reef"
@@ -263,13 +271,19 @@ class MainActivityLifecycleTest {
           assertTrue(waitUntil { model.captureChatShareOwner() == owner })
           assertTrue(runBlocking { cache.loadSessionOwners(gateway).none { it.key == session } })
         }
-        val saved = previousReader("$gateway|scout|$session")
-        val restored = model.viewModelScope.launch { model.restorePreviousChatReader(saved) }
+        val saved = savedReader("$gateway|scout|$session", following)
+        val restored = model.viewModelScope.launch { if (saved != null) model.restorePreviousChatReader(saved) }
         assertTrue(waitUntil { restored.isCompleted })
         assertEquals(session, model.chatSessionKey.value)
         assertEquals("scout", model.chatSessionOwnerAgentId.value)
         assertEquals(HomeDestination.Chat, model.requestedHomeDestination.value)
-        assertEquals(23, checkNotNull(model.previousChatReaderFor(owner)).state.readingOffset)
+        val reader = checkNotNull(model.previousChatReaderFor(owner)).state
+        if (following) {
+          assertEquals(ChatScrollFollowTarget.LatestContent, reader.followTarget)
+          assertNull(reader.readingItemKey)
+        } else {
+          assertEquals(23, reader.readingOffset)
+        }
       } finally {
         models.clear()
         closeNodeRuntimeTestFixture(runtime)
@@ -349,14 +363,24 @@ class MainActivityLifecycleTest {
     }
   }
 
-  private fun previousReader(owner: String): PreviousChatReader {
-    val previous = listOf(true, owner, true, "", true, false, "", false, "", false, "", "message:row-20", 23)
+  private fun previousReader(owner: String): PreviousChatReader = checkNotNull(savedReader(owner, following = false))
+
+  private fun savedReader(
+    owner: String,
+    following: Boolean,
+  ): PreviousChatReader? {
+    val previous =
+      if (following) {
+        listOf(true, owner, true, "LatestContent", false, false, "", false, "", false, "", "", 0)
+      } else {
+        listOf(true, owner, true, "", true, false, "", false, "", false, "", "message:row-20", 23)
+      }
     val values =
       mapOf(
         "navigation" to listOf(listOf("Chat", "Home", "", "false", "main")),
         "reader" to listOf(mutableStateOf(previous)),
       )
-    return checkNotNull(PreviousChatReader.read(SaveableStateRegistry(values) { true }))
+    return PreviousChatReader.read(SaveableStateRegistry(values) { true })
   }
 
   @Implements(NodeApp::class, isInAndroidSdk = false)

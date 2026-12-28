@@ -26,24 +26,22 @@ internal class PreviousChatReader private constructor(
           .filterIsInstance<State<*>>()
           .mapNotNull { it.value as? List<*> }
           .singleOrNull { fields ->
-            fields.size == 13 && fields[0] == true && fields[2] == true && fields[3] == "" &&
+            fields.size == 13 && fields[0] == true && fields[2] is Boolean &&
+              (fields[3] == "" || ChatScrollFollowTarget.entries.any { it.name == fields[3] }) &&
               fields[4] is Boolean && fields[5] is Boolean && fields[7] is Boolean && fields[9] is Boolean &&
               fields[1] is String && fields[6] is String && fields[8] is String && fields[10] is String &&
-              (fields[11] as? String)?.isNotEmpty() == true && fields[12] is Int
+              fields[11] is String && fields[12] is Int
           }?.requireNoNulls() ?: return null
       val state = createChatReaderStateSaver().restore(snapshot) ?: return null
-      val row = state.readingItemKey ?: return null
+      val row = state.readingItemKey
+      if (!state.initialized || state.followTarget != null || row?.startsWith("tools:") != true) return PreviousChatReader(state)
       val flags =
-        if (row.startsWith("tools:")) {
-          values
-            .filterIsInstance<Map<*, *>>()
-            .mapNotNull { it[row] as? Map<*, *> }
-            .singleOrNull()
-            ?.values
-            .orEmpty()
-        } else {
-          emptyList()
-        }
+        values
+          .filterIsInstance<Map<*, *>>()
+          .mapNotNull { it[row] as? Map<*, *> }
+          .singleOrNull()
+          ?.values
+          .orEmpty()
       val choices = flags.filterIsInstance<List<*>>().map { list -> list.map { (it as? State<*>)?.value as? Boolean } }
       val group = choices.singleOrNull { it.size == 2 }
       if (group?.get(0) != true || group[1] == null) return PreviousChatReader(state)
