@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import * as httpModule from "../plugin-sdk/provider-http.js";
+import { resolveProviderHttpRequestConfig as resolveProviderHttpRequest } from "../media-understanding/shared.js";
 import { oversizedJsonResponse } from "../../test/helpers/provider-http.js";
 import {
   createOpenAiCompatibleImageGenerationProvider,
@@ -16,47 +18,10 @@ const { http, auth, availability } = vi.hoisted(() => ({
     postJsonRequest: vi.fn<typeof import("../plugin-sdk/provider-http.js").postJsonRequest>(),
     postMultipartRequest:
       vi.fn<typeof import("../plugin-sdk/provider-http.js").postMultipartRequest>(),
-    resolveProviderHttpRequestConfig: vi.fn((params: Record<string, unknown>) => {
-      const request =
-        typeof params.request === "object" && params.request !== null
-          ? (params.request as Record<string, unknown>)
-          : undefined;
-      const headers = mergeProviderHeaders(
-        params.providerHeaders,
-        params.defaultHeaders as HeadersInit | undefined,
-      );
-      const requestHeaders =
-        request?.headers && typeof request.headers === "object"
-          ? (request.headers as Record<string, unknown>)
-          : undefined;
-      if (requestHeaders) {
-        for (const [name, value] of Object.entries(requestHeaders)) {
-          if (typeof value === "string") {
-            headers.set(name, value);
-          }
-        }
-      }
-      const providerHeaders =
-        params.providerHeaders && typeof params.providerHeaders === "object"
-          ? (params.providerHeaders as Record<string, unknown>)
-          : undefined;
-      return {
-        baseUrl: params.baseUrl ?? params.defaultBaseUrl,
-        allowPrivateNetwork: Boolean(params.allowPrivateNetwork ?? request?.allowPrivateNetwork),
-        headers,
-        ...(providerHeaders
-          ? {
-              resolveProviderHeaderNames: (sent: Headers) =>
-                Object.keys(providerHeaders).filter(
-                  (name) =>
-                    typeof providerHeaders[name] === "string" &&
-                    sent.get(name) === providerHeaders[name],
-                ),
-            }
-          : {}),
-        dispatcherPolicy: request ? { request } : undefined,
-      };
-    }),
+    resolveProviderHttpRequestConfig: vi.fn(
+      (params: Parameters<typeof resolveProviderHttpRequest>[0]) =>
+        resolveProviderHttpRequest(params),
+    ),
     resolveProviderOperationTimeoutMs: vi.fn(
       (params: Record<string, unknown>) => params.defaultTimeoutMs,
     ),
@@ -81,18 +46,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async () => {
   );
   return { ...actual, ...http };
 });
-
-function mergeProviderHeaders(defaultHeaders: HeadersInit | undefined, providerHeaders: unknown) {
-  const headers = new Headers(defaultHeaders);
-  if (providerHeaders && typeof providerHeaders === "object") {
-    for (const [name, value] of Object.entries(providerHeaders)) {
-      if (typeof value === "string") {
-        headers.set(name, value);
-      }
-    }
-  }
-  return headers;
-}
 
 function mockResponse(data: unknown, mode: "json" | "multipart" = "json") {
   const response = {
@@ -209,7 +162,6 @@ it("posts JSON generation requests and parses OpenAI-compatible image data", asy
     url: "https://sample.example/v1/images/generations",
     allowPrivateNetwork: true,
     ssrfPolicy: { allowRfc2544BenchmarkRange: true },
-    dispatcherPolicy: { request: { allowPrivateNetwork: true } },
   });
   expect(jsonRequest.body).toEqual({
     model: "custom-image",
@@ -273,6 +225,49 @@ it("lets request.headers override a same-name provider header", async () => {
   expect(sent.get("authorization")).toBe("Bearer provider-key");
   expect(sent.get("content-type")).toBe("application/json");
   expect(jsonRequest.resolveProviderHeaderNames?.(sent)).toEqual([]);
+});
+
+it("keeps the selected image API key when provider headers include Authorization", async () => {
+  mockResponse([{ b64_json: Buffer.from("png").toString("base64") }]);
+  await generate(createProvider(), {
+    cfg: configuredProviders({
+      sample: providerConfig({
+        headers: { Authorization: "Bearer provider-map-secret", "x-tenant": "acme" },
+      }),
+    }),
+  });
+
+  expect(http.resolveProviderHttpRequestConfig).toHaveBeenCalledWith(
+    expect.objectContaining({ providerHeaders: { "x-tenant": "acme" } }),
+  );
+  const sent = new Headers(http.postJsonRequest.mock.calls[0]![0].headers);
+  expect(sent.get("authorization")).toBe("Bearer provider-key");
+  expect(sent.get("x-tenant")).toBe("acme");
+});
+
+it("passes sent headers when a successful image response is not JSON", async () => {
+  const readJson = vi.spyOn(httpModule, "readProviderJsonResponse");
+  const release = vi.fn(async () => {});
+  http.postJsonRequest.mockResolvedValue({
+    response: new Response("not-json", {
+      status: 200,
+      headers: { "content-type": "text/plain" },
+    }),
+    finalUrl: "https://sample.example/v1/images/generations",
+    release,
+  });
+
+  await expect(generate(createProvider(), {})).rejects.toThrow(
+    "sample.image-generation: malformed JSON response",
+  );
+  expect(readJson).toHaveBeenCalledWith(
+    expect.anything(),
+    "sample.image-generation",
+    expect.objectContaining({
+      requestHeaders: http.postJsonRequest.mock.calls[0]![0].headers,
+    }),
+  );
+  readJson.mockRestore();
 });
 
 it("rejects image JSON beyond the generated image download ceiling", async () => {

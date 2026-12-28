@@ -89,6 +89,17 @@ export type OpenAiCompatibleImageProviderOptions = {
   };
 };
 
+
+function omitAuthorizationHeader(
+  headers: ModelProviderConfig["headers"],
+): ModelProviderConfig["headers"] {
+  if (!headers) {
+    return undefined;
+  }
+  const kept = Object.entries(headers).filter(([name]) => name.toLowerCase() !== "authorization");
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 export function createOpenAiCompatibleImageGenerationProvider(
   options: OpenAiCompatibleImageProviderOptions,
 ): ImageGenerationProvider {
@@ -163,7 +174,10 @@ export function createOpenAiCompatibleImageGenerationProvider(
         defaultBaseUrl: options.defaultBaseUrl,
         allowPrivateNetwork,
         request: configuredRequest,
-        providerHeaders: providerConfig?.headers,
+        // Provider headers are merged after the selected API key. Drop a
+        // provider-level Authorization so it cannot replace that key; an
+        // explicit request.auth or request.headers override still can.
+        providerHeaders: omitAuthorizationHeader(providerConfig?.headers),
         defaultHeaders: {
           Authorization: `Bearer ${auth.apiKey}`,
         },
@@ -229,6 +243,7 @@ export function createOpenAiCompatibleImageGenerationProvider(
         const payload = await readProviderJsonResponse(response, `${options.id}.image-generation`, {
           maxBytes: resolveInlineImageJsonResponseMaxBytes(maxImages, maxBytes),
           timeoutMs: remainingTimeoutMs,
+          requestHeaders,
         });
         const inlinePayload = await inlineOpenAiCompatibleImageUrls(payload, {
           providerId: options.id,
