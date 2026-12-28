@@ -19,7 +19,7 @@ import {
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 import {
   pluginSourceCaptureMaintenance,
   pluginSourceCaptureOwnedRoots,

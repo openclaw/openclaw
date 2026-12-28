@@ -1069,6 +1069,10 @@
 
     &:has(.chat-attachments-preview) {
       padding-block-start: var(--chat-attachment-hit-slop);
+
+      [data-dashboard-dock] & {
+        max-height: var(--chat-footer-max-height, 100dvh);
+      }
     }
 
     &:has(.agent-chat__attach-menu[open]) {

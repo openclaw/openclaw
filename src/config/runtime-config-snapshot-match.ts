@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import { getConfigResolutionFacts, serializeConfigResolutionFacts } from "./resolution-facts.js";
-import type { OpenClawConfig } from "./types.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
 export function stableConfigStringify(value: unknown): string {
   if (value === null || typeof value !== "object") {
@@ -23,6 +23,24 @@ export function orderedRuntimeConfig(config: OpenClawConfig) {
   return providers && Object.keys(providers).length > 1
     ? { ...config, models: { ...config.models, providers: Object.entries(providers) } }
     : config;
+}
+
+export function configSourceSnapshotsMatch(
+  left: ConfigFileSnapshot,
+  right: ConfigFileSnapshot,
+): boolean {
+  return (
+    left.exists === right.exists &&
+    left.valid === right.valid &&
+    left.hash === right.hash &&
+    isDeepStrictEqual(left.sourceConfig, right.sourceConfig) &&
+    isDeepStrictEqual(left.includedPaths, right.includedPaths) &&
+    isDeepStrictEqual(left.includeProvenance, right.includeProvenance) &&
+    isDeepStrictEqual(
+      serializeConfigResolutionFacts(left.sourceConfig),
+      serializeConfigResolutionFacts(right.sourceConfig),
+    )
+  );
 }
 
 export function configSnapshotsMatch(left: OpenClawConfig, right: OpenClawConfig): boolean {

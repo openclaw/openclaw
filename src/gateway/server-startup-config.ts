@@ -498,6 +498,7 @@ export function createRuntimeSecretsActivator(params: {
               allowUnavailableSecretOwners,
               ...(activationParams.env ? { env: activationParams.env } : {}),
               includeAuthStoreRefs: activationParams.includeAuthStoreRefs,
+              assertCurrent: activationParams.assertCurrent,
               forceColdRefKeys: activationParams.forceColdRefKeys,
               ...(activationParams.reason === "restart-check"
                 ? {

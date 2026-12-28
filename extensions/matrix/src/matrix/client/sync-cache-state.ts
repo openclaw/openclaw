@@ -55,9 +55,23 @@ function normalizeRoomsData(value: unknown): IRooms | null {
   if (!isRecord(value)) {
     return null;
   }
+  const join = isRecord(value.join) ? value.join : {};
+  // SDK 44 stores final state under the MSC key. Without it, replaying the
+  // timeline in SDK 45 can overwrite a later correction to the same state key.
+  const previousKey = "org.matrix.msc4222.state_after";
+  for (const room of Object.values(join)) {
+    if (!isRecord(room) || !(previousKey in room)) {
+      continue;
+    }
+    const previous = room[previousKey];
+    if (isRecord(previous) && Array.isArray(previous.events)) {
+      room.state_after ??= previous;
+    }
+    delete room[previousKey];
+  }
   return {
-    // SAFETY: Joined-room fields remain opaque SDK snapshot data after the record check.
-    join: isRecord(value.join) ? (value.join as IRooms["join"]) : {},
+    // SAFETY: Other joined-room fields remain opaque SDK snapshot data after the record check.
+    join: join as IRooms["join"],
     // SAFETY: Invited-room fields remain opaque SDK snapshot data after the record check.
     invite: isRecord(value.invite) ? (value.invite as IRooms["invite"]) : {},
     // SAFETY: Left-room fields remain opaque SDK snapshot data after the record check.

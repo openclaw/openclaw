@@ -288,6 +288,104 @@ it("cancels the retry when Run Now succeeds after a skipped attempt", async () =
   expect((await saved())?.nextRunAtMs).toBe(anchorMs + everyMs);
 });
 
+it.each([
+  { name: "delivered", delivered: true, nextRun: "2026-03-03T09:00:00Z" },
+  { name: "delivery failed", delivered: false, nextRun: "2026-03-02T11:00:00Z" },
+  {
+    name: "edited back",
+    delivered: true,
+    editName: true,
+    nextRun: "2026-03-02T11:00:00Z",
+  },
+  {
+    name: "late crossing",
+    delivered: true,
+    minutely: true,
+    manualStart: "2026-03-02T09:00:50Z",
+    nextRun: "2026-03-02T09:01:15Z",
+  },
+  {
+    name: "late start after",
+    delivered: true,
+    minutely: true,
+    manualStart: "2026-03-02T09:01:01Z",
+    nextRun: "2026-03-02T09:01:15Z",
+  },
+])(
+  "settles the pending triggered cron slot after Run Now ($name)",
+  async ({ delivered, nextRun, editName, minutely, manualStart }) => {
+    let now = Date.parse("2026-03-02T09:00:00Z");
+    const retry = Date.parse(minutely ? "2026-03-02T09:01:15Z" : "2026-03-02T11:00:00Z");
+    const job = recurringJob("direct-cron-recovery", now, {
+      schedule: {
+        kind: "cron",
+        expr: minutely ? "* * * * *" : "0 9 * * *",
+        tz: "UTC",
+        staggerMs: 0,
+      },
+      trigger: { script: "return { fire: true }" },
+      delivery: { mode: "announce", channel: "telegram", to: "123" },
+    });
+    const runner = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        if (minutely) {
+          now = Date.parse("2026-03-02T09:00:45Z");
+        }
+        return {
+          status: "error",
+          error: "429 rate limited",
+          provider: "openai",
+          rateLimitResetAt: retry,
+        };
+      })
+      .mockImplementation(async () => {
+        if (minutely) {
+          now = Date.parse("2026-03-02T09:01:05Z");
+        }
+        return { status: "ok", delivered, deliveryAttempted: true };
+      });
+    const state = await prepareJob(job, {
+      nowMs: () => now,
+      evaluateCronTrigger: vi.fn().mockResolvedValue({ kind: "evaluated", fire: true }),
+      runIsolatedAgentJob: runner,
+    });
+    const saved = async () => (await loadCronStore(state.deps.storePath)).jobs[0]?.state;
+    await onTimer(state);
+    state.deps.cronEnabled = false;
+    expect(await saved()).toMatchObject({ lastRunStatus: "error", nextRunAtMs: retry });
+
+    if (editName) {
+      now = Date.parse("2026-03-02T09:10:00Z");
+      await update(state, job.id, { name: "edited" });
+      now = Date.parse("2026-03-02T09:20:00Z");
+      const restored = await update(state, job.id, { name: job.name });
+      expect(restored).toMatchObject({ name: job.name, updatedAtMs: now });
+      expect(await saved()).toMatchObject({ lastRunStatus: "error", nextRunAtMs: retry });
+    }
+
+    now = Date.parse(manualStart ?? "2026-03-02T09:30:00Z");
+    await expect(run(state, job.id, "force")).resolves.toEqual({ ok: true, ran: true });
+    const recovered = await saved();
+    expect(recovered).toMatchObject({
+      lastRunStatus: "ok",
+      lastDeliveryStatus: delivered ? "delivered" : "not-delivered",
+    });
+    expect(recovered?.nextRunAtMs).toBe(Date.parse(nextRun));
+    expect(runner).toHaveBeenCalledTimes(2);
+
+    if (delivered && !minutely && !editName) {
+      state.deps.cronEnabled = true;
+      now = retry;
+      await onTimer(state);
+      expect(runner).toHaveBeenCalledTimes(2);
+      now = Date.parse("2026-03-03T09:00:00Z");
+      await onTimer(state);
+      expect(runner).toHaveBeenCalledTimes(3);
+    }
+  },
+);
+
 it("manual due runs honor retry backoff while force can run the preserved occurrence", async () => {
   const nowMs = Date.parse("2026-09-30T09:00:00.000Z");
   const dueAt = nowMs - 2_000;
