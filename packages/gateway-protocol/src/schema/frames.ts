@@ -31,6 +31,20 @@ export const ShutdownEventSchema = closedObject({
   updateRunId: Type.Optional(NonEmptyString),
 });
 
+export const ModelCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
+
+export const ModelCatalogTargetSchema = Type.Union([
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    sessionKey: Type.Optional(NonEmptyString),
+  }),
+  closedObject({
+    agentId: Type.Optional(NonEmptyString),
+    shortId: NonEmptyString,
+    slugHint: Type.Optional(NonEmptyString),
+  }),
+]);
+
 export const ConnectParamsSchema = closedObject({
   minProtocol: Type.Integer({ minimum: 1 }),
   maxProtocol: Type.Integer({ minimum: 1 }),
@@ -56,18 +70,9 @@ export const ConnectParamsSchema = closedObject({
   pathEnv: Type.Optional(Type.String()),
   role: Type.Optional(NonEmptyString),
   scopes: Type.Optional(Type.Array(NonEmptyString)),
-  modelCatalog: Type.Optional(
-    Type.Union([
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        sessionKey: Type.Optional(NonEmptyString),
-      }),
-      closedObject({
-        agentId: Type.Optional(NonEmptyString),
-        shortId: NonEmptyString,
-        slugHint: Type.Optional(NonEmptyString),
-      }),
-    ]),
+  modelCatalog: Type.Optional(ModelCatalogTargetSchema),
+  knownModelCatalogRevision: Type.Optional(
+    Type.Union([Type.Literal(""), ModelCatalogRevisionSchema]),
   ),
   device: Type.Optional(
     closedObject({
@@ -92,6 +97,8 @@ export const ConnectParamsSchema = closedObject({
   userAgent: Type.Optional(Type.String()),
 });
 
+const HelloFeatureCatalogRevisionSchema = Type.String({ pattern: "^[A-Za-z0-9_-]{43}$" });
+
 export const HelloOkSchema = closedObject({
   type: Type.Literal("hello-ok"),
   protocol: Type.Integer({ minimum: 1 }),
@@ -104,11 +111,37 @@ export const HelloOkSchema = closedObject({
     controlUiBuildSource: Type.Optional(stringLiteralUnion(["bundled", "configured"])),
     connId: NonEmptyString,
   }),
-  features: closedObject({
-    methods: Type.Array(NonEmptyString),
-    events: Type.Array(NonEmptyString),
-    capabilities: Type.Optional(Type.Array(NonEmptyString)),
-  }),
+  // Keep an object for native codegen; retain the compact wire constraints.
+  features: Type.Object(
+    {
+      catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
+      catalogUnchanged: Type.Optional(Type.Literal(true)),
+      methods: Type.Array(NonEmptyString),
+      events: Type.Array(NonEmptyString),
+      capabilities: Type.Optional(Type.Array(NonEmptyString)),
+    },
+    {
+      additionalProperties: false,
+      allOf: [
+        Type.Union([
+          closedObject({
+            catalogRevision: Type.Optional(HelloFeatureCatalogRevisionSchema),
+            catalogUnchanged: Type.Optional(Type.Never()),
+            methods: Type.Array(NonEmptyString),
+            events: Type.Array(NonEmptyString),
+            capabilities: Type.Optional(Type.Array(NonEmptyString)),
+          }),
+          closedObject({
+            catalogRevision: HelloFeatureCatalogRevisionSchema,
+            catalogUnchanged: Type.Literal(true),
+            methods: Type.Array(NonEmptyString, { maxItems: 0 }),
+            events: Type.Array(NonEmptyString, { maxItems: 0 }),
+            capabilities: Type.Optional(Type.Never()),
+          }),
+        ]),
+      ],
+    },
+  ),
   snapshot: SnapshotSchema,
   controlUiUrl: Type.Optional(NonEmptyString),
   controlUiClawUrl: Type.Optional(NonEmptyString),

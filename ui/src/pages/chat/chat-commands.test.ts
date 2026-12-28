@@ -15,6 +15,7 @@ import {
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   gatewayHelloForMethods,
@@ -22,6 +23,44 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { beginChatSending } from "./chat-send-state.ts";
+
+it("keeps a newer send busy when a delayed redirect is acknowledged", async () => {
+  const ack = createDeferred<{ status: string; runId: string }>();
+  const host = makeChatHost({
+    requestHandlers: { "chat.send": () => ack.promise },
+    renderLifecycle: {
+      afterCommit: (_effect, onCancel) => {
+        onCancel?.();
+        return () => undefined;
+      },
+    },
+  });
+  const redirect = dispatchChatSlashCommand(host, "redirect", "Change direction");
+  onTestFinished(async () => {
+    ack.resolve({ status: "started", runId: "redirect-run" });
+    await redirect;
+  });
+  await vi.waitFor(() =>
+    expect(host.request).toHaveBeenCalledWith(
+      "chat.send",
+      expect.objectContaining({ queueMode: "interrupt" }),
+      expect.anything(),
+    ),
+  );
+  const sendingSessionKey = host.sessionKey;
+  const finishSending = beginChatSending(
+    host,
+    () => visibleSessionMatches(host, sendingSessionKey, undefined),
+    { sessionKey: sendingSessionKey },
+  );
+  onTestFinished(finishSending);
+  ack.resolve({ status: "started", runId: "redirect-run" });
+  expect(await redirect).toBe("completed");
+  expect(host.chatSending).toBe(true);
+  finishSending();
+  expect(host.chatSending).toBe(false);
+});
 
 const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
 const commandResult = (name: string) => ({ commands: [remoteCommand(name, name)] });

@@ -44,6 +44,7 @@ import {
 } from "../../system-agent/transcript-store.js";
 import type { SystemAgentWorkerSession } from "../../system-agent/worker-session.js";
 import { WizardSession } from "../../wizard/session.js";
+import { isChannelAccountStopped } from "../channel-health-policy.js";
 import { createSystemAgentWorkerSession } from "../system-agent-worker-session.js";
 import { openFirstRunWelcome, startFirstRunWelcome } from "./first-run-welcome.js";
 import {
@@ -485,6 +486,11 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           deps: {
             gatewayHostLifecycle: context.hostLifecycle,
             applyPluginRuntime: context.applyPluginLifecycleChange,
+            isChannelAccountStopped: (channel, accountId) =>
+              isChannelAccountStopped(
+                context.getRuntimeSnapshot({ channelId: channel, inspectAccounts: false })
+                  .channelAccounts[channel]?.[accountId],
+              ),
           },
           ...(workerSession
             ? { disposeWorkerSession: workerSession.dispose }
@@ -657,6 +663,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           engine: session.engine,
           input: params,
           ...(workerSession ? { askWorker } : {}),
+          assertCurrent: authority.assertCurrent,
         });
         if (!turnReply) {
           reject(errorShape(ErrorCodes.INVALID_REQUEST, "OpenClaw chat input is missing."));

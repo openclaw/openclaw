@@ -63,7 +63,7 @@ const query = (sql: string) => database().db.prepare(sql);
 const rows = (sql: string) => query(sql).all();
 const pendingRows = (fields: string) =>
   rows(`SELECT ${fields} FROM session_pending_inputs ORDER BY seq`);
-const actorPendingInputs = async () => {
+const actorHasUnconsumedInputs = async () => {
   const actor = await createSessionActorFactory({ ...options(), path: database().path }).acquire(
     {
       sessionKey: scope().sessionKey,
@@ -72,7 +72,7 @@ const actorPendingInputs = async () => {
     { assertCurrent() {}, assertReadable() {} },
   );
   try {
-    return (await actor.read({ assertCurrent() {}, authorize() {} })).pendingInputs;
+    return (await actor.read({ assertCurrent() {}, authorize() {} })).hasUnconsumedInputs;
   } finally {
     await actor.release();
   }
@@ -296,9 +296,9 @@ it("commits one collected message and retains exact source receipts across rewri
     message("collect-c", "First approved input\nSecond approved input"),
   );
   expect((await listSessionPendingInputs(scope())).total).toBe(2);
-  expect(await actorPendingInputs()).toHaveLength(2);
+  expect(await actorHasUnconsumedInputs()).toBe(true);
   const appended = await promote(aggregate);
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(appended).toMatchObject({ appended: true, messageId: aggregate.inputId });
   expect(
     (await readSessionSubmittedInput(scope(), "collect-c:user"))?.["__openclaw"],
@@ -316,7 +316,7 @@ it("commits one collected message and retains exact source receipts across rewri
   await finish(aggregate, "cancelled");
   await replaceTranscriptEvents(scope(), []);
   await restart();
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(await readSessionSubmittedInput(scope(), "collect-a:user")).toEqual(first.message);
   expect(await readSessionSubmittedInput(scope(), "collect-b:user")).toEqual(second.message);
   const duplicate = await stage("collect-a", {
@@ -327,7 +327,7 @@ it("commits one collected message and retains exact source receipts across rewri
     inputId: first.inputId,
     message: first.message,
   });
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(() => promote(duplicate)).toThrow("already been consumed");
   await expect(
     stage("collect-a", { message: message("collect-a", "Changed input") }),
@@ -379,7 +379,7 @@ it("never replays a steer the worker committed when the Gateway restarts before 
   receipts.splice(receipts.indexOf(source), 1);
   await restart();
 
-  expect(await actorPendingInputs()).toEqual([]);
+  expect(await actorHasUnconsumedInputs()).toBe(false);
   expect(await listSessionPendingInputs(scope())).toEqual({ items: [], total: 0 });
   const replay = await stage("worker-steer", {
     message: { ...source.message, timestamp: 200 },

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "./components/chat-transcript-scroll-events.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import {
@@ -10,7 +11,6 @@ import {
   getChatSessionScrollPosition,
   handleChatScroll,
   handleChatScrollTakeover,
-  hasPendingManualChatScroll,
   lockChatScroll,
   resetChatScroll,
   saveChatSessionScrollPosition,
@@ -103,11 +103,7 @@ function immediateFrames() {
   });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 
 describe("handleChatScroll", () => {
   it.each([0, 24, 1500])("records reader takeover before native movement (range: %i)", (range) => {
@@ -311,17 +307,15 @@ describe("programmatic scroll ownership", () => {
     host.chatIsProgrammaticScroll = () => true;
     host.chatNewMessagesBelow = true;
     host.chatLastScrollTop = 500;
-    expect(hasPendingManualChatScroll(host)).toBe(false);
+    expect(canAutoFollowChat(host)).toBe(true);
     scheduleChatScroll(host, true, true, { source: "manual" });
     expect(canAutoFollowChat(host)).toBe(false);
-    expect(hasPendingManualChatScroll(host)).toBe(true);
     frames.runNext();
     expect(canAutoFollowChat(host)).toBe(false);
     expect(host.chatScrollToEnd).not.toHaveBeenCalled();
     scheduleCommittedChatScroll(host, false, false, { source: "resize" });
     frames.runNext();
     expect(canAutoFollowChat(host)).toBe(true);
-    expect(hasPendingManualChatScroll(host)).toBe(false);
     expect(host.chatScrollToEnd).toHaveBeenCalledWith({ behavior: "smooth", source: "manual" });
     expect(frames.pending.size).toBe(0);
     scroll(host, 900);

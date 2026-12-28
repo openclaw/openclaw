@@ -285,15 +285,15 @@ export function createTalkClientGatewayControlOwner(
       const consult: Consult = { controller: new AbortController(), closeDisposition: "detach" };
       const delegatedSignal = AbortSignal.any([consultSignal, consult.controller.signal]);
       activeConsults.add(consult);
-      const ownerBoundRequesterFinal = requesterFinal
+      const ownerBoundRequesterFinal: typeof requesterFinal = requesterFinal
         ? {
-            append: (text: string) => {
+            append: (...args) => {
               try {
                 assertActive();
               } catch {
                 return false;
               }
-              return requesterFinal.append(text);
+              return requesterFinal.append(...args);
             },
           }
         : undefined;

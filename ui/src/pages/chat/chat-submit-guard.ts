@@ -5,7 +5,7 @@ import {
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
@@ -18,6 +18,7 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 const submissionActionIds = new WeakMap<Event, string>();
 type AttachmentAdmission = {
+  key: string;
   signatures: ReadonlySet<string>;
   isCurrent(): boolean;
 };
@@ -80,7 +81,7 @@ export async function withChatSubmitHandoff(
     if (options.yieldToInput && !options.pendingSettings) {
       await yieldChatSubmitToInput();
       const pending =
-        options.isCurrent() && visibleSessionMatches(host, queued.sessionKey!, queued.agentId)
+        options.isCurrent() && visibleStoredSessionMatches(host, queued.sessionKey!, queued.agentId)
           ? readQueuedMessageById(host, queued.id)
           : null;
       if (
@@ -120,12 +121,18 @@ export async function withChatSubmitGuard<T>(
     guardKey = `${key}\0${actionId}`;
   }
   const guards = (host.chatSubmitGuards ??= new Set<string>());
-  if (guards.has(guardKey)) {
+  let pending = pendingAttachmentAdmissions.get(host);
+  if (
+    guards.has(guardKey) ||
+    (options.attachments?.length &&
+      [...(pending ?? [])].some((claim) => claim.key === key && claim.isCurrent()))
+  ) {
     return undefined;
   }
   guards.add(guardKey);
   const scopeKey = storedChatOutboxScopeKey(scope);
   const attachments: AttachmentAdmission = {
+    key,
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),
     ),
@@ -133,7 +140,6 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
-  let pending = pendingAttachmentAdmissions.get(host);
   if (attachments.signatures.size) {
     pending ??= new Set();
     pending.add(attachments);

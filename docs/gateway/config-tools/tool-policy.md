@@ -7,31 +7,11 @@ read_when:
 title: "Configuration — tool policy"
 ---
 
-The policy layers that decide which tools a run may call: `tools.profile`, tool groups, the sandbox tool gate, `tools.codeMode`, and the `allow`/`deny` surfaces evaluated on top of them.
+Which tools an agent can call. Start with a profile, then add or remove tools.
 
 ## Tool profiles
 
-`tools.profile` sets a base allowlist before `tools.allow`/`tools.deny`:
-
-<Note>
-Local onboarding sets `tools.profile: "full"` when no profile is configured,
-including when onboarding runs again on an existing unprofiled config.
-Explicit `minimal`, `coding`, `messaging`, and `full` profiles and other tool
-policies remain unchanged. Existing configs are not automatically migrated.
-</Note>
-
-Full selects tools; it does not grant **Full access** execution permissions.
-The chat **Permissions** menu controls what available tools may do in
-that session. Global, agent, provider, allow/deny, owner, filesystem, sandbox, and
-execution restrictions still apply. A catalog entry does not mean a tool or plugin
-is configured, connected, or authorized in the current session.
-
-In **Agents → Tools**, tools blocked by global settings have no switch. When you grant an agent its first extra tool, its own list starts with the tools it already inherits. Later changes to global grants don't change that list. Turning a tool off doesn't stop the agent from inheriting grants.
-
-The agent's **Tools** settings include run-dependent tools such as
-`github_identity_status`, `github_publish`, and `transcripts`, so **Disable All**
-also adds explicit denies for them. Their catalog rows do not bypass the GitHub
-workspace and identity checks or the meeting transcript caller checks.
+`tools.profile` sets the starting list of tools. `tools.allow` and `tools.deny` apply after it.
 
 | Profile     | Includes                                                                                                                                                                                                                                                                                                       |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -40,34 +20,17 @@ workspace and identity checks or the meeting transcript caller checks.
 | `messaging` | `group:messaging`, `sessions`, `sessions_list`, `sessions_history`, `sessions_search`, `conversations_list`, `conversations_send`, `conversations_turn`, `sessions_send`, `sessions_spawn`, `sessions_yield`, `subagents`, `session_status`, `gateway` (maintenance only), `ask_user`                          |
 | `full`      | No core profile filtering; selects optional plugin tools too                                                                                                                                                                                                                                                   |
 
-`coding` and `messaging` also include the [theme tool](/tools/theme) and implicitly
-allow `bundle-mcp` (configured MCP servers).
+`coding` and `messaging` also include the [theme tool](/tools/theme) and your
+configured MCP servers.
 
-The [`tts` tool](/tools/tts/api#tool-profiles) is not part of any restricted
-profile. To let an agent on `minimal`, `coding`, or `messaging` call it, add
-`tts` to `tools.alsoAllow`. [Automatic TTS](/tools/tts/output#auto-tts-behavior)
-is not a tool, so profiles do not affect it.
+- Onboarding sets `full` when no profile is set. With no profile, core tools are available but optional plugin tools are not.
+- A profile decides which tools exist. It does not grant **Full access** to run commands. The chat **Permissions** menu controls that.
+- No restricted profile includes `tts`. Add it to `tools.alsoAllow`. See [`tts`](/tools/tts/api#tool-profiles).
+- In restricted profiles, the `gateway` tool can only update, restart, and clean up the Gateway, and only when an owner asks or an operator scheduled it. Cleanup permanently removes old rollback copies. To let the agent read the config too, add `gateway` to `tools.alsoAllow`, and to any provider profile that is also restricted.
 
-An unset profile also leaves core tools unfiltered, but does not itself opt into
-optional plugin tools. Explicit `full` contributes a wildcard to plugin tool
-selection, including optional tools from enabled plugins. Plugin configuration,
-availability, and independent policy restrictions still apply.
-
-The `minimal`, `coding`, and `messaging` profiles include `gateway` maintenance
-actions: `update.run`, `restart`, and `update.cleanup`, without configuration
-reads. Each requires an explicit owner request or operator-scheduled admission.
-Updates and restarts use runtime-supervised paths. Cleanup keeps the Gateway
-serving and permanently retires eligible rollback copies; `dryRun` previews.
-External-chat updates and restarts require current owner authorization and
-`commands.restart`; cleanup does not restart and is independent of that flag.
-Control UI requests retain their operator authorization.
-
-The `full` profile and an unset profile retain the tool's configuration-read
-actions. In a limited profile, explicitly add `gateway` to `tools.alsoAllow` to
-enable `config.get` and `config.schema.lookup`. If a provider-specific profile is
-also limited, its `alsoAllow` must grant `gateway` too. Existing global, agent,
-provider, conversation, sandbox, and runtime allow/deny restrictions still decide
-whether the tool is available. Subagent and non-owner restrictions still apply.
+You can also change tools in **Agents → Tools**. A tool blocked by global settings has no
+switch there. After you give an agent its own extra tool, later global additions no
+longer reach that agent.
 
 ## Tool groups
 
@@ -88,43 +51,29 @@ whether the tool is available. Subagent and non-owner restrictions still apply.
 | `group:openclaw`   | All built-in tools above except `ls`/`read`/`write`/`edit`/`apply_patch`/`exec`/`process`/`canvas` (excludes plugin tools)                                                                                                                                                                                                                                            |
 | `group:plugins`    | Tools owned by loaded plugins, including configured MCP servers exposed through `bundle-mcp`                                                                                                                                                                                                                                                                          |
 
-`group:github` covers only the built-in GitHub tools, so denying it turns off
-GitHub publishing and keeps the session tools. `group:sessions` also includes
-them, so denying `group:sessions` removes them too. The `github_read` and
-`github_search` tools come from the bundled `github` plugin, not from this
-group. To remove them, deny the plugin id `github` or disable the plugin with
-`plugins.entries.github.enabled: false`.
+Notes on groups:
 
-`suggest_task` lets an agent propose confirmed follow-up work without starting it. The working directory must be absolute, but does not need to be a Git checkout. Local debugging and non-code tasks are supported. The Gateway-backed TUI shows the title and summary and lets you start or dismiss the task. **Start in a new session** opens a normal session in that directory and sends the full task prompt. The new session is instructed to ask the user before creating or switching to a worktree if isolation becomes necessary. There is no up-front worktree or execution-destination choice. `dismiss_task` withdraws a still-pending suggestion by the ephemeral `task_id` returned from `suggest_task`.
+- Denying a group also removes a tool that you allowed by name.
+- `group:sessions` includes the GitHub publishing tools. `group:github` covers only those.
+- `github_read` and `github_search` come from the `github` plugin. To remove them, deny `github` or set `plugins.entries.github.enabled: false`.
+- `openclaw` changes OpenClaw's own setup. Restricted profiles do not include it. Add it with `tools.alsoAllow`.
+- `transcripts` is in no group. Allow it by name or use `full`.
+- `pdf` is also in `group:openclaw`, so denying that group removes it.
 
-The tools are offered only when the initiating operator surface can receive and action Gateway task-suggestion events. Channel sessions and local/embedded TUI sessions do not receive them; channel transports need a portable typed task action before they can safely expose this flow. Suggestions are process-local and disappear when the Gateway restarts. Both tools remain in the `coding` profile and `group:sessions`, so normal `tools.allow` and `tools.deny` policy configures them automatically when the surface supports them.
-
-`openclaw` delegates OpenClaw setup and repair. It belongs to both
-`group:automation` and `group:openclaw`, so existing group allows and denies now
-include this helper. Group denies override an explicit `openclaw` allow. The
-helper is not added to `minimal`, `coding`, or `messaging`; use `tools.alsoAllow`
-to select it with a restricted profile. Catalog discovery does not bypass its
-owner, sandbox, direct-call, or execution permission checks.
-
-`pdf` belongs to both `group:media` and `group:openclaw`. Group denies also cover PDF and override an explicit `pdf` allow entry. If an existing configuration should keep PDF access, remove or narrow the conflicting group deny. Group grants do not bypass [PDF model and authentication requirements](/tools/pdf).
-
-`transcripts` appears in the Media section of the catalog but is not a member of
-`group:media` or `group:openclaw`, preserving existing group grants and denies.
-Select it explicitly by name or through the full profile; restricted profiles can
-use `tools.alsoAllow`. The current caller and capture access checks still apply.
+`suggest_task` proposes follow-up work that you can start or dismiss. It appears in the
+Control UI and the Gateway-backed TUI, not in channels. Suggestions are lost when the
+Gateway restarts.
 
 ## MCP and plugin tools inside sandbox tool policy
 
-Configured MCP servers are exposed as plugin-owned tools under the `bundle-mcp` plugin id. Normal tool profiles can allow them, but `tools.sandbox.tools` is an additional gate for sandboxed sessions. If sandbox mode is `"all"` or `"non-main"`, include one of these entries in the sandbox tool allowlist when MCP/plugin tools should be visible:
+Sandboxed sessions have a second list, `tools.sandbox.tools`. MCP and plugin tools must be on both lists. Add one of these:
 
-- `bundle-mcp` for OpenClaw-managed MCP servers from `mcp.servers`
-- the plugin id for a specific native plugin
-- `group:plugins` for all loaded plugin-owned tools
-- exact MCP server tool names or server globs such as `outlook__send_mail` or `outlook__*` when you only want one server
+- `bundle-mcp`: all servers in `mcp.servers`
+- `group:plugins`: all plugin tools
+- A plugin id: one plugin
+- `outlook__send_mail` or `outlook__*`: one tool or one server
 
-Server globs use the provider-safe MCP server prefix, not necessarily the raw `mcp.servers` key. Non-`[A-Za-z0-9_-]` characters become `-`, names that do not start with a letter get an `mcp-` prefix, and long or duplicate prefixes may be truncated or suffixed; for example, `mcp.servers["Outlook Graph"]` uses a glob like `outlook-graph__*`.
-
-Per-run `toolsAllow` caps also accept globs such as `outlook*` or `out*graph*` for configured MCP servers. These globs can trigger catalog discovery across all enabled static MCP servers, just like `outlook__*`; they do not limit which servers connect. Discovery is conservative and can run even when no tool ultimately matches. Final tool allow/deny and sandbox policies still apply, disabled servers remain excluded unless explicitly enabled by a session override, and requester-scoped servers still require their verified requester context.
+In a server pattern, the server name uses only letters, digits, `_`, and `-`. Other characters become `-`, so `Outlook Graph` becomes `outlook-graph__*`.
 
 ```json5
 {
@@ -144,26 +93,19 @@ Per-run `toolsAllow` caps also accept globs such as `outlook*` or `out*graph*` f
 }
 ```
 
-Without that sandbox-layer entry, the MCP server can still load successfully while its tools are filtered before the provider request. Use `openclaw doctor` to catch this shape for OpenClaw-managed servers in `mcp.servers`. MCP servers loaded from bundled plugin manifests or Claude `.mcp.json` use the same sandbox gate, but this diagnostic does not enumerate those sources yet; use the same allowlist entries if their tools disappear in sandboxed turns.
+If a server connects but its tools are missing in the sandbox, this list is the usual cause. `openclaw doctor` reports it for servers in `mcp.servers`, but not for servers that come from plugins or `.mcp.json`.
 
 ## `tools.codeMode`
 
-`tools.codeMode` gates the generic OpenClaw code-mode surface. When engaged
-for a run with tools, normal OpenClaw tools move behind the guest
-catalog bridge, and MCP tools are available through the generated `MCP`
-namespace. The model normally sees `exec` and `wait`; tools such as `computer`
-whose structured results cannot cross the JSON-only bridge stay direct.
+Code Mode gives the model two tools, `exec` and `wait`, and lets it call the others
+from code.
 
-`enabled` defaults to `false`, including when the object sets other Code Mode
-options. To engage code mode only for models whose catalog entry flags
-`compat.codeMode: "preferred"`, enable `"auto"` explicitly. See
-[Code Mode - automatic per-model activation](/tools/code-mode/configuration#automatic-per-model-activation).
+| Key        | Default  | Description                                                                                                                                              |
+| ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`  | `false`  | `true` for every model that can use tools. `"auto"` for models marked as [preferring it](/tools/code-mode/configuration#automatic-per-model-activation). |
+| `executor` | `"node"` | `"node"` runs code on the host without isolation. `"quickjs"` runs it in a restricted environment. See [executors](/tools/code-mode/executors).          |
 
-`executor` defaults to `"node"`, which uses `node:vm` for trusted host
-execution, not security isolation. Set `"quickjs"` for the bundled hardened
-guest executor. Agent-level settings override the global choice. See
-[Code Mode executors](/tools/code-mode/executors) for the trust boundary and
-continuation behavior.
+An agent's own setting wins.
 
 ```json5
 {
@@ -176,26 +118,11 @@ continuation behavior.
 }
 ```
 
-The shorthand is also accepted:
-
-```json5
-{
-  tools: { codeMode: "auto" },
-}
-```
-
-`enabled: true` forces code mode on for every tool-capable run, regardless of
-model.
-
-MCP declarations are exposed through the read-only virtual API file surface in
-code mode. Guest code can call `API.list("mcp")` and
-`API.read("mcp/<server>.d.ts")` to inspect TypeScript-style signatures before
-calling `MCP.<server>.<tool>()`. See [Code Mode](/tools/code-mode) for the
-runtime contract, limits, and debugging steps.
+`tools: { codeMode: "auto" }` is a shorter form. See [Code Mode](/tools/code-mode).
 
 ## `tools.allow` / `tools.deny`
 
-Global tool allow/deny policy (deny wins). Case-insensitive, supports `*` wildcards. Applied even when Docker sandbox is off.
+Add or remove tools for every agent. `deny` wins. Names ignore case, and `*` is a wildcard.
 
 ```json5
 {
@@ -203,7 +130,7 @@ Global tool allow/deny policy (deny wins). Case-insensitive, supports `*` wildca
 }
 ```
 
-`write` and `apply_patch` are separate tool ids. `allow: ["write"]` also enables `apply_patch` unless that write grant is denied. A deny-only `deny: ["write"]` does not deny `apply_patch`, and an independent `apply_patch` grant remains allowed. Config validation, Doctor, and startup warn when a policy allows and denies `write` but has no independent patch grant. The warning does not change permissions. To block all file mutation, deny `group:fs` or list each mutating tool explicitly:
+Allowing `write` also allows `apply_patch`, but denying `write` does not deny `apply_patch`. To block all file changes, deny each tool or `group:fs`:
 
 ```json5
 {
@@ -221,39 +148,24 @@ To turn off one built-in tool, deny it by name:
 }
 ```
 
-On the Codex harness, a deny of tools in the
-[audited safe-deny set](/plugins/codex-harness-reference/restricted-turns#restricted-turns),
-for example `secrets`, `terminal`, `github_publish`, `plugins`, `get_goal`,
-`nodes`, `mobile_ui`, or `presence`, removes only those tools. Codex keeps its
-native shell, exec, and code tools. A deny of other tools, such as `computer` or
-`browser`, puts the turn on the restricted native surface.
+On Codex, denying some tools, such as `computer` or `browser`, also removes Codex's
+native shell. Denying others, such as `secrets` or `terminal`, does not. See
+[restricted turns](/plugins/codex-harness/restricted-turns#restricted-turns).
 
 <Note>
-`allow` and `alsoAllow` cannot both be set in the same scope (`tools`, `tools.byProvider.<id>`, `agents.entries.*.tools`) — config validation rejects it. Merge `alsoAllow` entries into `allow`, or drop `allow` and use `profile` + `alsoAllow` instead.
+Do not set `allow` and `alsoAllow` in the same place. Validation rejects it. Use
+`profile` with `alsoAllow`, or `allow` on its own.
 </Note>
 
-The image inspection tool is `view_image`. If an older config still names
-`image` in an allow, `alsoAllow`, or deny list, run `openclaw doctor --fix` to
-rewrite supported global, per-agent, provider, sandbox, sender, channel, and
-Gateway policy surfaces. Doctor preserves patterns such as `image*` that may
-still match other tools and adds `view_image` when the pattern no longer covers
-inspection. Patterns that already cover both names, such as `*` or `*image*`,
-remain unchanged.
-
-Personal-library authoring uses its own `skill_library` tool, separate from
-`skill_workshop`. Once, for a config written before the split, `openclaw doctor --fix`
-adds `skill_library` beside `skill_workshop` in allow, `alsoAllow`, and deny lists so
-the policy keeps covering personal authoring. Patterns that already cover both names
-remain unchanged. A `tools.gatewayPolicy` that allowed `skill_workshop` gains
-`skill_library` with only the personal-library actions its `skill_workshop` action list
-permitted. Doctor then records `meta.migrations.skillLibraryToolSplit: true`, which config
-writes also record, and never changes tool policy for the split again.
+**Upgrading older configs:** run `openclaw doctor --fix`. It renames `image` to
+`view_image` and adds `skill_library` next to `skill_workshop`, so your rules keep their
+meaning.
 
 <a id="toolsgatewaypolicy" />
 
 ## `tools.gatewayPolicy`
 
-Deployment owners can require a concrete tool and action allowlist for model-directed work. OpenClaw applies this limit after ordinary tool and plugin grants, including owner-started conversations. Without this setting, existing tool policies behave as before.
+Sets a hard limit on what models can do, whatever other settings allow. It also applies to conversations that an owner starts.
 
 ```json5
 {
@@ -266,19 +178,14 @@ Deployment owners can require a concrete tool and action allowlist for model-dir
 }
 ```
 
-This example permits only those underlying tools, subject to the other tool policies. `allow` is required; an empty array permits no underlying tools. Use concrete tool identities, including individual plugin tool names. Wildcards, tool groups and plugin-wide grants are rejected. Existing tool aliases, such as `cron` for `automations`, resolve to the same identity.
-
-Every selected tool with an `action` field also needs an explicit `actions` entry. Its published schema contains only those actions, and execution requires an explicit permitted action. An empty action list withholds the tool. Action filtering supports a top-level string action field; unsupported action schemas fail clearly during assembly.
-
-Tool Search and Code Mode remain available as dispatchers over the permitted catalog. They do not grant access to omitted tools. The execution check runs after hooks and approval preparation, so a hook cannot rewrite an allowed request into a prohibited action. Tool assembly captures the deployment policy; retained executors and catalogs keep that policy.
-
-Adding, changing or removing `tools.gatewayPolicy` requires a Gateway restart. Deployment owners such as OCE supply the policy when deploying the Gateway and activate changes through restart or replacement after affected old work ends. Newly assembled tools then use the new deployment policy. Ordinary tool-policy settings keep their existing reload behavior.
-
-This policy limits model-directed tools. Direct human Gateway administration keeps its existing authorization. It does not configure native Codex tools or restrict arbitrary Harness-local programs.
+- `allow` is required. List exact tool names. Wildcards, groups, and plugin ids are rejected. An empty list allows nothing.
+- A tool with an `action` field also needs an entry in `actions`. An empty list removes the tool.
+- Changes need a Gateway restart.
+- It does not limit people who manage the Gateway directly, native Codex tools, or programs that a harness runs.
 
 ### Automation scope and command jobs
 
-The tool/action allowlist alone cannot distinguish an ordinary Agent-turn schedule from a command job. Add automation restrictions when model turns should keep caller-scoped scheduling:
+To let the agent schedule its own turns but not run commands or manage other people's automations, add `automations`:
 
 ```json5
 {
@@ -305,15 +212,16 @@ The tool/action allowlist alone cannot distinguish an ordinary Agent-turn schedu
 }
 ```
 
-`scope: "caller"` withholds administrative automation grants from model turns, including conversations started by administrators or configured channel owners and restored continuations. Existing caller ownership and visibility checks still apply.
+| Key                       | Effect                                                                                                           |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `scope: "caller"`         | The agent can manage only the automations of the person it works for, even when that person is an administrator. |
+| `allowCommandJobs: false` | The agent cannot create, change, or run command jobs or on-exit watchers.                                        |
 
-`allowCommandJobs: false` rejects model creation, conversion, editing, enablement and manual execution of command jobs and on-exit command watchers. The Gateway checks the stored job as well as the requested change, so a patch that omits the payload kind cannot bypass the restriction. Ordinary Agent-turn schedules remain available. Use `cron.triggers.enabled: false` separately to disable streams, script payloads, condition triggers and event sources; that setting also applies to humans.
-
-These automation fields affect model-directed calls. Direct authorized human UI, CLI and RPC administration remains available. Omit the fields to retain existing conversational administrator management. Changes follow the Gateway restart contract above.
+People can still manage automations in the Control UI and CLI. To turn off streams, scripts, and condition triggers for everyone, use `cron.triggers.enabled: false`.
 
 ## `tools.byProvider`
 
-Further restrict tools for specific providers or models. Order: base profile → provider profile → allow/deny.
+Limits tools for one provider or model. It applies after the base profile and before `allow` and `deny`.
 
 ```json5
 {
@@ -329,9 +237,9 @@ Further restrict tools for specific providers or models. Order: base profile →
 
 ### Per-model exec ceiling
 
-`exec.mode` in a `byProvider` entry caps host exec for turns that run on that provider or `provider/model`. The ceiling only restricts: the lower security level applies, allowlist misses stay denied when either side denies them, a human `ask` beats reviewer `auto`, and a configured `ask: "always"` keeps prompting for every command. It caps per-run `/exec` overrides and full-permission sessions too. Global and agent `byProvider` entries both apply.
+`exec.mode` in a `byProvider` entry limits host commands for that provider or model. It can only make the rules stricter, and it also applies to `/exec` and Full access sessions.
 
-Use `auto` to put only one model's exec misses behind the [exec reviewer](/tools/permission-modes) while other models keep their normal mode:
+For example, to send one model's unapproved commands to the [exec reviewer](/tools/permission-modes):
 
 ```json5
 {
@@ -344,11 +252,11 @@ Use `auto` to put only one model's exec misses behind the [exec reviewer](/tools
 }
 ```
 
-The reviewer uses `tools.exec.reviewer.model` when set, otherwise the agent's primary model. Native Codex app-server sessions keep their own Guardian mapping from `tools.exec.mode`.
+The reviewer uses `tools.exec.reviewer.model`, or the agent's primary model. Native Codex sessions use `tools.exec.mode` instead.
 
 ## `tools.toolsBySender`
 
-Restricts tools for the current turn's originating requester. This is defense-in-depth on top of channel access control; sender values must come from the channel adapter, not message text. It does not authenticate other content in the model prompt; see [Requester-scoped controls and prompt context](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
+Limits tools by who sent the message. Use it together with channel access control. It checks the sender only, not quoted or forwarded text in the prompt. See [Requester-scoped controls](/gateway/security/hardened-baseline#requester-scoped-controls-and-prompt-context).
 
 ```json5
 {
@@ -362,13 +270,22 @@ Restricts tools for the current turn's originating requester. This is defense-in
 }
 ```
 
-Keys use explicit prefixes: `channel:<channelId>:<senderId>`, `id:<senderId>`, `e164:<phone>`, `username:<handle>`, `name:<displayName>`, or `"*"`. Channel ids are standard OpenClaw ids; aliases such as `teams` normalize to `msteams`. Run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries. Matching order is channel+id, id, e164, username, name, then wildcard. Prefer `id:` or `channel:` keys when granting extra tools because `username:` and `name:` match mutable sender attributes.
+Keys are checked in this order:
 
-Per-agent `agents.entries.*.tools.toolsBySender` overrides the global sender match when it matches, even with an empty `{}` policy.
+1. `channel:<channelId>:<senderId>`
+2. `id:<senderId>`
+3. `e164:<phone>`
+4. `username:<handle>`
+5. `name:<displayName>`
+6. `"*"`
+
+To grant tools, use `channel:` or `id:`. People can change their username and display name. `openclaw doctor --fix` adds `id:` to older keys without a prefix.
+
+A match in `agents.entries.*.tools.toolsBySender` replaces the global one, even when it is empty (`{}`).
 
 ## `tools.elevated`
 
-Controls elevated exec access outside the sandbox:
+Lets approved senders run commands outside the sandbox:
 
 ```json5
 {
@@ -384,6 +301,6 @@ Controls elevated exec access outside the sandbox:
 }
 ```
 
-- Per-agent override (`agents.entries.*.tools.elevated`) can only further restrict.
-- `/elevated on|off|ask|full` stores state per session; inline directives apply to single message.
-- Elevated `exec` bypasses sandboxing and uses the configured escape path (`gateway` by default, or `node` when the exec target is `node`).
+- Commands run on the Gateway host, or on the node when exec targets a node.
+- `agents.entries.*.tools.elevated` can only make this stricter.
+- `/elevated on|off|ask|full` changes the session. Inside a message, it applies to that message only.

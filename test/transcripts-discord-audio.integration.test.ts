@@ -85,6 +85,10 @@ defineDiscordVoiceTests((h) => {
               apiModel,
             ];
       const cfg = {
+        plugins:
+          opening === "empty CLI"
+            ? { enabled: false }
+            : { allow: [audioId], entries: { [audioId]: { enabled: true } } },
         tools: { media: { audio: { maxBytes: 1_048_576 }, models } },
         models: { providers: { [audioId]: audioEndpoint() } },
       };

@@ -65,12 +65,9 @@ export function useSessionActivityControllerFixture() {
       const client = new GatewayBrowserClient({ url: "ws://fixture.invalid" });
       const request = vi.spyOn(client, "request").mockResolvedValue(listing([active]));
       routeRunningReads(client, request);
-      const publications: Array<readonly GatewaySessionRow[] | undefined> = [];
-      const controller = createSessionActivity(() => {
-        publications.push(controller.result?.sessions);
-      });
+      const controller = createSessionActivity(() => {});
       controllers.add(controller);
-      return { client, request, controller, publications };
+      return { client, request, controller };
     },
   };
 }

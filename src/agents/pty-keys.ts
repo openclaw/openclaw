@@ -241,6 +241,9 @@ function applyCharModifiers(char: string, mods: Modifiers): string {
 }
 
 function toCtrlChar(char: string): string | null {
+  if (char === "/") {
+    return "\x1f";
+  }
   if (char === "?") {
     return "\x7f";
   }
@@ -248,6 +251,10 @@ function toCtrlChar(char: string): string | null {
     return "\x00";
   }
   const code = char.toUpperCase().charCodeAt(0);
+  // tmux maps Ctrl+3 through Ctrl+7 to 0x1b through 0x1f.
+  if (char >= "3" && char <= "7") {
+    return String.fromCharCode(code - 0x18);
+  }
   if (code >= 64 && code <= 95) {
     return String.fromCharCode(code & 0x1f);
   }

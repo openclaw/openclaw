@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { ok } from "@openclaw/normalization-core/result";
+import type { GitHubPublicationPublisher } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import {
   captureWorkspaceFilesystemEvidence,
@@ -13,6 +14,8 @@ import { listSessionChildEntriesReadOnly } from "../config/sessions/session-entr
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { GitHubPublicationBranchCheckError } from "./github-publication-failure.js";
+import { prepareNamedGitHubPublication } from "./github-publication-inspect.js";
 import {
   admitGitHubPublicationRequester,
   type GitHubPublicationRequesterV2,
@@ -33,6 +36,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   source: string;
   idempotencyKey: string;
   pullRequestUrl?: string;
+  expectedPublisher?: GitHubPublicationPublisher;
   policy?: {
     allow: string[];
     deny: string[];
@@ -131,11 +135,6 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       assertTask(existing.entry);
     }
   }
-  if (params.pullRequestUrl !== undefined && !existing?.entry) {
-    throw new Error(
-      "This checkout has no existing publication to update. Continue in the PR’s publishing workspace or use prepare_pr where available. No replacement PR was created.",
-    );
-  }
   const gitOptions = { signal: options.signal, beforeRun: assertPreparationCurrent };
   if (parent.entry.projectId) {
     const { actor } = requester.snapshot;
@@ -177,6 +176,17 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
   if (await requireGit(source, ["status", "--porcelain"], gitOptions)) {
     throw new Error("Commit the task changes before publishing this checkout.");
   }
+  const contains = async (cwd: string, ancestor: string, descendant: string) => {
+    const ancestry = await runGit(
+      cwd,
+      ["merge-base", "--is-ancestor", ancestor, descendant],
+      gitOptions,
+    );
+    if (ancestry.termination !== "exit" || (ancestry.code !== 0 && ancestry.code !== 1)) {
+      throw commandError("git merge-base --is-ancestor", ancestry);
+    }
+    return ancestry.code === 0;
+  };
   if (existing?.entry) {
     const prepared = await admitGitHubPublicationRequester(
       { agentId: parent.agentId, sessionKey: existing.canonicalKey },
@@ -192,17 +202,6 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
     const [head, tree, an, ae, cn, ce] = (
       await requireGit(source, ["log", "-1", format], gitOptions)
     ).split("\n");
-    const contains = async (ancestor: string, descendant: string) => {
-      const ancestry = await runGit(
-        cwd,
-        ["merge-base", "--is-ancestor", ancestor, descendant],
-        gitOptions,
-      );
-      if (ancestry.termination !== "exit" || (ancestry.code !== 0 && ancestry.code !== 1)) {
-        throw commandError("git merge-base --is-ancestor", ancestry);
-      }
-      return ancestry.code === 0;
-    };
     let retained: string | undefined;
     if (cwd === source) {
       const published = await readSharedGitHubPublication(
@@ -214,11 +213,11 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
         },
         { status: "published" },
       );
-      if (published?.head_commit && !(await contains(published.head_commit, head!))) {
+      if (published?.head_commit && !(await contains(cwd, published.head_commit, head!))) {
         retained = published.head_commit;
       }
     } else if (
-      !(await contains(head!, "HEAD")) ||
+      !(await contains(cwd, head!, "HEAD")) ||
       tree !== (await requireGit(cwd, ["rev-parse", "HEAD^{tree}"], gitOptions))
     ) {
       retained = "HEAD";
@@ -240,6 +239,21 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
     return { agentId: parent.agentId, sessionKey: existing.canonicalKey };
   }
   const checkoutCommit = await requireGit(source, ["rev-parse", "HEAD"], gitOptions);
+  const binding =
+    params.pullRequestUrl !== undefined
+      ? await prepareNamedGitHubPublication({
+          pullRequestUrl: params.pullRequestUrl,
+          session: origin,
+          requester,
+          expectedPublisher: params.expectedPublisher,
+          originUrl: (await resolveRepositoryIdentity(source)).originUrl,
+          assertCurrent: assertPreparationCurrent,
+          namedUpdate: "checkout",
+        })
+      : undefined;
+  if (binding && !(await contains(source, binding.head.commit, checkoutCommit))) {
+    throw new GitHubPublicationBranchCheckError(binding.url, "not_included");
+  }
   const authority = params.operatorAuthority;
   const captured = authority
     ? { authority, release: authority.retain?.() ?? (() => {}) }
@@ -301,7 +315,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
         assertTask(target.entry);
         return ok({});
       }
-      return await prepareSessionWorktree({
+      const prepared = await prepareSessionWorktree({
         cfg: getConfig(),
         target,
         workspace: source,
@@ -310,6 +324,10 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
         signal: options.signal,
         commitGuard: assertPreparationCurrent,
       });
+      if (prepared.ok && prepared.value.worktree && binding) {
+        prepared.value.worktree.githubPullRequest = binding;
+      }
+      return prepared;
     },
   });
   assertPreparationCurrent();

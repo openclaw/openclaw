@@ -3,32 +3,19 @@ import Testing
 @testable import OpenClawChatUI
 
 private func textContent(_ text: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(type: "text", text: text, mimeType: nil, fileName: nil, content: nil)
+    OpenClawChatMessageContent(type: "text", text: text)
 }
 
 private func typedTextContent(_ type: String?, _ text: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(type: type, text: text, mimeType: nil, fileName: nil, content: nil)
+    OpenClawChatMessageContent(type: type, text: text)
 }
 
 private func toolCallContent(name: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(
-        type: "toolCall",
-        text: nil,
-        mimeType: nil,
-        fileName: nil,
-        content: nil,
-        id: "call-1",
-        name: name)
+    OpenClawChatMessageContent(type: "toolCall", id: "call-1", name: name)
 }
 
 private func thinkingContent(_ thinking: String) -> OpenClawChatMessageContent {
-    OpenClawChatMessageContent(
-        type: "thinking",
-        text: nil,
-        thinking: thinking,
-        mimeType: nil,
-        fileName: nil,
-        content: nil)
+    OpenClawChatMessageContent(type: "thinking", thinking: thinking)
 }
 
 @Suite("ChatMessageVisibleText")
@@ -140,10 +127,7 @@ struct ChatMessageVisibleTextTests {
     }
 
     @Test func `user text passes through without assistant parsing`() {
-        let message = OpenClawChatMessage(
-            role: "user",
-            content: [textContent("What is <final>up</final>?")],
-            timestamp: 1)
+        let message = testChatText(role: "user", text: "What is <final>up</final>?", at: 1)
 
         #expect(ChatMessageVisibleText.visibleText(in: message) == "What is <final>up</final>?")
     }
@@ -153,10 +137,7 @@ struct ChatMessageVisibleTextTests {
             role: "assistant",
             content: [textContent("<think>private reasoning</think>\nVisible **answer**")],
             timestamp: 1)
-        let user = OpenClawChatMessage(
-            role: "user",
-            content: [textContent("Keep <think>this literal tag</think>")],
-            timestamp: 1)
+        let user = testChatText(role: "user", text: "Keep <think>this literal tag</think>", at: 1)
 
         #expect(ChatMessageVisibleText.copyText(in: assistant) == "Visible **answer**")
         #expect(ChatMessageVisibleText.copyText(in: user) == "Keep <think>this literal tag</think>")
@@ -299,18 +280,9 @@ struct ChatMessageVisibleTextTests {
             role: "assistant",
             content: [toolCallContent(name: "exec")],
             timestamp: 1)
-        let blank = OpenClawChatMessage(
-            role: "assistant",
-            content: [textContent("   ")],
-            timestamp: 1)
-        let spoken = OpenClawChatMessage(
-            role: "assistant",
-            content: [textContent("Say this")],
-            timestamp: 1)
-        let thinkingOnly = OpenClawChatMessage(
-            role: "assistant",
-            content: [textContent("<think>Do not speak this</think>")],
-            timestamp: 1)
+        let blank = testChatText(role: "assistant", text: "   ", at: 1)
+        let spoken = testChatText(role: "assistant", text: "Say this", at: 1)
+        let thinkingOnly = testChatText(role: "assistant", text: "<think>Do not speak this</think>", at: 1)
 
         #expect(!ChatMessageVisibleText.hasVisibleText(in: toolOnly))
         #expect(!ChatMessageVisibleText.hasVisibleText(in: blank))

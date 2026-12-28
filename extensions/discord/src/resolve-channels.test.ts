@@ -42,6 +42,20 @@ function resolve(
 }
 
 describe("resolveDiscordChannelAllowlist", () => {
+  it("leaves ambiguous guild and channel rules unresolved", async () => {
+    const guilds = [
+      { id: "111", name: "Ops" },
+      { id: "222", name: "Ops" },
+    ];
+    expect(
+      await resolve(["ops", "ops/general", "111/general"], { guilds, channels: [channel("333")] }),
+    ).toMatchObject([
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: false, ambiguousGuildIds: ["111", "222"] },
+      { resolved: true, guildId: "111" },
+    ]);
+  });
+
   it("prefers a matching guild channel over a public thread", async () => {
     const res = await resolve(["My Guild/general"], {
       guilds: [{ id: "g1", name: "My Guild" }],

@@ -86,6 +86,47 @@
   padding: 0 5px;
   text-transform: uppercase;
 }
+.tabstrip-tab__audio {
+  position: relative;
+  inset-inline-start: 4px;
+  z-index: 1;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-inline-end: -24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+}
+.tabstrip-tab__audio svg {
+  width: 15px;
+  height: 15px;
+}
+.tabstrip-tab__audio:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.tabstrip-tab__audio:is(.is-visible, :hover, :focus-visible),
+.tabstrip-tab__audio:has(+ .tabstrip-tab:hover) {
+  opacity: 1;
+}
+.tabstrip-tab__audio:is(.is-visible, :hover, :focus-visible) + .tabstrip-tab .tabstrip-tab__icon,
+.tabstrip-tab__audio + .tabstrip-tab:hover .tabstrip-tab__icon {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .tabstrip-tab__audio {
+    opacity: 1;
+  }
+  .tabstrip-tab__audio + .tabstrip-tab .tabstrip-tab__icon {
+    visibility: hidden;
+  }
+}
 .tabstrip-tab__close {
   flex: 0 0 auto;
   align-self: center;

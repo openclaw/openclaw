@@ -32,6 +32,7 @@ export type WorkspaceFilesystemMutation =
       prepareDirectory?: string;
       maxBytes: number;
     }
+  | { kind: "remove-empty-input"; dir: string; directory: string }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 

@@ -1,10 +1,12 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import { createPreparedModelCatalogProviderNormalizer } from "../../agents/model-catalog-provider-normalizer.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
 import { scopePreparedModelRuntimeLease } from "../../agents/prepared-model-runtime-generation-scope.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   loadPublishedGatewayReplyDispatchRuntime,
@@ -243,6 +245,8 @@ export async function prepareAgentRunDispatch(
       }
       params.getAdmittedRunAbort()?.initializeTiming({
         timeoutMs,
+        fixedDeadline:
+          params.request.lane?.trim() === AGENT_LANE_SUBAGENT && Boolean(timeoutSeconds),
         onQueueTimeout: (entry) =>
           void abortChatRunById(createChatAbortOps(params.context), {
             runId: params.runId,
@@ -452,65 +456,100 @@ export async function prepareAgentRunDispatch(
     }
     const loadReplyDispatchRuntime =
       params.context.loadReplyDispatchRuntime ?? loadPublishedGatewayReplyDispatchRuntime;
-    const publishedRuntime = await loadReplyDispatchRuntime({
-      agentId: params.activeSessionAgentId,
-      abortSignal: activeRunAbort.controller.signal,
-      onRuntimeLease: (lease) => {
-        dispatchRuntimeLease = scopePreparedModelRuntimeLease(lease);
-        preparedModelRuntimeLease = dispatchRuntimeLease;
-      },
-    });
-    const publishedAdmission = revalidateAdmission();
-    if (publishedAdmission !== true) {
-      return publishedAdmission;
-    }
-    const runtimeLease = dispatchRuntimeLease;
-    if (!publishedRuntime || !runtimeLease) {
-      throw new Error(`published reply runtime missing for ${params.activeSessionAgentId}`);
-    }
-    replyDispatchRuntime = publishedRuntime;
-    const acquireRuntime = (workspaceDir: string | undefined) =>
-      runtimeLease.run(() =>
-        acquireAgentRunPreparedModelRuntime(
-          {
-            config: replyDispatchRuntime.config,
-            agentId: replyDispatchRuntime.agentId,
-            agentDir: replyDispatchRuntime.agentDir,
-            allowGatewaySubagentBinding: true,
-            workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
-            runtimePluginSelections: resolvedRuntime && [
+    const runtimePreparationAttempts =
+      params.client?.internal?.syntheticClient === true &&
+      !modelSelection.configuredAcpTarget &&
+      params.subagentCompletions?.length &&
+      params.inputProvenance?.kind === "inter_session" &&
+      (params.inputProvenance.sourceTool === "subagent_announce" ||
+        params.inputProvenance.sourceTool === "subagent_settle")
+        ? 3
+        : 1;
+    for (let attempt = 1; ; attempt += 1) {
+      const preparationAdmission = revalidateAdmission();
+      if (preparationAdmission !== true) {
+        return preparationAdmission;
+      }
+      try {
+        const publishedRuntime = await loadReplyDispatchRuntime({
+          agentId: params.activeSessionAgentId,
+          abortSignal: activeRunAbort.controller.signal,
+          onRuntimeLease: (lease) => {
+            dispatchRuntimeLease = scopePreparedModelRuntimeLease(lease);
+            preparedModelRuntimeLease = dispatchRuntimeLease;
+          },
+        });
+        const publishedAdmission = revalidateAdmission();
+        if (publishedAdmission !== true) {
+          return publishedAdmission;
+        }
+        const runtimeLease = dispatchRuntimeLease;
+        if (!publishedRuntime || !runtimeLease) {
+          throw new Error(`published reply runtime missing for ${params.activeSessionAgentId}`);
+        }
+        replyDispatchRuntime = publishedRuntime;
+        const acquireRuntime = (workspaceDir: string | undefined) =>
+          runtimeLease.run(() =>
+            acquireAgentRunPreparedModelRuntime(
               {
-                provider: resolvedRuntime.provider,
-                modelId: resolvedRuntime.model,
-                runtime: resolvedRuntime.harness,
+                config: replyDispatchRuntime.config,
+                agentId: replyDispatchRuntime.agentId,
+                agentDir: replyDispatchRuntime.agentDir,
+                allowGatewaySubagentBinding: true,
+                workspaceDir: workspaceDir ?? replyDispatchRuntime.workspaceDir,
+                runtimePluginSelections: resolvedRuntime && [
+                  {
+                    provider: resolvedRuntime.provider,
+                    modelId: resolvedRuntime.model,
+                    runtime: resolvedRuntime.harness,
+                  },
+                ],
               },
-            ],
-          },
-          {
-            catalogMode: "static",
-            // Worktree sessions acquire after workspace preparation, which can outlive this
-            // generation. Nothing has executed yet, so a superseded selection re-admits.
-            selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,
-            abortSignal: activeRunAbort.controller.signal,
-          },
-        ),
-      );
-    if (canPrepareAgentSessionWorktree(params.resolvedSessionKey, params.sessionEntry)) {
-      preparedModelRuntime = {
-        preparedModelRuntimeLease: runtimeLease,
-        acquireWorkspaceModelRuntime: acquireRuntime,
-      };
-    } else {
-      preparedModelRuntimeLease = await acquireRuntime(workspaceOverride);
-      await runtimeLease[Symbol.asyncDispose]();
-      preparedModelRuntime = { preparedModelRuntimeLease };
+              {
+                catalogMode: "static",
+                // Worktree sessions acquire after workspace preparation, which can outlive this
+                // generation. Nothing has executed yet, so a superseded selection re-admits.
+                selectedPluginGeneration: replyDispatchRuntime.pluginGeneration,
+                abortSignal: activeRunAbort.controller.signal,
+              },
+            ),
+          );
+        if (canPrepareAgentSessionWorktree(params.resolvedSessionKey, params.sessionEntry)) {
+          preparedModelRuntime = {
+            preparedModelRuntimeLease: runtimeLease,
+            acquireWorkspaceModelRuntime: acquireRuntime,
+          };
+        } else {
+          preparedModelRuntimeLease = await acquireRuntime(workspaceOverride);
+          preparedModelRuntime = { preparedModelRuntimeLease };
+        }
+        break;
+      } catch (err) {
+        if (
+          !(err instanceof PreparedModelRuntimePublicationSupersededError) ||
+          attempt >= runtimePreparationAttempts
+        ) {
+          throw err;
+        }
+        const retryAdmission = revalidateAdmission();
+        if (retryAdmission !== true) {
+          return retryAdmission;
+        }
+        const lease = preparedModelRuntimeLease;
+        preparedModelRuntimeLease = undefined;
+        dispatchRuntimeLease = undefined;
+        await lease?.[Symbol.asyncDispose]();
+      }
+    }
+    if (!preparedModelRuntime.acquireWorkspaceModelRuntime) {
+      await dispatchRuntimeLease?.[Symbol.asyncDispose]();
       const runtimeAdmission = revalidateAdmission();
       if (runtimeAdmission !== true) {
         return runtimeAdmission;
       }
       replyDispatchRuntime = adoptLeasedRuntimeGeneration(
         replyDispatchRuntime,
-        preparedModelRuntimeLease,
+        preparedModelRuntime.preparedModelRuntimeLease,
       );
     }
   } catch (err) {

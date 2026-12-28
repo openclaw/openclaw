@@ -268,6 +268,55 @@ describe("catalog and thinking selection", () => {
     },
   );
 
+  it.each([true, false])(
+    "retains the selected thinking row during partial refresh (nested=%s)",
+    async (nested) => {
+      const provider = "lab";
+      const selected = {
+        provider,
+        id: nested ? "lab/vision" : "vision",
+        name: "Selected",
+        parameterCount: 1_000_000_000,
+      };
+      const sibling = {
+        provider,
+        id: nested ? "vision" : "lab/vision",
+        name: "Other",
+        parameterCount: 70_000_000_000,
+      };
+      const model = selected.id;
+      const catalog = [selected, sibling];
+      vi.mocked(loadProviderScopedThinkingCatalog).mockResolvedValue([sibling]);
+      const runtime = await prepareModelSelectionRuntime({
+        cfg: {},
+        agentId: "main",
+        provider,
+        model,
+        catalog,
+      });
+      expect(runtime).toMatchObject({ status: "ready", catalog });
+      const state = await createInitialState({}, provider, model, {
+        hasModelDirective: true,
+        preparedModelCatalog: preparedCatalog(catalog),
+      });
+      const previous = prepareCandidateModelProfile({
+        provider,
+        modelId: model,
+        wireModelId: model,
+        runtime: "openclaw",
+        selectedModel: selected,
+      });
+      const admission = await state.resolvePreparedThinkingDefault(
+        { provider, model, agentRuntime: "openclaw" },
+        previous,
+      );
+      expect(admission.preparedModelProfile?.modelProfile.resolved.context).toMatchObject({
+        wireModelId: model,
+        modelSizeClass: "tiny",
+      });
+    },
+  );
+
   it("reloads embedded metadata when clearing a native runtime pin", async () => {
     const embedded = {
       provider: "openai",

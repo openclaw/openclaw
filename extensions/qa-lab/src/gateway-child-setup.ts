@@ -25,6 +25,10 @@ import { createQaGatewayChildLogCollector } from "./gateway-child-process.js";
 import { createQaGatewayCliError, redactQaGatewayDebugText } from "./gateway-log-redaction.js";
 import { reserveQaGatewayPort } from "./gateway-port-reservation.js";
 import { createQaGatewayProcessBoundaryController } from "./gateway-process-boundary.js";
+import {
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
+  QA_GOOGLE_ULTRA_STATE_DIR,
+} from "./google-ultra-admission.js";
 import { splitQaModelRef, type QaProviderMode } from "./model-selection.js";
 import {
   normalizeQaProviderModeEnv,
@@ -40,6 +44,7 @@ import {
   stageQaLiveApiKeyProfiles,
   stageQaLiveAnthropicSetupToken,
 } from "./providers/live-frontier/auth.js";
+import { writeQaAuthProfiles } from "./providers/shared/auth-store.js";
 import {
   applyQaMockAuthProfileConfig,
   buildQaMockProfileId,
@@ -92,6 +97,7 @@ export type QaGatewayChildParams = {
   allowUnhealthyStartup?: boolean;
   forwardHostHome?: boolean;
   mockAuthAgentIds?: readonly string[];
+  fixtureAuthProfiles?: Parameters<typeof writeQaAuthProfiles>[0]["profiles"];
   onListening?: (context: QaGatewayChildListeningContext) => Promise<void> | void;
   mutateConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
   runtimeEnvPatch?: NodeJS.ProcessEnv;
@@ -107,6 +113,8 @@ export type QaGatewayChildParams = {
 const OPENCLAW_QA_CODEX_API_KEY_HANDOFF = "OPENCLAW_QA_CODEX_API_KEY_HANDOFF";
 
 const QA_GATEWAY_CHILD_BLOCKED_ENV_VARS: readonly string[] = [
+  QA_GOOGLE_ULTRA_STATE_DIR,
+  QA_GOOGLE_ULTRA_ADMITTED_STATE_DIR,
   ...SUPERVISOR_HINT_ENV_VARS,
   "VITEST",
   "VITEST_POOL_ID",
@@ -314,6 +322,13 @@ export async function prepareQaGatewayChild(
           providers: mockAuthProviders,
         });
       }
+    }
+    if (params.fixtureAuthProfiles) {
+      await writeQaAuthProfiles({
+        agentId: undefined,
+        profiles: params.fixtureAuthProfiles,
+        stateDir,
+      });
     }
     return params.mutateConfig ? params.mutateConfig(cfg) : cfg;
   };

@@ -37,7 +37,12 @@ import {
   ProviderRow,
   UnconnectedProviderRow,
 } from "./provider-row.tsx";
-import { hasVerifiedProvider, isProviderUsable, renderMutationMessage } from "./view-status.tsx";
+import {
+  hasVerifiedProvider,
+  isProviderUsable,
+  providerSignInRejected,
+  renderMutationMessage,
+} from "./view-status.tsx";
 import type { ModelProvidersViewProps } from "./view-types.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
@@ -54,6 +59,18 @@ function AddProvider(props: ModelProvidersViewProps) {
   );
   const provider = () =>
     props.unconfiguredProviders.find((entry) => entry.id === props.addProviderId);
+  const description = () => {
+    const label = replacement.label();
+    const shared = replacement.shared();
+    const agent = props.credentialAgentLabel;
+    if (props.addStartChat || replacement.needsChoice() || shared === undefined) {
+      return label ?? t("modelProviders.credentials.label", { agent });
+    }
+    const scope = shared
+      ? t("modelProviders.apiKey.shared")
+      : t("modelProviders.apiKey.agentOnly", { agent });
+    return label ? `${label} · ${scope}` : scope;
+  };
   return (
     <Show when={props.addProviderOpen}>
       <openclaw-modal-dialog
@@ -85,10 +102,7 @@ function AddProvider(props: ModelProvidersViewProps) {
               onClick={() => props.onAddProviderToggle()}
             />
             <div class="oc-dialog__description">
-              <p>
-                {replacement.label() ??
-                  t("modelProviders.credentials.label", { agent: props.credentialAgentLabel })}
-              </p>
+              <p>{description()}</p>
             </div>
           </div>
           <div class="oc-dialog__body model-setup-wizard__body">
@@ -165,19 +179,21 @@ function renderProviderNoticeRow(text: string, detail?: string) {
 export function ModelProviders(props: ModelProvidersViewProps) {
   const connected = createMemo(() => {
     const ids = new Set<string>();
-    for (const card of props.cards.filter(isProviderUsable)) {
+    for (const card of props.cards) {
+      if (!isProviderUsable(card) || providerSignInRejected(card)) {
+        continue;
+      }
       for (const id of [card.id, ...card.credentialProviderIds]) {
         ids.add(canonicalModelAuthProviderId(id));
       }
     }
     return ids;
   });
+  const providerSetUp = () => props.cards.some(isProviderUsable);
   const first = createMemo<boolean | undefined>((previous) =>
-    props.providerDetailsReady === false || props.loading ? previous : connected().size === 0,
+    props.providerDetailsReady === false || props.loading ? previous : !providerSetUp(),
   );
   const available = (model: { available?: boolean }) => model.available !== false;
-  const providerSetUp = () =>
-    props.cards.some((card) => isProviderUsable(card) || card.profiles.length > 0);
   const savedDefaults = () => {
     const saved = props.defaultModels;
     return (

@@ -167,7 +167,9 @@ describe("explicit Gateway lock recovery", () => {
         await expect(recovery).resolves.toMatchObject({ recovered: true, removed: 3 });
         expect(lockPaths.every((pathname) => !fs.existsSync(pathname))).toBe(true);
       } else {
-        await expect(recovery).rejects.toThrow("stop it before recovering");
+        await expect(recovery).rejects.toThrow(
+          "stop it before recovering its lock. If it has already stopped, wait two minutes",
+        );
         expect(lockPaths.every((pathname) => fs.existsSync(pathname))).toBe(true);
       }
     },

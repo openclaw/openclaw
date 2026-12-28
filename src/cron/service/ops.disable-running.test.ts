@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createDueIsolatedJob,
   setupCronRegressionFixtures,
@@ -100,8 +100,9 @@ it.each([
       expect(signal?.aborted).toBe(true);
       expect(signal?.reason).toBe(reason);
       await running;
-      expect((await readJob())?.state.runningAtMs).toBeUndefined();
+      expect((await readJob())?.state.runningAtMs).toBeDefined();
       held.release.resolve({ status: "ok" });
+      await vi.waitFor(async () => expect((await readJob())?.state.runningAtMs).toBeUndefined());
       if ("enabled" in patch) {
         const previousRuns = held.runner.mock.calls.length;
         await update(state, job.id, { enabled: true });

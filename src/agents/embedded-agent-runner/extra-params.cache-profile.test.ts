@@ -111,7 +111,7 @@ function prepare(
     profilePolicy: undefined,
     extraParamsOverride: params.override,
   });
-  return { prepared, handle, model };
+  return { prepared, handle };
 }
 
 beforeEach(() => vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined));

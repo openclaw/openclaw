@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds } from "../agents/agent-scope-config.js";
 import { prepareCombinedSessionStoreForGatewayAsync } from "../config/sessions/combined-store-gateway-read.js";
 import { mergeCombinedSessionStore } from "../config/sessions/combined-store-gateway.js";
@@ -7,6 +8,7 @@ import type {
 } from "../config/sessions/combined-store.types.js";
 import type { SessionEntrySummary } from "../config/sessions/session-accessor.types.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import type { SessionMembershipSeed } from "../config/sessions/session-membership-facts.types.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabases } from "../config/sessions/session-transcript-worker-runtime.js";
 import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
@@ -273,6 +275,7 @@ export function createSessionRowEntryReadAccess(
       const { stores, rows, byStore } = params;
       const sources = new Map<string, records.SessionRowStore>();
       const replaced = new Set<string>();
+      const membershipSeeds = new Map<string, SessionMembershipSeed>();
       const read = {
         sources,
         replaced,
@@ -362,6 +365,16 @@ export function createSessionRowEntryReadAccess(
                 if (prepared) {
                   replaced.add(target.storePath);
                   entries.set(target.storePath, prepared.entries);
+                  if (prepared.membership) {
+                    membershipSeeds.set(target.storePath, {
+                      ...prepared.membership,
+                      entries: prepared.entries.map(({ sessionKey, entry }) => [
+                        sessionKey,
+                        normalizeOptionalString(entry.category) ?? null,
+                        entry.sessionId,
+                      ]),
+                    });
+                  }
                 } else if (capturedEntries) {
                   entries.set(target.storePath, capturedEntries);
                 }
@@ -405,6 +418,7 @@ export function createSessionRowEntryReadAccess(
               birthtime: source.birthtime,
               filename: source.filename,
             })),
+            membershipSeeds,
           );
         },
       };

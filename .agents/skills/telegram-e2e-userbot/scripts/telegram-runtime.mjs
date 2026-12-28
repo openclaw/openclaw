@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 // Each offline discovery probe takes about a second, up to 18 s on a loaded host, and
@@ -52,6 +53,21 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
     fs.mkdirSync(env[key], { recursive: true, mode: 0o700 });
   }
   Object.assign(env, { PYTHONDONTWRITEBYTECODE: "1", UV_PYTHON_DOWNLOADS: "never" });
+  // Playwright looks for its browsers under HOME, which is private to this run.
+  const browsers = path.join(
+    process.platform === "darwin"
+      ? path.join(hostEnv.HOME ?? os.homedir(), "Library/Caches")
+      : hostEnv.XDG_CACHE_HOME || path.join(hostEnv.HOME ?? os.homedir(), ".cache"),
+    "ms-playwright",
+  );
+  const configured = ["", "npm_config_", "npm_package_config_"].some(
+    (prefix) =>
+      hostEnv[prefix + (prefix ? "playwright_browsers_path" : "PLAYWRIGHT_BROWSERS_PATH")] !==
+      undefined,
+  );
+  if (!configured && fs.existsSync(browsers)) {
+    env.PLAYWRIGHT_BROWSERS_PATH = browsers;
+  }
   // Discovery retains the host's approved installations, but even its cache and
   // temporary writes belong to this run. No project/config or download is admitted.
   const discoveryEnv = {

@@ -31,6 +31,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import { normalizeWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
 import {
   rejectWebSocketUpgrade,
@@ -40,7 +41,10 @@ import {
 import { resolveCallTranscriptionLanguage } from "../call-brief.js";
 import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "../config.js";
 import type { CallManager } from "../manager.js";
-import { REALTIME_VOICE_END_CALL_TOOL_NAME } from "../realtime-call-control.js";
+import {
+  REALTIME_VOICE_END_CALL_TOOL_NAME,
+  realtimeConversationUnavailableReason,
+} from "../realtime-call-control.js";
 import type { CallRecord, EndReason, NormalizedEvent, ToolHandlerContext } from "../types.js";
 import type { WebhookResponsePayload } from "../webhook.types.js";
 import { createRealtimeCallPlayback } from "./realtime-call-playback.js";
@@ -205,7 +209,7 @@ type RealtimeTelephonyBinding = {
   close: (cause?: RealtimeCallEndCause) => Promise<void>;
   endCall: () => void;
   noteMediaActivity: () => void;
-  playVoicemail: (instructions: string) => Promise<void>;
+  playVoicemail?: (instructions: string) => Promise<void>;
   retire: () => void;
 };
 
@@ -522,11 +526,15 @@ export class RealtimeCallHandler {
   }
 
   speak(callId: string, instructions: string): RealtimeCallControlResult {
+    const active = this.activeBridgesByCallId.get(callId);
+    if (active && !active.bridge.triggerGreeting) {
+      return { success: false, error: "This realtime provider cannot speak a mid-call prompt." };
+    }
     return speakOnRealtimeBridge(this.activeBridgesByCallId, callId, instructions);
   }
 
   playVoicemail(callId: string, instructions: string): Promise<void> | undefined {
-    return this.activeTelephonyBindingsByCallId.get(callId)?.playVoicemail(instructions);
+    return this.activeTelephonyBindingsByCallId.get(callId)?.playVoicemail?.(instructions);
   }
 
   async drainCall(callId: string): Promise<void> {
@@ -679,6 +687,20 @@ export class RealtimeCallHandler {
       return null;
     }
 
+    const message = realtimeConversationUnavailableReason(
+      registration.capabilities,
+      Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
+      sessionPolicy.consultPolicy,
+    );
+    if (message) {
+      console.warn(`[voice-call] ${message}`);
+      if (!this.activeBridgesByCallId.has(callId)) {
+        await emitCallEnd("error");
+      }
+      ws.close(1008, truncateUtf8Prefix(message, 123));
+      return null;
+    }
+
     const { baseFields } = preparedCall;
     let initialGreeting: string | undefined;
     await this.manager.updateCallMetadata(callRecord, (metadata) => {
@@ -788,6 +810,8 @@ export class RealtimeCallHandler {
         adapter,
         harness,
         capabilities: capabilities ?? realtimeProvider.capabilities,
+        // Continuous providers greet on their own clock. Their silence must never
+        // claim the opening playback gate and mute the caller indefinitely.
         initialGreetingInstructions,
         hostOwnsOpening,
         holdOpeningMaxMs: this.holdOpeningMaxMs,
@@ -1002,7 +1026,7 @@ export class RealtimeCallHandler {
           }
         : {}),
       audioSink: audioController.audioSink,
-      onTranscript: (role, text, isFinal) => {
+      onTranscript: (role, text, isFinal, metadata) => {
         const owner = nativeConsultOwner;
         if (
           outboundGreeting.isBlocked() ||
@@ -1055,11 +1079,16 @@ export class RealtimeCallHandler {
           });
         }
         if (!isFinal) {
-          if (role === "user" && text.trim()) {
+          if (role === "user" && (text.trim() || metadata?.textMode === "snapshot")) {
             const state = userTranscriptOwner;
             const partial = (state.partial ??= { text: "" });
-            partial.text = limitPartialUserTranscript(appendTranscriptText(partial.text, text));
-            partial.raw = limitPartialUserTranscript(`${partial.raw ?? ""}${text}`);
+            const snapshot = metadata?.textMode === "snapshot";
+            partial.text = limitPartialUserTranscript(
+              snapshot ? text : appendTranscriptText(partial.text, text),
+            );
+            partial.raw = limitPartialUserTranscript(
+              snapshot ? text : `${partial.raw ?? ""}${text}`,
+            );
             partial.updatedAt = Date.now();
           }
           return;
@@ -1069,11 +1098,14 @@ export class RealtimeCallHandler {
         let consultTranscript: TranscriptSnapshot | undefined;
         if (role === "user") {
           const state = userTranscriptOwner;
-          transcript = resolveFinalTranscriptText({
-            partial: state.partial?.text,
-            rawPartial: state.partial?.raw,
-            final: text,
-          });
+          transcript =
+            metadata?.textMode === "snapshot"
+              ? text
+              : resolveFinalTranscriptText({
+                  partial: state.partial?.text,
+                  rawPartial: state.partial?.raw,
+                  final: text,
+                });
           const buffer = state.partial ?? { text: transcript };
           buffer.text = transcript;
           state.partial = undefined;
@@ -1406,7 +1438,11 @@ export class RealtimeCallHandler {
         }
       },
       noteMediaActivity: () => activity.noteMedia(),
-      playVoicemail: (speechInstructions) => hostSpeech.speak(speechInstructions),
+      // Without prompted speech, the manager retires the bridge for carrier voicemail playback.
+      playVoicemail:
+        capabilities?.supportsPromptedSpeech === false
+          ? undefined
+          : (speechInstructions) => hostSpeech.speak(speechInstructions),
       retire: () => {
         void closeBinding();
       },

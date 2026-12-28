@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { describe, expect, it, vi } from "vitest";
+import { createChangeListeners } from "../../../../src/shared/listeners.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type {
@@ -881,15 +882,20 @@ describe("AgentsPage gateway lifecycle", () => {
       name: string,
     ): ApplicationContext["agentIdentity"] => {
       const entries: Array<{ agentId: string; name: string }> = [];
+      const changes = createChangeListeners();
       return {
         get: () => entries[0] ?? null,
         entries: () => entries,
-        invalidate: () => {},
+        invalidate: () => {
+          entries.length = 0;
+          changes.publish();
+        },
         ensure: vi.fn(async () => {
           await pending;
           entries.push({ agentId: "main", name });
+          changes.publish();
         }),
-        subscribe: () => () => {},
+        subscribe: changes.subscribe,
       };
     };
     const oldIdentity = identity(oldEnsure.promise, "Old identity");
@@ -901,6 +907,7 @@ describe("AgentsPage gateway lifecycle", () => {
     const page = createAgentsPage(context);
     page.dispose();
     const nextIdentity = identity(nextEnsure.promise, "New identity");
+    const reads = vi.spyOn(nextIdentity, "entries");
     const replacement = createAgentsPage({ ...context, agentIdentity: nextIdentity });
     expect(replacement.read().agentIdentityById).toEqual({});
     oldEnsure.resolve();
@@ -913,5 +920,15 @@ describe("AgentsPage gateway lifecycle", () => {
         main: { agentId: "main", name: "New identity" },
       }),
     );
+
+    reads.mockClear();
+    replacement.read().overview.onIdentityFieldChange("name", "Draft");
+    expect(replacement.read().readData().identityDraft.name).toBe("Draft");
+    expect(replacement.read().agentIdentityById.main?.name).toBe("New identity");
+    expect(reads).not.toHaveBeenCalled();
+
+    nextIdentity.invalidate(["main"]);
+    await waitForFast(() => expect(replacement.read().agentIdentityById).toEqual({}));
+    expect(reads).toHaveBeenCalledOnce();
   });
 });

@@ -421,7 +421,10 @@ it("keeps mobile attachment Return native and starts only from its button", asyn
     expect(context.sessions.createResult).not.toHaveBeenCalled();
     expect(palette.isOpen).toBe(true);
   }
-  expect(start().querySelector("kbd")).toBeNull();
+  expect(Array.from(palette.querySelectorAll("kbd"), (hint) => hint.textContent)).toEqual([
+    "CtrlK",
+    "Tab",
+  ]);
   start().click();
   await vi.waitFor(() =>
     expectSubmit({

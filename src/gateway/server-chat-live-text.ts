@@ -39,6 +39,9 @@ export function projectChatStatusEvent(
   event: Pick<AgentEventPayload, "seq" | "data">,
   identity: { runId: string; sessionKey: string; agentId?: string; spawnedBy?: string | null },
 ): ChatStatusEvent | undefined {
+  if (event.data.phase === "retrying" && event.data.reason === "offline") {
+    return undefined;
+  }
   const payload = {
     runId: identity.runId,
     sessionKey: identity.sessionKey,
@@ -70,9 +73,13 @@ export function projectChatStatusEvent(
   return Value.Check(ChatStatusEventSchema, payload) ? payload : undefined;
 }
 
-function projectChatWireDelta(value: unknown): ChatEvent {
+function chatDeliveryDelta(value: unknown) {
   // SAFETY: the private delivery key binds this callback to the typed chat producer.
-  const { message: _message, ...payload } = value as Extract<ChatEvent, { state: "delta" }>;
+  return value as Extract<ChatEvent, { state: "delta" }>;
+}
+
+function projectChatWireDelta(value: unknown): ChatEvent {
+  const { message: _message, ...payload } = chatDeliveryDelta(value);
   return payload;
 }
 
@@ -141,23 +148,17 @@ export function projectChatTerminalMessage(params: {
   idempotencyKey?: string;
 }) {
   const { text, displayText, timestamp, canvasBlocks, runId, idempotencyKey } = params;
-  return appendChatCanvasBlocksToMessage(
-    {
-      role: "assistant",
-      content: text ? [{ type: "text", text }] : [],
-      timestamp,
-      ...(displayText === undefined
-        ? {}
-        : {
-            [ASSISTANT_DISPLAY_CONTENT_FIELD]: appendChatCanvasBlocks(
-              displayText ? [{ type: "text", text: displayText }] : [],
-              canvasBlocks,
-            ),
-          }),
-      ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
-    },
-    canvasBlocks,
-  );
+  const content = (value: string) =>
+    appendChatCanvasBlocks(value ? [{ type: "text" as const, text: value }] : [], canvasBlocks);
+  return {
+    role: "assistant" as const,
+    content: content(text),
+    timestamp,
+    ...(displayText === undefined
+      ? {}
+      : { [ASSISTANT_DISPLAY_CONTENT_FIELD]: content(displayText) }),
+    ...(idempotencyKey ? { __openclaw: { runId, idempotencyKey } } : {}),
+  };
 }
 
 export function assistantWireProjection(
@@ -348,11 +349,16 @@ export function mergeAgentTextPayload(previous: unknown, next: unknown): AgentEv
 }
 
 export function mergeChatTextPayload(previous: unknown, next: unknown): ChatEvent {
-  type Delta = Extract<ChatEvent, { state: "delta" }>;
-  // SAFETY: only append deltas use this callback; replacements and terminal events flush it.
-  const payload = next as Delta;
-  // SAFETY: both values share the same chat-delta delivery key and buffering generation.
-  return { ...payload, deltaText: `${(previous as Delta).deltaText}${payload.deltaText}` };
+  const payload = chatDeliveryDelta(next);
+  if (payload.replace) {
+    return payload;
+  }
+  const prior = chatDeliveryDelta(previous);
+  return {
+    ...payload,
+    ...(prior.replace ? { replace: true } : {}),
+    deltaText: `${prior.deltaText}${payload.deltaText}`,
+  };
 }
 
 export function cancelPendingLiveTextFlush(

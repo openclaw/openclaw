@@ -44,12 +44,17 @@ function formatSourceLabel(source: string, workspaceDir: string): string {
 export async function runMemoryIndex(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal?: AbortSignal,
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   setVerbose(Boolean(opts.verbose));
   await withMemoryCommand({
     commandName: "memory index",
     options: { agent: opts.agent },
     allAgents: true,
+    signal,
     purpose: "cli",
     inspectSources: true,
     ...hostOptions,
@@ -90,12 +95,15 @@ export async function runMemoryIndex(
           defaultRuntime.log("Memory backend does not support manual reindex.");
           return;
         }
-        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
+        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true, signal });
+        signal?.throwIfAborted();
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
+        signal?.throwIfAborted();
         if (postIndexStatus.lastSyncError) {
           throw new Error(postIndexStatus.lastSyncError);
         }
         const scan = await scanMemoryManagerSources(postIndexStatus);
+        signal?.throwIfAborted();
         const outcome = formatMemoryIndexOutcome(postIndexStatus, scan, agentId);
         let semanticVectorAvailable = postIndexStatus.vector?.semanticAvailable;
         const vectorStoreAvailable =
@@ -108,7 +116,9 @@ export async function runMemoryIndex(
           typeof manager.probeVectorAvailability === "function"
         ) {
           semanticVectorAvailable = await manager.probeVectorAvailability();
+          signal?.throwIfAborted();
           postIndexStatus = await readMemorySearchManagerStatus(manager);
+          signal?.throwIfAborted();
           semanticVectorAvailable =
             postIndexStatus.vector?.semanticAvailable ?? semanticVectorAvailable;
         }
@@ -126,6 +136,9 @@ export async function runMemoryIndex(
           );
         }
       } catch (err) {
+        if (signal?.aborted) {
+          return;
+        }
         const message = formatErrorMessage(err);
         defaultRuntime.error(terminalText`Memory index failed (${agentId}): ${message}`);
         process.exitCode = 1;

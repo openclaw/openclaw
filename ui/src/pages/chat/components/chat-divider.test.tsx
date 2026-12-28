@@ -67,6 +67,37 @@ it.each([false, true])(
   },
 );
 
+it.each(["demo", "openai/demo"])(
+  "names the providers when a handoff routes the same model through %s",
+  (id) => {
+    const view = mountSolid(() => (
+      <ChatNotice
+        item={{
+          kind: "notice",
+          key: "route",
+          timestamp: 1,
+          text: "",
+          label: `Context handoff openai/demo → clawrouter/${id}`,
+          modelChange: { from: "openai/demo", to: `clawrouter/${id}` },
+          handoffDetail: "Context handoff done",
+        }}
+        modelCatalog={[
+          { provider: "openai", id: "demo", name: "Demo" },
+          { provider: "clawrouter", id, name: "Demo" },
+        ]}
+      />
+    ));
+    const rule = view.container.querySelector("[role=separator]")!;
+    expect([...rule.querySelectorAll("bdi")].map((node) => node.textContent)).toEqual([
+      "OpenAI",
+      "ClawRouter",
+    ]);
+    expect(rule.getAttribute("aria-label")).toBe(
+      "Context handoff OpenAI → ClawRouter, Context handoff done",
+    );
+  },
+);
+
 it("shows a handoff's prompt sizes on the line with one plain accessible label", () => {
   const view = mountSolid(() => (
     <ChatNotice

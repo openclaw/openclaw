@@ -192,7 +192,6 @@ describe("personal USER.md self-service", () => {
   function toolTurn(scopes = ["operator.read"]) {
     client.connect.scopes = scopes;
     const sessionKey = "agent:main:dashboard:someone-elses-project";
-    let active = true;
     const principal = client.internal?.openclawIdPrincipal;
     const authority = createTestOperatorAuthority({
       profileId: "alice-alias",
@@ -225,18 +224,11 @@ describe("personal USER.md self-service", () => {
       sessionKey,
       operationalRunInstance: { instanceId: sessionKey, runId: "personal-test-run" },
       operatorAuthority: authority,
-      receiptAuthority: () => {
-        if (!active) {
-          throw new Error("agent tool caller authority is no longer active");
-        }
-      },
+      receiptAuthority: () => {},
       gatewayContextResolver: () => context,
     };
     return {
       identity,
-      revoke: () => {
-        active = false;
-      },
     };
   }
 

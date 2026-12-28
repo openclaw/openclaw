@@ -2,9 +2,25 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { context, diag, propagation, trace } from "@opentelemetry/api";
+import {
+  context,
+  createTraceState,
+  diag,
+  propagation,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from "@opentelemetry/api";
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-proto";
 import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
-import { TracerProvider, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
+import { hostDetector } from "@opentelemetry/resources";
+import {
+  SamplingDecision,
+  TraceIdRatioBasedSampler,
+  TracerProvider,
+  SimpleSpanProcessor,
+} from "@opentelemetry/sdk-trace";
+import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import {
   createChildDiagnosticTraceContext,
   createDiagnosticTraceContext,
@@ -12,9 +28,24 @@ import {
   parseDiagnosticTraceparent,
   waitForDiagnosticEventsDrained,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { runWithDiagnosticTraceContext } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createSubsystemLogger,
+  resetLogger,
+  setLoggerOverride,
+} from "openclaw/plugin-sdk/runtime-env";
 import { expect, onTestFinished, test, vi } from "vitest";
+import {
+  runOtelObserverCompletion,
+  sendOtelCronAnnouncement,
+} from "../../../test/e2e/qa-lab/runtime/otel-background.test-support.js";
+import {
+  callStdioTraceProbe,
+  openMcpTraceProbe,
+} from "../../../test/e2e/qa-lab/runtime/otel-mcp.test-support.js";
 import { runModelCallAndCaptureTraceparent } from "../../../test/e2e/qa-lab/runtime/otel-model-call.test-support.js";
 import { startLocalOtlpReceiver } from "../../../test/e2e/qa-lab/runtime/otel-test-support.js";
+import { createControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsOtelService } from "./service.js";
 import {
   captureOtelDiagnostics,
@@ -31,9 +62,13 @@ import {
   registeredOtelLogs,
   startOtelService,
   startOtlpReceiver,
+  SPAN_ID,
+  TRACE_ID,
 } from "./service.test-helpers.js";
 
-const sdk = installRealOtelSdkTestHarness();
+const sdk = installRealOtelSdkTestHarness({
+  env: ["OTEL_RESOURCE_ATTRIBUTES", "OTEL_NODE_RESOURCE_DETECTORS", "OTEL_SERVICE_NAME"],
+});
 const collector = "https://collector.example.com/otlp";
 
 const emit = (event: Parameters<typeof emitTrustedDiagnosticEventWithPrivateData>[0]) =>
@@ -43,6 +78,119 @@ function releasePreloadedOtelGlobals() {
   clearOtelGlobals();
   process.env[PRELOAD_ENV] = "0";
 }
+
+function relayClick(relay: ReturnType<typeof createControlUiTelemetryRelay>) {
+  const span = {
+    name: "ui.click",
+    traceId: TRACE_ID,
+    spanId: SPAN_ID,
+    startTimeUnixNano: "1000000",
+    endTimeUnixNano: "2000000",
+  };
+  relay.relay({ traces: { resourceSpans: [{ scopeSpans: [{ spans: [span] }] }] } });
+}
+
+test("flushes Control UI spans while the excluded machine ID is pending", async () => {
+  releasePreloadedOtelGlobals();
+  const machineId = Promise.withResolvers<string>();
+  const host = vi.spyOn(hostDetector, "detect").mockReturnValue({
+    attributes: { "host.id": machineId.promise, "host.name": "gateway.example.test" },
+  });
+  onTestFinished(() => host.mockRestore());
+  const receiver = await startOtlpReceiver();
+  onTestFinished(() => receiver.close());
+  const relay = createControlUiTelemetryRelay();
+  const service = createDiagnosticsOtelService(relay);
+  const ctx = createOtelContext(receiver.endpoint, { traces: true });
+  ctx.config.diagnostics!.otel!.controlUi = true;
+  try {
+    await service.start(ctx);
+    relayClick(relay);
+    await service.stop?.(ctx);
+    expect(host).toHaveBeenCalledOnce();
+    expect(receiver.requests.map((request) => request.url)).toEqual(["/v1/traces"]);
+    expect(ctx.logger.warn).not.toHaveBeenCalled();
+  } finally {
+    machineId.resolve("synthetic-machine");
+  }
+});
+
+test.each(["runtime", "operator", "detectors"] as const)(
+  "shares Gateway identity with Control UI spans (%s)",
+  async (source) => {
+    releasePreloadedOtelGlobals();
+    process.env.OTEL_RESOURCE_ATTRIBUTES = "deployment.environment.name=test";
+    if (source === "operator") {
+      process.env.OTEL_NODE_RESOURCE_DETECTORS = "serviceinstance,process,env";
+      process.env.OTEL_RESOURCE_ATTRIBUTES += ",service.instance.id=blue,service.version=custom";
+    } else if (source === "detectors") {
+      process.env.OTEL_NODE_RESOURCE_DETECTORS = "env,host,process,serviceinstance";
+      process.env.OTEL_RESOURCE_ATTRIBUTES += ",host.id=fallback,service.instance.id=shared";
+      const host = vi.spyOn(hostDetector, "detect").mockReturnValue({
+        attributes: { "host.id": Promise.resolve(undefined) },
+      });
+      onTestFinished(() => host.mockRestore());
+    }
+    const receiver = await startOtlpReceiver();
+    onTestFinished(() => receiver.close());
+    const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
+    onTestFinished(() => exported.mockRestore());
+    const metrics = vi.spyOn(OTLPMetricExporter.prototype, "export");
+    onTestFinished(() => metrics.mockRestore());
+    const relay = createControlUiTelemetryRelay();
+    const service = createDiagnosticsOtelService(relay, "1.2.3");
+    const ctx = createOtelContext(receiver.endpoint, { traces: true, metrics: true });
+    ctx.internalDiagnostics!.getRuntimeIdentity = () => ({ processInstanceId: "process-1" });
+    ctx.config.diagnostics!.otel!.controlUi = true;
+    ctx.config.diagnostics!.otel!.serviceName = "gateway";
+    await service.start(ctx);
+    try {
+      await emitRealSdkSignals();
+      relayClick(relay);
+    } finally {
+      await service.stop?.(ctx);
+    }
+    const spans = exported.mock.calls.flatMap(([batch]) => batch);
+    const browser = spans.find((span) => span.name === "ui.click")?.resource.attributes;
+    const gateway = spans.find((span) => span.name === "openclaw.run")?.resource.attributes;
+    for (const key of [
+      "host.id",
+      "process.command_args",
+      "process.command",
+      "process.executable.path",
+      "process.owner",
+    ]) {
+      expect.soft(Object.hasOwn(browser ?? {}, key), key).toBe(false);
+    }
+    const metricResource = metrics.mock.calls[0]?.[0].resource.attributes;
+    expect(metricResource?.["service.name"]).toBe("gateway");
+    const metricId = metricResource?.["service.instance.id"];
+    if (source === "detectors") {
+      expect(metricId).toEqual(expect.any(String));
+      expect(metricId).not.toBe("shared");
+      expect(gateway?.["host.id"]).toBe("fallback");
+    } else if (source === "operator") {
+      expect(metricId).toBe("blue");
+    } else {
+      expect.soft(metricId).toBeUndefined();
+      expect.soft(metricResource?.["service.version"]).toBeUndefined();
+      expect(browser?.["host.name"]).toEqual(expect.any(String));
+      expect(browser?.["host.name"]).toBe(gateway?.["host.name"]);
+    }
+    for (const [name, serviceName] of [
+      ["openclaw.run", "gateway"],
+      ["ui.click", "gateway-control-ui"],
+    ]) {
+      expect(spans.find((span) => span.name === name)?.resource.attributes).toMatchObject({
+        "service.name": serviceName,
+        "service.instance.id": source === "runtime" ? "process-1" : metricId,
+        "service.version": source === "operator" ? "custom" : "1.2.3",
+        "deployment.environment.name": "test",
+        "process.pid": process.pid,
+      });
+    }
+  },
+);
 
 async function collectSignals(
   configure: (ctx: ReturnType<typeof createOtelContext>, endpoint: string) => void,
@@ -63,6 +211,75 @@ async function collectSignals(
 
 const completed = { outcome: "completed", durationMs: 80 } as const;
 const runBase = { runId: "run-otlp", provider: "openai", model: "gpt-5.6-luna" };
+
+test.each([false, true])(
+  "gates log identities at both exporters on captureContent=%s",
+  async (captureContent) => {
+    const senderId = "+15550001111";
+    const childSessionKey = `agent:main:whatsapp:direct:${senderId}`;
+    const receiver = startLocalOtlpReceiver([senderId, childSessionKey]);
+    const port = await receiver.listen();
+    onTestFinished(() => receiver.close());
+    const stateDir = mkdtempSync(path.join(tmpdir(), "otel-log-privacy-"));
+    resetLogger();
+    setLoggerOverride({
+      level: "warn",
+      consoleLevel: "silent",
+      file: path.join(stateDir, "test.log"),
+    });
+    onTestFinished(() => {
+      resetLogger();
+      rmSync(stateDir, { recursive: true, force: true });
+    });
+    releasePreloadedOtelGlobals();
+    const { service, ctx } = await startOtelService({
+      endpoint: `http://127.0.0.1:${port}`,
+      logs: true,
+      logsExporter: "both",
+      ...(captureContent ? { captureContent } : {}),
+    });
+    const stdout: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout.push(String(chunk));
+      return true;
+    });
+    onTestFinished(() => spy.mockRestore());
+    const issueChallenge = createChannelPairingChallengeIssuer({
+      channel: "whatsapp",
+      accountId: "default",
+      upsertPairingRequest: async () => ({ code: "", created: false, refused: "queue-full" }),
+    });
+    await issueChallenge({
+      senderId,
+      senderIdLine: `Your phone number: ${senderId}`,
+      sendPairingReply: async () => {},
+    });
+    createSubsystemLogger("agents/subagent-registry").warn(
+      "failed to persist killed subagent session timing",
+      { childSessionKey, child_session_key: childSessionKey, sender_id: senderId },
+    );
+    await waitForDiagnosticEventsDrained();
+    await service.stop?.(ctx);
+    spy.mockRestore();
+    expect(receiver.capturedRequests).toEqual([
+      expect.objectContaining({ signal: "logs", status: 200, logCount: 2 }),
+    ]);
+    expect(receiver.capturedLogRecords.map((record) => record.body)).toEqual(
+      captureContent
+        ? [
+            "DM pairing request refused: queue-full",
+            "failed to persist killed subagent session timing",
+          ]
+        : ["log", "log"],
+    );
+    for (const exported of [receiver.capturedBodyText.logs?.join("\n"), stdout.join("")]) {
+      expect(exported).toContain("WARN");
+      expect(exported).toContain("queue-full");
+      expect(exported?.includes(childSessionKey)).toBe(captureContent);
+      expect(exported?.includes(senderId)).toBe(captureContent);
+    }
+  },
+);
 
 test("bounds tool metric series across collections while preserving span parameter lengths", async () => {
   const { reader } = installTestMeter();
@@ -177,6 +394,192 @@ test("does not auto-enable rejected traces when metrics start the real SDK", asy
     "diagnostics-otel: unsupported traces protocol grpc; OTLP export disabled",
   );
 }, 30_000);
+
+test("distinguishes two MCP servers with colliding names in one catalog", async () => {
+  releasePreloadedOtelGlobals();
+  const probe = await openMcpTraceProbe("streamable-http", {
+    serverName: "docs:search",
+    siblingName: "docs-search",
+  });
+  const receiver = await startOtlpReceiver();
+  onTestFinished(() => receiver.close());
+  const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
+  onTestFinished(() => exported.mockRestore());
+  const { service, ctx } = await startOtelService({ endpoint: receiver.endpoint, traces: true });
+  const tool = {
+    toolName: "probe__ping",
+    toolSource: "mcp" as const,
+    trace: createDiagnosticTraceContext(),
+  };
+  try {
+    emit({ type: "tool.execution.started", ...tool });
+    await runWithDiagnosticTraceContext(tool.trace, async () => {
+      await probe.call();
+      await probe.call("docs-search");
+    });
+    emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    await service.stop?.(ctx);
+  }
+  const calls = exported.mock.calls
+    .flatMap(([batch]) => batch)
+    .filter((span) => span.name === "tools/call");
+  expect(calls.map((span) => span.attributes["openclaw.mcp.server"])).toEqual([
+    "docs-search",
+    "docs-search-2",
+  ]);
+});
+
+async function startSampledMcpExport() {
+  const receiver = await startOtlpReceiver();
+  onTestFinished(() => receiver.close());
+  const exported = vi.spyOn(OTLPTraceExporter.prototype, "export");
+  onTestFinished(() => exported.mockRestore());
+  const { service, ctx } = await startOtelService({
+    endpoint: receiver.endpoint,
+    traces: true,
+    configure: (fixture) => {
+      fixture.config.diagnostics!.otel!.sampleRate = 1;
+    },
+  });
+  const sampler = vi.spyOn(TraceIdRatioBasedSampler.prototype, "shouldSample").mockReturnValueOnce({
+    decision: SamplingDecision.RECORD_AND_SAMPLED,
+    traceState: createTraceState("vendor=value"),
+  });
+  onTestFinished(() => sampler.mockRestore());
+  const tool = {
+    toolName: "probe__ping",
+    toolSource: "mcp" as const,
+    trace: createDiagnosticTraceContext(),
+  };
+  return { service, ctx, exported, tool };
+}
+
+test("sends the exported subscription parent only on the opted-in stdio listen request", async ({
+  signal,
+}) => {
+  releasePreloadedOtelGlobals();
+  const { service, ctx, exported, tool } = await startSampledMcpExport();
+  let receipt: Awaited<ReturnType<typeof callStdioTraceProbe>>;
+  try {
+    emit({ type: "tool.execution.started", ...tool });
+    receipt = await runWithDiagnosticTraceContext(tool.trace, () => callStdioTraceProbe(signal));
+    emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    await service.stop?.(ctx);
+  }
+  const spans = exported.mock.calls.flatMap(([batch]) => batch);
+  const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
+  expect(parent.traceState?.serialize()).toBe("vendor=value");
+  for (const [method, key] of [
+    ["tools/call", "call"],
+    ["subscriptions/listen", "subscription"],
+  ] as const) {
+    const request = spans.find((span) => span.name === method)!;
+    expect(request.parentSpanContext?.spanId).toBe(parent.spanId);
+    expect(request.attributes["openclaw.outcome"]).toBe("success");
+    expect(receipt.traced).toMatchObject({
+      [key]: {
+        traceparent: `00-${parent.traceId}-${request.spanContext().spanId}-01`,
+        tracestate: "vendor=value",
+      },
+    });
+    expect(receipt.traced).not.toHaveProperty([key, "baggage"]);
+  }
+  expect(receipt.untraced).toHaveProperty("call");
+  expect.soft(receipt.untraced).not.toHaveProperty("call.traceparent");
+  expect.soft(receipt.untraced).not.toHaveProperty("call.tracestate");
+  expect(spans.filter((span) => span.name === "tools/call")).toHaveLength(1);
+});
+
+test.each(["streamable-http", "sse"] as const)(
+  "parents the %s server's trace to the exported MCP request, not the tool",
+  async (transport) => {
+    releasePreloadedOtelGlobals();
+    const cold = transport === "streamable-http";
+    const serverName = cold ? "docs:search" : "Ticket Search";
+    const probe = await openMcpTraceProbe(transport, { fullContext: true, cold, serverName });
+    const { service, ctx, exported, tool } = await startSampledMcpExport();
+    try {
+      const upstream = trace.setSpanContext(context.active(), {
+        traceId: TRACE_ID,
+        spanId: SPAN_ID,
+        traceFlags: 1,
+        traceState: createTraceState("ambient=unrelated"),
+      });
+      context.with(upstream, () => emit({ type: "tool.execution.started", ...tool }));
+      await runWithDiagnosticTraceContext(tool.trace, probe.call);
+      await expect(runWithDiagnosticTraceContext(tool.trace, probe.fail)).resolves.toMatchObject({
+        isError: true,
+      });
+      emit({ type: "tool.execution.completed", ...tool, durationMs: 10 });
+      await waitForDiagnosticEventsDrained();
+      await runWithDiagnosticTraceContext(tool.trace, probe.list);
+    } finally {
+      await service.stop?.(ctx);
+    }
+    const spans = exported.mock.calls.flatMap(([batch]) => batch);
+    const parent = spans.find((span) => span.name === "openclaw.tool.execution")!.spanContext();
+    expect(parent.traceId).not.toBe(TRACE_ID);
+    expect(parent.traceState?.serialize()).toBe("vendor=value");
+    const clients = spans.filter((span) => span.kind === SpanKind.CLIENT);
+    const requests = cold
+      ? [
+          "server/discover",
+          "subscriptions/listen",
+          "tools/list",
+          "tools/call",
+          "tools/call",
+          "tools/list",
+        ]
+      : ["tools/call", "tools/call", "tools/list"];
+    expect(clients.map((span) => span.name)).toEqual(requests);
+    expect(clients.every((span) => span.parentSpanContext?.spanId === parent.spanId)).toBe(true);
+    const [client, failed, late] = clients.slice(-3);
+    if (!client || !failed || !late) {
+      throw new Error("Expected all three MCP requests");
+    }
+    expect(late.name).toBe("tools/list");
+    expect(late.parentSpanContext?.spanId).toBe(parent.spanId);
+    expect(failed.attributes).toMatchObject({
+      "gen_ai.tool.name": "fail",
+      "openclaw.outcome": "error",
+      "error.type": "_OTHER",
+    });
+    expect(failed.status.code).toBe(SpanStatusCode.ERROR);
+    expect(failed.parentSpanContext?.spanId).toBe(parent.spanId);
+    expect(client.name).toBe("tools/call");
+    expect(JSON.stringify(clients.map((s) => [s.attributes, s.status]))).not.toContain(
+      "private response",
+    );
+    expect(client.parentSpanContext).toMatchObject({
+      traceId: parent.traceId,
+      spanId: parent.spanId,
+    });
+    expect(client.attributes).toMatchObject({
+      "mcp.method.name": "tools/call",
+      "gen_ai.operation.name": "execute_tool",
+      "gen_ai.tool.name": "ping",
+      "openclaw.mcp.server": cold ? "docs-search" : "Ticket-Search",
+      "openclaw.mcp.transport": transport,
+      "openclaw.outcome": "success",
+    });
+    expect(client.spanContext().spanId).not.toBe(failed.spanContext().spanId);
+    const parents = clients.map((span) => `00-${parent.traceId}-${span.spanContext().spanId}-01`);
+    const states = requests.map(() => "vendor=value");
+    if (cold) {
+      expect(clients[1]?.attributes).toMatchObject({
+        "mcp.method.name": "subscriptions/listen",
+        "openclaw.outcome": "success",
+      });
+      expect(probe.methods).toEqual(requests);
+    }
+    expect(probe.seen).toEqual(parents);
+    expect(probe.states).toEqual(states);
+  },
+);
 
 test.each(["completed", "error"] as const)(
   "propagates a rooted OTLP trace with late children after %s",
@@ -315,6 +718,65 @@ test.each(["completed", "error"] as const)(
   30_000,
 );
 
+test("exports independent observer roots and a cron announcement under its ended harness", async () => {
+  const receiver = startLocalOtlpReceiver();
+  const port = await receiver.listen();
+  onTestFinished(() => receiver.close());
+  releasePreloadedOtelGlobals();
+  const { service, ctx } = await startOtelService({
+    endpoint: `http://127.0.0.1:${port}`,
+    traces: true,
+  });
+  for (const purpose of ["session-observer", "session-activity-summary"] as const) {
+    await runOtelObserverCompletion(purpose);
+  }
+  expect(await sendOtelCronAnnouncement()).toMatchObject([{ messageId: "msg-test" }]);
+  await service.stop?.(ctx);
+
+  const spans = receiver.capturedSpans;
+  const roots = spans.filter((span) => !span.parentSpanId);
+  expect
+    .soft(roots.map((span) => span.name).toSorted())
+    .toEqual([
+      "openclaw.message.processed",
+      "openclaw.session_observer.run",
+      "openclaw.session_observer.run",
+    ]);
+  expect(new Set(roots.map((span) => span.traceId)).size).toBe(3);
+  for (const root of roots.filter((span) => span.name === "openclaw.session_observer.run")) {
+    const calls = spans.filter((span) => span.parentSpanId === root.spanId);
+    expect(calls).toHaveLength(2);
+    expect(new Set(calls.map((span) => span.attributes["openclaw.model"]))).toEqual(
+      new Set(["primary", "backup"]),
+    );
+    for (const call of calls) {
+      expect(call).toMatchObject({
+        name: "openclaw.model.usage",
+        traceId: root.traceId,
+        attributes: { "openclaw.purpose": root.attributes["openclaw.purpose"] },
+      });
+    }
+  }
+  const find = (name: string) => spans.find((span) => span.name === name);
+  const processed = find("openclaw.message.processed");
+  const ran = find("openclaw.harness.run");
+  for (const span of [processed, ran]) {
+    expect.soft(span?.attributes).toMatchObject({
+      "openclaw.cron.job_id": "test-job",
+      "openclaw.cron.job_name": "Daily report",
+    });
+  }
+  expect(ran).toMatchObject({ traceId: processed?.traceId, parentSpanId: processed?.spanId });
+  const deliveries = spans.filter((span) => span.name === "openclaw.message.delivery");
+  expect(deliveries).toHaveLength(2);
+  expect(deliveries).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ traceId: ran?.traceId, parentSpanId: ran?.spanId }),
+      expect.objectContaining({ traceId: processed?.traceId, parentSpanId: processed?.spanId }),
+    ]),
+  );
+});
+
 test("exports cache-write TTL facts without duplicate generic usage", async () => {
   await startOtelService({ traces: true });
   for (const usage of [
@@ -370,6 +832,10 @@ test("leaves message and exec spans parentless when no ancestor was exported", a
 
   const spans = sdk.exporter.getFinishedSpans();
   expect(spans.map((span) => span.name)).toEqual(["openclaw.message.processed", "openclaw.exec"]);
+  expect(spans.map((span) => span.attributes["openclaw.parent_missing"])).toEqual([
+    undefined,
+    true,
+  ]);
   for (const span of spans) {
     expect(span.parentSpanContext).toBeUndefined();
     expect(span.spanContext().traceId).not.toBe(requestScope.traceId);

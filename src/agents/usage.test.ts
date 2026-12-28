@@ -117,6 +117,19 @@ it.each([
 it.each([
   [undefined, { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }],
   [
+    { input: 10, cacheRead: 0 },
+    { prompt_tokens: 10, completion_tokens: 0, total_tokens: 10 },
+  ],
+  [
+    { input: 10, cacheRead: 0, cacheTelemetry: { state: "available" } },
+    {
+      prompt_tokens: 10,
+      completion_tokens: 0,
+      total_tokens: 10,
+      prompt_tokens_details: { cached_tokens: 0 },
+    },
+  ],
+  [
     { input: 5, output: 1, cacheRead: 30, cacheWrite: 0, total: 36 },
     {
       prompt_tokens: 35,

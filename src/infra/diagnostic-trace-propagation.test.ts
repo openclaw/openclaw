@@ -1,12 +1,83 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { runWithDiagnosticTraceContext } from "./diagnostic-trace-context.js";
 import {
+  captureMcpTrace,
   formatPropagatedDiagnosticTraceparent,
   hasDiagnosticTracePropagationConsumer,
   registerDiagnosticTracePropagationBridge,
   resetDiagnosticTracePropagationForTest,
+  runWithMcpSubscriptionTrace,
 } from "./diagnostic-trace-propagation.js";
 
 afterEach(resetDiagnosticTracePropagationForTest);
+
+it.each(["acknowledged", "failed"])(
+  "clears the subscription parent after setup is %s",
+  async (outcome) => {
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: (active) => ({ ...active, traceFlags: "01", exportEligible: true }),
+    });
+    const after = Promise.withResolvers<void>();
+    const listen = () => captureMcpTrace(true, "subscriptions/listen");
+    let late: Promise<ReturnType<typeof listen>> | undefined;
+    const opening = runWithMcpSubscriptionTrace(trace, async () => {
+      late = after.promise.then(listen);
+      expect(listen()?.traceparent).toBe("00-11111111111111111111111111111111-2222222222222222-01");
+      expect(captureMcpTrace(true, "tools/call")).toBeUndefined();
+      expect(captureMcpTrace(false, "subscriptions/listen")).toBeUndefined();
+      if (outcome === "failed") {
+        throw new Error("setup failed");
+      }
+    });
+    if (outcome === "failed") {
+      await expect(opening).rejects.toThrow("setup failed");
+    } else {
+      await opening;
+    }
+    after.resolve();
+    await expect(late).resolves.toBeUndefined();
+  },
+);
+
+it("requires an active exporter before formatting a sampled trace parent", () => {
+  const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: "01" };
+  expect(
+    formatPropagatedDiagnosticTraceparent(trace, { requireSampledExport: true }),
+  ).toBeUndefined();
+});
+
+it.each(["00", "01", "02", "03", "invalid"])(
+  "honors the exported sampling bit (%s)",
+  (traceFlags) => {
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => ({ ...trace, traceFlags, exportEligible: true }),
+    });
+    expect(formatPropagatedDiagnosticTraceparent(trace, { requireSampledExport: true })).toBe(
+      traceFlags === "01" || traceFlags === "03"
+        ? "00-11111111111111111111111111111111-2222222222222222-" + traceFlags
+        : undefined,
+    );
+  },
+);
+
+it.each([false, undefined])(
+  "requires positive export eligibility for sampled propagation (eligible=%s)",
+  (exportEligible) => {
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16), traceFlags: "01" };
+    registerDiagnosticTracePropagationBridge({
+      resolveTraceContext: () => ({ ...trace, exportEligible }),
+    });
+    expect(
+      formatPropagatedDiagnosticTraceparent(trace, { requireSampledExport: true }),
+    ).toBeUndefined();
+    expect(runWithDiagnosticTraceContext(trace, () => captureMcpTrace(true))).toBeUndefined();
+    expect(formatPropagatedDiagnosticTraceparent(trace)).toBe(
+      "00-11111111111111111111111111111111-2222222222222222-01",
+    );
+  },
+);
 
 it("shares exporter ordering and cleanup across module instances", async () => {
   const trace = {

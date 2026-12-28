@@ -1,3 +1,4 @@
+import { getHealthCheck } from "openclaw/plugin-sdk/health";
 import {
   validateJsonSchemaValue,
   type JsonSchemaObject,
@@ -14,15 +15,13 @@ import type {
 import { createTestPluginApi, type TestPluginApiInput } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const artifactMocks = vi.hoisted(() => ({ verify: vi.fn(), registerDoctor: vi.fn() }));
+const artifactMocks = vi.hoisted(() => ({ verify: vi.fn() }));
 
-vi.mock("./api.js", () => ({
-  registerCuaDriverDoctorChecks: artifactMocks.registerDoctor,
-}));
 vi.mock("./src/driver-artifacts.js", () => ({
   verifyInstalledCuaDriverArtifacts: artifactMocks.verify,
 }));
 
+import { CUA_DRIVER_ARTIFACT_CHECK_ID } from "./api.js";
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -64,7 +63,6 @@ function expectOrdinaryRisk(params: unknown, family: string) {
 
 beforeEach(() => {
   artifactMocks.verify.mockReset().mockReturnValue({ ok: true, applicable: false });
-  artifactMocks.registerDoctor.mockReset();
 });
 
 afterEach(() => {
@@ -92,7 +90,7 @@ it.each([
   expect(policies).toMatchObject([{ commands: ["computer.act"], dangerous: true }]);
   expect(commands.map((command) => command.command)).toEqual(commandNames);
   expect(artifactMocks.verify).toHaveBeenCalledTimes(nativeCalls);
-  expect(artifactMocks.registerDoctor).toHaveBeenCalledTimes(nativeCalls);
+  expect(getHealthCheck(CUA_DRIVER_ARTIFACT_CHECK_ID)).toBeUndefined();
 });
 
 it("accepts the retired driver path as a no-op while keeping both schemas strict", () => {
