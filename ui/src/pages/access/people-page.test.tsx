@@ -87,6 +87,25 @@ describe("Access page", () => {
     flush();
     button(container, "Create invite link")!.click();
     await vi.waitFor(() => expect(container.textContent).toContain("Send this link privately."));
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Unavailable"))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const copy = container.querySelector<HTMLButtonElement>(".ocid-access__link-copy button")!;
+      copy.click();
+      await vi.waitFor(() =>
+        expect(container.textContent).toContain("Couldn’t copy. Select the text and copy it."),
+      );
+      expect(copy.textContent).not.toContain("Copied");
+      copy.click();
+      await vi.waitFor(() => expect(copy.textContent).toBe("Copied"));
+      expect(container.textContent).not.toContain("Couldn’t copy");
+      expect(writeText).toHaveBeenLastCalledWith("https://example.test/#synthetic-invite");
+    } finally {
+      vi.unstubAllGlobals();
+    }
     expect(container.textContent).toContain(
       "Anyone with it can request access, but only you can approve them.",
     );
