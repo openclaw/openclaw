@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { exportUiBundle } from "./export-ui-bundle.mts";
 import { assertPodmanProofStorage } from "./telegram-proof-storage.mts";
 
 const [candidate, outputArg, image = "localhost/mantis-request-proof"] = process.argv.slice(2);
@@ -97,11 +98,7 @@ try {
   const archive = path.join(scratch, "bundle.tar");
   writeFileSync(archive, container(["cp", `${name}:/candidate/dist/control-ui/.`, "-"]));
   const bundle = path.join(scratch, "bundle");
-  execFileSync(
-    "python3",
-    ["-I", "-S", "scripts/mantis/read-request-archive.py", "bundle", archive, bundle],
-    { timeout: 60_000 },
-  );
+  exportUiBundle(archive, bundle);
   chmodSync(scratch, 0o755);
   chmodSync(bundle, 0o755);
   container(
