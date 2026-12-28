@@ -4,6 +4,7 @@ import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outco
 import {
   isAgentRunResetAbortReason,
   isUserInitiatedAgentRunAbortReason,
+  readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
 } from "../agents/run-termination.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
@@ -12,6 +13,8 @@ import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import {
   isOperatorAuthorityUnavailable,
   readOperatorAuthorityFailure,
+  SessionAccessRefusedError,
+  WorkTurnedOffError,
 } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
@@ -34,6 +37,11 @@ export async function completeUserTurnProcessing(
   }
   return undefined;
 }
+const isAccessRefusal = (failure: unknown) =>
+  failure instanceof OperatorRefusalError ||
+  failure instanceof SessionAccessRefusedError ||
+  Boolean(readOperatorAuthorityFailure(failure));
+
 export function resolvePendingInputEndCause(
   signal?: AbortSignal,
   failure?: unknown,
@@ -48,12 +56,11 @@ export function resolvePendingInputEndCause(
   if (defaultEndCause === "delete" || defaultEndCause === "user-stop") {
     return defaultEndCause;
   }
-  if (
-    reason === "auth-revoked" ||
-    failure instanceof OperatorRefusalError ||
-    readOperatorAuthorityFailure(failure)
-  ) {
+  if (reason === "auth-revoked" || isAccessRefusal(failure)) {
     return "revoked";
+  }
+  if (failure instanceof WorkTurnedOffError) {
+    return "policy-refused";
   }
   if (reason === "superseded" || isAgentRunResetAbortReason(abort)) {
     return "reset";
@@ -69,6 +76,16 @@ export function resolvePendingInputEndCause(
   return reason === "restart" ? "restart-unrecoverable" : defaultEndCause;
 }
 
+export function resolveStoppedResultEndCause(reason: unknown): "revoked" | "user-stop" | undefined {
+  const cause = readAgentRunAbortCause(reason);
+  if (cause === "authority-revoked" || isAccessRefusal(reason)) {
+    return "revoked";
+  }
+  return cause === "user-stop" || cause === "rpc" || cause === "stop" || cause === "external_signal"
+    ? "user-stop"
+    : undefined;
+}
+
 export async function settleUserTurnPendingInput(
   recorder: UserTurnTranscriptRecorder | undefined,
   signal?: AbortSignal,
@@ -76,7 +93,7 @@ export async function settleUserTurnPendingInput(
   deleted = false,
   disposition: "cancelled" | "interrupted" = "cancelled",
   accepted = false,
-  explicitStop?: "user-stop",
+  explicitStop?: "revoked" | "user-stop",
 ): Promise<void> {
   const consumed = recorder?.isPendingInputConsumed?.();
   const endCause = consumed

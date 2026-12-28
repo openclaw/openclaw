@@ -53,6 +53,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -88,7 +89,9 @@ export async function dispatchCapturedChatSlashCommand(
         setChatError(host, t("chat.commandResults.newUnavailable"));
         return "failed";
       }
-      return (await host.createChatSession()) ? "completed" : "cancelled";
+      return (await host.createChatSession(args.trim() || undefined, attachments))
+        ? "completed"
+        : "cancelled";
     case "fork":
       if (!host.forkChatSession) {
         setChatError(host, t("chat.commandResults.forkUnavailable"));
@@ -245,8 +248,7 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   if (result.trackRunId && targetIsCurrent()) {
-    host.chatRunId = result.trackRunId;
-    host.chatStream = "";
+    adoptStartedChatRun(host, result.trackRunId, submittedAt);
   }
 
   if (result.action === "refresh" && targetIsCurrent()) {

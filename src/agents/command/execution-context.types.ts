@@ -39,6 +39,7 @@ export type AgentRunMessageContext = Pick<
   | "mcpRequesterProfileId"
   | "sourceReplyDeliveryMode"
   | "taskSuggestionDeliveryMode"
+  | "typedInChatWindow"
 > & {
   messageActionTurnCapability?: string;
   currentChannelId?: string;
@@ -50,6 +51,7 @@ export type AgentRunMessageContext = Pick<
   replyToMode?: ReplyToMode;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
+  finalAnswerOnly?: boolean;
 };
 
 export type AgentRunChannelContext = Pick<

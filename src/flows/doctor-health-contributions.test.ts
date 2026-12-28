@@ -1488,6 +1488,7 @@ describe("doctor health contributions", () => {
         json: true,
       },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: false,
       allowExecSecretRefs: true,

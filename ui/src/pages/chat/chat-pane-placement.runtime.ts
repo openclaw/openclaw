@@ -2,7 +2,10 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { ApplicationPlacementStartup } from "../../app/session-placement-startup.ts";
-import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
+import {
+  discardUnsavedGeneration,
+  requestCloudWorkerStop,
+} from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
@@ -74,9 +77,13 @@ export async function reclaimChatPanePlacement(params: {
   const agentId = resolveUiSessionRowAgentId(params.row, params.fallbackAgentId);
   await showSessionWorkerStopDialog({
     title: t(`sessionsView.workerStop${copyKind}Title`),
-    description: t(`sessionsView.workerStop${copyKind}Description`, {
+    description: `${t(`sessionsView.workerStop${copyKind}Description`, {
       device: params.machineName || t("sessionsView.workerStopDeviceFallback"),
-    }),
+    })}${
+      discardUnsavedGeneration(params.row) === undefined
+        ? ""
+        : ` ${t("sessionsView.stopDiscardsUnsaved")}`
+    }`,
     confirm: async () => {
       if (!params.isCurrent()) {
         params.publishError(t("sessionsView.actionUnavailable"));
@@ -123,6 +130,7 @@ export async function reclaimChatPanePlacement(params: {
           client,
           { key, ...(agentId ? { agentId } : {}) },
           params.placementStartup,
+          discardUnsavedGeneration(current),
         );
         stopped = true;
         if (params.isCurrent()) {

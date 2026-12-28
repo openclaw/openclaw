@@ -16,6 +16,8 @@ export type SessionPendingInputOwner = Omit<
   config?: OpenClawConfig;
   assertCurrent: () => void;
   assertReadCurrent: () => void | Promise<void>;
+  activeClaims?: number;
+  preparePendingClaim?: () => Promise<void> | undefined;
   assertMentionInvitationCurrent?: () => void;
   authority?: SessionPendingInputAuthority;
   consumed?: true;

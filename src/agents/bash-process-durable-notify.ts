@@ -1,6 +1,7 @@
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { WorkTurnedOffError } from "../infra/operator-authority-error.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
@@ -37,7 +38,7 @@ export async function prepareAdoptedDurableProcessNotification(
       (resolveAgentConfig(cfg, agentId)?.tools?.exec?.notifyOnExit ??
         cfg.tools?.exec?.notifyOnExit) === false
     ) {
-      throw new Error("Automatic exec completion notifications are disabled");
+      throw new WorkTurnedOffError("Automatic exec completion notifications are disabled");
     }
   };
   try {

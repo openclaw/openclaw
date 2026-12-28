@@ -18,7 +18,6 @@ export async function prepareWorkerPlacementRepositoryManifestRefs(
       ? memory.read(placement.sessionKey)
       : await readSessionEntryReadOnlyInWorker(scope);
     if (entry?.sessionId !== placement.sessionId) {
-      release();
       return Object.assign(() => null, { [Symbol.dispose]: release });
     }
     const prepared = entry.repositoryWorkspaceId
