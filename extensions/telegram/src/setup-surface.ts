@@ -124,10 +124,12 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       allowEnv: ({ accountId }) => accountId === DEFAULT_ACCOUNT_ID,
       resolveAccount: ({ cfg, accountId }) => {
         const account = inspectTelegramAccount({ cfg, accountId });
+        const accounts = cfg.channels?.telegram?.accounts ?? {};
+        const next = ensureTelegramDefaultGroupMentionGate(cfg, accountId);
         const replacesSavedAccount =
-          ensureTelegramDefaultGroupMentionGate(cfg, accountId) !== cfg &&
           resolveTelegramAccountConfig(cfg, accountId) &&
-          !Object.hasOwn(cfg.channels?.telegram?.accounts ?? {}, accountId);
+          !Object.hasOwn(accounts, accountId) &&
+          Object.hasOwn(next.channels?.telegram?.accounts ?? {}, accountId);
         return replacesSavedAccount
           ? { ...account, configured: false, token: "", tokenStatus: "missing" as const }
           : account;

@@ -130,7 +130,7 @@ export const telegramSetupAdapter: ChannelSetupAdapter = {
           : {},
   }),
   singleAccountKeysToMove,
-  namedAccountPromotionKeys: ["name"],
+  namedAccountPromotionKeys: [],
 };
 
 export const telegramSetupContract = defineChannelSetupContract({
