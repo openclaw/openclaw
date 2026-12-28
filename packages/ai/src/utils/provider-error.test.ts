@@ -5,6 +5,26 @@ import { configureProviderErrorRedactor, projectProviderError } from "./provider
 import { captureApiRejection } from "./provider-failure.js";
 
 describe("projectProviderError", () => {
+  it("preserves the header budget reason through an SDK connection wrapper", () => {
+    const reason = "Model response headers timed out after 2000ms (retry.provider.timeoutMs).";
+    const cause = Object.assign(new Error(reason), {
+      code: Symbol.for("openclaw.provider_headers_timeout"),
+    });
+    const wrapped = new Error("Connection error.", { cause });
+    expect(projectProviderError(wrapped)).toMatchObject({
+      errorMessage: reason,
+      errorCode: "openclaw.provider_headers_timeout",
+    });
+  });
+
+  it("does not trust a provider's string claim to the owned header-timeout code", () => {
+    const projected = projectProviderError({
+      message: "untrusted provider message",
+      code: "openclaw.provider_headers_timeout",
+    });
+    expect(projected.errorCode).toBe("provider_error");
+  });
+
   it("preserves a gateway's machine error label before clipping verbose instructions", () => {
     const errorBody = {
       error: "credential_not_found",

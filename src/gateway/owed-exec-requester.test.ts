@@ -858,7 +858,11 @@ describe("configured channel owner's saved work after a restart", () => {
           to: chatRef(exec.target),
           kind: "exec",
           text: text(sourceRunId),
-          originFacts: { operatorSource: source, sourceRunId },
+          originFacts: {
+            operatorSource: source,
+            sourceRunId,
+            execDelivery: { visibility: "parent", reportRoute: "topic" },
+          },
         });
       }
       using turns = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
@@ -881,7 +885,11 @@ describe("configured channel owner's saved work after a restart", () => {
       expect(turns.mock.calls.map(([message]) => message)).toEqual([text("kept-run")]);
       // Without owners, the turn knows the run may have ended before it answered the user.
       const options = turns.mock.calls[0]?.[1];
-      expect(options).toMatchObject({ sourceRunId: "kept-run", execResultStored: true });
+      expect(options).toMatchObject({
+        sourceRunId: "kept-run",
+        execResultStored: true,
+        execDelivery: { visibility: "parent", reportRoute: "topic" },
+      });
       expect(readExecRequestOwners(options ?? {})).toBeUndefined();
     }));
 

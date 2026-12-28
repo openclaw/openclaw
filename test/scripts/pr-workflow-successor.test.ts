@@ -131,39 +131,48 @@ describePosix("workflow successor selection handoff", () => {
     "retains the selected workflow when unrelated main advances during %s",
     (phase) => {
       const f = fixture();
-      if (phase === "initial" || phase === "qualification") {
-        const unrelated = "unrelated-main.txt";
+      const changed = phase === "initial" || phase === "qualification";
+      const selectedTree = f.git(f.repo, "rev-parse", `${f.current}^{tree}`);
+      let tree = selectedTree;
+      if (changed) {
+        const path = "unrelated-change.md";
         const inventory = f.git(
           f.repo,
           "show",
           `${f.current}:scripts/pr-lib/wrapper-components.txt`,
         );
-        expect(inventory.split("\n")).not.toContain(unrelated);
-        writeFileSync(join(f.repo, unrelated), "Unrelated main content\n");
-        f.git(f.repo, "add", unrelated);
-      }
-      const advancedTree = f.git(f.repo, "write-tree");
-      if (phase === "initial" || phase === "qualification") {
-        expect(advancedTree).not.toBe(f.git(f.repo, "rev-parse", `${f.current}^{tree}`));
+        expect(inventory.split("\n")).not.toContain(path);
+        writeFileSync(join(f.repo, path), "Unrelated documentation\n");
+        f.git(f.repo, "add", "--", path);
+        tree = f.git(f.repo, "write-tree");
+        expect(tree).not.toBe(selectedTree);
       }
       const advanced = f.git(
         f.repo,
         "commit-tree",
         "-S",
-        advancedTree,
+        tree,
         "-p",
         f.current,
         "-m",
         "Unrelated main advance",
       );
-      f.git(f.repo, "reset", "--hard", f.current);
-      const { handoff, fetched, extra } = advanceSuccessorMain(f, advanced, phase);
-      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
-      const result = f.transition(extra);
-      if (phase === "tracking" || phase === "handoff") {
-        expect(readFileSync(handoff, "utf8")).toBe("reached");
+      if (changed) {
+        f.git(f.repo, "reset", "--hard", f.current);
       }
-      expectExit(result, 0);
+      const { fetched, handoff, extra } = advanceSuccessorMain(f, advanced, phase);
+      const initial = phase === "initial" ? advanced : f.current;
+      expect(
+        f.git(f.repo, "rev-parse", "refs/heads/main", "refs/remotes/origin/main").split("\n"),
+      ).toEqual([initial, initial]);
+      const previousArchives = new Set(readdirSync(join(f.worktree, ".local")));
+      expectExit(f.transition(extra), 0);
+      if (phase === "tracking" || phase === "handoff") {
+        expect(readFileSync(handoff, "utf8").trim().split("\n")).toEqual([
+          phase === "tracking" ? f.current : advanced,
+          advanced,
+        ]);
+      }
       expect(readFileSync(fetched, "utf8").trim()).toBe(
         phase === "tracking" ? f.current : advanced,
       );
@@ -178,6 +187,8 @@ describePosix("workflow successor selection handoff", () => {
       );
       expect(archives).toHaveLength(1);
       expect(readFileSync(f.local(`${archives[0]}/gates.env`))).toEqual(f.originalGate);
+      expect(f.prepGit("branch", "--show-current")).toBe("pr-42-prep");
+      expect(f.git(f.repo, "rev-parse", "topic")).toBe(f.hosted);
       f.unchanged();
     },
   );
@@ -413,19 +424,27 @@ describePosix("incoming READY workflow succession", () => {
     f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
     f.git(f.repo, "commit", "-qm", "fix: later canonical workflow fixture");
     f.git(f.repo, "fetch", "-q", "origin", "main");
+    const bootstrapRevision = f.git(f.repo, "rev-parse", "refs/remotes/origin/main");
+    expect(bootstrapRevision).not.toBe(f.current);
+    const bootstrapCache = f.git(
+      f.repo,
+      "rev-parse",
+      `${bootstrapRevision}:scripts/pr-lib/cache-lifetime.mjs`,
+    );
     const observed = join(f.root, "materializer-observations");
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
-if [ "$#" -eq 7 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+if [ "$#" -eq 8 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
   case "$3" in
     */materialize-dependencies.mjs)
+    bootstrap_cache=$("$OPENCLAW_PR_GIT" hash-object --no-filters "$7") || exit
     '${process.execPath}' -e '
       const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
-      const materializer=process.argv[1], revision=process.argv[2];
+      const [materializer, revision, bootstrapCache, bootstrapRevision]=process.argv.slice(1);
       const cache=path.join(path.dirname(materializer),"cache-lifetime.mjs");
-      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
-    ' -- "$3" "$6" || exit ;;
+      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,bootstrapCache,bootstrapRevision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
+    ' -- "$3" "$6" "$bootstrap_cache" "$8" || exit ;;
   esac
 fi
 exec '${process.execPath}' "$@"
@@ -437,12 +456,16 @@ exec '${process.execPath}' "$@"
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    expect(new Set(materializers.map((entry) => entry.bootstrapCache))).toEqual(
+      new Set([bootstrapCache]),
+    );
     expect(
       materializers.some(
         (entry) =>
           entry.materializer.includes("openclaw-pr-anchor-v3.") &&
           entry.cacheHash === f.cacheHash &&
-          entry.revision === f.current,
+          entry.revision === f.current &&
+          entry.bootstrapRevision === bootstrapRevision,
       ),
     ).toBe(true);
     f.expectSnapshot(f.files);
