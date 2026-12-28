@@ -87,6 +87,7 @@ it("calls the Cloudflare docs search API", async () => {
 it("limits normalized search results before rendering", async () => {
   respond([
     { title: "Invalid result without a link" },
+    { title: "Blank link", link: "   " },
     { title: "CLI reference", link: "https://docs.openclaw.ai/cli" },
     { title: "Plugin guide", link: "https://docs.openclaw.ai/plugins" },
   ]);
@@ -124,7 +125,17 @@ it.each([
   [
     "results without a valid entry",
     JSON.stringify({ results: [{ title: "Gateway", url: "/gateway" }] }),
-    "malformed: no result has both a title and a link",
+    "malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
+  ],
+  [
+    "results with a blank link",
+    JSON.stringify({ results: [{ title: "Gateway", link: "   " }] }),
+    "malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
+  ],
+  [
+    "results with a blank title",
+    JSON.stringify({ results: [{ title: "", link: "https://docs.openclaw.ai/gateway" }] }),
+    "malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
   ],
   [
     "invalid UTF-8",

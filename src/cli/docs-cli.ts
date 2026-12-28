@@ -53,7 +53,12 @@ async function fetchDocsSearch(query: string, signal?: AbortSignal): Promise<Doc
     const results: DocResult[] = [];
     for (const item of raw) {
       const entry = asNonArrayRecord(item);
-      if (typeof entry.title !== "string" || typeof entry.link !== "string") {
+      if (
+        typeof entry.title !== "string" ||
+        !entry.title.trim() ||
+        typeof entry.link !== "string" ||
+        !entry.link.trim()
+      ) {
         continue;
       }
       results.push({
@@ -64,7 +69,9 @@ async function fetchDocsSearch(query: string, signal?: AbortSignal): Promise<Doc
       });
     }
     if (raw.length > 0 && results.length === 0) {
-      throw new Error("Docs search response is malformed: no result has both a title and a link");
+      throw new Error(
+        "Docs search response is malformed: no result has both a title and a link. Browse https://docs.openclaw.ai/ directly.",
+      );
     }
     return results;
   } finally {
