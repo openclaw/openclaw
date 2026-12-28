@@ -72,7 +72,13 @@ export function cardReadingPosition(
           storage.setItem(slot, next);
           previous = next;
         } catch {
-          writeFailed = true;
+          try {
+            storage = getStorage?.();
+            storage?.setItem(slot, next);
+            previous = next;
+          } catch {
+            writeFailed = true;
+          }
         }
       }
     },

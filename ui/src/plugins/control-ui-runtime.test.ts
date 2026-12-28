@@ -181,6 +181,26 @@ it("keeps the pending catalog when recovery becomes ready but replaces it on acc
   expect(runtime.registrations("navigation")[0]?.host.recoveryStorage?.version).toBe(1);
 });
 
+it("retires a recovery-storage handle when the kept connection reconnects", async () => {
+  const { runtime, client, snapshot, sync } = startRecoveryRuntime();
+  Object.assign(client, { recoveryScopeReady: true, connectionGeneration: 1 });
+  sync();
+  await vi.waitFor(() =>
+    expect(runtime.registrations("navigation")[0]?.host.recoveryStorage).toBeTruthy(),
+  );
+  const storage = runtime.registrations("navigation")[0]!.host.recoveryStorage!;
+  storage.setItem("draft", "kept");
+  Object.assign(snapshot, { phase: "reconnecting" });
+  sync();
+  Object.assign(client, { connectionGeneration: 2 });
+  Object.assign(snapshot, { phase: "connected" });
+  sync();
+  expect(() => storage.getItem("draft")).toThrow();
+  expect(runtime.registrations("navigation")[0]!.host.recoveryStorage!.getItem("draft")).toBe(
+    "kept",
+  );
+});
+
 it.each([null, "review/personal"])(
   "keeps the workspace choice %s when the first recovery account becomes ready",
   async (choice) => {

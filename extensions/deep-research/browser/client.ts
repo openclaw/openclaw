@@ -55,8 +55,17 @@ export function createResearchClient(
       }
     }
   } catch {}
-  const requireRecoveryStorage = () => {
+  const currentRecoveryStorage = () => {
+    try {
+      recoveryStorage?.assertCurrent();
+    } catch {
+      recoveryStorage = undefined;
+    }
     recoveryStorage ??= host.recoveryStorage ?? undefined;
+    return recoveryStorage;
+  };
+  const requireRecoveryStorage = () => {
+    currentRecoveryStorage();
     if (!recoveryStorage) {
       throw new Error("Account-bound recovery storage is unavailable. Reconnect and retry.");
     }
@@ -99,7 +108,7 @@ export function createResearchClient(
   const active = () => !disposed && !signal.aborted;
   const storageCurrent = () => {
     try {
-      recoveryStorage?.assertCurrent();
+      currentRecoveryStorage()?.assertCurrent();
       return true;
     } catch {
       return false;
