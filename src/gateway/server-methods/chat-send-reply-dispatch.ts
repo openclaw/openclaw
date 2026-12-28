@@ -410,6 +410,7 @@ export function createChatSendReplyDispatch(params: {
         agentId,
       );
       const sessionId = latestEntry?.sessionId ?? backingSessionId ?? clientRunId;
+      const payloadMetadata = getReplyPayloadMetadata(payload);
       const {
         payloads: [transcriptPayload],
         inputs: transcriptInputs,
@@ -424,6 +425,7 @@ export function createChatSendReplyDispatch(params: {
         inputs: replaceChatSendReplyPayload(input, stripVisibleTextFromTtsSupplement(payload)),
         abortSignal: params.abortSignal,
         includeSensitiveMedia: payload.sensitiveMedia !== true,
+        targetAssistantMessageIndex: payloadMetadata?.assistantMessageIndex,
         logGateway,
       });
       if (!transcriptPayload) {
@@ -432,7 +434,6 @@ export function createChatSendReplyDispatch(params: {
       const transcriptPayloadMetadata = getReplyPayloadMetadata(transcriptPayload);
       const mediaFailures = transcriptPayloadMetadata?.assistantMediaFailures ?? [];
       const mediaNormalizationFailed = mediaFailures.length > 0;
-      const payloadMetadata = getReplyPayloadMetadata(payload);
       const speechFallback = payloadMetadata?.ttsTextFallback;
       const persistedContentForAppend =
         hasAssistantDisplayMediaContent(persistedAssistantContent) ||

@@ -13,7 +13,7 @@ import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-
 import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   appendTranscriptMessageSync,
@@ -673,6 +673,104 @@ it.each([false, true])(
       } finally {
         hookSpy?.mockRestore();
       }
+    }),
+);
+
+it.each([false, true])(
+  "preserves an earlier steered assistant attachment caption alongside the terminal answer (hookEdit: %s)",
+  (hookEdit) =>
+    withImage(async (state, { imagePath }) => {
+      const terminalText = "The exit is on the left.";
+      const expectedTerminalText = hookEdit ? `${terminalText}\n\nFOOTER LINE` : terminalText;
+      const hookSpy = hookEdit
+        ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+            createHookRunnerWithRegistry([
+              {
+                hookName: "before_message_write",
+                handler: (event: unknown) => {
+                  const message = asOptionalRecord(asOptionalRecord(event)?.message);
+                  if (message?.role !== "assistant" || !Array.isArray(message.content)) {
+                    return undefined;
+                  }
+                  return {
+                    message: {
+                      ...message,
+                      content: message.content.map((block) => {
+                        const record = asOptionalRecord(block);
+                        return record?.type === "text" && typeof record.text === "string"
+                          ? Object.assign({}, record, { text: `${record.text}\n\nFOOTER LINE` })
+                          : block;
+                      }),
+                    },
+                  };
+                },
+              },
+            ]).runner,
+          )
+        : undefined;
+      try {
+        const turn = await runMediaTurn(state, assistantText(terminalText), {
+          payloads: [
+            setReplyPayloadMetadata(
+              {
+                text: "Floor plan.",
+                mediaUrls: [imagePath],
+                attachments: [{ path: imagePath, mimeType: "image/png" }],
+              },
+              { precedingInputAnswer: true, assistantMessageIndex: 1 },
+            ),
+            setReplyPayloadMetadata({ text: terminalText }, { assistantMessageIndex: 2 }),
+          ],
+        });
+        expectSuccess(turn);
+        expectDisplay(
+          turn.messageAtFinal,
+          displayedText(expectedTerminalText),
+          displayedText("Floor plan."),
+          managedImage(),
+        );
+      } finally {
+        hookSpy?.mockRestore();
+      }
+    }),
+);
+
+it.each([false, true])(
+  "preserves an earlier assistant occurrence caption across distinct assistantMessageIndex values (identicalCaption: %s)",
+  (identicalCaption) =>
+    withImage(async (state, { imagePath }) => {
+      const secondImagePath = path.join(state.workspaceDir, "exit.png");
+      await fs.writeFile(secondImagePath, createSolidPngBuffer(2, 2, [0, 128, 255, 255]));
+      const terminalCaption = identicalCaption ? "Floor plan." : "The exit is on the left.";
+      const authoredTerminal = `${terminalCaption}\n\nMEDIA:${secondImagePath}`;
+      const turn = await runMediaTurn(state, assistantText(authoredTerminal), {
+        payloads: [
+          setReplyPayloadMetadata(
+            {
+              text: "Floor plan.",
+              mediaUrls: [imagePath],
+              attachments: [{ path: imagePath, mimeType: "image/png" }],
+            },
+            { assistantMessageIndex: 1 },
+          ),
+          setReplyPayloadMetadata(
+            {
+              text: terminalCaption,
+              mediaUrls: [secondImagePath],
+              attachments: [{ path: secondImagePath, mimeType: "image/png" }],
+            },
+            { assistantMessageIndex: 2 },
+          ),
+        ],
+      });
+      expectSuccess(turn);
+      expectDisplay(
+        turn.messageAtFinal,
+        displayedText(`${terminalCaption}\n`),
+        managedImage(),
+        displayedText("Floor plan."),
+        managedImage(),
+      );
     }),
 );
 

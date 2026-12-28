@@ -1,5 +1,6 @@
 import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-result.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import {
@@ -181,6 +182,17 @@ export async function finalizeAgentRunMedia(
       if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
         return;
       }
+      const targetAssistantEntry = uncommitted.findLast((entry) => {
+        const meta = getReplyPayloadMetadata(entry.payload);
+        return (
+          !meta?.sourceReplyTranscriptMirror &&
+          meta?.precedingInputAnswer !== true &&
+          meta?.assistantMessageIndex !== undefined
+        );
+      });
+      const targetAssistantMessageIndex = targetAssistantEntry
+        ? getReplyPayloadMetadata(targetAssistantEntry.payload)?.assistantMessageIndex
+        : undefined;
       const {
         persistedAssistantContent: content,
         mediaBySource,
@@ -193,6 +205,8 @@ export async function finalizeAgentRunMedia(
         logGateway: params.logGateway,
         includeSensitiveMedia: false,
         includeSensitiveDisplay: false,
+        targetAssistantMessageIndex,
+        preservePrecedingInputAnswers: true,
       });
       if (!content || !hasAssistantDisplayMediaContent(content)) {
         throw new Error("WebChat final media could not be prepared");

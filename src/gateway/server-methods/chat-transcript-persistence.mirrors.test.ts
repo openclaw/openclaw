@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptMessageSync,
@@ -30,6 +31,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test-support.js";
+import { buildAssistantReplyContent } from "./chat-assistant-content.js";
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import {
@@ -1909,4 +1911,148 @@ describe("assistant display rewrite with hook-edited captions", () => {
       });
     },
   );
+
+  it("preserves steered precedingInputAnswer and earlier assistantMessageIndex captions across rewrite and replay", async () => {
+    await withOpenClawTestState({ label: "steered-occurrence-captions" }, async (state) => {
+      const pngBytes = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+        "base64",
+      );
+      const { mkdir, writeFile } = await import("node:fs/promises");
+      const path = await import("node:path");
+      await mkdir(state.workspaceDir, { recursive: true });
+      const floorUrl = path.join(state.workspaceDir, "floor-plan.png");
+      const exitUrl = path.join(state.workspaceDir, "exit-arrow.png");
+      await writeFile(floorUrl, pngBytes);
+      await writeFile(exitUrl, pngBytes);
+
+      const steeredPrepared = await buildAssistantReplyContent({
+        sessionKey: "agent:main:steered-occurrence",
+        managedMediaLocalRoots: [state.workspaceDir],
+        payloads: [
+          setReplyPayloadMetadata(
+            { text: "Floor plan.", mediaUrls: [floorUrl], trustedLocalMedia: true },
+            { precedingInputAnswer: true, assistantMessageIndex: 1 },
+          ),
+          setReplyPayloadMetadata(
+            { text: "The exit is on the left." },
+            { assistantMessageIndex: 2 },
+          ),
+        ],
+        targetAssistantMessageIndex: 2,
+        preservePrecedingInputAnswers: true,
+      });
+      assert(steeredPrepared.persistedAssistantContent);
+      const steeredFloorImage = steeredPrepared.persistedAssistantContent.find(
+        (block) => block.type === "image",
+      );
+      assert(steeredFloorImage);
+      const steeredMessage = cliAssistant([text("The exit is on the left.\n\nFOOTER LINE")]);
+      const steeredRewritten = buildAssistantDisplayRewrite({
+        message: steeredMessage,
+        displayContent: steeredPrepared.persistedAssistantContent,
+        mediaBySource: steeredPrepared.mediaBySource,
+        preservedDeliveryCaptions: steeredPrepared.preservedDeliveryCaptions,
+        managedMediaUrls: [floorUrl],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(steeredRewritten)).toEqual([
+        text("The exit is on the left.\n\nFOOTER LINE"),
+        text("Floor plan."),
+        steeredFloorImage,
+      ]);
+      const steeredReplayed = buildAssistantDisplayRewrite({
+        message: steeredRewritten,
+        displayContent: steeredPrepared.persistedAssistantContent,
+        mediaBySource: steeredPrepared.mediaBySource,
+        preservedDeliveryCaptions: steeredPrepared.preservedDeliveryCaptions,
+        managedMediaUrls: [floorUrl],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(steeredReplayed)).toEqual(
+        readAssistantDisplayContent(steeredRewritten),
+      );
+
+      const collisionPrepared = await buildAssistantReplyContent({
+        sessionKey: "agent:main:multi-occurrence-collision",
+        managedMediaLocalRoots: [state.workspaceDir],
+        payloads: [
+          setReplyPayloadMetadata(
+            { text: "Floor plan.", mediaUrls: [floorUrl], trustedLocalMedia: true },
+            { assistantMessageIndex: 1 },
+          ),
+          setReplyPayloadMetadata(
+            { text: "Floor plan.", mediaUrls: [exitUrl], trustedLocalMedia: true },
+            { assistantMessageIndex: 2 },
+          ),
+        ],
+        targetAssistantMessageIndex: 2,
+      });
+      assert(collisionPrepared.persistedAssistantContent);
+      const collisionImages = collisionPrepared.persistedAssistantContent.filter(
+        (block) => block.type === "image",
+      );
+      expect(collisionImages).toHaveLength(2);
+      const collisionMessage = cliAssistant([
+        text(`Floor plan.\n\nMEDIA:${exitUrl}\n\nFOOTER LINE`),
+      ]);
+      const collisionRewritten = buildAssistantDisplayRewrite({
+        message: collisionMessage,
+        displayContent: collisionPrepared.persistedAssistantContent,
+        mediaBySource: collisionPrepared.mediaBySource,
+        preservedDeliveryCaptions: collisionPrepared.preservedDeliveryCaptions,
+        managedMediaUrls: [floorUrl, exitUrl],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(collisionRewritten)).toEqual([
+        text("Floor plan.\n"),
+        collisionImages[1],
+        text("FOOTER LINE"),
+        text("Floor plan."),
+        collisionImages[0],
+      ]);
+      const collisionReplayed = buildAssistantDisplayRewrite({
+        message: collisionRewritten,
+        displayContent: collisionPrepared.persistedAssistantContent,
+        mediaBySource: collisionPrepared.mediaBySource,
+        preservedDeliveryCaptions: collisionPrepared.preservedDeliveryCaptions,
+        managedMediaUrls: [floorUrl, exitUrl],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(collisionReplayed)).toEqual(
+        readAssistantDisplayContent(collisionRewritten),
+      );
+
+      // Rewriting occurrence 1 onto its own row still replaces its stale pre-hook caption cleanly.
+      const ownOccurrencePrepared = await buildAssistantReplyContent({
+        sessionKey: "agent:main:own-occurrence",
+        managedMediaLocalRoots: [state.workspaceDir],
+        payloads: [
+          setReplyPayloadMetadata(
+            { text: "Floor plan.", mediaUrls: [floorUrl], trustedLocalMedia: true },
+            { precedingInputAnswer: true, assistantMessageIndex: 1 },
+          ),
+        ],
+        targetAssistantMessageIndex: 1,
+      });
+      assert(ownOccurrencePrepared.persistedAssistantContent);
+      const ownImage = ownOccurrencePrepared.persistedAssistantContent.find(
+        (block) => block.type === "image",
+      );
+      assert(ownImage);
+      const ownRewritten = buildAssistantDisplayRewrite({
+        message: cliAssistant([text(`Floor plan.\n\nMEDIA:${floorUrl}\n\nFOOTER LINE`)]),
+        displayContent: ownOccurrencePrepared.persistedAssistantContent,
+        mediaBySource: ownOccurrencePrepared.mediaBySource,
+        preservedDeliveryCaptions: ownOccurrencePrepared.preservedDeliveryCaptions,
+        managedMediaUrls: [floorUrl],
+        retainOriginalText: true,
+      });
+      expect(readAssistantDisplayContent(ownRewritten)).toEqual([
+        text("Floor plan.\n"),
+        ownImage,
+        text("FOOTER LINE"),
+      ]);
+    });
+  });
 });

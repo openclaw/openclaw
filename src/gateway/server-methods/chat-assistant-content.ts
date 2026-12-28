@@ -118,6 +118,8 @@ type AssistantReplyContentParams = {
   transcriptMediaMessage?: Awaited<
     ReturnType<typeof buildWebchatAssistantMessageFromReplyPayloads>
   >;
+  targetAssistantMessageIndex?: number;
+  preservePrecedingInputAnswers?: boolean;
 };
 
 export function buildAssistantReplyContent(params: AssistantReplyContentParams) {
@@ -187,19 +189,34 @@ export async function buildAssistantReplyContentFromInputs(
   for (const entry of plan) {
     const payload = entry.payload;
     const metadataSource = payloads[entry.sourceIndex] ?? payload;
-    const mediaFailures = getReplyPayloadMetadata(payload)?.assistantMediaFailures ?? [];
+    const payloadMeta = getReplyPayloadMetadata(payload);
+    const sourceMeta = getReplyPayloadMetadata(metadataSource);
+    const mediaFailures = payloadMeta?.assistantMediaFailures ?? [];
     const isSourceReplyMirror = Boolean(
-      getReplyPayloadMetadata(payload)?.sourceReplyTranscriptMirror ??
-      getReplyPayloadMetadata(metadataSource)?.sourceReplyTranscriptMirror,
+      payloadMeta?.sourceReplyTranscriptMirror ?? sourceMeta?.sourceReplyTranscriptMirror,
     );
+    const isPrecedingInputAnswer = Boolean(
+      payloadMeta?.precedingInputAnswer ?? sourceMeta?.precedingInputAnswer,
+    );
+    const payloadAssistantMessageIndex =
+      payloadMeta?.assistantMessageIndex ?? sourceMeta?.assistantMessageIndex;
+    const isSeparateAssistantOccurrence =
+      params.targetAssistantMessageIndex !== undefined &&
+      payloadAssistantMessageIndex !== undefined &&
+      payloadAssistantMessageIndex !== params.targetAssistantMessageIndex;
+    const preserveDeliveryCaption =
+      isSourceReplyMirror ||
+      isSeparateAssistantOccurrence ||
+      (isPrecedingInputAnswer &&
+        (params.preservePrecedingInputAnswers === true ||
+          (params.targetAssistantMessageIndex !== undefined &&
+            payloadAssistantMessageIndex === undefined)));
     const isPrepared = params.inputs[entry.sourceIndex]?.kind === "prepared";
     const statusNotice = isReplyPayloadStatusNotice(payload);
     const statusNoticeFields = statusNotice
       ? {
           openclawStatusNotice: true,
-          ...(getReplyPayloadMetadata(payload)?.modelFallbackNotice
-            ? { openclawFallback: true }
-            : {}),
+          ...(payloadMeta?.modelFallbackNotice ? { openclawFallback: true } : {}),
         }
       : {};
     const displayText = isPrepared ? prepareAssistantDisplayText : sanitizeAssistantDisplayText;
@@ -228,7 +245,7 @@ export async function buildAssistantReplyContentFromInputs(
         ...statusNoticeFields,
       };
       persistedContent.push(persistedTextBlock);
-      if (isSourceReplyMirror) {
+      if (preserveDeliveryCaption) {
         preservedDeliveryCaptions.add(persistedTextBlock);
       }
     }
