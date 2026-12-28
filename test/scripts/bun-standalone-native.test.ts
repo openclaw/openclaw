@@ -32,8 +32,11 @@ function nativeAdapter(runtimeRoot: string, platform?: "darwin" | "linux") {
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-native-"));
   temporary.push(root);
-  function write(filename: string, contents = "fixture") {
-    fs.mkdirSync(path.dirname(filename), { recursive: true });
+  function write(filename: string, contents = "fixture", existingParent = root) {
+    const parent = path.dirname(filename);
+    if (parent !== existingParent) {
+      fs.mkdirSync(parent, { recursive: true });
+    }
     fs.writeFileSync(filename, contents);
   }
   function writeManifest(value: Record<string, unknown>, directory = root) {
@@ -49,10 +52,12 @@ function fixture() {
     );
     writeManifest({ name, version: "1.0.0", ...manifest }, directory);
     for (const [filename, contents] of Object.entries(files)) {
-      write(path.join(directory, filename), contents);
+      write(path.join(directory, filename), contents, directory);
     }
     const link = path.join(root, "node_modules", name);
-    fs.mkdirSync(path.dirname(link), { recursive: true });
+    if (name.includes("/")) {
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+    }
     fs.symlinkSync(directory, link);
     return directory;
   }
@@ -96,10 +101,10 @@ function hoistedCopies() {
       },
       parent,
     );
-    write(path.join(parent, "index.js"), "module.exports = require('helper');");
+    fs.writeFileSync(path.join(parent, "index.js"), "module.exports = require('helper');");
     writeManifest({ name: "helper", version: "1.0.0", main: "index.js" }, helper);
-    write(path.join(helper, "LICENSE"), "Same license\n");
-    write(path.join(helper, "index.js"), "module.exports = 1;");
+    fs.writeFileSync(path.join(helper, "LICENSE"), "Same license\n");
+    fs.writeFileSync(path.join(helper, "index.js"), "module.exports = 1;");
   }
   const adapter = nativeAdapter(root);
   for (const directory of [...parents, ...helpers]) {

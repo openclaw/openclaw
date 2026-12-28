@@ -152,6 +152,7 @@ function fixture({
     fs.writeFileSync(path.join(dir, "package.json"), "{}");
     fs.writeFileSync(path.join(dir, "openclaw.plugin.json"), "{}");
   }
+  const fixtureEntry = path.join(runtime, "node_modules/fixture/index.js");
   const imageEntries = [
     entry,
     doctor,
@@ -164,7 +165,7 @@ function fixture({
     vaultResolver,
     sqliteWorker,
     mainEntry,
-    path.join(runtime, "node_modules/fixture/index.js"),
+    fixtureEntry,
   ];
   const sourceFiles: string[] = [];
   if (withPublicSurface) {
@@ -193,7 +194,9 @@ function fixture({
     imageEntries.push(path.join(plugin, "unlisted-api.js"));
   }
   for (const file of imageEntries.slice(5)) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (file === sqliteWorker || file === fixtureEntry) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+    }
     fs.writeFileSync(file, "export default () => {};\n");
   }
   if (secretEntrypointOnDisk) {
@@ -597,7 +600,6 @@ describe("standalone image metadata", () => {
       const { runtime, plugin, context, adapter } = fixture();
       const dependencyName = "@example/shared";
       const writeManifest = (directory: string, value: unknown) => {
-        fs.mkdirSync(directory, { recursive: true });
         fs.writeFileSync(path.join(directory, "package.json"), JSON.stringify(value));
       };
       const dependency = (version: string) => {
@@ -607,6 +609,7 @@ describe("standalone image metadata", () => {
           `@example+shared@${version}`,
           "node_modules/@example/shared",
         );
+        fs.mkdirSync(directory, { recursive: true });
         writeManifest(directory, { name: dependencyName, version });
         fs.writeFileSync(path.join(directory, "index.js"), "export {};\n");
         return directory;
@@ -618,6 +621,9 @@ describe("standalone image metadata", () => {
         [plugin, "example", dependencies[1]],
         [sibling, "sibling", dependencies[0]],
       ] as const) {
+        if (directory === sibling) {
+          fs.mkdirSync(directory);
+        }
         writeManifest(directory, {
           name,
           version: "1.0.0",
@@ -721,6 +727,7 @@ describe("standalone image metadata", () => {
 
       const externalPlugin = path.join(outside, "plugin");
       const externalDependency = path.join(externalPlugin, "node_modules", dependencyName);
+      fs.mkdirSync(externalDependency, { recursive: true });
       writeManifest(externalDependency, { name: dependencyName, version: "3.0.0" });
       const externalStatus = status(externalPlugin, outside);
       expect(externalStatus.requiredInstalled).toBe(true);
