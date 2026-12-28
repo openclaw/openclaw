@@ -185,23 +185,72 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("entities/task.md")).not.toContain("Indexer");
   });
 
-  it("accepts imported source suffixes and single names with outer slashes", async () => {
+  it.skipIf(process.platform === "win32")(
+    "keeps a question mark in an exact wikilink filename",
+    async () => {
+      const { config, page, read } = await createLintVault();
+      await page("entities/Roadmap.md", {
+        pageType: "entity",
+        id: "entity.overview",
+        title: "Overview",
+      });
+      await page("entities/Roadmap? V2.md", {
+        pageType: "entity",
+        id: "entity.next",
+        title: "Roadmap? V2",
+      });
+      await page(
+        "sources/indexer.md",
+        { pageType: "source", id: "source.indexer", title: "Indexer" },
+        "# Indexer\n\n[[Roadmap? V2.md]]\n",
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
+      expect(await read("entities/Roadmap? V2.md")).toContain("Indexer");
+      expect(await read("entities/Roadmap.md")).not.toContain("Indexer");
+    },
+  );
+
+  it("matches extensionless links to stored IDs ending in .md", async () => {
     const { config, page, read } = await createLintVault();
-    await page("sources/imported-note.md", {
-      pageType: "source",
-      id: "source.imported",
-      sourcePath: "inbox/docs/plan.md",
-      title: "alpha",
+    await page("entities/milestone.md", {
+      pageType: "entity",
+      id: "entity.roadmap.md",
+      title: "Milestone",
     });
     await page(
-      "entities/indexer.md",
-      { pageType: "entity", id: "entity.indexer", title: "Indexer" },
-      "# Indexer\n\n[[docs/plan]] [[docs/plan.md]] [[alpha/]]\n",
+      "sources/indexer.md",
+      { pageType: "source", id: "source.indexer", title: "Indexer" },
+      "# Indexer\n\n[[ENTITY.ROADMAP]]\n",
     );
     const result = await lintMemoryWikiVault(config);
-    expect(issueCodesForPath(result, "entities/indexer.md")).not.toContain("broken-wikilink");
-    expect(await read("sources/imported-note.md")).toContain("Indexer");
+    expect(await read("entities/milestone.md")).toContain("Indexer");
+    expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
   });
+
+  it.each(["inbox/docs/plan.md", "inbox/docs/plan"])(
+    "validates imported path suffixes of %s with an optional extension",
+    async (sourcePath) => {
+      const { config, page } = await createLintVault();
+      await page("sources/imported-note.md", {
+        pageType: "source",
+        id: "source.imported",
+        sourcePath,
+        title: "alpha",
+      });
+      await page(
+        "entities/indexer.md",
+        { pageType: "entity", id: "entity.indexer", title: "Indexer" },
+        "# Indexer\n\n[[docs/plan]] [[docs/plan.md]] [[docs/Plan.md]]\n",
+      );
+      const result = await lintMemoryWikiVault(config);
+      expect(
+        result.issues
+          .filter((issue) => issue.code === "broken-wikilink")
+          .map((issue) => issue.message),
+      ).toEqual(["Broken wikilink target `docs/Plan.md`."]);
+    },
+  );
 
   it("does not treat the hash in a stored title or alias as a link fragment", async () => {
     const { config, page, read } = await createLintVault();
@@ -355,6 +404,7 @@ describe("lintMemoryWikiVault", () => {
       ["MixedSlug", "[[Project-Notes]]"],
       ["UpperSlug", "[[PROJECT-NOTES]]"],
       ["WrongFile", "[Plan](../entities/plan.md)"],
+      ["WrongLiteral", "[[PLAN.MD]]"],
       ["WrongFolder", "[[Entities/Plan]]"],
       ["WrongBase", "[[plan]]"],
     ] as const) {
@@ -371,7 +421,12 @@ describe("lintMemoryWikiVault", () => {
         .filter((issue) => issue.code === "broken-wikilink")
         .map((issue) => issue.path)
         .toSorted(),
-    ).toEqual(["sources/WrongBase.md", "sources/WrongFile.md", "sources/WrongFolder.md"]);
+    ).toEqual([
+      "sources/WrongBase.md",
+      "sources/WrongFile.md",
+      "sources/WrongFolder.md",
+      "sources/WrongLiteral.md",
+    ]);
     const raw = await read("entities/Plan.md");
     const related = raw.split(WIKI_RELATED_START_MARKER)[1]?.split(WIKI_RELATED_END_MARKER)[0];
     expect(related).toContain("Exact");

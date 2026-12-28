@@ -107,12 +107,12 @@ export function normalizeWikiAlias(value: string): string {
 }
 
 export function wikiLiteralAliases(page: WikiPageSummary) {
-  const names = [page.title, ...(page.aliases ?? [])].flatMap((name) => {
+  const names = [page.id ?? "", page.title, ...(page.aliases ?? [])].flatMap((name) => {
     const literal = normalizeWikiFilename(name);
     const stem = literal.replace(/\.md$/i, "");
     return stem === literal ? [literal] : [literal, stem];
   });
-  return [page.id, ...names].map((value) => normalizeLowercaseStringOrEmpty(value)).filter(Boolean);
+  return names.map((value) => normalizeLowercaseStringOrEmpty(value)).filter(Boolean);
 }
 
 export function normalizeWikiFilename(target: string) {
@@ -160,7 +160,7 @@ export function wikiLinkLookupKeys(
   if (/\.md$/i.test(alias) && !alias.includes("/")) {
     const folded = normalizeLowercaseStringOrEmpty(alias);
     if (foldedFilenames.has(folded)) {
-      return { path: filename, alias: "", slug: "" };
+      return { path: alias, alias: "", slug: "" };
     }
     if (!literalAliases.has(folded)) {
       alias = normalizeWikiAlias(alias);

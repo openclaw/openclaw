@@ -69,6 +69,7 @@ type LintMemoryWikiResult = {
 
 type WikiLinkTargetIndex = {
   pathTargets: Set<string>;
+  importedStems: Set<string>;
   foldedFilenames: Set<string>;
   aliasTargets: Set<string>;
 };
@@ -96,7 +97,7 @@ function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefine
   const parts = normalized.split("/").filter(Boolean);
   for (let partIndex = 0; partIndex < parts.length; partIndex += 1) {
     const suffix = parts.slice(partIndex).join("/");
-    addPathTarget(index, suffix);
+    index.importedStems.add(normalizeWikiAlias(suffix));
     addSlugAliasTarget(index, suffix);
   }
 }
@@ -104,6 +105,7 @@ function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefine
 function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex {
   const index: WikiLinkTargetIndex = {
     pathTargets: new Set(),
+    importedStems: new Set(),
     foldedFilenames: wikiFoldedFilenames(pages),
     aliasTargets: new Set(),
   };
@@ -134,7 +136,10 @@ function hasValidWikiLinkTarget(
   if (!keys.path && !keys.alias) {
     return true;
   }
-  if (keys.path && index.pathTargets.has(keys.path)) {
+  if (
+    keys.path &&
+    (index.pathTargets.has(keys.path) || index.importedStems.has(normalizeWikiAlias(keys.path)))
+  ) {
     return true;
   }
   const alias = keys.alias;
