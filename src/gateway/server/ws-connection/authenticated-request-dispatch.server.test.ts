@@ -344,6 +344,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
     ["plugin.approval.waitDecision", { id: "demo" }, true],
     ["device.scopes.waitUpgrade", { requestId: "demo" }, true],
     ["terminal.upload", { sessionId: "demo", name: "example.txt", contentBase64: "YQ==" }, true],
+    ["tts.speak", { text: "Hello" }, true],
     ["update.report", { action: "submit", attemptId: "demo", previewDigest: "test" }, true],
     ["update.report", { action: "preview" }, false],
     ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
