@@ -1,3 +1,4 @@
+import { workerData } from "node:worker_threads";
 import { assertSandboxStateOwnerPathCurrent } from "../agents/sandbox/state-owner-path.js";
 import { assertWorkspaceFilesystemEvidence } from "../agents/workspace-state-guard.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
@@ -7,6 +8,13 @@ import type { GitWorkerCommand, GitWorkerReply, GitWorkerResult } from "./git-wo
 import { withWorkerFsSafeNativeMode } from "./worker-fs-safe.js";
 import { workerMutationAssertion } from "./worker-mutation-authority.js";
 import { serveWorkerTasks } from "./worker-task-server.js";
+
+if (workerData === "workspace") {
+  void Promise.all([
+    import("../gateway/worker-environments/workspace-manifest-computation.runtime.js"),
+    import("../gateway/worker-environments/local-workspace-manifest-scan.js"),
+  ]).catch(() => undefined);
+}
 
 serveWorkerTasks<GitWorkerReply<GitWorkerResult>, GitWorkerCommand>(
   async (command, channel, control) => {

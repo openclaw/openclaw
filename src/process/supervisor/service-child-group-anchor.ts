@@ -18,7 +18,7 @@ import {
   type BrokerChildGroupIdentity,
 } from "../spawn-broker/cleanup.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import { createServiceChildCleanupTrace } from "./service-child-cleanup-trace.js";
 import { readServiceChildControl } from "./service-child-control-reader.js";
@@ -28,6 +28,8 @@ import {
   delay,
   finishAnchorTransport,
   relayCommandOutput,
+  waitForCommandOutput,
+  type CommandOutputRelay,
 } from "./service-child-group-anchor-io.js";
 import {
   describeReleasedProcesses,
@@ -67,7 +69,7 @@ export function runServiceChildGroupAnchor(): void {
   let rootResultDelivery: Promise<void> | undefined;
   let rootExit: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   const pendingOutput = new Set(["stdout", "stderr"] as const);
-  let releaseOutput: Array<() => Promise<void>> = [];
+  let outputRelays: CommandOutputRelay[] = [];
   let lineageClosed: boolean | undefined;
   let markHostLineageClosed: (() => void) | undefined;
   let forceCleanup = false;
@@ -424,7 +426,7 @@ export function runServiceChildGroupAnchor(): void {
     await waitForRetirement(GRACEFUL_CANCEL_TIMEOUT_MS);
     closeFds(start.parentLineageFds);
     ownedLineage?.destroy();
-    const drained = Promise.all(releaseOutput.map((release) => release()));
+    const drained = Promise.all(outputRelays.map((relay) => relay.release()));
     command.unref();
     const transportClosed =
       control && !control.destroyed ? once(control, "close").catch(() => undefined) : undefined;
@@ -508,6 +510,9 @@ export function runServiceChildGroupAnchor(): void {
         );
         return;
       default:
+        if (command && message.signal === "SIGKILL") {
+          void send({ type: "cancel-received" });
+        }
         void requestCleanup("cancel", message.signal);
     }
   };
@@ -680,7 +685,7 @@ export function runServiceChildGroupAnchor(): void {
       }
     };
     const outputCommand = command;
-    releaseOutput = (["stdout", "stderr"] as const).map((stream) =>
+    outputRelays = (["stdout", "stderr"] as const).map((stream) =>
       relayCommandOutput(outputCommand[stream]!, process[stream], () => {
         shutdownOutput?.(stream === "stdout" ? 1 : 2, 1);
         pendingOutput.delete(stream);
@@ -748,7 +753,7 @@ export function runServiceChildGroupAnchor(): void {
       settleRoot();
       if (next.releaseOnRootExit && !next.terminateOnHostLoss && state === "active") {
         void (async () => {
-          await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
+          await waitForCommandOutput(outputRelays, rootSettledDone.promise);
           await rootResultDelivery;
           await settleDescendants();
         })();

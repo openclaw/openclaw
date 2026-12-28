@@ -15,6 +15,13 @@ FIXTURE = Path(__file__).with_name('fixture_bridge.py').resolve()
 
 
 class BridgeContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix='openclaw-panel-build-')
+        cls.addClassCleanup(cls.build.cleanup)
+        cls.executable = str(Path(cls.build.name) / 'openclaw-panel')
+        subprocess.run([str(FIXTURE.with_name('build-worker.sh')), cls.executable], check=True)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='openclaw-omarchy-test-')
         self.addCleanup(self.temp.cleanup)
@@ -46,7 +53,7 @@ class BridgeContract(unittest.TestCase):
 
     def start(self, mode='cli'):
         self.worker = subprocess.Popen(
-            ['dbus-run-session', '--', sys.executable, str(FIXTURE), 'launch', mode],
+            ['dbus-run-session', '--', sys.executable, str(FIXTURE), 'launch', mode, self.executable],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, env=self.env, start_new_session=True)
         self.addCleanup(self.stop)
@@ -78,8 +85,8 @@ class BridgeContract(unittest.TestCase):
         self.worker.stdout.close()
         self.worker.stderr.close()
 
-    def receive(self, predicate):
-        deadline = time.monotonic() + 10
+    def receive(self, predicate, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
                 item = self.messages.get(timeout=max(0.01, deadline - time.monotonic()))
@@ -129,6 +136,16 @@ class BridgeContract(unittest.TestCase):
         self.assertEqual(rows['agent:research:report']['status'], 'running')
         self.assertNotIn('private state path', json.dumps(result))
         self.assertEqual({row['method'] for row in self.calls()}, {'agents.list', 'sessions.list'})
+
+    def test_cli_session_ids_preserve_explicit_inferred_and_ownerless_keys(self):
+        self.env['FIXTURE_SESSION_OWNERS'] = '1'
+        self.start()
+        rows = self.request('snapshot')['sessions']
+        key = 'agent:builder:review:é'
+        self.assertCountEqual([(row['agentId'], row['key']) for row in rows],
+                              [('builder', key), ('research', key), ('', 'shared:review')])
+        for row in rows:
+            self.assertEqual(row['id'], json.dumps([row['agentId'], row['key']], separators=(',', ':')))
 
     def test_cli_prompt_preserves_literal_content_and_new_session_destination(self):
         self.start()
@@ -265,6 +282,39 @@ class BridgeContract(unittest.TestCase):
         self.assertTrue(sends[0]['params'][4])
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.calls('status'), [])
+
+    def test_claims_keep_the_same_sender_during_a_slow_desktop_snapshot(self):
+        self.env['FIXTURE_SLOW_DESKTOP'] = '1'
+        self.start('desktop')
+        self.worker.stdin.write(json.dumps({'id': 1, 'op': 'snapshot', 'routeId': self.state['routeId']}) + '\n')
+        self.worker.stdin.flush()
+        reply = self.receive(lambda item: item.get('id') == 1, timeout=17)
+        self.assertTrue(reply['ok'])
+        started, = self.calls('slow-snapshot')
+        claims = self.calls('renewals')
+        self.assertTrue(all(row['method'] == started['method'] for row in claims))
+        renewals = [row['params'] for row in claims if row['params'] > started['params']]
+        self.assertGreaterEqual(len(renewals), 2)
+        points = [started['params'], *renewals, time.monotonic()]
+        self.assertLess(max(b - a for a, b in zip(points, points[1:])), 10)
+        self.assertEqual(self.calls(), [])
+
+    def test_outstanding_claim_does_not_delay_snapshot_or_final_close(self):
+        self.env['FIXTURE_DELAY_CLAIM'] = '1'
+        self.start('desktop')
+        pending = self.folder / 'pending-claim.jsonl'
+        end = time.monotonic() + 8
+        while not pending.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(pending.exists())
+        self.worker.stdin.write(json.dumps({'id': 1, 'op': 'snapshot', 'routeId': self.state['routeId']}) + '\n')
+        self.worker.stdin.flush()
+        try:
+            self.assertTrue(self.receive(lambda item: item.get('id') == 1, timeout=3)['ok'])
+            self.worker.stdin.close()
+            self.assertEqual(self.worker.wait(timeout=2), 0)
+        finally:
+            (self.folder / 'release-claim').touch()
 
     def test_disconnected_desktop_never_falls_back_to_cli(self):
         self.configure_desktop(ready=False)

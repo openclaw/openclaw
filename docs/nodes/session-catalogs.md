@@ -61,8 +61,10 @@ is not resumed or forked.
 ## Codex sessions and transcripts
 
 The official `codex` plugin lists non-archived Codex sessions on a headless node host
-or native macOS node. It must be active on both the Gateway and the node. To turn
-off the catalog without disabling the provider or harness, set
+or native macOS node. It must be active on both the Gateway and the node. New installs
+start with the catalog off; turn it on in
+[Session sources](/web/control-ui/settings#session-sources). To turn off the catalog
+without disabling the provider or harness, set
 `sessionCatalog.enabled: false` in the Codex plugin config. `supervision.enabled`
 gates only the agent-facing supervision tools.
 
@@ -93,7 +95,8 @@ See [Supervise Codex sessions](/plugins/codex-supervision) for setup and securit
 ## Claude sessions and transcripts
 
 The bundled `anthropic` plugin lists non-archived Claude CLI and Claude Desktop
-sessions on the Gateway and paired nodes by default. To turn off the catalog without
+sessions on the Gateway and paired nodes. New installs start with the catalog off; turn it
+on in [Session sources](/web/control-ui/settings#session-sources). To turn it off without
 disabling Anthropic models or the Claude CLI backend, set
 `plugins.entries.anthropic.config.sessionCatalog.enabled: false`.
 
@@ -114,9 +117,10 @@ native session instead of forking it.
 
 The catalog lists interactive (`cli`) and headless Agent SDK (`sdk-cli`) sessions.
 
-`sessions.catalog.list` and `sessions.catalog.read` require `operator.read`.
-`sessions.catalog.continue`, `sessions.catalog.import`, and `sessions.catalog.archive`
-require `operator.write`.
+`sessions.catalog.list` and `sessions.catalog.read` require `operator.read` for
+Gateway-local rows; paired-node Claude rows invoke node commands and require
+`operator.write`. `sessions.catalog.continue`, `sessions.catalog.import`, and
+`sessions.catalog.archive` require `operator.write`.
 
 An `operator.admin` connection sees every row. On a Gateway with profiles for two or
 more people, other callers see and use only rows whose `createdActor.id` matches

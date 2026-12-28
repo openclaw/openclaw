@@ -35,8 +35,9 @@ import { formatCliCommand } from "./command-format.js";
 import { formatCliFailureLines } from "./failure-output.js";
 import { formatDocsHelp, formatHelpExamples } from "./help-format.js";
 import { addNodeCommandOptions } from "./node-cli/command-options.js";
-import { runNodeDaemonInstall } from "./node-cli/daemon.js";
+import { findNodeServiceConfigMismatch, runNodeDaemonInstall } from "./node-cli/daemon.js";
 import { resolveNodePairGatewayPayload } from "./node-cli/gateway-options.js";
+import { getProgramContext } from "./program/program-context.js";
 import { quoteCliArg, quotePowerShellArg } from "./quote-cli-arg.js";
 
 type ConnectCommandOptions = {
@@ -227,6 +228,7 @@ async function resolveConnectTarget(
 }
 
 export function registerConnectCli(program: Command): void {
+  const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
   addNodeCommandOptions(
     program.command("connect").description("Connect this machine to an OpenClaw Gateway as a node"),
   )
@@ -265,6 +267,13 @@ export function registerConnectCli(program: Command): void {
         if (opts.ephemeral && opts.service) {
           throw new Error("--ephemeral cannot be combined with --service.");
         }
+        const configMismatch =
+          opts.service && (target || opts.targetFile)
+            ? await findNodeServiceConfigMismatch()
+            : undefined;
+        if (configMismatch) {
+          throw new Error(configMismatch);
+        }
         const resolvedTarget = await resolveConnectTarget(target, opts.targetFile);
         if (!resolvedTarget) {
           throw new Error(formatMissingTargetError(opts, await loadResumableNodeHostGateway()));
@@ -277,6 +286,8 @@ export function registerConnectCli(program: Command): void {
           }
           const { runNodeJoin } = await import("../node-host/openclaw-id-join.js");
           await runNodeJoin(resolvedTarget, {
+            shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+            shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
             service: opts.service,
             discoveryUrl: opts.discoveryUrl,
             displayName: opts.displayName,
@@ -351,6 +362,7 @@ export function registerConnectCli(program: Command): void {
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
+          ...(opts.targetFile || joinTarget ? { targetConsumed: true } : {}),
         };
 
         if (!opts.service) {
@@ -374,6 +386,8 @@ export function registerConnectCli(program: Command): void {
           });
         }
         await runNodeDaemonInstall({
+          shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,

@@ -25,6 +25,8 @@ import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { findSessionControllerEntries } from "../../../sessions/session-controller.state.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
+import { createKeyedPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -100,7 +102,7 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   const status = pauseNotice
     ? "waiting for instructions"
     : killed
-      ? "killed"
+      ? `killed${outcome?.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : ""}`
       : ended === "interrupted"
         ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
         : ended === "ok"
@@ -249,6 +251,16 @@ function hasRunningRequester(child: SubagentRunRecord): boolean {
   );
 }
 
+const historyWrites = createKeyedPendingPromiseTracker<unknown>();
+
+function trackHistoryWrite<T>(children: readonly SubagentRunRecord[], append: () => Promise<T>) {
+  const write = runWithoutOwnedSessionTranscriptWrites(append);
+  for (const child of children) {
+    void historyWrites.track(child.runId, write);
+  }
+  return write;
+}
+
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
@@ -289,7 +301,7 @@ async function appendChildStatusToRequester(
   const target = childStatusTarget(scope, current);
   const status = await prepareChildStatus(shown);
   const { runId, content } = status;
-  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await trackHistoryWrite(shown, () =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
@@ -330,7 +342,7 @@ async function appendChildStatusNotice(
   if (!noticeChildren.length || isSessionRunActive(target.sessionId)) {
     return;
   }
-  const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
+  const shownNotice = await trackHistoryWrite(noticeChildren, () =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
@@ -427,24 +439,35 @@ function parseMutationReceipt(
   value: unknown,
   writeId: string,
   runIds: readonly string[],
+  transferred?: true,
 ): MutationReceipt {
+  const remaining = transferred ? new Set(runIds) : undefined;
+  const acceptRun = (id: string) => (remaining ? remaining.delete(id) : runIds.includes(id));
   if (
     !isRecord(value) ||
     value.writeId !== writeId ||
     (typeof value.applied !== "boolean" && value.applied !== null) ||
     !Array.isArray(value.records) ||
     !Array.isArray(value.retiredRunIds) ||
-    !value.retiredRunIds.every((id): id is string => typeof id === "string" && runIds.includes(id))
+    !value.retiredRunIds.every((id): id is string => typeof id === "string" && acceptRun(id))
   ) {
     throw new Error("Subagent completion mutation acknowledgment does not identify its write");
   }
   const records = value.records.map((record) => {
     const acknowledged = parseAcknowledgedRecord(record);
-    if (!runIds.includes(acknowledged.subagent.runId)) {
+    if (!acceptRun(acknowledged.subagent.runId)) {
       throw new Error("Subagent completion acknowledged another native owner");
     }
     return acknowledged;
   });
+  if (
+    remaining &&
+    (value.applied !== true ||
+      remaining.size ||
+      records.length + value.retiredRunIds.length !== runIds.length)
+  ) {
+    throw new Error("Requester completion transfer omitted an admitted run");
+  }
   return {
     writeId,
     applied: value.applied,
@@ -647,12 +670,16 @@ async function mutateCompletion(
           mutation: planned.mutation,
         };
         const receipt = await runSubagentRegistryWorkerWrite<MutationReceipt>(context, () => ({
-          kind: "completion",
+          kind:
+            input.mutation.kind === "requesterWake" || input.mutation.kind === "requesterBatch"
+              ? "requester"
+              : "completion",
           writeId: input.writeId,
           assertCurrent: authority.assertCurrent,
           execute: (scope) =>
             scope.execute({ type: "sessionDelivery.mutateSubagentCompletion", input }),
-          decodeCommitted: (value) => parseMutationReceipt(value, input.writeId, runIds),
+          decodeCommitted: (value, transferred) =>
+            parseMutationReceipt(value, input.writeId, runIds, transferred),
         }));
         const postimages = new Map<string, SubagentRunRecord | null>();
         for (const runId of receipt.retiredRunIds) {
@@ -735,8 +762,32 @@ function assertHistoryDeliveryGeneration(
   }
 }
 
+const historySaves = createKeyedPendingPromiseTracker<unknown>();
+
+export function listPendingSubagentHistorySaveRunIds(): string[] {
+  return [...new Set([...historyWrites.keys(), ...historySaves.keys()])];
+}
+
+export async function waitForSubagentHistorySaves(
+  runIds: Iterable<string>,
+  onWriteWait?: (write: Promise<unknown>) => void,
+): Promise<void> {
+  const ids = [...runIds];
+  const writes = ids.flatMap((runId) => historyWrites.pending(runId));
+  if (writes.length > 0) {
+    onWriteWait?.(Promise.allSettled(writes));
+  }
+  await Promise.allSettled([...writes, ...ids.flatMap((runId) => historySaves.pending(runId))]);
+}
+
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
-export async function settleSubagentCompletionInHistory(
+export function settleSubagentCompletionInHistory(
+  params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
+): Promise<boolean | "requesterBusy"> {
+  return historySaves.track(params.subagent.runId, settleCompletionInHistory(params));
+}
+
+async function settleCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean | "requesterBusy"> {
   const context = params.context ?? captureOpenClawStateWorkerContext();

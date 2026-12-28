@@ -6,14 +6,13 @@ import {
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
-  DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { redactOtelAttributes } from "./service-attributes.js";
+import { cronJobSpanAttributes, redactOtelAttributes } from "./service-attributes.js";
 import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
-import type { DiagnosticHandlers } from "./service-events.js";
+import type { DiagnosticHandlers, OtelDiagnosticEventPrivateData } from "./service-events.js";
 import { assignOtelModelContentAttributes } from "./service-genai-content.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { HarnessRunDiagnosticEvent } from "./service-types.js";
@@ -35,7 +34,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
   function recordHarnessRunFinished(
     evt: Extract<DiagnosticEventPayload, { type: "harness.run.completed" | "harness.run.error" }>,
     metadata: DiagnosticEventMetadata,
-    privateData: DiagnosticEventPrivateData,
+    privateData: OtelDiagnosticEventPrivateData,
   ) {
     const errorType =
       evt.type === "harness.run.error"
@@ -51,7 +50,10 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
     if (!runtime.tracesEnabled) {
       return;
     }
-    const spanAttrs: Record<string, string | number | boolean> = { ...attrs };
+    const spanAttrs: Record<string, string | number | boolean> = {
+      ...attrs,
+      ...cronJobSpanAttributes(privateData.cronJob),
+    };
     runtime.addRunAttrs(spanAttrs, evt);
     if (evt.type === "harness.run.completed") {
       if (evt.resultClassification) {
@@ -126,6 +128,7 @@ export function createHarnessRecorders(runtime: DiagnosticsRecorderRuntime) {
       }
       const spanAttrs: Record<string, string | number | boolean> = {
         ...harnessRunMetricAttrs(evt),
+        ...cronJobSpanAttributes(privateData.cronJob),
       };
       runtime.addRunAttrs(spanAttrs, evt);
       if (runtime.captureContent) {

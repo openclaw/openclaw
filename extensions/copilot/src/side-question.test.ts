@@ -88,7 +88,7 @@ it("answers native side questions with Fusion and ordered context image attachme
       }),
     ).resolves.toMatchObject({
       text: "The earlier image matches.",
-      usage: { input: 100, output: 12, cacheRead: 40, cacheWrite: 5, total: 157 },
+      usage: { input: 55, output: 12, cacheRead: 40, cacheWrite: 5, total: 112 },
     });
     expect(f.createSession).toHaveBeenCalledWith(
       expect.objectContaining({

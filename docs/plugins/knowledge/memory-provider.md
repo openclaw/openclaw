@@ -70,10 +70,22 @@ Owner sessions, and conversations an owner granted read access, get a short
 `## Knowledge Index` at the end of the system prompt. It tells the agent what the
 vault holds. No setting controls it.
 
-- It lists labels only: page type, title, and one alias, for recently active and
-  most connected pages. It also lists recent claims that are not filed under a
-  page. Bodies, evidence, and `source` and `artifact` pages are never listed.
-- It is at most 4,000 characters. A footer counts unlisted pages by type.
+- It lists labels only: page type, title, one alias, and recent claims. Bodies,
+  evidence, and `source` and `artifact` pages are never listed.
+- It is at most 4,000 characters.
+- Knowledge normally reads the whole vault for it. The index then also shows the
+  most connected pages, totals, and unlisted pages by type.
+- A vault with 10,000 or more saves gets a shorter index without that read: up to
+  12 recently saved pages and up to 12 claims from the last 14 days, taken from its
+  latest 1,000 saves. Search still finds older pages. Every listed record is
+  checked against its own file and evidence. A change made outside Knowledge, such as a copied file or an edited ontology, shows
+  up after the next Knowledge search, lookup, or save. Search and lookup always
+  check the whole vault.
+- A vault of that size still gets the full index before the first search, after
+  Knowledge notices an outside change (until a later search updates its tables),
+  when its latest saves cannot show that the shorter index is complete, when a
+  recent record names no type or was left out of the last search, with
+  `writesEnabled: false`, and while an interrupted edit waits.
 - A title that reads like an instruction or contains markup is shown as its
   record ID.
 - It refreshes after a new session or compaction. Records saved during a session

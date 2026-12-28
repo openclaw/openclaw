@@ -5,6 +5,7 @@ import { afterAll, expect, it } from "vitest";
 import { resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import { resolveUiE2ePrTestSelection } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
+import { UI_E2E_SMOKE_TEST_FILES } from "../../scripts/lib/ci-ui-e2e-owner-inventory.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   CI_MANIFEST_FIXTURE_TARGETS,
@@ -133,7 +134,7 @@ it.each([
   expect(files).toEqual(expected);
   const rows = JSON.parse(result.outputs.ui_e2e_matrix!) as { include: { task: string }[] };
   expect(rows.include.filter((row) => row.task === "control-ui")).toHaveLength(
-    full ? 9 : Math.min(9, Math.ceil(count / 30)),
+    full ? 10 : Math.min(10, Math.ceil(count / 30)),
   );
   expect(result.summary).toContain(`Mode: ${full ? "full" : "owners"}`);
   if (expected.length > 0) {
@@ -152,5 +153,22 @@ it("keeps native-plugin build changes scoped to their browser consumers", () => 
       "ui/src/e2e/workboard-lazy-page.e2e.test.ts",
       "ui/src/pages/workboard/workboard-routing.e2e.test.ts",
     ]),
+  );
+});
+
+it.each([
+  ["ui/public/sw.js", ["ui/src/e2e/service-worker-update.e2e.test.ts"]],
+  [
+    "ui/public/manifest.webmanifest",
+    [
+      "ui/src/e2e/control-ui-shell-routing.e2e.test.ts",
+      "ui/src/e2e/pwa-manifest-credentials.e2e.test.ts",
+    ],
+  ],
+])("runs the browser tests for %s when only that file changes", (changed, expected) => {
+  const { mode, files } = resolveUiE2ePrTestSelection([changed]);
+  expect(mode).toBe("owners");
+  expect(files.filter((file) => !UI_E2E_SMOKE_TEST_FILES.includes(file)).toSorted()).toEqual(
+    expected,
   );
 });

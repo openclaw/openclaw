@@ -93,7 +93,15 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     const scripts = [installer(baseUrl, "healthy"), installer(baseUrl, "stalled")];
     const result = await runShell(
       windows
-        ? scripts.join("\nif (-not $?) { throw 'Healthy installer command failed' }\n")
+        ? `
+${scripts[0]}
+if (-not $?) { throw 'Healthy installer command failed' }
+try {
+${scripts[1]}
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+  exit 1
+}`
         : ["set -e", ...scripts.map((script) => `(\n${script}\n)`)].join("\n"),
       dir,
       env,
@@ -105,8 +113,10 @@ it("buffers installers before execution and cleans up timed-out downloads", asyn
     );
     expect(requests).toEqual(["/healthy", "/stalled"]);
     if (windows) {
-      expect(result.exitCode).not.toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`).toContain("exit 28");
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain(
+        "curl.exe failed to download the OpenClaw installer (exit 28)",
+      );
     } else {
       expect(result.exitCode).toBe(28);
     }

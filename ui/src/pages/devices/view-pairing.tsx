@@ -341,7 +341,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               }
             >
               <div class="device-pair-setup__loading" role="status" aria-live="polite">
-                <span class="device-pair-setup__spinner" aria-hidden="true" />
+                <span class="spinner-art device-pair-setup__spinner" aria-hidden="true" />
                 <span>
                   {t(
                     props.lifecycle.phase === "loading"

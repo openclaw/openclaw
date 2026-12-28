@@ -17,6 +17,7 @@ import { currentDisplaySpeechConfig } from "../../lib/config/config-state-model.
 import { hasUnrestrictedModelCatalogSnapshot } from "../../lib/model-catalog-cache.ts";
 import { resolveSafeExternalUrl } from "../../lib/open-external-url.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
+import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import { resolveSpeechTextLimit } from "../../lib/speech-playback.ts";
 import { loadPageAssistantIdentity } from "./chat-assistant-identity.ts";
@@ -57,7 +58,7 @@ import {
   sessionWorkspaceForHost,
 } from "./components/chat-session-workspace-state.ts";
 import { createInputHistoryNavigation } from "./input-history-request.ts";
-import { handleChatDraftChange, resetChatInputHistoryNavigation } from "./input-history.ts";
+import { cancelChatInputRecall, handleChatDraftChange } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -286,7 +287,7 @@ export function createPageState(
       historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
     });
   state.resetToolStream = () => resetToolStream(state);
-  state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
+  state.resetChatInputHistoryNavigation = () => cancelChatInputRecall(state);
   state.scrollToBottom = (options) => {
     resetChatScroll(state);
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
@@ -298,13 +299,17 @@ export function createPageState(
   attachChatRealtimePageActions(
     state,
     () => !chatProviderReviewRow(state)?.providerReview,
-    (message, runId) =>
-      requestChatSend(state, {
+    async (message, runId) => {
+      const { agentId } = scopedAgentParamsForSession(state, state.sessionKey);
+      const ack = await requestChatSend(state, {
         message,
         runId,
+        agentId,
         useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
-      }),
+      });
+      return { ...ack, agentId };
+    },
     async () => {
       let config = currentDisplaySpeechConfig(context.runtimeConfig.state);
       if (!config || !Object.hasOwn(config, "tts")) {

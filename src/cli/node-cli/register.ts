@@ -10,6 +10,7 @@ import { inheritOptionFromParent } from "../command-options.js";
 import { formatInvalidPortOption } from "../error-format.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
+import { getProgramContext } from "../program/program-context.js";
 import { addNodeCommandOptions, createNodeWorkerCommand } from "./command-options.js";
 import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
 
@@ -26,6 +27,7 @@ function addNodeGatewayOptions(command: Command): Command {
 }
 
 export function registerNodeCli(program: Command) {
+  const shell = getProgramContext(program)?.runtimeRecoveryEnv ?? process.env;
   const node = addNodeCommandOptions(
     program.command("node").description("Run and manage the headless node host service"),
   ).addHelpText(
@@ -62,6 +64,8 @@ export function registerNodeCli(program: Command) {
       try {
         const { runNodeJoin } = await import("../../node-host/openclaw-id-join.js");
         await runNodeJoin(link, {
+          shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           service: opts.service,
           discoveryUrl: opts.discoveryUrl,
           displayName: opts.displayName,
@@ -108,11 +112,11 @@ export function registerNodeCli(program: Command) {
       let gatewayOptions;
       try {
         const setupCode = opts.pair ?? opts.pairIfNeeded;
-        pair = setupCode
-          ? resolveNodePairGatewayOptions(setupCode, {
-              allowExpired: opts.pairIfNeeded !== undefined,
-            })
-          : undefined;
+        if (setupCode !== undefined) {
+          pair = resolveNodePairGatewayOptions(setupCode, {
+            allowExpired: opts.pairIfNeeded !== undefined,
+          });
+        }
         const existing = await loadNodeHostConfig();
         gatewayOptions = resolveNodeGatewayOptions(opts, existing, pair);
       } catch (error) {
@@ -235,6 +239,8 @@ export function registerNodeCli(program: Command) {
       const { runNodeDaemonInstall } = await import("./daemon.js");
       await runNodeDaemonInstall({
         ...opts,
+        shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+        shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
         commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
         allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
       });

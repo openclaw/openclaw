@@ -90,11 +90,11 @@ rejected. Run `openclaw doctor --fix` to clean up stale entries, or add a minima
 
 ### Auto-archive
 
-| Session                                         | When it is removed                                                                                     |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `cleanup: "keep"` (default) or a persistent one | No auto-archive deadline. Normal [session maintenance](/concepts/session#session-maintenance) applies. |
-| `cleanup: "delete"`                             | Usually right after the result is delivered. The transcript is archived.                               |
-| Swarm collector results                         | After `agents.defaults.subagents.archiveAfterMinutes`, once every member of the group is ready.        |
+| Session                                         | When it is removed                                                                                                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cleanup: "keep"` (default) or a persistent one | No auto-archive deadline. Normal [session maintenance](/concepts/session#session-maintenance) applies.                                                |
+| `cleanup: "delete"`                             | Usually right after the result is delivered. The transcript is archived. If Stop left the result out of the parent chat, after `archiveAfterMinutes`. |
+| Swarm collector results                         | After `agents.defaults.subagents.archiveAfterMinutes`, once every member of the group is ready.                                                       |
 
 `agents.defaults.subagents.archiveAfterMinutes` defaults to `60`. It is also the
 fallback deadline for `cleanup: "delete"` runs. `0` turns the deadline off but not

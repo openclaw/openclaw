@@ -16,6 +16,7 @@ import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import * as tmpOpenClawDir from "../infra/tmp-openclaw-dir.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../infra/update-npm-prefix.js";
 import type { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-preflight.js";
+import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { preflightOpenClawDatabaseSchemas } from "../state/openclaw-database-preflight.js";
 import { snapshotPreflightSourceManifest } from "../state/openclaw-database-preflight.test-support.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -113,9 +114,9 @@ describe("candidate node runtime and database compatibility", () => {
     fixture = await createCompatibilityFixture(tempDirs.make("openclaw-node-compat-"));
   });
   afterEach(() => vi.restoreAllMocks());
-  function preflightResult(kind: "state" | "agent", status = "exact", code = 0, reason?: string) {
+  function preflightResult(status = "exact", code = 0, reason?: string) {
     return commandResult(
-      JSON.stringify({ schema: `openclaw.${kind}-schema-preflight.v1`, status, reason }),
+      JSON.stringify({ schema: "openclaw.state-schema-preflight.v1", status, reason }),
       code,
     );
   }
@@ -182,6 +183,29 @@ describe("candidate node runtime and database compatibility", () => {
     });
   });
 
+  it("waits for shared agent sessions until this machine's databases are readable", async () => {
+    await fs.rm(fixture.statePath);
+    const agentPath = path.join(fixture.stateDir, "agents/main/agent/openclaw-agent.sqlite");
+    await fs.mkdir(path.dirname(agentPath), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
+    const setVersion = (version: number) => {
+      using agent = new DatabaseSync(agentPath);
+      agent.exec(
+        `PRAGMA user_version = ${version}; CREATE TABLE IF NOT EXISTS probe (value TEXT);`,
+      );
+    };
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const sharing = { ...fixture, agentSessionConfig: {} };
+
+    await expect(assertNodeRuntimeUpdateCompatible(sharing)).rejects.toThrow(
+      `this node shares sessions from ${await fs.realpath(agentPath)}`,
+    );
+    await assertNodeRuntimeUpdateCompatible(fixture);
+
+    setVersion(OPENCLAW_AGENT_SCHEMA_VERSION);
+    await assertNodeRuntimeUpdateCompatible(sharing);
+  });
+
   describe("candidate node database compatibility", () => {
     it("preserves the inspection reason while refusing an unchecked database", async () => {
       const reason = "Directory $HOME is writable by group or others and has no sticky bit.";
@@ -193,32 +217,27 @@ describe("candidate node runtime and database compatibility", () => {
       await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
     });
 
-    it("consolidates committed state and agent WAL rows without changing their live families", async () => {
+    it("checks a private copy of node state and ignores registered agent databases", async () => {
       const { DatabaseSync } = requireNodeSqlite();
       using state = new DatabaseSync(fixture.statePath);
       const agentPath = path.join(fixture.stateDir, "agent.sqlite");
       using agent = new DatabaseSync(agentPath);
-      for (const writer of [state, agent]) {
-        writer.exec(`
-            PRAGMA journal_mode = WAL;
-            PRAGMA wal_autocheckpoint = 0;
-            CREATE TABLE wal_probe (value TEXT);
-            INSERT INTO wal_probe VALUES ('discard'), ('committed-wal');
-            DELETE FROM wal_probe WHERE rowid = 1;
-          `);
-      }
+      agent.exec("PRAGMA user_version = 1; CREATE TABLE unrelated (value TEXT);");
+      state.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE wal_probe (value TEXT);
+        INSERT INTO wal_probe VALUES ('discard'), ('committed-wal');
+        DELETE FROM wal_probe WHERE rowid = 1;
+      `);
       state.prepare("INSERT INTO agent_databases VALUES (?, ?)").run("active", agentPath);
       const before = snapshotPreflightSourceManifest(fixture.stateDir);
-      const copiedPaths: string[] = [];
+      let copiedPath = "";
       mocks.command.mockImplementation(async (argv: string[]) => {
-        const kind = copiedPaths.length === 0 ? "state" : "agent";
         expect(argv).toContain(path.join(fixture.packageRoot, "openclaw.mjs"));
-        expect(argv[argv.indexOf("database") + 1]).toBe(
-          kind === "state" ? "preflight" : "preflight-agent",
-        );
-        const copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-        expect([fixture.statePath, agentPath]).not.toContain(copiedPath);
-        copiedPaths.push(copiedPath);
+        expect(argv[argv.indexOf("database") + 1]).toBe("preflight");
+        copiedPath = argv[argv.indexOf("database") + 2] ?? "";
+        expect(copiedPath).not.toBe(fixture.statePath);
         for (const suffix of ["-wal", "-shm", "-journal"]) {
           await expectAbsent(`${copiedPath}${suffix}`);
         }
@@ -226,16 +245,17 @@ describe("candidate node runtime and database compatibility", () => {
         expect(snapshot.prepare("SELECT rowid, value FROM wal_probe").all()).toEqual([
           { rowid: 2, value: "committed-wal" },
         ]);
-        return preflightResult(kind);
+        return preflightResult();
       });
 
       await assertNodeRuntimeUpdateCompatible(fixture);
 
-      expect(mocks.command).toHaveBeenCalledTimes(2);
+      expect(preflightOpenClawDatabaseSchemas).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: "state" }),
+      );
+      expect(mocks.command).toHaveBeenCalledOnce();
       expect(snapshotPreflightSourceManifest(fixture.stateDir)).toEqual(before);
-      for (const copiedPath of copiedPaths) {
-        await expectAbsent(copiedPath);
-      }
+      await expectAbsent(copiedPath);
     });
 
     it.each([
@@ -248,7 +268,7 @@ describe("candidate node runtime and database compatibility", () => {
         let copiedPath = "";
         mocks.command.mockImplementation(async (argv: string[]) => {
           copiedPath = argv[argv.indexOf("database") + 2] ?? "";
-          return preflightResult("state", status, code, reason);
+          return preflightResult(status, code, reason);
         });
         await expect(assertNodeRuntimeUpdateCompatible(fixture)).rejects.toThrow(reason);
         expect(await fs.readFile(fixture.statePath)).toEqual(before);
@@ -446,7 +466,21 @@ describe("private node runtime installation", () => {
     await fs.access(path.join(recovered.packageRoot, "node-host-launcher.mjs"));
   });
 
-  it.each(["integrity", "state", "agent"] as const)(
+  it("installs a release that only changes the agent database schema", async () => {
+    mocks.resolve.mockResolvedValue({
+      ok: true,
+      metadata: {
+        ...metadata,
+        packageOpenClaw: {
+          schemaVersions: { ...nodeUpdateMetadata.packageOpenClaw.schemaVersions, agent: 999 },
+        },
+      },
+    });
+    const candidate = await prepare(tempDirs.make("openclaw-node-agent-schema-"));
+    expect(candidate.version).toBe(VERSION);
+  });
+
+  it.each(["integrity", "state"] as const)(
     "rejects changed %s before installing anything",
     async (changed) => {
       const stateDir = tempDirs.make("openclaw-node-rejected-");
