@@ -1,8 +1,8 @@
 import { afterEach, expect, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import {
+  failRestoringServices,
   finishRestoringServices,
-  noteServiceWithoutRequester,
   resetRestoredServices,
 } from "../agents/bash-process-control.js";
 import { addSession, markExited } from "../agents/bash-process-registry.js";
@@ -47,8 +47,10 @@ it("asks a removed person's restored commands to stop even while another command
   });
   const removed = restored("removed", "removed-person");
   const other = restored("other", "someone-else");
-  const unknown = service("secret-name", { command: "secret-command" });
-  noteServiceWithoutRequester(unknown.session, "openclaw-proc-unknown.service");
+  const unknown = service("secret-name", {
+    command: "secret-command",
+    unitWithoutRequester: "openclaw-proc-unknown.service",
+  });
   finishRestoringServices();
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {
@@ -115,4 +117,24 @@ it("asks every computer to stop a removed person's commands even while one is sl
   } as unknown as GatewayRequestContext;
   void stopWorkStartedBy(context, { profileId: "removed-person", stopReason: "access-removed" });
   await vi.waitFor(() => expect(asked).toEqual(["computer-slow", "computer-quick"]));
+});
+
+it("ends a removal's cleanup with an error when background commands can't be restored", async () => {
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  const waiting = effects.stopRemovedMember!("removed-person");
+  failRestoringServices(new Error("unreadable"));
+  await expect(waiting).rejects.toThrow("unreadable");
+  resetRestoredServices();
+  const closing = effects.stopRemovedMember!("removed-person");
+  resetRestoredServices();
+  await expect(closing).rejects.toThrow("The Gateway closed");
 });

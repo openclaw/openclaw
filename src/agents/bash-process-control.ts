@@ -268,22 +268,27 @@ export async function stopSessionExecProcesses(
 }
 
 type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
-let restoration = createDeferredCore();
-/** Restored services whose record doesn't say who started them, with the name of their unit. */
-const servicesWithoutRequester = new Map<ProcessSession, string>();
+let restoration = newRestoration();
 
-export function noteServiceWithoutRequester(session: ProcessSession, unitName: string): void {
-  servicesWithoutRequester.set(session, unitName);
+function newRestoration() {
+  const next = createDeferredCore();
+  // Nobody may be waiting when it fails.
+  next.promise.catch(() => {});
+  return next;
 }
 
 export function finishRestoringServices(): void {
   restoration.resolve();
 }
 
+export function failRestoringServices(error: unknown): void {
+  restoration.reject(error);
+}
+
 /** The next Gateway in this process restores its services again. */
 export function resetRestoredServices(): void {
-  restoration = createDeferredCore();
-  servicesWithoutRequester.clear();
+  restoration.reject(new Error("The Gateway closed before its background commands were restored."));
+  restoration = newRestoration();
 }
 
 /**
@@ -310,7 +315,11 @@ export async function stopRestoredExecServices(startedBy: RestoredRequester): Pr
 export async function listServicesWithoutRequester(): Promise<string[]> {
   await restoration.promise;
   const running = await Promise.all(
-    [...servicesWithoutRequester].map(async ([session, unitName]) => {
+    listExecSessionsForCancellation().map(async (session) => {
+      const unitName = session.unitWithoutRequester;
+      if (!unitName) {
+        return [];
+      }
       const ended = () =>
         session.exited || session.finalizing || session.processActivity?.resultSettled;
       if (!ended()) {

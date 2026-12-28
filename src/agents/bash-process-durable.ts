@@ -31,8 +31,8 @@ import {
   type DurableProcessRecord,
 } from "./bash-durable-process-store.js";
 import {
+  failRestoringServices,
   finishRestoringServices,
-  noteServiceWithoutRequester,
   resetRestoredServices,
 } from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
@@ -329,6 +329,18 @@ export async function initializeDurableProcesses(
     { observationSignal: options.observationSignal },
   );
   store = current;
+  try {
+    await restoreDurableProcesses(current, options.crashWindows);
+  } catch (error) {
+    failRestoringServices(error);
+    throw error;
+  }
+}
+
+async function restoreDurableProcesses(
+  current: DurableProcessStore,
+  crashWindows: GatewayRestartResumeWindows | undefined,
+) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
   const taskCleanup = records.some(
@@ -343,7 +355,7 @@ export async function initializeDurableProcesses(
       if (canWakeRestoredChat(record)) {
         pendingRestartWakes.add(record);
       }
-      void settleLostOrdinaryProcess(record, options.crashWindows)
+      void settleLostOrdinaryProcess(record, crashWindows)
         .catch(() => logWarn("exec: could not report a background command the last Gateway lost."))
         .finally(() => {
           pendingRestartWakes.delete(record);
@@ -452,7 +464,7 @@ export async function initializeDurableProcesses(
       });
     }
     if (!record.operatorSource) {
-      noteServiceWithoutRequester(session, record.unitName);
+      session.unitWithoutRequester = record.unitName;
     }
   }
   finishRestoringServices();
