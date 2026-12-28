@@ -638,6 +638,15 @@ it.each([
   [
     "qwen",
     "qwen4-max",
+    "high",
+    binaryTemplate,
+    { ...templateWithClear, enable_thinking: false },
+    { ...selectedLanguageTemplate(true), enable_thinking: false },
+    null,
+  ],
+  [
+    "qwen",
+    "qwen4-max",
     "off",
     binaryTemplate,
     templateWithClear,

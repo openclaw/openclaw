@@ -458,7 +458,11 @@ export function createQwenThinkingWrapper(
           }
           const template = asPayloadRecord(payload.chat_template_kwargs);
           if (template && template.enable_thinking === undefined) {
-            setThinkingEnabled(payload, selection, selection.enabled);
+            // Only prepare the template here. The normal wire cleanup would
+            // also remove a separate top-level switch supplied by the operator.
+            const nested = { chat_template_kwargs: template };
+            setThinkingEnabled(nested, selection, selection.enabled);
+            payload.chat_template_kwargs = nested.chat_template_kwargs;
           }
         },
       },
