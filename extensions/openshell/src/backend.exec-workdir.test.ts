@@ -101,7 +101,7 @@ async function skillsManifest(root: string): Promise<string> {
       Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
     );
     for (const name of names) {
-      const lower = name.toLowerCase();
+      const lower = name.trim().toLowerCase();
       if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
         continue;
       }
@@ -1278,6 +1278,14 @@ it("inspects legacy publication through a read-only guest probe for a registered
     return command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills");
   });
   expect(probeCall?.[0].signal).toBeDefined();
+  const lookupCall = cliMocks.runOpenShellCli.mock.calls.find(
+    ([params]) => params.args[1] === "get",
+  );
+  expect(lookupCall?.[0].signal).toBeDefined();
+  const sshConfigCall = cliMocks.createOpenShellSshSession.mock.calls.find(
+    ([params]) => params.signal !== undefined,
+  );
+  expect(sshConfigCall).toBeDefined();
 });
 
 it("matches publisher eligibility when the legacy host skills tree contains an owned recovery stage", async () => {
@@ -1286,6 +1294,8 @@ it("matches publisher eligibility when the legacy host skills tree contains an o
   await writeFiles(skillsWorkspaceDir, {
     "skills/demo/SKILL.md": "# Owned\n",
     "skills/.openclaw-mirror-stage/.openclaw-mirror-owner/.git": "",
+    "skills/.openclaw-mirror-incomplete/.openclaw-mirror-owner/keep.txt": "keep",
+    "hooks /skip.txt": "skip",
   });
   const scopeKey = "agent:skills-legacy-owned";
   const legacyBackend = await createBackend(scopeKey, workspaceDir, {
@@ -1330,6 +1340,129 @@ it("matches publisher eligibility when the legacy host skills tree contains an o
     ownedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
   ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
   expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+});
+
+it("classifies a legacy clear-only empty root before copy-source stat", async () => {
+  const workspaceDir = await createWorkspace();
+  const missingSkillsDir = path.join(await createWorkspace("skills-legacy-empty"), "missing");
+  const scopeKey = "agent:skills-legacy-empty";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir: missingSkillsDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-empty",
+  });
+  const emptyManifest = createHash("sha256").update("", "utf8").digest("hex");
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(`manifest:${emptyManifest}\n`);
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
+  const publicationStore = createMemoryPublicationStore();
+  const emptyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir: missingSkillsDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-empty",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  const emptySandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: emptyBackend.workdir,
+      backend: emptyBackend,
+      skillsWorkspaceDir: missingSkillsDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const emptyBridge = expectDefined(
+    emptyBackend.createFsBridge?.({ sandbox: emptySandbox }),
+    "empty legacy bridge",
+  );
+  const emptyAdmission = expectDefined(emptyBridge.copySourceAdmission, "empty legacy admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(
+    emptyAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([]);
+  await expect(emptyBridge.statCopySource?.({ filePath: rootPath })).resolves.toMatchObject({
+    type: "directory",
+  });
+  expect([...publicationStore.values.values()]).toEqual(["empty"]);
+});
+
+it("does not let a retained settled row authorize copies after a failed publication write", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-stale-row");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Stale row\n" });
+  const scopeKey = "agent:skills-stale-row";
+  const publicationStore = createMemoryPublicationStore();
+  const backend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "stale-row",
+    publicationStore,
+  });
+  await withExec(backend);
+  expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+  publicationStore.failRegister = true;
+  publicationStore.failDelete = true;
+  const defaultCli = cliMocks.runOpenShellCli.getMockImplementation();
+  cliMocks.runOpenShellCli.mockImplementation(async (params: { args: string[] }) => {
+    if (
+      params.args[1] === "upload" &&
+      params.args.some((arg) => arg.includes(".openclaw/sandbox-skills"))
+    ) {
+      throw new Error("skills upload failed");
+    }
+    return await (defaultCli ?? (async () => cliResult()))(params);
+  });
+  try {
+    await expect(withExec(backend, undefined, "second")).rejects.toThrow("skills upload failed");
+  } finally {
+    cliMocks.runOpenShellCli.mockImplementation(defaultCli ?? (async () => cliResult()));
+  }
+  expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+  publicationStore.failRegister = false;
+  publicationStore.failDelete = false;
+  const emptyManifest = createHash("sha256").update("", "utf8").digest("hex");
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(`manifest:${emptyManifest}\n`);
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
+  const nextBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "stale-row",
+    publicationStore,
+    registeredRuntimeIds: [backend.runtimeId],
+  });
+  const nextSandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: nextBackend.workdir,
+      backend: nextBackend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const nextBridge = expectDefined(
+    nextBackend.createFsBridge?.({ sandbox: nextSandbox }),
+    "stale row next bridge",
+  );
+  const nextAdmission = expectDefined(nextBridge.copySourceAdmission, "stale row next admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(
+    nextAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).rejects.toThrow("publication is incomplete");
+  expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
 });
 
 it("retries legacy publication inspection on the next attachment after a transient failure", async () => {

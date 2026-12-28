@@ -111,13 +111,19 @@ async function writeOpenShellSkillsPublicationState(
   value: OpenShellSkillsWorkspacePublication,
 ): Promise<void> {
   const key = openShellRuntimeIdentityKey(execContext);
+  const storeKey = openShellSkillsPublicationStoreKey(execContext);
   openShellLegacySkillsInspectionPending.delete(key);
   if (publicationStore) {
     try {
-      await publicationStore.register(openShellSkillsPublicationStoreKey(execContext), value);
+      await publicationStore.register(storeKey, value);
     } catch {
-      openShellSkillsPublicationStates.set(key, "incomplete");
-      return;
+      try {
+        await publicationStore.delete(storeKey);
+        await publicationStore.register(storeKey, value);
+      } catch {
+        openShellSkillsPublicationStates.set(key, "incomplete");
+        return;
+      }
     }
   }
   openShellSkillsPublicationStates.set(key, value);
@@ -167,7 +173,7 @@ def walk(directory, relative, top):
     except OSError:
         sys.exit(1)
     for name in names:
-        lower = name.lower()
+        lower = name.strip().lower()
         if (top and lower in exclude_top) or (not top and lower == ".git"):
             continue
         full = os.path.join(directory, name)
@@ -181,11 +187,22 @@ def walk(directory, relative, top):
         if stat.S_ISDIR(entry_stat.st_mode):
             owner = os.path.join(full, ".openclaw-mirror-owner")
             marker = os.path.join(owner, ".git")
+            owner_is_dir = False
+            marker_stat = None
             try:
-                owner_is_dir = os.path.isdir(owner) and not os.path.islink(owner)
-                marker_stat = os.lstat(marker) if owner_is_dir else None
+                owner_stat = os.lstat(owner)
+                owner_is_dir = stat.S_ISDIR(owner_stat.st_mode)
+            except FileNotFoundError:
+                owner_is_dir = False
             except OSError:
                 sys.exit(1)
+            if owner_is_dir:
+                try:
+                    marker_stat = os.lstat(marker)
+                except FileNotFoundError:
+                    marker_stat = None
+                except OSError:
+                    sys.exit(1)
             if (
                 owner_is_dir
                 and marker_stat is not None
@@ -210,18 +227,24 @@ print("manifest:" + hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 `;
 const EMPTY_SKILLS_MANIFEST = createHash("sha256").update("", "utf8").digest("hex");
 
-async function hostSkillsContentManifest(root: string): Promise<string | undefined> {
+async function hostSkillsContentManifest(
+  root: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  signal?.throwIfAborted();
   const rootStats = await lstatIfExists(root, "ENOENT");
   if (!rootStats?.isDirectory() || rootStats.isSymbolicLink()) {
     return undefined;
   }
   const lines: string[] = [];
   const walk = async (directory: string, relative: string, top: boolean): Promise<void> => {
+    signal?.throwIfAborted();
     const names = (await fs.readdir(directory)).toSorted((a, b) =>
       Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
     );
     for (const name of names) {
-      const lower = name.toLowerCase();
+      signal?.throwIfAborted();
+      const lower = normalizeLowercaseStringOrEmpty(name);
       if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
         continue;
       }
@@ -239,7 +262,7 @@ async function hostSkillsContentManifest(root: string): Promise<string | undefin
         await walk(full, rel, false);
       } else if (stats.isFile()) {
         const digest = createHash("sha256")
-          .update(await fs.readFile(full))
+          .update(await fs.readFile(full, { signal }))
           .digest("hex");
         lines.push(`f:${rel}:${digest}`);
       }
@@ -354,9 +377,15 @@ export function createOpenShellSandboxBackendFactory(
     }
     const storeKey = openShellSkillsPublicationStoreKey(execContext);
     const registeredRuntime = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
+    const currentMemoryState = openShellSkillsPublicationStates.get(runtimeKey);
     if (canPublishSkills) {
       if (!publicationStore) {
         if (hasPublicationStoreProvider) {
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+        }
+      } else if (registeredRuntime && currentMemoryState !== undefined) {
+        if (currentMemoryState === "incomplete") {
+          openShellLegacySkillsInspectionPending.add(runtimeKey);
           openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
         }
       } else {
@@ -386,7 +415,11 @@ export function createOpenShellSandboxBackendFactory(
           (registeredRuntime || stored === "absent")
         ) {
           openShellSkillsPublicationStates.set(runtimeKey, stored);
-          openShellLegacySkillsInspectionPending.delete(runtimeKey);
+          if (registeredRuntime && stored !== "incomplete") {
+            openShellLegacySkillsInspectionPending.add(runtimeKey);
+          } else {
+            openShellLegacySkillsInspectionPending.delete(runtimeKey);
+          }
         } else {
           openShellSkillsPublicationStates.set(runtimeKey, "absent");
           openShellLegacySkillsInspectionPending.delete(runtimeKey);
@@ -533,13 +566,12 @@ class OpenShellSandboxBackendImpl {
     signal?: AbortSignal,
   ): Promise<OpenShellSkillsWorkspacePublication> {
     signal?.throwIfAborted();
-    const getResult = await this.runCli([
-      "sandbox",
-      "get",
-      this.params.execContext.sandboxName,
-      "--output",
-      "json",
-    ]);
+    const getResult = await this.runCli(
+      ["sandbox", "get", this.params.execContext.sandboxName, "--output", "json"],
+      undefined,
+      undefined,
+      signal,
+    );
     signal?.throwIfAborted();
     if (getResult.code !== 0) {
       if (this.params.legacyRuntimeAdopted) {
@@ -590,7 +622,7 @@ class OpenShellSandboxBackendImpl {
     if (!skillsWorkspaceDir) {
       return "incomplete";
     }
-    const hostManifest = await hostSkillsContentManifest(skillsWorkspaceDir);
+    const hostManifest = await hostSkillsContentManifest(skillsWorkspaceDir, signal);
     if (hostManifest !== undefined && hostManifest === guestManifest) {
       return "uploaded";
     }
@@ -943,6 +975,7 @@ class OpenShellSandboxBackendImpl {
   ): Promise<SandboxBackendCommandResult> {
     const session = await createOpenShellSshSession({
       context: this.params.execContext,
+      ...(params.signal === undefined ? {} : { signal: params.signal }),
     });
     try {
       return await runSshSandboxCommand({
@@ -1009,12 +1042,18 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  private async runCli(args: string[], failureMessage?: string, timeoutMs?: number) {
+  private async runCli(
+    args: string[],
+    failureMessage?: string,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ) {
     const result = await runOpenShellCli({
       context: this.params.execContext,
       args,
       cwd: this.params.createParams.workspaceDir,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
+      ...(signal === undefined ? {} : { signal }),
     });
     if (failureMessage && result.code !== 0) {
       throw new Error(result.stderr.trim() || failureMessage);

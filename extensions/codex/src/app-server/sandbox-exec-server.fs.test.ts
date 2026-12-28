@@ -136,11 +136,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     ).resolves.toEqual({});
     expect(mkdirp).toHaveBeenCalledWith({ filePath: "/workspace/legacy-dir" });
     await expect(copy(socket, "source.txt", "copied.txt")).resolves.toEqual({});
-    expect(copyFile).toHaveBeenCalledWith({
-      sourcePath: "/workspace/source.txt",
-      destinationPath: "/workspace/copied.txt",
-      mkdir: true,
-    });
+    expect(copyFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourcePath: "/workspace/source.txt",
+        destinationPath: "/workspace/copied.txt",
+        mkdir: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
     await expect(
       fileRpc(socket, "remove", "legacy.txt", { recursive: false, force: false }),
     ).resolves.toEqual({});
@@ -341,10 +344,13 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(readDirectory).toHaveBeenCalledWith({
-      filePath: "/workspace/public/dir",
-      expectedPolicyPath: "/workspace/public/dir",
-    });
+    expect(readDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("rejects an opted-in copy admission with no policy path", async () => {
@@ -400,7 +406,12 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).rejects.toThrow("EISDIR");
-    expect(stat).toHaveBeenCalledWith({ filePath: "/workspace/public/drafts-link" });
+    expect(stat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/drafts-link",
+        signal: expect.any(AbortSignal),
+      }),
+    );
     expect(mkdirp).not.toHaveBeenCalled();
   });
 
@@ -441,14 +452,20 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(readAdmittedDirectory).toHaveBeenCalledWith({
-      filePath: "/workspace/public/dir",
-      expectedPolicyPath: "/workspace/public/dir",
-    });
-    expect(mkdirp).toHaveBeenCalledWith({
-      filePath: "/workspace/public/backup",
-      pinnedPath: "/workspace/public/backup",
-    });
+    expect(readAdmittedDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
     expect(copyFile).toHaveBeenCalledWith(
       expect.objectContaining({
         sourcePath: "/workspace/public/dir/child.txt",
@@ -559,14 +576,20 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(readAdmittedDirectory).toHaveBeenCalledWith({
-      filePath: "/workspace/public/dir",
-      expectedPolicyPath: "/workspace/public/dir",
-    });
-    expect(mkdirp).toHaveBeenCalledWith({
-      filePath: "/workspace/public/backup",
-      pinnedPath: "/workspace/public/backup",
-    });
+    expect(readAdmittedDirectory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/dir",
+        expectedPolicyPath: "/workspace/public/dir",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("falls back to legacy recursive listing when the bridge has no admitted listing", async () => {
@@ -603,10 +626,13 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         }),
       }),
     ).resolves.toEqual({});
-    expect(mkdirp).toHaveBeenCalledWith({
-      filePath: "/workspace/public/backup",
-      pinnedPath: "/workspace/public/backup",
-    });
+    expect(mkdirp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/public/backup",
+        pinnedPath: "/workspace/public/backup",
+        signal: expect.any(AbortSignal),
+      }),
+    );
     expect(copyFile).toHaveBeenCalledWith(
       expect.objectContaining({
         sourcePath: "/workspace/public/dir/file.txt",
@@ -782,17 +808,25 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       recursive: true,
     });
     for (const suffix of ["", "/subdir"]) {
-      expect(mkdirp).toHaveBeenCalledWith({ filePath: `/workspace/destination-dir${suffix}` });
+      expect(mkdirp).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: `/workspace/destination-dir${suffix}`,
+          signal: expect.any(AbortSignal),
+        }),
+      );
       expect(runShellCommand).toHaveBeenCalledWith(
         expect.objectContaining({ args: [`/workspace/source-dir${suffix}`] }),
       );
     }
     for (const file of ["file.txt", "subdir/nested.txt"]) {
-      expect(copyFile).toHaveBeenCalledWith({
-        sourcePath: `/workspace/source-dir/${file}`,
-        destinationPath: `/workspace/destination-dir/${file}`,
-        mkdir: true,
-      });
+      expect(copyFile).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourcePath: `/workspace/source-dir/${file}`,
+          destinationPath: `/workspace/destination-dir/${file}`,
+          mkdir: true,
+          signal: expect.any(AbortSignal),
+        }),
+      );
     }
   });
 
@@ -810,15 +844,21 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
     const socket = await openSandboxSocket(sandbox);
     await copy(socket, "source.txt", "destination.txt");
-    expect(readFile).toHaveBeenCalledWith({
-      filePath: "/workspace/source.txt",
-      maxBytes: 512 * 1024 * 1024,
-    });
-    expect(writeFile).toHaveBeenCalledWith({
-      filePath: "/workspace/destination.txt",
-      data,
-      mkdir: true,
-    });
+    expect(readFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/source.txt",
+        maxBytes: 512 * 1024 * 1024,
+        signal: expect.any(AbortSignal),
+      }),
+    );
+    expect(writeFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/workspace/destination.txt",
+        data,
+        mkdir: true,
+        signal: expect.any(AbortSignal),
+      }),
+    );
   });
 
   it("bounds legacy whole-file reads within the sandbox filesystem bridge", async () => {

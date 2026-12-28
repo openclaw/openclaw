@@ -541,6 +541,7 @@ export class CodexSandboxExecSession {
   private async listDirectoryEntries(
     filePath: string,
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined,
+    signal?: AbortSignal,
   ): Promise<DirectoryEntry[]> {
     assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     const resolved = this.execServer.fsBridge.resolvePath({
@@ -554,6 +555,7 @@ export class CodexSandboxExecSession {
         'find "$1" -mindepth 1 -maxdepth 1 -exec sh -c \'for path do name=${path##*/}; if [ -L "$path" ]; then kind=o; elif [ -d "$path" ]; then kind=d; elif [ -f "$path" ]; then kind=f; else kind=o; fi; printf "%s%s\\000" "$kind" "$name"; done\' sh {} +',
       args: [resolved.containerPath],
       allowFailure: true,
+      signal,
     });
     if (result.code !== 0) {
       const stderr = result.stderr.toString("utf8").trim();
@@ -614,6 +616,7 @@ export class CodexSandboxExecSession {
       destinationPath,
       recursive: record.recursive === true,
       fsSandboxPolicy,
+      signal: this.closeController.signal,
     });
   }
 
@@ -622,6 +625,7 @@ export class CodexSandboxExecSession {
     destinationPath: string;
     recursive: boolean;
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
+    signal: AbortSignal;
   }): Promise<void> {
     const fsBridge = this.execServer.fsBridge;
     assertResolvedFsSandboxAccess(params.fsSandboxPolicy, [
@@ -632,17 +636,19 @@ export class CodexSandboxExecSession {
       fsBridge,
       params.fsSandboxPolicy,
       params.sourcePath,
+      params.signal,
     );
     const sourceStat =
       readPolicy.expectedPolicyPath !== undefined && fsBridge.statCopySource
-        ? await fsBridge.statCopySource({ filePath: params.sourcePath })
-        : await fsBridge.stat({ filePath: params.sourcePath });
+        ? await fsBridge.statCopySource({ filePath: params.sourcePath, signal: params.signal })
+        : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
     }
     const canonicalDestination = await fsBridge.resolvePinnedMutationTarget?.({
       filePath: params.destinationPath,
       action: sourceStat.type === "directory" ? "mkdir" : "copy-destination",
+      signal: params.signal,
     });
     const canonicalPolicyEntries = canonicalDestination
       ? [{ path: canonicalDestination.policyPath, access: "write" as const }]
@@ -655,6 +661,7 @@ export class CodexSandboxExecSession {
       const canonicalSource = await fsBridge.resolvePinnedMutationTarget?.({
         filePath: params.sourcePath,
         action: "mkdir",
+        signal: params.signal,
       });
       if (
         pathContains(
@@ -682,6 +689,7 @@ export class CodexSandboxExecSession {
         const listed = await readAdmittedDirectory({
           filePath: params.sourcePath,
           expectedPolicyPath: readPolicy.expectedPolicyPath,
+          signal: params.signal,
         });
         entries = listed.map((entry) => ({
           fileName: entry.name,
@@ -689,7 +697,11 @@ export class CodexSandboxExecSession {
           isFile: entry.isFile,
         }));
       } else {
-        entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
+        entries = await this.listDirectoryEntries(
+          params.sourcePath,
+          params.fsSandboxPolicy,
+          params.signal,
+        );
       }
       for (const entry of entries) {
         if (!entry.isDirectory && !entry.isFile) {
@@ -703,6 +715,7 @@ export class CodexSandboxExecSession {
       await fsBridge.mkdirp({
         filePath: params.destinationPath,
         pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
       });
       for (const child of childPaths) {
         await this.copySandboxPath({
@@ -710,6 +723,7 @@ export class CodexSandboxExecSession {
           destinationPath: child.destinationPath,
           recursive: true,
           fsSandboxPolicy: params.fsSandboxPolicy,
+          signal: params.signal,
         });
       }
       return;
@@ -721,6 +735,7 @@ export class CodexSandboxExecSession {
         destinationPath: params.destinationPath,
         mkdir: true,
         pinnedPath: canonicalDestination?.pinnedPath,
+        signal: params.signal,
         ...readPolicy,
       });
       return;
@@ -730,6 +745,7 @@ export class CodexSandboxExecSession {
     const data = await fsBridge.readFile({
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
+      signal: params.signal,
       ...readPolicy,
     });
     await fsBridge.writeFile({
@@ -737,6 +753,7 @@ export class CodexSandboxExecSession {
       data,
       mkdir: true,
       pinnedPath: canonicalDestination?.pinnedPath,
+      signal: params.signal,
     });
   }
 }

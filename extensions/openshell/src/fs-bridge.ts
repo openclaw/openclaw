@@ -208,6 +208,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async resolveCopySourcePolicyPaths(
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
+    const rawTarget = this.resolveTarget(params);
+    if (this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)) {
+      await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
+    }
     const target = this.resolveCopySourceTarget(params);
     if (
       this.mirrorSkillsPublicationAffectsPath(target.containerPath) &&
@@ -647,9 +651,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (!policyPaths.includes(expectedPolicyPath)) {
       throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
     }
-    if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
-      await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
-    }
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
     }
@@ -743,9 +744,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       const policyPaths = await this.resolveCopySourcePolicyPaths(params);
       if (!policyPaths.includes(expectedPolicyPath)) {
         throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
-      }
-      if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
-        await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
       }
       if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
         throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
