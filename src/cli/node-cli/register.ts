@@ -66,6 +66,7 @@ export function registerNodeCli(program: Command) {
         const { runNodeJoin } = await import("../../node-host/openclaw-id-join.js");
         await runNodeJoin(link, {
           shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+          shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
           service: opts.service,
           discoveryUrl: opts.discoveryUrl,
           displayName: opts.displayName,
@@ -241,6 +242,7 @@ export function registerNodeCli(program: Command) {
       await runNodeDaemonInstall({
         ...opts,
         shellProxyUrl: shell.OPENCLAW_PROXY_URL,
+        shellExtraCaCerts: shell.NODE_EXTRA_CA_CERTS,
         commands: opts.commands ?? inheritOptionFromParent<string[]>(command, "commands"),
         allCommands: opts.allCommands ?? inheritOptionFromParent<boolean>(command, "allCommands"),
       });

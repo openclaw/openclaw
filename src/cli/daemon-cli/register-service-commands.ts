@@ -4,6 +4,7 @@ import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { resolveGatewayRpcOptionsWithLocalPort } from "../gateway-rpc.js";
+import { getProgramContext } from "../program/program-context.js";
 import type { DaemonLifecycleOptions } from "./types.js";
 
 function updateExecutorOption(): Option {
@@ -23,6 +24,14 @@ async function runUpdateCommand(
   }
   const { runGatewayServiceUpdateCommand } = await import("./update-executor.js");
   await runGatewayServiceUpdateCommand(mode, action, operation);
+}
+
+function resolveShellExtraCaCerts(command: Command): string | undefined {
+  let program = command;
+  while (program.parent) {
+    program = program.parent;
+  }
+  return getProgramContext(program)?.runtimeRecoveryEnv?.NODE_EXTRA_CA_CERTS;
 }
 
 function resolveJsonOption(cmdOpts: { json?: boolean }, command?: Command): boolean {
@@ -119,6 +128,7 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
           token: cmdOpts.token ?? parentToken,
           allowUnconfigured: cmdOpts.allowUnconfigured ?? parentAllowUnconfigured,
           json: resolveJsonOption(cmdOpts, command),
+          shellExtraCaCerts: resolveShellExtraCaCerts(command),
         });
       });
     });

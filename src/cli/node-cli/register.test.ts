@@ -2,6 +2,8 @@ import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
 import { StartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+import { createProgramContext } from "../program/context.js";
+import { setProgramContext } from "../program/program-context.js";
 import { registerNodeCli } from "./register.js";
 
 const pairPin = "ab".repeat(32),
@@ -113,6 +115,20 @@ it.each([
   await run(args);
   expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
     expect.objectContaining({ commands: ["fixture.list", "fixture.read"] }),
+  );
+});
+
+it("passes the shell's pre-.env CA to node install", async () => {
+  const program = new Command().exitOverride();
+  program.configureOutput({ writeErr: () => undefined, writeOut: () => undefined });
+  setProgramContext(
+    program,
+    createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+  );
+  registerNodeCli(program);
+  await program.parseAsync(["node", "install"], { from: "user" });
+  expect(mocks.runNodeDaemonInstall).toHaveBeenLastCalledWith(
+    expect.objectContaining({ shellExtraCaCerts: "./shell-ca.pem" }),
   );
 });
 

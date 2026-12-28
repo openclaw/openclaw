@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { buildServiceEnvironment } from "../../daemon/service-env.js";
 import { createSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/environment.js";
@@ -40,6 +43,30 @@ describe("mergeInstallInvocationEnv", () => {
       existingServiceEnv: { NODE_EXTRA_CA_CERTS: "/opt/corporate-ca.pem" },
     });
     expect(env.NODE_EXTRA_CA_CERTS).toBe("/opt/corporate-ca.pem");
+  });
+
+  it("anchors only a relative CA that came from the shell", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-ca-"));
+    const work = path.join(root, "work");
+    fs.mkdirSync(path.join(work, "certs"), { recursive: true });
+    fs.writeFileSync(path.join(work, "ca.pem"), "");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(work);
+    const saved = { NODE_EXTRA_CA_CERTS: "./ca.pem" };
+    const ca = (env: NodeJS.ProcessEnv, shellExtraCaCerts?: string) =>
+      mergeInstallInvocationEnv({ env, existingServiceEnv: saved, shellExtraCaCerts })
+        .NODE_EXTRA_CA_CERTS;
+    try {
+      expect(ca({ NODE_EXTRA_CA_CERTS: "./certs/../ca.pem" }, "./certs/../ca.pem")).toBe(
+        `${work}${path.sep}certs/../ca.pem`,
+      );
+      expect(ca({ NODE_EXTRA_CA_CERTS: "./ca.pem" })).toBe("./ca.pem");
+      expect(ca({})).toBe("./ca.pem");
+      cwd.mockReturnValue(root);
+      expect(ca({ NODE_EXTRA_CA_CERTS: "./ca.pem" }, "./ca.pem")).toBe("./ca.pem");
+    } finally {
+      cwd.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("uses only the current shell's HOMEBREW_PREFIX", () => {
