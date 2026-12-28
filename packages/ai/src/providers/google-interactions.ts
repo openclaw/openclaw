@@ -828,23 +828,24 @@ export const streamGoogleInteractions: StreamFunction<
           }
 
           const status = typeof interaction.status === "string" ? interaction.status : "completed";
-          if (status === "incomplete") {
-            output.stopReason = "length";
-          } else if (status === "completed" || status === "requires_action") {
+          if (status === "completed" || status === "requires_action") {
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
             for (const decision of toolDecisions) {
               decision.confirmed = false;
             }
-            throw new Error(`Google Interactions API completed with status: ${status}`);
+            if (status !== "incomplete") {
+              throw new Error(`Google Interactions API completed with status: ${status}`);
+            }
+            output.stopReason = "length";
           }
         }
       }
 
       throwIfModelStreamAborted(options?.signal);
 
-      endCurrentBlock(terminalAt !== undefined);
+      endCurrentBlock(terminalAt !== undefined && output.stopReason === "toolUse");
 
       if (terminalAt === undefined) {
         throw Object.assign(new Error("Google Interactions stream ended before a terminal event"), {

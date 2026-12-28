@@ -347,7 +347,7 @@ function streamBedrock(
         (block) =>
           block.partialJson && block.partialJson.length > 0 ? block.partialJson : block.arguments,
       );
-      toolAcceptance.confirmed = true;
+      toolAcceptance.confirmed = output.stopReason === "toolUse";
       for (const toolCall of pendingToolCallEnds) {
         delete toolCall.block.partialJson;
         eventSink.push({
@@ -465,7 +465,7 @@ function streamBedrock(
                 }
             }
           }
-          if (output.stopReason === "error") {
+          if (output.stopReason !== "toolUse") {
             toolAcceptance.confirmed = false;
           }
         } else if (item.metadata) {

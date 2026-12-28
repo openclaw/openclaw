@@ -1,4 +1,5 @@
 import { providerRequestObservation, providerSnapshotText } from "@openclaw/ai/internal/shared";
+import type { AssistantHistoryMessage, ToolCall } from "@openclaw/llm-core";
 import {
   copyAssistantEventTimes,
   createAssistantMessageEventStream,
@@ -15,6 +16,7 @@ import {
   installRealOtelSdkTestHarness,
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
+import { streamAgentResponse } from "../packages/agent-core/src/agent-stream-response.js";
 import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src/host.js";
 import { anthropicModel } from "../packages/ai/src/provider-transport-parity.test-support.js";
 import { streamGoogleInteractions } from "../packages/ai/src/providers/google-interactions.js";
@@ -2136,8 +2138,8 @@ it.each([true, false].flatMap((seed) => [true, false].map((accepted) => ({ seed,
 );
 
 const terminalToolCases = (["anthropic", "bedrock", "google"] as const).flatMap((provider) =>
-  (["accepted", "length", "rejected", "interrupted"] as const).flatMap((outcome) =>
-    [true, false].map((text) => ({ provider, outcome, text })),
+  (["accepted", "length", "rejected", "interrupted", "limit then disconnect"] as const).flatMap(
+    (outcome) => [true, false].map((text) => ({ provider, outcome, text })),
   ),
 );
 
@@ -2151,7 +2153,8 @@ it.each(terminalToolCases)(
     const args = { q: "ready" };
     const rejected = outcome === "rejected";
     const interrupted = outcome === "interrupted";
-    const truncated = outcome === "length";
+    const disconnected = outcome === "limit then disconnect";
+    const truncated = outcome === "length" || disconnected;
     const preview =
       provider === "anthropic" && rejected ? '{"q":"incomplete' : JSON.stringify(args);
     const google = makeProviderModelFixture<"google-interactions">({
@@ -2169,11 +2172,20 @@ it.each(terminalToolCases)(
           : { ...anthropicModel, reasoning: false };
     const encoder = new TextEncoder();
     let input: ReadableStreamDefaultController<Uint8Array>;
-    const wire = new ReadableStream<Uint8Array>({
-      start(controller) {
-        input = controller;
+    let breakOnNextRead = false;
+    const wire = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          input = controller;
+        },
+        pull(controller) {
+          if (breakOnNextRead) {
+            controller.error(new Error("disconnected after limit"));
+          }
+        },
       },
-    });
+      { highWaterMark: 0 },
+    );
     const send = (type: string, fields: Record<string, unknown> = {}) => {
       const frame = provider === "google" ? { event_type: type, ...fields } : { type, ...fields };
       input.enqueue(
@@ -2209,9 +2221,15 @@ it.each(terminalToolCases)(
           delta: { stop_reason: truncated ? "max_tokens" : "tool_use" },
           usage: { output_tokens: 2 },
         });
-        send("message_stop");
+        if (!disconnected) {
+          send("message_stop");
+        }
       }
-      input.close();
+      if (disconnected) {
+        breakOnNextRead = true;
+      } else {
+        input.close();
+      }
     };
     const times = [20, 30, 60, 70, ...(text ? [80, 90] : []), 100];
     const stopClock =
@@ -2249,6 +2267,9 @@ it.each(terminalToolCases)(
                   },
                 },
               ]),
+          ...(disconnected
+            ? [{ modelStreamErrorException: new Error("disconnected after limit") }]
+            : []),
         ]);
       } else {
         configureAiTransportHost({
@@ -2339,10 +2360,13 @@ it.each(terminalToolCases)(
       const reply = await stream.result();
       expect(delivered).toEqual(text ? [preview, "visible"] : [preview]);
       expect(reply.stopReason, reply.errorMessage).toBe(
-        rejected || interrupted ? "error" : truncated ? "length" : "toolUse",
+        rejected || interrupted || disconnected ? "error" : truncated ? "length" : "toolUse",
       );
       expect(calls).toEqual(
-        (!rejected && !interrupted) || (provider === "google" && text) ? [args] : [],
+        (!rejected && !interrupted && !disconnected) ||
+          (provider === "google" && (text || disconnected))
+          ? [args]
+          : [],
       );
       expect(reply.content.filter((x) => x.type === "text").map((x) => x.text)).toEqual(
         text ? ["visible"] : [],
@@ -2351,7 +2375,7 @@ it.each(terminalToolCases)(
       expect(await exportedTiming()).toEqual({
         first,
         bound: interrupted ? 60 : undefined,
-        generation: first === undefined || rejected ? undefined : 100 - first,
+        generation: first === undefined || rejected || disconnected ? undefined : 100 - first,
       });
     } finally {
       stopClock?.();
@@ -2373,6 +2397,9 @@ it.each(
         "error snapshot",
         "mixed",
         "error mixed",
+        ...(asyncTool
+          ? ["error undelivered", "error delivery failed", "error duplicate", "duplicate"]
+          : []),
       ].map((order) => ({ asyncTool, seeded, order })),
     ),
   ),
@@ -2380,7 +2407,10 @@ it.each(
   "Responses output limit / async=$asyncTool / seed=$seeded / text=$order",
   async ({ asyncTool, seeded, order }) => {
     const mixed = order.endsWith("mixed");
-    const text = order !== "none" && order !== "error" && !mixed;
+    const undelivered = order === "error undelivered";
+    const failedDelivery = order === "error delivery failed";
+    const duplicate = order.endsWith("duplicate");
+    const text = ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
     const incomplete = order.startsWith("error");
     const textSeed = order.endsWith("snapshot");
     const start = 1_800_000_000_000;
@@ -2408,7 +2438,17 @@ it.each(
       role: "assistant",
       content: [{ type: "output_text", text: "visible", annotations: [] }],
     };
+    const prior: ToolCall = {
+      type: "toolCall",
+      id: "call|t",
+      name: "read",
+      arguments: { q: "first" },
+      async: true,
+    };
     async function* wire() {
+      if (duplicate) {
+        message.content.push(prior);
+      }
       now = start + 30;
       yield {
         type: "response.output_item.added",
@@ -2423,6 +2463,10 @@ it.each(
           item_id: "t",
           delta: tool.arguments,
         };
+      }
+      if (duplicate) {
+        now = start + 65;
+        source.push({ type: "toolcall_end", contentIndex: 0, partial: message, toolCall: prior });
       }
       if (order !== "before") {
         now = start + 70;
@@ -2497,14 +2541,17 @@ it.each(
         },
       };
     }
+    const source = createAssistantMessageEventStream();
+    const message = makeAssistantMessageFixture({
+      content: [],
+      stopReason: "stop",
+      errorMessage: undefined,
+    });
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       async (_model, _ctx, options) => {
-        const source = createAssistantMessageEventStream();
-        const message = makeAssistantMessageFixture({
-          content: [],
-          stopReason: "stop",
-          errorMessage: undefined,
-        });
+        if (!undelivered) {
+          source.push({ type: "start", partial: message });
+        }
         try {
           const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
             requestObservation: providerRequestObservation.get(options),
@@ -2525,18 +2572,78 @@ it.each(
         nextCallId: () => "model-call",
       },
     );
-    const stream = await invoke(model, { messages: [] });
-    const delivered = [];
-    for await (const event of stream) {
-      if (event.type === "toolcall_end") {
-        delivered.push(event.toolCall);
-      }
+    const delivered: ToolCall[] = [];
+    const committed: AssistantHistoryMessage[] = [];
+    const admitted: string[] = [];
+    const run = streamAgentResponse(
+      { systemPrompt: "", messages: [] },
+      { model, convertToLlm: () => [] },
+      undefined,
+      (event) => {
+        if (
+          event.type === "message_update" &&
+          event.assistantMessageEvent.type === "toolcall_end"
+        ) {
+          delivered.push(event.assistantMessageEvent.toolCall);
+        }
+        if (event.type === "message_end" && event.message.role === "assistant") {
+          if (failedDelivery) {
+            throw new Error("delivery failed");
+          }
+          committed.push(event.message);
+        }
+      },
+      [],
+      async (fragment, calls) => {
+        expect(committed).toContain(fragment);
+        admitted.push(...calls.map((call) => call.id));
+        return { messages: [], terminalToolCallIds: [], steeringMessages: [], terminate: false };
+      },
+      (fragment) => fragment,
+      invoke,
+    );
+    if (failedDelivery) {
+      await expect(run).rejects.toThrow("delivery failed");
+    } else {
+      await run;
     }
-    const result = await stream.result();
+    const result = await source.result();
     expect(result.stopReason).toBe(incomplete ? "error" : "length");
     if (incomplete) {
       expect(result.errorCode).toBe("incomplete_tool_call");
     }
+    expect(admitted).toEqual(asyncTool && !undelivered && !failedDelivery ? ["call|t"] : []);
+    if (duplicate) {
+      expect(delivered.map((call) => [call.id, call.arguments])).toEqual([
+        ["call|t", { q: "first" }],
+        ["call|t", { q: "ready" }],
+      ]);
+      expect(committed[0]?.content).toEqual([prior]);
+      expect(await exportedTiming()).toEqual({
+        first: undefined,
+        bound: 65,
+        generation: undefined,
+      });
+      return;
+    }
+    if (undelivered || failedDelivery) {
+      expect(delivered).toHaveLength(failedDelivery ? 1 : 0);
+      expect(result.content).toMatchObject([
+        { type: "toolCall", id: "call|t" },
+        { type: "toolCall", id: "cut|cut" },
+      ]);
+      expect(await exportedTiming()).toEqual({
+        first: undefined,
+        bound: undefined,
+        generation: undefined,
+      });
+      return;
+    }
+    expect(
+      committed.flatMap((fragment) =>
+        fragment.content.filter((block) => block.type === "toolCall").map((block) => block.id),
+      ),
+    ).toEqual(asyncTool ? ["call|t"] : mixed && !incomplete ? ["sibling|sibling"] : []);
     expect(delivered).toMatchObject([
       { type: "toolCall", arguments: { q: "ready" } },
       ...(mixed ? [{ type: "toolCall", id: "sibling|sibling", arguments: { q: "ready" } }] : []),

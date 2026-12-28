@@ -1,4 +1,3 @@
-import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import type { ProviderRequestObservation } from "@openclaw/ai/internal/shared";
 import type { ProviderAcceptance } from "@openclaw/ai/transports";
 import { getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
@@ -43,8 +42,7 @@ type ModelCallObservationState = {
   pendingSnapshotAtMs?: number;
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
-  retainedTools?: Set<number>;
-  committedAsyncPrefix?: number;
+  retainedTools?: Map<number, string>;
   pendingTools?: Map<
     { confirmed?: boolean } | number,
     { elapsed: number; buffered: boolean; snapshotsSeen?: number; contentIndex: number }
@@ -233,43 +231,22 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       state.terminalSucceeded = true;
       state.terminalReason = stopReason;
     }
-    const limited =
-      stopReason === "length" ||
-      (stopReason === "error" &&
-        typeof value.errorCode === "string" &&
-        Array.isArray(value.diagnostics) &&
-        isResponsesOutputLimitToolCallError({
-          stopReason,
-          errorCode: value.errorCode,
-          diagnostics: value.diagnostics.filter(
-            (
-              item: unknown,
-            ): item is { type: string; timestamp: number; details?: Record<string, unknown> } =>
-              isRecord(item) &&
-              typeof item.type === "string" &&
-              typeof item.timestamp === "number" &&
-              (item.details === undefined || isRecord(item.details)),
-          ),
-        }));
     if (
       value.role === "assistant" &&
       Array.isArray(value.content) &&
-      (limited || (stopReason === "stop" && state.pendingTools))
+      (stopReason === "length" || (stopReason === "stop" && state.pendingTools))
     ) {
-      const retained = new Set<number>();
+      const retained = new Map<number, string>();
       let hasTools = false;
       for (const [index, item] of value.content.entries()) {
         if (isRecord(item) && item.type === "toolCall") {
           hasTools = true;
-          if (
-            item.async === true &&
-            (stopReason !== "error" || index < (state.committedAsyncPrefix ?? 0))
-          ) {
-            retained.add(index);
+          if (item.async === true && typeof item.id === "string") {
+            retained.set(index, item.id);
           }
         }
       }
-      if (limited || hasTools) {
+      if (stopReason === "length" || hasTools) {
         state.retainedTools = retained;
       }
     }
@@ -382,26 +359,6 @@ function observeModelResponse(
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
     if (toolIndex !== undefined && isRecord(value)) {
-      if (
-        value.type === "toolcall_end" &&
-        isRecord(value.toolCall) &&
-        value.toolCall.async === true &&
-        isRecord(value.partial) &&
-        Array.isArray(value.partial.content)
-      ) {
-        const start = state.committedAsyncPrefix ?? 0;
-        if (
-          toolIndex >= start &&
-          toolIndex < value.partial.content.length &&
-          value.partial.content
-            .slice(start, toolIndex)
-            .every(
-              (item: unknown) => !isRecord(item) || item.type !== "toolCall" || item.async === true,
-            )
-        ) {
-          state.committedAsyncPrefix = toolIndex + 1;
-        }
-      }
       const decision = typeof timing?.pendingOutput === "object" ? timing.pendingOutput : toolIndex;
       if (
         state.timeToFirstTokenMs === undefined &&
@@ -465,7 +422,9 @@ function isNormalizedToolCall(value: unknown): boolean {
   );
 }
 
-function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | undefined {
+function modelCallResultOutput(
+  result: unknown,
+): "semantic" | "reasoning" | "async-tool" | undefined {
   try {
     if (
       !isRecord(result) ||
@@ -476,11 +435,8 @@ function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | unde
     ) {
       return undefined;
     }
-    const hasExecutableToolCall = result.content.some(
-      (block: unknown) =>
-        isNormalizedToolCall(block) &&
-        (result.stopReason === "toolUse" || (isRecord(block) && block.async === true)),
-    );
+    const hasExecutableToolCall =
+      result.stopReason === "toolUse" && result.content.some(isNormalizedToolCall);
     if (
       hasExecutableToolCall ||
       result.content.some(
@@ -492,6 +448,13 @@ function modelCallResultOutput(result: unknown): "semantic" | "reasoning" | unde
       )
     ) {
       return "semantic";
+    }
+    if (
+      result.content.some(
+        (item: unknown) => isRecord(item) && item.async === true && isNormalizedToolCall(item),
+      )
+    ) {
+      return "async-tool";
     }
     return result.content.some(
       (item) =>
@@ -634,8 +597,19 @@ export function createModelObserver(params: {
       const settled = completed && state.terminalSucceeded;
       let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs, snapshotsAtFirstLive } = state;
       let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
-      const eligible = (index: number | undefined) =>
-        index === undefined || !state.retainedTools || state.retainedTools.has(index);
+      const eligible = (index: number | undefined) => {
+        if (index === undefined) {
+          return true;
+        }
+        if (!settled && request.outputLimited) {
+          return request.allowsToolTiming?.(index) === true;
+        }
+        if (!state.retainedTools) {
+          return true;
+        }
+        const id = state.retainedTools.get(index);
+        return id !== undefined && request.allowsToolTiming?.(index, id) !== false;
+      };
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
         const confirmed = typeof acceptance === "number" || acceptance.confirmed;
         if (!eligible(candidate.contentIndex) || confirmed === false || (settled && !confirmed)) {

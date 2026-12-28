@@ -292,6 +292,12 @@ export async function runAnthropicStreamLifecycle(params: {
             live: { confirmed?: boolean };
           }
         >();
+        const rejectToolTiming = () => {
+          for (const { seed, live } of toolInputs.values()) {
+            seed.confirmed = false;
+            live.confirmed = false;
+          }
+        };
         const sealedToolCalls: Array<{
           block: Extract<AnthropicStreamBlock, { type: "toolCall" }>;
           contentIndex: number;
@@ -719,6 +725,9 @@ export async function runAnthropicStreamLifecycle(params: {
                     ? "stop"
                     : mapAnthropicStopReason(stopReason);
               }
+              if (output.stopReason !== "toolUse") {
+                rejectToolTiming();
+              }
             }
             applyAnthropicMessageDeltaUsage(output.usage, usage, messageStartPromptUsage, model);
             if (
@@ -745,10 +754,7 @@ export async function runAnthropicStreamLifecycle(params: {
         }
         const terminalReceived = messageStopAt !== undefined || stopReasonAt !== undefined;
         if (terminalReceived) {
-          for (const { seed, live } of toolInputs.values()) {
-            seed.confirmed = false;
-            live.confirmed = false;
-          }
+          rejectToolTiming();
         }
         if ([...blockIndexes.values()].some((index) => blocks[index]?.type === "toolCall")) {
           throw new Error(
@@ -788,7 +794,7 @@ export async function runAnthropicStreamLifecycle(params: {
           const input = toolInputs.get(sealed.block);
           if (input) {
             const selected = streamedArguments(sealed.block) ? input.live : input.seed;
-            selected.confirmed = true;
+            selected.confirmed = output.stopReason === "toolUse";
           }
           delete sealed.block.partialJson;
           eventSink.push({

@@ -47,8 +47,12 @@ export const measuredRequestPressure = {
   },
 };
 
+type ToolAdmission = (contentIndex: number, pendingId?: string) => boolean;
+
 export type ProviderRequestObservation = {
   onEndpoint?: (endpoint: string) => void;
+  allowsToolTiming?: ToolAdmission;
+  outputLimited?: true;
   retainedTextEndAt?: number;
   toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
   snapshotOrdinal?: number;
@@ -60,9 +64,16 @@ export type ProviderRequestObservation = {
 };
 
 const observationKey = Symbol.for("openclaw.providerRequestObservation");
-type ObservationCarrier = object & { [observationKey]?: ProviderRequestObservation };
+const admissionsKey = Symbol.for("openclaw.toolAdmissions");
+type ObservationCarrier = object & {
+  [observationKey]?: ProviderRequestObservation;
+  [admissionsKey]?: ToolAdmission;
+};
 
 export const providerRequestObservation = {
+  trackToolAdmissions(options: ObservationCarrier, allowsToolTiming: ToolAdmission): void {
+    options[admissionsKey] = allowsToolTiming;
+  },
   get(options: ObservationCarrier | undefined): ProviderRequestObservation | undefined {
     return options?.[observationKey];
   },
@@ -71,6 +82,9 @@ export const providerRequestObservation = {
     observation: ProviderRequestObservation | undefined,
   ): T {
     if (observation) {
+      if (options[admissionsKey]) {
+        observation.allowsToolTiming = options[admissionsKey];
+      }
       options[observationKey] = observation;
     }
     return options;
