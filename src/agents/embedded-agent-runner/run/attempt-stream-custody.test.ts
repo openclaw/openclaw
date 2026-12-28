@@ -279,7 +279,7 @@ describe("provider count at the start of a turn", () => {
       earlier: { ...base, messages: [user] },
       arrange: restart,
     }),
-    row("no-usable-reply-from:2", {
+    row("no-usable-reply-from:3", {
       arrange: ({ input }) => {
         input.prepared.sessionRuntime.state.restoredTools = {
           names: new Set(["read"]),
