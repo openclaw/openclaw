@@ -67,7 +67,16 @@ describe("resolveApplicationStartupSettings", () => {
             : "",
       });
       expect(window["__OPENCLAW_NATIVE_CONTROL_AUTH__"]).toBeUndefined();
-      expect(isNativeMobileHost()).toBe(true);
+      expect(isNativeMobileHost()).toBe(transport === "injected");
+      if (transport === "message-port") {
+        expect(
+          resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+            pathname: "/chat",
+            search: "",
+            hash: `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`,
+          }).pendingNativeControlAuth?.deferBrowserStart,
+        ).toBe(false);
+      }
     },
   );
 
@@ -101,8 +110,25 @@ describe("resolveApplicationStartupSettings", () => {
     expect(startup.changed).toBe(false);
     expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe(pageGatewayUrl);
     expect(startup.pendingNativeControlAuth?.nativeConnectAuth).toBeTypeOf("function");
+    expect(startup.pendingNativeControlAuth?.deferBrowserStart).toBe(false);
     expect(startup.nativeClient).toBeNull();
-    expect(isNativeMobileHost()).toBe(true);
+    expect(isNativeMobileHost()).toBe(false);
+  });
+
+  it("defers browser startup for an Android WebView fragment hint", () => {
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+      platform: "Linux armv8l",
+    });
+    const gatewayUrl = "wss://gateway.example";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+      pathname: "/chat",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`,
+    });
+    expect(startup.pendingNativeControlAuth?.deferBrowserStart).toBe(true);
+    expect(isNativeMobileHost()).toBe(false);
   });
 
   it("rejects a nativeControlAuth fragment with a different credential scope", () => {

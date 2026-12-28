@@ -78,6 +78,7 @@ import { isMobileNavLayout, usesBrowserDrawer } from "./mobile-nav-layout.ts";
 import { createNativeChatDrafts } from "./native-bridge.ts";
 import type { NativeConversationBridge } from "./native-conversation-types.ts";
 import { prepareNativeUpdateFallback, startNativeLinkRouting } from "./native-link-routing.ts";
+import { setNativeControlHost } from "./native-web-chrome.ts";
 import { createApplicationOverlays } from "./overlays.ts";
 import { isBrowserPanelAvailable } from "./panel-availability.ts";
 import {
@@ -187,6 +188,7 @@ export function bootstrapApplication(
         return;
       }
       connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
+      setNativeControlHost(true);
       gateway.connect({
         gatewayUrl: pending.gatewayUrl,
         token: "",
@@ -457,10 +459,7 @@ export function bootstrapApplication(
   let lastPostConnectClient: GatewayBrowserClient | null = null;
   let lastRecoveryClient: GatewayBrowserClient | null = null;
   let browserBootstrapAttempted = Boolean(
-    hasPendingGateway ||
-    startup.nativeClient ||
-    pendingNativeControlAuth ||
-    startup.pendingBootstrapToken,
+    hasPendingGateway || startup.nativeClient || startup.pendingBootstrapToken,
   );
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;
@@ -687,7 +686,9 @@ export function bootstrapApplication(
       }
       const steps: StartupStep[] = [
         () => {
-          gateway.start();
+          if (!pendingNativeControlAuth?.deferBrowserStart) {
+            gateway.start();
+          }
           return () => {
             if (earlyNewConnection && !gateway.snapshot.client) {
               earlyGateway.transport.client.stop();

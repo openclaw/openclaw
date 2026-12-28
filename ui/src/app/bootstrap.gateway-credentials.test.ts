@@ -549,6 +549,43 @@ describe("pending Gateway credentials", () => {
     app.stop();
   });
 
+  it("defers browser Gateway startup for an Android WebView native hint", async () => {
+    vi.stubGlobal("navigator", {
+      language: "en-US",
+      platform: "Linux armv8l",
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+    });
+    const store = useGateway();
+    const start = vi.spyOn(store.gateway, "start");
+    window.history.replaceState(
+      {},
+      "",
+      `/#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ basePath: "" })),
+    );
+    await startDocument();
+    expect(start).not.toHaveBeenCalled();
+    expect(localStorage.getItem("openclaw-device-identity-v1")).toBeNull();
+  });
+
+  it("keeps automatic browser sign-in recovery when a native hint is pending", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      `/settings/appearance#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+    );
+    const store = useGateway();
+    const fetchMock = mockBrowserHandoff();
+    await startDocument();
+    rejectAuth(store, ConnectErrorDetailCodes.AUTH_TOKEN_MISSING);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    expect(store.gateway.connection.bootstrapToken).toBe("owner-bootstrap");
+  });
+
   it("re-scopes credentials before confirming a changed Gateway URL", () => {
     const currentGatewayUrl = "wss://gateway.example/openclaw";
     const nextGatewayUrl = "wss://other-gateway.example/openclaw";

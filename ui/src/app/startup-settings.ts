@@ -15,7 +15,7 @@ import {
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { inferBasePathFromPathname, sessionRouteNamespaceFromPath } from "../app-route-paths.ts";
 import { createNativeGatewayConnectAuth } from "./native-gateway-auth.ts";
-import { setNativeControlHost } from "./native-web-chrome.ts";
+import { isAndroidWebViewHost, setNativeControlHost } from "./native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   resolveGatewayCredentialsForUrlEdit,
@@ -28,6 +28,7 @@ type PendingNativeControlAuth = {
   gatewayUrl: string;
   nativeConnectAuth: ReturnType<typeof createNativeGatewayConnectAuth>;
   admitted: Promise<void>;
+  deferBrowserStart: boolean;
 };
 
 function preserveAdmittedGatewayRoute(pageGatewayUrl: string, requestedGatewayUrl: string): string {
@@ -155,10 +156,11 @@ export function resolveApplicationStartupSettings(
         onMessagePort: () => admit?.(),
       }),
       admitted,
+      deferBrowserStart: isAndroidWebViewHost(),
     };
   }
   const nativeAuth = injectedNativeAuth;
-  setNativeControlHost(Boolean(nativeAuth || pendingNativeControlAuth));
+  setNativeControlHost(Boolean(nativeAuth));
   if (nativeAuth) {
     try {
       delete window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
