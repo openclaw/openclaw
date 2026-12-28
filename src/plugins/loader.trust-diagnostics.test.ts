@@ -31,10 +31,13 @@ import { buildPluginInspectReport, buildPluginSnapshotReport } from "./status.js
 const defaultPluginId = "diagnostics-otel";
 const defaultPackageName = `@openclaw/${defaultPluginId}`;
 const agentMailIntegrity = normalizeClawHubSha256Integrity(
+  "sha256:49c6651bd50bd1953507a164161b056b3e69eaf0fe41191fd1f35895d5e38423",
+);
+const previousAgentMailIntegrity = normalizeClawHubSha256Integrity(
   "sha256:155221cec38673a39bc27629f9f6ec87567ce4e37b7fa619ec4b1f7ca3d28730",
 );
-if (!agentMailIntegrity) {
-  throw new Error("Expected a valid AgentMail catalog integrity");
+if (!agentMailIntegrity || !previousAgentMailIntegrity) {
+  throw new Error("Expected valid AgentMail catalog integrities");
 }
 
 function communityClawHubOverride(packageName: string): Partial<PluginInstallRecord> {
@@ -178,6 +181,47 @@ describe("recorded plugin trust diagnostics", () => {
       name: "official AgentMail ClawHub install",
       pluginId: "agentmail",
       packageName: "@agentmail/agentmail",
+      version: "0.2.3",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@agentmail/agentmail@0.2.3",
+        clawhubPackage: "@agentmail/agentmail",
+        clawhubUrl: "https://clawhub.ai",
+        clawhubChannel: "official",
+      },
+      reason: "trusted-official",
+      trusted: true,
+    },
+    {
+      name: "legacy AgentMail ClawHub install",
+      pluginId: "agentmail",
+      packageName: "@agentmail/agentmail",
+      version: "0.2.3",
+      override: { source: "clawhub", spec: "clawhub:@agentmail/agentmail@0.2.3" },
+      reason: "provenance-missing",
+      trusted: false,
+      repair: true,
+      repairTrusted: false,
+    },
+    {
+      name: "legacy AgentMail ClawHub install with matching integrity",
+      pluginId: "agentmail",
+      packageName: "@agentmail/agentmail",
+      version: "0.2.3",
+      override: {
+        source: "clawhub",
+        spec: "clawhub:@agentmail/agentmail@0.2.3",
+        integrity: agentMailIntegrity,
+      },
+      reason: "provenance-missing",
+      trusted: false,
+      repair: true,
+      repairTrusted: true,
+    },
+    {
+      name: "official AgentMail ClawHub install of the previous pinned version",
+      pluginId: "agentmail",
+      packageName: "@agentmail/agentmail",
       version: "0.2.1",
       override: {
         source: "clawhub",
@@ -190,30 +234,19 @@ describe("recorded plugin trust diagnostics", () => {
       trusted: true,
     },
     {
-      name: "legacy AgentMail ClawHub install",
-      pluginId: "agentmail",
-      packageName: "@agentmail/agentmail",
-      version: "0.2.1",
-      override: { source: "clawhub", spec: "clawhub:@agentmail/agentmail@0.2.1" },
-      reason: "provenance-missing",
-      trusted: false,
-      repair: true,
-      repairTrusted: false,
-    },
-    {
-      name: "legacy AgentMail ClawHub install with matching integrity",
+      name: "legacy AgentMail ClawHub install with the previous pinned integrity",
       pluginId: "agentmail",
       packageName: "@agentmail/agentmail",
       version: "0.2.1",
       override: {
         source: "clawhub",
         spec: "clawhub:@agentmail/agentmail@0.2.1",
-        integrity: agentMailIntegrity,
+        integrity: previousAgentMailIntegrity,
       },
       reason: "provenance-missing",
       trusted: false,
       repair: true,
-      repairTrusted: true,
+      repairTrusted: false,
     },
     {
       name: "consistent third-party npm install",
@@ -280,7 +313,7 @@ describe("recorded plugin trust diagnostics", () => {
       name: "unendorsed AgentMail npm namesake",
       pluginId: "agentmail",
       packageName: "@agentmail/agentmail",
-      version: "0.2.1",
+      version: "0.2.3",
       reason: "provenance-invalid",
       trusted: false,
     },
