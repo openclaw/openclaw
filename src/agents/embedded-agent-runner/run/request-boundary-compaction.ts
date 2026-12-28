@@ -65,6 +65,7 @@ import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js
 import { getProviderPromptState } from "../provider-prompt-state.js";
 import type { SummaryHandOff } from "./internal-params.js";
 import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
+import { fitOverWindowContext } from "./over-window-context.js";
 import {
   estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
@@ -74,6 +75,13 @@ import {
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
+
+const ACCOUNT_FAILURES: ReadonlySet<string> = new Set([
+  "auth",
+  "auth_permanent",
+  "billing",
+  "model_not_found",
+]);
 
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
@@ -172,7 +180,7 @@ export function createRequestBoundaryCompaction(params: {
   fixedTokenPressure?: FixedRequestTokenPressure,
   projectedPressure?: LlmBoundaryTokenPressure,
   assembledView?: ReturnType<typeof captureSessionModelContextView>,
-) => Promise<void> {
+) => Promise<Context | void> {
   const { summaryHandOff } = params;
   let retryingHandOff = summaryHandOff !== undefined && "retrying" in summaryHandOff;
   let handedOffFailure =
@@ -652,8 +660,43 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = async (compactionError?: Error) => {
-      if (overWindow) {
+    const summaryOutputTokens = mutable
+      ? maxOutputTokens
+      : transport.outputClamp
+        ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
+        : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
+    const reportOmission = async () => {
+      if (!omissionReported) {
+        omissionReported = true;
+        await params.onHistoryOmitted?.();
+        assertActive();
+      }
+    };
+    const continueWithoutCompaction = async (
+      compactionError?: Error,
+    ): Promise<Context | undefined> => {
+      if (!overWindow) {
+        if (liveHistoryDropped) {
+          await reportOmission();
+        }
+        return undefined;
+      }
+      const failure = compactionError && resolveCompactionFailoverError(compactionError, model);
+      if (failure && ACCOUNT_FAILURES.has(failure.reason)) {
+        throw compactionError;
+      }
+      const fitted = fitOverWindowContext({
+        context,
+        promptTokens,
+        inputTokenLimit: window - summaryOutputTokens,
+        fixedTokens:
+          createFreshLlmBoundaryTokenEstimator({
+            ...context,
+            fixedTokenPressure,
+            safetyMargin: 1,
+          })({ messages: [], prompt: "" }) + additionalInputTokens,
+      });
+      if (!fitted) {
         throw (
           compactionError ??
           new Error(
@@ -663,11 +706,9 @@ export function createRequestBoundaryCompaction(params: {
           )
         );
       }
-      if (liveHistoryDropped && !omissionReported) {
-        omissionReported = true;
-        await params.onHistoryOmitted?.();
-        assertActive();
-      }
+      log.warn("Sending this request with earlier history shortened to fit the context window");
+      await reportOmission();
+      return fitted;
     };
     const boundarySafe = params.isToolBoundarySafe?.() === true;
     const priorFailure = handedOffFailure;
@@ -698,11 +739,6 @@ export function createRequestBoundaryCompaction(params: {
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    const summaryOutputTokens = mutable
-      ? maxOutputTokens
-      : transport.outputClamp
-        ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
-        : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const compactionError = await compact(
       overWindow || liveHistoryIncomplete
         ? undefined
