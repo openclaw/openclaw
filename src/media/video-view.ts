@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
+import { extractErrorCode } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
 
@@ -21,6 +22,17 @@ function hasSamples(wav: Buffer): boolean {
   }
   return false;
 }
+const unwritableTemp =
+  "The Gateway temporary directory is missing or not writable. Fix TMPDIR on the Gateway host, then retry.";
+const storageAdvice: Partial<Record<string, string>> = {
+  ENOSPC: "Gateway temporary storage is full. Free disk space on the Gateway host, then retry.",
+  EDQUOT: "Gateway disk quota is exhausted. Free disk space on the Gateway host, then retry.",
+  EACCES: unwritableTemp,
+  EPERM: unwritableTemp,
+  EROFS: unwritableTemp,
+  ENOENT: unwritableTemp,
+  ENOTDIR: unwritableTemp,
+};
 const request = z.strictObject({
   source_ref: z.string().min(1),
   start: z.number().nonnegative().default(0),
@@ -71,7 +83,10 @@ export async function readVideoPage(
     }
     throw new Error(message);
   };
-  const unprepared = explain("Could not prepare this video for inspection. Try again.");
+  const unprepared = (error: unknown) =>
+    explain(
+      `Could not prepare this video for inspection. ${storageAdvice[extractErrorCode(error) ?? ""] ?? "Try again."}`,
+    )(error);
   const dir = await mkdtemp(path.join(tmpdir(), "openclaw-video-view-")).catch(unprepared);
   try {
     const file = path.join(dir, "input");
@@ -128,7 +143,7 @@ export async function readVideoPage(
     const end = Math.min(stop, start + 10, start + frameLimit / args.fps);
     const decode = async (seek: string[], output: string[]) => {
       signal.throwIfAborted();
-      const { stdout } = await run(
+      return await run(
         resolveFfmpegBin(),
         [
           ...input,
@@ -141,13 +156,12 @@ export async function readVideoPage(
           ...output,
           "pipe:1",
         ],
-        { cwd: dir, encoding: "buffer", timeout: 10000, maxBuffer: 4 * 1024 * 1024, signal },
+        { encoding: "buffer", timeout: 10000, maxBuffer: 4 * 1024 * 1024, signal },
       ).catch(
         explain(
           "Could not decode this interval. Request a shorter range or attach a re-exported MP4 or WebM copy.",
         ),
       );
-      return stdout;
     };
     if (modes.includes("frames")) {
       const scale = video.width >= video.height ? `-2:${side}` : `${side}:-2`;
@@ -156,7 +170,9 @@ export async function readVideoPage(
       const base = Math.max(0, format.start_time);
       const from = base + start;
       const bucket = (time: string) => `floor((${time}-${from}+0.001)*${args.fps})`;
-      const data = await decode(
+      // The requested range is half-open; one microsecond only absorbs float error.
+      const inside = `gte(t,${from - 1e-6})*lt(t,${base + end - 1e-6})`;
+      const { stdout: data, stderr: printed } = await decode(
         ["-ss", String(start), "-i", file, "-copyts"],
         [
           "-map",
@@ -164,7 +180,8 @@ export async function readVideoPage(
           "-vf",
           // Take the first picture of each sample period, record its time, then renumber so
           // the PNG pipe neither drops the time nor pads gaps with duplicate pictures.
-          `trim=start=${from - 0.001}:end=${base + end - 0.001},select='eq(selected_n,0)+gt(${bucket("t")},${bucket("prev_selected_t")})',scale=${scale},metadata=mode=add:key=sampled:value=1,metadata=mode=print:file=times,setpts=N/${args.fps}/TB`,
+          // `select` owns the exact bounds; `trim` only stops decoding early.
+          `settb=AVTB,trim=end=${base + end + 1},select='${inside}*(eq(selected_n,0)+gt(${bucket("t")},${bucket("prev_selected_t")}))',scale=${scale},metadata=mode=add:key=sampled:value=1,metadata=mode=print:file='pipe\\:2',setpts=N/${args.fps}/TB`,
           "-r",
           String(args.fps),
           "-frames:v",
@@ -177,16 +194,10 @@ export async function readVideoPage(
           "png",
         ],
       );
+      // `settb` makes each printed pts the decoded timestamp in microseconds.
       const times = Array.from(
-        (
-          await readFile(path.join(dir, "times"), { encoding: "utf8", signal }).catch(unprepared)
-        ).matchAll(/^frame:.*pts_time:(\S+)/gm),
-        (match) => {
-          const time = Number(match[1]) - base;
-          // Containers jitter by less than a video frame; report such a picture on its sample.
-          const sample = start + Math.floor((time - start) * args.fps + 0.001) / args.fps;
-          return Math.round((time - sample < 0.04 ? sample : time) * 1000) / 1000;
-        },
+        printed.toString("utf8").matchAll(/^frame:\d+\s+pts:(-?\d+)/gm),
+        (match) => Math.round(Number(match[1]) - base * 1e6) / 1e6,
       );
       let index = 0;
       // PNG chunks carry their own lengths; never split on bytes inside compressed pixels.
@@ -230,7 +241,7 @@ export async function readVideoPage(
               "-f",
               "wav",
             ],
-          )
+          ).then(({ stdout }) => stdout)
         : undefined;
     const samples = audio && hasSamples(audio) ? audio : undefined;
     return {

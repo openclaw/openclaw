@@ -70,7 +70,8 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(first.metadata).toMatchObject({ cursor: 2 });
     expect(first.audio).toBeUndefined();
     const next = await read({ cursor: 2, end: 3 });
-    expect(next.frames.map((frame) => frame.time)).toEqual([2]);
+    // This fragmented MP4 stores that picture at 2.024063 s, after the AAC priming offset.
+    expect(next.frames.map((frame) => frame.time)).toEqual([2.024063]);
     expect(next.audio?.toString("ascii", 0, 4)).toBe("RIFF");
     const tail = await read({ start: 4, end: 5 });
     expect(tail.frames).toHaveLength(1);
@@ -189,6 +190,42 @@ it.skipIf(!ffmpeg || !ffprobe)(
   30000,
 );
 
+// Pictures every 25 ms; times are exact millisecond ticks in the Matroska source.
+const fine = (seconds: number) => `color=red:s=96x64:r=40:d=${seconds}`;
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "keeps decoded times and the requested bounds, without snapping or a shortened tail",
+  async () => {
+    const late = await render([
+      ...source(tone, 5),
+      "-itsoffset",
+      "2.025",
+      "-f",
+      "lavfi",
+      "-i",
+      fine(2),
+      "-map",
+      "1:v",
+      "-map",
+      "0:a",
+    ]);
+    const whole = await render(["-f", "lavfi", "-i", fine(3)]);
+    const times = async (clip: Buffer, args: Record<string, unknown>) =>
+      (
+        await readVideoPage(clip, { source_ref, modalities: ["frames"], ...args }, true, signal)
+      ).frames.map((frame) => frame.time);
+    expect(await times(late, { end: 4 })).toEqual([2.025, 3]);
+    // A picture less than 1 ms before the end is inside; one exactly on the end is not.
+    expect(await times(late, { end: 2.0254 })).toEqual([2.025]);
+    expect(await times(late, { end: 2.025 })).toEqual([]);
+    // A picture less than 1 ms before the start is outside.
+    expect(await times(late, { start: 2.0254, end: 2.5, fps: 4 })).toEqual([2.05, 2.275]);
+    // The last sample period may be shorter than the others.
+    expect(await times(whole, { start: 0.025, end: 2.0254 })).toEqual([0.025, 1.025, 2.025]);
+  },
+  30000,
+);
+
 const hostFailure = () =>
   Object.assign(new Error(`ENOSPC: no space left on device, open '${tmpdir()}/private/input'`), {
     code: "ENOSPC",
@@ -204,6 +241,17 @@ it("reports a temporary file failure without host paths", async () => {
   await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
     /^Could not prepare this video/,
   );
+  await expect(readVideoPage(Buffer.from("x"), { source_ref }, true, signal)).rejects.toThrow(
+    /temporary directory is missing or not writable/,
+  );
+  vi.unstubAllEnvs();
+  vi.mocked(writeFile).mockRejectedValueOnce(hostFailure());
+  const full = await readVideoPage(Buffer.from("x"), { source_ref }, true, signal).catch(
+    (caught: unknown) => caught,
+  );
+  expect((full as Error).message).toMatch(/Free disk space on the Gateway host/);
+  expect((full as Error).message).not.toContain(tmpdir());
+  expect((full as Error).cause).toBeUndefined();
 });
 
 it.skipIf(!ffmpeg || !ffprobe)("keeps the outcome when cleanup fails", async () => {

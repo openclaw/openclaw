@@ -3,7 +3,10 @@ import { createVideoViewTool, prepareVideoView } from "./video-view-tool.js";
 vi.mock("../../media/video-view.js", () => ({
   readVideoPage: async () => ({
     metadata: { hasAudio: true },
-    frames: [{ time: 0, data: "AQ==" }],
+    frames: [
+      { time: 0, data: "AQ==" },
+      { time: 2.0004, data: "AQ==" },
+    ],
     audio: Buffer.from("audio"),
   }),
 }));
@@ -17,6 +20,11 @@ it("reports transient audio and keeps frames when the sound budget runs out", as
     ?.split(".")[0];
   const first = await tool.execute("first", { source_ref });
   expect(JSON.stringify(first.content)).toContain("current turn only");
+  expect(JSON.stringify(first.content)).toContain("ask the user to attach the video again");
+  expect(first.content).toContainEqual({ type: "text", text: "2.0004s" });
+  await expect(tool.execute("stale", { source_ref: "gone" })).rejects.toThrow(
+    "ask the user to attach the video again",
+  );
   for (let i = 1; i < 16; i++) {
     turn.audio.set(String(i), turn.audio.get("first")!);
   }

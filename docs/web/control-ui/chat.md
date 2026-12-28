@@ -71,7 +71,7 @@ Type `/` to open the command menu. `/help` lists **Available commands**.
 
 ### Attachments and media
 
-Select **+** beside the composer to attach images, videos, and other files. `video_view` reads videos up to 16 MiB; attach smaller copies.
+Select **+** beside the composer to attach images, videos, and other files. `video_view` reads videos up to 16 MiB; attach smaller copies. It needs FFmpeg and ffprobe on the Gateway, tool access (`coding` profile), and an image-capable Responses model on the OpenClaw runtime, not Codex. Sound needs audio input. Reattach videos for later turns.
 
 - **Camera** takes a photo, directly on Android or with a preview on desktop.
 - Pastes over 1,000 characters replace mid-draft selections in place. Otherwise, if draft text remains, the paste becomes a card. **Send** appends its text. **Show in text field** expands it. **X** discards it.
@@ -86,13 +86,13 @@ If compression fails, trim the video, choose a smaller file, or use another brow
 #### Video preparation compatibility
 
 The browser creates MP4 (H.264 video, AAC audio) when it can, otherwise WebM (VP9, Opus).
-Some recordings cannot be converted even though they play, for example iPhone videos with
+Some playable recordings cannot be converted, such as iPhone videos with
 an extra spatial audio track. HDR and spatial audio may be lost. See
 [Mediabunny's format and codec guide](https://mediabunny.dev/guide/supported-formats-and-codecs).
 
 ### Comments on selected text
 
-Highlight text in a message to attach it to a message:
+Highlight message text to attach it:
 
 - **Add to chat** adds the passage to your draft with an optional comment.
 - **Ask in side chat** opens [Side chat](#side-chat) with the passage quoted.
@@ -102,8 +102,8 @@ Click a comment's marker to edit or delete it. **Remove all comments** cannot be
 
 ### Emoji shortcodes
 
-Type a colon and an emoji name, such as `:smi`, for suggestions. Enter or Tab inserts one,
-and Escape closes the list. Code and URLs are not changed.
+Type a colon and an emoji name, such as `:smi`, for suggestions. Enter or Tab inserts one;
+Escape closes the list. Code and URLs are not changed.
 
 ### Composer predictions
 
@@ -111,12 +111,12 @@ Turn on **Settings → Labs → Composer predictions** (off by default) to see a
 next message in the empty composer. Press **Tab** to copy it into your draft. It is never
 sent automatically.
 
-Each prediction is an extra model request, so it adds usage and cost. The Labs model
+Each prediction is an extra model request, adding usage and cost. The Labs model
 selector chooses **Utility model** (default), **Session model**, or **Default model**.
 
 ### Composer capability menu
 
-The **+** menu lists attachment choices first, then session capability controls:
+The **+** menu lists attachment choices, then session capability controls:
 
 - **Skills** toggles skills for this session, except [learned skills](/tools/skill-workshop).
 - **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to turn individual tools on or off. Tools in Codex sessions do not appear here.
@@ -133,7 +133,7 @@ The model and thinking pickers change this session only. A change during a reply
 - Provider headings show **API**, a plan name, or **Subscription**. Expand **Account** to choose a saved account for the provider. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 - To limit the picker, set `agents.defaults.modelPolicy.allow` (entries can be `provider/*`). Without it, the picker shows your configured models and providers with working credentials. `agents.defaults.models` does not limit it.
 - When a model can run in several runtimes, **Runs on** chooses one.
-- If sending is blocked because credentials are missing, go to **Models → Connect provider**. If the picker shows **Models unavailable**, open it to retry.
+- If missing credentials block sending, go to **Models → Connect provider**. If the picker shows **Models unavailable**, open it to retry.
 
 ### Context breakdown
 
@@ -141,8 +141,8 @@ The ring beside the model picker shows context usage, latest-run tokens, and pla
 or estimated cost. Viewers with breakdown access also see **View context**, with estimates
 for messages, workspace memory, tool schemas, skills, and the system prompt.
 
-**Compact** frees space by summarizing older messages. It keeps your draft. You need
-permission, and no run can be active.
+**Compact** summarizes older messages to free space, keeping your draft. It needs
+permission and no active run.
 
 If the provider reports how long its prompt cache lasts, the Usage table shows **Prompt
 cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
@@ -173,7 +173,7 @@ For possible recovery, reopen an eligible existing non-Incognito chat within 30 
 
 ### Talk mode
 
-In an empty composer, select the waveform to start a spoken conversation. While the agent works, use **Tap to talk** in the microphone menu. You cannot dictate at the same time. If Talk is unavailable, the microphone menu shows what is missing.
+In an empty composer, select the waveform to start a spoken conversation. While the agent works, use **Tap to talk** in the microphone menu. You cannot dictate at the same time. If Talk is unavailable, the microphone menu shows what's missing.
 
 | Config key                              | Purpose                                                                                |
 | --------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -183,8 +183,8 @@ In an empty composer, select the waveform to start a spoken conversation. While 
 
 GPT-Live uses a ChatGPT sign-in before an OpenAI Platform API key. The browser never receives your provider key or token. Set the provider, model, and voice in **Settings → Communications → Talk** (requires `operator.admin`). See [Talk mode](/nodes/talk).
 
-- If the selected microphone fails, **Use System default for this call** tries the system default without changing your preference.
-- You can turn status chimes off under **Settings → Talk → Status chimes**.
+- If the selected microphone fails, **Use System default for this call** tries it without changing your preference.
+- Turn status chimes off under **Settings → Talk → Status chimes**.
 - **Video Talk** works with OpenAI Platform Realtime WebRTC and Google Live (GPT-Live is audio-only). Camera frames go directly from the browser to the provider, never through the Gateway.
 
 <a id="chat-behavior" />
@@ -193,7 +193,7 @@ GPT-Live uses a ChatGPT sign-in before an OpenAI Platform API key. The browser n
 
 ### History and loading
 
-Scroll up or select **Show earlier** to load older messages. You can type and send while
+Scroll up or select **Show earlier** to load older messages. Typing and sending work while
 history loads. Most slash commands wait for it; `/stop` and `/approve` do not.
 
 Very large messages may be replaced with `[chat.history omitted: message too large]`. Long
@@ -328,8 +328,8 @@ in Markdown links, such as `[Read notes](notes/caf%C3%A9%20note.md)`.
 
 ### Image viewing
 
-Select an image to open the zoomable viewer. Use the arrow keys or swipe to move between
-images, and Escape to close. Hover an image for **Copy image** and **Download image**,
+Select an image to zoom. Arrow keys or swipes move between
+images; Escape closes. Hover an image for **Copy image** and **Download image**,
 which saves the original file.
 
 ### Video and audio

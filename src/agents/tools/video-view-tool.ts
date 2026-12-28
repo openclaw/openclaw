@@ -111,7 +111,9 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
         args && typeof args === "object" && "source_ref" in args ? args.source_ref : undefined;
       const load = typeof ref === "string" && turn?.sources.get(ref);
       if (!turn || !load) {
-        throw new Error("Unknown video attachment. Use a source_ref from this conversation.");
+        throw new Error(
+          "Unknown video attachment. Use a source_ref offered in this turn, or ask the user to attach the video again.",
+        );
       }
       const active = signal ? AbortSignal.any([owner, signal]) : owner;
       active.throwIfAborted();
@@ -123,7 +125,7 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
       ];
       for (const frame of page.frames) {
         content.push(
-          { type: "text", text: `${frame.time.toFixed(3)}s` },
+          { type: "text", text: `${frame.time}s` },
           { type: "image", mimeType: "image/png", data: frame.data },
         );
       }
@@ -136,7 +138,7 @@ export function createVideoViewTool(owner: AbortSignal): AnyAgentTool {
         } else {
           const marker: TextContent = {
             type: "text",
-            text: "Sound is available in the current turn only. Read again for later audio questions.",
+            text: "Sound is available in the current turn only. Read again for later audio questions; if no source_ref is offered, ask the user to attach the video again.",
           };
           content.push(marker);
           turn.audio.set(callId, {
