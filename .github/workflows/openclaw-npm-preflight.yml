@@ -126,8 +126,6 @@ jobs:
       max-parallel: 5
       matrix:
         stage: [guards, types, lint-core, lint-extensions, lintformat]
-    # Script lint keeps the same shards on Large. Plugin lint would split into
-    # smaller batches and run longer, so keep it with the other XL stages.
     runs-on: >-
       ${{ fromJSON(format(vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && '{{"group":{1},"labels":{0}}}' || '{0}',
       toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' || inputs.use_github_hosted_runners) && 'ubuntu-24.04' ||
