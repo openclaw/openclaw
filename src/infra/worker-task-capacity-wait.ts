@@ -1,5 +1,5 @@
 import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admission.js";
-import { WorkerTaskError } from "./worker-task-pool.js";
+import { isWorkerTaskError, WorkerTaskError } from "./worker-task-pool.js";
 
 export const SESSION_READ_CAPACITY_WAIT_MS = 2_000;
 
@@ -14,8 +14,7 @@ export async function runSessionReadWithCapacityWait<T>(
       return await run();
     } catch (error) {
       if (
-        !(error instanceof WorkerTaskError) ||
-        error.code !== "overloaded" ||
+        !isWorkerTaskError(error, "overloaded") ||
         !error.capacityAvailable ||
         getGatewayShutdownCleanupSignal().aborted
       ) {

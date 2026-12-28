@@ -1,6 +1,6 @@
 export { WorkerTaskPoolCore } from "./worker-task-pool-core.js";
 export { createWorkerIdleTimers, isWorkerIdleForPressure } from "./worker-task-pool-retirement.js";
-export { WorkerTaskError } from "./worker-task-error.js";
+export { isWorkerTaskError, WorkerTaskError } from "./worker-task-error.js";
 export {
   createWorkerComputeCapacity,
   DEFAULT_WORKER_PENDING_TASKS,

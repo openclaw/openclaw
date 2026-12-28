@@ -23,7 +23,7 @@ import {
   runSessionReadWithCapacityWait,
   SESSION_READ_CAPACITY_WAIT_MS,
 } from "../../infra/worker-task-capacity-wait.js";
-import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { isWorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type {
@@ -804,13 +804,13 @@ export async function preparePromptCacheHistory(
         throw error;
       }
       log.warn(
-        error instanceof WorkerTaskError && error.code === "overloaded"
+        isWorkerTaskError(error, "overloaded")
           ? !error.capacityAvailable
             ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
             : waitBudget > 0
               ? "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
               : "[prompt-cache] history preparation worker capacity saturated; preparing locally"
-          : error instanceof WorkerTaskError && error.code === "timeout"
+          : isWorkerTaskError(error, "timeout")
             ? "[prompt-cache] history preparation worker timed out; preparing locally"
             : "[prompt-cache] history preparation worker unavailable; preparing locally",
       );

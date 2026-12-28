@@ -1,0 +1,579 @@
+import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
+import type { Worker } from "node:worker_threads";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  PromptPreparationResult,
+  PromptPreparationTask,
+} from "../agents/embedded-agent-runner/provider-prompt-state.js";
+import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
+import { findTrackedWorker } from "../infra/worker-cpu.js";
+import { workerScriptName } from "../infra/worker-diagnostic-script.js";
+import {
+  DEFAULT_WORKER_PENDING_BYTES,
+  getWorkerComputeCapacity,
+} from "../infra/worker-task-capacity.js";
+import { sampleWorkerPoolAdmission } from "../infra/worker-task-pool-registry.js";
+import { WorkerTaskPool } from "../infra/worker-task-pool.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
+
+type WorkerComputePermit = NonNullable<
+  ReturnType<ReturnType<typeof getWorkerComputeCapacity>["acquire"]>
+>;
+
+// Pass-through instrumentation only: every preparation executes its real
+// implementation on either a worker thread or the Gateway main thread.
+vi.mock(
+  "../agents/embedded-agent-runner/provider-prompt-serialization.js",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../agents/embedded-agent-runner/provider-prompt-serialization.js")
+      >();
+    return { ...actual, prepareProviderPrompt: vi.fn(actual.prepareProviderPrompt) };
+  },
+);
+
+vi.mock("../agents/embedded-agent-runner/prompt-cache-history.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("../agents/embedded-agent-runner/prompt-cache-history.js")
+    >();
+  return { ...actual, fingerprintMessage: vi.fn(actual.fingerprintMessage) };
+});
+
+type WorkerTaskDiagnostic = {
+  worker?: string;
+  outcome?: "ok" | "failed";
+  maxWorkers?: number;
+  workers?: number;
+  workersCreated?: number;
+  activeTasks?: number;
+  pendingTasks?: number;
+  pendingBytes?: number;
+  queueMs?: number;
+  preparationMs?: number;
+  runMs?: number;
+};
+
+const counters = {
+  workerSuccess: 0,
+  workerFailed: 0,
+  inlineProvider: 0,
+  inlineHistory: 0,
+  providerRequests: 0,
+};
+
+let fixture: ReturnType<typeof createChatFixture>;
+let workerTaskEvents: WorkerTaskDiagnostic[] = [];
+const recentTaskEvents: WorkerTaskDiagnostic[] = [];
+const promptSubmissions: Array<{ inputBytes?: number; timeoutMs?: number }> = [];
+const taskEventWaiters = new Set<() => void>();
+const workerHandles = new Map<number, Worker>();
+const cleanupCallbacks = new Set<() => void>();
+
+function resetCounters() {
+  counters.workerSuccess = 0;
+  counters.workerFailed = 0;
+  counters.inlineProvider = 0;
+  counters.inlineHistory = 0;
+  counters.providerRequests = 0;
+  workerTaskEvents = [];
+  promptSubmissions.length = 0;
+}
+
+function waitForWorkerTask(
+  predicate: (event: WorkerTaskDiagnostic) => boolean,
+  fromIndex = 0,
+): Promise<WorkerTaskDiagnostic> {
+  const existing = workerTaskEvents.slice(fromIndex).find(predicate);
+  if (existing) {
+    return Promise.resolve(existing);
+  }
+  return new Promise((resolve) => {
+    const check = () => {
+      const match = workerTaskEvents.slice(fromIndex).find(predicate);
+      if (match) {
+        taskEventWaiters.delete(check);
+        resolve(match);
+      }
+    };
+    taskEventWaiters.add(check);
+  });
+}
+
+function promptHashPool() {
+  return resolveGlobalSingleton<WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>>(
+    Symbol.for("openclaw.providerPromptHashPool"),
+    () => {
+      throw new Error("Expected provider prompt hash pool");
+    },
+  );
+}
+
+async function startBudgetBlocker() {
+  const capacity = getWorkerComputeCapacity();
+  // A config reload or other background work can briefly occupy the shared
+  // budget with another pool's admitted task; wait for it to drain before
+  // claiming the whole budget for this scenario.
+  await vi.waitFor(
+    () => {
+      expect(capacity.getSnapshot().pendingBytes).toBe(0);
+    },
+    { timeout: 10_000 },
+  );
+  if (!capacity.admit(DEFAULT_WORKER_PENDING_BYTES)) {
+    throw new Error(
+      `Unable to claim the shared budget: ${JSON.stringify({
+        capacity: capacity.getSnapshot(),
+        admissionByKind: sampleWorkerPoolAdmission(),
+      })}`,
+    );
+  }
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      capacity.finish(DEFAULT_WORKER_PENDING_BYTES);
+    }
+  };
+  cleanupCallbacks.add(release);
+  return { release };
+}
+
+async function startComputePermitHolders() {
+  const capacity = getWorkerComputeCapacity();
+  const limit = capacity.getSnapshot().limit;
+  await vi.waitFor(
+    () => {
+      expect(capacity.getSnapshot().active).toBe(0);
+    },
+    { timeout: 10_000 },
+  );
+  const permits: WorkerComputePermit[] = [];
+  for (let index = 0; index < limit; index += 1) {
+    const permit = capacity.acquire(
+      () => {},
+      () => false,
+    );
+    expect(permit).toBeDefined();
+    if (permit) {
+      permits.push(permit);
+    }
+  }
+  expect(capacity.getSnapshot().active).toBe(limit);
+  let released = false;
+  const release = () => {
+    if (!released) {
+      released = true;
+      for (const permit of permits) {
+        capacity.release(permit);
+      }
+    }
+  };
+  cleanupCallbacks.add(release);
+  return { limit, release };
+}
+
+async function expectIdleResources() {
+  try {
+    await vi.waitFor(
+      () => {
+        expect(getWorkerComputeCapacity().getSnapshot()).toMatchObject({
+          active: 0,
+          waitingPools: 0,
+          pendingTasks: 0,
+          pendingBytes: 0,
+        });
+        expect(promptHashPool().getSnapshot()).toMatchObject({
+          activeTasks: 0,
+          pendingTasks: 0,
+        });
+      },
+      { timeout: 10_000 },
+    );
+  } catch (error) {
+    throw new Error(
+      `Idle resource diagnostics: ${JSON.stringify({
+        capacity: getWorkerComputeCapacity().getSnapshot(),
+        promptPool: promptHashPool().getSnapshot(),
+        promptSubmissions,
+        admissionByKind: sampleWorkerPoolAdmission(),
+        recentTaskEvents,
+      })}`,
+      { cause: error },
+    );
+  }
+}
+
+function providerPromptWorkerScript() {
+  return workerScriptName(resolveRuntimeProcessEntrypointUrl("providerPromptState"));
+}
+
+function findProviderPromptWorkers() {
+  const script = providerPromptWorkerScript();
+  const matched: Array<{ worker: Worker; threadId: number; script: string }> = [];
+  for (const worker of workerHandles.values()) {
+    const info = findTrackedWorker(worker.threadId);
+    if (info && (info.script === script || info.script.includes("provider-prompt-state"))) {
+      matched.push({ worker, threadId: worker.threadId, script: info.script });
+    }
+  }
+  return matched;
+}
+
+async function patchAgentTimeoutSeconds(timeoutSeconds: number) {
+  const before = await fixture.client.request<{ hash: string }>("config.get", {});
+  await fixture.client.request("config.patch", {
+    baseHash: before.hash,
+    raw: JSON.stringify({ agents: { defaults: { timeoutSeconds } } }),
+  });
+}
+
+const rounds = Math.max(1, Number.parseInt(process.env.OPENCLAW_E2E_ROUNDS ?? "1", 10));
+
+describe("gateway prompt worker capacity behavior", () => {
+  beforeAll(async () => {
+    process.on("worker", (worker) => {
+      workerHandles.set(worker.threadId, worker);
+      worker.once("exit", () => workerHandles.delete(worker.threadId));
+    });
+    await import("../agents/embedded-agent-runner/provider-prompt-state.js");
+    const pool = promptHashPool();
+    const runPromptTask = pool.run.bind(pool);
+    pool.run = (input, options) => {
+      promptSubmissions.push({ inputBytes: options.inputBytes, timeoutMs: options.timeoutMs });
+      return runPromptTask(input, options);
+    };
+    const { prepareProviderPrompt } =
+      await import("../agents/embedded-agent-runner/provider-prompt-serialization.js");
+    const { fingerprintMessage } =
+      await import("../agents/embedded-agent-runner/prompt-cache-history.js");
+    const providerSpy = vi.mocked(prepareProviderPrompt);
+    const historySpy = vi.mocked(fingerprintMessage);
+    const realProvider = providerSpy.getMockImplementation() ?? prepareProviderPrompt;
+    const realHistory = historySpy.getMockImplementation() ?? fingerprintMessage;
+    providerSpy.mockImplementation((...args) => {
+      counters.inlineProvider++;
+      return realProvider(...args);
+    });
+    historySpy.mockImplementation((...args) => {
+      counters.inlineHistory++;
+      return realHistory(...args);
+    });
+
+    const taskChannel = channel("openclaw.worker.task");
+    const onTaskEvent = (message: unknown) => {
+      const event = message as WorkerTaskDiagnostic;
+      recentTaskEvents.push(event);
+      if (recentTaskEvents.length > 20) {
+        recentTaskEvents.shift();
+      }
+      if (!event.worker?.includes("provider-prompt-state")) {
+        return;
+      }
+      workerTaskEvents.push(event);
+      if (event.outcome === "ok") {
+        counters.workerSuccess++;
+      } else if (event.outcome === "failed") {
+        counters.workerFailed++;
+      }
+      for (const check of taskEventWaiters) {
+        check();
+      }
+    };
+    taskChannel.subscribe(onTaskEvent);
+    afterAll(() => {
+      taskChannel.unsubscribe(onTaskEvent);
+    });
+
+    fixture = createChatFixture("prompt-worker-capacity", {
+      configure: (cfg, model) => ({
+        ...cfg,
+        agents: {
+          ...cfg.agents,
+          defaults: {
+            ...cfg.agents?.defaults,
+            timeoutSeconds: 30,
+            model: { primary: model.modelRef, fallbacks: [] },
+          },
+        },
+      }),
+      respond: async () => {
+        counters.providerRequests++;
+        return "Gateway worker capacity reply.";
+      },
+    });
+    await fixture.start();
+    // Warm the Gateway's first-turn model/catalog runtime before measuring
+    // capacity behavior, so cold startup is not mistaken for saturation.
+    await sendChatAndWait(
+      fixture.client,
+      `agent:main:capacity-warmup-${randomUUID()}`,
+      "Warm up the fixture.",
+      120_000,
+    );
+  }, 240_000);
+
+  afterAll(async () => {
+    try {
+      await fixture?.close();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  afterEach(async () => {
+    for (const cleanup of cleanupCallbacks) {
+      cleanup();
+    }
+    cleanupCallbacks.clear();
+    await expectIdleResources();
+  });
+
+  beforeEach(() => {
+    resetCounters();
+  });
+
+  for (let round = 1; round <= rounds; round += 1) {
+    describe(`round ${round}`, () => {
+      it("A: refuses while the shared budget is full and completes through the worker after recovery", async () => {
+        const capacity = getWorkerComputeCapacity();
+        const blocker = await startBudgetBlocker();
+        try {
+          const pending = sendChatAndWait(
+            fixture.client,
+            `agent:main:capacity-a-${randomUUID()}`,
+            "Reply after shared capacity recovers.",
+            30_000,
+          );
+          const refusal = await waitForWorkerTask((event) => event.outcome === "failed");
+          expect(refusal.pendingBytes).toBe(0);
+          expect(capacity.getSnapshot().pendingBytes).toBe(DEFAULT_WORKER_PENDING_BYTES);
+          const eventBase = workerTaskEvents.length;
+          blocker.release();
+          await pending;
+          await waitForWorkerTask((event) => event.outcome === "ok", eventBase);
+          expect(counters.inlineProvider).toBe(0);
+          expect(counters.workerSuccess).toBeGreaterThanOrEqual(1);
+          expect(counters.providerRequests).toBe(1);
+        } finally {
+          blocker.release();
+        }
+      }, 60_000);
+
+      it("B: sustained shared-budget saturation falls back inline without blocking the Gateway", async () => {
+        const blocker = await startBudgetBlocker();
+        try {
+          const startedAt = performance.now();
+          const pending = sendChatAndWait(
+            fixture.client,
+            `agent:main:capacity-b-${randomUUID()}`,
+            "Reply while the shared budget stays full.",
+            30_000,
+          );
+          await waitForWorkerTask((event) => event.outcome === "failed");
+          await pending;
+          const elapsed = performance.now() - startedAt;
+          expect(elapsed).toBeGreaterThanOrEqual(1_500);
+          expect(elapsed).toBeLessThan(15_000);
+          expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
+          expect(counters.workerSuccess).toBe(0);
+          expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+          expect(counters.providerRequests).toBe(1);
+        } finally {
+          blocker.release();
+        }
+      }, 60_000);
+
+      it("C: reopens admission with compute permits occupied and falls back history on deadline", async () => {
+        const capacity = getWorkerComputeCapacity();
+        const sessionKey = `agent:main:capacity-c-${randomUUID()}`;
+        await sendChatAndWait(fixture.client, sessionKey, "Warm the session history.", 30_000);
+        resetCounters();
+        const holders = await startComputePermitHolders();
+        await vi.waitFor(
+          () => {
+            expect(capacity.getSnapshot().pendingBytes).toBe(0);
+          },
+          { timeout: 10_000 },
+        );
+        expect(capacity.admit(DEFAULT_WORKER_PENDING_BYTES)).toBe(true);
+        capacity.finish(DEFAULT_WORKER_PENDING_BYTES);
+        expect(capacity.getSnapshot()).toMatchObject({
+          active: holders.limit,
+          pendingTasks: 0,
+          pendingBytes: 0,
+        });
+        try {
+          await sendChatAndWait(
+            fixture.client,
+            sessionKey,
+            "Reply with history waiting on occupied compute permits.",
+            30_000,
+          );
+          expect(counters.inlineHistory).toBeGreaterThanOrEqual(1);
+          expect(counters.providerRequests).toBe(1);
+        } finally {
+          holders.release();
+        }
+      }, 60_000);
+
+      it("D: short first-event window still dispatches a fast provider request under saturation", async () => {
+        await patchAgentTimeoutSeconds(1);
+        try {
+          const blocker = await startBudgetBlocker();
+          try {
+            const pending = sendChatAndWait(
+              fixture.client,
+              `agent:main:capacity-d-${randomUUID()}`,
+              "Reply within the short first-event window.",
+              30_000,
+            );
+            await waitForWorkerTask((event) => event.outcome === "failed");
+            await pending;
+            expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
+            expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+            expect(counters.providerRequests).toBe(1);
+          } finally {
+            blocker.release();
+          }
+        } finally {
+          await patchAgentTimeoutSeconds(30);
+        }
+      }, 60_000);
+
+      it("E: turn cancellation propagates without leaked tasks or late provider dispatch", async () => {
+        const blocker = await startBudgetBlocker();
+        try {
+          const sessionKey = `agent:main:capacity-e-${randomUUID()}`;
+          const accepted = await fixture.client.request<{ runId: string; status: string }>(
+            "chat.send",
+            {
+              sessionKey,
+              message: "Cancel this saturated turn.",
+              deliver: false,
+              idempotencyKey: randomUUID(),
+            },
+          );
+          expect(accepted.status).toBe("started");
+          await waitForWorkerTask((event) => event.outcome === "failed");
+
+          const aborted = await fixture.client.request<{ aborted: boolean }>("chat.abort", {
+            sessionKey,
+            runId: accepted.runId,
+          });
+          expect(aborted.aborted).toBe(true);
+          blocker.release();
+
+          await vi.waitFor(() => {
+            expect(counters.providerRequests).toBe(0);
+            expect(counters.inlineProvider).toBe(0);
+            expect(counters.workerSuccess).toBe(0);
+            expect(promptHashPool().getSnapshot().pendingTasks).toBe(0);
+          });
+        } finally {
+          blocker.release();
+        }
+      }, 60_000);
+
+      it("F: recovers from a worker crash and completes through a replacement worker", async () => {
+        if (findProviderPromptWorkers().length === 0) {
+          await sendChatAndWait(
+            fixture.client,
+            `agent:main:capacity-f-warm-${randomUUID()}`,
+            "Warm the provider prompt worker.",
+            30_000,
+          );
+          resetCounters();
+        }
+        const targets = findProviderPromptWorkers();
+        expect(targets.length).toBeGreaterThanOrEqual(1);
+        const target = targets[targets.length - 1]!;
+        const crashedThreadId = target.threadId;
+        const workersCreatedBefore = promptHashPool().getSnapshot().workersCreated;
+        await target.worker.terminate();
+        await vi.waitFor(() => {
+          expect(findTrackedWorker(crashedThreadId)).toBeUndefined();
+          expect(promptHashPool().getSnapshot().workers).toBe(0);
+        });
+
+        await sendChatAndWait(
+          fixture.client,
+          `agent:main:capacity-f-${randomUUID()}`,
+          "Reply after the worker crash.",
+          30_000,
+        );
+        await vi.waitFor(() => {
+          expect(promptHashPool().getSnapshot().workersCreated).toBeGreaterThan(
+            workersCreatedBefore,
+          );
+        });
+        expect(counters.workerSuccess).toBeGreaterThanOrEqual(1);
+        expect(counters.inlineProvider).toBe(0);
+        expect(counters.providerRequests).toBe(1);
+        expect(
+          findProviderPromptWorkers().some((entry) => entry.threadId !== crashedThreadId),
+        ).toBe(true);
+      }, 60_000);
+
+      it("G: delayed admitted worker completion times out and releases resources", async () => {
+        const capacity = getWorkerComputeCapacity();
+        const holders = await startComputePermitHolders();
+        try {
+          expect(capacity.getSnapshot()).toMatchObject({
+            active: holders.limit,
+            pendingTasks: 0,
+            pendingBytes: 0,
+          });
+          const startedAt = performance.now();
+          const pending = sendChatAndWait(
+            fixture.client,
+            `agent:main:capacity-g-${randomUUID()}`,
+            "Reply when admitted worker execution is blocked.",
+            30_000,
+          );
+          await waitForWorkerTask((event) => event.outcome === "failed");
+          await pending;
+          const elapsed = performance.now() - startedAt;
+          expect(elapsed).toBeGreaterThanOrEqual(1_500);
+          expect(counters.workerSuccess).toBe(0);
+          expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+          expect(counters.providerRequests).toBe(1);
+          try {
+            await vi.waitFor(() => {
+              const snapshot = capacity.getSnapshot();
+              const otherPools = sampleWorkerPoolAdmission().filter(
+                (entry) => entry.kind !== "providerPromptState",
+              );
+              const otherBytes = otherPools.reduce((total, entry) => total + entry.inputBytes, 0);
+              const otherTasks = otherPools.reduce((total, entry) => total + entry.tasks, 0);
+              // Other shared-compute pools may legitimately queue behind the held permits;
+              // only the provider prompt pool's admission and bytes must be released.
+              expect(snapshot.pendingBytes - otherBytes).toBe(0);
+              expect(snapshot.pendingTasks - otherTasks).toBe(0);
+              expect(promptHashPool().getSnapshot()).toMatchObject({
+                pendingTasks: 0,
+                activeTasks: 0,
+              });
+            });
+          } catch (error) {
+            throw new Error(
+              `G idle diagnostics: ${JSON.stringify({
+                capacity: capacity.getSnapshot(),
+                promptPool: promptHashPool().getSnapshot(),
+                promptSubmissions,
+                admissionByKind: sampleWorkerPoolAdmission(),
+                recentTaskEvents,
+              })}`,
+              { cause: error },
+            );
+          }
+        } finally {
+          holders.release();
+        }
+      }, 60_000);
+    });
+  }
+});
