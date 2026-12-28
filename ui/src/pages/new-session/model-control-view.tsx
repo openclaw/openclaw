@@ -104,20 +104,18 @@ export function NewSessionModelControlView(props: {
           {() => (
             <>
               {render()}
-              <Show when={controls().recoverAccount} keyed>
-                {(recover) => (
-                  <button
-                    type="button"
-                    class="chat-controls__model-catalog-action"
-                    data-chat-account-option="automatic"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      recover();
-                    }}
-                  >
-                    {t("chat.modelAccounts.automatic")}
-                  </button>
-                )}
+              <Show when={controls().recoverAccount}>
+                <button
+                  type="button"
+                  class="chat-controls__model-catalog-action"
+                  data-chat-account-option="automatic"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    controls().recoverAccount?.();
+                  }}
+                >
+                  {t("chat.modelAccounts.automatic")}
+                </button>
               </Show>
             </>
           )}

@@ -184,6 +184,11 @@ it.each([
     expect(f.draw().textContent).not.toContain(f.account.label);
     const button = f.find("account-option", "automatic");
     expect(button?.textContent).toContain("Automatic");
+    button!.focus();
+    expect(document.activeElement).toBe(button);
+    f.publish("gateway");
+    flush();
+    expect(document.activeElement).toBe(button);
     button!.click();
     await vi.waitFor(() => expect(f.model()).not.toContain(f.account.authProfileId));
     expect(f.control.accountSelectionReady()).toBe(true);
