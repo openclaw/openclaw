@@ -20,6 +20,7 @@ import {
   listRpcSourceEntries,
   listRpcSourceEntriesForSession,
   listRpcSourceEntriesForTarget,
+  type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getAttachedBackend } from "../../sessions/session-controller.state.js";
 import {
@@ -42,6 +43,7 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
+import { UnconfirmedQueuedStopError } from "../conversation-errors.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
@@ -279,6 +281,7 @@ export function prepareChatSessionAbort(
     ),
   );
   const terminalWrites: Promise<unknown>[] = [];
+  const stoppedSources = new Set<RpcSourceRef>();
   const persistSessionAbort = createSessionAbortPersistence({
     sessionKey: params.sessionKey,
     agentId: params.agentId,
@@ -355,6 +358,11 @@ export function prepareChatSessionAbort(
         startSessionMcpRuntimeRetirement(retirement);
       }
       const source = "instance" in target ? targetByInput.get(target) : undefined;
+      const entry =
+        source?.entry ?? ("instance" in target ? rpcSourceByInput.get(target) : undefined);
+      if (entry) {
+        stoppedSources.add(entry);
+      }
       const controllerRun = controllerRuns.get(target);
       if (source) {
         recordRun(source.runId);
@@ -507,16 +515,11 @@ export function prepareChatSessionAbort(
         stopFailure = error;
       }
       params.markPhase?.("terminalPersistence");
-      const abortedRunIds = new Set(result.runIds);
-      const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
+      const outcomes = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
-          Promise.all([
-            ...terminalWrites,
-            ...capturedTargets
-              .filter(({ runId }) => abortedRunIds.has(runId))
-              .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
-          ]),
+          ...terminalWrites,
+          ...Array.from(stoppedSources, waitForChatAbortTerminalPersistence),
           commands.settle(),
           waitingTurns.settle(),
         ]),
@@ -526,7 +529,7 @@ export function prepareChatSessionAbort(
       if (stopFailure !== undefined) {
         failures.add(stopFailure);
       }
-      for (const settled of [worker, terminal, exec, waiting]) {
+      for (const settled of outcomes) {
         if (settled.status === "rejected") {
           failures.add(settled.reason);
         }
@@ -536,9 +539,15 @@ export function prepareChatSessionAbort(
       }
       if (failures.size > 0) {
         const errors = [...failures];
-        throw errors.length === 1
-          ? errors[0]
-          : new AggregateError(errors, "Chat cancellation persistence failed");
+        if (errors.length === 1) {
+          throw errors[0];
+        }
+        const queued = errors.find((error) => error instanceof UnconfirmedQueuedStopError);
+        throw new AggregateError(
+          queued ? [queued, ...errors.filter((error) => error !== queued)] : errors,
+          "Chat cancellation persistence failed",
+          { cause: queued },
+        );
       }
     },
   };
