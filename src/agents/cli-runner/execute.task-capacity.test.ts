@@ -16,8 +16,12 @@ import {
   getTotalQueueSize,
   setCommandLaneConcurrency,
 } from "../../process/command-queue.js";
-import { isSubagentWaitBlockedBy } from "../../process/command-queue.state.js";
+import {
+  isSubagentWaitBlockedBy,
+  onHeldSubagentSlotChange,
+} from "../../process/command-queue.state.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import type { CommandQueueWait } from "../../process/command-queue.types.js";
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import {
   createOperationalRunInstanceRef,
@@ -124,14 +128,32 @@ it.each(["run", "cancel-queued", "cancel-reacquire", "default-off"] as const)(
       },
     );
     const pending: Promise<unknown>[] = [holder, childRun.catch(() => undefined)];
+    let stopWatching: (() => void) | undefined;
     try {
       await vi.waitFor(() => expect(getCommandLaneSnapshot(cliLane).queuedCount).toBe(1));
       expect([main().activeCount, capacity?.active ?? 0]).toEqual([0, 0]);
-      const other = enqueueCommandInLane("main", () => releaseMain.promise);
+      const mainOwner = createOperationalRunInstanceRef("main-holder");
+      const taskOwner = createOperationalRunInstanceRef("task-holder");
+      const other = enqueueCommandInLane("main", () => releaseMain.promise, {
+        subagentTaskOwner: mainOwner,
+      });
       const sibling = enqueueCommandInLane("subagent:" + rootKey, () => releaseTask.promise, {
         subagentTask: capacity,
+        subagentTaskOwner: taskOwner,
       });
-      const follower = enqueueCommandInLane(cliLane, async () => starts.length);
+      let ticket: Readonly<CommandQueueWait> | undefined;
+      const follower = enqueueCommandInLane(cliLane, async () => starts.length, {
+        onQueued: (wait) => {
+          ticket = wait;
+        },
+      });
+      const blockedBy = (owner: object) =>
+        Boolean(ticket && isSubagentWaitBlockedBy(owner, ticket, undefined));
+      let notified = false;
+      stopWatching = onHeldSubagentSlotChange(mainOwner, () => {
+        notified ||= blockedBy(mainOwner);
+      });
+      expect([blockedBy(mainOwner), blockedBy(taskOwner)]).toEqual([false, false]);
       pending.push(other, sibling, follower);
       expect(main()).toMatchObject({ activeCount: 1, queuedCount: 0 });
       expect(capacity?.active).toBe(cap);
@@ -140,8 +162,14 @@ it.each(["run", "cancel-queued", "cancel-reacquire", "default-off"] as const)(
         await holder;
         if (cap) {
           await vi.waitFor(() => expect(main().queuedCount).toBe(1));
+          expect([notified, blockedBy(mainOwner), blockedBy(taskOwner)]).toEqual([
+            true,
+            true,
+            true,
+          ]);
           releaseMain.resolve();
           await other;
+          expect([blockedBy(mainOwner), blockedBy(taskOwner)]).toEqual([false, true]);
           expect(main()).toMatchObject({ activeCount: 0, queuedCount: 1 });
           expect(starts).toEqual([]);
         }
@@ -157,7 +185,9 @@ it.each(["run", "cancel-queued", "cancel-reacquire", "default-off"] as const)(
         expect(starts).toEqual([{ main: 1, task: cap }]);
       }
       expect(await follower).toBe(starts.length);
+      expect(blockedBy(taskOwner)).toBe(false);
     } finally {
+      stopWatching?.();
       releaseBackend.resolve();
       releaseMain.resolve();
       releaseTask.resolve();

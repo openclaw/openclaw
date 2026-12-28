@@ -40,6 +40,7 @@ import {
   removeLaneQueueEntry,
   type QueueEntry,
   type QueuePriority,
+  trackSubagentReadmission,
 } from "./command-queue.state.js";
 import type { CommandLaneSnapshot, CommandQueueAdmissionOptions } from "./command-queue.types.js";
 import { isExpectedRunCancellation } from "./expected-run-cancellation.js";
@@ -493,6 +494,7 @@ export function enqueueCommandInLane<T>(
     logLaneEnqueue(cleaned, getLaneDepth(state));
     drainReadyCommandLane(cleaned);
     if (entry.queued) {
+      trackSubagentReadmission(state, entry);
       try {
         opts?.onQueued?.(entry);
       } catch (err) {

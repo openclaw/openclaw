@@ -179,6 +179,10 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
   }
   entry.queued = undefined;
   queue.length -= 1;
+  const owner = entry.subagentTaskOwner;
+  if (owner && queueState.subagentReadmissions.get(owner) === entry) {
+    queueState.subagentReadmissions.delete(owner);
+  }
   const waiting = entry.subagentTask?.waiting;
   if (waiting) {
     const remaining = (waiting.get(entry.lane) ?? 1) - 1;
@@ -200,6 +204,7 @@ const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
 const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
   lanes: new Map<string, LaneState>(),
   subagentHolders: new WeakMap<object, Map<QueueEntry, number>>(),
+  subagentReadmissions: new WeakMap<object, QueueEntry>(),
   slotChanges: new WeakMap<LaneState | SubagentTaskCapacity, Set<() => void>>(),
   nextTaskId: 1,
   nextQueueSequence: 1,
@@ -261,16 +266,21 @@ export function notifySubagentSlotObservers(resource: LaneState | SubagentTaskCa
   }
 }
 
-export function isSubagentWaitBlockedBy(
-  owner: object,
-  wait: Readonly<CommandQueueWait>,
+export function trackSubagentReadmission(lane: LaneState, entry: QueueEntry) {
+  const owner = entry.subagentTaskOwner;
+  if (!owner || !entry.subagentTask || !queueState.subagentHolders.has(owner)) {
+    return;
+  }
+  queueState.subagentReadmissions.set(owner, entry);
+  notifySubagentSlotObservers(lane);
+  notifySubagentSlotObservers(entry.subagentTask);
+}
+
+function holdsBlockingSlot(
+  held: ReadonlyMap<QueueEntry, number>,
+  lane: LaneState | undefined,
   capacity: QueueEntry["subagentTask"],
 ) {
-  const held = queueState.subagentHolders.get(owner);
-  if (!held || !wait.queued) {
-    return false;
-  }
-  const lane = queueState.lanes.get(wait.lane);
   for (const [entry, taskId] of held) {
     if (capacity && entry.subagentTask === capacity && capacity.active >= capacity.maxConcurrent) {
       return true;
@@ -284,6 +294,31 @@ export function isSubagentWaitBlockedBy(
     }
   }
   return false;
+}
+
+export function isSubagentWaitBlockedBy(
+  owner: object,
+  wait: Readonly<CommandQueueWait>,
+  capacity: QueueEntry["subagentTask"],
+) {
+  const held = queueState.subagentHolders.get(owner);
+  if (!held || !wait.queued) {
+    return false;
+  }
+  const lane = queueState.lanes.get(wait.lane);
+  if (holdsBlockingSlot(held, lane, capacity)) {
+    return true;
+  }
+  if (lane?.maxConcurrent !== 1 || lane.activeTasks.size !== 1) {
+    return false;
+  }
+  const [serializer] = lane.activeTasks.values();
+  const holder = serializer?.subagentTaskOwner;
+  const resume = holder && queueState.subagentReadmissions.get(holder);
+  return Boolean(
+    resume?.queued &&
+    holdsBlockingSlot(held, queueState.lanes.get(resume.lane), resume.subagentTask),
+  );
 }
 
 export function normalizeLane(lane: string): string {
