@@ -139,15 +139,15 @@ async function readSnapshot(file) {
   return data;
 }
 
-function summarize({ snapshot: { meta }, nodes, edges, strings }) {
+function summarize({ snapshot, nodes, edges, strings }) {
+  const { meta } = snapshot;
   const nodeWidth = meta.node_fields.length;
   const edgeWidth = meta.edge_fields.length;
   const columns = (fields) => Object.fromEntries(fields.map((field, offset) => [field, offset]));
   const nodeFields = columns(meta.node_fields);
   const edgeFields = columns(meta.edge_fields);
-  const count = Math.floor(nodes.length / nodeWidth);
   if (
-    !count ||
+    ![nodes, edges, strings].every((table) => table instanceof SnapshotColumn) ||
     !["type", "name", "edge_count", "self_size"].every((field) =>
       Object.hasOwn(nodeFields, field),
     ) ||
@@ -155,18 +155,47 @@ function summarize({ snapshot: { meta }, nodes, edges, strings }) {
   ) {
     throw new Error("Missing heap snapshot columns");
   }
+  const count = nodes.length / nodeWidth;
+  const edgeCount = edges.length / edgeWidth;
+  if (
+    !Number.isSafeInteger(count) ||
+    !count ||
+    !Number.isSafeInteger(edgeCount) ||
+    (snapshot.node_count !== undefined && snapshot.node_count !== count) ||
+    (snapshot.edge_count !== undefined && snapshot.edge_count !== edgeCount)
+  ) {
+    throw new Error("Incomplete heap snapshot tables");
+  }
   const kind = (node) =>
     meta.node_types[nodeFields.type][nodes.at(node * nodeWidth + nodeFields.type)];
   const name = (node) => strings.at(nodes.at(node * nodeWidth + nodeFields.name));
-  const edgeKind = (edge) =>
-    meta.edge_types[edgeFields.type][edges.at(edge * edgeWidth + edgeFields.type)];
-  const target = (edge) => Math.floor(edges.at(edge * edgeWidth + edgeFields.to_node) / nodeWidth);
+  const edgeKind = (edge) => {
+    const type = meta.edge_types[edgeFields.type][edges.at(edge * edgeWidth + edgeFields.type)];
+    if (typeof type !== "string") {
+      throw new Error("Unknown heap snapshot edge type");
+    }
+    return type;
+  };
+  const target = (edge) => {
+    const node = edges.at(edge * edgeWidth + edgeFields.to_node) / nodeWidth;
+    if (!Number.isInteger(node) || node < 0 || node >= count) {
+      throw new Error("Invalid heap snapshot edge target");
+    }
+    return node;
+  };
   const label = (edge) => strings.at(edges.at(edge * edgeWidth + edgeFields.name_or_index));
   const starts = new Uint32Array(count + 1);
   let shallowBytes = 0;
   for (let node = 0; node < count; node++) {
-    starts[node + 1] = starts[node] + nodes.at(node * nodeWidth + nodeFields.edge_count);
+    const outgoing = nodes.at(node * nodeWidth + nodeFields.edge_count);
+    if (!Number.isSafeInteger(outgoing) || outgoing < 0 || outgoing > edgeCount - starts[node]) {
+      throw new Error("Invalid outgoing edge count");
+    }
+    starts[node + 1] = starts[node] + outgoing;
     shallowBytes += nodes.at(node * nodeWidth + nodeFields.self_size);
+  }
+  if (starts[count] !== edgeCount) {
+    throw new Error("Heap snapshot edge count mismatch");
   }
   const tools = new Set();
   const markers = new Set();
@@ -178,8 +207,12 @@ function summarize({ snapshot: { meta }, nodes, edges, strings }) {
   let liveModelTransportCallbacks = 0;
   for (let node = 0; node < count; node++) {
     const type = kind(node);
-    if ((type === "object" || type === "closure") && owners.has(name(node))) {
-      const key = `${type}:${name(node)}`;
+    const nodeName = name(node);
+    if (typeof type !== "string" || typeof nodeName !== "string") {
+      throw new Error("Unknown heap snapshot node type or name");
+    }
+    if ((type === "object" || type === "closure") && owners.has(nodeName)) {
+      const key = `${type}:${nodeName}`;
       knownTypes[key] = (knownTypes[key] ?? 0) + 1;
     }
     if (type !== "object") {

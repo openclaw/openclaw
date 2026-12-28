@@ -277,10 +277,30 @@ it("validates the whole saved JSON document across array batches and property or
     wrappedToolObjects: 0,
   });
   expect(valid.stdout).not.toContain("synthetic-only");
+  const withoutTotals = analyzeSnapshot(
+    JSON.stringify({ ...data, snapshot: { meta: data.snapshot.meta } }),
+  );
+  expect(withoutTotals.status).toBe(0);
+  expect(JSON.parse(withoutTotals.stdout)).toEqual(JSON.parse(valid.stdout));
+  const oneEdge = JSON.parse(
+    snapshot([[1, "synthetic-only root", 32, properties({ 0: "openclaw.beforeToolCallWrapped" })]]),
+  );
   for (const invalid of [
     reordered.slice(0, -1),
     reordered.replace(',"last"]', ",]"),
     reordered.replace('"unused","format"', '"unused" "format"'),
+    JSON.stringify({ ...oneEdge, edges: [] }),
+    JSON.stringify({ ...oneEdge, snapshot: { ...oneEdge.snapshot, edge_count: 0 }, edges: [] }),
+    JSON.stringify({ ...oneEdge, nodes: oneEdge.nodes.slice(0, -1) }),
+    JSON.stringify({ ...oneEdge, edges: oneEdge.edges.slice(0, -1) }),
+    JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], 1] }),
+    JSON.stringify({ ...oneEdge, edges: [0, oneEdge.edges[1], oneEdge.nodes.length] }),
+    JSON.stringify({ ...oneEdge, edges: [edgeTypes.length, oneEdge.edges[1], 0] }),
+    JSON.stringify({ ...oneEdge, nodes: [nodeTypes.length, 1, 1, 32, 1] }),
+    JSON.stringify({ ...oneEdge, nodes: [0, oneEdge.strings.length, 1, 32, 1] }),
+    JSON.stringify({ ...oneEdge, nodes: [0, 1, 1, 32, 0] }),
+    JSON.stringify({ ...oneEdge, snapshot: { ...oneEdge.snapshot, node_count: 2 } }),
+    JSON.stringify({ ...oneEdge, strings: undefined }),
     Buffer.concat([
       Buffer.from('{"invalid":"'),
       Buffer.from([0xff]),
