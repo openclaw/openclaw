@@ -197,6 +197,29 @@ it.each([
   },
 );
 
+it.each([
+  { ambient: "other", fileProfile: undefined, repair: "openclaw doctor --fix" },
+  { ambient: undefined, fileProfile: "work", repair: "openclaw --profile default doctor --fix" },
+])(
+  "uses only the isolated read's profile for recovery (file profile $fileProfile)",
+  async ({ ambient, fileProfile, repair }) => {
+    const context = fixture(
+      {
+        env: { vars: fileProfile ? { OPENCLAW_PROFILE: fileProfile } : {} },
+        mcp: { servers: { docs: { command: "echo", disabled: true } } },
+      },
+      { pluginValidation: "core-only" },
+    );
+    const snapshot = await withEnvAsync(
+      { OPENCLAW_PROFILE: ambient, OPENCLAW_CONTAINER_HINT: undefined },
+      () => readSnapshot(context),
+    );
+    expect(
+      snapshot.issues.find((issue) => issue.path === "mcp.servers.docs.disabled")?.message,
+    ).toContain(`"${repair}"`);
+  },
+);
+
 it("preserves a dotenv-selected config through an isolated snapshot read", async () => {
   const home = tempDirs.make("openclaw-isolated-recovery-");
   const stateEnvPath = path.join(home, ".env");
