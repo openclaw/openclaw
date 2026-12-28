@@ -187,6 +187,29 @@ describe("Telegram durable ingress coalescing", () => {
   }
 
   const tombstones = (...updateIds: number[]) => assertSpoolTombstoned({ stateDir, updateIds });
+  async function runQuietTimersUntil(
+    timers: ReturnType<typeof holdTelegramMediaTimeouts>,
+    delayMs: number,
+    done: Promise<unknown>,
+  ) {
+    const ran = new Set<unknown>();
+    const pending = { done: false };
+    void done.then(() => {
+      pending.done = true;
+    });
+    while (!pending.done) {
+      for (const [callback, delay] of timers.mock.calls) {
+        if (delay === delayMs && !ran.has(callback)) {
+          ran.add(callback);
+          callback();
+        }
+      }
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+  }
+
   async function spool(...updates: Parameters<typeof writeTelegramSpooledUpdate>[0]["update"][]) {
     for (const update of updates) {
       await writeTelegramSpooledUpdate({ stateDir, update });
@@ -1171,8 +1194,9 @@ describe("Telegram durable ingress coalescing", () => {
       const turn = await dispatched;
       expect(turn.RawBody).toBe("Typed question");
       monitor.start();
+      const later = captureNextDownstreamTurn();
       await monitor.waitForIdle();
-      flushHeldQuietWindow(quietTimers, 1_000);
+      await runQuietTimersUntil(quietTimers, 1_000, later);
       await monitor.waitForDeferredClaims();
       await tombstones(1_601, 1_602);
     } finally {
@@ -1207,8 +1231,9 @@ describe("Telegram durable ingress coalescing", () => {
       monitor.start();
       const turn = await dispatched;
       expect(turn.RawBody).toBe("Typed question");
+      const later = captureNextDownstreamTurn();
       await monitor.waitForIdle();
-      flushHeldQuietWindow(quietTimers, 1_000);
+      await runQuietTimersUntil(quietTimers, 1_000, later);
       await monitor.waitForDeferredClaims();
       await tombstones(1_611, 1_612, 1_613);
     } finally {
@@ -1244,8 +1269,9 @@ describe("Telegram durable ingress coalescing", () => {
       const turn = await dispatched;
       expect(turn.RawBody).toBe("Typed question");
       monitor.start();
+      const later = captureNextDownstreamTurn();
       await monitor.waitForIdle();
-      flushHeldQuietWindow(quietTimers, 1_000);
+      await runQuietTimersUntil(quietTimers, 1_000, later);
       await monitor.waitForDeferredClaims();
       await tombstones(1_701, 1_702);
     } finally {
