@@ -510,12 +510,17 @@ suite.define(() => {
           if (!account || !loader || !manageOption) {
             throw new Error("Expected the loader between the last account and Manage");
           }
-          const { top, bottom } = loader.getBoundingClientRect();
+          const accountBox = account.getBoundingClientRect();
+          const loaderBox = loader.getBoundingClientRect();
+          const manageBox = manageOption.getBoundingClientRect();
+          if ([accountBox, loaderBox, manageBox].some((box) => !box.width || !box.height)) {
+            throw new Error("Expected the last account, loader, and Manage to have rendered boxes");
+          }
           return {
-            top,
-            bottom,
-            accountBottom: account.getBoundingClientRect().bottom,
-            manageTop: manageOption.getBoundingClientRect().top,
+            top: loaderBox.top,
+            bottom: loaderBox.bottom,
+            accountBottom: accountBox.bottom,
+            manageTop: manageBox.top,
           };
         });
         expect(edges.top).toBeGreaterThanOrEqual(edges.accountBottom - 1);

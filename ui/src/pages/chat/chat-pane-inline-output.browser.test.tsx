@@ -407,13 +407,18 @@ it("updates a mounted inline invocation without rendering the pane or disturbing
   assertNoStaticWork();
   assertComposer();
   const thread = expectDefined(pane.transcript.scrollElement, "native transcript scrollport");
-  // A wheel can leave row corrections in a temporary margin until scrolling stops.
-  // Wait for this gesture to start and finish before comparing native offsets.
+  // Cancelling a smooth follow can publish an offset during wheel dispatch.
+  // Wait for native motion, then idle, so row corrections have left the temporary margin.
   let scrolling: boolean | undefined;
+  const onScroll = () => {
+    scrolling = true;
+  };
+  thread.addEventListener("scroll", onScroll);
+  onTestFinished(() => thread.removeEventListener("scroll", onScroll));
   onTestFinished(
     subscribeTranscriptScroll(thread, (event) => {
-      if (event.type === "offset" && (event.scrolling || scrolling)) {
-        scrolling = event.scrolling;
+      if (event.type === "offset" && !event.scrolling && scrolling) {
+        scrolling = false;
       }
     }),
   );
