@@ -20,6 +20,7 @@ import { captureSessionControllerSourceSettlement } from "../../sessions/session
 import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { INGRESS_CLAIM_LEASE_MS } from "./ingress-claim-owner.js";
 import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.js";
 import {
   bindIngressLifecycleToReplyOptions,
@@ -584,6 +585,73 @@ describe("channel ingress drain watchdog", () => {
       });
     },
   );
+
+  it("ignores a missing token from a refresh that finishes after cancellation", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("late-refresh", { text: "input" });
+      const owner = await deferNext(queue);
+      const resume = createDeferredCore();
+      const refresh = expectDefined(queue.refreshClaim, "refresh claim").bind(queue);
+      const delayed = vi.fn<typeof refresh>(async (...args) => {
+        await resume.promise;
+        return await refresh(...args);
+      });
+      queue.refreshClaim = delayed;
+      try {
+        owner.lifecycle.onAdoptionFinalizing();
+        await vi.advanceTimersByTimeAsync(INGRESS_CLAIM_LEASE_MS / 3);
+        expect(delayed).toHaveBeenCalledOnce();
+        await expectDefined(owner.lifecycle.onCancelled, "cancel callback")();
+        resume.resolve();
+        await expect(
+          expectDefined(delayed.mock.results[0]?.value, "delayed refresh"),
+        ).resolves.toBe(false);
+        await expect(owner.lifecycle.onAdopted()).rejects.toThrow("ingress dispatch stopped");
+        expect(owner.lifecycle.abortSignal.aborted).toBe(false);
+      } finally {
+        resume.resolve();
+        await Promise.allSettled(
+          delayed.mock.results.flatMap((entry) => (entry.type === "return" ? [entry.value] : [])),
+        );
+        owner.drain.dispose();
+      }
+    });
+  });
+
+  it("joins duplicate callbacks while the cancellation release is pending", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      await queue.enqueue("cancel-twice", { text: "input" });
+      const owner = await deferNext(queue);
+      const resume = createDeferredCore();
+      const release = queue.release.bind(queue);
+      const write = vi.spyOn(queue, "release").mockImplementation(async (...args) => {
+        await resume.promise;
+        return await release(...args);
+      });
+      const cancel = expectDefined(owner.lifecycle.onCancelled, "cancel callback");
+      const first = cancel();
+      const finished = vi.fn();
+      const duplicates = [
+        cancel(),
+        owner.lifecycle.onAbandoned(),
+        owner.lifecycle.onFailed?.(new Error("late")),
+      ].map((result) => Promise.resolve(result).then(finished));
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(write).toHaveBeenCalledOnce();
+        expect(finished).not.toHaveBeenCalled();
+      } finally {
+        resume.resolve();
+        await Promise.allSettled([first, ...duplicates]);
+        write.mockRestore();
+        owner.drain.dispose();
+      }
+      expect(finished).toHaveBeenCalledTimes(3);
+      expect(await queue.listPending()).toMatchObject([{ id: "cancel-twice", attempts: 0 }]);
+    });
+  });
 
   it("keeps a successor claim fenced from retired callbacks", async () => {
     await withTempState(async (stateDir) => {

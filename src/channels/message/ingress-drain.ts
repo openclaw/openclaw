@@ -206,7 +206,13 @@ export function createChannelIngressDrainOwner<
   };
 
   const markLeaseReclaimed = (state: ActiveHandlerState<TPayload, TMetadata>) => {
-    if (state.phase === "settled" || state.guillotined || state.superseded) {
+    // A refresh started before release can report the retired token missing.
+    // Only the active owner can still lose its claim.
+    if (
+      activeByClaim.get(activeClaimKey(state.claim)) !== state ||
+      state.guillotined ||
+      state.superseded
+    ) {
       return;
     }
     state.guillotined = true;
@@ -303,12 +309,15 @@ export function createChannelIngressDrainOwner<
     state.stallTimer.unref?.();
   };
 
+  const joinCancellation = (state: ActiveHandlerState<TPayload, TMetadata>) =>
+    state.phase === "cancelled" ? state.settlement?.catch(() => undefined) : undefined;
+
   const releaseUnadopted = async (
     state: ActiveHandlerState<TPayload, TMetadata>,
     releaseOptions: { lastError?: string; recordAttempt?: boolean },
   ) => {
     if (!isPreAdoptionState(state)) {
-      return;
+      return joinCancellation(state);
     }
     const pending =
       releaseOptions.recordAttempt === false
@@ -340,7 +349,7 @@ export function createChannelIngressDrainOwner<
   ): ChannelIngressDispatchLifecycle => {
     let dispatchRefused = false;
     const onFailed = (error: unknown) =>
-      isPreAdoptionState(state) ? settleFailure(state, error) : undefined;
+      isPreAdoptionState(state) ? settleFailure(state, error) : joinCancellation(state);
     return {
       abortSignal: state.abortController.signal,
       assertDispatchable: () => {
