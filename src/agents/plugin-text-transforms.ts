@@ -282,7 +282,7 @@ function transformAssistantEventText(
         prefix.length,
         prefix.liveRange,
         liveRange
-          ? (sourceEnd, outputEnd) => {
+          ? (sourceEnd, outputStart) => {
               if (sourceEnd === source.length) {
                 return true;
               }
@@ -292,7 +292,11 @@ function transformAssistantEventText(
                 undefined,
                 "settled",
               );
-              return early?.startsWith(rewritten.slice(0, outputEnd)) ?? false;
+              return (
+                early !== undefined &&
+                early.startsWith(rewritten.slice(0, outputStart)) &&
+                early.codePointAt(outputStart) === rewritten.codePointAt(outputStart)
+              );
             }
           : undefined,
       );

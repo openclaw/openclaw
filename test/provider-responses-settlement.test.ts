@@ -1096,6 +1096,7 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
       "first live removed",
       "two live removed",
       "context lookahead",
+      "context leading character",
       "context negative lookahead",
       "context standalone",
       "context lookbehind",
@@ -1131,6 +1132,7 @@ it.each(replaySchedules)(
     const hiddenLive =
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const context = prefix.startsWith("context");
+    const leading = prefix === "context leading character";
     const output = [
       { from: "DRAFTy", to: "" },
       ...(context
@@ -1138,7 +1140,7 @@ it.each(replaySchedules)(
             { from: "DRAFTx", to: "" },
             {
               from:
-                prefix === "context lookahead"
+                leading || prefix === "context lookahead"
                   ? /A(?=B)/
                   : prefix === "context negative lookahead"
                     ? /A(?!$)/
@@ -1196,7 +1198,13 @@ it.each(replaySchedules)(
     const prior = item("prior", "DRAFTy");
     const final = item(
       "next",
-      context ? "DRAFTxAB" : prefix === "replaced" || hiddenLive ? "Ready" : "DRAFTxReady",
+      context
+        ? leading
+          ? "DRAFTxhAB"
+          : "DRAFTxAB"
+        : prefix === "replaced" || hiddenLive
+          ? "Ready"
+          : "DRAFTxReady",
     );
     async function* wire() {
       now = start + 20;
@@ -1209,7 +1217,7 @@ it.each(replaySchedules)(
         ...Array.from(hiddenLive, (char, index) => [60 + index * 5, char] as const),
         ...(context
           ? ([
-              [60, "A"],
+              [60, leading ? "hA" : "A"],
               [70, "B"],
             ] as const)
           : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),
@@ -1245,7 +1253,9 @@ it.each(replaySchedules)(
     source.end(message);
     while (await readThroughDelta()) {}
     const combined = context
-      ? "X"
+      ? leading
+        ? "hX"
+        : "X"
       : prefix === "rewrite both"
         ? "Changed"
         : prefix.endsWith("both")
@@ -1259,7 +1269,7 @@ it.each(replaySchedules)(
     const timing = await exportedTiming();
     if (context) {
       expect(timing).toEqual(
-        prefix === "context standalone"
+        leading || prefix === "context standalone"
           ? { bound: undefined, first: 60, generation: 40 }
           : prefix === "context lookbehind"
             ? { bound: undefined, first: 70, generation: 30 }
