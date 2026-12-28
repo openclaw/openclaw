@@ -114,15 +114,17 @@ export class RelayLateResults {
     if (!run || this.stopped) {
       return { result };
     }
-    const { error, status } = asOptionalRecord(result) ?? {};
+    const { error, reason, status } = asOptionalRecord(result) ?? {};
     if (status === "cancelled") {
       this.runs.delete(runId);
       return { result };
     }
     const failed = error !== undefined;
+    // A steered follow-up was answered on the running call, so only that call still owes a result.
     const answered =
+      reason === "steered_follow_up" ||
       (readSpeakableRealtimeVoiceToolResult(result) ?? REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT) !==
-      REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
+        REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT;
     const late =
       !run.reply &&
       (failed
