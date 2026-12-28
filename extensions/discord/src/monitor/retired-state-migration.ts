@@ -64,18 +64,35 @@ export const discordRetiredStateMigration: PluginDoctorStateMigration = {
       return { changes: [], warnings: [] };
     }
     const keptDirectory = resolveKeptDirectory(input);
-    await fs.mkdir(keptDirectory, { recursive: true, mode: 0o700 });
     const moved: string[] = [];
+    const left: string[] = [];
     for (const filePath of files) {
-      const keptPath = await resolveFreeKeptPath(keptDirectory, path.basename(filePath));
-      await fs.rename(filePath, keptPath);
-      moved.push(keptPath);
+      try {
+        if ((await fs.lstat(filePath)).isSymbolicLink()) {
+          left.push(filePath);
+          continue;
+        }
+        await fs.mkdir(keptDirectory, { recursive: true, mode: 0o700 });
+        const keptPath = await resolveFreeKeptPath(keptDirectory, path.basename(filePath));
+        await fs.rename(filePath, keptPath);
+        moved.push(path.basename(keptPath));
+      } catch (error) {
+        const code = extractErrorCode(error);
+        left.push(code ? `${filePath} (${code})` : filePath);
+      }
     }
     return {
-      changes: [
-        `Discord: moved files from before July 2026 that OpenClaw no longer reads to ${keptDirectory}: ${moved.map((keptPath) => path.basename(keptPath)).join(", ")}. Recent models and thread bindings saved by that version aren't carried over.`,
-      ],
-      warnings: [],
+      changes: moved.length
+        ? [
+            `Discord: moved files from before July 2026 that OpenClaw no longer reads to ${keptDirectory}: ${moved.join(", ")}. Recent models and thread bindings saved by that version aren't carried over.`,
+          ]
+        : [],
+      warnings: left.length
+        ? [
+            `Discord: couldn't move files from before July 2026 that OpenClaw no longer reads: ${left.join(", ")}. They were left unchanged. Move them out of the state folder to stop this message.`,
+          ]
+        : [],
+      ...(left.length ? { warningDisposition: "recoverable" as const } : {}),
     };
   },
 };

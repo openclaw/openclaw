@@ -36,35 +36,56 @@ afterEach(async () => {
   await stateWorkspace.cleanup();
 });
 
+it.each(["model-picker-preferences.json", "thread-bindings.json"])(
+  "moves retired %s into the kept folder",
+  async (name) => {
+    expect(await migration.detectLegacyState(input)).toBeNull();
+    const sourcePath = path.join(input.stateDir, "discord", name);
+    const keptDirectory = path.join(input.stateDir, "discord", "retired-before-july-2026");
+    const bytes = Buffer.from([0xff, 0x7b, 0x00, 0x0a]);
+    await fs.mkdir(path.dirname(sourcePath), { recursive: true });
+    await fs.writeFile(sourcePath, bytes);
+    expect(await migration.detectLegacyState(input)).toEqual({
+      preview: [expect.stringContaining(sourcePath)],
+    });
+
+    const result = await migration.migrateLegacyState(input);
+
+    expect(result).toEqual({
+      changes: [expect.stringContaining(`${keptDirectory}: ${name}.`)],
+      warnings: [],
+    });
+    expect(await fs.readFile(path.join(keptDirectory, name))).toEqual(bytes);
+    expect(await fs.readdir(path.dirname(sourcePath))).toEqual(["retired-before-july-2026"]);
+    expect(await migration.detectLegacyState(input)).toBeNull();
+    expect(await migration.migrateLegacyState(input)).toEqual({ changes: [], warnings: [] });
+    expect(input.context.openPluginStateKeyedStore).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
-  ["model-picker-preferences.json", false],
-  ["thread-bindings.json", false],
-  ["thread-bindings.json", true],
-] as const)("moves retired %s (symlink=%s) into the kept folder", async (name, symlink) => {
-  expect(await migration.detectLegacyState(input)).toBeNull();
-  const sourcePath = path.join(input.stateDir, "discord", name);
-  const keptDirectory = path.join(input.stateDir, "discord", "retired-before-july-2026");
-  const bytes = Buffer.from([0xff, 0x7b, 0x00, 0x0a]);
-  await fs.mkdir(path.dirname(sourcePath), { recursive: true });
-  await (symlink ? fs.symlink("missing-target", sourcePath) : fs.writeFile(sourcePath, bytes));
-  expect(await migration.detectLegacyState(input)).toEqual({
-    preview: [expect.stringContaining(sourcePath)],
-  });
+  ["a relative symlink", "link"],
+  ["a kept folder path taken by a file", "blocked"],
+] as const)("leaves the file in place without stopping for %s", async (_case, setup) => {
+  const discordDir = path.join(input.stateDir, "discord");
+  const sourcePath = path.join(discordDir, "thread-bindings.json");
+  await fs.mkdir(discordDir, { recursive: true });
+  if (setup === "link") {
+    await fs.writeFile(path.join(discordDir, "saved-thread-bindings.json"), "saved");
+    await fs.symlink("saved-thread-bindings.json", sourcePath);
+  } else {
+    await fs.writeFile(sourcePath, "saved");
+    await fs.writeFile(path.join(discordDir, "retired-before-july-2026"), "not a folder");
+  }
 
   const result = await migration.migrateLegacyState(input);
 
   expect(result).toEqual({
-    changes: [expect.stringContaining(`${keptDirectory}: ${name}.`)],
-    warnings: [],
+    changes: [],
+    warnings: [expect.stringContaining(sourcePath)],
+    warningDisposition: "recoverable",
   });
-  const keptPath = path.join(keptDirectory, name);
-  expect(await (symlink ? fs.readlink(keptPath) : fs.readFile(keptPath))).toEqual(
-    symlink ? "missing-target" : bytes,
-  );
-  expect(await fs.readdir(path.dirname(sourcePath))).toEqual(["retired-before-july-2026"]);
-  expect(await migration.detectLegacyState(input)).toBeNull();
-  expect(await migration.migrateLegacyState(input)).toEqual({ changes: [], warnings: [] });
-  expect(input.context.openPluginStateKeyedStore).not.toHaveBeenCalled();
+  expect(await fs.readFile(sourcePath, "utf8")).toBe("saved");
 });
 
 it("keeps an earlier kept copy when the same file is moved again", async () => {
