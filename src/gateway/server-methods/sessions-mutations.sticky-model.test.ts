@@ -254,13 +254,6 @@ beforeAll(async () => {
     assertCurrent: () => {},
   }).authProfileId;
   profileCatalog = await prepareUserProfileCatalog();
-  // Persisted runtime pins need installed owners even when a patch changes only permissions.
-  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
-    plugins: [
-      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
-      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
-    ],
-  });
 });
 
 afterEach(() => {
@@ -271,6 +264,13 @@ afterEach(() => {
 beforeEach(() => {
   cfg = structuredClone(defaultConfig);
   setRuntimeConfigSnapshot(cfg);
+  // Persisted runtime pins need installed owners even when a patch changes only permissions.
+  pluginMetadata.snapshot = createPluginMetadataSnapshotFixture({
+    plugins: [
+      { id: "codex", activation: { onAgentHarnesses: ["codex"] } },
+      { id: "native-fixture", activation: { onAgentHarnesses: ["claude-cli"] } },
+    ],
+  });
   runtimeChoice.prepare.mockReset().mockImplementation(async (input) => ({
     kind: "ready",
     runtimeId: input.runtimeId ?? "openclaw",
