@@ -16,6 +16,7 @@ it("offers a scoped video_view reference instead of claiming native video delive
   const result = await materializeProviderContext({
     context: { messages: [message] },
     workspaceDir: process.cwd(),
+    supportsNativeAudio: true,
     supportsNativeVideo: false,
     videoViewOwner: owner,
   });

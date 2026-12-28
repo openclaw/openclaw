@@ -923,7 +923,7 @@ export async function materializeProviderContext(
   },
 ): Promise<ProviderContext> {
   const videoView =
-    params.videoViewOwner && params.supportsNativeVideo === false
+    params.videoViewOwner && params.supportsNativeAudio && params.supportsNativeVideo === false
       ? prepareVideoView(params.videoViewOwner)
       : undefined;
   const owner =

@@ -36,3 +36,10 @@ it("rejects an empty range before decoding", async () => {
     readVideoPart(Buffer.alloc(0), { show: "frames", start: 3, end: 2, fps: 1 }, signal),
   ).rejects.toThrow("end must be later");
 });
+
+it.skipIf(!ffprobe)("does not follow a playlist to another local file", async () => {
+  const playlist = Buffer.from("#EXTM3U\n#EXTINF:1,\n/etc/hostname\n#EXT-X-ENDLIST\n");
+  await expect(
+    readVideoPart(playlist, { show: "frames", start: 0, fps: 1 }, signal),
+  ).rejects.toThrow();
+});

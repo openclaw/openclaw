@@ -9,7 +9,9 @@ import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
 const MAX_FRAMES = 8;
 const MAX_SOUND_SECONDS = 30;
 const MAX_PIXELS = 16_777_216;
-const LOCAL_VIDEO = ["-v", "error", "-protocol_whitelist", "file"];
+const LOCAL_VIDEO = "-v error -protocol_whitelist file -format_whitelist mov,matroska,webm".split(
+  " ",
+);
 const run = promisify(execFile);
 
 type VideoPart = {
