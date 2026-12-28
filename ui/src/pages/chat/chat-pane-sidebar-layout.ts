@@ -95,7 +95,7 @@ function readSidebarFullMessageScope(state: ChatPageHost, gateway: ApplicationGa
   };
 }
 
-type FullMessageCache = FullMessageScope & {
+export type FullMessageCache = FullMessageScope & {
   load?: SidebarFullMessageLoader;
   messages: Map<string, Awaited<ReturnType<SidebarFullMessageLoader>>>;
 };
@@ -138,6 +138,7 @@ export function createSidebarFullMessageLoader(
     messageId,
     sessionId: requestedSessionId,
     maxChars: requestedMaxChars,
+    source,
   }) => {
     const client = state.client;
     if (!client || !state.connected) {
@@ -148,6 +149,23 @@ export function createSidebarFullMessageLoader(
     const owned =
       !messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX) &&
       uiConversationMatches(state, scope.sessionKey, sessionKey, agentId, scope.agentId);
+    if (source && owned && !requestedSessionId && scope.displayedSessionId) {
+      const sessionId = scope.displayedSessionId;
+      const leaf = state.chatDisplayedLeafEntryId;
+      const captured = captureChatConnectionOwner(state);
+      const { loadAnchoredMessage } = await import("./chat-full-message.ts");
+      const current = () =>
+        captured() &&
+        currentFullMessageCache(state, gateway) === scope &&
+        state.chatDisplayedLeafEntryId === leaf;
+      return loadAnchoredMessage(state, scope, source, current, {
+        sessionKey,
+        agentId,
+        sessionId,
+        messageId,
+        maxChars,
+      });
+    }
     const sameTranscript = scope.sessionId === scope.displayedSessionId;
     const sessionId =
       requestedSessionId ?? (owned && !sameTranscript ? scope.displayedSessionId : undefined);

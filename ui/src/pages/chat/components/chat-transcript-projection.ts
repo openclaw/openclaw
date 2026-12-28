@@ -130,7 +130,7 @@ export function projectChatTranscript(
     soleActiveRunId: activeRunIds?.length === 1 ? activeRunIds[0] : undefined,
     compactionStatus: props.compactionStatus,
     locale,
-    messages: props.messages,
+    messages: recovery.messages,
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,

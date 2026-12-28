@@ -21,6 +21,7 @@ import {
   isToolCardError,
 } from "../../../lib/chat/tool-cards.ts";
 import { isProviderVoiceTranscript } from "../chat-assistant-reply.ts";
+import { recoveredPart } from "../chat-message-recovery.ts";
 import { isPendingSendMessage } from "../chat-thread-items.ts";
 import { workspaceResultConflictFromTranscript } from "../workspace-conflict.ts";
 import { readAsyncQuestions } from "./chat-async-question-content.ts";
@@ -371,6 +372,10 @@ export function prepareGroupedMessage(
     (displayMarkdown || null);
   const markdownRenderOptions = messageMarkdownRenderOptions(role, selected, markdown, opts);
 
+  if ((role === "user" && disclosure?.expanded) || (typeof m === "object" && recoveredPart in m)) {
+    markdownRenderOptions.mode = "document";
+    markdownRenderOptions.remoteImages = false;
+  }
   const jsonResult = markdown && !opts.isStreaming ? parseMarkdownJson(markdown) : null;
 
   const inlineComments =
