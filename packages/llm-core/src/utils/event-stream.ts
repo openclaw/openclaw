@@ -25,11 +25,12 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
+type TextProjection = { text: string; end: number };
 type LiveAppend = {
   first: number;
   end: number;
   releaseEnd?: number;
-  verifyEnd?: () => number;
+  project?: () => TextProjection;
   buffered?: boolean;
   possibleEnd?: number;
   snapshotsSeen?: number;
@@ -117,7 +118,12 @@ export function updateAssistantTextPrefix(
   event: Record<string, unknown>,
   length: number,
   liveRange?: number[],
-  independentEnd?: (sourceEnd: number, outputStart: number, sourceStart: number) => number,
+  projectPrefix?: (
+    sourceEnd: number,
+    outputStart: number,
+    sourceStart: number,
+    standalone?: string,
+  ) => TextProjection,
 ) {
   const times = assistantEventTimes.get(event);
   if (times?.firstTextLength === undefined) {
@@ -128,6 +134,7 @@ export function updateAssistantTextPrefix(
     for (let next: LiveAppend | undefined = times.liveAppend; next; next = next.previous) {
       arrivals.push(next);
     }
+    const split = arrivals.some((part) => part.releaseEnd !== undefined || part.project);
     let live: LiveAppend | undefined;
     let first: LiveAppend | undefined;
     let offset = 0;
@@ -141,7 +148,7 @@ export function updateAssistantTextPrefix(
       if (
         !part ||
         start === undefined ||
-        start !== latestStart ||
+        (!first && start !== latestStart) ||
         end === undefined ||
         latestEnd === undefined
       ) {
@@ -151,31 +158,32 @@ export function updateAssistantTextPrefix(
         continue;
       }
       const sourceStart = part.previous?.end ?? times.firstTextLength;
-      const verify = () => {
-        const boundary = part.verifyEnd?.() ?? part.releaseEnd ?? part.end;
-        if (boundary <= sourceStart) {
-          return 0;
-        }
-        return independentEnd ? independentEnd(boundary, start, sourceStart) : end;
-      };
-      const verified = first ? undefined : verify();
-      if (verified !== undefined && verified <= start) {
+      const sourceEnd = part.releaseEnd ?? part.end;
+      const previous = part.project;
+      const project = projectPrefix
+        ? () => {
+            const prior = previous?.();
+            return projectPrefix(prior?.end ?? sourceEnd, start, sourceStart, prior?.text);
+          }
+        : undefined;
+      const proof = !first ? project?.() : undefined;
+      const unproven = proof !== undefined && proof.end <= start;
+      if (unproven && !split) {
         markBuffered(event);
         assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
         return;
       }
       live = {
-        first: part.first,
-        buffered: part.buffered,
+        first: unproven ? times.last : part.first,
+        buffered: unproven || part.buffered,
         snapshotsSeen: part.snapshotsSeen,
-        end: verified === undefined ? end : Math.min(latestEnd, verified),
+        end: !split && proof ? Math.min(latestEnd, proof.end) : end,
         possibleEnd: latestEnd,
-        releaseEnd: part.releaseEnd === undefined ? undefined : (verified ?? liveRange[offset + 2]),
-        verifyEnd: first ? verify : undefined,
+        project: split ? (proof ? () => proof : project) : undefined,
         previous: live,
       };
       first ??= live;
-      if (first.releaseEnd === undefined) {
+      if (!split) {
         break;
       }
     }
@@ -200,7 +208,8 @@ export function updateAssistantTextPrefix(
     }
     return;
   }
-  const verified = length && independentEnd ? independentEnd(times.firstTextLength, 0, 0) : length;
+  const verified =
+    length && projectPrefix ? projectPrefix(times.firstTextLength, 0, 0).end : length;
   if (verified === 0) {
     markBuffered(event);
     assistantEventTimes.set(event, replayTiming(times));
@@ -453,10 +462,11 @@ export class AssistantMessageEventStream
           if (
             (start.pendingOutput === "text" ||
               liveAppend ||
+              end.liveAppend ||
               firstTracked ||
               (previous.buffered && end.trackTextAppends)) &&
             !end.pendingOutput &&
-            (!event.buffered || end.trackTextAppends) &&
+            (!event.buffered || end.trackTextAppends || end.liveAppend) &&
             event.delta &&
             previous.delta
           ) {
@@ -473,14 +483,25 @@ export class AssistantMessageEventStream
               for (let part: LiveAppend | undefined = end.liveAppend; part; part = part.previous) {
                 additions.push(part);
               }
+              const prefix = previous.delta;
               for (const part of additions.toReversed()) {
+                const project = part.project;
                 liveAppend = {
                   ...part,
-                  end: previous.delta.length + part.end,
+                  end: prefix.length + part.end,
+                  possibleEnd:
+                    part.possibleEnd === undefined ? undefined : prefix.length + part.possibleEnd,
                   releaseEnd:
-                    part.releaseEnd === undefined
-                      ? undefined
-                      : previous.delta.length + part.releaseEnd,
+                    part.releaseEnd === undefined ? undefined : prefix.length + part.releaseEnd,
+                  project: project
+                    ? () => {
+                        const projection = project();
+                        return {
+                          text: prefix + projection.text,
+                          end: prefix.length + projection.end,
+                        };
+                      }
+                    : undefined,
                   previous: liveAppend,
                 };
               }

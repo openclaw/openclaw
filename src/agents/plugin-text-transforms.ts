@@ -346,7 +346,7 @@ function transformAssistantEventText(
         prefix.length,
         prefix.liveRange,
         initial
-          ? (sourceEnd, outputStart, sourceStart) => {
+          ? (sourceEnd, outputStart, sourceStart, standalone) => {
               const proven: QueuedPrefix = { length: sourceEnd, sourceStart };
               if (liveRange) {
                 applyPluginTextReplacements(
@@ -355,18 +355,18 @@ function transformAssistantEventText(
                   undefined,
                   proven,
                 );
-                if ((proven.sourceStart ?? 0) > outputStart) {
-                  return 0;
+                if (sourceEnd <= sourceStart || (proven.sourceStart ?? 0) > outputStart) {
+                  proven.length = 0;
                 }
                 if (proven.pending && proven.pending[1] > outputStart) {
                   proven.length = Math.min(proven.length, proven.pending[0]);
                 }
               }
               const early =
-                sourceEnd === source.length
+                standalone === undefined && sourceEnd === source.length
                   ? rewritten
                   : applyPluginTextReplacements(
-                      source.slice(0, sourceEnd),
+                      standalone ?? source.slice(0, sourceEnd),
                       copyReplacementState(initial),
                     );
               const limit = Math.min(
@@ -382,7 +382,7 @@ function transformAssistantEventText(
                 }
                 end += width;
               }
-              return end > outputStart ? end : 0;
+              return { text: early, end: end > outputStart ? end : 0 };
             }
           : undefined,
       );

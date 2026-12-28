@@ -4,6 +4,7 @@ import {
   copyAssistantEventTimes,
   createAssistantMessageEventStream,
   getAssistantEventTimes,
+  recordAssistantEventSnapshot,
 } from "@openclaw/llm-core/event-stream";
 import { APIConnectionError, APIError, APIUserAbortError } from "openai/core/error";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -2694,6 +2695,161 @@ it.each(
           : first === undefined
             ? 70
             : undefined,
+      generation: first === undefined ? undefined : 100 - first,
+    });
+  },
+);
+
+it.each([
+  {
+    name: "whole release",
+    inner: { from: "<this>", to: "X" },
+    outer: { from: "X", to: "" },
+    expected: "ok!",
+    first: 80,
+  },
+  {
+    name: "held prefix",
+    inner: { from: "<", to: "" },
+    outer: { from: "this>", to: "" },
+    expected: "ok!",
+    first: 80,
+  },
+  {
+    name: "untracked prefix",
+    inner: { from: "this", to: "tag" },
+    outer: { from: "<", to: "" },
+    expected: "tag>ok!",
+    first: 70,
+    requeue: "plain",
+  },
+  {
+    name: "dependent release removed",
+    inner: { from: /^<this>(?=ok)/u, to: "X" },
+    outer: { from: "X", to: "" },
+    expected: "ok!",
+    first: 80,
+  },
+  {
+    name: "third wrapper selects next arrival",
+    inner: { from: /this>(?=ok)/u, to: "Z>" },
+    middle: { from: "<", to: "" },
+    outer: { from: "Z>", to: "" },
+    expected: "ok!",
+    first: 80,
+  },
+  {
+    name: "standalone erased",
+    noMiddleChunk: true,
+    inner: { from: /this>(?=!)/u, to: "Z>" },
+    outer: { from: /^<this>$/u, to: "" },
+    expected: "<Z>!",
+    bound: 90,
+  },
+  {
+    name: "standalone retained",
+    noMiddleChunk: true,
+    inner: { from: /this>(?=!)/u, to: "Z>" },
+    outer: { from: /^<other>$/u, to: "" },
+    expected: "<Z>!",
+    bound: 70,
+  },
+  {
+    name: "requeued suffix",
+    inner: { from: "this", to: "tag" },
+    outer: { from: "<", to: "" },
+    expected: "tag>ok!",
+    first: 70,
+    requeue: true,
+  },
+  {
+    name: "requeued release",
+    inner: { from: "this", to: "tag" },
+    outer: { from: "<tag>", to: "" },
+    expected: "ok!",
+    first: 80,
+    requeue: true,
+  },
+  {
+    name: "requeued replacement",
+    inner: { from: "<this>", to: "X" },
+    outer: { from: "X", to: "" },
+    expected: "ok!",
+    first: 80,
+    requeue: true,
+  },
+  {
+    name: "requeued first",
+    inner: { from: "this", to: "tag" },
+    outer: { from: "absent", to: "" },
+    expected: "<tag>ok!",
+    bound: 70,
+    requeue: true,
+  },
+])(
+  "projected parser release: $name",
+  async ({ inner, middle, outer, expected, first, bound, requeue, noMiddleChunk }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const model = makeCompletionsModel();
+    const source = createAssistantMessageEventStream();
+    const queue = createAssistantMessageEventStream();
+    const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+      wrapStreamFnTextTransforms({
+        streamFn: () => queue,
+        output: [{ from: "DRAFT", to: "" }, outer],
+      }),
+      {
+        runId: "projection",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "projection",
+      },
+    )(model, { messages: [] });
+    const base = wrapStreamFnTextTransforms({ streamFn: () => source, output: [inner] });
+    const wrapped = await (
+      middle ? wrapStreamFnTextTransforms({ streamFn: base, output: [middle] }) : base
+    )(model, { messages: [] });
+    const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
+    if (requeue) {
+      clock.mockReturnValue(start + 20);
+      queue.push(delta("DRAFT"), requeue === "plain" ? undefined : { trackTextAppends: true });
+    }
+    clock.mockReturnValue(start + 70);
+    const release = { ...delta("<this>"), buffered: true as const };
+    recordAssistantEventSnapshot(release, undefined, false, undefined, undefined, {
+      held: 1,
+      length: 6,
+    });
+    source.push(release);
+    if (!noMiddleChunk) {
+      clock.mockReturnValue(start + 80);
+      source.push(delta("ok"), { trackTextAppends: true });
+    }
+    clock.mockReturnValue(start + 90);
+    source.push(delta("!"), { trackTextAppends: true });
+    const event = await wrapped[Symbol.asyncIterator]().next();
+    if (event.done || event.value.type !== "text_delta") {
+      throw new Error("missing transformed release");
+    }
+    queue.push(event.value);
+    clock.mockReturnValue(start + 100);
+    const message = createAssistantOutput(model);
+    message.content = [{ type: "text", text: event.value.delta }];
+    finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
+    const received = [];
+    for await (const value of stream) {
+      if (value.type === "text_delta") {
+        received.push(value.delta);
+      }
+    }
+    expect(received).toEqual([expected]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text: expected }]);
+    expect(await exportedTiming()).toEqual({
+      first,
+      bound,
       generation: first === undefined ? undefined : 100 - first,
     });
   },
