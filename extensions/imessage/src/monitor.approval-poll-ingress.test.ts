@@ -85,6 +85,7 @@ vi.mock("./monitor/ingress.js", () => ({
         }
       },
       start: vi.fn(),
+      waitForIdle: () => ingressHarness.done,
       stop: vi.fn(async () => {}),
     }),
   ),
@@ -129,7 +130,6 @@ function arrangeNotification(overrides: Partial<IMessagePayload>) {
             },
           },
         });
-        await ingressHarness.done;
       }),
       stop: vi.fn(async () => {}),
     } as never;
