@@ -409,7 +409,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (published !== undefined) {
       return published;
     }
-    if (this.backend.ensureSkillsWorkspacePublication) {
+    if (this.backend.skillsWorkspacePublication) {
       return "incomplete";
     }
     if (!this.sandbox.skillsWorkspaceDir) {
@@ -453,19 +453,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     return new Error(
       `Sandbox copy stopped because mirror skills publication is incomplete; wait for mirror recovery or retry sync: ${containerPath}`,
     );
-  }
-
-  private async ensureMirrorSkillsWorkspacePublicationFor(containerPath: string): Promise<void> {
-    if (!this.mirrorSkillsPublicationAffectsPath(containerPath)) {
-      return;
-    }
-    const recoveryError = await this.backend.ensureSkillsWorkspacePublication?.();
-    if (recoveryError !== undefined) {
-      throw new Error(
-        `Sandbox copy stopped because mirror skills publication recovery failed; wait for mirror sync recovery and retry: ${containerPath}`,
-        { cause: recoveryError },
-      );
-    }
   }
 
   private mirrorPublishRoots(): MirrorPublicationRoot[] {
@@ -660,7 +647,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (!policyPaths.includes(expectedPolicyPath)) {
       throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
     }
-    await this.ensureMirrorSkillsWorkspacePublicationFor(target.containerPath);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
     }
@@ -755,7 +741,6 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       if (!policyPaths.includes(expectedPolicyPath)) {
         throw new Error(`Sandbox file changed after authorization: ${target.containerPath}`);
       }
-      await this.ensureMirrorSkillsWorkspacePublicationFor(target.containerPath);
       if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
         throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
       }

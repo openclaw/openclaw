@@ -32,6 +32,7 @@ export default definePluginEntry({
       return;
     }
     const pluginConfig = resolveOpenShellPluginConfig(api.pluginConfig);
+    const stateDir = api.runtime.state.resolveStateDir();
     const workspace = pluginConfig.worker?.agentWorkspace;
     if (workspace) {
       api.on("before_prompt_build", (_event, context) => {
@@ -60,9 +61,11 @@ export default definePluginEntry({
       factory: createOpenShellSandboxBackendFactory({
         config: api.config,
         pluginConfig,
+        stateDir,
       }),
       manager: createOpenShellSandboxBackendManager({
         pluginConfig,
+        stateDir,
       }),
       resolveWorkdir: () => pluginConfig.remoteWorkspaceDir,
     });

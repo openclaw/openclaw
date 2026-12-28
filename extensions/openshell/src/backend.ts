@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
@@ -67,6 +68,7 @@ import {
 type CreateOpenShellSandboxBackendFactoryParams = {
   config: OpenClawConfig;
   pluginConfig: ResolvedOpenShellPluginConfig;
+  stateDir?: string;
 };
 
 type PendingExec = {
@@ -83,6 +85,75 @@ type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
+
+function openShellSkillsPublicationStateFile(
+  stateDir: string,
+  execContext: OpenShellExecContext,
+): string {
+  const hash = createHash("sha256")
+    .update(openShellRuntimeIdentityKey(execContext), "utf8")
+    .digest("hex");
+  return path.join(stateDir, "openshell", "skills-publication", `${hash}.json`);
+}
+
+function isOpenShellSkillsWorkspacePublication(
+  value: unknown,
+): value is OpenShellSkillsWorkspacePublication {
+  return value === "uploaded" || value === "empty" || value === "absent" || value === "incomplete";
+}
+
+function readOpenShellSkillsPublicationState(
+  execContext: OpenShellExecContext,
+  stateDir?: string,
+): OpenShellSkillsWorkspacePublication | undefined {
+  if (!stateDir) {
+    return openShellSkillsPublicationStates.get(openShellRuntimeIdentityKey(execContext));
+  }
+  try {
+    const parsed: unknown = JSON.parse(
+      fsSync.readFileSync(openShellSkillsPublicationStateFile(stateDir, execContext), "utf8"),
+    );
+    const state =
+      parsed && typeof parsed === "object" && "state" in parsed
+        ? (parsed as { state?: unknown }).state
+        : undefined;
+    return isOpenShellSkillsWorkspacePublication(state) ? state : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeOpenShellSkillsPublicationState(
+  execContext: OpenShellExecContext,
+  stateDir: string | undefined,
+  value: OpenShellSkillsWorkspacePublication,
+): void {
+  if (!stateDir) {
+    openShellSkillsPublicationStates.set(openShellRuntimeIdentityKey(execContext), value);
+    return;
+  }
+  const filePath = openShellSkillsPublicationStateFile(stateDir, execContext);
+  fsSync.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fsSync.writeFileSync(tempPath, JSON.stringify({ state: value }), { mode: 0o600 });
+    fsSync.renameSync(tempPath, filePath);
+  } catch (error) {
+    fsSync.rmSync(tempPath, { force: true });
+    throw error;
+  }
+}
+
+function deleteOpenShellSkillsPublicationState(
+  execContext: OpenShellExecContext,
+  stateDir?: string,
+): void {
+  if (!stateDir) {
+    openShellSkillsPublicationStates.delete(openShellRuntimeIdentityKey(execContext));
+    return;
+  }
+  fsSync.rmSync(openShellSkillsPublicationStateFile(stateDir, execContext), { force: true });
+}
 
 function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string {
   const { config, sandboxName } = execContext;
@@ -190,6 +261,7 @@ export function createOpenShellSandboxBackendFactory(
       legacyRuntimeAdopted,
       remoteWorkspaceDir: params.pluginConfig.remoteWorkspaceDir,
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
+      ...(params.stateDir === undefined ? {} : { stateDir: params.stateDir }),
     });
     return impl.asHandle();
   };
@@ -197,6 +269,7 @@ export function createOpenShellSandboxBackendFactory(
 
 export function createOpenShellSandboxBackendManager(params: {
   pluginConfig: ResolvedOpenShellPluginConfig;
+  stateDir?: string;
 }): SandboxBackendManager {
   return {
     async describeRuntime({ entry, config }) {
@@ -228,7 +301,7 @@ export function createOpenShellSandboxBackendManager(params: {
       if (result.code !== 0) {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
       }
-      openShellSkillsPublicationStates.delete(openShellRuntimeIdentityKey(execContext));
+      deleteOpenShellSkillsPublicationState(execContext, params.stateDir);
     },
   };
 }
@@ -239,39 +312,17 @@ class OpenShellSandboxBackendImpl {
   private remoteSeedPending = false;
 
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
-    return openShellSkillsPublicationStates.get(
-      openShellRuntimeIdentityKey(this.params.execContext),
-    );
+    return readOpenShellSkillsPublicationState(this.params.execContext, this.params.stateDir);
   }
 
   private setSkillsWorkspacePublication(
     value: OpenShellSkillsWorkspacePublication | undefined,
   ): void {
-    const key = openShellRuntimeIdentityKey(this.params.execContext);
     if (value === undefined) {
-      openShellSkillsPublicationStates.delete(key);
-    } else {
-      openShellSkillsPublicationStates.set(key, value);
+      deleteOpenShellSkillsPublicationState(this.params.execContext, this.params.stateDir);
+      return;
     }
-  }
-
-  private async ensureSkillsWorkspacePublication(): Promise<unknown> {
-    if (
-      this.params.createParams.cfg.workspaceAccess !== "rw" ||
-      !this.params.createParams.skillsWorkspaceDir ||
-      this.getSkillsWorkspacePublication() !== undefined
-    ) {
-      return undefined;
-    }
-    try {
-      await this.ensureSandboxExists();
-      if (this.getSkillsWorkspacePublication() === undefined) {
-        await this.syncSkillsWorkspaceToRemote();
-      }
-      return undefined;
-    } catch (error) {
-      return error;
-    }
+    writeOpenShellSkillsPublicationState(this.params.execContext, this.params.stateDir, value);
   }
 
   constructor(
@@ -282,6 +333,7 @@ class OpenShellSandboxBackendImpl {
       legacyRuntimeAdopted: boolean;
       remoteWorkspaceDir: string;
       remoteAgentWorkspaceDir: string;
+      stateDir?: string;
     },
   ) {}
 
@@ -337,7 +389,6 @@ class OpenShellSandboxBackendImpl {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
-      ensureSkillsWorkspacePublication: () => this.ensureSkillsWorkspacePublication(),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),

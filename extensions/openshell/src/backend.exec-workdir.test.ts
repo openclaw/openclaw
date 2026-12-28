@@ -48,17 +48,20 @@ async function createBackend(
     gateway?: string;
     gatewayEndpoint?: string;
     workspace?: string;
+    stateDir?: string;
   } = {},
 ) {
   const {
     agentWorkspaceDir = workspaceDir,
     skillsWorkspaceDir,
     workspaceAccess = "rw",
+    stateDir,
     ...config
   } = params;
   const factory = createFactory({
     config: {},
     pluginConfig: resolveOpenShellPluginConfig(config),
+    ...(stateDir === undefined ? {} : { stateDir }),
   });
   const backend = await factory({
     sessionKey: `${scopeKey}:turn`,
@@ -864,8 +867,8 @@ it("keeps the last settled skills publication through failed staging and upload"
     );
     await expect(
       otherRuntimeAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
-    expect(seedUploadCalls().length).toBeGreaterThan(uploadsBeforeOtherRuntime);
+    ).rejects.toThrow("publication is incomplete");
+    expect(seedUploadCalls()).toHaveLength(uploadsBeforeOtherRuntime);
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
@@ -925,15 +928,15 @@ it("keeps the last settled skills publication through failed staging and upload"
   }
 });
 
-it("recovers missing skills publication on demand and sanitizes recovery failures", async () => {
+it("fails skills copies closed without recorded publication while ordinary copies stay independent", async () => {
   const workspaceDir = await createWorkspace();
   await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
-  const skillsWorkspaceDir = await createWorkspace("skills-recovery-failure");
+  const skillsWorkspaceDir = await createWorkspace("skills-unrecorded");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
-  const backend = await createBackend("agent:skills-recovery-failure", workspaceDir, {
+  const backend = await createBackend("agent:skills-unrecorded", workspaceDir, {
     skillsWorkspaceDir,
     workspaceAccess: "rw",
-    gateway: "recovery-failure",
+    gateway: "unrecorded-runtime",
   });
   const sandbox = createSandboxTestContext({
     overrides: {
@@ -946,103 +949,135 @@ it("recovers missing skills publication on demand and sanitizes recovery failure
       workspaceAccess: "rw",
     },
   });
-  const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
-  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
-    if (args[1] === "upload" && args.some((arg) => arg.includes(".openclaw/sandbox-skills"))) {
-      throw Object.assign(
-        new Error("EACCES: permission denied, open '/gateway/host/secret/skills'"),
-        { code: "EACCES" },
-      );
-    }
-    return cliResult();
+  const bridge = expectDefined(
+    backend.createFsBridge?.({ sandbox }),
+    "missing skills publication state bridge",
+  );
+  const admission = expectDefined(bridge.copySourceAdmission, "missing publication admission");
+  const ordinaryPath = "/sandbox/workspace-note.txt";
+  await expect(bridge.statCopySource?.({ filePath: ordinaryPath })).resolves.toMatchObject({
+    type: "file",
   });
-  try {
-    const bridge = expectDefined(
-      backend.createFsBridge?.({ sandbox }),
-      "missing skills publication state bridge",
-    );
-    const admission = expectDefined(bridge.copySourceAdmission, "missing publication admission");
-    const statCopySource = (params: Parameters<NonNullable<typeof bridge.statCopySource>>[0]) => {
-      const result = bridge.statCopySource?.(params);
-      if (!result) {
-        throw new Error("copy source stat is required");
-      }
-      return result;
-    };
-    const ordinaryPath = "/sandbox/workspace-note.txt";
-    await expect(statCopySource({ filePath: ordinaryPath })).resolves.toMatchObject({
-      type: "file",
-    });
-    await expect(
-      bridge.readFile({ filePath: ordinaryPath, expectedPolicyPath: ordinaryPath }),
-    ).resolves.toEqual(Buffer.from("note"));
-    expect(seedUploadCalls()).toHaveLength(0);
-    const rootPath = "/sandbox/.openclaw/sandbox-skills";
-    let error: Error | undefined;
-    try {
-      await admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath });
-    } catch (caught) {
-      error = caught instanceof Error ? caught : new Error(String(caught));
-    }
-    expect(error?.message).toContain("mirror skills publication recovery failed");
-    expect(error?.message).toContain(rootPath);
-    expect(error?.message).not.toContain("/gateway/host/secret");
-    expect(seedUploadCalls().length).toBeGreaterThan(0);
-  } finally {
-    cliMocks.runOpenShellCli.mockImplementation(
-      defaultCliImplementation ?? (async () => cliResult()),
-    );
-  }
+  await expect(
+    bridge.readFile({ filePath: ordinaryPath, expectedPolicyPath: ordinaryPath }),
+  ).resolves.toEqual(Buffer.from("note"));
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(bridge.statCopySource?.({ filePath: rootPath })).resolves.toMatchObject({
+    type: "directory",
+  });
+  await expect(
+    bridge.statCopySource?.({ filePath: `${rootPath}/skills/demo/SKILL.md` }),
+  ).resolves.toMatchObject({
+    type: "file",
+  });
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).rejects.toThrow("publication is incomplete");
+  await expect(
+    bridge.readFile({
+      filePath: `${rootPath}/skills/demo/SKILL.md`,
+      expectedPolicyPath: `${rootPath}/skills/demo/SKILL.md`,
+    }),
+  ).rejects.toThrow("publication is incomplete");
+  expect(seedUploadCalls()).toHaveLength(0);
 });
 
-it("retries a skills publication lookup after a pre-clear transient failure", async () => {
+it("restores a settled uploaded skills view for a fresh handle without guest work", async () => {
   const workspaceDir = await createWorkspace();
-  const skillsWorkspaceDir = await createWorkspace("skills-retry");
+  await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
+  const skillsWorkspaceDir = await createWorkspace("skills-persisted-upload");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
-  const backend = await createBackend("agent:skills-retry", workspaceDir, {
+  const stateDir = await createWorkspace("skills-state-upload");
+  const backend = await createBackend("agent:skills-persisted-upload", workspaceDir, {
     skillsWorkspaceDir,
     workspaceAccess: "rw",
-    gateway: "retry-runtime",
+    gateway: "persisted-upload",
+    stateDir,
   });
-  const sandbox = createSandboxTestContext({
+  await withExec(backend);
+  const uploadsBeforeFreshHandle = seedUploadCalls().length;
+  expect(uploadsBeforeFreshHandle).toBeGreaterThan(0);
+  const freshBackend = await createBackend("agent:skills-persisted-upload", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "persisted-upload",
+    stateDir,
+  });
+  const freshSandbox = createSandboxTestContext({
     overrides: {
       backendId: "openshell",
       workspaceDir,
       agentWorkspaceDir: workspaceDir,
-      containerWorkdir: backend.workdir,
-      backend,
+      containerWorkdir: freshBackend.workdir,
+      backend: freshBackend,
       skillsWorkspaceDir,
       workspaceAccess: "rw",
     },
   });
-  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "skills retry bridge");
-  const admission = expectDefined(bridge.copySourceAdmission, "skills retry admission");
+  const freshBridge = expectDefined(
+    freshBackend.createFsBridge?.({ sandbox: freshSandbox }),
+    "persisted upload bridge",
+  );
+  const admission = expectDefined(freshBridge.copySourceAdmission, "persisted upload admission");
   const rootPath = "/sandbox/.openclaw/sandbox-skills";
-  const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
-  let failLookup = true;
-  cliMocks.runOpenShellCli.mockImplementation(async (params) => {
-    if (failLookup && params.args[1] === "get") {
-      throw new Error("temporary get failure");
-    }
-    return await (defaultCliImplementation ?? (async () => cliResult()))(params);
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+  await expect(
+    freshBridge.readFile({
+      filePath: `${rootPath}/skills/demo/SKILL.md`,
+      expectedPolicyPath: `${rootPath}/skills/demo/SKILL.md`,
+    }),
+  ).resolves.toEqual(Buffer.from("# Demo\n"));
+  expect(seedUploadCalls()).toHaveLength(uploadsBeforeFreshHandle);
+});
+
+it("restores a settled empty skills root for a fresh handle without guest work", async () => {
+  const workspaceDir = await createWorkspace();
+  const missingSkillsDir = path.join(await createWorkspace("skills-state-empty"), "missing");
+  const stateDir = await createWorkspace("skills-state-empty-store");
+  const backend = await createBackend("agent:skills-persisted-empty", workspaceDir, {
+    skillsWorkspaceDir: missingSkillsDir,
+    workspaceAccess: "rw",
+    gateway: "persisted-empty",
+    stateDir,
   });
-  try {
-    await expect(
-      bridge.statCopySource?.({ filePath: `${rootPath}/skills/demo/SKILL.md` }),
-    ).resolves.toMatchObject({ type: "file" });
-    expect(seedUploadCalls()).toHaveLength(0);
-    await expect(
-      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).rejects.toThrow("mirror skills publication recovery failed");
-    expect(seedUploadCalls()).toHaveLength(0);
-    failLookup = false;
-    await expect(
-      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
-    expect(seedUploadCalls().length).toBeGreaterThan(0);
-  } finally {
-    cliMocks.runOpenShellCli.mockImplementation(
-      defaultCliImplementation ?? (async () => cliResult()),
-    );
-  }
+  await withExec(backend);
+  const uploadsBeforeFreshHandle = seedUploadCalls().length;
+  const freshBackend = await createBackend("agent:skills-persisted-empty", workspaceDir, {
+    skillsWorkspaceDir: missingSkillsDir,
+    workspaceAccess: "rw",
+    gateway: "persisted-empty",
+    stateDir,
+  });
+  const freshSandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: freshBackend.workdir,
+      backend: freshBackend,
+      skillsWorkspaceDir: missingSkillsDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const freshBridge = expectDefined(
+    freshBackend.createFsBridge?.({ sandbox: freshSandbox }),
+    "persisted empty bridge",
+  );
+  const admission = expectDefined(freshBridge.copySourceAdmission, "persisted empty admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(freshBridge.statCopySource?.({ filePath: rootPath })).resolves.toMatchObject({
+    type: "directory",
+  });
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([]);
+  await expect(
+    admission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "sandbox-skills", isDirectory: true, isFile: false }]);
+  expect(seedUploadCalls()).toHaveLength(uploadsBeforeFreshHandle);
 });

@@ -21,13 +21,6 @@ export type OpenShellMirrorBackend = {
    * publication cleared the root and no skills publication has settled since.
    */
   skillsWorkspacePublication?: () => OpenShellSkillsWorkspacePublication | undefined;
-  /**
-   * Ensures a tracking mirror has a settled materialized-skills view by
-   * re-publishing it when no record exists. Returns the raw failure for
-   * operator-side context (undefined when no recovery was needed or it
-   * succeeded). The caller holds the workspace operation lease.
-   */
-  ensureSkillsWorkspacePublication?: () => Promise<unknown>;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,
