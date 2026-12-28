@@ -726,7 +726,11 @@ export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner
   await expectEarly(false);
   await fs.writeFile(copy("skills"), "tracked file\n");
   await expectEarly(false);
-  await fs.rm(copy("skills"));
+  await fs.writeFile(source("skills"), "tracked file\n");
+  await expectEarly(true);
+  for (const root of [source, copy]) {
+    await fs.rm(root("skills"));
+  }
   await fs.mkdir(copy("skills"));
   await expectEarly(true);
 

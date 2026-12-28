@@ -470,9 +470,7 @@ async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: strin
           kind(sourceDir, relative),
           kind(copyDir, relative),
         ]);
-        return createdBySetup.has(relative)
-          ? copy === "directory" && source !== "file"
-          : source === copy;
+        return (createdBySetup.has(relative) ? (source ?? "directory") : source) === copy;
       }),
       Promise.all([lockfile(sourceDir), lockfile(copyDir)]).then(([source, copy]) =>
         source && copy
