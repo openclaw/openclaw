@@ -371,8 +371,10 @@ run_fixture() {
     imports.gi.versions.Gtk = "3.0";
     const { GLib, Gtk } = imports.gi;
     Gtk.init(null);
-    // GJS reads ARGV as UTF-8. Decode the shell bytes in the effective GTK locale.
-    // An unavailable locale also falls back to ASCII, where the old fixture accepted UTF-8.
+    // GJS treats ARGV as UTF-8. Select the character category independently:
+    // another missing category can make GTK discard an otherwise valid LC_CTYPE.
+    const gettext = imports.gettext;
+    gettext.setlocale(gettext.LocaleCategory.CTYPE, "");
     const [, localeCharset] = GLib.get_charset();
     const charset = ["ASCII", "US-ASCII", "ANSI_X3.4-1968"].includes(localeCharset.toUpperCase())
       ? "UTF-8" : localeCharset;
