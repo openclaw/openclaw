@@ -87,7 +87,7 @@ type ListModelsParams = {
   view?: "all" | "configured" | "provider-config" | "default";
 };
 
-const chatManifest: Parameters<typeof createPluginMetadataSnapshotFixture>[0] = {
+const chatMetadata: Parameters<typeof createPluginMetadataSnapshotFixture>[0] = {
   plugins: [
     {
       id: "openai",
@@ -116,10 +116,10 @@ export function createModelsListTestContext(params: ListModelsParams) {
   const agentId = params.agentId ?? "main";
   const config = params.cfg ?? {};
   const agentDir = params.agentDir ?? "/tmp/models-list-openai-agent";
+  const metadataSnapshot =
+    params.metadataSnapshot ?? createPluginMetadataSnapshotFixture(chatMetadata);
   setRuntimeConfigSnapshot(config);
   onTestFinished(() => clearRuntimeConfigSnapshot());
-  const metadataSnapshot =
-    params.metadataSnapshot ?? createPluginMetadataSnapshotFixture(chatManifest);
   const createCatalogSnapshot = (entries: ModelCatalogEntry[]) =>
     ({
       agentId,
