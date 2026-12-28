@@ -87,7 +87,11 @@ function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer)
     // Node's copy tries again and reports the error with both paths.
   }
   if (created) {
-    fs.chmodSync(to, 0o600);
+    try {
+      fs.chmodSync(to, 0o600);
+    } catch {
+      // The copy below reports what still stands in its way.
+    }
     fs.copyFileSync(from, to);
   }
   return created;

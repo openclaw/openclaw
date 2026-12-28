@@ -1,4 +1,5 @@
 import "./doctor-health.test-support.js";
+import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { doctorCommand } from "../commands/doctor.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
@@ -90,19 +91,28 @@ it.each([false, true])(
   },
 );
 
-it("lets its plugin copies write small files directly", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    stubDoctorEnv({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" });
-    mocks.packageRoot.mockReturnValue(undefined);
-    mocks.config.mockReturnValue({});
-    const seen: unknown[] = [];
-    mocks.runContributions.mockImplementation(async () => {
-      seen.push(pluginRecoveryDirectWrites.getStore());
+it.each([false, true])(
+  "lets its plugin copies write small files directly (update: %s)",
+  async (updating) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const resultPath = state.path("doctor-result.json");
+      stubDoctorEnv({
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        OPENCLAW_UPDATE_IN_PROGRESS: updating ? "1" : undefined,
+        OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH: updating ? resultPath : undefined,
+      });
+      mocks.packageRoot.mockReturnValue(undefined);
+      mocks.config.mockReturnValue({});
+      const seen: unknown[] = [];
+      mocks.runContributions.mockImplementation(async () => {
+        const custody = fs.existsSync(`${resultPath}.processes`);
+        seen.push([custody, pluginRecoveryDirectWrites.getStore()]);
+      });
+      await doctorCommand(createDoctorRuntime(), { nonInteractive: true });
+      expect(seen).toEqual([[updating && process.platform !== "win32", true]]);
     });
-    await doctorCommand(createDoctorRuntime(), { nonInteractive: true });
-    expect(seen).toEqual([true]);
-  });
-});
+  },
+);
 
 it("keeps an advisory plugin warning nonfatal", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

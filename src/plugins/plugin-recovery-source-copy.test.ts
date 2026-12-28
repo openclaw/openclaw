@@ -95,7 +95,7 @@ it.runIf(process.platform === "linux").each([
     ["bin/run.js", 0o700, "run"],
     ["bin/tool.js", writes ? 0o600 : 0o2750, "tool"],
     ["empty.js", 0o600, ""],
-    ["index.js", 0o600, "index"],
+    ["index.js", 0o600, "index();"],
   ];
   fs.mkdirSync(path.join(boundary, "bin"), { recursive: true });
   fs.mkdirSync(destination);
@@ -103,7 +103,9 @@ it.runIf(process.platform === "linux").each([
     fs.writeFileSync(path.join(boundary, name), content);
     fs.chmodSync(path.join(boundary, name), mode);
   }
+  fs.symlinkSync("index.js", path.join(boundary, "link.js"));
   const fchmod = vi.spyOn(fs, "fchmodSync");
+  const fchown = vi.spyOn(fs, "fchownSync");
   const open = vi.spyOn(fs, "openSync");
   const close = vi.spyOn(fs, "closeSync");
   const reads = mockMounts(destination, mounts);
@@ -129,8 +131,10 @@ it.runIf(process.platform === "linux").each([
   }
 
   const names = files.map(([name]) => name);
-  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(writes ? [] : names)]);
+  expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(writes ? [] : names), "link.js"]);
+  expect(fs.readlinkSync(path.join(destination, "link.js"))).toBe("index.js");
   expect(fchmod).not.toHaveBeenCalled();
+  expect(fchown).not.toHaveBeenCalled();
   expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
   for (const [name, mode, content] of files) {
     const copy = path.join(destination, name);
@@ -204,6 +208,18 @@ it.runIf(process.platform === "linux").each<[string, boolean, (target: string) =
   expect(left || (fs.statSync(target).mode & 0o7777) === 0o400).toBe(true);
 });
 
+it.runIf(process.platform === "linux")(
+  "copies a file again when its mode cannot be changed",
+  () => {
+    const { target, copy } = prepareSmallFile();
+    vi.spyOn(fs, "writeFileSync").mockImplementationOnce(fail("ENOSPC"));
+    vi.spyOn(fs, "chmodSync").mockImplementationOnce(fail("EPERM"));
+
+    expect(copy()).toBe(false);
+    expect(fs.readFileSync(target, "utf8")).toBe("asset");
+  },
+);
+
 it.runIf(process.platform === "linux")("reports Node's error when the second copy fails", () => {
   const { source, target, copy } = prepareSmallFile();
   vi.spyOn(fs, "writeFileSync").mockImplementationOnce(() => {
@@ -236,7 +252,7 @@ it.runIf(process.platform === "linux")("corrects the mode and tries the owner as
 
 it.runIf(process.platform === "linux").each([
   ["it has special mode bits", 0, 0o2000, 0],
-  ["it is larger than 64 KiB", 0, 0, 64 * 1024],
+  ["it is larger than 64 KiB", 0, 0, 64 * 1024 + 1 - "asset".length],
   ["it has grown since it was listed", 1, 0, -1],
 ] as const)("leaves a file to the tree copy when %s (opened: %s)", (...row) => {
   const [, opened, modeBits, sizeOffset] = row;

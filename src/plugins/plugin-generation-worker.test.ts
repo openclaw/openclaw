@@ -136,9 +136,13 @@ it("binds and loads an asynchronously prepared dependency graph without synchron
   );
 });
 
-it.runIf(process.platform === "linux" && !process.versions.bun).each([true, undefined] as const)(
-  "writes the worker's recovery copy directly on NFS when its caller asks for it (%s)",
-  async (direct) => {
+it.runIf(process.platform === "linux" && !process.versions.bun).each([
+  [true, undefined],
+  [true, true],
+  [undefined, undefined],
+] as const)(
+  "writes only the preparation's recovery copy directly on NFS (asked: %s, handoff: %s)",
+  async (direct, independentOperationSource) => {
     const { root, source, entry } = sourceFixture();
     const log = path.join(root, "written");
     fs.writeFileSync(log, "");
@@ -163,7 +167,11 @@ it.runIf(process.platform === "linux" && !process.versions.bun).each([true, unde
         withPluginGenerationSourceCustody(() =>
           pluginRecoveryDirectWrites.run(direct, () =>
             withPrepared(
-              preparePluginGenerationArtifact({ rootDir: source, source: entry }),
+              preparePluginGenerationArtifact({
+                rootDir: source,
+                source: entry,
+                independentOperationSource,
+              }),
               (artifact) => expectSource(artifact, entry, "42"),
             ),
           ),
