@@ -81,10 +81,27 @@ export async function withOpenShellCreationSource<T>(params: {
     }
     return canonical;
   };
-  const admitFile = async (configured: string) => {
+  const admitFile = async (configured: string, kind: "rootfs" | "policy") => {
     const requested = configuredPath(configured);
     const canonical = await assertOutsideWorkspaces(requested);
-    const handle = await fs.open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const handle = await fs
+      .open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW)
+      .catch((cause: unknown) => {
+        if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) {
+          throw cause;
+        }
+        const [code, message] =
+          kind === "rootfs"
+            ? [
+                "SANDBOX_ROOTFS_MISSING",
+                "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
+              ]
+            : [
+                "SANDBOX_CREATION_POLICY_MISSING",
+                "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
+              ];
+        throw Object.assign(new Error(message, { cause }), { code });
+      });
     try {
       const stat = await handle.stat();
       const ownUid = process.getuid?.();
@@ -177,7 +194,7 @@ export async function withOpenShellCreationSource<T>(params: {
         { code: "SANDBOX_LOCAL_IMAGE_UNSUPPORTED" },
       );
     }
-    const source = await admitFile(configuredFrom);
+    const source = await admitFile(configuredFrom, "rootfs");
     try {
       const hash = createHash("sha256");
       for await (const chunk of source.handle.createReadStream({ autoClose: false })) {
@@ -204,18 +221,7 @@ export async function withOpenShellCreationSource<T>(params: {
   if (!configuredPolicy) {
     return await run(undefined, "gateway-default");
   }
-  const policy = await admitFile(configuredPolicy).catch((cause: unknown) => {
-    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
-      throw Object.assign(
-        new Error(
-          "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
-          { cause },
-        ),
-        { code: "SANDBOX_CREATION_POLICY_MISSING" },
-      );
-    }
-    throw cause;
-  });
+  const policy = await admitFile(configuredPolicy, "policy");
   try {
     const bytes = await policy.handle.readFile();
     const tempRoot = await assertOutsideWorkspaces(resolvePreferredOpenClawTmpDir());

@@ -318,6 +318,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
     ],
     [
+      "SANDBOX_ROOTFS_MISSING",
+      "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
+    ],
+    [
       "SANDBOX_CREATION_POLICY_MISSING",
       "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
     ],

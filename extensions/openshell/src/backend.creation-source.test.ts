@@ -81,6 +81,47 @@ describe("OpenShell creation-source admission", () => {
     },
   );
 
+  it.each(["./private-rootfs.tar", "./private-rootfs.tar.gz", "./private-rootfs.tgz"])(
+    "redacts missing local archive %s before allocation",
+    async (from) => {
+      await using temp = await createOpenShellTestWorkspace("missing-archive");
+      const workspace = path.join(temp.dir, "workspace");
+      await fs.mkdir(workspace);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(temp.dir, "openclaw.json"));
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
+        args.includes("--help")
+          ? { code: 0, stdout: "  --detach", stderr: "" }
+          : { code: 1, stdout: "", stderr: "sandbox not found" },
+      );
+      const factory = createOpenShellSandboxBackendFactory({
+        config: {},
+        pluginConfig: resolveOpenShellPluginConfig({ mode: "remote", from }),
+      });
+      const backend = await factory({
+        sessionKey: "agent:main:test",
+        scopeKey: "agent:main",
+        workspaceDir: workspace,
+        agentWorkspaceDir: workspace,
+        cfg: createOpenShellBackendSandboxConfig(),
+      });
+      await expect(backend.runShellCommand({ script: "true" })).rejects.toMatchObject({
+        code: "SANDBOX_ROOTFS_MISSING",
+        message:
+          "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
+        cause: expect.objectContaining({
+          code: "ENOENT",
+          path: expect.stringContaining(path.basename(from)),
+        }),
+      });
+      expect(
+        cliMocks.runOpenShellCli.mock.calls.some(
+          ([call]) => call.args[1] === "create" && !call.args.includes("--help"),
+        ),
+      ).toBe(false);
+      expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["Dockerfile", "directory", "missing-policy"])(
     "redacts %s first-start failures before allocation",
     async (kind) => {

@@ -168,6 +168,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
           { cause: error },
         );
+      case "SANDBOX_ROOTFS_MISSING":
+        return new Error(
+          "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
+          { cause: error },
+        );
       case "SANDBOX_CREATION_POLICY_MISSING":
         return new Error(
           "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
