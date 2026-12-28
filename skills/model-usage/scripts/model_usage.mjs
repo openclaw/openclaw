@@ -37,6 +37,22 @@ function options() {
     }
     return matches.length === 1 ? `--${matches[0]}${arg.slice(flag.length)}` : arg;
   });
+  for (let index = 0; index < args.length && args[index] !== "--"; index++) {
+    const value = args[index + 1];
+    if (definitions[args[index].slice(2)]?.type !== "string" || !value?.startsWith("-")) {
+      continue;
+    }
+    // Argparse treats negative-number-looking and otherwise unknown spaced
+    // arguments as values. parseArgs needs these attached to the option.
+    if (
+      /^-\.?\p{Decimal_Number}/u.test(value) ||
+      (value.includes(" ") &&
+        !value.startsWith("-h") &&
+        !Object.hasOwn(definitions, value.split("=", 1)[0].slice(2)))
+    ) {
+      args.splice(index, 2, `${args[index]}=${value}`);
+    }
+  }
   const { values } = parseArgs({
     args,
     options: definitions,
@@ -105,7 +121,15 @@ function load({ provider, input, days }) {
     }
     raw = result.stdout;
   }
-  const data = parseReport(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
+  let data;
+  try {
+    data = parseReport(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw));
+  } catch (error) {
+    if (input) {
+      throw error;
+    }
+    throw new Error(`Failed to parse CodexBar JSON output: ${error.message}`, { cause: error });
+  }
   if (!input && !Array.isArray(data)) {
     throw new Error("Expected codexbar cost JSON array.");
   }

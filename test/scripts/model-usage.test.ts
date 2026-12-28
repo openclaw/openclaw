@@ -121,6 +121,20 @@ describe("bundled model-usage helper", () => {
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout).model).toBe("--prov");
   });
+  it.each(["-1", "-.5", "-١", "--with space"])(
+    "accepts the detached argparse value %s for a file and model",
+    (value) => {
+      const root = createTempDir("openclaw-cost-argument-");
+      fs.writeFileSync(path.join(root, value), JSON.stringify(report));
+      const result = run(
+        ["--prov", "claude", "--inp", value, "--model", value, "--format", "json"],
+        "",
+        root,
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).model).toBe(value);
+    },
+  );
   it("rejects an imported file with an invalid UTF-8 model name", () => {
     const root = createTempDir("openclaw-cost-encoding-");
     const file = path.join(root, "export.json");
@@ -255,6 +269,14 @@ describe("bundled model-usage helper", () => {
       expect(result.stderr).toContain("encoded data");
     }
   });
+  it.skipIf(process.platform === "win32")("identifies malformed live CodexBar JSON", () => {
+    const cwd = createTempDir("openclaw-codexbar-json-");
+    fs.writeFileSync(path.join(cwd, "codexbar"), "#!/bin/sh\nprintf '['\n", { mode: 0o755 });
+    const result = run([], "", cwd);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("Failed to parse CodexBar JSON output:");
+  });
   it("rounds the underlying binary cost to cents", () => {
     const result = run(
       ["--input", "-", "--mode", "all"],
@@ -288,6 +310,9 @@ describe("bundled model-usage helper", () => {
     [["--input", "-", "--days", "1_"], "{}", 2, "--days"],
     [["--mo", "all"], "{}", 2, "ambiguous"],
     [["--pr"], "{}", 2, "ambiguous"],
+    [["--model", "--mode", "all"], "{}", 2, ""],
+    [["--model", "--input=with space"], "{}", 2, ""],
+    [["--model", "-h with space"], "{}", 2, ""],
     [["--", "--inp", "-"], "{}", 2, ""],
     [[], "", 1, "codexbar not found on PATH"],
   ] as const)("preserves diagnostics for %j and input %s", (args, input, code, message) => {
