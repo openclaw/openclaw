@@ -1579,8 +1579,12 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.canStartNewChat)
     }
 
-    @Test(arguments: ["draft", "agent:bravo:chat", "bare"], [false, true])
-    @MainActor func `rejected roster save keeps chat`(focus: String, renewal: Bool) async throws {
+    enum TokenRenewal: CaseIterable {
+        case none, beforeFailure, afterFailure
+    }
+
+    @Test(arguments: ["draft", "agent:bravo:chat", "bare"], TokenRenewal.allCases)
+    @MainActor func `rejected roster save keeps chat`(focus: String, renewal: TokenRenewal) async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         defer {
@@ -1589,7 +1593,7 @@ struct ChatSessionRoutingRestoreTests {
             fixture.closeConnectionLocalRoster()
         }
         let info = GatewaySessionInfo(profileID: "owner")
-        if renewal { _ = fixture.connectionLocalPairing(tokenless: false) }
+        if renewal != .none { _ = fixture.connectionLocalPairing(tokenless: false) }
         try await fixture.connectRoster(includeDefault: focus != "bare")
         app.apply(.connected(info), to: .operator, route: nil)
         await app.refreshGatewayOverviewIfConnected()
@@ -1608,14 +1612,16 @@ struct ChatSessionRoutingRestoreTests {
         let key = chat.sessionKey
         chat.input = "Unsent caption"
         let quote = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "quote", senderLabel: "Writer")
-        chat.replyTarget = quote
-        chat.attachments = [.init(
-            url: nil, data: Data([1, 2]), fileName: "Note.txt", mimeType: "text/plain", preview: nil)]
+        if renewal != .afterFailure {
+            chat.replyTarget = quote
+            chat.attachments = [.init(
+                url: nil, data: Data([1, 2]), fileName: "Note.txt", mimeType: "text/plain", preview: nil)]
+        }
         let store = try #require(app.makeChatOfflineStore())
-        let column = renewal ? "selectable_agent_roster_json" : "scope"
-        let ignore = renewal && focus == "bare"
+        let column = renewal == .beforeFailure ? "selectable_agent_roster_json" : "scope"
+        let ignore = renewal == .beforeFailure && focus == "bare"
         let rejection = ignore ? "IGNORE" : "ABORT, 'route unavailable'"
-        let condition = renewal && !ignore ? "WHEN NEW.selectable_agent_roster_json NOT LIKE '%retired%'" : ""
+        let condition = renewal == .beforeFailure && !ignore ? "WHEN NEW.selectable_agent_roster_json NOT LIKE '%retired%'" : ""
         try await store.databases.stateQueue.write { db in
             try db.execute(sql: """
             CREATE TEMP TRIGGER reject_refresh BEFORE UPDATE OF \(column) ON gateway_routing_identity
@@ -1630,17 +1636,21 @@ struct ChatSessionRoutingRestoreTests {
             #expect(app.chatPresentation.viewModel === chat)
             #expect(chat.sessionKey == key)
             #expect(chat.input == "Unsent caption")
-            #expect(chat.replyTarget == quote)
-            #expect(chat.attachments.map(\.data) == [Data([1, 2])])
+            #expect(chat.replyTarget == (renewal == .afterFailure ? nil : quote))
+            #expect(chat.attachments.map(\.data) == (renewal == .afterFailure ? [] : [Data([1, 2])]))
             #expect(app.allowsChatSubmission(in: chat) == !blocked)
             #expect((app.chatRetryAuthorization(in: chat) == nil) == blocked)
         }
-        checkFocus(blocked: false)
-        if renewal {
+        func renewToken() throws {
             let previous = try #require(app.sidebarCredentialBinding)
-            app.apply(.dropped, to: .operator, route: nil)
             _ = fixture.connectionLocalPairing(tokenless: false)
-            try #require(app.sidebarCredentialBinding != previous)
+            let current = try #require(app.sidebarCredentialBinding)
+            try #require(current != previous)
+        }
+        checkFocus(blocked: false)
+        if renewal == .beforeFailure {
+            app.apply(.dropped, to: .operator, route: nil)
+            try renewToken()
             app.apply(.connected(info), to: .operator, route: nil)
             #expect(GatewaySettingsStore.needsRosterRetirement(stableID: fixture.gatewayID) == ignore)
             if !ignore {
@@ -1661,8 +1671,13 @@ struct ChatSessionRoutingRestoreTests {
         app.apply(.dropped, to: .operator, route: nil)
         #expect(!app.canStartNewChat)
         checkFocus(blocked: true)
+        if renewal == .afterFailure { try renewToken() }
         app.apply(.connected(info), to: .operator, route: nil)
         checkFocus(blocked: true)
+        #expect(app.failedToSaveAgentRoster)
+        #expect(!app.canStartNewChat)
+        #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: fixture.gatewayID) == key)
+        #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: fixture.gatewayID) == selected)
         #expect(await store.loadCommands().isEmpty)
         try await store.databases.stateQueue.write { db in
             try db.execute(sql: "DROP TRIGGER temp.reject_refresh")
@@ -1679,7 +1694,8 @@ struct ChatSessionRoutingRestoreTests {
         #expect(commands.map(\.agentID) == ["bravo"])
         #expect(commands.map(\.status) == [.queued])
         #expect(commands.first?.sessionKey == key)
-        if renewal, focus == "bare" {
+        if renewal != .none, focus == "bare" {
+            #expect(commands.first?.deliverySessionKey == "agent:bravo:bare")
             let other = fixture.gatewayID + "-other"
             _ = try await fixture.seed("other-main", gatewayID: other)
             app.prepareForGatewayConnect(stableID: other)

@@ -653,7 +653,7 @@ final class NodeAppModel {
     private struct RosterSaveFailure {
         let gateway: GatewayStableIdentifier.Key
         let profileID: String?
-        let binding: String?
+        var binding: String?
         let home: String?
     }
 
@@ -1346,9 +1346,29 @@ final class NodeAppModel {
         }
     }
 
+    private func rebindChatFocusForRenewal(
+        _ key: GatewayStableIdentifier.Key,
+        profileID: String?,
+        from previousBinding: String?,
+        to currentBinding: String?) -> Bool
+    {
+        guard previousBinding != currentBinding, self.operatorConnected,
+              let liveProfile = self.sidebarProfileID, liveProfile == profileID,
+              self.admittedRosterBinding == currentBinding else { return false }
+        if let focus = self.bareRowFocus[key], focus.profileID == liveProfile, focus.binding == previousBinding {
+            self.bareRowFocus[key]?.binding = currentBinding
+        }
+        return true
+    }
+
     private func canRestoreRoster(_ key: GatewayStableIdentifier.Key) -> Bool {
         if let failure = self.rosterSaveFailure, failure.gateway == key {
-            if failure.binding != self.sidebarCredentialBinding ||
+            let currentBinding = self.sidebarCredentialBinding
+            if let currentBinding, self.rebindChatFocusForRenewal(
+                key, profileID: failure.profileID, from: failure.binding, to: currentBinding)
+            {
+                self.rosterSaveFailure?.binding = currentBinding
+            } else if failure.binding != currentBinding ||
                 (failure.profileID != nil && self.sidebarProfileID != nil && failure.profileID != self.sidebarProfileID)
             {
                 self.retireSelectableAgentRoster(gatewayID: key.rawValue)
@@ -1393,24 +1413,15 @@ final class NodeAppModel {
         let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
         let sameRoute = self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID) &&
             state.identity?.contract == self.chatSessionRoutingContract
-        // A renewed token on a newly admitted socket invalidates the choices, not
-        // the chat. Neither a cached profile nor a keychain change on an old socket
-        // proves that the replacement connection belongs to the same operator.
-        if owner.credentialBinding != currentBinding,
-           self.operatorConnected, let liveProfile = self.sidebarProfileID, liveProfile == owner.profileID,
-           self.admittedRosterBinding == currentBinding
+        if self.rebindChatFocusForRenewal(
+            gatewayKey, profileID: owner.profileID, from: owner.credentialBinding, to: currentBinding)
         {
-            if let focus = self.bareRowFocus[gatewayKey],
-               focus.profileID == liveProfile, focus.binding == owner.credentialBinding
-            {
-                self.bareRowFocus[gatewayKey]?.binding = currentBinding
-            }
             do {
                 try clientDatabases.saveSessionRoutingState(
                     gatewayID: gatewayID,
                     identity: nil,
                     roster: .connectionLocal(
-                        profileID: liveProfile,
+                        profileID: owner.profileID,
                         credentialBinding: currentBinding,
                         homeAgentID: nil))
                 self.discardAgentRoster(preservingRoute: true)
