@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -45,6 +46,8 @@ type PublicationStore = Pick<
 function createMemoryPublicationStore(): PublicationStore & {
   values: Map<string, OpenShellSkillsWorkspacePublication>;
   failDelete: boolean;
+  failLookup: boolean;
+  failRegister: boolean;
   lookupAttempts: number;
   registerAttempts: number;
   deleteAttempts: number;
@@ -53,21 +56,31 @@ function createMemoryPublicationStore(): PublicationStore & {
   const store: PublicationStore & {
     values: Map<string, OpenShellSkillsWorkspacePublication>;
     failDelete: boolean;
+    failLookup: boolean;
+    failRegister: boolean;
     lookupAttempts: number;
     registerAttempts: number;
     deleteAttempts: number;
   } = {
     values,
     failDelete: false,
+    failLookup: false,
+    failRegister: false,
     lookupAttempts: 0,
     registerAttempts: 0,
     deleteAttempts: 0,
     async lookup(key) {
       store.lookupAttempts += 1;
+      if (store.failLookup) {
+        throw new Error("publication store lookup failed");
+      }
       return values.get(key);
     },
     async register(key, value) {
       store.registerAttempts += 1;
+      if (store.failRegister) {
+        throw new Error("publication store register failed");
+      }
       values.set(key, value);
     },
     async delete(key) {
@@ -79,6 +92,39 @@ function createMemoryPublicationStore(): PublicationStore & {
     },
   };
   return store;
+}
+
+async function skillsManifest(root: string): Promise<string> {
+  const lines: string[] = [];
+  const walk = async (directory: string, relative: string, top: boolean): Promise<void> => {
+    const names = (await fs.readdir(directory)).toSorted((a, b) =>
+      Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")),
+    );
+    for (const name of names) {
+      const lower = name.toLowerCase();
+      if ((top && ["hooks", "git-hooks", ".git"].includes(lower)) || (!top && lower === ".git")) {
+        continue;
+      }
+      const full = path.join(directory, name);
+      const rel = relative ? `${relative}/${name}` : name;
+      const stats = await fs.lstat(full);
+      if (stats.isSymbolicLink()) {
+        continue;
+      }
+      if (stats.isDirectory()) {
+        lines.push(`d:${rel}`);
+        await walk(full, rel, false);
+      } else if (stats.isFile()) {
+        const digest = createHash("sha256")
+          .update(await fs.readFile(full))
+          .digest("hex");
+        lines.push(`f:${rel}:${digest}`);
+      }
+    }
+  };
+  await walk(root, "", true);
+  lines.sort((a, b) => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8")));
+  return createHash("sha256").update(lines.join("\n"), "utf8").digest("hex");
 }
 
 async function createBackend(
@@ -1163,10 +1209,11 @@ it("inspects legacy publication through a read-only guest probe for a registered
     workspaceAccess: "rw",
     gateway: "legacy-upgrade",
   });
+  const legacyManifest = await skillsManifest(skillsWorkspaceDir);
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
     const command = String(remoteCommand);
-    if (command.includes("ls -A --") && command.includes(".openclaw/sandbox-skills")) {
-      return sshResult("uploaded\n");
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(`manifest:${legacyManifest}\n`);
     }
     return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
   });
@@ -1225,14 +1272,15 @@ it("retries legacy publication inspection on the next attachment after a transie
     gateway: "legacy-retry",
   });
   const publicationStore = createMemoryPublicationStore();
+  const legacyManifest = await skillsManifest(skillsWorkspaceDir);
   let failProbe = true;
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
     const command = String(remoteCommand);
-    if (command.includes("ls -A --") && command.includes(".openclaw/sandbox-skills")) {
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
       if (failProbe) {
         throw new Error("temporary ssh failure");
       }
-      return sshResult("uploaded\n");
+      return sshResult(`manifest:${legacyManifest}\n`);
     }
     return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
   });
@@ -1336,10 +1384,11 @@ it("clears stale publication metadata when a runtime is not registered", async (
     gateway: "stale-state",
   });
   const publicationStore = createMemoryPublicationStore();
+  const staleManifest = await skillsManifest(skillsWorkspaceDir);
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
     const command = String(remoteCommand);
-    if (command.includes("ls -A --") && command.includes(".openclaw/sandbox-skills")) {
-      return sshResult("uploaded\n");
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(`manifest:${staleManifest}\n`);
     }
     return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
   });
@@ -1390,4 +1439,119 @@ it("settles runtime removal even when publication metadata cleanup fails", async
   const entry = createOpenShellRuntimeEntryFixture("sbx-removal");
   await expect(manager.removeRuntime({ entry, config: {} })).resolves.toBeUndefined();
   expect(publicationStore.deleteAttempts).toBe(1);
+});
+
+it("keeps a mismatched legacy guest skills view unresolved instead of presenting host content", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy-mismatch");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Host\n" });
+  const otherSkillsDir = await createWorkspace("skills-legacy-other");
+  await writeFiles(otherSkillsDir, { "skills/demo/SKILL.md": "# Guest partial\n" });
+  const scopeKey = "agent:skills-legacy-mismatch";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-mismatch",
+  });
+  const guestManifest = await skillsManifest(otherSkillsDir);
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(`manifest:${guestManifest}\n`);
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
+  const publicationStore = createMemoryPublicationStore();
+  const uploadsBefore = seedUploadCalls().length;
+  const clearsBefore = sshCalls("rm -rf").length;
+  await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-mismatch",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  expect(seedUploadCalls()).toHaveLength(uploadsBefore);
+  expect(sshCalls("rm -rf")).toHaveLength(clearsBefore);
+  expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
+});
+
+it("records an absent legacy guest without provisioning a runtime", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy-missing-guest");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Host\n" });
+  const scopeKey = "agent:skills-legacy-missing-guest";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-missing-guest",
+  });
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "get") {
+      return cliResult("", "sandbox not found", 1);
+    }
+    return cliResult();
+  });
+  const publicationStore = createMemoryPublicationStore();
+  await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-missing-guest",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  expect(cliCalls("create")).toHaveLength(0);
+  expect([...publicationStore.values.values()]).toEqual(["absent"]);
+});
+
+it("keeps ordinary mirror attachment available when the publication store fails", async () => {
+  const workspaceDir = await createWorkspace();
+  await writeFiles(workspaceDir, { ".openclaw/settings.json": "{}" });
+  const skillsWorkspaceDir = await createWorkspace("skills-store-failure");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Store failure\n" });
+  const lookupStore = createMemoryPublicationStore();
+  lookupStore.failLookup = true;
+  const lookupBackend = await createBackend("agent:store-failure-lookup", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "store-failure-lookup",
+    publicationStore: lookupStore,
+  });
+  expect(lookupStore.lookupAttempts).toBe(1);
+  const lookupSandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: lookupBackend.workdir,
+      backend: lookupBackend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const lookupBridge = expectDefined(
+    lookupBackend.createFsBridge?.({ sandbox: lookupSandbox }),
+    "store failure lookup bridge",
+  );
+  const lookupAdmission = expectDefined(
+    lookupBridge.copySourceAdmission,
+    "store failure lookup admission",
+  );
+  await expect(
+    lookupAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "settings.json", isDirectory: false, isFile: true }]);
+
+  const registerStore = createMemoryPublicationStore();
+  registerStore.failRegister = true;
+  const registerBackend = await createBackend("agent:store-failure-register", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "store-failure-register",
+    publicationStore: registerStore,
+  });
+  expect(registerStore.registerAttempts).toBeGreaterThan(0);
+  expect(registerBackend.runtimeId).toBeTruthy();
 });
