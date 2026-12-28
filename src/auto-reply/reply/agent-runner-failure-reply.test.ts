@@ -124,9 +124,15 @@ it("names the inline API key pause instead of the generic failure", () => {
       error = err;
     }
     expect(knownReply(error)).toMatchObject({
-      text: "⚠️ This API key is paused for about 3 minutes after a billing or sign-in error. Please try again after that.",
+      text: "⚠️ This API key is paused. Please try again in about 3 minutes.",
       isError: true,
     });
+    expect(
+      buildExternalRunFailureReply(
+        { message: String(error), error },
+        { includeDetails: true, shouldSurfaceToControlUi: true },
+      ),
+    ).toMatchObject({ isGenericRunnerFailure: false, summaryAsTitle: true });
   } finally {
     vi.useRealTimers();
   }

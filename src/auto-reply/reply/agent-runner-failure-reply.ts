@@ -498,8 +498,9 @@ export function buildExternalRunFailureReply(
   if (keyCooldown) {
     const minutes = `${keyCooldown.waitMinutes} minute${keyCooldown.waitMinutes === 1 ? "" : "s"}`;
     return {
-      text: `⚠️ This API key is paused for about ${minutes} after a billing or sign-in error. Please try again after that.`,
+      text: `⚠️ This API key is paused. Please try again in about ${minutes}.`,
       isGenericRunnerFailure: false,
+      summaryAsTitle: true,
     };
   }
   return {
