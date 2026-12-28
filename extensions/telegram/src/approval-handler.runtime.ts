@@ -104,9 +104,7 @@ function buildPendingPayload(params: {
       throw new Error("system-agent approval request and view kinds do not match");
     }
     const origin = resolveGatewayPublicOrigin(params.cfg);
-    // A loopback origin cannot be opened from a Telegram client, and Telegram
-    // rejects it as a button URL ("Wrong HTTP URL"), which would drop the whole
-    // prompt with its Approve/Deny buttons.
+    // Telegram rejects a loopback button URL and drops the whole prompt with it.
     const reviewUrl =
       origin &&
       !isLoopbackHost(new URL(origin).hostname) &&

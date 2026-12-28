@@ -1,7 +1,5 @@
-// A real Gateway child from this tree's dist, the fake Telegram Bot API and a scripted Responses
-// provider on one loopback server. The Gateway's public origin is loopback, as on a local install.
-// The operator's DM asks for a config change through the `openclaw` tool, the delegated change
-// waits for operator approval, and the operator taps Allow Once; a second change gets Deny.
+// Runs a real Gateway child from this tree's dist against a fake Telegram Bot API and a scripted
+// Responses provider, all on loopback.
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -29,7 +27,6 @@ const BOT_TOKEN = `${BOT_ID}:${"A".repeat(35)}`;
 const OPERATOR_ID = 1357;
 const PUBLIC_ORIGIN = "http://localhost:18789";
 const APPLIED = "#2F6FEB";
-// Each turn is one operator DM, one delegated change, and one tap on its approval prompt.
 const TURNS = [
   {
     marker: "QA-LOOPBACK-TURN-ALLOW",
@@ -46,7 +43,6 @@ const TURNS = [
     reply: "QA-LOOPBACK-REPLY-DENY",
   },
 ] as const;
-// The Bot API calls that carry the prompt, the tap, the resolution and the reply.
 const EVIDENCE_METHODS = new Set(["sendMessage", "answerCallbackQuery", "editMessageText"]);
 
 type Button = Record<string, unknown>;
@@ -62,8 +58,7 @@ function inlineButtons(body: Record<string, unknown>): Button[] {
 const callbackData = (button: Button) =>
   typeof button.callback_data === "string" ? button.callback_data : "";
 
-// Telegram refuses a message whose inline button links to a loopback host, and the whole message
-// is dropped (production: "Wrong HTTP URL"). The fake Bot API applies the same rule.
+// Telegram drops the whole message when a button links to loopback ("Wrong HTTP URL").
 function refuseLoopbackButtonUrl(body: Record<string, unknown>): string | undefined {
   for (const button of inlineButtons(body)) {
     if (typeof button.url !== "string") {
@@ -230,7 +225,6 @@ test("delivers system-agent approvals to Telegram when the public origin is loop
               ANTHROPIC_API_KEY: undefined,
             },
             mutateConfig: (cfg) => {
-              // A local install: the Control UI is on and its public origin is loopback.
               cfg.gateway = {
                 ...cfg.gateway,
                 publicOrigin: PUBLIC_ORIGIN,
@@ -240,7 +234,6 @@ test("delivers system-agent approvals to Telegram when the public origin is loop
               cfg.commands = { ...cfg.commands, ownerAllowFrom: [`telegram:${OPERATOR_ID}`] };
               const qa = cfg.agents?.entries?.qa;
               if (qa) {
-                // Delegated changes need the operator's approval for every change.
                 qa.tools = {
                   ...qa.tools,
                   profile: "full",
@@ -280,7 +273,8 @@ test("delivers system-agent approvals to Telegram when the public origin is loop
           const buttons = inlineButtons(prompt.body);
           expect(String(prompt.body.chat_id)).toBe(String(OPERATOR_ID));
           expect(String(prompt.body.text)).toContain("OpenClaw change requires approval");
-          expect(String(prompt.body.text)).toContain(`ui.seamColor to ${turn.accent}`);
+          expect(String(prompt.body.text)).toContain("set config ui.seamColor to");
+          expect(String(prompt.body.text)).toContain(turn.accent);
           expect(buttons.filter((button) => "url" in button)).toEqual([]);
           expect(buttons.map((button) => callbackData(button).slice(0, 9))).toEqual([
             "tga1:s:o:",
