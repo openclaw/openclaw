@@ -44,6 +44,7 @@ That model then gets the original Ogg voice note along with the transcript.
 
 - The recording goes only with the message it arrived in. Later messages send the transcript.
 - Models without the setting get the transcript only.
+- If you send a voice note and then another message while the agent is still working, both can reach the model together. It then gets the transcript of the note only.
 - The Gateway must still hold the note in its own media store. When a session copies attachments into a sandbox or remote workspace, the model can get the transcript only.
 - To send the recording without a transcript, also set `tools.media.audio.enabled: false`. Models that cannot hear it then get neither.
 - Quoted voice notes and files that are not really Ogg are not sent. A `tools.media.audio.scope` that denies the chat applies here too.
