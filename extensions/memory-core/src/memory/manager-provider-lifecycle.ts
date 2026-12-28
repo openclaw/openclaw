@@ -253,7 +253,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     );
   }
 
-  protected canDeferFormatUpgrade(
+  private isSemanticChunkingUpgrade(
     state: MemoryIndexIdentityState,
     meta: MemoryRetrievalIndexState["meta"],
   ): boolean {
@@ -261,11 +261,27 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       this.purpose === "default" &&
       meta?.model !== "fts-only" &&
       state.status === "mismatched" &&
-      state.owner === "openclaw" &&
       state.code === "chunking_version" &&
-      !state.configurationChanged &&
       this.isKeywordCompatibleFormatUpgrade(state)
     );
+  }
+
+  protected canDeferFormatUpgrade(
+    state: MemoryIndexIdentityState,
+    meta: MemoryRetrievalIndexState["meta"],
+  ): boolean {
+    return (
+      state.status === "mismatched" &&
+      state.owner === "openclaw" &&
+      !state.configurationChanged &&
+      this.isSemanticChunkingUpgrade(state, meta)
+    );
+  }
+
+  protected async hasPendingFormatUpgrade(): Promise<boolean> {
+    await this.publishedDatabase.refreshFacts();
+    const state = this.refreshIndexIdentityDirty({ providerKeyKnown: this.providerInitialized });
+    return this.isSemanticChunkingUpgrade(state, this.database.facts.meta);
   }
 
   protected refreshEmbeddingBootstrapFailure(failure: MemoryEmbeddingBootstrapDebug) {

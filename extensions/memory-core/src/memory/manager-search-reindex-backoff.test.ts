@@ -371,9 +371,13 @@ describe("memory maintenance reindex backoff", () => {
     ).toMatchObject({ model: "fts-only", version: MEMORY_CHUNKING_VERSION });
   });
 
-  it.each([false, true])(
-    "rebuilds an older sessions-only index (reopened=%s)",
-    async (reopened) => {
+  it.each([
+    { reopened: false, trigger: "search" },
+    { reopened: true, trigger: "search" },
+    { reopened: true, trigger: "periodic pass" },
+  ])(
+    "rebuilds an older sessions-only index after one $trigger (reopened=$reopened)",
+    async ({ reopened, trigger }) => {
       const session = { sessionId: "sessions-only", sessionKey: "agent:main:chat:sessions-only" };
       const cfg = fixture.createConfig({
         provider: "openai",
@@ -395,21 +399,49 @@ describe("memory maintenance reindex backoff", () => {
         manager = await fixture.getFreshManager(cfg);
       }
       const hit = [expect.objectContaining({ source: "sessions" })];
+      const scheduler = manager as unknown as {
+        sessionRecoveryAt: number;
+        scheduleSessionIndexPass(): void;
+        syncPublishedIndexInBackground(): Promise<void>;
+        awaitManagerIdle(): Promise<void>;
+      };
+      const maintenance = vi.spyOn(scheduler, "syncPublishedIndexInBackground");
+      const runPeriodicPass = () => {
+        scheduler.sessionRecoveryAt = 0;
+        scheduler.scheduleSessionIndexPass();
+      };
       const release = createDeferred<void>();
       fixture.provider.beforeEmbedBatch = () => release.promise;
       try {
-        expect(await manager.search("amethyst")).toEqual(hit);
+        if (trigger === "search") {
+          expect(await manager.search("amethyst")).toEqual(hit);
+        } else {
+          runPeriodicPass();
+        }
         expect(manager.status().custom?.indexIdentity).toMatchObject({ status: "mismatched" });
       } finally {
         release.resolve();
       }
       await vi.waitFor(
-        async () => {
-          expect(await manager.search("amethyst")).toEqual(hit);
-          expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
-        },
+        () =>
+          expect(
+            memoryIndexFixtureWriter(manager)
+              .prepare(
+                "SELECT json_extract(value, '$.chunkingVersion') AS version FROM memory_index_meta WHERE key = 'memory_index_meta_v1'",
+              )
+              .get(),
+          ).toMatchObject({ version: MEMORY_CHUNKING_VERSION }),
         { timeout: 30_000, interval: 50 },
       );
+      if (reopened) {
+        await scheduler.awaitManagerIdle();
+        runPeriodicPass();
+        await vi.waitFor(() => expect(scheduler.sessionRecoveryAt).toBeGreaterThan(0));
+        await scheduler.awaitManagerIdle();
+        expect(maintenance).toHaveBeenCalledTimes(1);
+      }
+      expect(await manager.search("amethyst")).toEqual(hit);
+      expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
     },
   );
 

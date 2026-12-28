@@ -56,6 +56,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   private sessionRetryAt = 0;
   private sessionFullSyncActive = false;
   private sessionIndexRetryRequested = false;
+  protected abstract hasPendingFormatUpgrade(): Promise<boolean>;
   protected abstract syncPublishedIndexInBackground(params: { reason: string }): Promise<void>;
   protected async inspectDiagnosticSourceState(): Promise<void> {
     this.cliSignal?.throwIfAborted();
@@ -429,10 +430,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected requestIndexRecovery(): void {
-    if (this.sessionBackgroundIndexing) {
+    if (this.sessionFullSyncActive) {
       return;
     }
-    this.sessionsDirty ||= !this.sources.has("memory");
     if (this.sessionRetryAt === Infinity || this.fullReindexRetryBackoff.retryAt > 0) {
       this.sessionRetryAt = Math.min(this.sessionRetryAt, this.fullReindexRetryBackoff.retryAt);
     }
@@ -444,10 +444,11 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
   }
 
   protected isIndexRebuildActive(): boolean {
-    return this.sessionBackgroundIndexing
-      ? this.sessionFullSyncActive
-      : !this.syncOutcomes.lastError &&
-          performance.now() >= Math.max(this.sessionRecoveryAt, this.sessionRetryAt);
+    return (
+      this.sessionFullSyncActive ||
+      (!this.syncOutcomes.lastError &&
+        performance.now() >= Math.max(this.sessionRecoveryAt, this.sessionRetryAt))
+    );
   }
 
   private scheduleSessionIndexPass(): void {
@@ -539,6 +540,9 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         if (recovery) {
           this.dirty ||= this.sources.has("memory");
           await this.markSessionStartupCatchupDirtyFiles(false, () => this.closing);
+          if (!this.dirty && !this.sessionsDirty) {
+            this.sessionsDirty = await this.hasPendingFormatUpgrade();
+          }
           if (this.dirty || this.sessionsDirty) {
             await this.syncPublishedIndexInBackground({ reason: "reconcile" });
           }
@@ -584,6 +588,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           }
         }
         this.sessionBackgroundIndexing = false;
+        this.sessionFullSyncActive = false;
         this.scheduleSessionIndexPass();
       }
     }

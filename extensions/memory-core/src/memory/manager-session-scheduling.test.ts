@@ -212,7 +212,7 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(1);
   });
 
-  it("skips maintenance for an unchanged sessions-only index", async () => {
+  it("maintains an unchanged sessions-only index only while its format is old", async () => {
     await append("unchanged");
     await advanceSessionTime(30_000);
     harness.syncCalls.length = 0;
@@ -221,8 +221,8 @@ describe("session index scheduling", () => {
     await advanceSessionTime(900_000);
     expect(harness.syncCalls).toEqual([]);
 
-    harness["requestIndexRecovery"]();
-    await advanceSessionTime(1);
+    harness.formatUpgradePending = true;
+    await advanceSessionTime(300_000);
     expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
   });
 
@@ -252,6 +252,44 @@ describe("session index scheduling", () => {
     expect(active()).toBe(true);
     sync.mockRestore();
   });
+
+  it.each(["recovery", "update"])(
+    "rebuilds after a search lands during an unchanged %s pass",
+    async (pass) => {
+      harness["sessionsDirty"] = false;
+      harness.formatUpgradePending = true;
+      harness["markSessionStartupCatchupDirtyFiles"] = async () => [];
+      const gate = Promise.withResolvers<void>();
+      const entered = vi.fn(() => gate.promise);
+      if (pass === "recovery") {
+        harness["markSessionStartupCatchupDirtyFiles"] = async () => {
+          await entered();
+          return [];
+        };
+        await vi.advanceTimersByTimeAsync(300_000);
+      } else {
+        await append("small");
+        vi.spyOn(
+          harness as unknown as { syncBackground: () => Promise<void> },
+          "syncBackground",
+        ).mockImplementationOnce(async () => {
+          await entered();
+          harness["sessionsDirty"] = false;
+        });
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(entered).toHaveBeenCalledOnce();
+      harness["requestIndexRecovery"]();
+      expect(harness["isIndexRebuildActive"]()).toBe(true);
+      gate.resolve();
+      await advanceSessionTime(1);
+      expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+      harness["sessionsDirty"] = false;
+      harness.formatUpgradePending = false;
+      await advanceSessionTime(900_000);
+      expect(harness.syncCalls).toHaveLength(1);
+    },
+  );
 
   it("lets a search retry when the rebuild backoff ends", async () => {
     await append("delayed");
