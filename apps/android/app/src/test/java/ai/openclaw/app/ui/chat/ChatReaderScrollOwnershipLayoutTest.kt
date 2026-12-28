@@ -48,6 +48,7 @@ import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -453,6 +455,118 @@ class ChatReaderScrollOwnershipLayoutTest {
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun coalescedPrefixAndSuffixPreserveVisibleMetadataGlyphs() {
     assertDeferredSelectedRowGrowth(appendSuffix = true)
+  }
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun retainedReaderKeepsTheVisibleReplyWhenTheClippedImageRowDecodesLate() = checkImageRestore()
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun failedInlineImagesReleaseTheRestoredReader() = checkImageRestore(failDecode = true)
+
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun jumpingToLatestRetiresThePendingImageRestore() = checkImageRestore(jump = true)
+
+  private fun checkImageRestore(
+    failDecode: Boolean = false,
+    jump: Boolean = false,
+  ) {
+    val bitmap = Bitmap.createBitmap(240, 56, Bitmap.Config.ARGB_8888)
+    val bytes = ByteArrayOutputStream()
+    assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
+    bitmap.recycle()
+    val image = ChatMessageContent(type = "image", mimeType = "image/png", base64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+    val cached = (1..30).map { message("Row $it", if (it % 2 == 0) "assistant" else "user", it) }
+    val live =
+      cached.map { row ->
+        val content = if (row.role == "assistant") listOf(image) + row.content + image else row.content
+        row.copy(id = "live-" + row.id, entryId = "entry-" + row.id, content = content)
+      }
+    val refreshed = if (failDecode) live.map { row -> row.copy(content = row.content.map { if (it == image) it.copy(base64 = "YQ==") else it }) } else live
+    var restarted = false
+    var reconnected by mutableStateOf(false)
+    lateinit var scope: CoroutineScope
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      val offline = restarted && !reconnected
+      val messages =
+        when {
+          offline -> cached
+          reconnected -> refreshed
+          else -> live
+        }
+      val timeline = prepareChatHistory(messages, "thread", "main").buildTimeline(0, emptyList(), null)
+      val current = rememberChatReaderScrollController("thread", timeline, historyLoading = false, historyFromCache = offline)
+      val owner = rememberCoroutineScope()
+      SideEffect {
+        reader = current
+        scope = owner
+      }
+      ClawDesignTheme {
+        CompositionLocalProvider(LocalChatReaderNavigation provides current.navigation, LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
+          LazyColumn(
+            state = current.listState,
+            reverseLayout = true,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.size(360.dp, 600.dp).nestedScroll(current.nestedScrollConnection).onGloballyPositioned(current.navigation.anchors::viewportPlaced),
+          ) {
+            items(timeline.items, key = ::chatTimelineItemKey) { item ->
+              check(item is ChatTimelineItem.Message)
+              ChatReaderItem(chatTimelineItemKey(item)) {
+                ReaderFixtureBubble(item.message.id, item.message.role, false, item.message.content)
+              }
+            }
+          }
+        }
+      }
+    }
+
+    fun decode() {
+      composeRule.waitForIdle()
+      imageDecodeDispatcher.scheduler.advanceUntilIdle()
+      composeRule.waitForIdle()
+    }
+
+    fun position() =
+      composeRule
+        .onNodeWithText(if (failDecode) "Row 24" else "Row 23", useUnmergedTree = true)
+        .assertIsDisplayed()
+        .fetchSemanticsNode()
+        .positionInRoot.y
+
+    fun scroll(offset: Int) = composeRule.runOnIdle { reader.navigation.launch(scope) { reader.listState.scrollToItem(6, offset) } }
+    scroll(0)
+    decode()
+    val height =
+      composeRule.runOnIdle {
+        reader.listState.layoutInfo.visibleItemsInfo
+          .single { it.index == 6 }
+          .size
+      }
+    assertTrue(height > with(composeRule.density) { 160.dp.roundToPx() })
+    val offset = if (failDecode) height / 2 else height - 29
+    scroll(offset)
+    decode()
+    val before = position()
+    assertEquals(ViewportPosition(6, offset), viewport().position)
+    restarted = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(0)
+    composeRule.runOnIdle { reconnected = true }
+    composeRule.waitForIdle()
+    composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(0)
+    if (jump) composeRule.runOnIdle { reader.jumpToLatest() }
+    decode()
+    composeRule.runOnIdle { assertFalse(reader.navigation.isNavigating) }
+    if (jump) {
+      assertEquals(ViewportPosition(0, 0), viewport().position)
+    } else {
+      assertEquals(before, position(), 1f)
+      if (!failDecode) assertEquals(ViewportPosition(6, offset), viewport().position)
+    }
   }
 
   @Test

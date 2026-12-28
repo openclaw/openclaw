@@ -14,6 +14,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -37,6 +38,8 @@ internal class ChatReaderAnchors(
     val container: PinnableContainer?,
   ) {
     val points = mutableSetOf<ChatReaderAnchor>()
+    var textTail: Int? = null
+    var pendingImages by mutableStateOf(emptySet<Any>())
   }
 
   private class Reading(
@@ -82,6 +85,10 @@ internal class ChatReaderAnchors(
   fun placed() {
     revision++
   }
+
+  fun textTail(key: Any): Int? = rows[key]?.textTail
+
+  fun decodingImages(key: Any): Boolean = !rows[key]?.pendingImages.isNullOrEmpty()
 
   fun attach(row: Row) {
     rows[row.key] = row
@@ -414,7 +421,7 @@ internal fun rememberFenceScroll(
   }
 }
 
-private val LocalChatReaderRow = staticCompositionLocalOf<ChatReaderAnchors.Row?> { null }
+internal val LocalChatReaderRow = staticCompositionLocalOf<ChatReaderAnchors.Row?> { null }
 
 @Composable
 internal fun ChatReaderItem(

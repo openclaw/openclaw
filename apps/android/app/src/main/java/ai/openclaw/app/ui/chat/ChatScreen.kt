@@ -2828,7 +2828,7 @@ private fun ToolActivityDisclosure(
               live = item.liveTools[toolKey],
               saveableKey = rowKey,
               disclosure = disclosure,
-              modifier = disclosure.measure(entry.key, gapPx),
+              modifier = with(disclosure) { Modifier.measureToolHeight(entry.key, gapPx) },
             )
           }
         }

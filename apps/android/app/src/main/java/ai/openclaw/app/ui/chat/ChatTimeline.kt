@@ -26,6 +26,7 @@ internal sealed class ChatTimelineItem {
     val hasUnresolvedTools: Boolean = false,
     val knownRunIds: Set<String> = message.runId?.let { setOf(it) }.orEmpty(),
     val historyIndex: Int = 0,
+    val readingTurn: String? = null,
   ) : ChatTimelineItem()
 
   /** Durable queued/failed offline command shown below the transcript until acked or deleted. */
@@ -127,7 +128,7 @@ internal data class PreparedChatHistory(
   val toolGroups = rows.filterIsInstance<ChatTimelineItem.ToolActivity>()
   private val workAliases =
     workSpans
-      .filter { it.identity.timestampMs != null || !it.identity.idempotencyKey.isNullOrBlank() }
+      .filter { it.identity.hasReadingIdentity() }
       .groupBy { "worked:${it.identity.readingVersion()}" }
       .mapNotNull { (alias, spans) -> spans.singleOrNull()?.let { it.key to alias } }
       .toMap()
@@ -284,6 +285,7 @@ private fun buildTranscriptTimeline(
     var hasUnresolvedTools = false
     var pendingTurnBoundary = false
     var toolScope = "root"
+    var prompt: ChatMessage? = null
 
     fun flushToolActivity() {
       if (completedTools.isEmpty()) return
@@ -302,6 +304,7 @@ private fun buildTranscriptTimeline(
       if (toolScope != toolScopes[index] || message.startsToolScope()) {
         flushToolActivity()
         toolScope = toolScopes[index]
+        prompt = message.takeIf { it.role.equals("user", ignoreCase = true) && it.hasReadingIdentity() }
       }
       if (message.turnBoundary || message.isForwardedBoundary()) {
         flushToolActivity()
@@ -334,6 +337,7 @@ private fun buildTranscriptTimeline(
           add(
             classified.copy(
               historyIndex = index,
+              readingTurn = if (message.hasReadingIdentity()) null else prompt?.readingVersion(),
               turnBoundary = pendingTurnBoundary || classified.turnBoundary,
               hasUnresolvedTools = projection.relatedTools.any { it.pending || it.activity.requiresReply },
               knownRunIds = projection.relatedTools.mapNotNull { it.runId }.toSet() + listOfNotNull(message.runId),
@@ -448,13 +452,18 @@ internal fun ChatTimeline.messagesAfterUserVersion(version: String): Int? =
     historyMessageCount - 1 - item.historyIndex
   }
 
-private inline fun ChatTimelineItem.readingVersion(version: (ChatMessage) -> String?): String? =
+private inline fun ChatTimelineItem.readingVersion(
+  canonical: Boolean = false,
+  version: (ChatMessage) -> String?,
+): String? =
   when (this) {
-    is ChatTimelineItem.Message -> version(message)
+    is ChatTimelineItem.Message -> version(message)?.let { if (canonical || readingTurn == null) it else "$it:turn:$readingTurn" }
     is ChatTimelineItem.WorkedSummary -> version(identity)?.let { "worked:$it" }
-    is ChatTimelineItem.ToolActivity -> sources.firstOrNull()?.let { version(it) }?.let { "tools:$it" }
+    is ChatTimelineItem.ToolActivity -> sources.lastOrNull { it.entryId != null || it.hasReadingIdentity() }?.toolSourceVersion(canonical)
     else -> null
   }
+
+private fun ChatMessage.hasReadingIdentity(): Boolean = timestampMs != null || !idempotencyKey.isNullOrBlank()
 
 private fun ChatMessage.readingVersion(): String {
   if (timestampMs != null) withoutInlineImagesVersion()?.let { return it }
@@ -472,18 +481,14 @@ internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
 
 internal fun ChatMessage.toolSourceVersion(canonical: Boolean): String? =
   when {
-    !canonical -> "tools:${readingVersion()}"
-    entryId != null -> "tools:${stableMessageVersion(this)}"
+    canonical -> entryId?.let { "tools:${stableMessageVersion(this)}" }
+    hasReadingIdentity() -> "tools:${readingVersion()}"
     else -> null
   }
 
 internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }
 
-internal fun ChatTimelineItem.Message.hasTrailingInlineImages(): Boolean {
-  if (!message.role.equals("assistant", ignoreCase = true)) return false
-  val text = message.content.indexOfLast { it.type == "text" && !it.text.isNullOrBlank() }
-  return text >= 0 && message.content.indexOfFirst { it.isUncachedInlineImage() } > text
-}
+internal fun ChatTimelineItem.Message.hasInlineImages(): Boolean = message.content.any { it.isUncachedInlineImage() }
 
 private fun ChatMessageContent.isUncachedInlineImage(): Boolean = type == "image" && url.isNullOrBlank() && !base64.isNullOrEmpty()
 
@@ -494,7 +499,7 @@ private fun ChatMessage.withoutInlineImagesVersion(): String? {
   return stableMessageVersion(copy(entryId = null, content = cached))
 }
 
-internal fun chatTimelineItemCanonicalVersion(item: ChatTimelineItem): String? = item.readingVersion { message -> message.takeIf { it.entryId != null }?.let(::stableMessageVersion) }
+internal fun chatTimelineItemCanonicalVersion(item: ChatTimelineItem): String? = item.readingVersion(canonical = true) { message -> message.takeIf { it.entryId != null }?.let(::stableMessageVersion) }
 
 internal fun ChatTimeline.withTurnRecap(recap: TurnRecap?): ChatTimeline {
   if (recap == null) return this

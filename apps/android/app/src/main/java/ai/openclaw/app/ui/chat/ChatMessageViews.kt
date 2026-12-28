@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -67,7 +68,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -108,6 +111,7 @@ internal fun ChatBubbleContainer(
     ) {
       if (separateContent) {
         Column(
+          modifier = Modifier.measureChatTextTail(LocalChatReaderRow.current),
           horizontalAlignment = if (user) Alignment.End else Alignment.Start,
           verticalArrangement = Arrangement.spacedBy(8.dp),
           content = content,
@@ -116,6 +120,18 @@ internal fun ChatBubbleContainer(
         ChatMessageTextSurface(user, content)
       }
     }
+  }
+}
+
+private val ChatTextBottom = HorizontalAlignmentLine(::maxOf)
+
+internal fun Modifier.measureChatTextTail(row: ChatReaderAnchors.Row?): Modifier {
+  if (row == null) return this
+  return layout { measurable, constraints ->
+    val content = measurable.measure(constraints)
+    val bottom = content[ChatTextBottom]
+    row.textTail = if (bottom in 0..content.height) content.height - bottom else null
+    layout(content.width, content.height) { content.placeRelative(0, 0) }
   }
 }
 
@@ -128,7 +144,7 @@ internal fun ChatMessageTextSurface(
     modifier =
       Modifier.layout { measurable, constraints ->
         val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user)).roundToInt()))
-        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+        layout(placeable.width, placeable.height, mapOf(ChatTextBottom to placeable.height)) { placeable.placeRelative(0, 0) }
       },
     shape = RoundedCornerShape(if (user) CHAT_BUBBLE_CORNER_RADIUS_DP.dp else 0.dp),
     color = if (user) ClawTheme.colors.userMessageSurface else Color.Transparent,
@@ -612,11 +628,23 @@ internal fun ChatBase64Image(
 ) {
   val imageState = rememberBase64ImageState(base64, source)
   val image = imageState.image
+  val row = LocalChatReaderRow.current
+  val placement =
+    if (row != null && source == Base64ImageSource.Inline) {
+      val request = remember(row, base64) { Any() }
+      DisposableEffect(request) {
+        row.pendingImages += request
+        onDispose { row.pendingImages -= request }
+      }
+      if (request in row.pendingImages) Modifier.onGloballyPositioned { row.pendingImages -= request } else Modifier
+    } else {
+      Modifier
+    }
 
   if (image != null) {
-    ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64, compact = compact)
+    ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64, compact = compact, modifier = placement)
   } else if (imageState.failed) {
-    Text(nativeString("Unsupported attachment"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+    Text(nativeString("Unsupported attachment"), modifier = placement, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
   }
 }
 
@@ -687,6 +715,7 @@ private fun ChatImagePreview(
   description: String,
   stateKey: String,
   compact: Boolean,
+  modifier: Modifier = Modifier,
 ) {
   val anchor = rememberChatReaderAnchor(stateKey)
   var previewVisible by rememberSaveable(stateKey) { mutableStateOf(false) }
@@ -713,7 +742,7 @@ private fun ChatImagePreview(
         bitmap = image,
         contentDescription = description,
         contentScale = ContentScale.Fit,
-        modifier = Modifier.matchParentSize().then(anchor?.modifier ?: Modifier),
+        modifier = modifier.matchParentSize().then(anchor?.modifier ?: Modifier),
       )
     }
   }

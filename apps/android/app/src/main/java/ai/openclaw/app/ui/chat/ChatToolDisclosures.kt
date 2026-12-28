@@ -43,10 +43,10 @@ internal data class ChatToolDisclosure(
     details.openResults = if (key in openResults) openResults - key else openResults + key
   }
 
-  fun measure(
+  fun Modifier.measureToolHeight(
     key: String,
-    spacing: Int,
-  ): Modifier = Modifier.onSizeChanged { details.extents[key] = it.height + spacing }
+    spacing: Int = 0,
+  ): Modifier = onSizeChanged { details.extents[key] = it.height + spacing }
 
   fun heightAfter(
     group: ChatTimelineItem.ToolActivity,
@@ -77,7 +77,7 @@ internal class ChatToolDisclosures(
     for (row in current.toolHistory) {
       val key = row.disclosureKey
       for (source in row.sources) {
-        destinations.recordUnique(checkNotNull(source.toolSourceVersion(canonical = false)), key)
+        source.toolSourceVersion(canonical = false)?.let { destinations.recordUnique(it, key) }
         source.toolSourceVersion(canonical = true)?.let {
           canonicalKeys.add(key)
           canonicalDestinations.recordUnique(it, key)

@@ -279,22 +279,39 @@ class ChatHistoryReaderLayoutTest {
     history: ChatTimeline,
     imageHeight: Int,
   ) {
-    LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
-      items(history.items, key = ::chatTimelineItemKey) { item ->
-        check(item is ChatTimelineItem.Message)
-        val content = item.message.content
-        androidx.compose.foundation.layout.Column {
-          Text(checkNotNull(content.first().text), modifier = Modifier.height(60.dp))
-          if (imageHeight > 0 && content.any { it.type == "image" }) Text("Inline image", modifier = Modifier.height(imageHeight.dp))
+    ClawDesignTheme {
+      CompositionLocalProvider(LocalChatReaderNavigation provides reader.navigation) {
+        LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+          items(history.items, key = ::chatTimelineItemKey) { item ->
+            check(item is ChatTimelineItem.Message)
+            ChatReaderItem(chatTimelineItemKey(item)) {
+              androidx.compose.foundation.layout.Column(Modifier.measureChatTextTail(LocalChatReaderRow.current)) {
+                item.message.content.forEachIndexed { index, part ->
+                  if (part.type == "image") {
+                    val height = if (index == 0) 120 else imageHeight
+                    if (height > 0) Text("Inline image", modifier = Modifier.height(height.dp))
+                  } else {
+                    ChatMessageTextSurface(user = false) { Text(checkNotNull(part.text), modifier = Modifier.height(60.dp)) }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }
   }
 
   @Test
-  fun liveReplyKeepsItsTextVisibleWhenTheOfflineCopyOmitsATallImage() {
+  fun liveReplyKeepsItsTextVisibleWhenTheOfflineCopyOmitsATallImage() = checkLiveMediaRestore(leadingImage = false)
+
+  @Test
+  fun liveTextBetweenImagesKeepsItsPositionThroughOfflineRestoreAndReconnect() = checkLiveMediaRestore(leadingImage = true)
+
+  private fun checkLiveMediaRestore(leadingImage: Boolean) {
     val messages = (1..30).map { row(it) }
-    val live = messages.map { if (it.id == "row-25") it.copy(content = it.content + ChatMessageContent(type = "image", base64 = "YQ==")) else it }
+    val image = ChatMessageContent(type = "image", base64 = "YQ==")
+    val live = messages.map { if (it.id == "row-25") it.copy(content = listOfNotNull(image.takeIf { leadingImage }) + it.content + image) else it }
     val cached = messages.map { it.copy(id = "cache-" + it.id, entryId = null) }
     var restarted = false
     var reconnected by mutableStateOf(false)
@@ -334,16 +351,21 @@ class ChatHistoryReaderLayoutTest {
   @Test
   fun manuallyChosenCachedTextSurvivesATallImageOnTheNextPage() = checkManualMediaRestore(390, true)
 
+  @Test
+  fun cachedTextSurroundedByTwoImagesKeepsItsOwnReadingPosition() = checkManualMediaRestore(390, true, leadingImage = true)
+
   private fun checkManualMediaRestore(
     imageHeight: Int,
     needsOlderPage: Boolean,
+    leadingImage: Boolean = false,
   ) {
     val original = (1..30).map { row(it) }
     val cached = original.map { it.copy(id = "cache-" + it.id, entryId = null) }
     val full =
       (1..36).map { index ->
         val item = row(index)
-        if (index != 25) item else item.copy(content = item.content + ChatMessageContent(type = "image", base64 = "YQ=="))
+        val image = ChatMessageContent(type = "image", base64 = "YQ==")
+        if (index != 25) item else item.copy(content = listOfNotNull(image.takeIf { leadingImage }) + item.content + image)
       }
     val loaded = reconcileMessageIds(cached, full)
     assertTrue(loaded[24].id != cached[24].id)
@@ -479,6 +501,51 @@ class ChatHistoryReaderLayoutTest {
     disclosure.toggle(other)
     disclosure.toggle(read)
     assertEquals(setOf(other), disclosure.openResults)
+  }
+
+  @Test
+  fun aPartialHistoryCannotTransferAnOpenToolToATimestampFreeLookalike() {
+    val call = ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read", "read", "report", "done", false))
+    val cached = listOf(1, 3).flatMap { listOf(row(it, "user"), row(it + 1).copy(content = listOf(call), timestampMs = null, entryId = null)) }
+    val other = listOf(row(3, "user"), row(4).copy(content = listOf(call), timestampMs = null))
+    checkToolPage(cached, other, "read", shouldStayOpen = false)
+  }
+
+  @Test
+  fun aToolGroupKeepsItsSurvivingOpenCallWhenTheFirstCallLeavesTheWindow() {
+    fun call(i: Int) = row(i).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read-$i", "read", "report-$i", "done", false))))
+    val live = listOf(row(1, "user"), call(2), call(3), row(4, "user"))
+    checkToolPage(live, live.takeLast(2), "read-3", shouldStayOpen = true)
+  }
+
+  private fun checkToolPage(
+    initial: List<ChatMessage>,
+    refreshed: List<ChatMessage>,
+    call: String,
+    shouldStayOpen: Boolean,
+  ) {
+    var history by mutableStateOf(timeline(initial))
+    composeRule.setContent {
+      reader = rememberChatReaderScrollController("thread", history, historyLoading = false)
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(history.items, key = ::chatTimelineItemKey) { Text(chatTimelineItemKey(it)) }
+      }
+    }
+    val group = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().last()
+    assertTrue(group.tools.any { it.activity.toolCallId == call })
+    composeRule.runOnIdle {
+      reader.expandedTools[group] = 20
+      checkNotNull(reader.expandedTools[group]).toggle(call to call)
+      history = timeline(reconcileMessageIds(initial, refreshed))
+    }
+    composeRule.runOnIdle {
+      val current = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertTrue(current.disclosureKey != group.disclosureKey)
+      assertTrue(current.tools.any { it.activity.toolCallId == call })
+      val opened = reader.expandedTools[current]
+      assertEquals(shouldStayOpen, opened != null)
+      if (shouldStayOpen) assertTrue((call to call) in checkNotNull(opened).openResults)
+    }
   }
 
   @Test
@@ -622,7 +689,7 @@ class ChatHistoryReaderLayoutTest {
               if (disclosure != null) {
                 item.tools.take(disclosure.limit).forEach { entry ->
                   val height = if (entry.identity in disclosure.openResults) 125.dp else 60.dp
-                  Text(checkNotNull(entry.activity.detail), modifier = disclosure.measure(entry.key, 0).height(height))
+                  Text(checkNotNull(entry.activity.detail), modifier = with(disclosure) { Modifier.measureToolHeight(entry.key).height(height) })
                 }
               }
             }
@@ -721,6 +788,32 @@ class ChatHistoryReaderLayoutTest {
     val closed = second.toggleWorkKeys(keys)
     assertTrue(closed.isEmpty())
     assertTrue(!summary(startCached, closed).expanded)
+  }
+
+  @Test
+  fun timestampFreeSummaryKeepsItsReconciledLocalIdentityWhenItGainsAnEntryId() {
+    val cache =
+      listOf(row(1, "user"), row(2).copy(phase = "commentary"), row(3), row(4, "user"))
+        .map { it.copy(entryId = null, timestampMs = null) }
+    val stored = timeline(cache).items.single { it is ChatTimelineItem.WorkedSummary }
+    val state = ChatReaderState(readingItemKey = chatTimelineItemKey(stored), readingItemVersion = chatTimelineItemVersion(stored))
+    val live = reconcileMessageIds(cache, cache.map { it.copy(id = "live-" + it.id, entryId = "entry-" + it.id) })
+    val loaded = timeline(live)
+    assertEquals(loaded.items.indexOfFirst { it is ChatTimelineItem.WorkedSummary }, loaded.readingIndex(state))
+  }
+
+  @Test
+  fun aTimestampFreeReplyDoesNotStopOnTheSameTextInANewerTurn() {
+    fun message(i: Int) =
+      when (i) {
+        19, 49 -> row(i, "user")
+        20, 50 -> row(i).copy(timestampMs = null, content = listOf(ChatMessageContent(text = "Done")))
+        else -> row(i)
+      }
+    val cache = (1..30).map { message(it).copy(entryId = null) }
+    val tail = reconcileMessageIds(cache, (31..60).map(::message))
+    val older = (1..30).map { message(it).copy(id = "live-$it") }
+    checkCollapsedHistoryRestore(cache, listOf(tail, older + tail), restoredKey = "message:live-20")
   }
 
   @Test
