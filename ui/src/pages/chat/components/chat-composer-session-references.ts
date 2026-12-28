@@ -14,7 +14,7 @@ import type { SessionListOptions } from "../../../lib/sessions/session-types.ts"
 
 const SESSION_TOKEN =
   /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
-const CLOSED_CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
+const CLOSED_CODE_SPAN = /(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
 const RESULT_LIMIT = 12;
 const SEARCH_DELAY_MS = 150;
 
@@ -47,7 +47,7 @@ export function findSessionTarget(value: string, caret: number) {
   }
   const start = caret - query.length - 1;
   const inCode =
-    before.replace(CLOSED_CODE_SPAN, "").includes("`") ||
+    /(?<!\\)`/u.test(before.replace(CLOSED_CODE_SPAN, "")) ||
     findMarkdownCodeRegions(before).some((code) => start >= code.start && start < code.end);
   return inCode ? null : { start, end: caret, query, session: true };
 }
@@ -75,14 +75,10 @@ export function createSessionReferences(
     pending = false;
   }
 
-  function present(
-    { application, currentKey }: SessionReferenceSource,
-    search: string,
-    fresh: GatewaySessionRow[] = [],
-  ) {
+  function present({ application, currentKey }: SessionReferenceSource, search: string) {
     const current = currentKey?.();
     const loaded = application.sessions.state.result?.sessions ?? [];
-    const rows = new Map([...found, ...loaded, ...fresh].map((row) => [row.key, row]));
+    const rows = new Map([...loaded, ...found].map((row) => [row.key, row]));
     return filterVisibleSessionRows([...rows.values()], { agentId: "", defaultAgentId: "" })
       .filter(
         (row) =>
@@ -128,7 +124,7 @@ export function createSessionReferences(
           pending = false;
           if (result) {
             found = result.sessions;
-            publish(present(active, search, found));
+            publish(present(active, search));
           }
         };
         pending = true;

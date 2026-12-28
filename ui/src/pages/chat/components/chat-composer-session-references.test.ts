@@ -41,6 +41,7 @@ describe("findSessionTarget", () => {
     ["see #rel", "rel"],
     ["(#release check", "release check"],
     ["Use ``a ` b`` and `c` #rel", "rel"],
+    ["a \\` b #rel", "rel"],
   ])("opens for %j", (value, query) => {
     expect(findSessionTarget(value, value.length)).toMatchObject({
       start: value.indexOf("#"),
@@ -64,6 +65,7 @@ describe("findSessionTarget", () => {
     "```\n#rel",
     "Use `text #rel",
     "Use ``a ` b #rel",
+    "A \\` then `code #rel",
     "Use ``a `b` #rel",
     "~~~\n#rel",
     "[#rel](/chat?session=a)",
@@ -170,7 +172,10 @@ describe("createSessionReferences", () => {
     const { references, publish } = setup([row("a", "Release loaded")], list);
     references.suggest("rel");
     await vi.runAllTimersAsync();
-    expect(references.suggest("rele")).toHaveLength(2);
+    expect(references.suggest("rele").map((item) => item.name)).toEqual([
+      "Release old",
+      "Release gone",
+    ]);
     await vi.runAllTimersAsync();
     expect(publish.mock.lastCall?.[0]).toMatchObject([{ name: "Release new" }]);
   });

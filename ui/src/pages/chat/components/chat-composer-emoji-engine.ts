@@ -101,9 +101,9 @@ export function createComposerEmojiEngine(
   }
 
   function dismissDraft(draft: EmojiMenuState, target: HTMLTextAreaElement | null) {
-    const start = draft.target?.session ? draft.target.start : undefined;
+    const token = draft.target?.session ? { ...draft.target } : undefined;
     reset(draft);
-    draft.dismissed = target ? { value: target.value, caret: target.selectionStart, start } : null;
+    draft.dismissed = target ? { value: target.value, caret: target.selectionStart, token } : null;
   }
 
   function dismiss(target: HTMLTextAreaElement | null) {
@@ -126,10 +126,18 @@ export function createComposerEmojiEngine(
         !target.readOnly &&
         target.selectionStart === target.selectionEnd;
       const next = eligible ? find(target.value, target.selectionStart) : null;
-      if (next?.session && next.start === draft.dismissed?.start) {
+      const dismissed = draft.dismissed?.token;
+      if (
+        draft.dismissed &&
+        dismissed &&
+        next?.session &&
+        next.start === dismissed.start &&
+        (next.query.startsWith(dismissed.query) || dismissed.query.startsWith(next.query))
+      ) {
+        draft.dismissed.token = next;
         return;
       }
-      if (draft.dismissed?.start !== undefined && target.value[draft.dismissed.start] !== "#") {
+      if (dismissed && target.value[dismissed.start] !== "#") {
         draft.dismissed = null;
       }
       if (sameToken(next, draft.target) && next?.end === draft.target?.end) {

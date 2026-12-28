@@ -15,7 +15,7 @@ export type EmojiMenuState = {
   target: ComposerSuggestionTarget | null;
   items: ComposerSuggestion[];
   index: number;
-  dismissed: { value: string; caret: number; start?: number } | null;
+  dismissed: { value: string; caret: number; token?: ComposerSuggestionTarget } | null;
 };
 
 export function createComposerEmojiMenu() {
