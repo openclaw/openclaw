@@ -30,6 +30,41 @@ describe("resolveBlankModelsAuthListProvider", () => {
       json: true,
     },
     {
+      argv: ["node", "openclaw", "models", "--status-json", "auth", "list", "--provider="],
+      json: false,
+    },
+    {
+      argv: ["node", "openclaw", "models", "--json", "auth", "list", "--provider="],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--provider=",
+        "--log-level=debug",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--provider=",
+        "--log-level",
+        "debug",
+        "--json",
+      ],
+      json: true,
+    },
+    {
       argv: [
         "node",
         "openclaw",
@@ -117,6 +152,22 @@ describe("resolveBlankModelsAuthListProvider", () => {
       ],
     },
     { argv: ["node", "openclaw", "models", "auth", "list", "--", "--provider="] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--status-json"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--bogus-flag"] },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
+        "list",
+        "--agent",
+        "--log-level",
+        "debug",
+        "--provider=",
+        "--json",
+      ],
+    },
   ])("accepts $argv", ({ argv }) => {
     expect(resolveBlankModelsAuthListProvider(argv)).toBeNull();
   });
