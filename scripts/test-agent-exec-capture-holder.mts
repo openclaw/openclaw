@@ -22,7 +22,11 @@ async function check() {
     const root = await fs.realpath(created);
     observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root));
     if (!(await observer.prepare())) {
-      return { status: "preparation-unavailable", ...observer.preparationFailure() };
+      return {
+        status: "preparation-unavailable",
+        ...observer.preparationFailure(),
+        tool: observer.toolFacts(),
+      };
     }
     token = retainPluginSourceCaptureInstance(root, "state");
     const capture = token.createDirectory();
@@ -61,7 +65,7 @@ async function check() {
     }
     const holder = await observer.inspect(db, Date.now() + 10_000, syscall);
     if (holder.status !== "leaf-listed" || holder.worker !== 1 || holder.localReferences !== 1) {
-      return { status: "holder-unconfirmed", busy, holder };
+      return { status: "holder-unconfirmed", busy, holder, tool: observer.toolFacts() };
     }
     await token.releaseAsync();
     released = true;
@@ -73,7 +77,7 @@ async function check() {
         return { status: "retirement-unconfirmed", busy };
       }
     }
-    return { status: "complete", busy, holder, generation: "absent" };
+    return { status: "complete", busy, holder, generation: "absent", tool: observer.toolFacts() };
   } finally {
     observer?.close();
     if (!released) {

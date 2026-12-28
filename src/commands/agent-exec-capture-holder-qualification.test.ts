@@ -9,6 +9,8 @@ import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import { retainPluginSourceCaptureInstance } from "../plugins/plugin-source-capture-directory.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  bindInstalledCaptureImage,
+  initialCaptureToolFacts,
   observeExecCaptureHolder,
   prepareOwnedCaptureAssembly,
   waitForCaptureChild,
@@ -25,6 +27,50 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const born = "133014551234567890";
+
+it("binds the installed file across case spellings only if both denote the same object", async () => {
+  const root = await fs.realpath(dirs.make("exec-capture-image-"));
+  const installed = path.join(root, "reader.exe");
+  const selected = path.join(root, "reader.EXE");
+  await fs.writeFile(installed, "fixture", { flag: "wx" });
+  const original = initialCaptureToolFacts();
+  await expect(
+    bindInstalledCaptureImage(installed, installed, original, () => {}),
+  ).resolves.toMatchObject({
+    executable: await fs.realpath(installed),
+  });
+  expect(original).toMatchObject({
+    regular: true,
+    singleLink: true,
+    volume: true,
+    fileId: true,
+    spelling: "exact",
+    installedIdentity: true,
+  });
+
+  let separate = true;
+  try {
+    await fs.writeFile(selected, "distinct", { flag: "wx" });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+      throw error;
+    }
+    separate = false;
+  }
+  const spelling = initialCaptureToolFacts();
+  const bound = bindInstalledCaptureImage(selected, installed, spelling, () => {});
+  if (separate) {
+    await expect(bound).rejects.toThrow();
+    expect(spelling.installedIdentity).toBe(false);
+  } else {
+    await expect(bound).resolves.toMatchObject({ executable: await fs.realpath(installed) });
+    expect(spelling.installedIdentity).toBe(true);
+  }
+  await fs.link(installed, path.join(root, "another-link"));
+  const linked = initialCaptureToolFacts();
+  await expect(bindInstalledCaptureImage(installed, installed, linked, () => {})).rejects.toThrow();
+  expect(linked).toMatchObject({ regular: true, singleLink: false, installedIdentity: true });
+});
 
 it("waits for a failed compiler to close and retains its file if closure stays unconfirmed", async () => {
   const root = await fs.realpath(dirs.make("exec-capture-settlement-"));

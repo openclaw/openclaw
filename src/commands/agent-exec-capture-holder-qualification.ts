@@ -70,9 +70,90 @@ type PinnedFixture = {
 };
 const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-async function readBoundFile(target: string, expected: string, limit: number) {
+type ToolFacts = {
+  pathPresent: boolean;
+  digestValid: boolean;
+  registryMatch: boolean | null;
+  regular: boolean | null;
+  singleLink: boolean | null;
+  volume: boolean | null;
+  fileId: boolean | null;
+  spelling: "unread" | "exact" | "case-only" | "different";
+  installedIdentity: boolean | null;
+};
+export function initialCaptureToolFacts(): ToolFacts {
+  return {
+    pathPresent: false,
+    digestValid: false,
+    registryMatch: null,
+    regular: null,
+    singleLink: null,
+    volume: null,
+    fileId: null,
+    spelling: "unread",
+    installedIdentity: null,
+  };
+}
+
+export async function bindInstalledCaptureImage(
+  selected: string,
+  installed: string,
+  facts: ToolFacts,
+  stage: (stage: Stage) => void,
+) {
+  stage("tool-registry");
+  facts.registryMatch = selected.toLowerCase() === installed.toLowerCase();
+  if (!facts.registryMatch) {
+    throw new ChangedCaptureIdentity();
+  }
+  stage("tool-stat");
+  const observed = await fs.lstat(selected, { bigint: true });
+  facts.regular = observed.isFile();
+  facts.singleLink = observed.nlink === 1n;
+  facts.volume = observed.dev !== 0n;
+  facts.fileId = observed.ino !== 0n;
+  stage("tool-canonical");
+  const [actual, expected] = await Promise.all([fs.realpath(selected), fs.realpath(installed)]);
+  facts.spelling =
+    actual === selected
+      ? "exact"
+      : actual.toLowerCase() === selected.toLowerCase()
+        ? "case-only"
+        : "different";
+  if (facts.spelling === "different" || expected.toLowerCase() !== installed.toLowerCase()) {
+    throw new ChangedCaptureIdentity();
+  }
+  stage("tool-installed");
+  const expectedStat = await fs.lstat(expected, { bigint: true });
+  const executableId = [observed.dev, observed.ino, observed.birthtimeNs].join(":");
+  // Windows can preserve a different spelling for the current image. Compare
+  // actual file identities before executing the registry-selected physical path.
+  facts.installedIdentity =
+    executableId === [expectedStat.dev, expectedStat.ino, expectedStat.birthtimeNs].join(":");
+  if (
+    !facts.regular ||
+    !facts.singleLink ||
+    !facts.volume ||
+    !facts.fileId ||
+    !facts.installedIdentity ||
+    !expectedStat.isFile() ||
+    expectedStat.nlink !== 1n
+  ) {
+    throw new ChangedCaptureIdentity();
+  }
+  return { executable: expected, executableId };
+}
+
+async function readBoundFile(
+  target: string,
+  expected: string,
+  limit: number,
+  progress?: (stage: Stage) => void,
+) {
+  progress?.("tool-open");
   const file = await fs.open(target, "r");
   try {
+    progress?.("tool-handle");
     const stat = await file.stat({ bigint: true });
     if (
       stat.size < 1n ||
@@ -84,6 +165,7 @@ async function readBoundFile(target: string, expected: string, limit: number) {
       throw new ChangedCaptureIdentity();
     }
     const bytes = Buffer.alloc(Number(stat.size));
+    progress?.("tool-read");
     let offset = 0;
     while (offset < bytes.length) {
       const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
@@ -92,6 +174,7 @@ async function readBoundFile(target: string, expected: string, limit: number) {
       }
       offset += bytesRead;
     }
+    progress?.("tool-recheck");
     if (
       (await file.stat({ bigint: true })).size !== stat.size ||
       (await identity(target, false)) !== expected
@@ -110,11 +193,9 @@ async function runFixture(
   deadline: number,
   stage: (value: Stage) => void,
 ): Promise<unknown> {
-  stage("tool-identity");
-  if (
-    hash(await readBoundFile(tool.executable, tool.executableId, 16 * 1024 * 1024)) !==
-    tool.toolDigest
-  ) {
+  const bytes = await readBoundFile(tool.executable, tool.executableId, 16 * 1024 * 1024, stage);
+  stage("tool-digest");
+  if (hash(bytes) !== tool.toolDigest) {
     throw new ChangedCaptureIdentity();
   }
   const remaining = deadline - Date.now();
@@ -226,26 +307,31 @@ export async function prepareOwnedCaptureAssembly(
 async function prepareNativeCaptureQuery(
   deadline: number,
   stage: (value: Stage) => void,
+  facts: ToolFacts,
 ): Promise<NativeQuery> {
-  stage("tool-identity");
-  const executable = process.env.OPENCLAW_TEST_CAPTURE_PWSH;
+  stage("tool-input");
+  const selected = process.env.OPENCLAW_TEST_CAPTURE_PWSH;
   const toolDigest = process.env.OPENCLAW_TEST_CAPTURE_PWSH_SHA256;
-  if (!executable || !toolDigest || !/^[a-f0-9]{64}$/u.test(toolDigest)) {
+  facts.pathPresent = Boolean(selected);
+  facts.digestValid = typeof toolDigest === "string" && /^[a-f0-9]{64}$/u.test(toolDigest);
+  if (!selected || !toolDigest || !facts.digestValid) {
     throw new Error("Unverified capture tool");
   }
+  stage("tool-registry");
   const installRoot = queryWindowsRegistryValue(
     "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
     "ProgramFilesDir",
     performance.now() + Math.max(0, deadline - Date.now()),
   );
-  if (
-    !installRoot ||
-    path.win32.join(installRoot, "PowerShell", "7", "pwsh.exe").toLowerCase() !==
-      executable.toLowerCase()
-  ) {
+  if (!installRoot) {
     throw new ChangedCaptureIdentity();
   }
-  const executableId = await identity(executable, false);
+  const image = await bindInstalledCaptureImage(
+    selected,
+    path.win32.join(installRoot, "PowerShell", "7", "pwsh.exe"),
+    facts,
+    stage,
+  );
   stage("loader");
   const repo = await resolveOpenClawPackageRoot({
     argv1: process.argv[1],
@@ -263,8 +349,7 @@ async function prepareNativeCaptureQuery(
     throw new ChangedCaptureIdentity();
   }
   const tool = {
-    executable,
-    executableId,
+    ...image,
     toolDigest,
     encoded: Buffer.from(source, "utf16le").toString("base64"),
   };
@@ -315,6 +400,8 @@ export function observeExecCaptureHolder(
   let native = testQuery;
   let prepStage: Stage = "tool-identity";
   let prepReason: CaptureHolder["reason"] = "failed";
+  const facts = initialCaptureToolFacts();
+  let finalFacts: ToolFacts | undefined;
   let preparation: Promise<boolean> | undefined;
   function prepare() {
     if (native) {
@@ -323,11 +410,15 @@ export function observeExecCaptureHolder(
     if (!preparation) {
       const deadline = Date.now() + 30_000;
       let terminal = false;
-      const pending = prepareNativeCaptureQuery(deadline - PREPARATION_RETIREMENT_MS, (stage) => {
-        if (!terminal) {
-          prepStage = stage;
-        }
-      });
+      const pending = prepareNativeCaptureQuery(
+        deadline - PREPARATION_RETIREMENT_MS,
+        (stage) => {
+          if (!terminal) {
+            prepStage = stage;
+          }
+        },
+        facts,
+      );
       preparation = raceWithTimeout(
         () => pending,
         Math.max(1, deadline - Date.now()),
@@ -336,6 +427,7 @@ export function observeExecCaptureHolder(
           // A late close cannot promote this preparation to usable binary evidence.
           terminal = true;
           prepStage = "preparation-unsettled";
+          finalFacts = { ...facts };
           return undefined;
         },
       )
@@ -603,6 +695,7 @@ export function observeExecCaptureHolder(
   return {
     prepare,
     preparationFailure: () => ({ stage: prepStage, reason: prepReason }),
+    toolFacts: () => ({ ...(finalFacts ?? facts) }),
     close() {
       sealed = true;
       resources.dispose();
