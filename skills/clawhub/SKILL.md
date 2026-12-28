@@ -145,14 +145,14 @@ for review and give the user the [Template review and Add instructions](https://
 
 ## Manage installed skills
 
-Use the same `--agent` for workspace checks and updates. For shared skills,
-use `--global` instead for verification and updates.
+`list` and `check` target an agent. For `verify` and `update`, choose the
+skill's scope: `--agent <id>` for a workspace or `--global` for shared skills.
 
 ```bash
 openclaw skills list --agent research
 openclaw skills check --agent research
 openclaw skills update @owner/my-skill --agent research
-openclaw skills update --all --agent research
+openclaw skills update @owner/my-skill --global
 ```
 
 ## Remove an installed skill
