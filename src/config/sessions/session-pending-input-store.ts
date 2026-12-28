@@ -517,8 +517,13 @@ export async function preparePendingInputStore(
                     verify,
                   );
                   verify();
-                  const row =
-                    snapshot?.kind === "source" && snapshot.current ? snapshot.pending : undefined;
+                  if (snapshot?.kind !== "source") {
+                    throw error;
+                  }
+                  if (!snapshot.current) {
+                    return;
+                  }
+                  const row = snapshot.pending;
                   if (
                     !row ||
                     row.seq !== original.seq ||

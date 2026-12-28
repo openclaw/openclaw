@@ -1431,6 +1431,7 @@ it.for([
   { outcome: "committed", stage: "first" },
   { outcome: "queued", stage: "restore" },
   { outcome: "queued", stage: "replacement" },
+  { outcome: "committed", stage: "replacement" },
   { outcome: "committed", stage: "restore" },
   { outcome: "committed", stage: "cleanup" },
   { outcome: "queued", stage: "prepared" },
@@ -1643,6 +1644,13 @@ it.for([
         expect(blocked.retryInBackground).toBe(false);
         expect(delivered).toEqual([]);
         expect(fault.finishes).toBe(1);
+        expect(
+          owners.hasRegisteredSessionPendingInputOwner(retained.target.storePath, {
+            input_id: id,
+            session_key: fixture.scope.sessionKey,
+            session_id: fixture.scope.sessionId,
+          }),
+        ).toBe(true);
         return;
       }
       if (stage === "restore" && outcome === "queued") {
