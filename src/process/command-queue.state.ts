@@ -208,13 +208,17 @@ export function getQueueState() {
 export function isSubagentWaitBlockedBy(
   owner: object,
   wait: Readonly<CommandQueueWait>,
-  capacity: NonNullable<QueueEntry["subagentTask"]>,
+  capacity: QueueEntry["subagentTask"],
 ) {
   const held = queueState.subagentHolders.get(owner);
   if (!held || !wait.queued) {
     return false;
   }
-  if (held.entry.subagentTask === capacity && capacity.active >= capacity.maxConcurrent) {
+  if (
+    capacity &&
+    held.entry.subagentTask === capacity &&
+    capacity.active >= capacity.maxConcurrent
+  ) {
     return true;
   }
   const lane = queueState.lanes.get(wait.lane);

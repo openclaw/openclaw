@@ -436,6 +436,10 @@ describe("sessions_send dispatch admission", () => {
       title: "stops a pending sibling reply when the sender's spawner slot blocks it",
     },
     {
+      relation: "unbound",
+      title: "ends a sender-blocked lane wait for a turn without task membership",
+    },
+    {
       relation: "other-lane",
       title: "keeps the reply observation when a different turn holds the spawner slot",
     },
@@ -446,7 +450,7 @@ describe("sessions_send dispatch admission", () => {
     { relation: "supervised", title: "explains passive reports to a pinned caller" },
   ] as const)("$title", async ({ relation }) => {
     const late = relation === "late" || relation === "late-lane";
-    const sameLane = relation === "lane" || relation === "late-lane";
+    const sameLane = relation === "lane" || relation === "late-lane" || relation === "unbound";
     const other = relation === "other-lane";
     const cap = relation === "blocked" || relation === "late" ? 1 : 2;
     const blocked = cap === 1 || sameLane;
@@ -526,7 +530,8 @@ describe("sessions_send dispatch admission", () => {
         execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
       );
     if (sibling) {
-      using incumbent = prepareSubagentTaskLaunch(cap, root.sessionKey, root);
+      using incumbent =
+        relation === "unbound" ? undefined : prepareSubagentTaskLaunch(cap, root.sessionKey, root);
       incumbent?.bind("earlier-run", targetSessionKey, target.sessionId);
       let earlier: Promise<unknown> | undefined;
       const unlisten = onSessionLifecycleEvent((event) => {

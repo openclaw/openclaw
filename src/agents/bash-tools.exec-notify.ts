@@ -171,11 +171,7 @@ export async function awaitExecsForYield(
       (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
     ) {
       session.resumeOwnerRunId = runId;
-      bindSubagentTaskExecYield(
-        getGatewayToolCallerIdentity()?.operationalRunInstance,
-        runId,
-        notificationOwners(session),
-      );
+      bindSubagentTaskExecYield(getGatewayToolCallerIdentity(), runId, notificationOwners(session));
     }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {

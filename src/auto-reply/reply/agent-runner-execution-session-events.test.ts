@@ -105,7 +105,7 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
-  it("keeps the root task only for exec exits owned by its yielded turns", async () => {
+  it.each([true, false])("keeps the root task for exec wakes (spawned: %s)", async (spawned) => {
     const key = "agent:main:dashboard:root";
     const sessionId = "origin";
     const agentId = "main";
@@ -165,11 +165,15 @@ describe("ordinary session event execution", () => {
       return admission;
     };
     try {
-      const initial = childBudget(root);
-      expect(initial).toBeDefined();
+      const before = spawned ? childBudget(root) : undefined;
       await arm(root);
       const wake = await resume("first-wake", "source");
-      expect(childBudget(wake)).toBe(initial);
+      const initial = childBudget(wake);
+      expect(initial).toBeDefined();
+      if (spawned) {
+        expect(initial).toBe(before);
+      }
+      expect(childBudget(await resume("other-exit", "source"))).toBe(initial);
       await withExecRequestTurn(
         { identity: { ...target, runId: "first-wake" }, owners: [owner], continues: true },
         () => arm(wake),

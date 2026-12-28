@@ -462,17 +462,16 @@ export function createEmbeddedRunLaneController<
       return await laneExecution.finally(() => releaseTerminalProducerFence?.());
     };
     const current = options.getParams();
-    const taskExecution =
+    const taskAdmission =
       !current.swarmExecutionLane &&
       current.config?.agents?.defaults?.subagents?.maxConcurrentPerTask
-        ? (
-            await import("../../subagents/registry/subagent-task-capacity.js")
-          ).resolveSubagentTaskExecution(
-            (current.preparedRunAdmission ?? current.admittedRunContext)?.operationalRunInstance,
-            current.sessionKey,
-            current.sessionId,
-          )
+        ? await import("../../subagents/registry/subagent-task-capacity.js")
         : undefined;
+    const taskExecution = taskAdmission?.resolveSubagentTaskExecution(
+      (current.preparedRunAdmission ?? current.admittedRunContext)?.operationalRunInstance,
+      current.sessionKey,
+      current.sessionId,
+    );
     const queueOptions: CommandQueueAdmissionOptions & AdmissionDiagnostics = {
       ...(taskExecution
         ? { subagentTask: taskExecution.capacity, subagentTaskOwner: taskExecution.owner }
@@ -484,7 +483,11 @@ export function createEmbeddedRunLaneController<
         ? "background"
         : sessionLanePolicy.priority,
       onQueued: (wait) => {
-        releaseTaskWait = taskExecution?.trackWait(options.getParams().replyOperation, wait);
+        releaseTaskWait = taskAdmission?.trackSubagentLaneWait(
+          options.getParams().replyOperation,
+          wait,
+          taskExecution?.capacity,
+        );
         beginCapacityWait();
         noteCapacityWait();
         options

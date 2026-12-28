@@ -210,6 +210,7 @@ export async function runCliFallbackCandidate(
           runId: params.runId,
         },
         admission: {
+          lane: params.runLane,
           preparedRunAdmission: params.preparedRunAdmission,
           lifecycleGeneration: params.lifecycleGeneration,
           isFinalFallbackAttempt: params.isFinalFallbackAttempt,

@@ -185,6 +185,11 @@ function resolveNextGroupLane(group: LaneGroupState): string | undefined {
   return selected?.lane;
 }
 
+export function canDrainHeadInGroup(lane: string): boolean {
+  const group = getLaneGroup(lane);
+  return !group || resolveNextGroupLane(group) === lane;
+}
+
 export function drainCommandLaneGroup(lane: string, drainLane: BoundedDrainLaneFn): void {
   const group = getLaneGroup(lane);
   if (!group || DRAINING_GROUPS.has(group)) {

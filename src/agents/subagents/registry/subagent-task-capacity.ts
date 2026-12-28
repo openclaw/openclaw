@@ -29,6 +29,7 @@ type Member = {
 };
 
 type Launch = { member: Member; sessionId?: string };
+type TaskCaller = { sessionKey: string; operationalRunInstance?: OperationalRunInstanceRef };
 
 const { turns, members, launching, waiting, waitChanges, execRoots } = resolveGlobalSingleton(
   Symbol.for("openclaw.subagentTaskCapacity"),
@@ -38,10 +39,10 @@ const { turns, members, launching, waiting, waitChanges, execRoots } = resolveGl
     launching: new Map<string, Launch>(),
     waiting: new WeakMap<
       ReplyOperation,
-      { capacity: SubagentTaskCapacity; ticket: Readonly<CommandQueueWait> }
+      { capacity: SubagentTaskCapacity | undefined; ticket: Readonly<CommandQueueWait> }
     >(),
     waitChanges: new WeakMap<SessionControllerMailbox, ReturnType<typeof createChangeListeners>>(),
-    execRoots: new WeakMap<ExecRequestOwner, Map<string, Member>>(),
+    execRoots: new WeakMap<ExecRequestOwner, Map<string, OperationalRunInstanceRef>>(),
   }),
 );
 
@@ -60,10 +61,27 @@ function stage(member: Member, runId: string, sessionId?: string) {
   };
 }
 
+function taskForTurn(
+  instance: OperationalRunInstanceRef,
+  sessionKey: string,
+  maxConcurrent: number,
+): Member {
+  const existing = turns.get(instance);
+  if (existing) {
+    return existing;
+  }
+  const root = {
+    sessionKey,
+    capacity: { maxConcurrent, active: 0, waiting: new Map<string, number>() },
+  };
+  turns.set(instance, root);
+  return root;
+}
+
 export function prepareSubagentTaskLaunch(
   maxConcurrent: number | undefined,
   controller: string,
-  caller: { sessionKey: string; operationalRunInstance?: OperationalRunInstanceRef } | undefined,
+  caller: TaskCaller | undefined,
   requesterTurnRunId?: string,
 ) {
   if (maxConcurrent === undefined) {
@@ -79,14 +97,10 @@ export function prepareSubagentTaskLaunch(
       "maxConcurrentPerTask requires a native spawn from the current controller turn.",
     );
   }
-  const parent = turns.get(instance) ?? {
-    sessionKey: controller,
-    capacity: { maxConcurrent, active: 0, waiting: new Map<string, number>() },
-  };
+  const parent = taskForTurn(instance, controller, maxConcurrent);
   if (parent.sessionKey !== controller) {
     throw new Error("The spawning turn no longer owns this session.");
   }
-  turns.set(instance, parent);
   let closed = false;
   let pending: Disposable | undefined;
   return {
@@ -109,26 +123,23 @@ export function prepareSubagentTaskLaunch(
 }
 
 export function bindSubagentTaskExecYield(
-  instance: OperationalRunInstanceRef | undefined,
+  caller: TaskCaller | undefined,
   runId: string,
   owners: readonly ExecRequestOwner[] | undefined,
 ) {
-  if (!instance || instance.runId !== runId) {
-    return;
-  }
-  const root = turns.get(instance);
-  if (!root || root.parent) {
+  const instance = caller?.operationalRunInstance;
+  if (!instance || instance.runId !== runId || !caller.sessionKey || turns.get(instance)?.parent) {
     return;
   }
   for (const owner of owners ?? []) {
     if (
       owner.signal.aborted ||
-      !execRequestMatches(owner, { runId, sessionKey: root.sessionKey })
+      !execRequestMatches(owner, { runId, sessionKey: caller.sessionKey })
     ) {
       continue;
     }
-    const roots = execRoots.get(owner) ?? new Map<string, Member>();
-    roots.set(runId, root);
+    const roots = execRoots.get(owner) ?? new Map<string, OperationalRunInstanceRef>();
+    roots.set(runId, instance);
     execRoots.set(owner, roots);
   }
 }
@@ -138,11 +149,12 @@ export function inheritSubagentTaskExecWake(
   target: { sessionKey: string; sessionId: string; agentId: string },
   resumesRunId: string,
   owners: readonly ExecRequestOwner[] | undefined,
+  maxConcurrent: number,
 ) {
   if (turns.has(instance)) {
     return;
   }
-  let root: Member | undefined;
+  let source: OperationalRunInstanceRef | undefined;
   for (const owner of owners ?? []) {
     const candidate = execRoots.get(owner)?.get(resumesRunId);
     if (
@@ -152,13 +164,16 @@ export function inheritSubagentTaskExecWake(
     ) {
       continue;
     }
-    if (candidate.sessionKey !== target.sessionKey || (root && root !== candidate)) {
+    if (source && source !== candidate) {
       return;
     }
-    root = candidate;
+    source = candidate;
   }
-  if (root) {
-    turns.set(instance, root);
+  if (source) {
+    const root = taskForTurn(source, target.sessionKey, maxConcurrent);
+    if (!root.parent && root.sessionKey === target.sessionKey) {
+      turns.set(instance, root);
+    }
   }
 }
 
@@ -192,10 +207,10 @@ export function watchSubagentTaskMailbox(
   return { signal: blocked.signal, [Symbol.dispose]: unsubscribe };
 }
 
-function trackWait(
-  capacity: SubagentTaskCapacity,
+export function trackSubagentLaneWait(
   operation: ReplyOperation | undefined,
   ticket: Readonly<CommandQueueWait> | undefined,
+  capacity: SubagentTaskCapacity | undefined,
 ) {
   if (!operation || !ticket) {
     return undefined;
@@ -303,7 +318,5 @@ export function resolveSubagentTaskExecution(
     lane: SUBAGENT_LANE_PREFIX + member.parent.sessionKey,
     capacity,
     owner: instance,
-    trackWait: (operation: ReplyOperation | undefined, wait?: Readonly<CommandQueueWait>) =>
-      trackWait(capacity, operation, wait),
   };
 }

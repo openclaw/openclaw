@@ -394,15 +394,21 @@ it("covers pre-registration dispatch, closes failed launches and rejects stale c
   );
 });
 
-it.each([undefined, 1])(
-  "admits a direct CLI candidate alongside embedded work only with spare capacity (limit: %s)",
-  async (cap) => {
+it.each([
+  { cap: undefined, visible: true, blocked: false },
+  { cap: 1, visible: true, blocked: true },
+  { cap: 2, visible: true, blocked: false },
+  { cap: 2, visible: false, blocked: true },
+] as const)(
+  "preserves direct CLI lane and task admission (visible=$visible, limit=$cap)",
+  async ({ cap, visible, blocked }) => {
+    setCommandLaneConcurrency(CommandLane.Subagent, 1);
     setRuntimeConfigSnapshot({
       agents: { defaults: { subagents: { maxConcurrentPerTask: cap } } },
     });
     const root = turn("root"),
       a = spawn(root, "a", cap),
-      b = spawn(root, "b", cap, true);
+      b = spawn(root, "b", cap, visible);
     const gate = createDeferred(),
       entered = createDeferred();
     const first = run(a, cap, async () => {
@@ -411,23 +417,30 @@ it.each([undefined, 1])(
     });
     await awaitGateBeforeSettlement(entered.promise, first, "embedded turn did not start");
     let starts = 0;
+    const cliOptions = {
+      preparedRunAdmission: b.preparedRunAdmission,
+      isFinalFallbackAttempt: true,
+      lane: visible ? CommandLane.Main : CommandLane.Subagent,
+    };
     const cli = withLocalSessionPlacementTurnSettlement(
       { runId: b.runId, sessionId: b.sessionId, sessionKey: b.sessionKey, agentId: "main" },
       async () => {
         starts++;
         return { meta: { durationMs: 1 } };
       },
-      { preparedRunAdmission: b.preparedRunAdmission, isFinalFallbackAttempt: true },
+      cliOptions,
     );
     try {
       if (cap === undefined) {
         await cli;
-        expect(starts).toBe(1);
       } else {
         await nextEventLoopTurn();
-        expect(starts).toBe(0);
-        expect(getCommandLaneSnapshot("subagent:" + root.sessionKey).queuedCount).toBe(1);
       }
+      expect(getCommandLaneSnapshot("subagent:" + root.sessionKey).queuedCount).toBe(
+        blocked && !visible ? 1 : 0,
+      );
+      expect(getCommandLaneSnapshot(CommandLane.Main).queuedCount).toBe(blocked && visible ? 1 : 0);
+      expect(starts).toBe(blocked ? 0 : 1);
     } finally {
       gate.resolve();
       await Promise.all([first, cli]);

@@ -18,6 +18,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   applyCommandLaneCapacity,
   canAdmitInGroup,
+  canDrainHeadInGroup,
   type CommandLaneGroupSpec,
   drainCommandLaneGroup,
   getLaneGroup,
@@ -185,7 +186,7 @@ function drainSubagentTask(task: NonNullable<QueueEntry["subagentTask"]>): void 
       !state ||
       state.draining ||
       state.activeTasks.size >= state.maxConcurrent ||
-      !canAdmitInGroup(lane)
+      !canDrainHeadInGroup(lane)
     ) {
       continue;
     }
