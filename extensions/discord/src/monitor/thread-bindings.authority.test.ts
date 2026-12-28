@@ -217,6 +217,76 @@ it.each(["parent lookup", "child creation"] as const)(
   },
 );
 
+it.each(["touch", "unbind thread", "unbind session"] as const)(
+  "rejects a queued %s after its provider exits while the account stays live",
+  async (operation) => {
+    const scope = { channel: "discord", accountId: "default" };
+    const target = {
+      threadId: THREAD,
+      channelId: PARENT,
+      targetSessionKey: sessionKey,
+      targetKind: "session" as const,
+      agentId: "main",
+      webhookId: webhook.id,
+      webhookToken: webhook.token,
+    };
+    const original = await manager.bindTarget(target);
+    assert(original);
+    const provider = await createThreadBindingManager(
+      {
+        cfg: EMPTY_DISCORD_TEST_CONFIG,
+        token: "synthetic-token",
+        persist: false,
+        enableSweeper: false,
+      },
+      {},
+    );
+    assert(provider);
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    fixture.get.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return { ...threadChannel, id: CHILD };
+    });
+    const binding = manager.bindTarget({
+      ...target,
+      channelId: undefined,
+      threadId: CHILD,
+      targetSessionKey: "agent:main:other",
+    });
+    const service = getSessionBindingService();
+    const bindingId = `default:${THREAD}`;
+    const at = original.lastActivityAt + 1000;
+    const write = () =>
+      operation === "touch"
+        ? service.touchAsync(bindingId, at, scope)
+        : service.unbind({
+            scope,
+            reason: "manual",
+            ...(operation === "unbind thread" ? { bindingId } : { targetSessionKey: sessionKey }),
+          });
+    try {
+      await Promise.race([entered.promise, binding]);
+      expect(fixture.get.mock.calls.at(-1)?.[0]).toBe(`/channels/${CHILD}`);
+      const rejected = expect(write()).rejects.toThrow("adapter was replaced");
+      await provider.stop();
+      resume.resolve();
+      const [completed] = await Promise.all([binding, rejected]);
+      expect(completed?.threadId).toBe(CHILD);
+      expect(manager.getByThreadId(THREAD)).toBe(original);
+      expect(fixture.bot).not.toHaveBeenCalled();
+      await write();
+      expect(manager.getByThreadId(THREAD)?.lastActivityAt).toBe(
+        operation === "touch" ? at : undefined,
+      );
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([binding, provider.stop()]);
+    }
+  },
+);
+
 it("drains native create without blocking another account's mutations or shutdown", async () => {
   const independent = await createManager({ accountId: "independent", token: undefined });
   const independentThread = "444444444444444444";

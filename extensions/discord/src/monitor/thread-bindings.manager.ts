@@ -162,10 +162,13 @@ function createLoadedThreadBindingManager(
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
   let sweepPromise: Promise<void> | undefined;
-  const assertManagerCurrent = () => {
+  // An auxiliary lease can keep the manager alive after the adapter that queued
+  // a mutation retires. Check both owners at the write, including persistence.
+  const assertManagerCurrent = (assertOrigin?: () => void) => {
     if (MANAGERS_BY_ACCOUNT_ID.get(accountId) !== manager) {
       throw new Error("Discord thread binding manager was retired");
     }
+    assertOrigin?.();
   };
   const runOwnedMutation = <T>(operation: () => Promise<T>): Promise<T> => {
     if (stopping) {
@@ -299,10 +302,7 @@ function createLoadedThreadBindingManager(
       previous: existingLocal,
       next: null,
       persist: unbindParams.persist ?? persist,
-      assertCurrent: () => {
-        assertManagerCurrent();
-        unbindParams.assertCurrent?.();
-      },
+      assertCurrent: () => assertManagerCurrent(unbindParams.assertCurrent),
     });
     manager.notifyUnbound(existingLocal, unbindParams);
     return existingLocal;
@@ -426,7 +426,7 @@ function createLoadedThreadBindingManager(
           next: nextRecord,
           persist: (touchParams.persist ?? persist) && shouldPersistAnyBindingState(),
           minIntervalMs: THREAD_BINDING_TOUCH_PERSIST_MIN_INTERVAL_MS,
-          assertCurrent: assertManagerCurrent,
+          assertCurrent: () => assertManagerCurrent(touchParams.assertCurrent),
         });
         return nextRecord;
       });
@@ -575,12 +575,8 @@ function createLoadedThreadBindingManager(
             previous: existingValue,
             next: record,
             persist,
-            assertCurrent: () => {
-              assertManagerCurrent();
-              if (!nativeBindingCreated) {
-                assertCurrent?.();
-              }
-            },
+            assertCurrent: () =>
+              assertManagerCurrent(nativeBindingCreated ? undefined : assertCurrent),
           }),
         );
 
@@ -626,6 +622,7 @@ function createLoadedThreadBindingManager(
           }
           const entry = await unbindThread({
             threadId: binding.threadId,
+            assertCurrent: unbindParams.assertCurrent,
             reason: unbindParams.reason,
             sendFarewell: unbindParams.sendFarewell,
             farewellText: unbindParams.farewellText,

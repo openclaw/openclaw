@@ -155,10 +155,20 @@ export function createThreadBindingSessionAdapter(params: {
     touchConversation: (threadId, at) =>
       params.manager.touchThreadSync({ threadId, at, persist: true }),
     touchConversationAsync: (threadId, at) =>
-      params.manager.touchThread({ threadId, at, persist: true }),
-    unbindConversation: (threadId, reason) => params.manager.unbindThread({ threadId, reason }),
+      params.manager.touchThread({
+        threadId,
+        at,
+        persist: true,
+        assertCurrent: params.assertCurrent,
+      }),
+    unbindConversation: (threadId, reason) =>
+      params.manager.unbindThread({ threadId, reason, assertCurrent: params.assertCurrent }),
     unbindBySessionKey: (targetSessionKey, reason) =>
-      params.manager.unbindBySessionKey({ targetSessionKey, reason }),
+      params.manager.unbindBySessionKey({
+        targetSessionKey,
+        reason,
+        assertCurrent: params.assertCurrent,
+      }),
   });
 }
 
