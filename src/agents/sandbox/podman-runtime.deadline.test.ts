@@ -2,9 +2,9 @@ import { expect, it, vi } from "vitest";
 import { DOCKER_SANDBOX_ENGINE } from "./container-engine.js";
 import { assertDockerPersistentTargetCurrent } from "./docker-persistent-target.js";
 import { validateSandboxContainerEngineTarget } from "./podman-runtime.js";
-vi.mock("./docker-persistent-target.js", () => ({
+vi.mock(import("./docker-persistent-target.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   assertDockerPersistentTargetCurrent: vi.fn(),
-  dockerPersistentTargetFromEngineTarget: vi.fn(),
 }));
 it.each([true, false])(
   "classifies only a Docker validator-owned timeout (expired: %s)",
@@ -13,17 +13,24 @@ it.each([true, false])(
     const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
     const error = Object.assign(new Error("private endpoint"), { name: "AbortError" });
     try {
-      vi.mocked(assertDockerPersistentTargetCurrent).mockImplementationOnce(async (_, signal) => {
-        expect(signal).toBe(deadline.signal);
-        if (expired) {
-          deadline.abort(new DOMException("deadline", "TimeoutError"));
-        }
-        throw error;
-      });
+      vi.mocked(assertDockerPersistentTargetCurrent).mockImplementationOnce(
+        async (target, signal) => {
+          expect(target).toEqual({
+            kind: "docker",
+            daemonId: "test",
+            endpoint: "unix:///fixture/docker.sock",
+          });
+          expect(signal).toBe(deadline.signal);
+          if (expired) {
+            deadline.abort(new DOMException("deadline", "TimeoutError"));
+          }
+          throw error;
+        },
+      );
       await expect(
         validateSandboxContainerEngineTarget(DOCKER_SANDBOX_ENGINE, {
           key: "docker:test",
-          globalArgs: [],
+          globalArgs: ["--host", "unix:///fixture/docker.sock"],
         }),
       ).rejects.toBe(error);
       expect(timeout).toHaveBeenCalledWith(30000);
