@@ -86,6 +86,7 @@ export function parseDiscordTarget(
     ],
     atUserPattern: /^\d+$/,
     atUserErrorMessage: "Discord DMs require a user id (use user:<id> or a <@id> mention)",
+    caseInsensitivePrefixes: true,
   });
   if (userTarget) {
     return userTarget;

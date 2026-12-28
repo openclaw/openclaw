@@ -23,6 +23,13 @@ describe("parseSlackTarget", () => {
         normalized: testCase.normalized,
       });
     }
+    expect(parseSlackTarget("User:U12345678")).toMatchObject({
+      kind: "user",
+      id: "U12345678",
+      normalized: "user:u12345678",
+    });
+    expect(parseSlackTarget("CHANNEL:C123")).toMatchObject({ kind: "channel", id: "C123" });
+    expect(parseSlackTarget("SLACK:U999")).toMatchObject({ kind: "user", id: "U999" });
   });
 
   it("formats bare and structurally valid workspace-qualified targets", () => {

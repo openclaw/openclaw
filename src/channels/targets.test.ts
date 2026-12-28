@@ -42,24 +42,53 @@ describe("channel targets", () => {
     );
   });
 
+  it("parseMentionPrefixOrAtUserTarget preserves literal prefix matching by default", () => {
+    const prefixes = [
+      { prefix: "dm:", kind: "user" as const },
+      { prefix: "DM:", kind: "channel" as const },
+    ];
+    expect(
+      parseMentionPrefixOrAtUserTarget({
+        raw: "DM:42",
+        mentionPattern: /^<@([A-Z0-9]+)>$/i,
+        prefixes,
+        atUserPattern: /^[A-Z0-9]+$/i,
+        atUserErrorMessage: "bad user",
+      }),
+    ).toEqual({ kind: "channel", id: "42", raw: "DM:42", normalized: "channel:42" });
+    expect(
+      parseMentionPrefixOrAtUserTarget({
+        raw: "Dm:42",
+        mentionPattern: /^<@([A-Z0-9]+)>$/i,
+        prefixes,
+        atUserPattern: /^[A-Z0-9]+$/i,
+        atUserErrorMessage: "bad user",
+      }),
+    ).toBeUndefined();
+  });
+
   it.each([
     ["User:U12345678", { kind: "user", id: "U12345678", normalized: "user:u12345678" }],
     ["CHANNEL:C12345678", { kind: "channel", id: "C12345678", normalized: "channel:c12345678" }],
     ["Slack: U999 ", { kind: "user", id: "U999", normalized: "user:u999" }],
     ["USER:   ", undefined],
     ["SLAC\u212A:U12345678", undefined],
-  ] as const)("parseMentionPrefixOrAtUserTarget matches %s case-insensitively", (raw, expected) => {
-    const target = parseMentionPrefixOrAtUserTarget({
-      raw,
-      mentionPattern: /^<@([A-Z0-9]+)>$/i,
-      prefixes: [
-        { prefix: "user:", kind: "user" },
-        { prefix: "channel:", kind: "channel" },
-        { prefix: "slack:", kind: "user" },
-      ],
-      atUserPattern: /^[A-Z0-9]+$/i,
-      atUserErrorMessage: "bad user",
-    });
-    expect(target).toEqual(expected ? { ...expected, raw } : undefined);
-  });
+  ] as const)(
+    "parseMentionPrefixOrAtUserTarget matches %s case-insensitively when opted in",
+    (raw, expected) => {
+      const target = parseMentionPrefixOrAtUserTarget({
+        raw,
+        mentionPattern: /^<@([A-Z0-9]+)>$/i,
+        prefixes: [
+          { prefix: "user:", kind: "user" },
+          { prefix: "channel:", kind: "channel" },
+          { prefix: "slack:", kind: "user" },
+        ],
+        atUserPattern: /^[A-Z0-9]+$/i,
+        atUserErrorMessage: "bad user",
+        caseInsensitivePrefixes: true,
+      });
+      expect(target).toEqual(expected ? { ...expected, raw } : undefined);
+    },
+  );
 });

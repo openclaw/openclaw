@@ -48,13 +48,17 @@ export function parseMentionPrefixOrAtUserTarget(params: {
   prefixes: Array<{ prefix: string; kind: MessagingTargetKind }>;
   atUserPattern: RegExp;
   atUserErrorMessage: string;
+  caseInsensitivePrefixes?: boolean;
 }): MessagingTarget | undefined {
   const match = params.raw.match(params.mentionPattern);
   if (match?.[1]) {
     return buildMessagingTarget("user", match[1], params.raw);
   }
   for (const { prefix, kind } of params.prefixes) {
-    if (toAsciiLower(params.raw.slice(0, prefix.length)) === toAsciiLower(prefix)) {
+    const matchesPrefix = params.caseInsensitivePrefixes
+      ? toAsciiLower(params.raw.slice(0, prefix.length)) === toAsciiLower(prefix)
+      : params.raw.startsWith(prefix);
+    if (matchesPrefix) {
       const id = params.raw.slice(prefix.length).trim();
       if (id) {
         return buildMessagingTarget(kind, id, params.raw);

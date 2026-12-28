@@ -20,6 +20,9 @@ it("parses provider-prefixed channel targets", () => {
     id: "555",
     normalized: "channel:555",
   });
+  expect(parseDiscordTarget("User:123")).toMatchObject({ kind: "user", id: "123" });
+  expect(parseDiscordTarget("CHANNEL:555")).toMatchObject({ kind: "channel", id: "555" });
+  expect(parseDiscordTarget("Discord:456")).toMatchObject({ kind: "user", id: "456" });
 });
 
 it.each([

@@ -133,6 +133,7 @@ export function parseSlackTarget(
     ],
     atUserPattern: /^[A-Z0-9]+$/i,
     atUserErrorMessage: "Slack DMs require a user id (use user:<id> or <@id>)",
+    caseInsensitivePrefixes: true,
   });
   if (userTarget) {
     return userTarget;
