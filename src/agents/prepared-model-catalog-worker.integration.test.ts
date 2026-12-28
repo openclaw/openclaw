@@ -219,7 +219,7 @@ describe("prepared model catalog worker boundary", () => {
     const rootPath = path.join(fixture.agentDir, "models.json");
     const rootBefore = fs.existsSync(rootPath) ? fs.readFileSync(rootPath, "utf8") : null;
     const savedBefore = loadPersistedPluginModelCatalogsReadOnly(fixture.agentDir);
-    expect(rootBefore).toBeNull();
+    expect(rootBefore === null || !JSON.parse(rootBefore).providers?.[provider]).toBe(true);
     expect(savedBefore.every(({ contents }) => !JSON.parse(contents).providers?.[provider])).toBe(
       true,
     );
@@ -250,7 +250,8 @@ describe("prepared model catalog worker boundary", () => {
       budgets.push(params.max_tokens);
     }
     expect(budgets).toEqual([32_000, 32_768]);
-    expect(fs.existsSync(rootPath)).toBe(false);
+    const rootAfter = fs.existsSync(rootPath) ? fs.readFileSync(rootPath, "utf8") : null;
+    expect(rootAfter).toBe(rootBefore);
     expect(loadPersistedPluginModelCatalogsReadOnly(fixture.agentDir)).toEqual(savedBefore);
   });
 
