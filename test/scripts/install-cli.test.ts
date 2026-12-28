@@ -1737,6 +1737,12 @@ esac
       "unbound variable",
     ],
     [
+      "missing required binary",
+      "PATH=/nonexistent require_bin tar",
+      "Missing required binary: tar. Install it with your system package manager, then rerun the installer.",
+      "",
+    ],
+    [
       "npm source target",
       "os_detect() { echo linux; }; OPENCLAW_VERSION=main; install_openclaw",
       "npm installs do not support OpenClaw GitHub source targets",
