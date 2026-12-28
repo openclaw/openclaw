@@ -1896,10 +1896,6 @@ button.chat-reply-attribution__target:disabled {
     }
 
     .chat-group-messages > .chat-bubble:hover + .chat-message-footer,
-    .chat-group-messages
-      > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed)
-      + .chat-context-attachment
-      + .chat-message-footer,
     .chat-group-messages > .chat-message--reply:has(> .chat-bubble:hover) + .chat-message-footer,
     .chat-message-footer:hover,
     .chat-group-messages
@@ -1913,6 +1909,16 @@ button.chat-reply-attribution__target:disabled {
       --chat-footer-disclosure-pointer-events: auto;
       --chat-footer-action-opacity: 0.6;
     }
+  }
+
+  .chat-group.user.chat-group--peer
+    .chat-group-messages
+    > .chat-bubble--actions-revealed
+    + .chat-context-attachment
+    + .chat-message-footer {
+    --chat-footer-disclosure-opacity: 1;
+    --chat-footer-disclosure-pointer-events: auto;
+    --chat-footer-action-opacity: 0.6;
   }
 
   .chat-group.chat-group--reply {
