@@ -207,27 +207,32 @@ export async function stopDockerPersistentExec(
 export async function listDockerPersistentExecContainers(
   target: DockerPersistentExecTarget,
   custodyScope: string,
+  containerIds?: readonly string[],
 ): Promise<DockerPersistentExecReceipt[]> {
   assertCustodyScope(custodyScope);
   const captured = parseDockerPersistentExecTarget(target);
   return await runOutsideCommandProcessScope(async () => {
     const signal = AbortSignal.timeout(CONTROL_TIMEOUT_MS);
     const engine = await assertDockerPersistentTargetCurrent(captured, signal);
-    const listed = await execContainer(
-      engine,
-      [
-        "ps",
-        "--all",
-        "--no-trunc",
-        "--filter",
-        `label=${STORE_LABEL}=${custodyScope}`,
-        "--format",
-        "{{.ID}}",
-      ],
-      { signal },
-    );
+    let ids = containerIds;
+    if (!ids) {
+      const listed = await execContainer(
+        engine,
+        [
+          "ps",
+          "--all",
+          "--no-trunc",
+          "--filter",
+          `label=${STORE_LABEL}=${custodyScope}`,
+          "--format",
+          "{{.ID}}",
+        ],
+        { signal },
+      );
+      ids = listed.stdout.split(/\r?\n/u).filter(Boolean);
+    }
     const receipts: DockerPersistentExecReceipt[] = [];
-    for (const id of listed.stdout.split(/\r?\n/u).filter(Boolean)) {
+    for (const id of ids) {
       if (!/^[a-f0-9]{64}$/u.test(id)) {
         throw new Error("Docker returned an invalid stream container identity; cleanup refused.");
       }

@@ -41,9 +41,10 @@ the previous sandboxes. Give the new directory the same owner and group as the s
 prepare the directory before upgrading, including any custom permissions needed for shared files.
 
 The Gateway checks the configured Docker and Podman engines and the original engines of
-registered previous shared sandboxes. The first sandboxed reply can wait for this check, even if it needs no
-tools. The Gateway waits for active work in previous shared sandboxes, then stops those
-sandboxes. This includes shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
+registered previous shared sandboxes. The first sandboxed reply can wait for this check, even
+if it needs no tools or uses a remote backend that prepares files on the Gateway. The Gateway
+waits for active work in previous shared sandboxes, then stops those sandboxes. This includes
+shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
 files stay in place. Subsequent turns use a new sandbox for tools. A text-only reply can finish
 before the new sandbox starts. The stopped containers remain available through their original
 engine until ordinary sandbox pruning removes them. Save any files

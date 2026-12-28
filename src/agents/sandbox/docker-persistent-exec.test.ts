@@ -642,5 +642,11 @@ it.each(["current", "foreign"] as const)(
       `label=openclaw.streamStore=${custodyScope}`,
     );
     expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+    mocks.exec.mockClear();
+    await expect(
+      listDockerPersistentExecContainers(target, custodyScope, [receipt.containerId]),
+    ).resolves.toEqual(scope === "current" ? [receipt] : []);
+    expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "ps")).toBe(false);
+    expect(mocks.exec.mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
   },
 );

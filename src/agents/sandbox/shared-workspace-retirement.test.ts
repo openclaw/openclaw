@@ -322,6 +322,7 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
   const previous = { key: "docker:previous", globalArgs: ["--host", "unix:///tmp/previous.sock"] };
   await updateRegistry({ ...legacy(), backendTarget: previous, sessionKey: "agent:main:private" });
   const scope = createSandboxPersistentExecStore().custodyScope;
+  const privateId = "7".repeat(64);
   const original = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
@@ -334,18 +335,24 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
           (listed ? `${id}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n` : ""),
       );
     }
+    if (args[0] === "ps" && args.includes(`label=openclaw.streamStore=${scope}`)) {
+      return result(`${privateId}\n${id}\n`);
+    }
+    if (args[0] === "inspect" && args.at(-1) === privateId) {
+      throw new Error("unrelated private stream inspection failed");
+    }
+    if (args[0] === "inspect" && args[2] === "{{json .}}" && args.at(-1) === id) {
+      return { stdout: "", stderr: `No such container: ${id}`, code: 1 };
+    }
     return original(engine, args, options);
   });
   await expect(prepare()).rejects.toThrow(/owned-stream.*no matching registry owner/u);
-  expect(
-    vi
-      .mocked(execContainer)
-      .mock.calls.some(
-        ([engine, args]) =>
-          engine.globalArgs?.[1] === target.globalArgs[1] &&
-          args.includes(`label=openclaw.streamStore=${scope}`),
-      ),
-  ).toBe(true);
+  const calls = vi.mocked(execContainer).mock.calls;
+  expect(calls.some(([, args]) => args[0] === "inspect" && args.at(-1) === id)).toBe(true);
+  expect(calls.some(([, args]) => args.includes(privateId))).toBe(false);
+  expect(calls.some(([, args]) => args.includes(`label=openclaw.streamStore=${scope}`))).toBe(
+    false,
+  );
   listed = false;
   await expect(prepare()).resolves.toBeDefined();
 });

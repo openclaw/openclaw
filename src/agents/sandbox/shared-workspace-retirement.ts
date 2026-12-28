@@ -487,7 +487,8 @@ export async function retireLegacySharedSandboxes(
         row.name === browserName ||
         ownStream(row) ||
         (row.streamParent !== undefined && registeredIds.has(row.streamParent)));
-    const stream = listed.find((row) => unregistered(row) && ownStream(row));
+    const streams = listed.filter((row) => unregistered(row) && ownStream(row));
+    const stream = streams[0];
     if (
       stream &&
       selected.target.globalArgs[0] === "--host" &&
@@ -495,9 +496,10 @@ export async function retireLegacySharedSandboxes(
     ) {
       const { recoverSandboxPersistentExecOrphans } = await import("./persistent-exec.js");
       try {
-        await recoverSandboxPersistentExecOrphans(
-          dockerPersistentTargetFromEngineTarget(selected.target),
-        );
+        await recoverSandboxPersistentExecOrphans({
+          target: dockerPersistentTargetFromEngineTarget(selected.target),
+          containerIds: streams.map(({ id }) => id),
+        });
       } catch (error) {
         assertCurrent();
         throw new Error(
