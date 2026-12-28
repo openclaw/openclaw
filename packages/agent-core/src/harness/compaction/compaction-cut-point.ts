@@ -268,6 +268,7 @@ export function findCutPoint(
       }
     }
   }
+  const budget = constraints?.budget;
   return findCutPointFromFacts(
     facts,
     startIndex,
@@ -281,22 +282,39 @@ export function findCutPoint(
         ? (constraints?.budget?.estimateTokens(message) ?? estimateTokens(message))
         : 0;
     },
-    !placements
+    !placements || !budget
       ? undefined
       : (start) => {
-          const budget = constraints?.budget;
-          if (!budget) {
-            return 0;
-          }
+          const stored = constraints?.storedHistory;
+          const required = stored ? new Set<string>() : undefined;
           let tokens = 0;
-
           for (const selected of iterateSessionContextEntries(entries)) {
             if (!selected.placement || (placements?.get(selected.placement) ?? -1) < start) {
               continue;
             }
+            required?.add(selected.entry.id);
             const message = projectSessionContextMessage(selected);
             if (message) {
               tokens += budget.estimateTokens(message);
+            }
+          }
+          if (stored && required?.size) {
+            for (let i = start; i < endIndex; i++) {
+              const entry = entries[i];
+              if (!entry) {
+                return undefined;
+              }
+              required.add(entry.id);
+            }
+            if (required.size > stored.maxEvents) {
+              return undefined;
+            }
+            let bytes = 0;
+            for (const id of required) {
+              bytes += stored.entryBytes.get(id) ?? 0;
+              if (bytes > stored.maxBytes) {
+                return undefined;
+              }
             }
           }
           return tokens;
@@ -320,7 +338,7 @@ export function findCutPointFromFacts(
       }
     | undefined,
   estimateEntryTokens: (index: number) => number,
-  placedTokens?: (start: number) => number,
+  fitPlacedResults?: (start: number) => number | undefined,
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
@@ -389,12 +407,16 @@ export function findCutPointFromFacts(
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedTokens += entry?.hasMessage ? estimateEntryTokens(i) : 0;
-      if (i === promoted && placedTokens && fittingCut !== endIndex) {
+      if (i === promoted && fitPlacedResults && fittingCut !== endIndex) {
         let start = i;
         while (start > startIndex && adjacentMetadata(entries[start - 1])) {
           start--;
         }
-        retainedTokens += placedTokens(start);
+        const tokens = fitPlacedResults(start);
+        if (tokens === undefined) {
+          break;
+        }
+        retainedTokens += tokens;
       }
       if (retainedTokens > tailLimit) {
         break;
