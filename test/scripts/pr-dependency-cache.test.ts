@@ -50,7 +50,7 @@ function bootstrapSource() {
     .split("\nEOF_TOOLING")[0]!;
 }
 
-function dependencyIdentityFixture() {
+function dependencyIdentityFixture(patchPath = "patches/example.patch") {
   const root = tempDirs.make("pr-dependency-inputs-");
   const git = (...args: string[]) => {
     const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
@@ -66,9 +66,9 @@ function dependencyIdentityFixture() {
     "package.json": '{"scripts":{"prepare":"node scripts/prepare.mjs"}}',
     "ui/package.json": "{}",
     "pnpm-lock.yaml": "lockfileVersion: '9.0'",
-    "pnpm-workspace.yaml": "packages: [ui]",
+    "pnpm-workspace.yaml": `packages: [ui]\npatchedDependencies:\n  example@1.0.0: ${patchPath}\n`,
     ".npmrc": "node-linker=isolated",
-    "patches/example.patch": "patch",
+    [patchPath]: "patch",
     "scripts/prepare.mjs": "readFileSync('schema.sql')",
     "schema.sql": "CREATE TABLE example (id INTEGER);",
     "packages/example/tsconfig.json": "{}",
@@ -965,6 +965,8 @@ console.log(JSON.stringify(projectDependencyInputs([
     const first = key();
     write("src/page.ts", "export const page = 2;");
     write("packages/example/src-extra/native.ts", "export const native = 2;");
+    write("patches/README.md", "Patch maintenance notes");
+    write("patches/.gitkeep", "");
     expect(key()).toBe(first);
     for (const [name, value] of Object.entries(files)) {
       if (name === "src/page.ts") {
@@ -993,6 +995,19 @@ console.log(JSON.stringify(projectDependencyInputs([
     const historical = key(null);
     write("src/page.ts", "export const page = 5;");
     expect(key(null)).not.toBe(historical);
+  });
+
+  it("keeps a nonstandard patch in the key across audit changes", () => {
+    const patch = "patches/custom.diff";
+    const { write, key } = dependencyIdentityFixture(patch);
+    const first = key();
+    write("src/page.ts", "export const page = 2;");
+    expect(key()).toBe(first);
+    write(patch, "updated patch");
+    const stale = key();
+    expect(stale).not.toBe(first);
+    write("patches/README.md", "changed with a stale audit");
+    expect(key()).not.toBe(stale);
   });
 });
 
