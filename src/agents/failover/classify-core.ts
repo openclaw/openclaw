@@ -314,8 +314,8 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   if (label || !status) {
     return label ?? reason;
   }
-  if (rejection?.index === 0 || rejection?.[0].trimEnd().endsWith(":")) {
-    return failoverReasonFromClassification(match);
+  if (reason === "format" || rejection?.[0].trimEnd().endsWith(":")) {
+    return reason;
   }
   return failoverReasonFromClassification(
     classifyFailoverClassificationFromHttpStatus(

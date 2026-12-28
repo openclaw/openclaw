@@ -1014,6 +1014,13 @@ describe("formatAssistantErrorText", () => {
     [{}, { detail: { status: 503, message: "Dependency incident." } }, {}, "server_error"],
     [
       {},
+      { detail: { status: 503, message: "Invalid request handler crashed" } },
+      {},
+      "server_error",
+    ],
+    [{}, { detail: { status: 503, message: "Invalid request format" } }, {}, "format"],
+    [
+      {},
       { detail: { status: 400, error: { status: 503, message: "Dependency incident." } } },
       {},
       "server_error",
