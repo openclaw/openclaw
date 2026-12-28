@@ -5,6 +5,7 @@ import {
   createAssistantMessageEventStream,
   getAssistantEventTimes,
 } from "@openclaw/llm-core/event-stream";
+import { APIConnectionError, APIError, APIUserAbortError } from "openai/core/error";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   bedrockModel,
@@ -19,6 +20,7 @@ import {
 import { streamAgentResponse } from "../packages/agent-core/src/agent-stream-response.js";
 import { configureAiTransportHost, getAiTransportHost } from "../packages/ai/src/host.js";
 import { anthropicModel } from "../packages/ai/src/provider-transport-parity.test-support.js";
+import { streamAnthropic } from "../packages/ai/src/providers/anthropic.js";
 import { streamGoogleInteractions } from "../packages/ai/src/providers/google-interactions.js";
 import { consumeGoogleGenerateContentStream } from "../packages/ai/src/providers/google-stream.js";
 import { streamMistral } from "../packages/ai/src/providers/mistral.js";
@@ -1374,6 +1376,13 @@ it.each([
   { order: "native null at finish", finish: "tool_calls", stop: "error" },
   { order: "native null at EOF", stop: "error" },
   { order: "native interrupted", stop: "error", bound: 60 },
+  { order: "native provider error", stop: "error" },
+  { order: "native direct provider error", stop: "error" },
+  { order: "native provider error replay", stop: "error", buffered: true },
+  { order: "native provider error after text", stop: "error", first: 40 },
+  { order: "recovered provider error", stop: "error" },
+  { order: "native SDK connection", stop: "error", bound: 60 },
+  { order: "native SDK abort", stop: "error", bound: 60 },
   { order: "native length interrupted", finish: "length", stop: "error" },
   { order: "recovered length interrupted", finish: "length", stop: "error" },
   { order: "native rejection interrupted", finish: "content_filter", stop: "error" },
@@ -1389,6 +1398,13 @@ it.each([
     const { order, stop = "toolUse", finish = stop === "toolUse" ? "tool_calls" : stop } = row;
     const nativeOnly = order.startsWith("native");
     const interrupted = order.endsWith("interrupted");
+    const failure = order.includes("provider error")
+      ? new APIError(undefined, { message: "provider rejected" }, undefined, new Headers())
+      : order.endsWith("SDK connection")
+        ? new APIConnectionError({})
+        : order.endsWith("SDK abort")
+          ? new APIUserAbortError()
+          : undefined;
     const malformed = order.includes("null");
     const text = { content: "Answer" };
     const start = 1_800_000_000_000;
@@ -1398,7 +1414,7 @@ it.each([
       '<|DSML|tool_calls><|DSML|invoke name="read">{"path":"recovered.md"}</|DSML|invoke></|DSML|tool_calls>';
     const native = makeCompletionsToolDelta("call_native", "read", '{"path":"native.md"}');
     async function* wire() {
-      if (order === "before" || order === "native after text") {
+      if (order === "before" || order.endsWith("after text")) {
         now = start + 40;
         yield makeCompletionsChunk(order === "before" ? native : text);
       }
@@ -1412,6 +1428,9 @@ it.each([
       }
       if (stop === "error") {
         now = start + 80;
+        if (failure) {
+          throw failure;
+        }
         if (interrupted) {
           if (finish === "length" || finish === "content_filter") {
             yield makeCompletionsChunk({}, finish);
@@ -1443,7 +1462,9 @@ it.each([
             openRouterModel,
             source,
             {
-              mode: "managed",
+              ...(order === "native direct provider error"
+                ? { mode: "direct" as const, beforeContentBlock: () => {} }
+                : { mode: "managed" as const }),
               bufferedChunkCount: "buffered" in row ? 1 : 0,
             },
           );
@@ -1498,11 +1519,13 @@ it.each([
     expect(result.stopReason).toBe(stop);
     if (stop === "error") {
       expect(result.errorMessage).toContain(
-        interrupted
-          ? "wire interrupted"
-          : malformed
-            ? "malformed JSON arguments"
-            : "incomplete or malformed tool call",
+        failure
+          ? failure.message
+          : interrupted
+            ? "wire interrupted"
+            : malformed
+              ? "malformed JSON arguments"
+              : "incomplete or malformed tool call",
       );
     }
     if (nativeOnly) {
@@ -1515,7 +1538,7 @@ it.each([
     expect(await exportedTiming()).toEqual({
       bound: "bound" in row ? row.bound : undefined,
       first,
-      generation: first === undefined ? undefined : 100 - first,
+      generation: first === undefined || stop === "error" ? undefined : 100 - first,
     });
   },
 );
@@ -2284,10 +2307,18 @@ it.each(
   },
 );
 
-const terminalToolCases = (["anthropic", "bedrock", "google"] as const).flatMap((provider) =>
-  (["accepted", "length", "rejected", "interrupted", "limit then disconnect"] as const).flatMap(
-    (outcome) => [true, false].map((text) => ({ provider, outcome, text })),
-  ),
+const terminalToolCases = (["anthropic", "anthropic-sdk", "bedrock", "google"] as const).flatMap(
+  (provider) =>
+    (
+      [
+        "accepted",
+        "length",
+        "rejected",
+        "interrupted",
+        "limit then disconnect",
+        "provider error",
+      ] as const
+    ).flatMap((outcome) => [true, false].map((text) => ({ provider, outcome, text }))),
 );
 
 it.each(terminalToolCases)(
@@ -2298,12 +2329,15 @@ it.each(terminalToolCases)(
     const { signal } = new AbortController();
     const host = getAiTransportHost();
     const args = { q: "ready" };
-    const rejected = outcome === "rejected";
+    const providerError = outcome === "provider error";
+    const rejected = outcome === "rejected" || providerError;
     const interrupted = outcome === "interrupted";
     const disconnected = outcome === "limit then disconnect";
     const truncated = outcome === "length" || disconnected;
     const preview =
-      provider === "anthropic" && rejected ? '{"q":"incomplete' : JSON.stringify(args);
+      provider.startsWith("anthropic") && outcome === "rejected"
+        ? '{"q":"incomplete'
+        : JSON.stringify(args);
     const google = makeProviderModelFixture<"google-interactions">({
       api: "google-interactions",
       provider: "google",
@@ -2348,6 +2382,11 @@ it.each(terminalToolCases)(
       clock.mockReturnValue(start + 100);
       if (interrupted) {
         input.error(new Error("interrupted"));
+        return;
+      }
+      if (providerError) {
+        send("error", { error: { type: "invalid_request_error", message: "provider rejected" } });
+        input.close();
         return;
       }
       if (provider === "google") {
@@ -2401,19 +2440,21 @@ it.each(terminalToolCases)(
                 { contentBlockStop: { contentBlockIndex: 1 } },
               ]
             : []),
-          ...(interrupted
-            ? []
-            : [
-                {
-                  messageStop: {
-                    stopReason: rejected
-                      ? "guardrail_intervened"
-                      : truncated
-                        ? "max_tokens"
-                        : "tool_use",
+          ...(providerError
+            ? [{ validationException: new Error("provider rejected") }]
+            : interrupted
+              ? []
+              : [
+                  {
+                    messageStop: {
+                      stopReason: rejected
+                        ? "guardrail_intervened"
+                        : truncated
+                          ? "max_tokens"
+                          : "tool_use",
+                    },
                   },
-                },
-              ]),
+                ]),
           ...(disconnected
             ? [{ modelStreamErrorException: new Error("disconnected after limit") }]
             : []),
@@ -2432,7 +2473,12 @@ it.each(terminalToolCases)(
           : provider === "bedrock"
             ? (_model, ctx, opts) =>
                 streamBedrockForTest(bedrock, ctx, { ...opts, region: "us-east-1" })
-            : createAnthropicMessagesTransportStreamFn();
+            : provider === "anthropic-sdk"
+              ? () =>
+                  streamAnthropic({ ...anthropicModel, reasoning: false }, context, {
+                    apiKey: "synthetic",
+                  })
+              : createAnthropicMessagesTransportStreamFn();
       const call = wrapStreamFnWithDiagnosticModelCallEvents(source, {
         runId: "eligibility",
         provider: model.provider,
@@ -2444,7 +2490,7 @@ it.each(terminalToolCases)(
       const stream = await call(model, context, { apiKey: "synthetic", signal });
       const delivered = [];
       const calls = [];
-      if (provider === "anthropic") {
+      if (provider.startsWith("anthropic")) {
         send("message_start", { message: { id: "msg", usage: { input_tokens: 1 } } });
       }
       for await (const event of stream) {
@@ -2483,7 +2529,7 @@ it.each(terminalToolCases)(
             });
           }
         } else if (event.type === "toolcall_delta") {
-          if (provider === "anthropic") {
+          if (provider.startsWith("anthropic")) {
             send("content_block_stop", { index: 0 });
           }
           if (text) {
@@ -2505,6 +2551,9 @@ it.each(terminalToolCases)(
         }
       }
       const reply = await stream.result();
+      if (providerError) {
+        expect(reply.errorMessage).toContain("provider rejected");
+      }
       expect(delivered).toEqual(text ? [preview, "visible"] : [preview]);
       expect(reply.stopReason, reply.errorMessage).toBe(
         rejected || interrupted || disconnected ? "error" : truncated ? "length" : "toolUse",

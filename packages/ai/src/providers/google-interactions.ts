@@ -494,6 +494,11 @@ export const streamGoogleInteractions: StreamFunction<
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
       let toolTiming: { confirmed?: boolean } | undefined;
       const toolDecisions: { confirmed?: boolean }[] = [];
+      const rejectToolTiming = () => {
+        for (const decision of toolDecisions) {
+          decision.confirmed = false;
+        }
+      };
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
       const usage: Record<string, number | undefined> = {};
@@ -673,6 +678,7 @@ export const streamGoogleInteractions: StreamFunction<
         const { event, eventType, data: dataStr } = record;
 
         if (eventType === "error") {
+          rejectToolTiming();
           const providerError = asOptionalRecord(event.error);
           const message =
             readStringField(providerError, "message") ?? "Google Interactions stream failed";
@@ -832,9 +838,7 @@ export const streamGoogleInteractions: StreamFunction<
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            for (const decision of toolDecisions) {
-              decision.confirmed = false;
-            }
+            rejectToolTiming();
             if (status !== "incomplete") {
               throw new Error(`Google Interactions API completed with status: ${status}`);
             }

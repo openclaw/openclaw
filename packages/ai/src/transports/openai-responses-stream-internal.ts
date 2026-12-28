@@ -4,7 +4,6 @@ import {
   normalizeStringifiedOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { APIError } from "openai/core/error";
 import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
 import { CodexApiError } from "../providers/openai-chatgpt-responses-events.js";
 import {
@@ -69,6 +68,7 @@ import type {
   ResponsesStreamOptions,
   ResponsesStreamOutputMessage,
 } from "./openai-responses-stream-types-internal.js";
+import { readStreamErrorPayload } from "./openai-transport-shared.js";
 import { iterateModelStream, transportAbortError } from "./transport-stream-shared.js";
 
 export type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
@@ -910,7 +910,7 @@ export async function processResponsesStream<TApi extends Api>(
     const cause = error instanceof OpenAIResponsesWebSocketPostDispatchError ? error.cause : error;
     if (
       cause instanceof OpenAIResponsesWebSocketServerError ||
-      (cause instanceof APIError && cause.error !== undefined) ||
+      readStreamErrorPayload(cause) !== undefined ||
       (cause instanceof CodexApiError && cause.payload?.type === "error")
     ) {
       settleToolTiming();

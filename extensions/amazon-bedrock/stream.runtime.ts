@@ -16,6 +16,7 @@ import {
   type ToolChoice,
   type ToolConfiguration,
   ToolResultStatus,
+  ValidationException,
 } from "@aws-sdk/client-bedrock-runtime";
 import type { DocumentType } from "@smithy/types";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
@@ -475,6 +476,7 @@ function streamBedrock(
         } else if (item.modelStreamErrorException) {
           throw item.modelStreamErrorException;
         } else if (item.validationException) {
+          toolAcceptance.confirmed = false;
           throw item.validationException;
         } else if (item.throttlingException) {
           throw item.throttlingException;
@@ -504,6 +506,9 @@ function streamBedrock(
       stream.push({ type: "done", reason: output.stopReason, message: output }, messageStopAt);
       stream.end();
     } catch (error) {
+      if (error instanceof ValidationException) {
+        toolAcceptance.confirmed = false;
+      }
       failTransportStream({
         stream,
         output,

@@ -54,6 +54,7 @@ import {
 import { getCompat } from "./openai-transport-params.js";
 import {
   isOpenAICompletionsThinkingEnabled,
+  readStreamErrorPayload,
   log,
   measureUtf8AppendBytes,
   parseOpenAICompletionsUsage,
@@ -509,238 +510,245 @@ export async function processCompletionsStream(
   let providerProcessingMs: number | undefined;
   let generationTokensPerSecond: number | undefined;
   let bufferedChunks = options?.bufferedChunkCount ?? 0;
-  for await (const rawChunk of events) {
-    const replayed = bufferedChunks > 0;
-    if (replayed) {
-      bufferedChunks--;
-    }
-    throwIfModelStreamAborted(options?.signal);
-    chunkPushedEvent = false;
-    if (!rawChunk || typeof rawChunk !== "object") {
-      continue;
-    }
-    const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
-    serviceTier = chunk.service_tier ?? serviceTier;
-    const {
-      choice,
-      delta: rawChoiceDelta,
-      hasOutput,
-      usage: chunkUsage,
-    } = readCompletionsChunk(chunk);
-    let usage = chunkUsage;
-    if (
-      !usage &&
-      chunk.timings &&
-      output.usage.usageReport?.state !== "available" &&
-      (choice?.finish_reason || (finishReason && chunk.choices?.length === 0))
-    ) {
-      const prompt = asNonNegativeInteger(chunk.timings.prompt_n);
-      const completion = asNonNegativeInteger(chunk.timings.predicted_n);
-      const cached = asNonNegativeInteger(chunk.timings.cache_n);
-      if (prompt !== undefined && completion !== undefined) {
-        const promptTokens = prompt + (cached ?? 0);
-        usage = {
-          prompt_tokens: promptTokens,
-          completion_tokens: completion,
-          total_tokens: promptTokens + completion,
-          prompt_tokens_details: cached === undefined ? undefined : { cached_tokens: cached },
+  try {
+    for await (const rawChunk of events) {
+      const replayed = bufferedChunks > 0;
+      if (replayed) {
+        bufferedChunks--;
+      }
+      throwIfModelStreamAborted(options?.signal);
+      chunkPushedEvent = false;
+      if (!rawChunk || typeof rawChunk !== "object") {
+        continue;
+      }
+      const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
+      serviceTier = chunk.service_tier ?? serviceTier;
+      const {
+        choice,
+        delta: rawChoiceDelta,
+        hasOutput,
+        usage: chunkUsage,
+      } = readCompletionsChunk(chunk);
+      let usage = chunkUsage;
+      if (
+        !usage &&
+        chunk.timings &&
+        output.usage.usageReport?.state !== "available" &&
+        (choice?.finish_reason || (finishReason && chunk.choices?.length === 0))
+      ) {
+        const prompt = asNonNegativeInteger(chunk.timings.prompt_n);
+        const completion = asNonNegativeInteger(chunk.timings.predicted_n);
+        const cached = asNonNegativeInteger(chunk.timings.cache_n);
+        if (prompt !== undefined && completion !== undefined) {
+          const promptTokens = prompt + (cached ?? 0);
+          usage = {
+            prompt_tokens: promptTokens,
+            completion_tokens: completion,
+            total_tokens: promptTokens + completion,
+            prompt_tokens_details: cached === undefined ? undefined : { cached_tokens: cached },
+          };
+        }
+      }
+      // A reported zero identifies a response, but only increasing counts signal progress.
+      const hasResponseEvidence =
+        hasOutput ||
+        usageCounters(usage).some(([, value]) => asNonNegativeFiniteNumber(value) !== undefined);
+      if (hasResponseEvidence) {
+        output.responseId ||= chunk.id;
+        if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
+          output.responseModel ||= chunk.model;
+        }
+      }
+      if (
+        chunk.timings !== undefined &&
+        (choice?.finish_reason ||
+          (Array.isArray(chunk.choices) && chunk.choices.length === 0 && chunk.usage))
+      ) {
+        const promptMs = asNonNegativeFiniteNumber(chunk.timings?.prompt_ms);
+        const predictedMs = asNonNegativeFiniteNumber(chunk.timings?.predicted_ms);
+        generationTokensPerSecond = asPositiveFiniteNumber(chunk.timings?.predicted_per_second);
+        providerProcessingMs =
+          promptMs !== undefined && predictedMs !== undefined
+            ? asNonNegativeFiniteNumber(promptMs + predictedMs)
+            : undefined;
+      }
+      const reasoningTokens =
+        asPositiveFiniteNumber(usage?.completion_tokens_details?.reasoning_tokens) ?? 0;
+      const hasReasoningUsageActivity = reasoningTokens > maxReasoningTokens;
+      maxReasoningTokens = Math.max(maxReasoningTokens, reasoningTokens);
+      if (usage) {
+        output.usage = parseOpenAICompletionsUsage(usage, model, {
+          includeReasoningTokens: !directMode,
+          cacheWriteTtl: options?.cacheWriteTtl,
+        });
+        if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
+          options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
+        }
+        const terminalUsage = Boolean(
+          finishReason || choice?.finish_reason || chunk.choices?.length === 0,
+        );
+        const completeCounts = [usage.prompt_tokens, usage.completion_tokens].every(
+          (value) => asNonNegativeFiniteNumber(value) !== undefined,
+        );
+        output.usage.usageReport = {
+          state: terminalUsage && completeCounts ? "available" : "unavailable",
         };
       }
-    }
-    // A reported zero identifies a response, but only increasing counts signal progress.
-    const hasResponseEvidence =
-      hasOutput ||
-      usageCounters(usage).some(([, value]) => asNonNegativeFiniteNumber(value) !== undefined);
-    if (hasResponseEvidence) {
-      output.responseId ||= chunk.id;
-      if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
-        output.responseModel ||= chunk.model;
-      }
-    }
-    if (
-      chunk.timings !== undefined &&
-      (choice?.finish_reason ||
-        (Array.isArray(chunk.choices) && chunk.choices.length === 0 && chunk.usage))
-    ) {
-      const promptMs = asNonNegativeFiniteNumber(chunk.timings?.prompt_ms);
-      const predictedMs = asNonNegativeFiniteNumber(chunk.timings?.predicted_ms);
-      generationTokensPerSecond = asPositiveFiniteNumber(chunk.timings?.predicted_per_second);
-      providerProcessingMs =
-        promptMs !== undefined && predictedMs !== undefined
-          ? asNonNegativeFiniteNumber(promptMs + predictedMs)
-          : undefined;
-    }
-    const reasoningTokens =
-      asPositiveFiniteNumber(usage?.completion_tokens_details?.reasoning_tokens) ?? 0;
-    const hasReasoningUsageActivity = reasoningTokens > maxReasoningTokens;
-    maxReasoningTokens = Math.max(maxReasoningTokens, reasoningTokens);
-    if (usage) {
-      output.usage = parseOpenAICompletionsUsage(usage, model, {
-        includeReasoningTokens: !directMode,
-        cacheWriteTtl: options?.cacheWriteTtl,
-      });
-      if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
-        options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
-      }
-      const terminalUsage = Boolean(
-        finishReason || choice?.finish_reason || chunk.choices?.length === 0,
-      );
-      const completeCounts = [usage.prompt_tokens, usage.completion_tokens].every(
-        (value) => asNonNegativeFiniteNumber(value) !== undefined,
-      );
-      output.usage.usageReport = {
-        state: terminalUsage && completeCounts ? "available" : "unavailable",
-      };
-    }
-    if (choice?.finish_reason) {
-      terminalAt ??= Date.now();
-      const finishReasonResult = mapOpenAIStopReason(choice.finish_reason, {
-        allowSingularToolCall: true,
-      });
-      finishReason = finishReasonResult.stopReason;
-      output.stopReason = finishReasonResult.stopReason;
-      if (finishReason !== "stop" && finishReason !== "toolUse") {
-        rejectToolPreviews();
-      }
-      if (finishReasonResult.errorMessage) {
-        output.errorMessage = finishReasonResult.errorMessage;
-      }
-    }
-    if (!choice || !rawChoiceDelta) {
-      emitReasoningUsageActivity(hasReasoningUsageActivity);
-      continue;
-    }
-    for (const normalizedDelta of validateToolDeltas(rawChoiceDelta, choice.finish_reason)) {
-      bufferedOutput = replayed || !choice.delta || normalizedDelta.buffered === true;
-      const choiceDelta = normalizedDelta.delta;
-      const deltaFields = choiceDelta as Record<string, unknown>;
-      if (typeof deltaFields.reasoning_opaque === "string" && deltaFields.reasoning_opaque) {
-        reasoningOpaque = deltaFields.reasoning_opaque;
-      }
-      const reasoningBatch = readOpenAICompletionsReasoningBatch(
-        observeOnly &&
-          Array.isArray(deltaFields.reasoning_details) &&
-          Object.entries(deltaFields).some(([key, value]) => isEchoedReasoningField(key) && value)
-          ? {
-              ...deltaFields,
-              reasoning_details: deltaFields.reasoning_details.filter(
-                (detail: { type?: unknown }) =>
-                  detail?.type !== "reasoning.text" && detail?.type !== "reasoning.summary",
-              ),
-            }
-          : deltaFields,
-        visibleReasoningDetailTypes,
-        observeOnly,
-      );
-      const contentDeltas = readOpenAICompletionsContentDeltas(
-        choiceDelta.content,
-        choiceDelta.refusal,
-        reasoningBatch.mirroredThinking,
-      );
-      const lastVisibleTextIndex = contentDeltas.findLastIndex((delta) => delta.kind === "text");
-      if (reasoningBatch.hasThinking) {
-        noteSuppressedReasoning();
-        beginReasoning(reasoningBatch.hasVisibleText || lastVisibleTextIndex !== -1);
-        reasoningBatch.deltas.forEach(appendContentDelta);
-      }
-      for (const [contentDeltaIndex, contentDelta] of contentDeltas.entries()) {
-        if (contentDelta.kind === "text") {
-          const bufferedPrefixLength = gemmaToolCallRecoverer?.pendingLength();
-          const parts = gemmaToolCallRecoverer?.push(contentDelta.text) ?? [contentDelta];
-          for (const part of parts) {
-            for (const routedDelta of reasoningTagTextPartitioner.pushVisible(
-              part.text,
-              bufferedPrefixLength,
-            )) {
-              appendPartitionedVisibleDelta(routedDelta);
-            }
-          }
-        } else {
-          beginReasoning(contentDeltaIndex < lastVisibleTextIndex);
-          noteSuppressedReasoning();
-          appendContentDelta(contentDelta);
-        }
-      }
-      if (!reasoningBatch.hasThinking) {
-        reasoningBatch.deltas.forEach(appendContentDelta);
-      }
-      const toolCallDeltas = normalizedDelta.toolCalls;
-      if (toolCallDeltas.length > 0) {
-        replayBufferedOutput(() => {
-          flushGemmaToolCallRecoverer(false);
-          sawNativeToolCallDelta = true;
-          recoveredToolAcceptance.confirmed = false;
-          flushReasoningTagTextPartitioner(false);
-          for (const part of deepSeekTextFilter?.settle() ?? []) {
-            appendVisibleTextDelta(part);
-          }
+      if (choice?.finish_reason) {
+        terminalAt ??= Date.now();
+        const finishReasonResult = mapOpenAIStopReason(choice.finish_reason, {
+          allowSingularToolCall: true,
         });
-        for (const toolCall of toolCallDeltas) {
-          const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
-          let block =
-            streamIndex !== undefined ? toolCallBlocksByIndex.get(streamIndex) : undefined;
-          if (!block && toolCall.id) {
-            block = toolCallBlocksById.get(toolCall.id);
-          }
-          const deltaSig = extractToolCallThoughtSignature(toolCall);
-          if (!block) {
-            finishToolCallContent();
-            options?.beforeContentBlock?.("toolCall");
-            if (directMode && directContent.block?.type === "thinking") {
-              directContent.block = null;
-            }
-            block = {
-              type: "toolCall",
-              id: toolCall.id || "",
-              name: toolCall.function?.name || "",
-              arguments: {},
-              partialJson: "",
-              ...deltaSig,
-            };
-            encryptedReasoning.rememberToolCall(block.id, block);
-            toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
-            appendBlock(block);
-          }
-          if (streamIndex !== undefined) {
-            toolCallBlocksByIndex.set(streamIndex, block);
-          }
-          const conflictingId = directMode && block.id && toolCall.id && block.id !== toolCall.id;
-          if (toolCall.id) {
-            toolCallBlocksById.set(toolCall.id, block);
-            if (!conflictingId) {
-              const previousId = block.id;
-              block.id = toolCall.id;
-              encryptedReasoning.rememberToolCall(toolCall.id, block, previousId);
-            }
-          }
-          currentBlock = block;
-          if (toolCall.function?.name && !conflictingId) {
-            block.name = toolCall.function.name;
-          }
-          if (deltaSig && !conflictingId) {
-            Object.assign(block, deltaSig);
-          }
-          const toolArgumentsDelta = toolCall.function?.arguments;
-          if (toolArgumentsDelta) {
-            block.partialJson += toolArgumentsDelta;
-            if (toolArgumentPreviewSchedules.get(block)?.(block.partialJson.length)) {
-              block.arguments = parseStreamingJson(block.partialJson);
-            }
-          }
-          if (toolArgumentsDelta || directMode) {
-            pushStreamEvent({
-              type: "toolcall_delta",
-              contentIndex: blockIndices.get(block) ?? -1,
-              delta: toolArgumentsDelta ?? "",
-              ...(toolCall.buffered === true ? { buffered: true } : {}),
-              partial: output,
-            });
-          }
+        finishReason = finishReasonResult.stopReason;
+        output.stopReason = finishReasonResult.stopReason;
+        if (finishReason !== "stop" && finishReason !== "toolUse") {
+          rejectToolPreviews();
+        }
+        if (finishReasonResult.errorMessage) {
+          output.errorMessage = finishReasonResult.errorMessage;
         }
       }
-      encryptedReasoning.consumeDetails(deltaFields.reasoning_details);
+      if (!choice || !rawChoiceDelta) {
+        emitReasoningUsageActivity(hasReasoningUsageActivity);
+        continue;
+      }
+      for (const normalizedDelta of validateToolDeltas(rawChoiceDelta, choice.finish_reason)) {
+        bufferedOutput = replayed || !choice.delta || normalizedDelta.buffered === true;
+        const choiceDelta = normalizedDelta.delta;
+        const deltaFields = choiceDelta as Record<string, unknown>;
+        if (typeof deltaFields.reasoning_opaque === "string" && deltaFields.reasoning_opaque) {
+          reasoningOpaque = deltaFields.reasoning_opaque;
+        }
+        const reasoningBatch = readOpenAICompletionsReasoningBatch(
+          observeOnly &&
+            Array.isArray(deltaFields.reasoning_details) &&
+            Object.entries(deltaFields).some(([key, value]) => isEchoedReasoningField(key) && value)
+            ? {
+                ...deltaFields,
+                reasoning_details: deltaFields.reasoning_details.filter(
+                  (detail: { type?: unknown }) =>
+                    detail?.type !== "reasoning.text" && detail?.type !== "reasoning.summary",
+                ),
+              }
+            : deltaFields,
+          visibleReasoningDetailTypes,
+          observeOnly,
+        );
+        const contentDeltas = readOpenAICompletionsContentDeltas(
+          choiceDelta.content,
+          choiceDelta.refusal,
+          reasoningBatch.mirroredThinking,
+        );
+        const lastVisibleTextIndex = contentDeltas.findLastIndex((delta) => delta.kind === "text");
+        if (reasoningBatch.hasThinking) {
+          noteSuppressedReasoning();
+          beginReasoning(reasoningBatch.hasVisibleText || lastVisibleTextIndex !== -1);
+          reasoningBatch.deltas.forEach(appendContentDelta);
+        }
+        for (const [contentDeltaIndex, contentDelta] of contentDeltas.entries()) {
+          if (contentDelta.kind === "text") {
+            const bufferedPrefixLength = gemmaToolCallRecoverer?.pendingLength();
+            const parts = gemmaToolCallRecoverer?.push(contentDelta.text) ?? [contentDelta];
+            for (const part of parts) {
+              for (const routedDelta of reasoningTagTextPartitioner.pushVisible(
+                part.text,
+                bufferedPrefixLength,
+              )) {
+                appendPartitionedVisibleDelta(routedDelta);
+              }
+            }
+          } else {
+            beginReasoning(contentDeltaIndex < lastVisibleTextIndex);
+            noteSuppressedReasoning();
+            appendContentDelta(contentDelta);
+          }
+        }
+        if (!reasoningBatch.hasThinking) {
+          reasoningBatch.deltas.forEach(appendContentDelta);
+        }
+        const toolCallDeltas = normalizedDelta.toolCalls;
+        if (toolCallDeltas.length > 0) {
+          replayBufferedOutput(() => {
+            flushGemmaToolCallRecoverer(false);
+            sawNativeToolCallDelta = true;
+            recoveredToolAcceptance.confirmed = false;
+            flushReasoningTagTextPartitioner(false);
+            for (const part of deepSeekTextFilter?.settle() ?? []) {
+              appendVisibleTextDelta(part);
+            }
+          });
+          for (const toolCall of toolCallDeltas) {
+            const streamIndex = typeof toolCall.index === "number" ? toolCall.index : undefined;
+            let block =
+              streamIndex !== undefined ? toolCallBlocksByIndex.get(streamIndex) : undefined;
+            if (!block && toolCall.id) {
+              block = toolCallBlocksById.get(toolCall.id);
+            }
+            const deltaSig = extractToolCallThoughtSignature(toolCall);
+            if (!block) {
+              finishToolCallContent();
+              options?.beforeContentBlock?.("toolCall");
+              if (directMode && directContent.block?.type === "thinking") {
+                directContent.block = null;
+              }
+              block = {
+                type: "toolCall",
+                id: toolCall.id || "",
+                name: toolCall.function?.name || "",
+                arguments: {},
+                partialJson: "",
+                ...deltaSig,
+              };
+              encryptedReasoning.rememberToolCall(block.id, block);
+              toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
+              appendBlock(block);
+            }
+            if (streamIndex !== undefined) {
+              toolCallBlocksByIndex.set(streamIndex, block);
+            }
+            const conflictingId = directMode && block.id && toolCall.id && block.id !== toolCall.id;
+            if (toolCall.id) {
+              toolCallBlocksById.set(toolCall.id, block);
+              if (!conflictingId) {
+                const previousId = block.id;
+                block.id = toolCall.id;
+                encryptedReasoning.rememberToolCall(toolCall.id, block, previousId);
+              }
+            }
+            currentBlock = block;
+            if (toolCall.function?.name && !conflictingId) {
+              block.name = toolCall.function.name;
+            }
+            if (deltaSig && !conflictingId) {
+              Object.assign(block, deltaSig);
+            }
+            const toolArgumentsDelta = toolCall.function?.arguments;
+            if (toolArgumentsDelta) {
+              block.partialJson += toolArgumentsDelta;
+              if (toolArgumentPreviewSchedules.get(block)?.(block.partialJson.length)) {
+                block.arguments = parseStreamingJson(block.partialJson);
+              }
+            }
+            if (toolArgumentsDelta || directMode) {
+              pushStreamEvent({
+                type: "toolcall_delta",
+                contentIndex: blockIndices.get(block) ?? -1,
+                delta: toolArgumentsDelta ?? "",
+                ...(toolCall.buffered === true ? { buffered: true } : {}),
+                partial: output,
+              });
+            }
+          }
+        }
+        encryptedReasoning.consumeDetails(deltaFields.reasoning_details);
+      }
+      emitReasoningUsageActivity(hasReasoningUsageActivity);
     }
-    emitReasoningUsageActivity(hasReasoningUsageActivity);
+  } catch (error) {
+    if (readStreamErrorPayload(error) !== undefined) {
+      rejectToolPreviews();
+    }
+    throw error;
   }
   throwIfModelStreamAborted(options?.signal);
   const doneAt = options?.getDoneAt?.();

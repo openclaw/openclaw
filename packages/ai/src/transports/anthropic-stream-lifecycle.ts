@@ -405,6 +405,10 @@ export async function runAnthropicStreamLifecycle(params: {
             notifyLlmRequestActivity(reducerOptions.signal);
           }
           if (event.type === "error") {
+            rejectToolTiming();
+            if (event.error instanceof Error) {
+              throw event.error;
+            }
             const error = asOptionalObjectRecord(event.error);
             throw Object.assign(
               new Error(readStringField(error, "message") || "Anthropic Messages stream failed"),
