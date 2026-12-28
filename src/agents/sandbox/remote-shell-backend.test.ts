@@ -733,29 +733,52 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await expectText(path.join(retired, "demo", "SKILL.md"), "first version");
     });
 
-    it("stays inside the opened skills directory when its path is replaced", async () => {
+    it.each(["", ".staging"])("stays inside the opened skills/%s when replaced", async (part) => {
       const fixture = await createSkillsFixture();
       const outside = path.join(fixture.root, "outside");
+      const replaced = path.join(fixture.live, part);
       await writeFile(path.join(outside, "skills", "keep.txt"), "keep");
+      await fs.mkdir(path.join(outside, "upload-current"));
       const stage = path.join(fixture.staging, "upload-current");
       await writeFile(path.join(stage, "skills", "demo", "SKILL.md"), "second version");
       const script = [
         "import ctypes, os",
         "load = ctypes.CDLL",
         "def replace_live(*args, **kwargs):",
-        `    os.rename(${JSON.stringify(fixture.live)}, ${JSON.stringify(`${fixture.live}-moved`)})`,
-        `    os.symlink(${JSON.stringify(outside)}, ${JSON.stringify(fixture.live)})`,
+        `    os.rename(${JSON.stringify(replaced)}, ${JSON.stringify(`${fixture.live}-moved`)})`,
+        `    os.symlink(${JSON.stringify(outside)}, ${JSON.stringify(replaced)})`,
         "    return load(*args, **kwargs)",
         "ctypes.CDLL = replace_live",
         PUBLISH_REMOTE_SKILLS,
       ].join("\n");
-      await runPython(script, ...fixture.scriptArgs("upload-current"));
-      expect(await fs.readdir(outside)).toEqual(["skills"]);
+      const result = await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(result.exitCode).toBe(0);
+      expect((await fs.readdir(outside)).toSorted()).toEqual(["skills", "upload-current"]);
       await expectText(path.join(outside, "skills", "keep.txt"), "keep");
-      await expectText(
-        path.join(`${fixture.live}-moved`, "skills", "demo", "SKILL.md"),
+      const live = part ? fixture.live : `${fixture.live}-moved`;
+      await expectText(path.join(live, "skills", "demo", "SKILL.md"), "second version");
+    });
+
+    it("restores the previous skills when the fallback rename fails", async () => {
+      const fixture = await createSkillsFixture();
+      await writeFile(
+        path.join(fixture.staging, "upload-current", "skills", "demo", "SKILL.md"),
         "second version",
       );
+      const script = [
+        "import ctypes, os",
+        "ctypes.CDLL = lambda *args, **kwargs: object()",
+        "rename = os.rename",
+        "def fail_install(source, target, **kwargs):",
+        "    if source == target:",
+        "        raise OSError(5, 'install failed')",
+        "    rename(source, target, **kwargs)",
+        "os.rename = fail_install",
+        PUBLISH_REMOTE_SKILLS,
+      ].join("\n");
+      const result = await runPython(script, ...fixture.scriptArgs("upload-current"));
+      expect(result.exitCode).not.toBe(0);
+      await expectText(fixture.liveSkillFile, "first version");
     });
 
     it("collects expired copies without touching recent uploads", async () => {
