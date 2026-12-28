@@ -22,7 +22,7 @@ import {
   type WorkboardStatus,
   type WorkboardUiState,
 } from "../../lib/workboard/types.ts";
-import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
+import { buildAgentScopeOptions, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
@@ -302,10 +302,9 @@ export function WorkboardView(
         : activeAgent === "default"
           ? (agentOptions.find((option) => option.id === "default")?.label ??
             t("workboard.defaultAgent"))
-          : agentDisplayName(
-              props.agentsList?.agents.find((agent) => agent.id === activeAgent),
-              activeAgent,
-            );
+          : (buildAgentScopeOptions(props.agentsList?.agents ?? []).find(
+              (option) => option.value === activeAgent,
+            )?.label ?? activeAgent);
     const clearAgentFilter = props.scopeAgentId
       ? props.onClearAgentScope
       : props.showAgentFilter !== false
