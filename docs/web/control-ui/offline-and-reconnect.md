@@ -81,9 +81,10 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 ## Warm reload
 
 After a successful sign-in, the browser can reopen its cached sidebar,
-conversation, and drafts offline with a matching token or device token. Other
-sign-ins need Gateway confirmation in a new tab or on reload. Passwords are never
-saved.
+conversation, and drafts immediately, even offline, with a matching token or a
+directly paired device. For password or external sign-ins, a new tab or reload
+waits for the Gateway to confirm your account. The same applies if the page
+identifies you alongside a device token. Passwords are never saved.
 
 - You can read, draft, and queue input offline. Everything else waits for the
   Gateway.

@@ -162,16 +162,13 @@ export const needsConfirmation = (record: BootRecord | null) =>
   record?.credential === "" || record?.proxy === true;
 
 function hasExternalViewer(record: BootRecord) {
-  const data = globalThis.document?.documentElement.dataset;
-  if (!data?.openclawBootstrapConfig || record.authMethod !== "device-token") {
+  const bootstrap = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
+  if (!bootstrap || record.authMethod !== "device-token") {
     return false;
   }
-  const config: ControlUiBootstrapConfig = JSON.parse(data.openclawBootstrapConfig);
-  const viewer = config.preferences?.profileId;
+  const config: ControlUiBootstrapConfig = JSON.parse(bootstrap);
   return (
-    isDocumentGatewayScope(record.scope, config.basePath) &&
-    viewer &&
-    (data.openclawProxySessionEntry === "true" || viewer !== record.profileId)
+    Boolean(config.preferences?.profileId) && isDocumentGatewayScope(record.scope, config.basePath)
   );
 }
 
