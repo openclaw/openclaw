@@ -105,6 +105,24 @@ it("consumes a pasted-text card when a command retains the composer's files", as
   expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([file.id]);
 });
 
+it("forks with the typed title and keeps a pasted-text card staged", async () => {
+  const card = pasteCard("Incident log line.\n".repeat(80));
+  const file = createStagedAttachment("fork-file");
+  const forkChatSession = vi.fn(async () => "completed" as const);
+  const host = makeChatHost({
+    requestHandlers: {},
+    chatMessage: "/fork Release plan",
+    chatAttachments: [card, file],
+    forkChatSession,
+  });
+
+  await handleSendChat(host);
+
+  expect(forkChatSession).toHaveBeenCalledWith("Release plan");
+  expect(host.chatAttachments.map((attachment) => attachment.id)).toEqual([card.id, file.id]);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(card.dataUrl);
+});
+
 it("creates a pasted-text card even when upload limits would reject it as a file", () => {
   const text = "x".repeat(4096);
   const event = new Event("paste", { cancelable: true });

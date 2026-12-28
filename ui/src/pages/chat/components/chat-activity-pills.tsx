@@ -61,7 +61,9 @@ function ActivityGlyph(props: { name: Glyph }) {
   return (
     <Show
       when={props.name !== "running" && props.name !== "spinner"}
-      fallback={<span class={`activity-pill__spinner activity-pill__spinner--${props.name}`} />}
+      fallback={
+        <span class={`spinner-art activity-pill__spinner activity-pill__spinner--${props.name}`} />
+      }
     >
       <Show when={props.name !== "github"} fallback={<BrandIcon name="github" />}>
         <Show
