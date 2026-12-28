@@ -178,6 +178,7 @@ it("keeps inline recovery executable and its DOM intact after document compactio
       .join(""),
   ).toBe("");
   expect(document.querySelector("h1")?.outerHTML).toBe("<h1>Still loading</h1>");
+  expect(document.querySelector("style")?.textContent).not.toContain("/* fallback */");
   expect(dom.window.getComputedStyle(document.querySelector("h1")!).color).toBe("rgb(255, 0, 0)");
   document.querySelector("button")!.click();
   expect(document.querySelector("h1")?.textContent).toBe("Retrying");

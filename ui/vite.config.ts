@@ -660,7 +660,18 @@ function compactControlUiDocument(html: string): string {
   );
   const document = parse(scripts);
   const compactIndentation = (node: DefaultTreeAdapterMap["node"]) => {
-    if ("tagName" in node && /^(?:script|style|pre|textarea)$/u.test(node.tagName)) {
+    if ("tagName" in node && node.tagName === "style") {
+      for (const child of node.childNodes) {
+        if (child.nodeName === "#text" && "value" in child) {
+          child.value = transformSync(child.value, {
+            loader: "css",
+            minifyWhitespace: true,
+          }).code.trim();
+        }
+      }
+      return;
+    }
+    if ("tagName" in node && /^(?:script|pre|textarea)$/u.test(node.tagName)) {
       return;
     }
     if (node.nodeName === "#text" && "value" in node && /^\s+$/u.test(node.value)) {
