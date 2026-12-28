@@ -741,22 +741,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ? path.resolve(listingHostRoot, ...relativeDir.split("/"))
         : listingHostRoot;
     try {
-      const unresolvedSkillsRoot =
-        this.mirrorSkillsWorkspacePublicationState() === "incomplete"
-          ? this.mirrorMaterializedSkillsRemotePath()
-          : undefined;
-      const publishedRoots = applyPublicationExclusions
-        ? this.mirrorPublishRoots()
-            .map((mount) => mount.remote)
-            .filter((remote) => remote !== unresolvedSkillsRoot)
-        : [];
       const hasNestedPublishedRoot =
-        applyPublicationExclusions &&
-        publishedRoots.some(
-          (root) =>
-            root !== target.containerPath &&
-            isOpenShellRemotePathInside(target.containerPath, root),
-        );
+        applyPublicationExclusions && this.hasNestedPublishedRoot(target.containerPath);
       const shadowPaths = applyPublicationExclusions
         ? this.mirrorShadowPathsForRoot(listingHostRoot)
         : undefined;
@@ -785,7 +771,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         rootDirectory,
         directoryPath,
         directoryRemotePath: target.containerPath,
-        publishedRoots,
+        publishedRoots: applyPublicationExclusions
+          ? this.mirrorPublishRoots().map((mount) => mount.remote)
+          : [],
         shadowPaths,
         hostDirectoryMissing: !hostDirectoryVisible,
         applyPublicationExclusions,

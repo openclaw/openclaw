@@ -1555,6 +1555,58 @@ it("retries legacy publication inspection on the next attachment after a transie
   expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
 });
 
+it("retries legacy verification after a store write failure", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy-store-retry");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Store retry\n" });
+  const scopeKey = "agent:skills-legacy-store-retry";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-store-retry",
+  });
+  const legacyManifest = await skillsManifest(skillsWorkspaceDir);
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(`manifest:${legacyManifest}\n`);
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
+  const publicationStore = createMemoryPublicationStore();
+  publicationStore.failRegister = true;
+  const backend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-store-retry",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "store retry bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "store retry admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).rejects.toThrow("publication is incomplete");
+  expect(publicationStore.values.size).toBe(0);
+  publicationStore.failRegister = false;
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+  expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+});
+
 it("skips legacy publication inspection for read-only mirrors", async () => {
   const workspaceDir = await createWorkspace();
   const skillsWorkspaceDir = await createWorkspace("skills-legacy-ro");
@@ -1816,7 +1868,10 @@ it("keeps a mismatched legacy guest skills view unresolved instead of presenting
       filePath: "/sandbox/.openclaw",
       expectedPolicyPath: "/sandbox/.openclaw",
     }),
-  ).resolves.toEqual([{ name: "settings.json", isDirectory: false, isFile: true }]);
+  ).resolves.toEqual([
+    { name: "sandbox-skills", isDirectory: true, isFile: false },
+    { name: "settings.json", isDirectory: false, isFile: true },
+  ]);
   expect(seedUploadCalls()).toHaveLength(uploadsBefore);
   expect(sshCalls("rm -rf")).toHaveLength(clearsBefore);
   expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
@@ -1920,7 +1975,10 @@ it("keeps ordinary mirror attachment available when the publication store fails"
       filePath: "/sandbox/.openclaw",
       expectedPolicyPath: "/sandbox/.openclaw",
     }),
-  ).resolves.toEqual([{ name: "settings.json", isDirectory: false, isFile: true }]);
+  ).resolves.toEqual([
+    { name: "sandbox-skills", isDirectory: true, isFile: false },
+    { name: "settings.json", isDirectory: false, isFile: true },
+  ]);
   await expect(
     lookupAdmission.readDirectory({
       filePath: "/sandbox/.openclaw/sandbox-skills",

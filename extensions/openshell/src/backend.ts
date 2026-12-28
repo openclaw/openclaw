@@ -553,8 +553,6 @@ class OpenShellSandboxBackendImpl {
       openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
       return;
     }
-    openShellLegacySkillsInspectionPending.delete(runtimeKey);
-    openShellSkillsPublicationStates.set(runtimeKey, state);
     if (this.params.publicationStore) {
       try {
         await this.params.publicationStore.register(
@@ -563,8 +561,11 @@ class OpenShellSandboxBackendImpl {
         );
       } catch {
         openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+        return;
       }
     }
+    openShellLegacySkillsInspectionPending.delete(runtimeKey);
+    openShellSkillsPublicationStates.set(runtimeKey, state);
   }
 
   private async inspectLegacySkillsWorkspacePublication(
