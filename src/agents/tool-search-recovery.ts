@@ -207,11 +207,12 @@ export function createCatalogInputError(
   }
   const reminderHint =
     entry.id === "openclaw:core:automations" &&
-    location === "job.schedule" &&
     isRecord(value) &&
     value.action === "add" &&
-    !isRecord(supplied)
-      ? ` ${cronAddHint(value.job)}`
+    !isRecord(supplied) &&
+    (location === "job.schedule" ||
+      (location === "job" && value.schedule !== undefined && !isRecord(value.schedule)))
+      ? ` ${cronAddHint(location === "job" ? value : value.job)}`
       : "";
   const choiceGuidance =
     issue?.allowedValues &&

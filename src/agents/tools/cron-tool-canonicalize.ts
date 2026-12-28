@@ -452,25 +452,26 @@ function hasCronCreateSignal(value: Record<string, unknown>): boolean {
 }
 
 export function prepareCronToolArguments(args: unknown): unknown {
-  if (
-    !isRecord(args) ||
-    (args.action !== "add" && args.action !== "update") ||
-    args.job === undefined ||
-    isRecord(args.job)
-  ) {
+  if (!isRecord(args) || (args.action !== "add" && args.action !== "update")) {
     return args;
   }
   const parsedJob = typeof args.job === "string" ? safeParseJsonRecord(args.job) : undefined;
-  if (parsedJob) {
-    return { ...args, job: parsedJob };
+  const input = parsedJob ? { ...args, job: parsedJob } : args;
+  if (isRecord(input.job) && Object.keys(input.job).length > 0) {
+    return input;
   }
-  const prepared = { ...args };
-  readCronToolJob(prepared, args.action);
-  prepared.job = undefined;
+  const malformedFlatSchedule = args.action === "add" && hasMalformedSchedule(args);
+  if (!malformedFlatSchedule && (input.job === undefined || isRecord(input.job))) {
+    return input;
+  }
+  const prepared = { ...input };
+  const { job } = resolveCronToolJob(prepared, args.action);
+  // Expose the recovered field to catalog validation before the direct-call guard runs.
+  prepared.job = args.action === "add" && hasMalformedSchedule(job) ? job : undefined;
   return prepared;
 }
 
-export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
+function resolveCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
   let recovered = false;
   if (!isRecord(params.job) || Object.keys(params.job).length === 0) {
     const synthetic = recoverCronObjectFromFlatParams(params);
@@ -483,9 +484,18 @@ export function readCronToolJob(params: Record<string, unknown>, action: "add" |
     const message = "job required: provide an object or usable flat job fields";
     throw new Error(action === "add" ? `${message}. ${cronAddHint()}` : message);
   }
-  const job = canonicalizeCronToolObject(params.job);
-  if (action === "add" && job.schedule !== undefined && !isRecord(job.schedule)) {
-    throw new Error(`job.schedule must be an object. ${cronAddHint(job)}`);
+  return { job: canonicalizeCronToolObject(params.job), recovered };
+}
+
+function hasMalformedSchedule(job: Record<string, unknown>) {
+  return job.schedule !== undefined && !isRecord(job.schedule);
+}
+
+export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
+  const result = resolveCronToolJob(params, action);
+  if (action === "add" && hasMalformedSchedule(result.job)) {
+    const field = result.recovered ? "schedule" : "job.schedule";
+    throw new Error(`${field} must be an object. ${cronAddHint(result.job)}`);
   }
-  return { job, recovered };
+  return result;
 }

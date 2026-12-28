@@ -81,8 +81,14 @@ describe("automation invocation tools", () => {
     await expect(
       dispatch.execute("add", { id: tool.name, args: { action: "add", position: 1, job } }),
     ).rejects.toThrow(
-      /job\.schedule.*tool_describe.*keep.*payload.*target.*"kind":"cron".*position.*planId.*slotId/,
+      /job\.schedule.*tool_describe.*Keep.*payload.*target.*"kind":"cron".*position.*planId.*slotId/,
     );
+    await expect(
+      dispatch.execute("flat", {
+        id: tool.name,
+        args: { action: "add", position: 1, job: "remind", schedule: "tomorrow", text: "Parcel" },
+      }),
+    ).rejects.toThrow(/job: expected object.*tool_describe.*top-level schedule and omit job/);
     await expect(
       dispatch.execute("update", { id: tool.name, args: { action: "update", jobId, job } }),
     ).rejects.toThrow(/job\.schedule.*tool_describe/);
