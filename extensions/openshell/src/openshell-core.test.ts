@@ -595,6 +595,39 @@ describe("openshell backend manager", () => {
       await expect(operation).rejects.toBe(error);
     },
   );
+  it.each(["mirror", "remote"] as const)(
+    "keeps %s exec preparation failures intact",
+    async (mode) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({ workspaceDir: workspace.dir, mode });
+      const error = Object.assign(
+        new Error(
+          mode === "mirror"
+            ? "ENOSPC /private/config"
+            : "ssh: connect to host private.example port 22: Connection refused",
+        ),
+        { code: mode === "mirror" ? "ENOSPC" : 255, stderr: Buffer.from("original") },
+      );
+      if (mode === "mirror") {
+        cliMocks.createOpenShellSshSession.mockRejectedValueOnce(error);
+      } else {
+        sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(
+          Object.assign(new Error("Connection failed", { cause: error }), {
+            code: 255,
+            sshFailure: "SANDBOX_SSH_CONNECTION",
+          }),
+        );
+      }
+      await expect(backend.buildExecSpec({ command: "true", env: {}, usePty: false })).rejects.toBe(
+        error,
+      );
+    },
+  );
   it("keeps original ENOSPC on ordinary setup", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

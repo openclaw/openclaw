@@ -151,6 +151,22 @@ describe("remote shell command cancellation", () => {
 });
 
 describe("remote skills refresh", () => {
+  it.each(["shell", "workdir"])("returns original SSH rejection for %s refresh", async (entry) => {
+    const { backend, session } = await createCommandCancellationFixture();
+    const original = Object.assign(
+      new Error("ssh: connect to host private.example port 22: Connection refused"),
+      { code: 255, stderr: Buffer.from("original") },
+    );
+    session.runCommand.mockRejectedValueOnce(
+      Object.assign(new Error("Connection failed", { cause: original }), {
+        code: 255,
+        sshFailure: "SANDBOX_SSH_CONNECTION",
+      }),
+    );
+    await expect(
+      entry === "shell" ? run(backend) : backend.validateWorkdir!(backend.workdir),
+    ).rejects.toBe(original);
+  });
   it.each(["shell", "workdir"])("preserves raw refresh failure for %s", async (entry) => {
     const { backend, session } = await createCommandCancellationFixture();
     const error = Object.assign(new Error("unsafe remote directory component: /private/skills"), {

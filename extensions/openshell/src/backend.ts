@@ -90,6 +90,9 @@ function providerFailure(
 
 function originalStartupFailure(error: unknown): unknown {
   if (error instanceof Error && "code" in error && error.cause !== undefined) {
+    if (error.code === 255 && "sshFailure" in error && error.cause instanceof Error) {
+      return error.cause;
+    }
     switch (error.code) {
       case "SANDBOX_BACKEND_SETUP":
       case "SANDBOX_SETUP_STORAGE":
@@ -457,7 +460,7 @@ class OpenShellSandboxBackendImpl {
       }
     } catch (error) {
       workspaceLease?.release();
-      throw error;
+      throw originalStartupFailure(error);
     }
   }
 

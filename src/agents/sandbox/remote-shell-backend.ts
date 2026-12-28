@@ -180,7 +180,15 @@ class RemoteShellSandboxBackendImpl {
     }
   }
 
-  private async ensureRuntime(): Promise<void> {
+  private async ensureRuntime(diagnoseTransport = false): Promise<void> {
+    try {
+      await this.ensureSharedRuntime();
+    } catch (error) {
+      throw diagnoseTransport ? error : originalTransportFailure(error);
+    }
+  }
+
+  private async ensureSharedRuntime(): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
@@ -306,7 +314,7 @@ class RemoteShellSandboxBackendImpl {
       ) {
         this.refreshedSkillsForNextExecWorkdir = null;
       }
-      throw error;
+      throw originalTransportFailure(error);
     } finally {
       await session.dispose();
     }
@@ -390,7 +398,7 @@ class RemoteShellSandboxBackendImpl {
           },
         );
       }
-      throw cause;
+      throw diagnoseTransport || signal?.aborted ? cause : originalTransportFailure(cause);
     });
   }
 
@@ -419,7 +427,7 @@ class RemoteShellSandboxBackendImpl {
     params: SandboxBackendCommandParams,
   ): Promise<SandboxBackendCommandResult> {
     params.signal?.throwIfAborted();
-    await this.ensureRuntime();
+    await this.ensureRuntime(params.diagnoseTransport || Boolean(this.listing.getStore()));
     params.signal?.throwIfAborted();
     const session = await this.createSession();
     try {
@@ -538,4 +546,14 @@ function buildRemoteShellRuntimeId(scopeKey: string): string {
     5381,
   );
   return `openclaw-ssh-${safe || "session"}-${hash.toString(16).slice(0, 8)}`;
+}
+
+function originalTransportFailure(error: unknown): unknown {
+  return error instanceof Error &&
+    "code" in error &&
+    error.code === 255 &&
+    "sshFailure" in error &&
+    error.cause instanceof Error
+    ? error.cause
+    : error;
 }
