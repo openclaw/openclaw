@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import "../../components/modal-dialog.tsx";
 import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
@@ -623,6 +623,14 @@ function DeleteRoleDialog(props: DialogProps) {
   const selfAssigned = () =>
     people().some((profile) => profile.role === props.role && profile.id === self());
   const replacementRole = () => others().find((entry) => entry.name === replacement());
+  createEffect(
+    () => ({ name: replacement(), exists: Boolean(replacementRole()) }),
+    (current) => {
+      if (current.name && !current.exists) {
+        setReplacement("");
+      }
+    },
+  );
   const replacementIsAdmin = () => {
     const entry = replacementRole();
     return entry ? isAdminRole(entry.definition) : false;

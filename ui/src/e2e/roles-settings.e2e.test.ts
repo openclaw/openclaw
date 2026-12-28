@@ -529,7 +529,9 @@ suite.define(() => {
         scopes: ["operator.sessions.read"],
       };
       const config: RolesConfig = {
-        gateway: { roles: { definitions: { collaborator, reviewer, operator } } },
+        gateway: {
+          roles: { default: "operator", definitions: { collaborator, reviewer, operator } },
+        },
       };
       const gateway = await openRoles(page, undefined, "?role=collaborator", {
         config,
@@ -543,7 +545,12 @@ suite.define(() => {
       await expect.poll(() => submit.isEnabled()).toBe(true);
 
       const next: RolesConfig = {
-        gateway: { roles: { definitions: { collaborator, reviewer, operator, auditor } } },
+        gateway: {
+          roles: {
+            default: "operator",
+            definitions: { collaborator, reviewer, operator, auditor },
+          },
+        },
       };
       await gateway.setMethodResponse("config.get", {
         ...configSnapshot(next, "roles-hash-2"),
@@ -554,6 +561,65 @@ suite.define(() => {
       await replacement.locator('option[value="auditor"]').waitFor({ state: "attached" });
       await expect.poll(() => replacement.inputValue()).toBe("reviewer");
       expect(await submit.isEnabled()).toBe(true);
+    });
+  });
+
+  it("does not restore a replacement role that is removed and recreated", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const { collaborator, reviewer, operator } = rolesConfig().gateway.roles.definitions;
+      const config: RolesConfig = {
+        gateway: {
+          roles: { default: "operator", definitions: { collaborator, reviewer, operator } },
+        },
+      };
+      const gateway = await openRoles(page, undefined, "?role=collaborator", {
+        config,
+        usersList: { profiles: [] },
+      });
+      await page.getByRole("button", { name: "Delete", exact: true }).click();
+      const dialog = page.locator(".roles-dialog");
+      const replacement = dialog.getByRole("combobox");
+      await replacement.selectOption("reviewer");
+      const submit = dialog.getByRole("button", { name: "Delete", exact: true });
+      await expect.poll(() => submit.isEnabled()).toBe(true);
+
+      const withoutReviewer: RolesConfig = {
+        gateway: {
+          roles: { default: "operator", definitions: { collaborator, operator } },
+        },
+      };
+      await gateway.setMethodResponse("config.get", {
+        ...configSnapshot(withoutReviewer, "roles-hash-2"),
+        appliedConfigHash: "roles-hash-2",
+        sourceConfig: withoutReviewer,
+      });
+      await gateway.emitGatewayEvent("config.changed", { hash: "roles-hash-2" });
+      await replacement.locator('option[value="reviewer"]').waitFor({ state: "detached" });
+      await expect.poll(() => replacement.inputValue()).toBe("");
+      await expect.poll(() => submit.isDisabled()).toBe(true);
+
+      const recreatedReviewer = {
+        sessions: { others: "write" as const },
+        agents: "*",
+        scopes: ["operator.read", "operator.write", "operator.approvals"],
+      };
+      const withReviewer: RolesConfig = {
+        gateway: {
+          roles: {
+            default: "operator",
+            definitions: { collaborator, reviewer: recreatedReviewer, operator },
+          },
+        },
+      };
+      await gateway.setMethodResponse("config.get", {
+        ...configSnapshot(withReviewer, "roles-hash-3"),
+        appliedConfigHash: "roles-hash-3",
+        sourceConfig: withReviewer,
+      });
+      await gateway.emitGatewayEvent("config.changed", { hash: "roles-hash-3" });
+      await replacement.locator('option[value="reviewer"]').waitFor({ state: "attached" });
+      await expect.poll(() => replacement.inputValue()).toBe("");
+      expect(await submit.isDisabled()).toBe(true);
     });
   });
 
