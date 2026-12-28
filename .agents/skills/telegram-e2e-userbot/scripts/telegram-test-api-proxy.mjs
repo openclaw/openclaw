@@ -77,14 +77,16 @@ function safeErrorAtoms(error) {
 function reportProxyFailure(error, phase, method) {
   const safeMethod =
     typeof method === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(method) ? method : "unknown";
+  const atoms = safeErrorAtoms(error);
   console.error(
     JSON.stringify({
       event: "telegram_test_api_proxy_failure",
       phase,
       method: safeMethod,
-      ...safeErrorAtoms(error),
+      ...atoms,
     }),
   );
+  return atoms.errorCode;
 }
 
 const safeInteger = (value) => (Number.isSafeInteger(value) ? value : undefined);
@@ -517,12 +519,21 @@ export async function startTelegramTestApiProxy({
     } catch (error) {
       recordDoneAt();
       // Teardown and downstream disconnects cancel polls; they are not upstream failures.
-      if (!upstreamController.signal.aborted) reportProxyFailure(error, failurePhase, method);
+      const code = upstreamController.signal.aborted
+        ? undefined
+        : reportProxyFailure(error, failurePhase, method);
+      const upstreamSendFailure =
+        failurePhase === "upstream-fetch" && method === "sendMessage" && code && code !== "unknown";
       if (!response.headersSent) {
         response.writeHead(502, { "content-type": "application/json" });
       }
       response.end(
-        JSON.stringify({ ok: false, description: "Telegram Test Server proxy failed." }),
+        JSON.stringify({
+          ok: false,
+          description: upstreamSendFailure
+            ? "Telegram Test Server proxy upstream sendMessage failed."
+            : "Telegram Test Server proxy failed.",
+        }),
       );
     } finally {
       request.off("aborted", abortUpstream);
