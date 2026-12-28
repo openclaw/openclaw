@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/users.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   createMainThreadStallMonitor,
@@ -47,7 +48,7 @@ function assistant(runId: string | undefined, text: string | undefined, metadata
 type Child = ReturnType<typeof makeSettledChild>;
 const wake = (overrides: Parameters<typeof wakeParams>[0] = {}) =>
   maybeWakeRequesterAfterAllChildrenSettled(wakeParams(overrides));
-const wakeState = (batchRunIds?: string[]): Child["requesterSettleWake"] => ({
+const wakeState = (batchRunIds?: string[]): NonNullable<Child["requesterSettleWake"]> => ({
   status: "pending",
   attemptCount: 0,
   requesterYieldBatch: true,
@@ -105,6 +106,62 @@ function prepareDispatch(params: Parameters<typeof deliverSpy>[0]) {
   return params.onBeforeDispatch();
 }
 describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
+  it.each(["connected", "frozen", "shared", "unset"] as const)(
+    "keeps independent launch budgets apart in %s wakes without dropping results",
+    async (kind) => {
+      const merged = kind === "shared" || kind === "unset";
+      const keys = ["run-a", "run-b"];
+      const children = setChildren(
+        keys.map((runId, i) =>
+          makeSettledChild({
+            runId,
+            launchOrigin:
+              kind === "unset"
+                ? undefined
+                : {
+                    agentId: "main",
+                    sessionKey: "agent:main:main",
+                    sessionId: "sess-main",
+                    taskId: "task-" + i,
+                  },
+            requesterOperatorSource: {
+              kind: "local-owner",
+              snapshot: { profileId: GATEWAY_OWNER_PROFILE_ID, scopes: ["operator.write"] },
+            },
+            completion: completion("Result " + i),
+            ...(merged
+              ? {
+                  delivery: { status: "delivered" as const, deliveredAt: 4000 + i },
+                  requesterSettleWake: { ...wakeState([runId]), requesterYieldBatch: true },
+                }
+              : kind === "frozen"
+                ? { requesterSettleWake: wakeState(keys) }
+                : {}),
+          }),
+        ),
+      );
+      const [older, newer] = [children[0]!, children[1]!];
+      const first = await expectWake({ settledEntry: newer });
+      expect(first.launchOrigin).toEqual(newer.launchOrigin);
+      if (kind !== "unset") {
+        expect(first.settleWakeSourceSessionKeys).toEqual([newer.childSessionKey]);
+        expect(older.requesterSettleWake).toBeDefined();
+        expect(newer.requesterSettleWake).toBeUndefined();
+        expect(await wake({ settledEntry: older })).toBe(true);
+        expect(deliverSpy.mock.calls[1]?.[0]).toMatchObject({
+          launchOrigin: older.launchOrigin,
+          settleWakeSourceSessionKeys: [older.childSessionKey],
+        });
+      }
+      expect(deliverSpy).toHaveBeenCalledTimes(kind === "unset" ? 1 : 2);
+      expect(
+        completeBatchSpy.mock.calls
+          .flatMap((call) => call[0])
+          .toSorted((a: string, b: string) => a.localeCompare(b)),
+      ).toEqual(keys);
+    },
+  );
+
   it("carries the original launch budget into the requester wake", async () => {
     const launchOrigin = {
       agentId: "main",

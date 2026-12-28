@@ -182,11 +182,14 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   ) {
     return false;
   }
+  const sameLaunchTask = (row: SubagentRunRecord) =>
+    isDeepStrictEqual(row.launchOrigin, currentSettledEntry.launchOrigin);
   const frozenBatchRunIds = currentState.batchRunIds;
   const frozen = Boolean(frozenBatchRunIds?.length);
   const currentRearmGeneration = currentState.rearmGeneration;
   const hasCurrentWake = (entry: SubagentRunRecord | undefined): entry is SubagentRunRecord =>
     entry?.requesterSettleWake !== undefined &&
+    sameLaunchTask(entry) &&
     entry.requesterSettleWake.rearmGeneration === currentRearmGeneration &&
     isDeepStrictEqual(entry.requesterSettleWake.batchRunIds, frozenBatchRunIds);
   let settledBatch: readonly SubagentRunRecord[];
@@ -255,7 +258,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
   const batchSessionKeys = [...new Set(settledBatch.map((run) => run.childSessionKey))].toSorted();
   const currentCompletionRows = (rows: readonly SubagentRunRecord[]) =>
     selectCurrentRequesterCompletionRows({
-      rows,
+      rows: rows.filter(sameLaunchTask),
       requesterSessionKey,
       requesterAgentId,
       frozenBatch: frozen,
@@ -668,7 +671,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       const dispatch = () => {
         const deliver = (requesterCwd?: string) =>
           deliverSubagentAnnouncement({
-            launchOrigin: settledBatch.find((entry) => entry.launchOrigin)?.launchOrigin,
+            launchOrigin: currentSettledEntry.launchOrigin,
             requesterSessionKey,
             requesterAgentId,
             ...(requesterCwd ? { requesterCwd } : {}),

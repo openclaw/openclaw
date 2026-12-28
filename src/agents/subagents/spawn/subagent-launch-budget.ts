@@ -31,13 +31,54 @@ type LaunchTurn = {
   storePath?: string;
 };
 
-export async function bindLaunchTurn(origin: SubagentLaunchOrigin, turn: LaunchTurn) {
+function inheritedOrigin(
+  entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">,
+  agentId: string,
+  sessionKey: string,
+  runId: string,
+) {
+  const saved = entry.subagentLaunchTurns?.find((row) => row.runId === runId)?.origin;
+  if (saved) {
+    return saved;
+  }
+  const registered = subagentRuns.get(runId);
+  return registered?.childSessionKey === sessionKey &&
+    registered.childAgentId === agentId &&
+    registered.childSessionIdentity?.sessionId === entry.sessionId
+    ? registered.launchOrigin
+    : undefined;
+}
+
+export async function bindLaunchTurn(
+  source: SubagentLaunchOrigin | { resumesRunId: string; agentId: string },
+  turn: LaunchTurn,
+) {
   let bound = false;
   await patchSessionEntryCore(
     turn,
     (entry) => {
       if (entry.sessionId !== turn.sessionId) {
         return null;
+      }
+      let origin: SubagentLaunchOrigin;
+      if ("resumesRunId" in source) {
+        const { agentId, resumesRunId } = source;
+        const inherited = inheritedOrigin(entry, agentId, turn.sessionKey, resumesRunId);
+        if (
+          !inherited &&
+          !entry.subagentTaskLaunches?.some((task) => task.taskId === resumesRunId)
+        ) {
+          bound = true;
+          return null;
+        }
+        origin = inherited ?? {
+          agentId,
+          sessionKey: turn.sessionKey,
+          sessionId: turn.sessionId,
+          taskId: resumesRunId,
+        };
+      } else {
+        origin = source;
       }
       const turns = entry.subagentLaunchTurns ?? [];
       const prior = turns.find((row) => row.runId === turn.runId);
@@ -98,16 +139,9 @@ export async function reserveTaskLaunch(params: {
       ? run.resumesRunId
       : undefined;
   const sourceTurn = resumes ?? turnId;
-  const registered = subagentRuns.get(sourceTurn);
-  const binding = entry.subagentLaunchTurns?.find((row) => row.runId === turnId);
+  const binding = inheritedOrigin(entry, agentId, sessionKey, turnId);
   const inherited =
-    binding?.origin ??
-    entry.subagentLaunchTurns?.find((row) => row.runId === sourceTurn)?.origin ??
-    (registered?.childSessionKey === sessionKey &&
-    registered.childAgentId === agentId &&
-    registered.childSessionIdentity?.sessionId === sessionId
-      ? registered.launchOrigin
-      : undefined);
+    binding ?? (resumes ? inheritedOrigin(entry, agentId, sessionKey, resumes) : undefined);
   const origin = inherited ?? { agentId, sessionKey, sessionId, taskId: sourceTurn };
   if (resumes && !binding) {
     await bindLaunchTurn(origin, { agentId, sessionKey, sessionId, runId: turnId });
