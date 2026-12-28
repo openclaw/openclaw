@@ -134,8 +134,9 @@ describe("readScheduledTaskCommand", () => {
     ["C:\\gateway.vbs", "Unrecognized Scheduled Task launcher"],
     ['"C:\\gateway.vbs"', "Scheduled Task launcher path is not absolute and literal"],
     ["C:\\gateway.ps1", "Unsupported Scheduled Task action"],
-  ])("names the refused task action for %s", async (actionPath, reason) => {
-    mockRegisteredTask([taskAction(actionPath)], "\\Custom\\Gateway");
+    ["C:\\node.exe", "Scheduled Task working directory is not absolute and literal", "relative"],
+  ])("names the refused task action for %s", async (actionPath, reason, directory = "") => {
+    mockRegisteredTask([taskAction(actionPath, "", directory)], "\\Custom\\Gateway");
     mockLauncherFiles(new Map([[actionPath, 'Set shell = CreateObject("WScript.Shell")']]));
     await expect(
       readScheduledTaskCommand(
@@ -145,20 +146,32 @@ describe("readScheduledTaskCommand", () => {
         throw sanitizeServiceInspectionError(error);
       }),
     ).rejects.toThrow(
-      `${inspectionError} The task action was refused: ${reason}. Accepted Scheduled Task action shapes: one executable action: a native .exe; Program C:\\Windows\\System32\\cmd.exe with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs".`,
+      `${inspectionError} The task action was refused: ${reason}. Accepted Scheduled Task action shapes: one executable action: a native .exe; Program (paste the absolute path printed by PowerShell: Join-Path $env:SystemRoot System32\\cmd.exe) with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs".`,
     );
   });
 
-  it.each(["cmd", "vbs"] as const)(
+  it.each(["cmd", "vbs", "relative"] as const)(
     "explains direct and fallback Startup %s refusals",
     async (ext) => {
       const env = { APPDATA: "C:\\Users\\test\\AppData\\Roaming" };
-      const startupEntry = resolveStartupEntryPath(env, ext);
+      const startupEntry = resolveStartupEntryPath(env, ext === "cmd" ? "cmd" : "vbs");
       const hint =
         ext === "cmd"
           ? 'Unrecognized Startup launcher. Accepted Startup entry shapes: start "" /min cmd.exe /d /c "<launcher>.cmd".'
-          : 'Unrecognized VBS Startup launcher. Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).';
-      mockLauncherFiles(new Map([[startupEntry, "@echo off\r\necho invalid\r\n"]]));
+          : (ext === "relative"
+              ? "VBS Startup target is not absolute and literal"
+              : "Unrecognized VBS Startup launcher") +
+            '. Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).';
+      mockLauncherFiles(
+        new Map([
+          [
+            startupEntry,
+            ext === "relative"
+              ? buildHiddenLauncherScript({ scriptPath: "gateway.cmd" })
+              : "invalid",
+          ],
+        ]),
+      );
       spawnSync.mockReturnValue({ status: 1, stdout: "-2147024894" });
       const guidance = "The startup entry was refused: " + hint;
       await expect(readStartupEntryCommand(startupEntry)).rejects.toThrow(
@@ -173,6 +186,7 @@ describe("readScheduledTaskCommand", () => {
   it.each([
     "cmd",
     "cmd executable",
+    "alternate root",
     "wscript executable",
     "current vbs",
     "published vbs",
@@ -180,19 +194,21 @@ describe("readScheduledTaskCommand", () => {
   ] as const)(
     "reads the registered custom task action instead of the canonical launcher (%s)",
     async (kind) => {
+      const cmdAction = kind === "cmd executable" || kind === "alternate root";
+      const SystemRoot = kind === "alternate root" ? "D:\\Windows" : "C:\\Windows";
       const taskName = "\\OpenClaw Gateway Backup";
       const scriptPath = "C:\\Services\\Backup\\gateway.cmd";
       const launcherPath =
         kind === "cmd"
           ? scriptPath
-          : kind === "cmd executable"
-            ? "C:\\Windows\\System32\\cmd.exe"
+          : cmdAction
+            ? SystemRoot + "\\System32\\cmd.exe"
             : "C:\\Services\\Backup\\gateway.vbs";
       mockRegisteredTask(
         [
           taskAction(
             kind === "wscript executable" ? "C:\\Windows\\System32\\wscript.exe" : launcherPath,
-            kind === "cmd executable"
+            cmdAction
               ? `/d /s /c ""${scriptPath}""`
               : kind === "wscript executable"
                 ? `"${launcherPath}"`
@@ -235,7 +251,7 @@ describe("readScheduledTaskCommand", () => {
       const onEffectiveExecutable = vi.fn();
       await expect(
         readScheduledTaskCommand(
-          { USERPROFILE: "C:\\Users\\test", OPENCLAW_WINDOWS_TASK_NAME: taskName },
+          { SystemRoot, USERPROFILE: "C:\\Users\\test", OPENCLAW_WINDOWS_TASK_NAME: taskName },
           {
             requireEffective: true,
             requireLoaded: true,
@@ -255,7 +271,7 @@ describe("readScheduledTaskCommand", () => {
       });
       expect(readFile).toHaveBeenCalledWith(scriptPath);
       expect(onEffectiveExecutable).toHaveBeenCalledExactlyOnceWith(backupArguments[0]);
-      expect(captured).toHaveLength(kind === "cmd" || kind === "cmd executable" ? 1 : 2);
+      expect(captured).toHaveLength(kind === "cmd" || cmdAction ? 1 : 2);
       expect(captured.at(-1)).toContain("OtherInstall");
     },
   );

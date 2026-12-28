@@ -142,9 +142,14 @@ function isAbsoluteTaskPath(value: string): boolean {
   return /^(?:[a-z]:[\\/]|\\\\)/i.test(value) && !/[\r\n"]/.test(value);
 }
 
-function assertStaticTaskPath(value: string): void {
+const INVALID_WORKING_DIRECTORY = "Scheduled Task working directory is not absolute and literal";
+const INVALID_VBS_TARGET = "VBS Startup target is not absolute and literal";
+const INVALID_CMD_TARGET = "CMD Startup target is not absolute and literal";
+const INVALID_LAUNCHER_PATH = "Scheduled Task launcher path is not absolute and literal";
+
+function assertStaticTaskPath(value: string, refusal = INVALID_LAUNCHER_PATH): void {
   if (!isAbsoluteTaskPath(value) || value.includes("%")) {
-    throw new Error("Scheduled Task launcher path is not absolute and literal");
+    throw new Error(refusal);
   }
 }
 
@@ -197,7 +202,7 @@ async function readTaskLauncher(
     ) {
       throw new Error("Unrecognized Startup launcher");
     }
-    assertStaticTaskPath(scriptPath);
+    assertStaticTaskPath(scriptPath, INVALID_CMD_TARGET);
     return { scriptPath, content };
   }
   const current =
@@ -216,7 +221,7 @@ async function readTaskLauncher(
     );
   }
   const scriptPath = quotedPath.slice(1, -1);
-  assertStaticTaskPath(scriptPath);
+  assertStaticTaskPath(scriptPath, startup ? INVALID_VBS_TARGET : INVALID_LAUNCHER_PATH);
   return { scriptPath, content };
 }
 
@@ -261,7 +266,10 @@ async function readTaskLaunchers(
  */
 const TASK_ACTION_SHAPE_REFUSALS = new Set([
   "Unsupported Scheduled Task action",
-  "Scheduled Task launcher path is not absolute and literal",
+  INVALID_LAUNCHER_PATH,
+  INVALID_WORKING_DIRECTORY,
+  INVALID_VBS_TARGET,
+  INVALID_CMD_TARGET,
   "Unrecognized Startup launcher",
   "Unrecognized VBS Startup launcher",
   "Unrecognized Scheduled Task launcher",
@@ -277,7 +285,7 @@ const TASK_ACTION_SHAPE_REFUSALS = new Set([
  * stores for a quoted command.
  */
 const ACCEPTED_TASK_ACTION_SHAPES =
-  'one executable action: a native .exe; Program C:\\Windows\\System32\\cmd.exe with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs"';
+  'one executable action: a native .exe; Program (paste the absolute path printed by PowerShell: Join-Path $env:SystemRoot System32\\cmd.exe) with Arguments /d /s /c ""<launcher>.cmd""; wscript.exe with Arguments "<launcher>.vbs"';
 
 /**
  * Startup entries hold a generated one-line wrapper that starts the launcher script, so Task
@@ -498,7 +506,7 @@ async function readWindowsTaskCommand(
       throw new Error("Scheduled Task action cannot be inspected");
     }
     if (action?.workingDirectory) {
-      assertStaticTaskPath(action.workingDirectory);
+      assertStaticTaskPath(action.workingDirectory, INVALID_WORKING_DIRECTORY);
     }
     const cmdLauncher = action && resolveCmdActionLauncher(action, env);
     const wscriptLauncher =
@@ -712,7 +720,8 @@ async function readWindowsTaskCommand(
     throw new Error(inspectionFailureMessage);
   }
   const startupHint =
-    refusedActionShape === "Unrecognized VBS Startup launcher"
+    refusedActionShape === "Unrecognized VBS Startup launcher" ||
+    refusedActionShape === INVALID_VBS_TARGET
       ? 'Accepted VBS Startup wrapper: WScript.Quit CreateObject("WScript.Shell").Run("""<launcher>.cmd""", 0, True).'
       : `Accepted Startup entry shapes: ${ACCEPTED_STARTUP_ENTRY_SHAPES}.`;
   const guidance = startupEntry
