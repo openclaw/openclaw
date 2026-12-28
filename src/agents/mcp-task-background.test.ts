@@ -222,10 +222,10 @@ it.each(["returned", "failed"])("shortens the %s error of a background job", asy
     await waitForExecSession(job);
     const output = getFinishedSession(job.id)?.aggregated ?? "";
 
-    expect(output.length).toBeLessThanOrEqual(end === "failed" ? 4_100 : 2_300);
+    expect(output.length).toBeLessThanOrEqual(end === "failed" ? 2_100 : 2_300);
     expect(output).toMatch(
       end === "failed"
-        ? /Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[\s\S]*The MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u
+        ? /Sign in again\. FIRST[\s\S]*LAST\n\[Shortened/u
         : /FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
     );
   });

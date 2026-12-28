@@ -16,7 +16,6 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { McpSessionInputRefusalError, redactMcpDiagnosticError } from "./mcp-error.js";
 import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
-import { presentToolError } from "./tool-error-text.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
@@ -155,11 +154,7 @@ export function createFollowedMcpTask(params: {
           }
           if (task.statusMessage && task.statusMessage !== reported) {
             reported = task.statusMessage;
-            onStatus?.(
-              task.status === "failed"
-                ? presentToolError({ toolName: "mcp", text: reported })
-                : reported,
-            );
+            onStatus?.(reported, task.status);
           }
           switch (task.status) {
             case "completed":

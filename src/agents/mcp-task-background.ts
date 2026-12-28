@@ -197,6 +197,12 @@ export async function followMcpTask(
       exitReason,
     };
   };
+  let finalStatus: string | undefined;
+  const describeFailure = (reason: string) =>
+    presentToolError({
+      toolName: `${call.serverName}/${call.toolName}`,
+      text: finalStatus ? `${finalStatus}\n${reason}` : reason,
+    });
   const settled = createDeferredCore<McpTaskResult>();
   void settled.promise.catch(() => undefined);
   await prepareExecExitNotification(
@@ -227,7 +233,13 @@ export async function followMcpTask(
     try {
       const result = await task.settle({
         signal: stopController.signal,
-        onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
+        onStatus: (message, status) => {
+          if (status === "failed") {
+            finalStatus = message;
+          } else {
+            appendOutput(session, "stdout", `${message}\n`);
+          }
+        },
       });
       if (!session.backgrounded) {
         settled.resolve(result);
@@ -242,7 +254,7 @@ export async function followMcpTask(
           result = await task.cancel();
         } catch (cancelError) {
           session.cleanupUncertain = true;
-          await finish(failure(describeUnconfirmedMcpStop(cancelError)));
+          await finish(failure(describeFailure(describeUnconfirmedMcpStop(cancelError))));
           return;
         }
         if (
@@ -260,14 +272,7 @@ export async function followMcpTask(
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();
       } else {
-        await finish(
-          failure(
-            presentToolError({
-              toolName: `${call.serverName}/${call.toolName}`,
-              text: redactMcpDiagnosticError(error),
-            }),
-          ),
-        );
+        await finish(failure(describeFailure(redactMcpDiagnosticError(error))));
       }
     } finally {
       requestSignal?.removeEventListener("abort", onRequestAbort);
