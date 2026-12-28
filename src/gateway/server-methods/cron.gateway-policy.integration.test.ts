@@ -3266,10 +3266,11 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
           update(
             id,
             patch,
-            (job, now) => {
-              const validation = check(job, now);
-              if (!validation || !("readDelivery" in validation))
+            (locked, now) => {
+              const validation = check(locked, now);
+              if (!validation || !("readDelivery" in validation)) {
                 throw new Error("Expected delivery validation");
+              }
               return {
                 ...validation,
                 async readDelivery(onResolved) {
