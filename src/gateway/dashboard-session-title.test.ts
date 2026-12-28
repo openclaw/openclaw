@@ -60,6 +60,7 @@ import {
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
+import { sessionLog } from "./session-log.js";
 import { sessionTitleRequests } from "./session-title-state.js";
 
 const cfg: OpenClawConfig = {
@@ -475,6 +476,108 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       await expect(maybeGenerateSessionTitle(params)).resolves.toBe(true);
       expect(mocks.generate).toHaveBeenCalledOnce();
       expect(mocks.load().displayName).toBe("Release Planning");
+    },
+  );
+
+  it.each([
+    ["skill commands", "excerpt"],
+    ["transcript", "saved title"],
+    ["skill commands", "new occurrence"],
+    ["transcript", "lost custody"],
+  ] as const)(
+    "releases expired %s naming before its queued fallback write (%s)",
+    async (stage, outcome) => {
+      vi.useFakeTimers();
+      const late = createDeferredCore<null>();
+      const prep = stage === "skill commands" ? mocks.prepareSkills : mocks.readTranscript;
+      prep.mockReturnValueOnce(late.promise);
+      const write = createDeferredCore();
+      const titleAck = createDeferredCore();
+      const label = pendingLabel();
+      const params = { ...titleParams(), cfg: { ...cfg, timeouts: { "session-title": 1_000 } } };
+      mockSessionUpdate(async () => mocks.load());
+      const save = mocks.patch.getMockImplementation()!;
+      mocks.patch.mockImplementationOnce(async (...args) => {
+        await write.promise;
+        return save(...args);
+      });
+      mocks.patch.mockImplementationOnce(async (...args) => {
+        const saved = await save(...args);
+        await titleAck.promise;
+        return saved;
+      });
+
+      const owner = new AsyncWorkScope();
+      const notify = vi.fn(() => sessionTitleRequests.isPending(params));
+      const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
+      let current = true;
+      const expired = owner.run(() =>
+        maybeGenerateDashboardSessionTitle({
+          ...params,
+          commitGuard: () => {
+            if (!current) {
+              throw new Error("title custody lost");
+            }
+          },
+          onTitleStateChanged: notify,
+        }),
+      );
+      let next: Promise<boolean> | undefined;
+      try {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(prep).toHaveBeenCalledOnce();
+        expect(mocks.patch).toHaveBeenCalledOnce();
+        expect(mocks.load()).toEqual(baseEntry);
+        await expect(Promise.race([expired, Promise.resolve("pending")])).resolves.toBe(false);
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        expect(notify.mock.results.map(({ value }) => value)).toEqual([true, false]);
+        expect(owner.hasPendingWork).toBe(true);
+
+        if (outcome === "new occurrence") {
+          mocks.load.mockReturnValue({ ...baseEntry, lifecycleRevision: "next" });
+        }
+        next = maybeGenerateDashboardSessionTitle(params);
+        await label.started;
+        const newOwner = sessionTitleRequests.get(params);
+        expect(newOwner).toBeDefined();
+        if (outcome === "saved title") {
+          label.resolve("Release Planning");
+          await vi.advanceTimersByTimeAsync(0);
+          expect(mocks.load().displayName).toBe("Release Planning");
+        }
+        current = outcome !== "lost custody";
+        late.resolve(null);
+        write.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(owner.hasPendingWork).toBe(false);
+        expect(sessionTitleRequests.get(params)).toBe(newOwner);
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
+        expect(notify.mock.results.map(({ value }) => value)).toEqual(
+          outcome === "excerpt" ? [true, false, true] : [true, false],
+        );
+        expect(mocks.load().titleFallbackReady).toBe(outcome === "excerpt" ? true : undefined);
+        if (outcome === "lost custody") {
+          expect(warn).toHaveBeenCalledExactlyOnceWith(
+            expect.stringContaining("title custody lost"),
+          );
+        } else {
+          expect(warn).not.toHaveBeenCalled();
+        }
+        label.resolve("Release Planning");
+        titleAck.resolve();
+        await expect(next).resolves.toBe(true);
+        expect(mocks.load().displayName).toBe("Release Planning");
+        expectCalls(1, mocks.generate);
+        expectCalls(2, mocks.patch);
+      } finally {
+        late.resolve(null);
+        write.resolve();
+        label.resolve("Release Planning");
+        titleAck.resolve();
+        await Promise.allSettled([expired, next]);
+        await owner.drain();
+        warn.mockRestore();
+      }
     },
   );
 

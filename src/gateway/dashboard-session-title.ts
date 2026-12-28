@@ -25,7 +25,9 @@ import {
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { withTimeout } from "../infra/fs-safe.js";
+import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import {
   SESSION_TITLE_OPENING_MAX_CHARS,
@@ -43,6 +45,7 @@ import { isThinTitleOpening } from "../shared/session-title-opening.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import type { ChatAttachment } from "./chat-attachments.js";
+import { sessionLog } from "./session-log.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
@@ -567,17 +570,25 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     deadline === undefined
       ? undefined
       : { waitMs: Math.max(0, Math.ceil(remainingMonotonicMs(deadline))) };
-  const finish = async (entry: SessionEntry, title: string | null, fallbackReady: boolean) => {
+  const finish = async (
+    entry: SessionEntry,
+    title: string | null,
+    fallbackReady: boolean,
+    signal?: AbortSignal,
+  ) => {
     const displayName =
       title ?? (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
     if (!displayName && fallbackReady) {
       return false;
     }
     const titleExpired = () => deadline !== undefined && remainingMonotonicMs(deadline) <= 0;
-    const persist = async (assertSourceCurrent?: SessionSourceAssertion) => {
+    const persist = async (
+      assertSourceCurrent?: SessionSourceAssertion,
+    ): Promise<"title" | "fallback" | false> => {
       const assertCommitAllowed = composeSessionSourceAssertion([
         params.commitGuard,
         assertSourceCurrent,
+        signal ? () => signal.throwIfAborted() : undefined,
         ...(memory ? [assertMemoryCurrent] : []),
       ]);
       if (assertSourceCurrent) {
@@ -587,28 +598,26 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         return false;
       }
       let persisted = false;
-      await patchSessionEntryCore(
+      const committed = await patchSessionEntryCore(
         scope,
         (current) => {
           if (!isSameSessionOccurrence(current, entry) || hasExplicitSessionName(current)) {
             return null;
           }
-          if (!displayName) {
-            return current.titleFallbackReady ? null : { titleFallbackReady: true };
-          }
-          if (titleExpired()) {
+          if (displayName ? titleExpired() : current.titleFallbackReady) {
             return null;
           }
           persisted = true;
-          return { displayName };
+          return displayName ? { displayName } : { titleFallbackReady: true };
         },
         {
+          signal,
           preserveActivity: true,
           requireWriteSuccess: true,
           ...sessionEntryCommitGuardOptions(assertCommitAllowed),
         },
       );
-      return persisted;
+      return persisted && committed ? (displayName ? "title" : "fallback") : false;
     };
     return params.withSource
       ? await params.withSource((source) => persist(source.assertCurrent), sourceAcquisition())
@@ -645,6 +654,20 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       }
       markStarted(false);
     };
+    const expirePreparation = () => {
+      if (dashboard && !fallbackReady) {
+        void trackAsyncWork(() =>
+          runWithRetainedGatewayRootWork(async () => {
+            if ((await finish(entry, null, false, getAsyncWorkSignal())) === "fallback") {
+              params.onTitleStateChanged?.();
+            }
+          }),
+        ).catch((error: unknown) => {
+          sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
+        });
+      }
+      return false;
+    };
     if (deferred && dashboard) {
       await publishFallback();
     } else {
@@ -663,10 +686,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       monotonicNow,
     );
     if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
-      if (dashboard) {
-        await publishFallback();
-      }
-      return false;
+      return expirePreparation();
     }
     const transcriptScope = {
       agentId: params.agentId,
@@ -684,10 +704,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           monotonicNow,
         );
     if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
-      if (dashboard) {
-        await publishFallback();
-      }
-      return false;
+      return expirePreparation();
     }
     assertMemoryCurrent();
     const transcriptText = transcript?.firstUserMessage ?? "";
@@ -776,7 +793,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     const withSource = params.withSource;
     if (!withSource) {
       params.commitGuard?.();
-      return await finish(entry, await generate(), fallbackReady);
+      return (await finish(entry, await generate(), fallbackReady)) === "title";
     }
     return await runWithAsyncWorkResources(
       async () => {
@@ -794,7 +811,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           void completion.catch(() => undefined);
           return { completion };
         }, acquisition);
-        return await finish(entry, await pending.completion, fallbackReady);
+        return (await finish(entry, await pending.completion, fallbackReady)) === "title";
       },
       { cancelOnError: true },
     );
