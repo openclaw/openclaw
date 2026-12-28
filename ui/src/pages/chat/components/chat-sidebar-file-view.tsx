@@ -8,9 +8,9 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import { registerCodeBlocksEnglish } from "../../../i18n/locales/en-code-blocks.ts";
 import "../../../components/tooltip.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { getSafeLocalStorage } from "../../../local-storage.ts";
 import { FileDownloadButton } from "./chat-file-download-button.tsx";
@@ -31,7 +31,7 @@ import {
 export { DesktopFileNavigation, FileAction } from "./chat-sidebar-file-chrome.tsx";
 
 registerCodeBlocksEnglish();
-registerFilePreviewEnglish();
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 const FILE_WRAP_PREFERENCE_KEY = "openclaw.control.fileView.wrap.v1";
 

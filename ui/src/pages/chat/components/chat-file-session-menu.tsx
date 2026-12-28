@@ -1,8 +1,11 @@
 import { createUniqueId } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Menu } from "../../../components/solid/menu.tsx";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { FileSessionAttachment } from "./chat-file-session-attachment.ts";
+
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function FileSessionMenu(props: {
   attachment?: FileSessionAttachment;
