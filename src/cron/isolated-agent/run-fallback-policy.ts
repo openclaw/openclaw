@@ -318,7 +318,7 @@ export function resolveCronFallbackPolicy(
         candidate.configuredFallbackProfileId &&
         (!credential || credential.type === "api_key")
       ) {
-        if (expired && !nextCandidate) {
+        if (!nextCandidate) {
           throw unavailable(recorded);
         }
         return null;

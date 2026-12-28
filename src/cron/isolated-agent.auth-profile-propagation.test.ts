@@ -496,17 +496,24 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ]);
   });
 
-  it("keeps the sign-in failure when the final backup account is gone", async () => {
-    await saveProfiles({ [subscriptionId]: { ...oauth(), expires: 1, refreshExpiresAt: 1 } });
-    const cfg = config();
-    cfg.agents!.defaults!.model = {
-      primary: "openai/gpt-4.1",
-      fallbacks: ["openai/gpt-4o@openai:deleted"],
-    };
-    const result = await runSubscriptionJob(cfg);
-    expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
-    expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
-  });
+  it.each(["expired", "deleted"])(
+    "keeps the sign-in failure when the final backup account is gone (%s)",
+    async (kind) => {
+      const cfg = config();
+      if (kind === "expired") {
+        await saveProfiles({ [subscriptionId]: { ...oauth(), expires: 1, refreshExpiresAt: 1 } });
+      } else {
+        delete cfg.auth!.profiles![subscriptionId];
+      }
+      cfg.agents!.defaults!.model = {
+        primary: "openai/gpt-4.1",
+        fallbacks: ["openai/gpt-4o@openai:deleted"],
+      };
+      const result = await runSubscriptionJob(cfg);
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
+      expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["loopback", "service", "discovery", "custom"])(
     "allows a keyless local backup after expiry (%s)",
