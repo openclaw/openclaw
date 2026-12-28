@@ -237,6 +237,8 @@ describe("lintMemoryWikiVault", () => {
 
   it.each([
     { title: "C++", aliases: [] },
+    { title: "C++.md", aliases: [] },
+    { title: "CPP", aliases: ["C++.md"] },
     { title: "CPP", aliases: ["C++"] },
   ])("prefers a literal match on $title over another page's slug", async ({ title, aliases }) => {
     const { config, page, read } = await createLintVault();
@@ -306,7 +308,11 @@ describe("lintMemoryWikiVault", () => {
     ["Unsafe Local Import: alpha.md", "Unsafe Local Import: alpha.md", true],
     ["Unsafe Local Import: alpha.md", "./Unsafe Local Import: alpha.md", true],
     ["Roadmap? v2", "./Roadmap? v2", true],
+    ["Roadmap? V2", "./Roadmap?V2", true],
     ["Release #1", "release-1", true],
+    ["Release #1", "./release-1", true],
+    ["Folder Release 1", "./folder/release-1", false],
+    ["Roadmap V2 Next", "./Roadmap?V2/Next", false],
     ["Planning Notes#Archive", "planning-notes#Review", false],
     ["Alpha Database", "Alpha-Database.md", false],
   ] as const)("agrees with lint on the title slug for %s", async (title, link, valid) => {

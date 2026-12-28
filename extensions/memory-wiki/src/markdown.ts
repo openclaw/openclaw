@@ -107,13 +107,12 @@ export function normalizeWikiAlias(value: string): string {
 }
 
 export function wikiLiteralAliases(page: WikiPageSummary) {
-  return [
-    normalizeWikiFilename(page.title),
-    page.id,
-    ...(page.aliases ?? []).map(normalizeWikiFilename),
-  ]
-    .map((value) => normalizeLowercaseStringOrEmpty(value))
-    .filter(Boolean);
+  const names = [page.title, ...(page.aliases ?? [])].flatMap((name) => {
+    const literal = normalizeWikiFilename(name);
+    const stem = literal.replace(/\.md$/i, "");
+    return stem === literal ? [literal] : [literal, stem];
+  });
+  return [page.id, ...names].map((value) => normalizeLowercaseStringOrEmpty(value)).filter(Boolean);
 }
 
 export function normalizeWikiFilename(target: string) {
@@ -150,7 +149,7 @@ export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
   return {
     path: qualified || extension || !hasQuery ? filename : "",
     alias,
-    slug: alias && !extension && !qualified ? slugifyWikiSegment(alias) : "",
+    slug: alias && !extension && !alias.includes("/") ? slugifyWikiSegment(alias) : "",
   };
 }
 
