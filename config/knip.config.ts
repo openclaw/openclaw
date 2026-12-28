@@ -26,14 +26,10 @@ import {
   collectRuntimeProcessManifestEntries,
   compileDynamicConsumerEdges,
 } from "./knip-dynamic-consumers.mjs";
+import { snoozeXmlExportExclusions } from "./knip-snooze-xml-exports.ts";
 import { compileViteConfigConsumers } from "./knip-vite-consumers.mjs";
 
 const BUNDLED_PLUGIN_ROOT_DIR = "extensions";
-
-// The offline Android parser keeps these upstream modules reproducible, including their public exports.
-export const snoozeXmlExportExclusions = {
-  "apps/android/scripts/vendor/snooze-xml/{saxes,xml10,xml11,xmlns10}.cjs": ["exports"],
-};
 
 function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""): string {
   return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
