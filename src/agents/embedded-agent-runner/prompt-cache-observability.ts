@@ -71,10 +71,18 @@ type PromptCacheTracker = {
   lastProviderPrompt?: ProviderPromptState["lastAttempt"];
   requestCacheKeyPresent?: boolean;
   requestedAt: number;
+  lastMeasuredRequestedAt?: number;
   pendingChanges: PromptCacheChange[] | null;
   unmeasuredChanges?: PromptCacheChange[] | null;
+  // Changes from requests that never settled (aborted attempt, replaced
+  // observer). Kept only to decide whether a declaration label is safe;
+  // never reported as drop changes, so an unsettled change cannot promote
+  // an otherwise unattributed partial drop from debug to warn (#219137).
+  unsettledChanges?: PromptCacheChange[] | null;
   toolPinChanged?: boolean;
   systemPromptRebuilt?: boolean;
+  declaredToolsChange?: boolean;
+  declaredSystemPromptChange?: boolean;
 };
 
 const promptFactSources = new WeakMap<PromptCacheSnapshot, string>();
@@ -337,6 +345,27 @@ export function beginPromptCacheObservation(
   }
   const immediate = (previous && diffSnapshots(previous.snapshot, snapshot)) || [];
   const declaredRewrite = Boolean(previous?.declaredRewrites?.size);
+  // A non-null pendingChanges means the previous request never settled
+  // (aborted attempt, replaced observer). Its changes still decide whether
+  // a declaration label is safe, but they are not reported as drop
+  // changes: reporting them would reclassify an otherwise unattributed
+  // partial drop as tracked-input-change and promote it from debug to
+  // warn, undoing #219137 (only complete loss after a cold write warns;
+  // other unattributed drops stay at debug). The one pre-existing
+  // exception is aggregateToolResultTruncation, which base already
+  // carried into the reported list.
+  const unsettledChanges = previous
+    ? [
+        ...new Map(
+          [...(previous.unsettledChanges ?? []), ...(previous.pendingChanges ?? [])].map(
+            (change) => [change.code, change],
+          ),
+        ).values(),
+      ]
+    : [];
+  const carriedChanges = previous
+    ? [...(previous.unmeasuredChanges ?? []), ...unsettledChanges]
+    : [];
   const changes = previous
     ? [
         ...(previous.unmeasuredChanges?.filter(
@@ -365,6 +394,28 @@ export function beginPromptCacheObservation(
     changes.push(violation);
   }
   const pendingChanges = [...new Map(changes.map((change) => [change.code, change])).values()];
+  const declaredOnly = (
+    codes: readonly string[],
+    declaredNow: boolean | undefined,
+    carriedDeclared: boolean | undefined,
+  ): boolean => {
+    const immediateChange = immediate.some((change) => codes.includes(change.code));
+    const carriedChange = carriedChanges.some((change) => codes.includes(change.code));
+    if (immediateChange) {
+      return Boolean(declaredNow) && (!carriedChange || Boolean(carriedDeclared));
+    }
+    return carriedChange && Boolean(carriedDeclared);
+  };
+  const declaredToolsChange = declaredOnly(
+    ["tools"],
+    previous?.toolPinChanged,
+    previous?.declaredToolsChange,
+  );
+  const declaredSystemPromptChange = declaredOnly(
+    ["systemPrompt", "systemPromptSuffix"],
+    previous?.systemPromptRebuilt,
+    previous?.declaredSystemPromptChange,
+  );
   const prefixUnchanged =
     previous !== undefined &&
     divergence < 0 &&
@@ -383,7 +434,11 @@ export function beginPromptCacheObservation(
     lastCacheReadSnapshot: previous?.lastCacheReadSnapshot,
     lastProviderPrompt: previous?.lastProviderPrompt,
     requestedAt,
+    lastMeasuredRequestedAt: previous?.lastMeasuredRequestedAt,
+    declaredToolsChange,
+    declaredSystemPromptChange,
     pendingChanges: pendingChanges.length > 0 ? pendingChanges : null,
+    unsettledChanges: unsettledChanges.length > 0 ? unsettledChanges : null,
   };
   trackers.delete(key);
   trackers.set(key, tracker);
@@ -431,6 +486,11 @@ export function beginPromptCacheObservation(
     previousCacheRead: previous?.lastCacheRead ?? null,
     previousCacheWrite: previous?.lastCacheWrite,
     requestGapMs: previous ? Math.max(0, requestedAt - previous.requestedAt) : undefined,
+    baselineGapMs:
+      previous?.lastMeasuredRequestedAt !== undefined &&
+      previous.snapshot !== previous.lastCacheReadSnapshot
+        ? Math.max(0, requestedAt - previous.lastMeasuredRequestedAt)
+        : undefined,
   };
 }
 
@@ -535,6 +595,26 @@ function describeDropFacts(
   });
 }
 
+function markDeclaredDropChanges(
+  changes: PromptCacheChange[] | null,
+  declaredToolsChange: boolean | undefined,
+  declaredSystemPromptChange: boolean | undefined,
+): PromptCacheChange[] | null {
+  if (!changes || (!declaredToolsChange && !declaredSystemPromptChange)) {
+    return changes;
+  }
+  return changes.map((change) => {
+    const mark =
+      change.code === "tools" && declaredToolsChange
+        ? " (declared repin)"
+        : (change.code === "systemPrompt" || change.code === "systemPromptSuffix") &&
+            declaredSystemPromptChange
+          ? " (declared rebuild)"
+          : "";
+    return mark ? { ...change, detail: `${change.detail}${mark}` } : change;
+  });
+}
+
 export function completePromptCacheObservation(
   params: PromptCacheIdentity & {
     usage?: NormalizedUsage;
@@ -564,6 +644,7 @@ export function completePromptCacheObservation(
     return null;
   }
   tracker.unmeasuredChanges = null;
+  tracker.unsettledChanges = null;
   const previousCacheRead = tracker.lastCacheRead;
   const previousReusable = tracker.lastReusable;
   const previousSnapshot = tracker.lastCacheReadSnapshot;
@@ -581,6 +662,11 @@ export function completePromptCacheObservation(
       : reusable;
   tracker.lastCacheReadSnapshot = tracker.snapshot;
   tracker.lastProviderPrompt = params.providerPrompt;
+  tracker.lastMeasuredRequestedAt = tracker.requestedAt;
+  const declaredToolsChange = tracker.declaredToolsChange;
+  const declaredSystemPromptChange = tracker.declaredSystemPromptChange;
+  tracker.declaredToolsChange = undefined;
+  tracker.declaredSystemPromptChange = undefined;
 
   if (previousReusable == null || previousReusable <= 0) {
     return null;
@@ -599,7 +685,11 @@ export function completePromptCacheObservation(
         previousCacheRead,
         previousReusable,
         cacheRead,
-        changes: describeDropFacts(changes, previousSnapshot, tracker.snapshot),
+        changes: markDeclaredDropChanges(
+          describeDropFacts(changes, previousSnapshot, tracker.snapshot),
+          declaredToolsChange,
+          declaredSystemPromptChange,
+        ),
         ...(previousProviderPrompt?.wire || params.providerPrompt?.wire
           ? {
               requests: {
