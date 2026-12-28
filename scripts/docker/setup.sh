@@ -75,52 +75,91 @@ is_truthy_value() {
   esac
 }
 
-read_config_gateway_token() {
-  local config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
-  if [[ ! -f "$config_path" ]]; then
-    return 0
+prepare_image() {
+  if [[ -n "$OFFLINE_MODE" ]]; then
+    require_local_docker_image "$IMAGE_NAME"
+    echo "==> Using preloaded Docker image: $IMAGE_NAME"
+  elif [[ "$IMAGE_NAME" == "openclaw:local" ]]; then
+    echo "==> Building Docker image: $IMAGE_NAME"
+    BUILD_GIT_COMMIT="$(openclaw_resolve_git_commit "$ROOT_DIR")"
+    BUILD_TIMESTAMP="$(openclaw_resolve_build_timestamp)"
+    PROVENANCE_BUILD_ARGS=(--build-arg "OPENCLAW_BUILD_TIMESTAMP=${BUILD_TIMESTAMP}")
+    if [[ "$BUILD_GIT_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
+      PROVENANCE_BUILD_ARGS+=(--build-arg "GIT_COMMIT=${BUILD_GIT_COMMIT}")
+    fi
+    docker_build_exec \
+      "${PROVENANCE_BUILD_ARGS[@]}" \
+      --build-arg "OPENCLAW_IMAGE_APT_PACKAGES=${OPENCLAW_IMAGE_APT_PACKAGES}" \
+      --build-arg "OPENCLAW_IMAGE_PIP_PACKAGES=${OPENCLAW_IMAGE_PIP_PACKAGES}" \
+      --build-arg "OPENCLAW_EXTENSIONS=${OPENCLAW_EXTENSIONS}" \
+      --build-arg "OPENCLAW_DOCKER_BUILD_NODE_OPTIONS=${OPENCLAW_DOCKER_BUILD_NODE_OPTIONS}" \
+      --build-arg "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=${OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB}" \
+      --build-arg "OPENCLAW_DOCKER_BUILD_SKIP_DTS=${OPENCLAW_DOCKER_BUILD_SKIP_DTS}" \
+      --build-arg "OPENCLAW_INSTALL_BROWSER=${OPENCLAW_INSTALL_BROWSER}" \
+      --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
+      -t "$IMAGE_NAME" \
+      -f "$ROOT_DIR/Dockerfile" \
+      "$ROOT_DIR"
+  else
+    echo "==> Pulling Docker image: $IMAGE_NAME"
+    if ! run_docker_pull "$IMAGE_NAME"; then
+      echo "ERROR: Failed to pull image $IMAGE_NAME. Please check the image name and your access permissions." >&2
+      exit 1
+    fi
   fi
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$config_path" <<'PY'
-import json
-import sys
-
-path = sys.argv[1]
-try:
-    with open(path, "r", encoding="utf-8") as f:
-        cfg = json.load(f)
-except Exception:
-    raise SystemExit(0)
-
-gateway = cfg.get("gateway")
-if not isinstance(gateway, dict):
-    raise SystemExit(0)
-auth = gateway.get("auth")
-if not isinstance(auth, dict):
-    raise SystemExit(0)
-token = auth.get("token")
-if isinstance(token, str):
-    token = token.strip()
-    if token:
-        print(token)
-PY
-    return 0
-  fi
-  if command -v node >/dev/null 2>&1; then
-    node - "$config_path" <<'NODE'
-const fs = require("node:fs");
-const configPath = process.argv[2];
-try {
-  const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
-  const token = cfg?.gateway?.auth?.token;
-  if (typeof token === "string" && token.trim().length > 0) {
-    process.stdout.write(token.trim());
-  }
-} catch {
-  // Keep docker-setup resilient when config parsing fails.
 }
-NODE
+
+read_config_gateway_token() {
+  local config_path="$1"
+  local script='
+const fs = require("node:fs");
+const mounted = process.argv[1];
+if (mounted && !fs.statSync(mounted).isFile()) {
+  process.exit(1);
+}
+const bytes = fs.readFileSync(mounted || 0);
+if (mounted) {
+  const digest = require("node:crypto").createHash("sha256").update(bytes).digest("hex");
+  if (fs.readFileSync(0, "ascii") !== digest) {
+    process.exit(1);
+  }
+}
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+let token;
+try {
+  const text = decoder.decode(bytes);
+  const json = text.replace(/("(?:[^"\\]|\\.)*")|-?Infinity|NaN/gs, (_, quoted) => quoted ?? "null");
+  token = JSON.parse(json)?.gateway?.auth?.token;
+} catch {
+  process.exit(0);
+}
+if (typeof token === "string") {
+  process.stdout.write(token.replace(/^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu, ""));
+}
+'
+  if [[ -z "$IMAGE_PREPARED" ]]; then
+    node -e "$script" <"$config_path"
+    return
   fi
+
+  local -a checksum=(sha256sum)
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    if ! command -v shasum >/dev/null 2>&1; then
+      echo "Docker config lookup requires sha256sum or shasum when host Node is unavailable." >&2
+      return 1
+    fi
+    checksum=(shasum -a 256)
+  fi
+  local digest source_path mounted=/run/openclaw-setup-config.json
+  digest="$("${checksum[@]}" <"$config_path")" || return 1
+  digest="${digest%% *}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  source_path="$(CDPATH='' cd -- "${config_path%/*}" && pwd -P)/openclaw.json" || return 1
+  source_path="${source_path//\"/\"\"}"
+  printf '%s' "$digest" | docker run --rm -i --pull never --network none --log-driver none \
+    --read-only --user 0:0 --cap-drop ALL --cap-add DAC_OVERRIDE --security-opt no-new-privileges \
+    --mount "type=bind,\"src=$source_path\",dst=$mounted,readonly" \
+    --entrypoint node "$IMAGE_NAME" -e "$script" "$mounted"
 }
 
 read_setup_env_value() {
@@ -568,29 +607,6 @@ if [[ -n "$SANDBOX_ENABLED" && -S "$DOCKER_SOCKET_PATH" ]]; then
 fi
 export DOCKER_GID
 
-if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
-  EXISTING_CONFIG_TOKEN="$(read_config_gateway_token || true)"
-  if [[ -n "$EXISTING_CONFIG_TOKEN" ]]; then
-    OPENCLAW_GATEWAY_TOKEN="$EXISTING_CONFIG_TOKEN"
-    echo "Reusing gateway token from $OPENCLAW_CONFIG_DIR/openclaw.json"
-  else
-    DOTENV_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN || true)"
-    if [[ -n "$DOTENV_GATEWAY_TOKEN" ]]; then
-      OPENCLAW_GATEWAY_TOKEN="$DOTENV_GATEWAY_TOKEN"
-      echo "Reusing gateway token from $ROOT_DIR/.env"
-    elif command -v openssl >/dev/null 2>&1; then
-      OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
-    else
-      OPENCLAW_GATEWAY_TOKEN="$(python3 - <<'PY'
-import secrets
-print(secrets.token_hex(32))
-PY
-)"
-    fi
-  fi
-fi
-export OPENCLAW_GATEWAY_TOKEN
-
 COMPOSE_FILES=("$COMPOSE_FILE")
 COMPOSE_ARGS=()
 
@@ -644,6 +660,36 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
     export OPENCLAW_INSTALL_DOCKER_CLI=1
   fi
 fi
+
+IMAGE_PREPARED=""
+if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
+  config_path="$OPENCLAW_CONFIG_DIR/openclaw.json"
+  if [[ -f "$config_path" ]]; then
+    if ! command -v node >/dev/null 2>&1 ||
+      ! OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path" 2>/dev/null)"; then
+      prepare_image
+      IMAGE_PREPARED=1
+      OPENCLAW_GATEWAY_TOKEN="$(read_config_gateway_token "$config_path")" ||
+        fail "Could not read the existing gateway config at $config_path. Check the Docker bind mount or set OPENCLAW_GATEWAY_TOKEN explicitly."
+    fi
+  fi
+  if [[ -n "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
+    echo "Reusing gateway token from $config_path"
+  else
+    OPENCLAW_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN)"
+    if [[ -n "$OPENCLAW_GATEWAY_TOKEN" ]]; then
+      echo "Reusing gateway token from $ROOT_DIR/.env"
+    else
+      if command -v openssl >/dev/null 2>&1; then
+        OPENCLAW_GATEWAY_TOKEN="$(openssl rand -hex 32)"
+      else
+        OPENCLAW_GATEWAY_TOKEN="$(od -An -v -N32 -tx1 /dev/urandom | tr -d '[:space:]')"
+      fi || fail "Could not generate a gateway token."
+      [[ "$OPENCLAW_GATEWAY_TOKEN" =~ ^[0-9a-f]{64}$ ]] || fail "Expected 32 random bytes for the gateway token."
+    fi
+  fi
+fi
+export OPENCLAW_GATEWAY_TOKEN
 
 VALID_MOUNTS=()
 if [[ -n "$EXTRA_MOUNTS" ]]; then
@@ -752,36 +798,8 @@ upsert_env "$ENV_FILE" \
   OPENCLAW_OTEL_PRELOADED \
   OPENCLAW_SKIP_ONBOARDING
 
-if [[ -n "$OFFLINE_MODE" ]]; then
-  require_local_docker_image "$IMAGE_NAME"
-  echo "==> Using preloaded Docker image: $IMAGE_NAME"
-elif [[ "$IMAGE_NAME" == "openclaw:local" ]]; then
-  echo "==> Building Docker image: $IMAGE_NAME"
-  BUILD_GIT_COMMIT="$(openclaw_resolve_git_commit "$ROOT_DIR")"
-  BUILD_TIMESTAMP="$(openclaw_resolve_build_timestamp)"
-  PROVENANCE_BUILD_ARGS=(--build-arg "OPENCLAW_BUILD_TIMESTAMP=${BUILD_TIMESTAMP}")
-  if [[ "$BUILD_GIT_COMMIT" =~ ^[0-9a-fA-F]{40}$ ]]; then
-    PROVENANCE_BUILD_ARGS+=(--build-arg "GIT_COMMIT=${BUILD_GIT_COMMIT}")
-  fi
-  docker_build_exec \
-    "${PROVENANCE_BUILD_ARGS[@]}" \
-    --build-arg "OPENCLAW_IMAGE_APT_PACKAGES=${OPENCLAW_IMAGE_APT_PACKAGES}" \
-    --build-arg "OPENCLAW_IMAGE_PIP_PACKAGES=${OPENCLAW_IMAGE_PIP_PACKAGES}" \
-    --build-arg "OPENCLAW_EXTENSIONS=${OPENCLAW_EXTENSIONS}" \
-    --build-arg "OPENCLAW_DOCKER_BUILD_NODE_OPTIONS=${OPENCLAW_DOCKER_BUILD_NODE_OPTIONS}" \
-    --build-arg "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB=${OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB}" \
-    --build-arg "OPENCLAW_DOCKER_BUILD_SKIP_DTS=${OPENCLAW_DOCKER_BUILD_SKIP_DTS}" \
-    --build-arg "OPENCLAW_INSTALL_BROWSER=${OPENCLAW_INSTALL_BROWSER}" \
-    --build-arg "OPENCLAW_INSTALL_DOCKER_CLI=${OPENCLAW_INSTALL_DOCKER_CLI:-}" \
-    -t "$IMAGE_NAME" \
-    -f "$ROOT_DIR/Dockerfile" \
-    "$ROOT_DIR"
-else
-  echo "==> Pulling Docker image: $IMAGE_NAME"
-  if ! run_docker_pull "$IMAGE_NAME"; then
-    echo "ERROR: Failed to pull image $IMAGE_NAME. Please check the image name and your access permissions." >&2
-    exit 1
-  fi
+if [[ -z "$IMAGE_PREPARED" ]]; then
+  prepare_image
 fi
 
 if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then

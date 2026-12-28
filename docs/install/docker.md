@@ -73,8 +73,10 @@ cd openclaw
     The setup script runs onboarding automatically:
 
     - prompts for provider API keys
-    - generates a Gateway token and writes it to `.env`
+    - saves the Gateway token to `.env`. It uses `OPENCLAW_GATEWAY_TOKEN`, the token in `openclaw.json`, or the last saved `.env` token, in that order. If all are empty, it generates a token.
     - starts the Gateway via Docker Compose
+
+    If host Node cannot run the config reader, setup reads an existing config through a read-only Docker file mount. It uses `sha256sum` or `shasum` to verify that the Docker daemon sees the same contents. If the check fails, run setup on the Docker host or set `OPENCLAW_GATEWAY_TOKEN` explicitly.
 
     `openclaw-cli` works only after the Gateway container is running.
 
