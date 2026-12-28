@@ -23,8 +23,10 @@ import * as fixtures from "../../test-utils/channel-plugins.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
+import type { RequesterOrigin } from "../requester-origin.js";
 import { createEmbeddedMessageInvocationPolicy } from "../scheduled-message-invocation.js";
 import * as callers from "./gateway-caller-context.js";
+import * as discovery from "./message-tool-discovery.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import {
   messageGatewayContext as gatewayContext,
@@ -81,6 +83,183 @@ function gatewayPlugin(
     },
   };
 }
+
+it.each(["requester origin (completion)", "stored session delivery", "scheduled policy"])(
+  "binds a Telegram topic reaction across the Gateway using %s",
+  async (turn) => {
+    const sessionKey = "agent:ops:telegram:group:-1001:topic:77";
+    const sessionId = "topic-session";
+    const operationalRunInstance = createOperationalRunInstanceRef("topic-reaction");
+    const authority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const lookup = { agentId: "ops", runId: operationalRunInstance.runId, sessionKey, sessionId };
+    const policy =
+      turn === "scheduled policy"
+        ? ({
+            version: 1,
+            mode: "account",
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "work",
+            ownerOrigin: { kind: "external", channel: "telegram" },
+          } as const)
+        : undefined;
+    const scheduled =
+      policy &&
+      turns.mintMessageActionTurnCapability({
+        ...lookup,
+        scheduled: { policy, assertCurrent: () => {} },
+      });
+    try {
+      const config = hostedConfig({
+        channels: { telegram: { enabled: true, accounts: { work: {} } } },
+      });
+      setRuntimeConfigSnapshot(config, config);
+      const completion = turn === "requester origin (completion)";
+      const binding = {
+        channel: "telegram",
+        accountId: "work",
+        to: "telegram:-1001",
+        threadId: 77,
+      };
+      const readEntry = vi.spyOn(discovery, "readMessageToolSessionEntry").mockReturnValue({
+        sessionId,
+        updatedAt: 1,
+        delivery: {
+          kind: "external",
+          context: binding,
+          route: {},
+          origin: { provider: "telegram", ...binding },
+        },
+      });
+      registerMessageChannel({
+        ...gatewayPlugin("react", () => {
+          throw new Error("Expected Gateway dispatch");
+        }),
+        id: "telegram",
+        messaging: {
+          resolveSessionConversation: ({ rawId }) =>
+            rawId === "-1001:topic:77" ? { id: "-1001", threadId: "77" } : null,
+        },
+      });
+      const dispatched = vi.fn<GatewayRequestHandler>(({ client, params, respond }) => {
+        const trusted = resolveTrustedMessageActionToolContext({ client, request: params });
+        expect(trusted).toMatchObject({
+          ok: true,
+          sessionId,
+          messageActionAuthorization: {
+            requesterAccountId: "work",
+            toolContext: {
+              currentChannelProvider: "telegram",
+              currentChannelId: "-1001",
+              currentThreadTs: "77",
+              currentMessageId: undefined,
+            },
+          },
+        });
+        if (scheduled) {
+          expect(trusted).toMatchObject({
+            messageActionAuthorization: { scheduled: { policy: { ownerAccountId: "work" } } },
+          });
+        }
+        expect(params).toMatchObject({
+          action: "react",
+          channel: "telegram",
+          accountId: "work",
+          params: { messageId: "900" },
+        });
+        respond(true, { ok: true, added: "👍" });
+      });
+      const context = gatewayContext(() => config, dispatched);
+      const makeTool = () =>
+        createMessageTool({
+          config,
+          agentId: lookup.agentId,
+          agentSessionKey: sessionKey,
+          sessionId,
+          runId: lookup.runId,
+          messageActionTurnCapability: scheduled,
+          scheduledToolPolicy: policy,
+          admitScheduledInvocation: () => config,
+          sourceReplyOnly: completion,
+          currentChannelProvider: "webchat",
+          inputProvenance: completion
+            ? { kind: "inter_session", sourceChannel: "internal" }
+            : { kind: "internal_system" },
+        });
+      const execute = (
+        tool: ReturnType<typeof makeTool>,
+        requesterOrigin?: RequesterOrigin,
+        args: Record<string, unknown> = {},
+      ) =>
+        callers.withGatewayToolCallerIdentity(
+          {
+            agentId: lookup.agentId,
+            sessionKey,
+            operationalRunInstance,
+            gatewayContextResolver: () => context,
+            requesterOrigin,
+          },
+          () =>
+            tool.execute("reaction", { action: "react", messageId: "900", emoji: "👍", ...args }),
+        );
+      const origin = completion
+        ? {
+            sessionKey,
+            messageProvider: "telegram",
+            groupId: "-1001",
+            accountId: "work",
+            messageThreadId: 77,
+          }
+        : undefined;
+      if (origin) {
+        const stored = makeTool();
+        for (const invalid of [
+          undefined,
+          { ...origin, messageProvider: "webchat" },
+          { ...origin, sessionKey: "agent:ops:telegram:group:-1001:topic:88" },
+        ]) {
+          await expect(
+            execute(stored, invalid, {
+              channel: "telegram",
+              target: "-1001",
+              threadId: "77",
+              accountId: "work",
+            }),
+          ).rejects.toThrow(/Completion source replies/);
+        }
+        for (const [args, error] of [
+          [{ target: "-1002" }, "cannot target another conversation or thread"],
+          [{ threadId: "88" }, "cannot target another thread"],
+          [{ accountId: "other" }, "cannot use another channel account"],
+          [{ channel: "discord" }, 'permit only action "send", not "react"'],
+          [{ action: "delete" }, 'permit only action "send", not "delete"'],
+          [{ message: "extra" }, 'cannot use the "message" argument'],
+        ] as const) {
+          await expect(execute(stored, origin, args)).rejects.toThrow(error);
+        }
+        expect(dispatched).not.toHaveBeenCalled();
+        await expect(execute(stored, origin)).resolves.toMatchObject({ details: { ok: true } });
+        readEntry.mockReturnValueOnce(undefined);
+      }
+      await expect(execute(makeTool(), origin)).resolves.toMatchObject({ details: { ok: true } });
+      expect(dispatched).toHaveBeenCalledTimes(completion ? 2 : 1);
+      if (scheduled) {
+        expect(
+          turns.resolveMessageActionTurnAuthorization({ ...lookup, token: scheduled })?.scheduled,
+        ).toBeDefined();
+      }
+      for (const [call] of dispatched.mock.calls) {
+        const identity = expectDefined(
+          call.client?.internal?.agentRuntimeIdentity,
+          "runtime identity",
+        );
+        expect(turns.isMessageActionTurnCurrent(identity)).toBe(false);
+      }
+    } finally {
+      turns.revokeMessageActionTurnCapability(scheduled);
+      runs.releaseAgentRunDelegatedAuthority(authority);
+    }
+  },
+);
 
 it("dispatches a hosted message action without connecting to either Gateway endpoint", async () => {
   const listeners: WebSocketServer[] = [];

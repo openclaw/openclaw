@@ -23,7 +23,7 @@ export type TelegramMessageMutationContext = {
   toolContext?: ChannelThreadingToolContext;
 };
 
-const TOPIC_BINDING_ERROR =
+export const TOPIC_BINDING_ERROR =
   "Delegated Telegram message mutation requires a provider-observed binding to the exact current topic and account.";
 const CONVERSATION_BINDING_ERROR =
   "Delegated Telegram conversation read requires the exact current chat and account.";
@@ -103,6 +103,7 @@ export function resolveTelegramConversationReadChatId(params: {
 export async function resolveTelegramMessageMutationChatId(params: {
   chatId: string | number;
   messageId: number;
+  threadId?: number;
   cfg: OpenClawConfig;
   accountId?: string | null;
   context?: TelegramMessageMutationContext;
@@ -121,12 +122,16 @@ export async function resolveTelegramMessageMutationChatId(params: {
     throw new Error(TOPIC_BINDING_ERROR);
   }
 
-  const threadId = target.messageThreadId ?? currentConversation.threadId;
+  const threadId = currentConversation.threadId;
+  if (
+    (target.messageThreadId !== undefined && target.messageThreadId !== threadId) ||
+    (params.threadId !== undefined && params.threadId !== threadId) ||
+    (target.directMessagesTopicId !== undefined && target.directMessagesTopicId !== threadId)
+  ) {
+    throw new Error(TOPIC_BINDING_ERROR);
+  }
   if (threadId === undefined) {
     return target.chatId;
-  }
-  if (currentConversation.threadId !== threadId) {
-    throw new Error(TOPIC_BINDING_ERROR);
   }
 
   const currentMessageId = parseStrictPositiveInteger(

@@ -212,6 +212,10 @@ export function isTelegramAuthenticationError(err: unknown): boolean {
   return hasTelegramErrorCode(err, (code) => code === 401 || code === 404);
 }
 
+export function isTelegramPermissionError(err: unknown): boolean {
+  return isTelegramAuthenticationError(err) || hasTelegramErrorCode(err, (code) => code === 403);
+}
+
 export function readTelegramRetryAfterMs(err: unknown): number | undefined {
   for (const candidate of collectTelegramErrorCandidates(err)) {
     if (!candidate || typeof candidate !== "object") {

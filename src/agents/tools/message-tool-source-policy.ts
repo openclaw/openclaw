@@ -1,3 +1,4 @@
+import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
@@ -48,6 +49,19 @@ const SOURCE_REPLY_ONLY_ARG_NAMES = new Set([
   "to",
   "channelId",
   "final",
+]);
+
+const SOURCE_REACTION_ARG_NAMES = new Set([
+  "action",
+  "channel",
+  "target",
+  "to",
+  "channelId",
+  "accountId",
+  "threadId",
+  "messageId",
+  "emoji",
+  "remove",
 ]);
 
 export function enforceSourceReplyOnlyTextDirectives(args: Record<string, unknown>): void {
@@ -111,13 +125,20 @@ export function enforceSourceReplyOnlyMessageAction(params: {
   currentAccountId?: string;
   trustedTurnContext?: AgentRuntimeMessageActionContext;
 }): void {
-  if (params.action !== "send") {
+  const trusted = params.trustedTurnContext;
+  const topicReaction =
+    params.action === "react" &&
+    trusted?.toolContext?.currentChannelProvider === "telegram" &&
+    parseStrictPositiveInteger(trusted.toolContext.currentThreadTs) &&
+    trusted.requesterAccountId;
+  if (params.action !== "send" && !topicReaction) {
     throw sourceReplyPolicyError(
       `Completion source replies permit only action "send", not "${params.action}".`,
     );
   }
+  const allowed = topicReaction ? SOURCE_REACTION_ARG_NAMES : SOURCE_REPLY_ONLY_ARG_NAMES;
   for (const name of Object.keys(params.args)) {
-    if (!SOURCE_REPLY_ONLY_ARG_NAMES.has(name)) {
+    if (!allowed.has(name)) {
       throw sourceReplyPolicyError(`Completion source replies cannot use the "${name}" argument.`);
     }
   }
