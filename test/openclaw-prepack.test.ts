@@ -218,7 +218,7 @@ process.exit(result.status ?? 1);
     signal: NodeJS.Signals | null;
     stderr: string;
   };
-  return { rootDir, result, lifecycle };
+  return { rootDir, packDir, result, lifecycle };
 }
 
 function runStandaloneBundledChannelSmoke(entrySource: string) {
@@ -333,8 +333,17 @@ it.each([false, true])(
 );
 
 it("packs prepared packages without rebuilding or consulting live npm updater coverage", () => {
-  const { rootDir, lifecycle } = runPreparedPrepack();
+  const { rootDir, packDir, result, lifecycle } = runPreparedPrepack();
+  expect([result.signal, result.status], result.stdout + result.stderr).toEqual([null, 0]);
   expect(lifecycle).toMatchObject({ status: 0, signal: null });
+  const archives = readdirSync(packDir).filter((name) => name.endsWith(".tgz"));
+  expect(archives).toHaveLength(1);
+  const extractDir = path.join(rootDir, "extracted");
+  mkdirSync(extractDir);
+  tar.extractSync({ cwd: extractDir, file: path.join(packDir, archives[0] ?? "") });
+  expect(read(extractDir, "package/skills/skill-creator/scripts/skill-creator.mjs")).toBe(
+    "// Prepared standalone CLI\n",
+  );
   expectAbsent(rootDir, "compat-check-invoked", "build-invoked");
 });
 
