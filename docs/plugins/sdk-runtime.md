@@ -267,13 +267,13 @@ By default, `openclaw plugins reload` waits for turns using the plugin. Long tur
 
 Declare it for new plugins and any plugin that meets these rules:
 
-- **No in-memory state that a later call in the same turn depends on.** Keep cross-call state in `api.runtime.state` or the plugin's own database.
+- **No in-memory state that a later call in the same turn depends on.** Keep cross-call state in `api.runtime.state` or the plugin's database.
 - **Disposal releases everything the plugin started.** Register cleanup with `api.lifecycle.onDispose` and wait for workers and timers there.
 - **A context engine keeps turn state durable.** The new engine finishes the turn: it receives `commitTurn` for the whole turn and runs maintenance once.
 
-Long tool calls delay handover. Every replaced plugin a turn uses must declare the field. Dropping the turn's context engine ends the turn with an error. Reload status names the blocking plugins. With handover, deferred updates retry after the delaying turns finish. Each retry can hold new runs up to 20 seconds; after three timeouts, updates wait until the plugin is unused.
+Long tool calls delay handover. Every replaced plugin a turn uses must declare the field. Dropping the turn's context engine fails the turn. Reload status names the blocking plugins. With handover, deferred updates retry after the delaying turns finish. Each retry can hold new runs while it waits up to 20 seconds for running work. After three timeouts, updates wait until the plugin is unused.
 
-A timeout leaves the old version running. If the new version fails to register, OpenClaw restores previous code and config. A plugin cannot reload itself from its own calls. Cleanup hooks receive `reason: "restart"`.
+A timeout leaves the old version running. If the new version fails to register, OpenClaw restores previous code and config. A plugin's own calls cannot reload it. Cleanup hooks receive `reason: "restart"`.
 
 To run old and new versions side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
 
