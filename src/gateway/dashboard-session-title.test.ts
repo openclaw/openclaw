@@ -148,6 +148,30 @@ describe("maybeGenerateDashboardSessionTitle", () => {
 
   afterEach(() => vi.useRealTimers());
 
+  it("keeps the authorized worktree prompt for on-time deferred native naming", async () => {
+    const entry = {
+      ...baseEntry,
+      pendingWorktree: { titleSource: "Prepare the project workspace" },
+    };
+    const params = titleParams(entry);
+    mockSessionUpdate(entry);
+    await expect(
+      maybeGenerateSessionTitle({
+        ...params,
+        sessionKey: "agent:main:node-recording",
+        userMessage: "Review this",
+        currentUserMessage: "Review this",
+        openingReply: Promise.resolve("The release needs a checklist"),
+      }),
+    ).resolves.toBe(true);
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage:
+          "User: Prepare the project workspace\nAssistant: The release needs a checklist",
+      }),
+    );
+  });
+
   it.each([
     ["Plan the release", 0],
     ["[Wed 2026-10-28 12:00 PDT] Plan the release", 0],
@@ -475,7 +499,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     ["initial read", "node-device", INTERNAL_WAKE_TRANSCRIPT_PROMPTS.cron, "none", undefined],
     ["skill commands", "ios-chat-1", "/status", "slug", "Accepted worktree intent"],
     ["initial read", "ios-chat-1", "/status", "none", "/unsupported"],
-    ["skill commands", "node-device", "", "none", "Unrelated worktree intent"],
+    ["opening reply", "node-device", "", "none", "Unrelated worktree intent"],
   ] as const)(
     "expires %s preparation for %s with %j: %s (worktree: %s)",
     async (stage, target, userMessage, fallback, titleSource) => {
@@ -503,17 +527,20 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       mocks.prepareSkills.mockResolvedValue(commands);
       mockSessionUpdate(entry);
       const preparation = {
+        "opening reply": undefined,
         "initial read": mocks.load,
         "skill commands": mocks.prepareSkills,
         transcript: mocks.readTranscript,
       }[stage];
-      preparation.mockReturnValueOnce(late.promise);
+      preparation?.mockReturnValueOnce(late.promise);
       const naming = maybeGenerateSessionTitle(params);
       const writesNow = fallback === "slug" && stage !== "initial read";
       let name: string | undefined;
       try {
         await vi.advanceTimersByTimeAsync(1_000);
-        expect(preparation).toHaveBeenCalledOnce();
+        if (preparation) {
+          expect(preparation).toHaveBeenCalledOnce();
+        }
         await expect(Promise.race([naming, Promise.resolve("still pending")])).resolves.toBe(
           writesNow,
         );
@@ -540,7 +567,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         await vi.advanceTimersByTimeAsync(0);
       }
       expectCalls(2, mocks.load);
-      expect(mocks.prepareSkills).toHaveBeenCalledTimes(stage === "initial read" ? 0 : 1);
+      expect(mocks.prepareSkills).toHaveBeenCalledTimes(
+        stage === "skill commands" || stage === "transcript" ? 1 : 0,
+      );
       expect(mocks.readTranscript).toHaveBeenCalledTimes(stage === "transcript" ? 1 : 0);
       expect(mocks.generate).not.toHaveBeenCalled();
       expect(mocks.patch).toHaveBeenCalledTimes(fallback === "none" ? 0 : 1);
@@ -1108,7 +1137,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         await vi.advanceTimersByTimeAsync(0);
       }
       expectCalls(eligible && reply !== "late" ? 2 : 1, mocks.load);
-      expectCalls(opening ? 1 : 0, mocks.readTranscript);
+      expectCalls(opening ? 1 : 0, mocks.prepareSkills, mocks.readTranscript);
       expectCalls(eligible ? 1 : 0, mocks.patch);
       expect(mocks.generate).not.toHaveBeenCalled();
       if (eligible) {
@@ -1120,6 +1149,39 @@ describe("maybeGenerateDashboardSessionTitle", () => {
           expect(current).toEqual(row);
         }
       }
+    },
+  );
+
+  it.each(["ineligible key", "manual name", "joined", "awaited"] as const)(
+    "handles rejection of an opening reply when %s",
+    async (path) => {
+      const params = {
+        ...titleParams(),
+        sessionKey: path === "ineligible key" ? "agent:main:main" : "agent:main:ios-topic",
+        userMessage: "",
+      };
+      const failure = new Error("opening delivery failed");
+      const reply = createDeferredCore<string>();
+      if (path === "manual name") {
+        mocks.load.mockReturnValue({ ...baseEntry, label: "Keep this name" });
+      }
+      if (path === "joined") {
+        void sessionTitleRequests.run(params, async () => true);
+      }
+      const request = maybeGenerateDashboardSessionTitle({
+        ...params,
+        openingReply: reply.promise,
+      });
+      if (path === "awaited") {
+        const refused = expect(request).rejects.toBe(failure);
+        reply.reject(failure);
+        await refused;
+      } else {
+        await expect(request).resolves.toBe(false);
+        reply.reject(failure);
+        await nextTurn();
+      }
+      expectCalls(0, mocks.generate, mocks.patch);
     },
   );
 

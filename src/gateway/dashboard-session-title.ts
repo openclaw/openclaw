@@ -524,16 +524,41 @@ export async function generateWorktreeSessionTitle(
     : readCurrent();
 }
 
+function observeOpeningReply(reply: SessionTitleParams["openingReply"]) {
+  if (!reply) {
+    return undefined;
+  }
+  let visibleAt: number | undefined;
+  void reply.then(
+    (text) => {
+      if (text && text.trim()) {
+        visibleAt = monotonicNow();
+      }
+    },
+    () => {},
+  );
+  return (deadline?: number) =>
+    visibleAt !== undefined && (deadline === undefined || visibleAt < deadline);
+}
+
 export async function maybeGenerateDashboardSessionTitle(
   params: SessionTitleParams,
 ): Promise<boolean> {
+  const replyObserved = observeOpeningReply(params.openingReply);
   if (!isDashboardSessionTitleCandidate(params)) {
     return false;
   }
-  return await maybeGenerateSessionTitle({ ...params, retryFailedJoin: true });
+  return await requestSessionTitle({ ...params, retryFailedJoin: true }, replyObserved);
 }
 
 export async function maybeGenerateSessionTitle(params: SessionTitleParams): Promise<boolean> {
+  return await requestSessionTitle(params, observeOpeningReply(params.openingReply));
+}
+
+async function requestSessionTitle(
+  params: SessionTitleParams,
+  replyObserved: ReturnType<typeof observeOpeningReply>,
+): Promise<boolean> {
   const sessionKey = resolveStoredSessionKeyForAgentStore(params);
   const scope = { agentId: params.agentId, sessionKey, storePath: params.storePath };
   const assertCurrent = () => params.commitGuard?.();
@@ -568,7 +593,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     return persisted === false &&
       params.retryFailedJoin &&
       (deadline === undefined || remainingMonotonicMs(deadline) > 0)
-      ? await maybeGenerateSessionTitle({ ...params, deadline, retryFailedJoin: false })
+      ? await requestSessionTitle({ ...params, deadline, retryFailedJoin: false }, replyObserved)
       : false;
   }
 
@@ -684,8 +709,19 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         ? transcriptText
         : resolveSessionTitleSource(params.userMessage, skillCommands);
     };
-    const canFallBack = (target: SessionEntry, source?: string | null) =>
-      dashboard || (native && Boolean(source === undefined ? openingSource(target) : source));
+    const canFallBack = (
+      target: SessionEntry,
+      skillCommands?: SkillCommandSpec[],
+      transcriptText = "",
+    ) =>
+      dashboard ||
+      (native &&
+        (replyObserved?.(deadline) ||
+          Boolean(
+            deferred && !transcriptText
+              ? resolveSessionTitleSource(params.userMessage, skillCommands)
+              : openingSource(target, skillCommands, transcriptText),
+          )));
     const warnFallback = (error: unknown) => {
       sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
     };
@@ -749,25 +785,27 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       }
       return (await persistTitle(entry, title)) === "title";
     };
-    const finishExpired = (source?: string | null) =>
-      canFallBack(entry, source) ? finish(null) : false;
+    const finishExpired = (commands?: SkillCommandSpec[], transcriptText?: string) =>
+      canFallBack(entry, commands, transcriptText) ? finish(null) : false;
     if (deferred && dashboard) {
       await publishFallback();
     } else {
       markStarted(!deferred);
     }
-    const skillCommands = await awaitWithinDeadline(
-      () =>
-        prepareTitleSkillCommands({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          entry,
-          sessionKey,
-          assertCurrent: assertMemoryCurrent,
-        }),
-      deadline,
-      monotonicNow,
-    );
+    const skillCommands = replyOnly
+      ? []
+      : await awaitWithinDeadline(
+          () =>
+            prepareTitleSkillCommands({
+              cfg: params.cfg,
+              agentId: params.agentId,
+              entry,
+              sessionKey,
+              assertCurrent: assertMemoryCurrent,
+            }),
+          deadline,
+          monotonicNow,
+        );
     if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
       return await finishExpired();
     }
@@ -786,10 +824,11 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           monotonicNow,
         );
     if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
-      return await finishExpired(openingSource(entry, skillCommands));
+      return await finishExpired(skillCommands);
     }
     assertMemoryCurrent();
-    const sourceText = openingSource(entry, skillCommands, transcript?.firstUserMessage ?? "");
+    const transcriptText = transcript?.firstUserMessage ?? "";
+    const sourceText = openingSource(entry, skillCommands, transcriptText);
     if (!sourceText && !deferred) {
       return false;
     }
@@ -799,7 +838,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     if (openingReply) {
       const reply = await awaitWithinDeadline(() => openingReply, deadline, monotonicNow);
       if (reply === ABSOLUTE_DEADLINE_EXPIRED) {
-        return await finishExpired(sourceText);
+        return await finishExpired(skillCommands, transcriptText);
       }
       if (!reply && (dashboard || !sourceText)) {
         return false;
@@ -810,7 +849,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         monotonicNow,
       );
       if (current === ABSOLUTE_DEADLINE_EXPIRED) {
-        return await finishExpired(sourceText || reply || null);
+        return await finishExpired(skillCommands, transcriptText);
       }
       if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
         return false;
@@ -856,7 +895,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         const runInGenerationContext = AsyncLocalStorage.snapshot();
         const acquisition = sourceAcquisition();
         if (acquisition?.waitMs === 0) {
-          return native && (await finishExpired(titleSource));
+          return native && (await finishExpired(skillCommands, transcriptText));
         }
         const pending = await withSource((source) => {
           params.commitGuard?.();
