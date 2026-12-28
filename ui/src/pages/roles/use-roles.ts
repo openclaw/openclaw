@@ -1,4 +1,4 @@
-import { action, createMemo, createOptimistic, createSignal, onSettled } from "solid-js";
+import { action, createMemo, createOptimistic, createSignal } from "solid-js";
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UserProfile,
@@ -39,6 +39,8 @@ export function useRoles() {
   }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
+    // A direct page load can ask before the connection is up; the bootstrap config has no roles.
+    ensureInitialData: () => void context.runtimeConfig.ensureLoaded(),
     onIdentityChange: () => writer.update({ busy: false, error: null, notice: null }),
     onSnapshot: ({ snapshot }) => {
       if (snapshot.phase !== "connected") {
@@ -59,9 +61,6 @@ export function useRoles() {
       retirePresentation();
       writer.update({ busy: false, error: null, notice: null });
     },
-  });
-  onSettled(() => {
-    void context.runtimeConfig.ensureLoaded();
   });
   const state = () => {
     revision();

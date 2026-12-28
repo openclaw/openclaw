@@ -46,6 +46,8 @@ export function LabsPage() {
   const [receipt, setReceipt] = createSignal({ completion: Promise.resolve() });
   const page = useGatewayPage({
     getGateway: () => latest(() => context.gateway),
+    // A direct page load can ask before the connection is up, and Labs needs the saved config.
+    ensureInitialData: () => void context.runtimeConfig.ensureLoaded(),
     invalidateRequests: () => {
       admittedFeatureId = null;
       lifetime.resolve();
@@ -68,7 +70,6 @@ export function LabsPage() {
     return admittedFeatureId ?? expected?.featureId ?? null;
   };
   onSettled(() => {
-    void context.runtimeConfig.ensureLoaded();
     const stopRoute = context.router.subscribe(() => {
       const route = context.router.getState();
       if ((route.pendingMatches[0] ?? route.matches[0])?.routeId !== "labs") {
