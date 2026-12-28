@@ -1175,6 +1175,47 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun commandStartedDuringAnOptimisticFollowupStaysAboveItWhenOnlyTheResultIsLoaded() =
+    runTest {
+      withPendingRunReplay {
+        assertTrue(send("original"))
+        gateway.respond("chat.send") {
+          controller.handleGatewayEvent(
+            "agent",
+            """{"sessionKey":"${owner.sessionKey}","runId":"original","stream":"tool","data":{"name":"exec","toolCallId":"check","phase":"start","args":{"command":"cat draft.txt"}}}""",
+          )
+          sendAck("next", "started")
+        }
+        assertTrue(send("next"))
+        val prompts = controller.messages.value
+        val followup = prompts.single { it.runId == "next" }
+
+        fun rows(messages: List<ChatMessage>): List<ChatTimelineItem> {
+          val visible = controller.selectedActiveRunPresentation.value
+          return prepareChatHistory(messages, owner.sessionKey, owner.sessionKey)
+            .buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
+            .items
+        }
+
+        val live = rows(prompts).filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        assertEquals("original:user", live.toolScope)
+        terminal("original", "lifecycle-end")
+        val receipt = ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("check", "exec", null, "draft missing", true))
+        val saved = ChatMessage("saved", "toolresult", listOf(receipt), 3, runId = "original")
+        val page = rows(listOf(saved, followup))
+        val group = page.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        val question = page.filterIsInstance<ChatTimelineItem.Message>().single()
+        assertEquals("root", group.toolScope)
+        assertTrue(page.indexOf(group) > page.indexOf(question))
+        assertEquals(live.disclosureKey, group.disclosureKey)
+        val command = group.tools.single().activity
+        assertEquals("cat draft.txt", completedCommandText(command))
+        assertEquals("draft missing", command.result)
+        assertEquals("Failed", completedToolResultPresentation(command).outcome)
+      }
+    }
+
+  @Test
   fun attachedResultBeforeAnyPromptStaysAboveTheFirstUnrelatedSend() = assertFirstUnrelatedSend(finished = false)
 
   @Test

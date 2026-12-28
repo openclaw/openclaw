@@ -3758,7 +3758,7 @@ class ChatController internal constructor(
           if (staged.finishedIn == null && telemetry[run.runId]?.terminal == true) return@removeAll true
           if (awaitingToolHistory()) return@removeAll false
           if (!matchesToolWindow(run.owner, session) || (staged.sessionId != null && staged.sessionId != _sessionId.value)) return@removeAll true
-          val call = staged.call.copy(originalScope = staged.call.originalScope ?: toolScope)
+          val call = staged.call.copy(originalScope = staged.call.originalScope ?: initialToolScope(run.runId))
           if (staged.finishedIn != null) {
             if (staged.finishedIn == _sessionId.value) toolBridge.remember(call.copy(runId = run.runId))
             return@removeAll true
@@ -7739,7 +7739,7 @@ class ChatController internal constructor(
               name,
               startedAtMs = ts,
               presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
-              originalScope = toolScope.takeUnless { awaitingToolHistory() },
+              originalScope = if (awaitingToolHistory()) null else initialToolScope(owner?.runId),
               inferredRunId = runId == null && owner != null,
             )
           val args = data["args"].asObjectOrNull()
@@ -7961,6 +7961,12 @@ class ChatController internal constructor(
       staged.finishedIn = id
       false
     }
+  }
+
+  private fun initialToolScope(runId: String?): String {
+    if (runId == null) return toolScope
+    val prompt = _messages.value.lastOrNull { it.runId == runId && it.steerTargetRunId == null && it.startsUserTurn() }
+    return prompt?.toolScopeKey() ?: toolScope
   }
 
   private fun publishMessages(messages: List<ChatMessage>) {
