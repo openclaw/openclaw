@@ -423,7 +423,12 @@ describe("Telegram setup", () => {
         channels: {
           telegram: {
             botToken: "main-token",
-            accounts: { "Work Team": { botToken: "work-token" } },
+            accounts: {
+              "Work Team": {
+                botToken: "work-token",
+                groups: { "-100123": { systemPrompt: "Short answers." } },
+              },
+            },
           },
         },
       },
@@ -433,6 +438,9 @@ describe("Telegram setup", () => {
     });
     expect(confirm).not.toHaveBeenCalled();
     expect(resolveTelegramToken(cfg, { accountId: "work-team" }).token).toBe("new-token");
+    expect(cfg.channels?.telegram?.accounts?.["work-team"]?.groups?.["-100123"]).toEqual({
+      systemPrompt: "Short answers.",
+    });
     expect(resolveTelegramToken(cfg, { accountId: "default" }).token).toBe("main-token");
   });
   it.each([

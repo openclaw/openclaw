@@ -134,7 +134,12 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           ? { ...account, configured: false, token: "", tokenStatus: "missing" as const }
           : account;
       },
-      patchAccount: patchBotToken,
+      patchAccount: ({ cfg, accountId, patch }) =>
+        patchBotToken({
+          cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
+          accountId,
+          patch,
+        }),
       set: {},
       hasConfiguredValue: (account) =>
         account.tokenStatus !== "missing" &&
