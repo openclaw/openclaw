@@ -7,7 +7,6 @@ export type {
   CliBackendExecuteContextV2,
   CliBackendWorktreeCapability,
   CliBackendExecutionMode,
-  CliBackendEncodedInput,
   CliBackendInputImage,
   CliBackendInputSession,
   CliBackendInputSessionStdin,

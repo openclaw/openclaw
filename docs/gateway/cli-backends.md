@@ -252,7 +252,7 @@ Attached images reach Claude as native image blocks. For other backends, OpenCla
 
 With `tools.fs.workspaceOnly: true`, image paths in prompt text must be inside the agent workspace.
 
-Gemini CLI turns that carry images run in Gemini CLI's ACP mode (`gemini --acp`) in the same Gemini session, so the images reach the model as image blocks. This needs Gemini CLI 0.34.0 or later; older versions fail those turns with `Unknown argument: acp`. Text-only turns keep using `--prompt`.
+Gemini CLI turns with images use ACP mode (`gemini --acp`), which needs Gemini CLI 0.34.0 or later.
 
 <a id="plugin-owned-defaults" />
 

@@ -220,19 +220,18 @@ describe("runCliAgent spawn path", () => {
     });
     const sent: string[] = [];
     let cwd: string | undefined;
-    context.backendResolved.encodeInput = (input) => ({
+    context.backendResolved.openInputSession = (input) => ({
       output: "jsonl",
-      session: {
-        args: (args) => ["--protocol", ...args.filter((arg) => !arg.includes("prompt"))],
-        start: (io) => {
-          cwd = io.cwd;
-          io.stdin.write(JSON.stringify(input));
-        },
-        readStdout: (chunk) =>
-          chunk === "protocol reply"
-            ? `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`
-            : "",
+      args: (args) => ["--protocol", ...args.filter((arg) => !arg.includes("prompt"))],
+      start: (io) => {
+        cwd = io.cwd;
+        io.stdin.write(JSON.stringify(input));
+        io.promptSubmitted();
       },
+      readStdout: (chunk) =>
+        chunk === "protocol reply"
+          ? `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`
+          : "",
     });
     const stdin = { write: (data: string | Buffer) => sent.push(String(data)), end: () => {} };
     supervisorSpawnMock.mockResolvedValueOnce({
@@ -247,11 +246,35 @@ describe("runCliAgent spawn path", () => {
     };
     expect(input.stdinMode).toBe("pipe-open");
     expect(input.input).toBeUndefined();
+    expect(input).not.toHaveProperty("onInputSubmitted");
     expect(input.argv[1]).toBe("--protocol");
     expect(input.argv.filter((arg) => arg.includes("prompt"))).toEqual([]);
     expect(sent.map((data) => JSON.parse(data))).toEqual([{ prompt: "inspect", images }]);
     expect(cwd).toBe(context.cwd ?? context.workspaceDir);
     expect(result.text).toBe("ok");
+  });
+
+  it("stops the process when a backend input session fails to start", async () => {
+    const context = buildPreparedCliRunContext({ prompt: "inspect" });
+    context.backendResolved.openInputSession = () => ({
+      args: (args) => args,
+      start: () => {
+        throw new Error("protocol start failed");
+      },
+      readStdout: () => "",
+    });
+    const run = {
+      ...createManagedRun(createSuccessfulProcessExit()),
+      stdin: { write: () => {}, end: () => {} },
+    };
+    supervisorSpawnMock.mockResolvedValueOnce(run);
+    await expect(
+      executePreparedCliRun(context, undefined, {
+        promptImages: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
+      }),
+    ).rejects.toThrow("protocol start failed");
+    expect(run.cancel).toHaveBeenCalledWith("manual-cancel");
+    expect(run.wait).toHaveBeenCalled();
   });
 
   it("streams a node-placed Claude resume through the normal JSONL parser", async ({

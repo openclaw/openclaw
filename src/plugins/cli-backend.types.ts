@@ -186,21 +186,15 @@ export type CliBackendInputSessionStdin = {
 };
 
 export type CliBackendInputSession = {
+  output?: CliBackendConfig["output"];
   args: (args: readonly string[]) => readonly string[];
-  start: (io: { stdin: CliBackendInputSessionStdin; cwd: string }) => void;
+  start: (io: {
+    stdin: CliBackendInputSessionStdin;
+    cwd: string;
+    promptSubmitted: () => void;
+  }) => void;
   readStdout: (chunk: string) => string;
 };
-
-export type CliBackendEncodedInput =
-  | {
-      stdin: string;
-      args: readonly string[];
-      output?: CliBackendConfig["output"];
-    }
-  | {
-      session: CliBackendInputSession;
-      output?: CliBackendConfig["output"];
-    };
 
 export type CliBackendTurnInterrupt = {
   interrupt(reason: "yield" | "source_reply"): Promise<void>;
@@ -434,10 +428,17 @@ type CliBackendPluginBase = {
     | null
     | undefined;
   resolveExecutionArgs?: CliBackendResolveExecutionArgs;
-  encodeInput?: (input: {
+  encodeInput?: (input: { prompt: string; images: readonly CliBackendInputImage[] }) =>
+    | {
+        stdin: string;
+        args: readonly string[];
+        output?: CliBackendConfig["output"];
+      }
+    | undefined;
+  openInputSession?: (input: {
     prompt: string;
     images: readonly CliBackendInputImage[];
-  }) => CliBackendEncodedInput | undefined;
+  }) => CliBackendInputSession | undefined;
   validateExecution?: (input: {
     command: string;
     leadingArgv: readonly string[];

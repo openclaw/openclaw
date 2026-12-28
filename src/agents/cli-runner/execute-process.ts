@@ -615,15 +615,23 @@ export async function executeCliProcess(params: {
           : params.stdin
             ? prepareCredentialUse
             : undefined;
+        let promptSubmitted = false;
+        const submitPrompt = () => {
+          if (promptSubmitted) {
+            return;
+          }
+          promptSubmitted = true;
+          if (!inputSession) {
+            onLaunch?.();
+          }
+          params.events.signalModelCallStarted();
+          params.onPromptSubmitted?.();
+        };
         const managedRun = await withChildProcessOperation("agent.cli", () =>
           supervisor.spawn({
             prepareTargetSpawn: prepareCredentialUse,
             prepareInput,
-            onInputSubmitted: () => {
-              onLaunch?.();
-              params.events.signalModelCallStarted();
-              params.onPromptSubmitted?.();
-            },
+            ...(inputSession ? {} : { onInputSubmitted: submitPrompt }),
             assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,
             scopeKey,
@@ -655,14 +663,22 @@ export async function executeCliProcess(params: {
         );
         managedRunPid = managedRun.pid;
         if (inputSession) {
-          if (!managedRun.stdin) {
+          onLaunch?.();
+          try {
+            if (!managedRun.stdin) {
+              throw new Error("The CLI process has no stdin for its input session.");
+            }
+            inputSession.start({
+              stdin: managedRun.stdin,
+              cwd: context.cwd ?? context.workspaceDir,
+              promptSubmitted: submitPrompt,
+            });
+          } catch (error) {
+            processCancelled = true;
             managedRun.cancel("manual-cancel");
-            throw new Error("The CLI process has no stdin for its input session.");
+            await managedRun.wait().catch(() => undefined);
+            throw error;
           }
-          inputSession.start({
-            stdin: managedRun.stdin,
-            cwd: context.cwd ?? context.workspaceDir,
-          });
         }
         stopForParserRefusal = () => {
           processCancelled = true;

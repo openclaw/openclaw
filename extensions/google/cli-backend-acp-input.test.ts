@@ -17,18 +17,22 @@ const baseArgs = [
 ];
 
 function startImageTurn(args: readonly string[]) {
-  const encoded = buildGoogleGeminiCliBackend().encodeInput?.({
+  const session = buildGoogleGeminiCliBackend().openInputSession?.({
     prompt: "What is in this screenshot?",
     images: [image],
   });
-  if (!encoded || !("session" in encoded)) {
+  if (!session) {
     throw new Error("Gemini CLI image turns must use an ACP input session");
   }
   const sent: Array<Record<string, unknown>> = [];
   let ended = false;
-  const argv = encoded.session.args(args);
-  encoded.session.start({
+  let submitted = false;
+  const argv = session.args(args);
+  session.start({
     cwd: "/workspace",
+    promptSubmitted: () => {
+      submitted = true;
+    },
     stdin: {
       write: (data) => {
         for (const line of data.split("\n").filter(Boolean)) {
@@ -41,7 +45,7 @@ function startImageTurn(args: readonly string[]) {
     },
   });
   const agent = (...messages: Array<Record<string, unknown>>) =>
-    encoded.session
+    session
       .readStdout(messages.map((message) => `${JSON.stringify(message)}\n`).join(""))
       .split("\n")
       .filter(Boolean)
@@ -53,16 +57,16 @@ function startImageTurn(args: readonly string[]) {
     }
     return request as { id: number; params: Record<string, unknown> };
   };
-  return { encoded, argv, sent, agent, lastRequest, ended: () => ended };
+  return { session, argv, sent, agent, lastRequest, ended: () => ended, submitted: () => submitted };
 }
 
 describe("Gemini CLI image turns", () => {
   it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
-    expect(buildGoogleGeminiCliBackend().encodeInput?.({ prompt: "hi", images: [] })).toBe(
+    expect(buildGoogleGeminiCliBackend().openInputSession?.({ prompt: "hi", images: [] })).toBe(
       undefined,
     );
     const turn = startImageTurn(baseArgs);
-    expect(turn.encoded.output).toBe("jsonl");
+    expect(turn.session.output).toBe("jsonl");
     expect(turn.argv).toEqual([
       "--acp",
       "--skip-trust",
@@ -78,6 +82,7 @@ describe("Gemini CLI image turns", () => {
       turn.agent({ jsonrpc: "2.0", id: turn.lastRequest("initialize").id, result: {} }),
     ).toEqual([]);
     expect(turn.lastRequest("session/new").params).toEqual({ cwd: "/workspace", mcpServers: [] });
+    expect(turn.submitted()).toBe(false);
     const [init] = turn.agent({
       jsonrpc: "2.0",
       id: turn.lastRequest("session/new").id,
@@ -88,6 +93,7 @@ describe("Gemini CLI image turns", () => {
       session_id: "gemini-session",
       model: "gemini-3-flash-preview",
     });
+    expect(turn.submitted()).toBe(true);
     expect(turn.lastRequest("session/prompt").params).toEqual({
       sessionId: "gemini-session",
       prompt: [

@@ -107,6 +107,7 @@ export function createGeminiAcpInputSession(input: {
   const startedTools = new Set<string>();
   const finishedTools = new Set<string>();
   let stdin: CliBackendInputSessionStdin | undefined;
+  let promptSubmitted: (() => void) | undefined;
   let cwd = "";
   let nextId = 0;
   let sessionId: string | undefined;
@@ -218,6 +219,7 @@ export function createGeminiAcpInputSession(input: {
         return fail("Gemini CLI did not return an ACP session.");
       }
       startedAt = now();
+      promptSubmitted?.();
       request("prompt", "session/prompt", {
         sessionId,
         prompt: [
@@ -287,10 +289,7 @@ export function createGeminiAcpInputSession(input: {
         return "";
       }
       const params = isRecord(message.params) ? message.params : {};
-      return message.method === "session/update" &&
-        sessionId &&
-        params.sessionId === sessionId &&
-        isRecord(params.update)
+      return message.method === "session/update" && sessionId && isRecord(params.update)
         ? readUpdate(params.update)
         : "";
     }
@@ -304,10 +303,12 @@ export function createGeminiAcpInputSession(input: {
   };
 
   return {
+    output: "jsonl",
     args: (args) => toAcpArgs(args, turn),
     start(io) {
       stdin = io.stdin;
       cwd = io.cwd;
+      promptSubmitted = io.promptSubmitted;
       request("initialize", "initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },

@@ -435,12 +435,14 @@ it.each([
 });
 
 it.each([
-  { savedFile: "available", attached: "1" },
-  { savedFile: "missing", attached: "none" },
+  { savedFile: "available", attached: "1", transport: "file references" },
+  { savedFile: "missing", attached: "none", transport: "file references" },
+  { savedFile: "available", attached: "1", transport: "an input session" },
+  { savedFile: "missing", attached: "none", transport: "an input session" },
 ])(
-  "sends recovered fork screenshots and the new attachment as Gemini file references when the saved file is $savedFile",
-  async ({ savedFile, attached }) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gemini-fork-"));
+  "sends recovered fork screenshots and the new attachment to Gemini as $transport when the saved file is $savedFile",
+  async ({ savedFile, attached, transport }) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw gemini-fork-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
@@ -461,6 +463,7 @@ it.each([
       workspaceDir: dir,
     });
     const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+    context.backendResolved.pluginId = "google";
     context.workspaceDir = dir;
     context.preparedBackend.backend.imageArg = "@";
     context.preparedBackend.backend.imagePathScope = "workspace";
@@ -469,22 +472,36 @@ it.each([
     ];
     context.openClawHistoryPrompt = history?.openClawHistoryPrompt;
     context.historyImages = history?.historyImages;
+    let session: { prompt: string; images: readonly { data: string }[] } | undefined;
+    if (transport === "an input session") {
+      context.backendResolved.openInputSession = (input) => {
+        session = input;
+        return undefined;
+      };
+    }
     mockOutput(["done"]);
     await executePreparedCliRun(context, undefined, {
       forkImages: history?.historyImages,
       ...(history?.historyImages?.length && { promptImages: context.params.images }),
     });
+    const expectedImages = savedFile === "available" ? [png, current] : [current];
+    if (session) {
+      expect(session.prompt).toContain("[Screenshot 1]");
+      expect(session.prompt).toContain(`Attached screenshots in order: ${attached}.`);
+      expect(session.images.map((image) => Buffer.from(image.data, "base64"))).toEqual(
+        expectedImages,
+      );
+      return;
+    }
     const spawnInput = requireSupervisorSpawnInput();
     assert("input" in spawnInput);
     const prompt = spawnInput.input ?? "";
     expect(prompt).toContain("[Screenshot 1]");
     expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
-    const references = [...prompt.matchAll(/(?<!\\)@(\S+\.png)/gu)].flatMap(([, file]) =>
-      file ? [file] : [],
+    const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
+      file ? [file.replace(/\\(.)/gu, "$1")] : [],
     );
-    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(
-      savedFile === "available" ? [png, current] : [current],
-    );
+    expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(expectedImages);
   },
 );
 
