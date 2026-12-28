@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { copyAssistantEventTimes, getAssistantEventTimes } from "@openclaw/llm-core/event-stream";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { replayToolCallIdBase, type ToolCallIdMode } from "../../tool-call-id.js";
@@ -67,6 +69,12 @@ export function wrapStreamFnTrimToolCallNames(
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
       const fallbackIdByContentIndex: string[] = [];
+      const originalIdentity = new WeakMap<object, { id: unknown; name: unknown }>();
+      const rememberIdentity = (block: { id?: unknown; name?: unknown }) => {
+        if (!originalIdentity.has(block)) {
+          originalIdentity.set(block, { id: block.id, name: block.name });
+        }
+      };
       let streamAttemptAlreadyCounted = false;
       const normalize = (message: unknown): ToolCallMessageState => {
         if (!message || typeof message !== "object") {
@@ -103,6 +111,7 @@ export function wrapStreamFnTrimToolCallNames(
                 guardOptions?.reservedToolNames,
               );
           if (normalized && normalized !== block.name) {
+            rememberIdentity(block);
             block.name = normalized;
           }
           const trimmedId = rawId?.trim();
@@ -149,6 +158,7 @@ export function wrapStreamFnTrimToolCallNames(
             !assignedIds.has(trimmedReplayId)
           ) {
             if (block.id !== trimmedId) {
+              rememberIdentity(block);
               block.id = trimmedId;
             }
             assignedIds.add(trimmedReplayId);
@@ -165,6 +175,7 @@ export function wrapStreamFnTrimToolCallNames(
             fallbackId = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
           }
           fallbackIdByContentIndex[contentIndex] = fallbackId;
+          rememberIdentity(block);
           block.id = fallbackId;
           usedIds.add(replayId(fallbackId));
           assignedIds.add(replayId(fallbackId));
@@ -245,6 +256,29 @@ export function wrapStreamFnTrimToolCallNames(
       wrapStreamObjectEvents(stream, (event) => {
         const partialState = normalize(event.partial);
         const messageState = normalize(event.message);
+        const captured = getAssistantEventTimes(event)?.toolPreview;
+        if (
+          captured &&
+          typeof event.contentIndex === "number" &&
+          isRecord(event.partial) &&
+          Array.isArray(event.partial.content)
+        ) {
+          const block: unknown = event.partial.content[event.contentIndex];
+          if (
+            isRunnerToolCallBlock(block) &&
+            typeof block.id === "string" &&
+            typeof block.name === "string"
+          ) {
+            const original = originalIdentity.get(block);
+            if (original && original.id === captured.id && original.name === captured.name) {
+              const { id, name } = block;
+              copyAssistantEventTimes(event, event, false, (tool) => {
+                tool.id = id;
+                tool.name = name;
+              });
+            }
+          }
+        }
         if (event.message && typeof event.message === "object") {
           const countedStreamAttempt = guard(event.message, messageState, "message");
           streamAttemptAlreadyCounted ||= countedStreamAttempt;

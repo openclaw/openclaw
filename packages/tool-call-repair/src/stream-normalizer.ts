@@ -153,9 +153,12 @@ function pendingEntryBytes(entries: readonly Record<string, unknown>[] = []): nu
   );
 }
 
-function queuePendingEvent(pending: PendingState, record: Record<string, unknown>): void {
+function queuePendingEvent(
+  pending: PendingState,
+  record: Record<string, unknown>,
+): Record<string, unknown> | undefined {
   if (!pending.entries) {
-    return;
+    return undefined;
   }
   pending.entryBytes = Math.min(
     MAX_PAYLOAD_BYTES + 1,
@@ -168,17 +171,22 @@ function queuePendingEvent(pending: PendingState, record: Record<string, unknown
     previous.type === record.type &&
     eventContentIndex(previous) === eventContentIndex(record)
   ) {
+    const firstVisible =
+      record.type === "thinking_delta"
+        ? !previous.delta.trim() && record.delta.trim()
+        : !previous.delta && record.delta;
     previous.delta += record.delta;
     if (Object.hasOwn(record, "partial")) {
       previous.partial = record.partial;
     }
-  } else {
-    const event = { ...record };
-    pending.entries.push(event);
-    if (pending.kind === "candidate") {
-      pending.entryOffsets.set(event, pending.buffer.length);
-    }
+    return firstVisible ? previous : undefined;
   }
+  const event = { ...record };
+  pending.entries.push(event);
+  if (pending.kind === "candidate") {
+    pending.entryOffsets.set(event, pending.buffer.length);
+  }
+  return event;
 }
 
 function appendPendingText(
@@ -482,13 +490,14 @@ export async function* normalizePlainTextToolCallStreamEvents(
     const projected = projectEventIndex(record, projection);
     return projected ? { ...projected, partial: projection.message } : undefined;
   };
+  const auxiliarySources = options.projectEventTiming ? new WeakMap<object, object>() : undefined;
   const projectPendingAuxEvent = (
     event: Record<string, unknown>,
     projection?: PlainTextToolCallMessageProjection,
   ): Record<string, unknown> | undefined => {
     let eventProjection = projection ?? scrubSnapshot(event.partial, true, true);
     if (!eventProjection) {
-      return { ...event };
+      return event;
     }
     let projected = projectEventIndex(event, eventProjection);
     if (!projected && projection) {
@@ -498,9 +507,15 @@ export async function* normalizePlainTextToolCallStreamEvents(
       }
       projected = projectEventIndex(event, eventProjection);
     }
-    return projected && Object.hasOwn(event, "partial")
-      ? { ...projected, partial: eventProjection.message }
-      : projected;
+    const output =
+      projected && Object.hasOwn(event, "partial")
+        ? { ...projected, partial: eventProjection.message }
+        : projected;
+    const original = auxiliarySources?.get(event);
+    if (output && original) {
+      auxiliarySources?.set(output, original);
+    }
+    return output;
   };
   const forceProjectPendingAux = (
     candidate: PendingState,
@@ -634,7 +649,8 @@ export async function* normalizePlainTextToolCallStreamEvents(
   const emit = (event: unknown, replayed = false): unknown => {
     const record = asOptionalObjectRecord(event);
     if (record && projectionSource && record !== projectionSource) {
-      options.projectEventTiming?.(projectionSource, record, replayed);
+      const original = auxiliarySources?.get(record);
+      options.projectEventTiming?.(original ?? projectionSource, record, replayed && !original);
     }
     if (record?.type === "text_delta" && typeof record.delta === "string") {
       const key = eventContentIndex(record);
@@ -1147,7 +1163,10 @@ export async function* normalizePlainTextToolCallStreamEvents(
       }
       continue;
     }
-    queuePendingEvent(pending, record);
+    const queued = queuePendingEvent(pending, record);
+    if (queued && projectionSource) {
+      auxiliarySources?.set(queued, projectionSource);
+    }
     if (pending.entryBytes <= MAX_PAYLOAD_BYTES && pending.entries.length <= MAX_PENDING_EVENTS) {
       continue;
     }

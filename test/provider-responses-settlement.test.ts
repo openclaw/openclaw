@@ -43,6 +43,7 @@ import {
   finalizeTransportStream,
 } from "../packages/ai/src/transports/transport-stream-shared.js";
 import { onLlmRequestActivity } from "../packages/ai/src/utils/llm-request-activity.js";
+import { wrapStreamFnTrimToolCallNames } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-stream-normalization.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
@@ -4322,6 +4323,83 @@ it.each(terminalToolCases)(
 );
 
 it.each(
+  ["immediate", "queued"].flatMap((schedule) =>
+    ["live", "buffered", "multiple", "separator"].map((mode) => ({ schedule, mode })),
+  ),
+)("queued tool repair reasoning: $schedule / $mode", async ({ schedule, mode }) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const source = createAssistantMessageEventStream();
+  const model = openRouterModel;
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(
+    wrapStreamFnPromoteStandaloneTextToolCalls(() => source, new Set(["read"])),
+    {
+      runId: "repair",
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "repair",
+    },
+  )(model, { messages: [] });
+  const marker = "<function=read><parameter=path>pending";
+  const pieces =
+    mode === "multiple"
+      ? ["still ", "thinking"]
+      : mode === "separator"
+        ? ["\n\n", "thinking"]
+        : ["thinking"];
+  const message = makeAssistantMessageFixture({
+    stopReason: "stop",
+    content: [
+      { type: "text", text: marker },
+      { type: "thinking", thinking: pieces.join("") },
+    ],
+  });
+  const seen: string[] = [];
+  const drain = async () => {
+    for await (const event of stream) {
+      if (event.type === "thinking_delta") {
+        seen.push(event.delta);
+      }
+      if (event.type === "text_delta") {
+        expect(event.delta).not.toContain(marker);
+      }
+    }
+  };
+  const reader = schedule === "immediate" ? drain() : undefined;
+  clock.mockReturnValue(start + 20);
+  source.push({ type: "text_delta", contentIndex: 0, delta: marker });
+  for (const [i, delta] of pieces.entries()) {
+    clock.mockReturnValue(start + 60 + i * 10);
+    source.push({
+      type: "thinking_delta",
+      contentIndex: 1,
+      partial: message,
+      delta,
+      ...(mode === "buffered" ? { buffered: true as const } : {}),
+    });
+  }
+  clock.mockReturnValue(start + 100);
+  source.push({ type: "done", reason: "stop", message });
+  source.end(message);
+  if (!reader) {
+    clock.mockReturnValue(start + 500);
+  }
+  await (reader ?? drain());
+  expect(seen.join("")).toBe(pieces.join(""));
+  expect((await stream.result()).content).toEqual([
+    { type: "thinking", thinking: pieces.join("") },
+  ]);
+  const first = mode === "buffered" ? undefined : mode === "separator" ? 70 : 60;
+  expect(await exportedTiming()).toEqual({
+    first,
+    bound: mode === "buffered" ? 60 : undefined,
+    generation: first === undefined ? undefined : 100 - first,
+  });
+});
+
+it.each(
   [false, true].flatMap((asyncTool) =>
     [false, true].flatMap((seeded) =>
       [
@@ -4330,6 +4408,8 @@ it.each(
         "after",
         "alias",
         "alias collision",
+        "reused",
+        "reused only",
         "snapshot",
         "error",
         "error text",
@@ -4366,8 +4446,11 @@ it.each(
     const failedDelivery = order === "error delivery failed";
     const duplicate = order.endsWith("duplicate");
     const alias = order.startsWith("alias");
+    const reused = order.startsWith("reused");
     const text =
-      alias || ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
+      order === "reused" ||
+      alias ||
+      ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
     const incomplete = order.startsWith("error");
     const failed = incomplete || ending !== "limit";
     const eof = ending === "eof" || ending === "connection loss";
@@ -4587,13 +4670,15 @@ it.each(
       return source;
     };
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      alias
-        ? createOpenCodeResponsesStreamWrapper({
-            provider: "opencode",
-            modelId: model.id,
-            streamFn: base,
-          })
-        : base,
+      reused
+        ? wrapStreamFnTrimToolCallNames(base, new Set(["read"]))
+        : alias
+          ? createOpenCodeResponsesStreamWrapper({
+              provider: "opencode",
+              modelId: model.id,
+              streamFn: base,
+            })
+          : base,
       {
         runId: "limit",
         provider: model.provider,
@@ -4608,7 +4693,11 @@ it.each(
     const admitted: string[] = [];
     const run = streamAgentResponse(
       { systemPrompt: "", messages: [] },
-      { model, convertToLlm: () => [] },
+      {
+        model,
+        convertToLlm: () =>
+          reused ? [makeAssistantMessageFixture({ stopReason: "toolUse", content: [prior] })] : [],
+      },
       undefined,
       (event) => {
         if (
@@ -4659,7 +4748,13 @@ it.each(
     if (incomplete) {
       expect(result.errorCode).toBe("incomplete_tool_call");
     }
-    expect(admitted).toEqual(asyncTool && !undelivered && !failedDelivery ? ["call|t"] : []);
+    const expectedId = reused ? delivered[0]?.id : "call|t";
+    if (reused) {
+      expect(expectedId).toMatch(/^call_[a-f0-9]{24}$/u);
+      expect(delivered[0]?.name).toBe("read");
+      expect(prior.id).toBe("call|t");
+    }
+    expect(admitted).toEqual(asyncTool && !undelivered && !failedDelivery ? [expectedId] : []);
     if (duplicate) {
       expect(delivered.map((call) => [call.id, call.arguments])).toEqual([
         ["call|t", { q: "first" }],
@@ -4690,7 +4785,7 @@ it.each(
       committed.flatMap((fragment) =>
         fragment.content.filter((block) => block.type === "toolCall").map((block) => block.id),
       ),
-    ).toEqual(asyncTool ? ["call|t"] : mixed && !failed ? ["sibling|sibling"] : []);
+    ).toEqual(asyncTool ? [expectedId] : mixed && !failed ? ["sibling|sibling"] : []);
     expect(delivered).toMatchObject([
       { type: "toolCall", arguments: { q: "ready" } },
       ...(mixed ? [{ type: "toolCall", id: "sibling|sibling", arguments: { q: "ready" } }] : []),
