@@ -24,15 +24,16 @@ Configure whether sessions may initiate or accept messages from other sessions:
 }
 ```
 
-Both accept `always` (default), `ask`, or `never`. `ask` requires a human decision
-for each message. Existing access restrictions still apply to `always`.
+Both accept `always` (default), `ask`, or `never`. With `ask`, an explicit **Full access**
+choice can [satisfy that session's approval](/concepts/session-tool#communication-preferences).
+Existing access restrictions still apply to `always`.
 
 To override either direction for one session, open its menu in the Control UI and
 select **Advanced**. **Reset** removes the override. New child sessions and forks
 inherit it. Changes apply to new messages, not ones already accepted.
 
 These settings do not replace `tools.sessions.visibility`, human sharing, or
-`sendPolicy`. See [Session tools](/concepts/session-tool#communication-preferences).
+`sendPolicy`.
 
 Older versions do not enforce these keys. Before downgrading, remove them from the config
 and restrict sessions with tool and session policy instead.

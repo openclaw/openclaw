@@ -69,6 +69,7 @@ import type {
 import { agentEngineInput, openAgentEngineStore } from "./openclaw-agent-db-engine.js";
 import {
   assertOpenClawAgentDatabaseIdentity,
+  readOpenClawAgentDatabaseIdentity,
   registerOpenClawAgentDatabaseIdentity,
 } from "./openclaw-agent-db-identity.js";
 import { readAgentDatabaseLeaseProvenance } from "./openclaw-agent-db-lease-provenance.js";
@@ -430,14 +431,24 @@ function* openOpenClawAgentDatabaseSteps(
         configureSqlitePreSchemaPragmas(db, {
           busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
         });
-        walMaintenance = configureStateSqliteConnectionPragmas(db, {
-          busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
-          autoCheckpointPages: 0,
-          databaseLabel: `openclaw-agent:${agentId}`,
-          databasePath: pathname,
-          foreignKeys: true,
-          synchronous: "NORMAL",
-        });
+        const writer =
+          preparedLease && !isMainThread ? readOpenClawAgentDatabaseIdentity({ db }) : undefined;
+        walMaintenance = configureStateSqliteConnectionPragmas(
+          db,
+          {
+            busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
+            autoCheckpointPages: 0,
+            databaseLabel: `openclaw-agent:${agentId}`,
+            databasePath: pathname,
+            foreignKeys: true,
+            synchronous: "NORMAL",
+          },
+          writer && {
+            canonicalPath: writer.canonicalPath,
+            key: `file:${writer.identity}`,
+            birthtime: writer.birthtime,
+          },
+        );
         openedWalMaintenance = walMaintenance;
         finishPhase("configuration");
         assertCurrent(validationDatabase);

@@ -4,9 +4,10 @@ import {
   cancelExecRequestOwners,
   execRequestMatches,
   readExecRequestOwners,
+  waitingExecRequestOwners,
+  withholdWaitingResults,
   type ExecRequestIdentity,
   type ExecRequestOwner,
-  type ExecRequestSelection,
 } from "../infra/exec-request-context.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -15,6 +16,7 @@ import {
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { forgetReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   removeNotifyOnExit,
   getSession,
@@ -265,8 +267,76 @@ export async function stopSessionExecProcesses(
   );
 }
 
+type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
+let restoration = newRestoration();
+
+function newRestoration() {
+  const next = createDeferredCore();
+  // Nobody may be waiting when it fails.
+  next.promise.catch(() => {});
+  return next;
+}
+
+export function finishRestoringServices(): void {
+  restoration.resolve();
+}
+
+export function failRestoringServices(error: unknown): void {
+  restoration.reject(error);
+}
+
+/** The next Gateway in this process restores its services again. */
+export function resetRestoredServices(): void {
+  restoration.reject(new Error("The Gateway closed before its background commands were restored."));
+  restoration = newRestoration();
+}
+
+/**
+ * Stops services restored after a restart, whose requester is known only from their saved record.
+ * Waits until all of them are restored.
+ */
+export async function stopRestoredExecServices(
+  startedBy: RestoredRequester | Promise<RestoredRequester>,
+): Promise<void> {
+  await restoration.promise;
+  const isStartedBy = await startedBy;
+  await drainExecSessions(
+    listExecSessionsForCancellation().filter(
+      (session) =>
+        session.durable &&
+        !session.accessLossOwners &&
+        session.operatorSource &&
+        (!session.exited || session.finalizing) &&
+        isStartedBy(session.operatorSource),
+    ),
+    () => {},
+    "Service",
+  );
+}
+
+/** The units of restored services that still run and whose record doesn't say who started them. */
+export async function listServicesWithoutRequester(): Promise<string[]> {
+  await restoration.promise;
+  const running = await Promise.all(
+    listExecSessionsForCancellation().map(async (session) => {
+      const unitName = session.unitWithoutRequester;
+      if (!unitName) {
+        return [];
+      }
+      const ended = () =>
+        session.exited || session.finalizing || session.processActivity?.resultSettled;
+      if (!ended()) {
+        // One that can't be checked may still run.
+        await session.durable?.observe().catch(() => {});
+      }
+      return ended() ? [] : [unitName];
+    }),
+  );
+  return running.flat();
+}
+
 function collectExecRequestOwners(
-  target: ExecRequestSelection,
+  target: ExecRequestIdentity,
   accept: (identity: ExecRequestIdentity) => boolean = () => true,
   options?: { includeIndependentServices?: boolean },
 ) {
@@ -299,6 +369,7 @@ function collectExecRequestOwners(
     ...queued.flatMap(({ events }) =>
       events.flatMap((event) => readExecRequestOwners(event) ?? []),
     ),
+    ...waitingExecRequestOwners(),
   ].filter((owner) => execRequestMatches(owner, target) && accept(owner.identity));
   const owners = new Set([...activeExecRequestOwners(target, accept), ...residualOwners]);
   return { owners, queued, initialSessions, sessionOwners, serviceWakes };
@@ -324,7 +395,7 @@ export function captureExecRequestPresence() {
 }
 
 export function captureExecRequestCancellation(
-  target: ExecRequestSelection,
+  target: ExecRequestIdentity,
   accept?: (identity: ExecRequestIdentity) => boolean,
   options?: { includeIndependentServices?: boolean },
 ) {
@@ -341,7 +412,7 @@ export function captureExecRequestCancellation(
   return {
     owners: [...owners],
     requestRunIds: [...new Set([...owners].flatMap((owner) => Array.from(owner.turnRunIds)))],
-    cancel(select: (identity: ExecRequestIdentity) => boolean = () => true) {
+    cancel(select: (identity: ExecRequestIdentity) => boolean = () => true, reason?: unknown) {
       if (cancelled || owners.size === 0) {
         return false;
       }
@@ -357,11 +428,11 @@ export function captureExecRequestCancellation(
       const wakes = serviceWakes.filter((session) =>
         session.wakeOwners?.some((owner) => owners.has(owner)),
       );
+      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
+      cancelExecRequestOwners([...owners], reason);
       if (wakes.length) {
         wakeSettlement = Promise.allSettled(retireExecExitWakes(wakes));
       }
-      const newlyCancelled = wakes.length > 0 || [...owners].some((owner) => !owner.signal.aborted);
-      cancelExecRequestOwners([...owners]);
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
       }
@@ -397,6 +468,11 @@ export function captureExecRequestCancellation(
         }
       }
       await Promise.all(pending);
+      // Last, because a command that is still finishing can add its result until here.
+      throwIfSettledRejected(
+        await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
+        "Could not cancel waiting command results",
+      );
       if (wakeSettlement) {
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }

@@ -11,7 +11,10 @@ import {
 import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "../../agents/prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../../agents/prepared-model-runtime.errors.js";
 import { applyRemoteModelCatalogUpdate } from "../../agents/prepared-model-runtime.js";
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -24,6 +27,7 @@ import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
 import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { resolveChatMetadataReadParams } from "./chat-metadata-handler.js";
 import { UnknownModelCatalogProviderError } from "./models-list-capabilities.js";
+import type { PreparedModelsListRequest } from "./models-list-context.js";
 import { prepareSessionModelsList } from "./models-list-session.js";
 import { projectModelsProviderPresentation } from "./models-provider-presentation.js";
 import { createPreparedReadHandler } from "./prepared-read.js";
@@ -136,12 +140,22 @@ export const modelsHandlers: GatewayRequestHandlers = {
               client?.connect.caps,
               GATEWAY_CLIENT_CAPS.MODEL_SELECTION_POLICY,
             );
-            const request = {
+            let accountLinksCurrent: (() => boolean) | undefined;
+            const request: PreparedModelsListRequest = {
               agentId: resolved.agentId,
               params,
+              ...(hasGatewayClientCap(
+                client?.connect.caps,
+                GATEWAY_CLIENT_CAPS.MODEL_CATALOG_REFRESH_WAIT,
+              )
+                ? { waitForCatalogRefresh: true as const }
+                : {}),
               includeManualSelection,
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
+              bindAccountLinks: (isCurrent) => {
+                accountLinksCurrent = isCurrent;
+              },
             };
             const retained =
               params.refresh !== true
@@ -161,6 +175,11 @@ export const modelsHandlers: GatewayRequestHandlers = {
             });
             const publish = () => {
               assertCurrent();
+              if (accountLinksCurrent?.() === false) {
+                throw new PreparedModelRuntimePublicationSupersededError(
+                  "Model account selection changed. Retry the request.",
+                );
+              }
               const currentConfig = context.getRuntimeConfig();
               const { catalog, restricted } = readModels(currentConfig);
               respond(

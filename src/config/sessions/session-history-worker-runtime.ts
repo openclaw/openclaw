@@ -2,6 +2,7 @@ import path from "node:path";
 import {
   applyArtifactSummaryWorkerSync,
   isCacheableArtifactSummaryListQuery,
+  lookupCachedArtifactDownloadHint,
   prepareArtifactSummaryWorkerSeed,
 } from "../../gateway/session-artifact-read.js";
 import type { PreparedSessionHistoryReadTarget } from "../../gateway/session-history-read.types.js";
@@ -24,6 +25,7 @@ import {
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "./session-accessor.transcript-read-target.js";
+import { retainSessionActorAccounting } from "./session-actor-replica.js";
 import { readRestoredSessionTranscript } from "./session-cold-storage-read.js";
 import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import type {
@@ -319,13 +321,17 @@ export async function readSessionHistoryPageInWorker(
       agentId: databaseOptions.agentId,
       path: resolveOpenClawAgentSqlitePath(databaseOptions),
     };
-    if (capturedRequest.kind === "active-accounting" && !admission && normalizedSessionKey) {
+    const accountingTarget =
+      capturedRequest.kind === "active-accounting" && !admission && normalizedSessionKey
+        ? {
+            path: currentSource.path,
+            sessionKey: normalizedSessionKey,
+            sessionId: resolved.sessionId,
+          }
+        : undefined;
+    if (capturedRequest.kind === "active-accounting" && accountingTarget) {
       const accounting = readSessionTranscriptAccountingFromReplica(
-        {
-          path: currentSource.path,
-          sessionKey: normalizedSessionKey,
-          sessionId: resolved.sessionId,
-        },
+        accountingTarget,
         capturedRequest.params.options,
       );
       if (accounting) {
@@ -357,6 +363,21 @@ export async function readSessionHistoryPageInWorker(
       if (preparedArtifactSeed.derivedFromFiles) {
         capturedRequest.params.assistantFallback = true;
       }
+    } else if (
+      capturedRequest.kind === "artifacts" &&
+      !admission &&
+      (capturedRequest.params.query.kind === "download-grant" ||
+        capturedRequest.params.query.kind === "download-response") &&
+      !capturedRequest.params.query.hint
+    ) {
+      capturedRequest.params.query.hint = lookupCachedArtifactDownloadHint(
+        {
+          databasePath: currentSource.path,
+          agentId: preparedTarget.agentId,
+          sessionId: preparedTarget.sessionId,
+        },
+        capturedRequest.params.query,
+      );
     }
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
       const sourceReads =
@@ -567,6 +588,9 @@ export async function readSessionHistoryPageInWorker(
         result.summarySync,
         preparedArtifactSeed,
       );
+    }
+    if (accountingTarget && result.kind === "active-accounting" && result.seed) {
+      retainSessionActorAccounting(accountingTarget, result.seed);
     }
     if ("result" in result) {
       return result.result;

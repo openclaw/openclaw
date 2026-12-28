@@ -92,7 +92,6 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
-import { isRecord } from "../utils.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
@@ -114,6 +113,10 @@ import { applyHookMappings, commitHookTransformMappingReload } from "./hooks-map
 import { createChannelManager } from "./server-channels.js";
 import { createLazyGatewayCronState } from "./server-cron-lazy.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import {
+  createManagedChannelFixtureAccountConfig,
+  registerManagedChannelRemovalTests,
+} from "./server-reload-channel-removal.test-support.js";
 import {
   GatewayConfigReloadSupersededError,
   type GatewayPluginReloadResult,
@@ -980,7 +983,7 @@ async function runManagedOwnershipScenario(params: {
 
 async function withManagedChannelSecretFixture(
   options: {
-    shape?: "named" | "default" | "shared";
+    shape?: "named" | "default" | "shared" | "authored";
     accountScopedRestart?: boolean;
   },
   run: (fixture: {
@@ -991,6 +994,7 @@ async function withManagedChannelSecretFixture(
     missingPath: string;
     starts: Array<{ accountId: string; token: unknown }>;
     stops: string[];
+    channelReloadDeferred: Promise<void>;
     manager: ReturnType<typeof createChannelManager>;
     write: (config: OpenClawConfig) => Promise<RuntimeConfigWriteApplicationStatus>;
     reloadPlugin: () => Promise<void>;
@@ -1022,15 +1026,13 @@ async function withManagedChannelSecretFixture(
           ? { botToken: ref, accounts: { root: {}, ada: {}, other: { botToken: "independent" } } }
           : shape === "default"
             ? { accounts: { default: { botToken: ref }, ada: { botToken: "independent" } } }
-            : { accounts: { root: { botToken: "independent" }, ada: { botToken: ref } } },
+            : {
+                accounts: {
+                  [shape === "authored" ? "Root" : "root"]: { botToken: "independent" },
+                  [shape === "authored" ? "Ada" : "ada"]: { botToken: ref },
+                },
+              },
     },
-  };
-  const readChannel = (config: OpenClawConfig) => {
-    const channel = config.channels?.mattermost;
-    if (!isRecord(channel) || !isRecord(channel.accounts)) {
-      throw new Error("Expected channel-account fixture");
-    }
-    return { channel, accounts: channel.accounts };
   };
   const starts: Array<{ accountId: string; token: unknown }> = [];
   const stops: string[] = [];
@@ -1043,18 +1045,7 @@ async function withManagedChannelSecretFixture(
       accountScopedRestart: options.accountScopedRestart ?? true,
     },
     config: {
-      listAccountIds: (config) => Object.keys(readChannel(config).accounts),
-      resolveAccount: (config, requestedAccountId) => {
-        const accountId = requestedAccountId ?? "default";
-        const { channel, accounts } = readChannel(config);
-        const value = accounts[accountId];
-        const account = isRecord(value) ? value : {};
-        return {
-          accountId,
-          botToken: account.botToken ?? channel.botToken,
-          enabled: channel.enabled !== false && account.enabled !== false,
-        };
-      },
+      ...createManagedChannelFixtureAccountConfig(),
       isConfigured: (account) => {
         if (rejectStart && account.accountId === "ada") {
           throw new Error("replacement start failed");
@@ -1131,6 +1122,13 @@ async function withManagedChannelSecretFixture(
   });
   const writeListenerRef = createConfigWriteListenerRef();
   const commitRuntimePolicy = vi.fn();
+  const channelReloadDeferred = createDeferred();
+  const logReload = createInfoWarnErrorLogger();
+  logReload.warn.mockImplementation((message: string) => {
+    if (message.includes("deferring until")) {
+      channelReloadDeferred.resolve();
+    }
+  });
   const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
   let currentSource = initialSource;
   let revision = 0;
@@ -1138,6 +1136,7 @@ async function withManagedChannelSecretFixture(
   const reloader = startManagedGatewayConfigReloader({
     initialConfig: initialSnapshot.config,
     initialCompareConfig: initialSource,
+    logReload,
     readSnapshot: vi.fn(async () =>
       createValidConfigSnapshot(currentSource, `hash-${revision}`),
     ) as never,
@@ -1173,6 +1172,7 @@ async function withManagedChannelSecretFixture(
       missingPath,
       starts,
       stops,
+      channelReloadDeferred: channelReloadDeferred.promise,
       manager,
       reloadPlugin: async () => {
         currentSource = { ...initialSource, plugins: { entries: { notes: { enabled: true } } } };
@@ -1326,24 +1326,9 @@ describe("managed channel credential publication", () => {
     },
   );
 
-  it("prunes a removed account when its surviving sibling becomes cold", async () => {
-    await withManagedChannelSecretFixture({}, async (fixture) => {
-      const next = fixture.nextSource(fixture.missingPath);
-      const channel = next.channels?.mattermost;
-      if (!isRecord(channel) || !isRecord(channel.accounts)) {
-        throw new Error("Expected account fixture");
-      }
-      delete channel.accounts.root;
-      expect(await fixture.write(next)).toBe("applied");
-      expect(fixture.stops.toSorted()).toEqual(["ada", "root"]);
-      expect(fixture.starts).toEqual([]);
-      expect(fixture.manager.getRuntimeSnapshot().channelAccounts.mattermost).not.toHaveProperty(
-        "root",
-      );
-      expect(fixture.manager.resolveRuntimeAccountId("mattermost", "root")).toBeUndefined();
-      expect(fixture.requestRecoveryRestart).not.toHaveBeenCalled();
-    });
-  });
+  registerManagedChannelRemovalTests((run, authoredKeys) =>
+    withManagedChannelSecretFixture({ shape: authoredKeys ? "authored" : "named" }, run),
+  );
 
   it.each([
     { cold: true, manualStop: false },
@@ -2420,7 +2405,7 @@ describe("gateway channel hot reload handlers", () => {
   }
 
   async function withDiscordAccountResolver(
-    listAccountIds: () => string[],
+    listAccountIds: (cfg: OpenClawConfig) => string[],
     run: () => Promise<void>,
     resolveAccount: (cfg: OpenClawConfig, accountId?: string | null) => unknown = () => ({}),
   ) {
@@ -2432,6 +2417,7 @@ describe("gateway channel hot reload handlers", () => {
             id: "discord",
             config: { listAccountIds, resolveAccount },
           }),
+          reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
         },
         source: "test",
       },
@@ -2444,15 +2430,82 @@ describe("gateway channel hot reload handlers", () => {
     }
   }
 
-  async function withDiscordAccounts(accountIds: string[], run: () => Promise<void>) {
-    await withDiscordAccountResolver(() => accountIds, run);
+  function discordAccounts(...keys: string[]): OpenClawConfig {
+    return {
+      channels: { discord: { accounts: Object.fromEntries(keys.map((key) => [key, {}])) } },
+    };
   }
+
+  it.each([
+    ["implicit default", ["work"], [], "work", true],
+    ["normalized collision", ["Root", "root"], ["root"], "root", true],
+    ["filtered edit", ["work", "ada"], ["work", "ada"], "work", true],
+    ["isolated removal", ["work", "ada"], ["ada"], "work", false],
+  ] satisfies [string, string[], string[], string, boolean][])(
+    "drains and applies the loaded plugin's path-only target: %s",
+    async (label, before, after, id, whole) => {
+      const next = discordAccounts(...after);
+      if (label === "filtered edit") {
+        const account = next.channels?.discord?.accounts?.[id];
+        assert(account);
+        account.enabled = false;
+      }
+      setRuntimeConfigSnapshot(discordAccounts(...before));
+      const events: string[] = [];
+      const deferred = createDeferred();
+      const logReload = makeReloadLogger();
+      logReload.warn.mockImplementation((message: string) => {
+        if (message.includes("deferring until")) {
+          deferred.resolve();
+        }
+      });
+      const { applyHotReload } = createReloadHandlersForTest({
+        channels: createRecordedChannelHandlers(events),
+        logReload,
+      });
+      await withChannelReloadsEnabled(() =>
+        withDiscordAccountResolver(
+          (cfg) => {
+            const ids = Object.entries(cfg.channels?.discord?.accounts ?? {})
+              .filter(([, account]) => account.enabled !== false)
+              .map(([key]) => key.toLowerCase());
+            return ids.length ? [...new Set(ids)] : ["default"];
+          },
+          async () => {
+            const plan = buildGatewayReloadPlan([`channels.discord.accounts.${id}`]);
+            expect(plan.restartChannelAccounts?.get("discord")).toEqual(new Set([id]));
+            const unrelated = tryBeginGatewayRootWorkAdmission();
+            assert(unrelated);
+            const reload = applyHotReload(plan, next);
+            try {
+              expect(await Promise.race([deferred.promise.then(() => "drain"), reload])).toBe(
+                whole ? "drain" : "applied",
+              );
+              if (whole) {
+                expect(events).toEqual([]);
+              }
+            } finally {
+              unrelated.release();
+              await reload;
+            }
+            expect(events).toEqual(
+              whole
+                ? ["stop:discord:undefined", "start:discord:undefined"]
+                : [`stop:discord:${id}`],
+            );
+          },
+        ),
+      );
+    },
+  );
 
   it("restarts only the changed account", async () => {
     const events: string[] = [];
     const startRootCounts: number[] = [];
     const accountStopSettled = createDeferred();
     let holdStop = false;
+    const config = discordAccounts("default", "alpha", "beta");
+    setRuntimeConfigSnapshot(config);
     await withReloadChannelManager(
       [
         {
@@ -2460,6 +2513,7 @@ describe("gateway channel hot reload handlers", () => {
             id: "discord",
             config: { listAccountIds: () => ["default", "alpha", "beta"] },
           }),
+          reload: { configPrefixes: ["channels.discord"], accountScopedRestart: true },
           gateway: {
             stopAccount: async ({ accountId }) => {
               events.push(`stop:discord:${accountId}`);
@@ -2488,7 +2542,7 @@ describe("gateway channel hot reload handlers", () => {
         try {
           await root?.run(async () => {
             await withChannelReloadsEnabled(async () => {
-              reload = applyHotReload(createAccountReloadPlan(["alpha"]), {});
+              reload = applyHotReload(createAccountReloadPlan(["alpha"]), config);
               await waitForFast(() => expect(events).toEqual(["stop:discord:alpha"]));
               expect(channels.start).not.toHaveBeenCalled();
               accountStopSettled.resolve();
@@ -2514,12 +2568,14 @@ describe("gateway channel hot reload handlers", () => {
     );
   });
 
-  it.each(["unlisted", "unresolvable"] as const)(
+  it.each(["unlisted", "unresolvable", "already whole-channel"] as const)(
     "restarts the whole channel once when account targets are %s",
     async (reason) => {
       const events: string[] = [];
       const channels = createRecordedChannelHandlers(events);
       const { applyHotReload, logChannels } = createReloadHandlersForTest({ channels });
+      const config = discordAccounts("default", "alpha", "beta");
+      setRuntimeConfigSnapshot(config);
       await withChannelReloadsEnabled(async () => {
         await withDiscordAccountResolver(
           () => ["default", "alpha", "beta"],
@@ -2527,8 +2583,9 @@ describe("gateway channel hot reload handlers", () => {
             await applyHotReload(
               createAccountReloadPlan(
                 reason === "unlisted" ? ["removed-account"] : ["alpha", "beta"],
+                reason === "already whole-channel" ? { restartChannels: new Set(["discord"]) } : {},
               ),
-              {},
+              config,
             );
           },
           (_cfg, accountId) => {
@@ -2571,25 +2628,35 @@ describe("gateway channel hot reload handlers", () => {
     expect(requestRecoveryRestart).toHaveBeenCalledOnce();
   });
 
-  it("stops account targets without restarting them while autostart is suppressed", async () => {
-    const events: string[] = [];
-    const channels = createRecordedChannelHandlers(events);
-    const { applyHotReload } = createReloadHandlersForTest({
-      channels,
-      getChannelAutostartSuppression: () => ({
-        reason: "crash-loop-breaker",
-        message: "safe mode",
-      }),
-    });
-
-    await withChannelReloadsEnabled(async () => {
-      await withDiscordAccounts(["default", "alpha"], async () => {
-        await applyHotReload(createAccountReloadPlan(["alpha"]), {});
+  it.each(["alpha", "removed"])(
+    "stops account %s while autostart is suppressed",
+    async (accountId) => {
+      const events: string[] = [];
+      const channels = createRecordedChannelHandlers(events);
+      const { applyHotReload } = createReloadHandlersForTest({
+        channels,
+        getChannelAutostartSuppression: () => ({
+          reason: "crash-loop-breaker",
+          message: "safe mode",
+        }),
       });
-    });
 
-    expect(events).toEqual(["stop:discord:alpha"]);
-  });
+      const nextConfig = discordAccounts("alpha");
+      const previousConfig =
+        accountId === "removed" ? discordAccounts("alpha", "removed") : nextConfig;
+      setRuntimeConfigSnapshot(previousConfig);
+      await withChannelReloadsEnabled(async () => {
+        await withDiscordAccountResolver(
+          (config) => ["default", ...Object.keys(config.channels?.discord?.accounts ?? {})],
+          async () => {
+            await applyHotReload(createAccountReloadPlan([accountId]), nextConfig);
+          },
+        );
+      });
+
+      expect(events).toEqual([`stop:discord:${accountId}`]);
+    },
+  );
 
   it.each([
     { name: "stop", expectedEvents: ["stop:telegram", "stop:discord", "start:discord"] },
