@@ -9,7 +9,7 @@ struct ChatNarration {
         let eventID: String
         let followingCallID: String?
         let sequence: Int?
-        let message: OpenClawChatMessage
+        var message: OpenClawChatMessage
     }
 
     private var segments: [Segment] = []
@@ -74,6 +74,19 @@ struct ChatNarration {
             phase: "commentary")
         self.segments.append(Segment(
             runID: runID, itemID: nil, eventID: tool.id, followingCallID: tool.id, sequence: nil, message: message))
+    }
+
+    mutating func reconcileCLICommentary(runID: String, sealed: String, saved: String) -> Bool {
+        guard let index = self.segments.firstIndex(where: {
+            $0.runID == runID && $0.followingCallID != nil && $0.message.content.first?.text == sealed
+        }) else { return false }
+        let remaining = sealed.dropFirst(saved.count).drop(while: \.isNewline)
+        if remaining.isEmpty {
+            self.segments.remove(at: index)
+        } else {
+            self.segments[index].message.content[0].text = String(remaining)
+        }
+        return true
     }
 
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {

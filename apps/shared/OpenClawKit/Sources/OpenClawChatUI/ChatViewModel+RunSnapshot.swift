@@ -19,9 +19,16 @@ extension OpenClawChatViewModel {
         let runID = snapshot.runId
         let text: String
         if self.liveRunStateByRunID[runID]?.hasAgentAssistantText == true {
-            guard let stream = self.cliAssistantStream, stream.runID == runID,
-                  !stream.sealedPrefix.hasPrefix(prefix), stream.text.hasPrefix(prefix)
-            else { return }
+            guard let stream = self.cliAssistantStream, stream.runID == runID else { return }
+            if stream.sealedPrefix.hasPrefix(prefix) {
+                var narration = self.narration
+                if narration.reconcileCLICommentary(runID: runID, sealed: stream.sealedPrefix, saved: prefix) {
+                    self.narration = narration
+                    self.markTimelineChanged()
+                }
+                return
+            }
+            guard stream.text.hasPrefix(prefix) else { return }
             text = stream.text
         } else if !current, self.streamingAssistantRunID == runID, let live = self.streamingAssistantText {
             text = live

@@ -417,21 +417,30 @@ final class ChatHistoryProjectionTests: XCTestCase {
         ],"inFlightRun":{"runId":"route","text":"","textFromMessage":[1,3]}}
         """#.utf8))
         let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
-        for liveFirst in [false, true] {
+        enum HistoryArrival { case beforeReply, afterReply, afterTool }
+        for arrival in [HistoryArrival.beforeReply, .afterReply, .afterTool] {
             let model = self.model()
             defer { model.detachTransport() }
             let request = model.beginHistoryRequest()
-            if liveFirst {
+            if arrival == .beforeReply {
+                model.applyInFlightRunSnapshot(history, for: request)
+            } else {
                 model.handleTransportEvent(.chat(.init(
                     runId: "route", sessionKey: "main", state: "delta",
                     message: .init(["role": "assistant", "content": text]), errorMessage: nil)))
-            } else {
-                model.applyInFlightRunSnapshot(history, for: request)
             }
             model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
                 "itemId": .init("cli-assistant:route"), "text": .init(text),
             ])))
-            if liveFirst { model.applyInFlightRunSnapshot(history, for: request) }
+            if arrival == .afterTool {
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
+                    "phase": .init("start"), "name": .init("read"), "toolCallId": .init("schedule"),
+                ])))
+                model.applyInFlightRunSnapshot(history, for: request)
+                XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["Arriving at noon"])
+                continue
+            }
+            if arrival == .afterReply { model.applyInFlightRunSnapshot(history, for: request) }
             model.flushPendingStreamingAssistantDisplay()
             XCTAssertEqual(model.displayedStreamingAssistantText, "Arriving at noon")
         }
