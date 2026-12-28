@@ -36,6 +36,7 @@ import {
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { decodeLaunchdPlistMetadata } from "./launchd-plist.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import type { WindowsGatewayInventoryTimeline } from "./schtasks-inventory-timeline.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { listLoadedSystemdUnits } from "./systemd-loaded-unit-inventory.js";
 import { resolveSystemdServiceName, resolveSystemdUnitPath } from "./systemd-service-files.js";
@@ -309,6 +310,7 @@ async function scanGatewayServices(
   opts: FindExtraGatewayServicesOptions,
   requireComplete = false,
   observeWindowsFailure?: ObserveWindowsInventoryFailure,
+  timeline?: WindowsGatewayInventoryTimeline,
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
@@ -500,12 +502,14 @@ async function scanGatewayServices(
       import("./schtasks-inventory.js"),
     ]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
+    timeline?.admit(deadline, WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS);
     const expired = () => deadline - performance.now() < 1;
     const deadlineError = {
       source: "schtasks",
       message: "Scheduled Task inventory deadline expired; some services could not be inspected.",
     };
     const recordDeadline = () => {
+      timeline?.limit("inventoryGuard");
       if (!errors.includes(deadlineError)) {
         errors.push(deadlineError);
       }
@@ -515,6 +519,7 @@ async function scanGatewayServices(
       tasks = listScheduledTasks(deadline - performance.now(), {
         deadline,
         definitionsOnly: requireComplete,
+        ...(timeline ? { observation: { pass: "opening", timeline } as const } : {}),
       });
     } catch (error) {
       observeWindowsFailure?.("scheduler-list", error);
@@ -528,8 +533,9 @@ async function scanGatewayServices(
     // A complete inventory checks all observed registrations together. Doctor's
     // best-effort scan can report each completed named look-up on a partial read.
     const registrations = requireComplete
-      ? observeScheduledTaskInventory(tasks, deadline)
+      ? observeScheduledTaskInventory(tasks, deadline, timeline)
       : undefined;
+    const finishClassification = timeline?.start("classify");
     for (const task of tasks) {
       if (expired()) {
         recordDeadline();
@@ -643,7 +649,8 @@ async function scanGatewayServices(
       }
       let missingRecoveryLauncher: string | undefined;
       if (!marker && !selected && !isOpenClawGatewayTaskName(name)) {
-        const recovery = await classifyWindowsRecoveryTask(task.actions, { deadline });
+        const readRecovery = () => classifyWindowsRecoveryTask(task.actions, { deadline });
+        const recovery = await (timeline?.measure("recovery", readRecovery) ?? readRecovery());
         if (recovery.status === "deadline") {
           recordDeadline();
           break;
@@ -689,6 +696,7 @@ async function scanGatewayServices(
         ...(profile?.kind === "resolved" ? { windowsProfile: profile.profile } : {}),
       });
     }
+    finishClassification?.(expired());
     if (expired()) {
       recordDeadline();
       return inventory;
@@ -712,7 +720,8 @@ async function scanGatewayServices(
     }
     // Startup entries are independent of Task Scheduler and may appear during
     // its closing COM enumeration. Keep their directory scan after that read.
-    for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
+    const readStartup = () => scanWindowsStartupEntries(env, errors, deadline);
+    for (const service of await (timeline?.measure("startup", readStartup) ?? readStartup())) {
       push(service);
     }
     return inventory;
@@ -735,8 +744,15 @@ export async function findExtraGatewayServices(
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
   observeWindowsFailure?: ObserveWindowsInventoryFailure,
+  timeline?: WindowsGatewayInventoryTimeline,
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true, observeWindowsFailure);
+  const inventory = await scanGatewayServices(
+    env,
+    { deep: true },
+    true,
+    observeWindowsFailure,
+    timeline,
+  );
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)

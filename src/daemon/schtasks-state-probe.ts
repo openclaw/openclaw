@@ -9,6 +9,7 @@ import { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } from "../infra/windows-power
 import { monotonicDeadlineAfter, remainingMonotonicMs } from "../shared/monotonic-time.js";
 import { sleep } from "../utils.js";
 import { awaitWithinDeadline } from "../utils/absolute-deadline.js";
+import type { BulkInventoryObservation } from "./schtasks-inventory-timeline.js";
 import {
   ServiceInspectionError,
   type ServiceInspectionDiagnostic,
@@ -58,7 +59,13 @@ function queryTaskScheduler(
     checkUpdateAccess,
     deadline,
     definitionsOnly,
-  }: { checkUpdateAccess?: boolean; deadline?: number; definitionsOnly?: boolean } = {},
+    observation,
+  }: {
+    checkUpdateAccess?: boolean;
+    deadline?: number;
+    definitionsOnly?: boolean;
+    observation?: BulkInventoryObservation;
+  } = {},
 ): { status: "ok"; value: unknown } | Exclude<ScheduledTaskStateProbe, { status: "found" }> {
   const expired = {
     status: "unknown",
@@ -74,6 +81,10 @@ function queryTaskScheduler(
     WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
   );
   const encodedTaskName = Buffer.from(taskName ?? "", "utf8").toString("base64");
+  const observed = taskName === undefined ? observation : undefined;
+  const emitList = observed
+    ? "Mark-Inventory enumerated $tasks.Count; $json=ConvertTo-Json -InputObject $tasks -Depth 4 -Compress; Mark-Inventory encoded $tasks.Count; Write-Output $json; [Console]::Out.Flush(); Mark-Inventory output $tasks.Count"
+    : "ConvertTo-Json -InputObject $tasks -Depth 4 -Compress";
   const readTask = checkUpdateAccess
     ? [
         "$identity=[Security.Principal.WindowsIdentity]::GetCurrent()",
@@ -87,6 +98,13 @@ function queryTaskScheduler(
     : "Read-Task $task | ConvertTo-Json -Depth 4 -Compress";
   const script = [
     "$ErrorActionPreference='Stop'",
+    ...(observed
+      ? [
+          "$clock=[Diagnostics.Stopwatch]::StartNew()",
+          "function Mark-Inventory($phase,$rows) { [Console]::Error.WriteLine(('OCINV1 {0} {1} {2}' -f $phase,$clock.ElapsedMilliseconds,$rows)); [Console]::Error.Flush() }",
+          "Mark-Inventory entered 0",
+        ]
+      : []),
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$taskName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTaskName}'))`,
     "$lookup=$false",
@@ -96,11 +114,14 @@ function queryTaskScheduler(
     "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
     "$result }",
     "try { $service=New-Object -ComObject 'Schedule.Service'; $service.Connect() } catch { Write-Output $_.Exception.HResult; exit 2 }",
+    ...(observed ? ["Mark-Inventory connected 0"] : []),
     taskName === undefined
-      ? "function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ConvertTo-Json -InputObject $tasks -Depth 4 -Compress; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }"
+      ? `function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ${emitList}; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }`
       : `try { $lookup=$true; $task=$service.GetFolder('\\').GetTask($taskName); $lookup=$false; ${readTask}; exit 0 } catch { $exception=$_.Exception; while($null -ne $exception.InnerException){$exception=$exception.InnerException}; Write-Output $exception.HResult; if($lookup){exit 1}; exit 2 }`,
   ].join("; ");
   let probe: SpawnSyncReturns<string>;
+  let finish = observed?.timeline.start(`${observed.pass}Resolve`);
+  let spawned = false;
   try {
     const executable = getWindowsPowerShellExePath(process.env, deadline);
     const encoded = Buffer.from(script, "utf16le").toString("base64");
@@ -108,19 +129,56 @@ function queryTaskScheduler(
     if (deadline !== undefined) {
       probeTimeoutMs = Math.min(probeTimeoutMs, Math.floor(remainingMonotonicMs(deadline)));
       if (probeTimeoutMs < 1) {
+        finish?.(true);
+        observed?.timeline.limit(`${observed.pass}Resolve`);
         return expired;
       }
     }
+    finish?.();
+    finish = observed?.timeline.start(`${observed.pass}Spawn`);
+    spawned = true;
     probe = spawnSync(executable, ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
       env,
       encoding: "utf8",
       timeout: probeTimeoutMs,
       windowsHide: false,
     });
+    const outcome = hasErrnoCode(probe.error, "ETIMEDOUT")
+      ? "timeout"
+      : hasErrnoCode(probe.error, "ENOBUFS")
+        ? "outputLimit"
+        : probe.error
+          ? "spawnError"
+          : probe.signal
+            ? "signal"
+            : probe.status === 0
+              ? "ok"
+              : "nonzero";
+    observed?.timeline.recordNative(
+      observed.pass,
+      probeTimeoutMs,
+      outcome,
+      probe.stderr,
+      probe.status,
+      probe.stdout,
+    );
+    finish?.(outcome !== "ok");
+    finish = undefined;
     if (probe.error) {
       throw probe.error;
     }
   } catch (error) {
+    if (finish && observed) {
+      if (spawned) {
+        observed.timeline.recordNative(
+          observed.pass,
+          probeTimeoutMs,
+          hasErrnoCode(error, "ETIMEDOUT") ? "timeout" : "spawnError",
+          undefined,
+        );
+      }
+      finish(true);
+    }
     if (hasErrnoCode(error, "ETIMEDOUT")) {
       return {
         status: "unknown",
@@ -316,15 +374,28 @@ export async function isScheduledTaskDefinitionAbsent({
 
 export function listScheduledTasks(
   timeoutMs?: number,
-  options?: { deadline?: number; definitionsOnly?: boolean },
+  options?: {
+    deadline?: number;
+    definitionsOnly?: boolean;
+    observation?: BulkInventoryObservation;
+  },
 ): ScheduledTaskSnapshot[] {
+  const observation = options?.observation;
+  const finish = observation?.timeline.start(observation.pass);
   const result = queryTaskScheduler(undefined, timeoutMs, options);
   if (result.status === "ok" && Array.isArray(result.value)) {
     const tasks = result.value.map(readTaskSnapshot);
     if (tasks.every((task) => task?.taskPath)) {
-      return tasks.filter((task): task is ScheduledTaskSnapshot => task !== undefined);
+      const batch = tasks.filter((task): task is ScheduledTaskSnapshot => task !== undefined);
+      observation?.timeline.batch(observation.pass, batch);
+      finish?.();
+      return batch;
     }
   }
+  if (result.status === "unknown" && result.diagnostic.kind === "timeout") {
+    observation?.timeline.limit(observation.pass);
+  }
+  finish?.(true);
   if (result.status === "unknown") {
     throw new ScheduledTaskInspectionError(result);
   }

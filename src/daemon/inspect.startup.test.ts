@@ -22,6 +22,7 @@ import {
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
 import { discoverManagedGatewayBindings } from "./managed-gateway-bindings.js";
+import { WindowsGatewayInventoryTimeline } from "./schtasks-inventory-timeline.js";
 import * as taskLayout from "./schtasks-layout.js";
 import {
   readScheduledTaskCommand as readTaskCommand,
@@ -507,6 +508,7 @@ it.each([
   "optional launcher appeared",
   "second list denied",
   "second list timed out",
+  "closing returned at deadline",
 ] as const)(
   "checks complete registered launcher inventory with two bounded lists: %s",
   async (scenario) => {
@@ -553,11 +555,17 @@ it.each([
     let calls = 0;
     let now = 100;
     vi.spyOn(performance, "now").mockImplementation(() => now);
+    const timeline = ["stable", "second list timed out", "closing returned at deadline"].includes(
+      scenario,
+    )
+      ? new WindowsGatewayInventoryTimeline()
+      : undefined;
     vi.mocked(spawnSync).mockImplementation((_exe, args, options) => {
       calls++;
       const native = Buffer.from(String(args?.at(-1)), "base64").toString("utf16le");
       expect(native).toContain("$folder.GetTasks(1)");
       expect(native).not.toContain("$task.LastRunTime");
+      expect(native.includes("Mark-Inventory connected 0")).toBe(Boolean(timeline));
       expect(options?.timeout).toBe(calls === 1 ? 60_000 : 40_000);
       if (calls === 2 && late) {
         renameSync(held, late.startupPath);
@@ -570,10 +578,14 @@ it.each([
         return nativeResult("", {
           status: null,
           error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }),
+          stderr: "OCINV1 entered 0 0\r\nprivate synthetic output\r\nOCINV1 connected 7 0\r\n",
         });
       }
-      now += 20_000;
-      return nativeResult(JSON.stringify(calls === 1 ? initial : current));
+      now += calls === 2 && scenario === "closing returned at deadline" ? 40_000 : 20_000;
+      return nativeResult(JSON.stringify(calls === 1 ? initial : current), {
+        stderr:
+          "OCINV1 entered 0 0\nOCINV1 connected 7 0\nOCINV1 enumerated 900 3\nOCINV1 encoded 905 3\nOCINV1 output 907 3\n",
+      });
     });
     const reads = new Map<string, number>();
     const readFile = fs.readFile.bind(fs);
@@ -605,7 +617,7 @@ it.each([
         count === 2 && scenario === "script changed" ? contents + "\r\nrem changed" : contents,
       );
     });
-    const result = await listManagedOpenClawGatewayServices(env);
+    const result = await listManagedOpenClawGatewayServices(env, undefined, timeline);
     expect(calls).toBe(2);
     const verifiedFiles = [
       "stable",
@@ -629,9 +641,40 @@ it.each([
       expect(result.errors).toContainEqual({
         source: "schtasks",
         message: expect.stringMatching(
-          scenario === "second list timed out" ? /deadline expired/ : /could not be revalidated/,
+          scenario === "second list timed out" || scenario === "closing returned at deadline"
+            ? /deadline expired/
+            : /could not be revalidated/,
         ),
       });
+    }
+    if (timeline) {
+      const receipt = timeline.receipt(
+        result.errors.length ? "incomplete" : "complete",
+        result.services.length,
+        result.errors.length,
+      );
+      expect(receipt.batches.opening).toEqual({ tasks: 3, actions: 4, unknownActions: 0 });
+      expect(receipt.phases.readFile?.count).toBe(3);
+      expect(receipt.native.opening?.milestones.output).toEqual({ ms: 907, rows: 3 });
+      expect(JSON.stringify(receipt)).not.toContain("private synthetic output");
+      expect(receipt.native.closing?.budgetMs).toBe(40_000);
+      if (scenario === "stable") {
+        expect(receipt.phases.recheckFile?.count).toBe(3);
+        expect(receipt.phases.startup?.count).toBe(1);
+        expect(receipt.budgetStop).toBeNull();
+      } else {
+        expect(receipt.phases.startup).toBeUndefined();
+        expect(receipt.phases.recheckFile).toBeUndefined();
+        expect(receipt.budgetStop).toBe(
+          scenario === "second list timed out" ? "closingSpawn" : "afterClosing",
+        );
+        expect(receipt.native.closing?.outcome).toBe(
+          scenario === "second list timed out" ? "timeout" : "ok",
+        );
+        expect(Boolean(receipt.native.closing?.milestones.enumerated)).toBe(
+          scenario !== "second list timed out",
+        );
+      }
     }
   },
 );
