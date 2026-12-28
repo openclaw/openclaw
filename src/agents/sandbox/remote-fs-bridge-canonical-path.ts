@@ -81,6 +81,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       "export LC_ALL=C",
       'if [ -L "$1" ]; then printf link; exit 0; fi',
       'if [ ! -e "$1" ]; then',
+      '  diagnostic=$(LC_ALL=C command -p ls -Ld "$1" 2>&1 >/dev/null) || case "$diagnostic" in *"Too many levels of symbolic links"|*"Too many symbolic links encountered") printf loop; exit 0 ;; esac',
       "  parent=${1%/*}",
       '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
       '  if [ ! -d "${parent:-/}" ]; then printf notdir; exit 0; fi',
@@ -97,12 +98,17 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       "shift",
       'for entry in "$@"; do',
       '  canonical=$(readlink -n -f -- "$entry" && printf .) || canonical=""',
-      '  printf "%s\\0" "${canonical%.}"',
+      "  emitted=0",
       // Bind mounts need not share a canonical pathname. Test each projected
       // suffix against the actual guest directory (device and inode), not its name.
       '  cursor="$target"; suffix=""',
       "  while :; do",
       '    if [ "$entry$suffix" -ef "$target" ]; then',
+      // Do not serialize an unrelated root into the UTF-8 authorization record.
+      '      if [ "$emitted" = 0 ]; then',
+      '        printf "%s\\0" "${canonical%.}"',
+      "        emitted=1",
+      "      fi",
       "      marker=.",
       '      if [ "$entry" -ef "$cursor" ]; then',
       '        projected=$(readlink -n -f -- "$entry$suffix" && printf .) || exit 1',
@@ -114,6 +120,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       '    suffix="/${cursor##*/}$suffix"',
       "    cursor=${cursor%/*}; cursor=${cursor:-/}",
       "  done",
+      '  if [ "$emitted" = 0 ]; then printf "\\0"; fi',
       '  printf "\\0"',
       "done",
     ].join("\n"),
@@ -130,6 +137,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   }
   if (result.code === 0 && output === "notdir") {
     throw new Error("Not a directory");
+  }
+  if (result.code === 0 && output === "loop") {
+    throw new Error("Too many levels of symbolic links");
   }
   if (result.code === 0 && output === "missing") {
     throw new Error("No such file or directory");

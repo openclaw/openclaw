@@ -210,6 +210,7 @@ export class SandboxFsPathGuard {
     const script = [
       'if [ -L "$1" ]; then printf link',
       'elif [ ! -e "$1" ]; then',
+      '  diagnostic=$(LC_ALL=C command -p ls -Ld "$1" 2>&1 >/dev/null) || case "$diagnostic" in *"Too many levels of symbolic links"|*"Too many symbolic links encountered") printf loop; exit 0 ;; esac',
       "  parent=${1%/*}",
       '  while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=${parent%/*}; done',
       '  if [ ! -d "${parent:-/}" ]; then printf notdir; exit 0; fi',
@@ -233,6 +234,9 @@ export class SandboxFsPathGuard {
     }
     if (physical === "notdir") {
       throw new Error("Not a directory");
+    }
+    if (physical === "loop") {
+      throw new Error("Too many levels of symbolic links");
     }
     if (physical === "missing") {
       throw new Error("No such file or directory");

@@ -537,6 +537,10 @@ describe("sandbox effective filesystem mounts", () => {
         await promisify(execFile)("mkfifo", [path.join(workspace, "pipe")]);
         await expect(resolve("pipe")).resolves.toBeNull();
         await fs.writeFile(path.join(workspace, "notes"), "file");
+        await fs.symlink("cycle", path.join(workspace, "cycle"));
+        await expect(resolve("cycle/weekly")).rejects.toThrow(
+          /^Too many levels of symbolic links$/,
+        );
         await expect(resolve("notes/weekly")).rejects.toThrow(/^Not a directory$/);
         await expect(resolve("missing")).rejects.toThrow(/^No such file or directory$/);
         await expect(resolve("outside/private")).rejects.toThrow(

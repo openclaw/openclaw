@@ -267,21 +267,23 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
   });
 
-  it.each(["No such file or directory", "Permission denied", "Not a directory"])(
-    "reports %s without exposing guest paths",
-    async (reason) => {
-      const socket = await connect({
-        resolveDirectoryReadPolicyPath: async () => {
-          throw new Error(reason + ": /secret/guest");
-        },
-      });
-      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
-      await expect(fileRpc(socket, "readDirectory", "missing", { sandbox })).rejects.toMatchObject({
-        code: -32603,
-        message: reason + "; cannot list directories: /workspace/missing",
-      });
-    },
-  );
+  it.each([
+    "No such file or directory",
+    "Permission denied",
+    "Not a directory",
+    "Too many levels of symbolic links",
+  ])("reports %s without exposing guest paths", async (reason) => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw new Error(reason + ": /secret/guest");
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "missing", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message: reason + "; cannot list directories: /workspace/missing",
+    });
+  });
 
   it("does not let a deeper path allow override a Codex fs sandbox glob deny", async () => {
     const readFile = vi.fn(async () => Buffer.from("secret"));

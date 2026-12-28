@@ -261,6 +261,30 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     await expect(resolve(".")).rejects.toThrow(/escapes allowed mounts/);
   });
 
+  it.runIf(process.platform === "linux")(
+    "validates non-UTF-8 root bytes only for live matches",
+    async () => {
+      const { root, workspaceDir, remoteDir, at } = await createFixture(true);
+      const bad = Buffer.concat([Buffer.from(root + "/"), Buffer.from([255])]);
+      const agent = path.join(root, "agent-alias");
+      await fs.mkdir(bad);
+      await fs.symlink(bad, agent);
+      await fs.mkdir(at("docs"));
+      const { runtime } = createLocalRemoteRuntime({
+        remoteWorkspaceDir: remoteDir,
+        remoteAgentWorkspaceDir: agent,
+      });
+      const bridge = createWorkspaceBridge(workspaceDir, runtime, {
+        agentWorkspaceDir: path.join(root, "local-agent"),
+        workspaceAccess: "ro",
+      });
+      const resolve = () => bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" });
+      await expect(resolve()).resolves.toMatchObject({ policyPath: at("docs") });
+      await fs.symlink(at("docs"), path.join(agent, "docs"));
+      await expect(resolve()).rejects.toThrow("Invalid UTF-8 directory identity");
+    },
+  );
+
   it("rejects an invalid mount root before matching its decoded spelling", async () => {
     const { runtime, bridge } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({
@@ -287,6 +311,10 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
 
   it("rejects a final symlink with trailing slashes and redacts missing paths", async () => {
     const { bridge, at } = await createFixture(true);
+    await fs.symlink("cycle", at("cycle"));
+    await expect(
+      bridge.resolveDirectoryReadPolicyPath!({ filePath: "cycle/weekly" }),
+    ).rejects.toThrow(/^Too many levels of symbolic links$/);
     await fs.writeFile(at("notes"), "file");
     await expect(
       bridge.resolveDirectoryReadPolicyPath!({ filePath: "notes/weekly" }),

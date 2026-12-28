@@ -350,6 +350,7 @@ it.each([
   [44, "No such file or directory"],
   [45, "Permission denied"],
   [46, "Not a directory"],
+  [47, "Too many levels of symbolic links"],
 ] as const)("reports guest status %i", async (code, message) => {
   await expect(resolveGuestPolicyPath("", code)).rejects.toThrow(message);
 });

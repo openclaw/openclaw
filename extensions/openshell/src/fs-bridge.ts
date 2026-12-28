@@ -61,6 +61,7 @@ if [ -L "$1" ]; then
   printf symlink
 else
   if [ ! -e "$1" ]; then
+    diagnostic=$(LC_ALL=C command -p ls -Ld "$1" 2>&1 >/dev/null) || case "$diagnostic" in *"Too many levels of symbolic links"|*"Too many symbolic links encountered") exit 47 ;; esac
     parent=\${1%/*}
     while [ -n "$parent" ] && [ ! -e "$parent" ]; do parent=\${parent%/*}; done
     if [ ! -d "\${parent:-/}" ]; then exit 46; fi
@@ -75,6 +76,9 @@ fi`,
       signal: params.signal,
       allowFailure: true,
     });
+    if (result.code === 47) {
+      throw new Error("Too many levels of symbolic links");
+    }
     if (result.code === 46) {
       throw new Error("Not a directory");
     }
