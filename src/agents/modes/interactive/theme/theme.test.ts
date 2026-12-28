@@ -68,7 +68,7 @@ describe("loadThemeFromPath", () => {
     expect(theme.bg("selectedBg", "text")).toBe(`\x1b[48;5;${index}mtext\x1b[49m`);
   });
 
-    it.each(["#1z2y3x", "#-1-2-3", "# 1 2 3", "#12345g", "#fff"])(
+  it.each(["#1z2y3x", "#-1-2-3", "# 1 2 3", "#12345g", "#fff"])(
     "rejects malformed hex color %s in both color modes",
     (color) => {
       for (const mode of ["256color", "truecolor"] as const) {
