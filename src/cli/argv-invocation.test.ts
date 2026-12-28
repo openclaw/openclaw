@@ -1,5 +1,6 @@
 import { Command, CommanderError } from "commander";
 import { describe, expect, it } from "vitest";
+import { getAgentExecOutputMode, isLocalAgentExecCommandArgv } from "../infra/cli-root-options.js";
 import { isStandaloneAgentExec, resolveCliArgvInvocation } from "./argv-invocation.js";
 import { getCommanderCommandPath } from "./program/commander-parse-facts.js";
 import { registerAgentTurnCommand } from "./program/register.agent-turn.js";
@@ -43,6 +44,19 @@ describe("argv-invocation", () => {
     await check(["agent", "exec", "--message-file", "--", "-h"], false);
     await check(["agent", "exec", "--message-file", "--help", "--help"], false);
     await check(["agent", "exec", "--help"], false);
+    for (const tail of [
+      ["--message-file", "--", "--json"],
+      ["--message-file", "--json"],
+    ]) {
+      const argv = ["node", "openclaw", "agent", "exec", ...tail];
+      await root.parseAsync(argv);
+      expect(getAgentExecOutputMode(argv) === "json").toBe(leaf.opts().json);
+    }
+    const local = ["node", "openclaw", "agent", "exec", "review"];
+    const delegated = ["node", "openclaw", "--container", "selected", "agent", "exec", "review"];
+    expect(isLocalAgentExecCommandArgv(delegated, {})).toBe(false);
+    expect(isLocalAgentExecCommandArgv(local, { OPENCLAW_CONTAINER: "selected" })).toBe(false);
+    expect(isLocalAgentExecCommandArgv(local, { OPENCLAW_CLI_CONTAINER_BYPASS: "1" })).toBe(true);
   });
   it("resolves root help and empty command path", () => {
     expect(resolveCliArgvInvocation(["node", "openclaw", "--help"])).toEqual({

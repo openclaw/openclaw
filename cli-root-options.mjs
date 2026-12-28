@@ -192,14 +192,15 @@ export function getAgentSubcommand(argv) {
   })?.[0];
 }
 
-export function isAgentExecCommandArgv(argv) {
+export function getAgentExecOutputMode(argv) {
   const tail = getCommandArgsWithRootOptions(argv, {
     ...AGENT_PARENT_OPTIONS,
     commandPath: ["agent", "exec"],
   });
   if (!tail) {
-    return false;
+    return undefined;
   }
+  let mode = "text";
   for (let index = 0; index < tail.length; index++) {
     const token = tail[index];
     if (token === FLAG_TERMINATOR) {
@@ -208,10 +209,98 @@ export function isAgentExecCommandArgv(argv) {
     if (AGENT_EXEC_VALUE_FLAGS.has(token)) {
       index++;
     } else if (token === "-h" || token === "--help") {
-      return false;
+      return undefined;
+    } else if (token === "--json") {
+      mode = "json";
     }
   }
-  return true;
+  return mode;
+}
+
+export function isAgentExecCommandArgv(argv) {
+  return getAgentExecOutputMode(argv) !== undefined;
+}
+
+export function isLocalAgentExecCommandArgv(argv, env = process.env) {
+  if (!isAgentExecCommandArgv(argv)) {
+    return false;
+  }
+  if (env.OPENCLAW_CLI_CONTAINER_BYPASS === "1") {
+    return true;
+  }
+  // The container runtime stays in its caller's foreground group. The CLI in the
+  // selected container owns the one-shot worker and its cleanup acknowledgements.
+  const selected = parseCliContainerArgs(argv);
+  return selected.ok && !(selected.container || env.OPENCLAW_CONTAINER?.trim());
+}
+
+export function scanCliRootOptions(argv, visit) {
+  if (argv.length < 2) {
+    return { ok: true, argv };
+  }
+
+  const out = argv.slice(0, 2);
+  const args = argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === undefined) {
+      continue;
+    }
+    if (arg === FLAG_TERMINATOR) {
+      out.push(arg, ...args.slice(i + 1));
+      break;
+    }
+
+    const visited = visit({ arg, args, index: i, out });
+    if (visited.kind === "error") {
+      return { ok: false, error: visited.error };
+    }
+    if (visited.kind === "handled") {
+      if (visited.consumedNext) {
+        i += 1;
+      }
+      continue;
+    }
+
+    const consumedRootOption = consumeRootOptionToken(args, i);
+    if (consumedRootOption > 0) {
+      out.push(...args.slice(i, i + consumedRootOption));
+      i += consumedRootOption - 1;
+      continue;
+    }
+
+    out.push(arg);
+  }
+
+  return { ok: true, argv: out };
+}
+
+export function takeCliRootOptionValue(raw, next) {
+  const equals = raw.indexOf("=");
+  if (equals >= 0) {
+    return { value: raw.slice(equals + 1).trim() || null, consumedNext: false };
+  }
+  const consumedNext = isValueToken(next);
+  return { value: (consumedNext && next.trim()) || null, consumedNext };
+}
+
+export function parseCliContainerArgs(argv) {
+  let container = null;
+
+  const scanned = scanCliRootOptions(argv, ({ arg, args, index }) => {
+    if (arg === "--container" || arg.startsWith("--container=")) {
+      const next = args[index + 1];
+      const { value, consumedNext } = takeCliRootOptionValue(arg, next);
+      if (!value) {
+        return { kind: "error", error: "--container requires a value" };
+      }
+      container = value;
+      return { kind: "handled", consumedNext };
+    }
+    return { kind: "pass" };
+  });
+
+  return scanned.ok ? { ok: true, container, argv: scanned.argv } : scanned;
 }
 
 /** Preserve the leaf's raw arguments after consuming its root and parent options. */

@@ -15,6 +15,30 @@ export function getRootOptionAwareCommandPath(argv: readonly string[], depth: nu
 export function rewriteUpdateFlagArgv(argv: string[]): string[];
 export function isUpdateCommandArgv(argv: string[]): boolean;
 export function getAgentSubcommand(argv: readonly string[]): string | undefined;
+export function getAgentExecOutputMode(argv: readonly string[]): "json" | "text" | undefined;
+export function isLocalAgentExecCommandArgv(
+  argv: readonly string[],
+  env?: NodeJS.ProcessEnv,
+): boolean;
+export function parseCliContainerArgs(
+  argv: readonly string[],
+): { ok: true; container: string | null; argv: string[] } | { ok: false; error: string };
+export function takeCliRootOptionValue(
+  raw: string,
+  next: string | undefined,
+): { value: string | null; consumedNext: boolean };
+export function scanCliRootOptions(
+  argv: readonly string[],
+  visit: (params: {
+    arg: string;
+    args: string[];
+    index: number;
+    out: string[];
+  }) =>
+    | { kind: "pass" }
+    | { kind: "handled"; consumedNext?: boolean }
+    | { kind: "error"; error: string },
+): { ok: true; argv: string[] } | { ok: false; error: string };
 export function isAgentExecCommandArgv(argv: readonly string[]): boolean;
 
 type CommandPositionalsParseOptions = {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { takeCliRootOptionValue } from "./root-option-value.js";
+import { takeCliRootOptionValue } from "../infra/cli-root-options.js";
 
 describe("takeCliRootOptionValue", () => {
   it("preserves equals signs after the first separator", () => {
