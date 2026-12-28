@@ -1,10 +1,11 @@
 import { isUtf8 } from "node:buffer";
-import { constants as fsConstants, promises as fs } from "node:fs";
+import nodeFs, { constants as fsConstants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
 import { overwriteFileHandle } from "@openclaw/fs-safe/advanced";
 import type { Command } from "commander";
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import { inferKind } from "./oc-path/dispatch.js";
 import { OcPathEditError } from "./oc-path/edit-error.js";
@@ -220,8 +221,20 @@ function formatUnifiedDiff(oldBytes: string, newBytes: string, fsPath: string): 
 
 type OcPathWriteFailure = {
   readonly error: unknown;
-  readonly original: "untouched" | "kept" | "unconfirmed";
+  readonly original: "untouched" | "kept" | "unconfirmed" | "unsaved";
 };
+
+const SYNC_UNSUPPORTED_CODES = new Set(["EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"]);
+
+async function syncOcPathFile(handle: FileHandle): Promise<void> {
+  try {
+    await handle.sync();
+  } catch (error) {
+    if (!SYNC_UNSUPPORTED_CODES.has(extractErrorCode(error) ?? "")) {
+      throw error;
+    }
+  }
+}
 
 async function overwriteOcPathFile(
   fsPath: string,
@@ -234,13 +247,30 @@ async function overwriteOcPathFile(
   } catch (error) {
     return { error, original: "untouched" };
   }
+  const original = Buffer.from(originalText, "utf8");
+  const next = Buffer.from(nextText, "utf8");
+  const extendFile = () => {
+    if (next.length > original.length) {
+      nodeFs.ftruncateSync(handle.fd, next.length);
+    }
+  };
+  const holdsOriginal = async () =>
+    (await handle.readFile().catch(() => null))?.equals(original) === true;
   let failure: OcPathWriteFailure | null = null;
   try {
-    await overwriteFileHandle(handle, Buffer.from(nextText, "utf8"));
+    await overwriteFileHandle(handle, next, { beforeWrite: extendFile });
   } catch (error) {
-    const current = await handle.readFile().catch(() => null);
-    const kept = current?.equals(Buffer.from(originalText, "utf8")) === true;
-    failure = { error, original: kept ? "kept" : "unconfirmed" };
+    failure = { error, original: (await holdsOriginal()) ? "kept" : "unconfirmed" };
+  }
+  if (failure === null) {
+    try {
+      await syncOcPathFile(handle);
+    } catch (error) {
+      const restored = await overwriteFileHandle(handle, original)
+        .then(() => syncOcPathFile(handle))
+        .then(holdsOriginal, () => false);
+      failure = { error, original: restored ? "kept" : "unsaved" };
+    }
   }
   try {
     await handle.close();
@@ -260,6 +290,12 @@ function describeWriteFailure(fsPath: string, failure: OcPathWriteFailure): stri
     return (
       `${prefix}The file was left unchanged. ` +
       "Check that you can write the file and that the volume has free space, then retry."
+    );
+  }
+  if (failure.original === "unsaved") {
+    return (
+      `${prefix}The disk did not confirm the edit, so the edit may be lost or the file incomplete. ` +
+      "Check that the volume has free space, then check the file before retrying."
     );
   }
   return (

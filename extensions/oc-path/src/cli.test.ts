@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import {
+import nodeFs, {
   chmodSync,
   closeSync,
   constants as fsConstants,
@@ -1244,6 +1244,38 @@ describe("openclaw path CLI", () => {
       expect(out.error.message).not.toContain("restore it from a backup");
     });
 
+    it("CLI-S19 writes nothing when the disk has no room to lengthen the file", async () => {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      const before = "---\nname: old\n---\nbody\n";
+      writeFileSync(filePath, before, "utf-8");
+      const writes = injectWriteFaults(filePath, []);
+      const extend = vi.spyOn(nodeFs, "ftruncateSync").mockImplementation(() => {
+        throw ioError("ENOSPC", "ftruncate");
+      });
+      const rt = createTestRuntime();
+      try {
+        await pathSetCommand(
+          "oc://note.md/[frontmatter]/name",
+          "a longer new name",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+      } finally {
+        extend.mockRestore();
+        writes.restore();
+      }
+      expect(writes.sizesAtFailure).toEqual([]);
+      expect(rt.exitCode).toBe(2);
+      const out = JSON.parse(stdoutText(rt));
+      expect(out).toMatchObject({
+        ok: false,
+        error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+      });
+      expect(out.error.message).toContain("ENOSPC: no space left on device, ftruncate");
+      expect(out.error.message).toContain("The file was left unchanged");
+      expect(readFileSync(filePath, "utf-8")).toBe(before);
+    });
+
     it.each<[string, ReadonlyArray<WriteStep>, "fail" | undefined]>([
       ["the rollback also runs out of space", ["write", "partial"], undefined],
       ["the file cannot be read back", ["partial"], "fail"],
@@ -1291,32 +1323,99 @@ describe("openclaw path CLI", () => {
       },
     );
 
-    it("CLI-S15 reports a completed write as success when the volume cannot sync", async () => {
-      const { workspaceDir, filePath } = fileFixture("note.md");
-      writeFileSync(filePath, "---\nname: old\n---\nbody\n", "utf-8");
+    function injectSyncFaults(filePath: string, codes: ReadonlyArray<string>) {
+      const contentsAtSync: string[] = [];
       const open = fs.open.bind(fs);
       const openSpy = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
         const handle = await open(...args);
         if (args[0] === filePath) {
-          vi.spyOn(handle, "sync").mockRejectedValue(ioError("EIO", "fsync"));
-          vi.spyOn(handle, "datasync").mockRejectedValue(ioError("EIO", "fdatasync"));
+          const sync = handle.sync.bind(handle);
+          vi.spyOn(handle, "sync").mockImplementation(async () => {
+            contentsAtSync.push(readFileSync(filePath, "utf-8"));
+            const code = codes[contentsAtSync.length - 1];
+            if (code === undefined) {
+              return sync();
+            }
+            throw Object.assign(new Error(`${code}: sync failed, fsync`), {
+              code,
+              syscall: "fsync",
+            });
+          });
         }
         return handle;
       });
+      return { contentsAtSync, restore: () => openSpy.mockRestore() };
+    }
+
+    async function setNameWithSyncFaults(value: string, codes: ReadonlyArray<string>) {
+      const { workspaceDir, filePath } = fileFixture("note.md");
+      writeFileSync(filePath, "---\nname: old\n---\nbody\n", "utf-8");
+      const faults = injectSyncFaults(filePath, codes);
       const rt = createTestRuntime();
       try {
         await pathSetCommand(
           "oc://note.md/[frontmatter]/name",
-          "new",
+          value,
           { cwd: workspaceDir, json: true },
           rt,
         );
       } finally {
-        openSpy.mockRestore();
+        faults.restore();
       }
-      expect(rt.exitCode).toBe(0);
-      expect(JSON.parse(stdoutText(rt))).toMatchObject({ ok: true, dryRun: false });
-      expect(readFileSync(filePath, "utf-8")).toBe("---\nname: new\n---\nbody\n");
+      return {
+        exitCode: rt.exitCode,
+        out: JSON.parse(stdoutText(rt)),
+        after: readFileSync(filePath, "utf-8"),
+        contentsAtSync: faults.contentsAtSync,
+      };
+    }
+
+    it.each(["EINVAL", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EPERM"])(
+      "CLI-S15 reports a completed write as success when the volume does not support sync (%s)",
+      async (code) => {
+        const { exitCode, out, after } = await setNameWithSyncFaults("new", [code]);
+        expect(exitCode).toBe(0);
+        expect(out).toMatchObject({ ok: true, dryRun: false });
+        expect(after).toBe("---\nname: new\n---\nbody\n");
+      },
+    );
+
+    it.each([
+      ["longer", "a longer new name"],
+      ["shorter", "x"],
+    ])(
+      "CLI-S17 restores and saves the original when the disk cannot save a %s edit",
+      async (_change, value) => {
+        const { exitCode, out, after, contentsAtSync } = await setNameWithSyncFaults(value, [
+          "ENOSPC",
+        ]);
+        const before = "---\nname: old\n---\nbody\n";
+        expect(contentsAtSync).toEqual([`---\nname: ${value}\n---\nbody\n`, before]);
+        expect(exitCode).toBe(2);
+        expect(out).toMatchObject({
+          ok: false,
+          error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+        });
+        expect(out.error.message).toContain("ENOSPC");
+        expect(out.error.message).toContain("The file was left unchanged");
+        expect(after).toBe(before);
+      },
+    );
+
+    it("CLI-S18 says the edit may be lost when the disk confirms neither the edit nor the original", async () => {
+      const { exitCode, out, after } = await setNameWithSyncFaults("new", ["ENOSPC", "EIO"]);
+      expect(exitCode).toBe(2);
+      expect(out).toMatchObject({
+        ok: false,
+        error: { type: "cli_error", code: "OC_PATH_WRITE_FAILED" },
+      });
+      expect(out.error.message).toContain("ENOSPC");
+      expect(out.error.message).toContain(
+        "The disk did not confirm the edit, so the edit may be lost or the file incomplete",
+      );
+      expect(out.error.message).not.toContain("left unchanged");
+      expect(out.error.message).not.toContain("restore it from a backup");
+      expect(after).toBe("---\nname: old\n---\nbody\n");
     });
 
     it.each<[string, ReadonlyArray<WriteStep>, "EDQUOT" | "ENOSPC"]>([
