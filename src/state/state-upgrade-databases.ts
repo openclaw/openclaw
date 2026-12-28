@@ -24,7 +24,6 @@ import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { readEngineAnchorIdentity } from "../infra/database-engine/physical-store-inspection.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
 import { retainSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import {
@@ -531,13 +530,6 @@ export async function preflightStateUpgrade(
     await preflightPostgresUpgrade(
       postgres.map((target) => target.path),
       config,
-    );
-  }
-  const candidateRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  if (candidateRoot) {
-    const { assertPluginStateRetention } = await import("../plugins/doctor-migration-resources.js");
-    await withArtifactPreservingStateReads(() =>
-      assertPluginStateRetention({ candidateRoot, config, env, stateDir }),
     );
   }
   return inventory;
