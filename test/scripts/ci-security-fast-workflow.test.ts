@@ -14,6 +14,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { resolveWorkflowBash } from "../helpers/workflow-bash.js";
 import {
   evaluateWorkflowCondition,
   evaluateWorkflowExpression,
@@ -39,6 +40,7 @@ const installerPath = ".github/actions/install-security-scanners.sh";
 const installerSource = readFileSync(installerPath, "utf8");
 const checksumCommand =
   process.platform === "darwin" ? "/usr/bin/shasum -a 256" : "/usr/bin/sha256sum";
+const workflowBash = process.platform === "darwin" ? resolveWorkflowBash() : "bash";
 const localGitEnvironment = {
   GIT_ALLOW_PROTOCOL: "file",
   GIT_CONFIG_COUNT: "0",
@@ -66,7 +68,7 @@ function runStep(step: WorkflowStep, cwd: string, env: NodeJS.ProcessEnv) {
   if (!step.run) {
     throw new Error(`workflow step has no shell body: ${step.name ?? "unknown"}`);
   }
-  return spawnSync("bash", ["-euo", "pipefail", "-c", step.run], {
+  return spawnSync(workflowBash, ["-euo", "pipefail", "-c", step.run], {
     cwd,
     encoding: "utf8",
     env: { ...process.env, ...step.env, ...env },
