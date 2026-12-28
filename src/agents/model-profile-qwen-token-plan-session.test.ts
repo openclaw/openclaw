@@ -413,6 +413,31 @@ it.each(["qwen", "qwen-chat-template"] as const)(
   },
 );
 
+it.each([
+  ["high", "chat_template_kwargs", false],
+  ["off", "chatTemplateKwargs", true],
+] as const)(
+  "keeps the configured Qwen switch at %s when a copy adds a template argument via %s",
+  async (level, source, enabled) => {
+    const { completion, stream } = captureConfiguredTemplate(level, {
+      extra_body: clearEffort,
+      [source]: { enable_thinking: enabled },
+    });
+    const direct = await completion.send(stream);
+    assert(direct && typeof direct === "object");
+    const configured = { enable_thinking: enabled, preserve_thinking: true };
+    expect(direct).toMatchObject({ ...clearEffort, chat_template_kwargs: configured });
+    const edited = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+      const template = input.chat_template_kwargs;
+      assert(template && typeof template === "object");
+      return { ...input, chat_template_kwargs: { ...template, language: "fr" } };
+    });
+    expect(edited).toEqual({ ...direct, chat_template_kwargs: { ...configured, language: "fr" } });
+    expect(await completion.send(stream)).toEqual(direct);
+  },
+);
+
 it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
   "isolates annotated Qwen template settings across requests via %s",
   async (source) => {

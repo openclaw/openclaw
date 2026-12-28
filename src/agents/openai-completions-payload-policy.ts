@@ -72,6 +72,13 @@ const REASONING_FIELDS = [
   "chat_template_kwargs",
 ];
 
+// Template annotations and reasoning display options do not select a new effort.
+// Only the generation controls can turn a copied clear into a reasoning edit.
+const NESTED_GENERATION_KEYS = {
+  reasoning: REASONING_GENERATION_KEYS,
+  chat_template_kwargs: ["enable_thinking", "reasoning_effort"],
+} as const;
+
 function reasoningInput(payload: Record<string, unknown>) {
   const seen = new Set<object>();
   function readable(value: unknown, fields?: readonly string[]): boolean {
@@ -105,9 +112,13 @@ function reasoningInput(payload: Record<string, unknown>) {
       if (!("value" in entry)) {
         return false;
       }
-      const generationOnly =
-        value === payload && key === "reasoning" && !Array.isArray(entry.value);
-      return readable(entry.value, generationOnly ? REASONING_GENERATION_KEYS : undefined);
+      const nested =
+        value === payload &&
+        (key === "reasoning" || key === "chat_template_kwargs") &&
+        !Array.isArray(entry.value)
+          ? NESTED_GENERATION_KEYS[key]
+          : undefined;
+      return readable(entry.value, nested);
     });
   }
   try {
@@ -119,12 +130,16 @@ function reasoningInput(payload: Record<string, unknown>) {
       return undefined;
     }
     const controls = Object.fromEntries(REASONING_FIELDS.map((key) => [key, payload[key]]));
-    const reasoning = asOptionalRecord(controls.reasoning);
-    if (reasoning) {
-      const keys = REASONING_GENERATION_KEYS.filter((key) => reasoning[key] !== undefined);
-      controls.reasoning = keys.length
-        ? Object.fromEntries(keys.map((key) => [key, reasoning[key]]))
-        : undefined;
+    for (const [field, keys] of Object.entries(NESTED_GENERATION_KEYS)) {
+      const record = asOptionalRecord(controls[field]);
+      if (record) {
+        const selected = keys.filter(
+          (key) => Object.hasOwn(record, key) && record[key] !== undefined,
+        );
+        controls[field] = selected.length
+          ? Object.fromEntries(selected.map((key) => [key, record[key]]))
+          : undefined;
+      }
     }
     return JSON.stringify(controls);
   } catch {
