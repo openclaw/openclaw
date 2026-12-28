@@ -4,8 +4,12 @@ import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { createMinimalRunAgentTurnParams } from "../../../auto-reply/reply/agent-runner-execution.test-support.js";
 import { prepareReplySubagentContinuation } from "../../../auto-reply/reply/agent-runner-subagent.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../../../config/config.js";
-import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntry,
+} from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import { projectPublicSessionEntry } from "../../../config/sessions/session-entry-projection.js";
+import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../../gateway/session-utils-store-worker.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
@@ -186,7 +190,6 @@ it("protects replayable tasks, then refuses a wake after the original budget act
     await reserveTaskLaunch({ ...scope, entry, turnId: "first", requestId: "different", limit: 1 }),
   ).toHaveProperty("error");
   expect(await start("independent")).toHaveProperty("origin");
-  const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
   const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
   expect(loadSessionEntry(scope)?.subagentTaskLaunches?.some((row) => row.taskId === "first")).toBe(
     true,
@@ -235,7 +238,11 @@ it("keeps the same root through successive host-bound resumptions", async () => 
   });
 });
 
-async function prepareTurn(runId: string, resumesRunId?: string) {
+async function prepareTurn(
+  runId: string,
+  resumesRunId?: string,
+  whileAdmitted?: () => Promise<void>,
+) {
   const cfg = { agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } } };
   const entry = await read(parent);
   const turn = createMinimalRunAgentTurnParams();
@@ -254,12 +261,59 @@ async function prepareTurn(runId: string, resumesRunId?: string) {
   const claim = claimAgentRunContext(runId, { ...parent, resumesRunId }, { trackOwner: true });
   try {
     await prepareReplySubagentContinuation(turn, runId, cfg, admission);
+    await whileAdmitted?.();
   } finally {
     admission.close();
     releaseAgentRunContext(runId, claim);
   }
   await closeOpenClawAgentDatabasesAsync();
 }
+
+it("prepares an internal resume at full link capacity without granting it a new task", async () => {
+  const scope = { agentId: parent.agentId, sessionKey: parent.sessionKey };
+  const origin = { ...parent, taskId: "original" };
+  const links = Array.from({ length: DEDUPE_MAX }, (_, index) => ({
+    runId: "retained-" + index,
+    origin,
+    updatedAt: Date.now(),
+  }));
+  await replaceSessionEntry(scope, {
+    sessionId: parent.sessionId,
+    updatedAt: 1,
+    subagentLaunchTurns: links,
+  });
+  const reserve = async (turnId: string, requestId = "attempt") =>
+    reserveTaskLaunch({ ...parent, entry: await read(parent), turnId, requestId, limit: 1 });
+  const first = await reserve(origin.taskId);
+  assert("origin" in first);
+  first.dispatch();
+  const untracked = { error: expect.stringContaining("cannot safely track this continuation") };
+  await prepareTurn("resumed", origin.taskId, async () => {
+    expect(await reserve("resumed")).toEqual(untracked);
+  });
+  await applySessionEntryOperation(scope, { kind: "public-fields", patch: { label: "renamed" } });
+  const updated = await read(parent);
+  expect(updated.label).toBe("renamed");
+  expect(projectPublicSessionEntry(updated)).not.toHaveProperty("subagentLaunchHistoryPruned");
+  expect(await reserve("resumed")).toEqual(untracked);
+  expect(await prepareLaunchTurn({ ...parent, runId: "resumed" })).toBeUndefined();
+  await prepareTurn("chained", "resumed");
+  expect(await reserve("chained")).toEqual(untracked);
+  expect(await reserve(origin.taskId)).toEqual({
+    error: expect.stringContaining("already reserved"),
+  });
+  expect(await reserve(origin.taskId, "another")).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+  });
+  expect((await read(parent)).subagentLaunchTurns).toEqual(links);
+  await prepareTurn("user-after-full");
+  expect(await reserve("user-after-full")).toMatchObject({ origin: { taskId: "user-after-full" } });
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
+  await bindLaunchTurn(first.origin, { ...parent, runId: "after-window" });
+  expect((await read(parent)).subagentLaunchTurns).toHaveLength(32);
+  expect(await reserve("resumed", "again")).toEqual(untracked);
+});
 
 it("retains a spent budget through a resume that starts no children", async () => {
   const entry = { sessionId: parent.sessionId, updatedAt: 1 };

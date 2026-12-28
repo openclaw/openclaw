@@ -15,7 +15,9 @@ function generationValidPrivateFieldsForSameSession(
     return undefined;
   }
   const state: Partial<SessionEntryWithForkRequesterInput> = {
-    ...(existingEntry.subagentLaunchHistoryPruned ? { subagentLaunchHistoryPruned: true } : {}),
+    ...(existingEntry.subagentLaunchHistoryPruned
+      ? { subagentLaunchHistoryPruned: existingEntry.subagentLaunchHistoryPruned }
+      : {}),
     ...(existingEntry.subagentTaskLaunches
       ? { subagentTaskLaunches: existingEntry.subagentTaskLaunches }
       : {}),

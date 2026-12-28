@@ -36,6 +36,7 @@ export async function prepareReplySubagentContinuation(
         sessionId: run.sessionId,
         storePath: turn.storePath,
         runId,
+        userTurn,
       },
       resumesRunId,
     );

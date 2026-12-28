@@ -416,8 +416,8 @@ async function sendSubagentAnnounceDirectlyBound(
         requesterRun &&
         cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
       ) {
-        const { bindLaunchTurn } = await import("../spawn/subagent-launch-budget.js");
-        await bindLaunchTurn(params.launchOrigin, {
+        const { bindContinuationTurn } = await import("../spawn/subagent-launch-budget.js");
+        await bindContinuationTurn(params.launchOrigin, {
           ...requesterRun,
           agentId: requesterAgentId,
           storePath: requester.physicalStorePath ?? requester.storePath,
