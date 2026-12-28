@@ -146,6 +146,23 @@ legacyChannelStateMigrationEntries.entries = [
 
 const createTempDir = () => tempDirs.make("openclaw-state-migrations-test-");
 
+function createMemoryCoreDoctorEntry(
+  id: string,
+  label: string,
+  detectLegacyState: PluginDoctorStateMigration["detectLegacyState"],
+  change: string,
+) {
+  return {
+    pluginId: "memory-core",
+    migration: {
+      id,
+      label,
+      detectLegacyState,
+      migrateLegacyState: vi.fn(() => ({ changes: [change], warnings: [] })),
+    },
+  };
+}
+
 async function createDefaultMigrationFixture() {
   return {
     ...native.createMigrationContext(await createTempDir()),
@@ -337,29 +354,19 @@ function seedSchemaOnlyLegacyAgentDatabase(
 async function createLegacyStateFixture(params?: { includePreKey?: boolean }) {
   const { root, stateDir, env, cfg } = await createDefaultMigrationFixture();
 
-  await fs.mkdir(path.join(stateDir, "sessions"), { recursive: true });
-  await fs.mkdir(path.join(stateDir, "agents", "worker-1", "sessions"), { recursive: true });
+  const legacyStorePath = path.join(stateDir, "sessions", "sessions.json");
+  const targetStorePath = path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json");
+  await fs.mkdir(path.dirname(legacyStorePath), { recursive: true });
+  await fs.mkdir(path.dirname(targetStorePath), { recursive: true });
   await fs.mkdir(path.join(stateDir, "agent"), { recursive: true });
   await fs.mkdir(path.join(stateDir, "credentials"), { recursive: true });
 
   await fs.writeFile(
-    path.join(stateDir, "sessions", "sessions.json"),
+    legacyStorePath,
     `${JSON.stringify({ legacyDirect: { sessionId: "legacy-direct", updatedAt: 10 } }, null, 2)}\n`,
     "utf8",
   );
   await fs.writeFile(path.join(stateDir, "sessions", "trace.jsonl"), "{}\n", "utf8");
-  await fs.writeFile(
-    path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json"),
-    `${JSON.stringify(
-      {
-        "group:mobile-room": { sessionId: "group-session", updatedAt: 5 },
-        "group:legacy-room": { sessionId: "generic-group-session", updatedAt: 4 },
-      },
-      null,
-      2,
-    )}\n`,
-    "utf8",
-  );
   await fs.writeFile(path.join(stateDir, "agent", "settings.json"), '{"ok":true}\n', "utf8");
   await fs.writeFile(path.join(stateDir, "credentials", "creds.json"), '{"auth":true}\n', "utf8");
   if (params?.includePreKey) {
@@ -376,12 +383,7 @@ async function createLegacyStateFixture(params?: { includePreKey?: boolean }) {
     "utf8",
   );
 
-  return {
-    root,
-    stateDir,
-    env,
-    cfg,
-  };
+  return { root, stateDir, env, cfg, legacyStorePath, targetStorePath };
 }
 
 function createWorktreeInserter(db: EngineConnection, root: string, stateDir: string) {
@@ -1459,29 +1461,19 @@ describe("state migrations", () => {
   });
 
   it("runs legacy state migrations and canonicalizes the per-agent session store", async () => {
-    const { root, stateDir, env, cfg } = await createLegacyStateFixture({ includePreKey: true });
-    cfg.session = { ...cfg.session, mainKey: "Desk" };
-    const targetStorePath = path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json");
-    const targetStore = JSON.parse(await fs.readFile(targetStorePath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    targetStore["agent:main:desk"] = { sessionId: "explicit-foreign", updatedAt: 30 };
-    targetStore["voice:15550001111"] = acpEntry("shared-voice", 20, "worker-1", "shared-runtime");
-    targetStore["agent:worker-1:acp:task"] = acpEntry(
-      "canonical-acp",
-      15,
-      "worker-1",
-      "canonical-runtime",
-    );
-    targetStore["Agent:main:desk"] = { sessionId: "mixed-case-foreign", updatedAt: 40 };
-    targetStore["legacy-prototype"] = {
-      sessionId: "prototype-row",
-      updatedAt: 10,
-      sessionFile: "trace.jsonl",
+    const { root, stateDir, env, cfg, targetStorePath, legacyStorePath } =
+      await createLegacyStateFixture({ includePreKey: true });
+    const targetStore = {
+      "group:mobile-room": { sessionId: "group-session", updatedAt: 5 },
+      "group:legacy-room": { sessionId: "generic-group-session", updatedAt: 4 },
+      "agent:main:desk": { sessionId: "explicit-foreign", updatedAt: 30 },
+      "voice:15550001111": acpEntry("shared-voice", 20, "worker-1", "shared-runtime"),
+      "agent:worker-1:acp:task": acpEntry("canonical-acp", 15, "worker-1", "canonical-runtime"),
+      "Agent:main:desk": { sessionId: "mixed-case-foreign", updatedAt: 40 },
+      "legacy-prototype": { sessionId: "prototype-row", updatedAt: 10, sessionFile: "trace.jsonl" },
     };
     await fs.writeFile(targetStorePath, `${JSON.stringify(targetStore, null, 2)}\n`, "utf8");
-    cfg.session = { ...cfg.session, store: targetStorePath };
+    cfg.session = { ...cfg.session, mainKey: "Desk", store: targetStorePath };
 
     const detected = await detectLegacyStateMigrations({
       cfg,
@@ -1537,9 +1529,7 @@ describe("state migrations", () => {
     await expect(fs.readFile(path.join(stateDir, "sessions", "trace.jsonl"), "utf8")).resolves.toBe(
       "{}\n",
     );
-    await expect(
-      fs.readFile(path.join(stateDir, "sessions", "sessions.json"), "utf8"),
-    ).resolves.toContain("legacy-direct");
+    await expect(fs.readFile(legacyStorePath, "utf8")).resolves.toContain("legacy-direct");
 
     await expect(
       fs.readFile(path.join(stateDir, "agents", "worker-1", "agent", "settings.json"), "utf8"),
@@ -2213,21 +2203,14 @@ describe("state migrations", () => {
         db.close();
       }
       const detectLegacyState = vi.fn(() => ({ preview: ["plugin state"] }));
-      const migrateLegacyState = vi.fn(() => ({
-        changes: ["plugin state migrated"],
-        warnings: [],
-      }));
-      pluginDoctorStateMigrationEntries.entries = [
-        {
-          pluginId: "memory-core",
-          migration: {
-            id: "memory-core-schema-failure-test",
-            label: "Memory Core schema failure test migration",
-            detectLegacyState,
-            migrateLegacyState,
-          },
-        },
-      ];
+      const entry = createMemoryCoreDoctorEntry(
+        "memory-core-schema-failure-test",
+        "Memory Core schema failure test migration",
+        detectLegacyState,
+        "plugin state migrated",
+      );
+      const { migrateLegacyState } = entry.migration;
+      pluginDoctorStateMigrationEntries.entries = [entry];
 
       const migrate =
         scope === "plugin-only"
@@ -2249,10 +2232,13 @@ describe("state migrations", () => {
 
   it("continues plugin doctor migrations when one detector throws", async () => {
     const { root, env, cfg } = await createDefaultMigrationFixture();
-    const migrateLegacyState = vi.fn(() => ({
-      changes: ["healthy plugin state migrated"],
-      warnings: [],
-    }));
+    const entry = createMemoryCoreDoctorEntry(
+      "memory-core-healthy-config-test",
+      "Memory Core healthy config test migration",
+      () => ({ preview: ["healthy plugin state"] }),
+      "healthy plugin state migrated",
+    );
+    const { migrateLegacyState } = entry.migration;
     pluginDoctorStateMigrationEntries.entries = [
       {
         pluginId: "msteams",
@@ -2265,15 +2251,7 @@ describe("state migrations", () => {
           migrateLegacyState: vi.fn(() => ({ changes: [], warnings: [] })),
         },
       },
-      {
-        pluginId: "memory-core",
-        migration: {
-          id: "memory-core-healthy-config-test",
-          label: "Memory Core healthy config test migration",
-          detectLegacyState: () => ({ preview: ["healthy plugin state"] }),
-          migrateLegacyState,
-        },
-      },
+      entry,
     ];
 
     const result = await native.autoMigrateLegacyPluginDoctorState({
@@ -2293,21 +2271,14 @@ describe("state migrations", () => {
     const { root, env, cfg } = await createDefaultMigrationFixture();
     native.openOpenClawStateDatabase({ env });
     native.closeOpenClawStateDatabaseForTest();
-    const migrateLegacyState = vi.fn(() => ({
-      changes: ["plugin state migrated"],
-      warnings: [],
-    }));
-    pluginDoctorStateMigrationEntries.entries = [
-      {
-        pluginId: "memory-core",
-        migration: {
-          id: "memory-core-lock-test",
-          label: "Memory Core lock test migration",
-          detectLegacyState: () => ({ preview: ["plugin state"] }),
-          migrateLegacyState,
-        },
-      },
-    ];
+    const entry = createMemoryCoreDoctorEntry(
+      "memory-core-lock-test",
+      "Memory Core lock test migration",
+      () => ({ preview: ["plugin state"] }),
+      "plugin state migrated",
+    );
+    const { migrateLegacyState } = entry.migration;
+    pluginDoctorStateMigrationEntries.entries = [entry];
     const result = await native.withGatewayLockHeld(env, 18_791, () =>
       native.autoMigrateLegacyPluginDoctorState({ config: cfg, env, homedir: () => root }),
     );
@@ -2319,34 +2290,25 @@ describe("state migrations", () => {
 
   it("skips stale plugin doctor plans when refresh detection fails", async () => {
     const { root, env, cfg } = await createDefaultMigrationFixture();
-    const migrateLegacyState = vi.fn(() => ({
-      changes: ["stale plugin state migrated"],
-      warnings: [],
-    }));
-    pluginDoctorStateMigrationEntries.entries = [
-      {
-        pluginId: "memory-core",
-        migration: {
-          id: "memory-core-stale-plan-test",
-          label: "Memory Core stale plan test migration",
-          detectLegacyState: () => ({ preview: ["stale plugin state"] }),
-          migrateLegacyState,
-        },
-      },
-    ];
+    const entry = createMemoryCoreDoctorEntry(
+      "memory-core-stale-plan-test",
+      "Memory Core stale plan test migration",
+      () => ({ preview: ["stale plugin state"] }),
+      "stale plugin state migrated",
+    );
+    const { migrateLegacyState } = entry.migration;
+    pluginDoctorStateMigrationEntries.entries = [entry];
     const detected = await detectLegacyStateMigrations({ cfg, env, homedir: () => root });
     expect(detected.pluginPlans?.hasLegacy).toBe(true);
 
     pluginDoctorStateMigrationEntries.entries = [
       {
-        pluginId: "memory-core",
+        ...entry,
         migration: {
-          id: "memory-core-stale-plan-test",
-          label: "Memory Core stale plan test migration",
+          ...entry.migration,
           detectLegacyState: () => {
             throw new TypeError("config.agents.list is not iterable");
           },
-          migrateLegacyState,
         },
       },
     ];
@@ -2587,10 +2549,8 @@ describe("state migrations", () => {
   });
 
   it("preserves a readable target store when normalization rejects an existing key", async () => {
-    const { root, stateDir, env, cfg } = await createLegacyStateFixture();
-
-    const targetStorePath = path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json");
-    const legacyStorePath = path.join(stateDir, "sessions", "sessions.json");
+    const { root, stateDir, env, cfg, targetStorePath, legacyStorePath } =
+      await createLegacyStateFixture();
     const targetBytes = `${JSON.stringify(
       {
         desk: { sessionId: "valid-session", updatedAt: 50 },
@@ -2627,15 +2587,7 @@ describe("state migrations", () => {
   it.runIf(process.platform !== "win32")(
     "preserves a key-shaped pending row during per-agent session key repair",
     async () => {
-      const { root, stateDir, env, cfg } = await createLegacyStateFixture();
-
-      const targetStorePath = path.join(
-        stateDir,
-        "agents",
-        "worker-1",
-        "sessions",
-        "sessions.json",
-      );
+      const { root, stateDir, env, cfg, targetStorePath } = await createLegacyStateFixture();
       const pendingKey = "agent:worker-1:desk";
       const transcriptKey = "agent:worker-1:desk:transcript";
       const ordinaryKey = "ordinary";
