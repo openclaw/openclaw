@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { parseSystemdTimeSpanMs } from "../daemon/systemd-time-span.js";
+import { hasSystemdUnitDependents } from "../daemon/systemd-unit-dependents.js";
 import { parseSystemdCgroupUnit } from "./systemd-stop-timeout.js";
 
 const SYSTEMCTL_TIMEOUT_MS = 500;
@@ -28,6 +29,12 @@ const UNIT_PROPERTIES = [
   "RequiredBy",
   "RequisiteOf",
   "PropagatesStopTo",
+  "DropInPaths",
+  "Requires",
+  "Wants",
+  "Requisite",
+  "BindsTo",
+  "Upholds",
   "StartLimitBurst",
   "StartLimitIntervalUSec",
   "JobTimeoutUSec",
@@ -51,6 +58,18 @@ function canStartWithoutRateLimit(unit: Record<string, string>): boolean {
   );
 }
 
+function hasOnlyGeneratedDependencies(unit: Record<string, string>): boolean {
+  const listed = (value: string | undefined) => value?.split(/\s+/u).filter(Boolean) ?? [];
+  return (
+    unit.dropinpaths === "" &&
+    !unit.requisite &&
+    !unit.bindsto &&
+    !unit.upholds &&
+    listed(unit.requires).every((name) => /^basic\.target$|\.(?:slice|mount)$/u.test(name)) &&
+    listed(unit.wants).every((name) => name === "network-online.target")
+  );
+}
+
 function restartOwnSystemdUserUnit(): void {
   const { cgroupUnit, scope } = parseSystemdCgroupUnit(readFileSync("/proc/self/cgroup", "utf8"));
   if (!cgroupUnit || scope !== "user") {
@@ -68,7 +87,6 @@ function restartOwnSystemdUserUnit(): void {
     unit.restartpreventexitstatus?.split(/\s+/u).includes("0") ||
     (unit.restartsteps ?? "0") !== "0" ||
     (unit.restartmode ?? "normal") !== "normal" ||
-    // control-group would signal a child that is still cleaning up a second time.
     unit.killmode !== "mixed" ||
     unit.killsignal !== SIGTERM_NUMBER ||
     unit.restartkillsignal !== SIGTERM_NUMBER ||
@@ -77,9 +95,8 @@ function restartOwnSystemdUserUnit(): void {
     (unit.exittype ?? "main") !== "main" ||
     Boolean(unit.execstop) ||
     Boolean(unit.execstoppost) ||
-    // An explicit restart also restarts dependent units, the automatic one does not.
-    Boolean(unit.boundby || unit.consistsof || unit.requiredby || unit.requisiteof) ||
-    Boolean(unit.propagatesstopto) ||
+    hasSystemdUnitDependents(unit) ||
+    !hasOnlyGeneratedDependencies(unit) ||
     // A queued restart job can expire while cgroup cleanup is still stopping the unit.
     unit.jobtimeoutusec !== "infinity" ||
     unit.jobrunningtimeoutusec !== "infinity" ||

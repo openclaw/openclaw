@@ -92,6 +92,7 @@ import {
 } from "./systemd-service-files.js";
 import { SYSTEMD_FILESYSTEM_MAPPINGS } from "./systemd-state-identity.js";
 import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
+import { hasSystemdUnitDependents } from "./systemd-unit-dependents.js";
 import {
   DEFAULT_SYSTEMD_SYSTEM_UNIT_DIRS,
   resolveSystemdUnitLoadDirectories,
@@ -561,11 +562,7 @@ export async function resolveLegacySystemdUninstallTarget(
   }
   if (
     !unitPath?.endsWith(path.join(path.sep, "systemd", "user", unitName)) ||
-    unit.consistsof !== "" ||
-    unit.requiredby !== "" ||
-    unit.requisiteof !== "" ||
-    unit.boundby !== "" ||
-    unit.propagatesstopto ||
+    hasSystemdUnitDependents(unit) ||
     unit.onsuccess ||
     (unit.environmentfiles && (defaultGateway || unit.activestate !== "inactive")) ||
     unit.onfailure ||
