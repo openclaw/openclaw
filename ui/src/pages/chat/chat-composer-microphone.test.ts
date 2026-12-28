@@ -434,22 +434,24 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
   expect(request).toHaveBeenCalledTimes(2);
 });
 
-it.each([false, true])("refreshes mixed metadata on demand (pending: %s)", async (pending) => {
+it.each(["settled", "pending", "unavailable"])("refreshes mixed metadata: %s", async (reply) => {
   const { props, request, emit, focus } = scopedVoice();
   const first = createDeferred<Awaited<ReturnType<typeof request>>>();
+  const pending = reply !== "settled";
+  const ready = reply !== "unavailable";
   if (pending) {
     request.mockReturnValueOnce(first.promise);
   }
   const v = await mountPicker(props);
   const state = () => [v.all(".chat-send-btn--talk-idle").length, request.mock.calls.length];
   await expectEventually(state, [Number(!pending), 2]);
-  const publication = { agentId: "main", authChanged: true, modelCatalogChanged: true };
-  emit("chat.metadata.changed", publication);
-  first.resolve(await catalogClient(true, true).request("talk.catalog"));
-  await expectEventually(state, [1, 2]);
-  request.mockImplementation(catalogClient(false, false).request);
-  await (pending ? v.open() : focus());
-  await expectEventually(state, [0, 4]);
+  emit("chat.metadata.changed", { agentId: "main", authChanged: true, modelCatalogChanged: true });
+  first.resolve(await catalogClient(ready, true).request("talk.catalog"));
+  await first.promise;
+  await expectEventually(state, [Number(ready), 2]);
+  request.mockImplementation(catalogClient(!ready, !ready).request);
+  await (pending && ready ? v.open() : focus());
+  await expectEventually(state, [Number(!ready), 4]);
 });
 
 it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async (mixed) => {
