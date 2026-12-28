@@ -32,8 +32,8 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
-import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
-import { deferResumedChatQueueItem } from "./chat-outbox-resume.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { deferResumedChatQueueItem, isStaleExplicitSteer } from "./chat-outbox-resume.ts";
 import {
   consumeChatOutboxRetry,
   type RetryGuard,
@@ -54,7 +54,7 @@ import {
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
-import { chatOutboxHead, chatOutboxRequiresIdle, parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -404,20 +404,7 @@ async function drainStoredChatOutbox(
     const readLaneItem = (pane: ChatHost) =>
       readChatOutboxLane(pane, scope)?.queue.find((entry) => entry.id === item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
-    if (
-      pendingOptions?.explicitSteer &&
-      (!located?.durable ||
-        chatOutboxPaneBinding(host) === null ||
-        located.durable.queueMode !== "steer" ||
-        !sameQueuedDeliveryVersion(located.durable, pendingOptions.explicitSteer) ||
-        parkedChatQueueRows(host, scope)?.has(item.id) ||
-        !visibleDeliverySessionMatches(
-          host,
-          scope,
-          routingSessionKey,
-          pendingOptions.routingSessionKey,
-        ))
-    ) {
+    if (isStaleExplicitSteer(host, scope, item, located?.durable, pendingOptions)) {
       lane.freshAdmissions.delete(item.id);
       lane.pendingOptions.delete(item.id);
       blockRoute();

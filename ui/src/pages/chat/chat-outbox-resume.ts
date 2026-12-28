@@ -3,10 +3,36 @@ import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { surfaceChatDeliveryFailure } from "./chat-send-support.ts";
+
+export function isStaleExplicitSteer(
+  host: ChatHost,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+  durable: ChatQueueItem | undefined,
+  options?: QueuedChatSendOptions,
+): boolean {
+  return Boolean(
+    options?.explicitSteer &&
+    (!durable ||
+      chatOutboxPaneBinding(host) === null ||
+      durable.queueMode !== "steer" ||
+      !sameQueuedDeliveryVersion(durable, options.explicitSteer) ||
+      parkedChatQueueRows(host, scope)?.has(item.id) ||
+      !visibleDeliverySessionMatches(
+        host,
+        scope,
+        item.routingSessionKey,
+        options.routingSessionKey,
+      )),
+  );
+}
 
 export function deferResumedChatQueueItem(
   host: ChatHost,
