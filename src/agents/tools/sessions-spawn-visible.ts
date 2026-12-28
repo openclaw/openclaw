@@ -47,6 +47,7 @@ import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-bill
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
 import {
   callNativeSubagentGateway,
+  trackLaunchAttempt,
   captureSubagentSpawnGatewayContext,
   resolveSubagentAgentGatewayTimeoutMs,
 } from "../subagents/spawn/subagent-spawn-gateway.js";
@@ -599,9 +600,12 @@ export async function maybeSpawnVisibleSession(
           task: taskMessage,
           runTimeoutSeconds,
           callGateway: cloudGatewayCall,
+          wasDispatched: taskLaunch?.wasDispatched,
           launchAgent: async (request, assertDispatchCurrent) => {
             if (taskLaunch) {
-              await taskLaunch.bindTurn({
+              const { bindLaunchTurn } =
+                await import("../subagents/spawn/subagent-launch-budget.js");
+              await bindLaunchTurn(taskLaunch.origin, {
                 agentId: targetAgentId,
                 sessionKey: childSessionKey,
                 sessionId,
@@ -610,11 +614,13 @@ export async function maybeSpawnVisibleSession(
             }
             if (params.options?.callGateway) {
               assertDispatchCurrent();
-              return await runWithAgentToolSourceExecutionScope(assertActive, () =>
+              const send = () =>
                 cloudGatewayCall("agent", request, {
                   sessionMutationCommitGuard: assertDispatchCurrent,
                   timeoutMs: null,
-                }),
+                });
+              return await runWithAgentToolSourceExecutionScope(assertActive, () =>
+                taskLaunch ? trackLaunchAttempt(taskLaunch.dispatch, send) : send(),
               );
             }
             return (
@@ -626,7 +632,11 @@ export async function maybeSpawnVisibleSession(
                     assertDispatchCurrent,
                     timeoutMs: resolveSubagentAgentGatewayTimeoutMs(runTimeoutSeconds),
                   },
-                  { gatewayContextResolver: resolveGatewayContext, requester },
+                  {
+                    gatewayContextResolver: resolveGatewayContext,
+                    requester,
+                    onDispatch: taskLaunch?.dispatch,
+                  },
                 ),
               )
             ).response;

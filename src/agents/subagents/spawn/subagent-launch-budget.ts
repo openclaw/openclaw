@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../../config/sessions/types.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
@@ -41,7 +42,15 @@ type LaunchTurn = {
   storePath?: string;
 };
 
-function inheritedOrigin(
+function launchScope(scope: Pick<LaunchTurn, "agentId" | "sessionKey" | "storePath">) {
+  return {
+    agentId: scope.agentId,
+    sessionKey: scope.sessionKey,
+    storePath: resolveSessionStorePathForScope(scope),
+  };
+}
+
+export function inheritedOrigin(
   entry: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">,
   agentId: string,
   sessionKey: string,
@@ -116,7 +125,7 @@ export async function prepareLaunchTurn(
     return;
   }
   await patchSessionEntryCore(
-    turn,
+    launchScope(turn),
     (entry) => {
       const tasks = entry.subagentTaskLaunches ?? [];
       if (
@@ -148,7 +157,7 @@ export async function bindLaunchTurn(
 ) {
   let bound = false;
   await patchSessionEntryCore(
-    turn,
+    launchScope(turn),
     (entry) => {
       if (entry.sessionId !== turn.sessionId) {
         return null;
@@ -194,6 +203,7 @@ export async function bindLaunchTurn(
 }
 
 export type TaskLaunch = {
+  wasDispatched: () => boolean;
   origin: SubagentLaunchOrigin;
   bindTurn: (turn: LaunchTurn) => Promise<void>;
   dispatch: () => () => void;
@@ -233,7 +243,7 @@ export async function reserveTaskLaunch(params: {
   if (resumes && !binding) {
     await bindLaunchTurn(origin, { agentId, sessionKey, sessionId, runId: turnId });
   }
-  const scope = { agentId: origin.agentId, sessionKey: origin.sessionKey };
+  const scope = launchScope(origin);
   const request = digest([agentId, sessionKey, sessionId, turnId, params.requestId]);
   let denial: string | undefined = missingTask;
   const written = await patchSessionEntryCore(
@@ -271,6 +281,7 @@ export async function reserveTaskLaunch(params: {
   let released = false;
   return {
     origin,
+    wasDispatched: () => dispatched,
     async bindTurn(turn) {
       await bindLaunchTurn(origin, turn);
       dispatched = true;

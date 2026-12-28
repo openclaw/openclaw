@@ -297,6 +297,7 @@ describe("visible session placement and authority", () => {
     "cancelled",
     "wrong-child",
     "send-failed",
+    "not-dispatched",
     "registration-failed",
     "cancel-after-accept",
   ])("starts or retains the cloud child without a local fallback: %s", async (failure) => {
@@ -314,6 +315,7 @@ describe("visible session placement and authority", () => {
     const storePath = path.join(dir, "sessions.json");
     const key = "agent:main:dashboard:cloud-child";
     const controller = new AbortController();
+    let launchAttempts = 0;
     const callGateway = vi.fn(async (method: string, request: Record<string, unknown>) => {
       if (method === "sessions.create") {
         if (success) {
@@ -344,6 +346,15 @@ describe("visible session placement and authority", () => {
       if (failure === "cancel-after-accept") {
         controller.abort(new Error("parent stopped after acceptance"));
       }
+      if (failure === "not-dispatched" && launchAttempts++ === 0) {
+        const { createGatewayTimeoutTransportError } =
+          await import("../../gateway/transport-error.js");
+        throw createGatewayTimeoutTransportError({
+          timeoutMs: 1000,
+          requestDispatched: false,
+          connectionDetails: { url: "ws://example.test", urlSource: "fixture", message: "fixture" },
+        });
+      }
       if (failure === "send-failed") {
         throw new Error("initial reply lost");
       }
@@ -359,14 +370,23 @@ describe("visible session placement and authority", () => {
       agents: {
         ...(success
           ? { defaults: { subagents: { model: "mock-provider/child@child-profile" } } }
-          : {}),
+          : failure === "not-dispatched" || failure === "send-failed"
+            ? { defaults: { subagents: { maxLaunchesPerTask: 1 } } }
+            : {}),
         entries: { main: {} },
       },
       cloudWorkers: { profiles: { build: { provider: "fixture", settings: {} } } },
     });
     setRuntimeConfigSnapshot(config);
+    if (failure === "not-dispatched" || failure === "send-failed") {
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:main", storePath },
+        { sessionId: "parent", updatedAt: 1 },
+      );
+    }
     const tool = createSessionsSpawnTool({
       agentSessionKey: "agent:main:main",
+      requesterTurnRunId: "parent-turn",
       config,
       callGateway: callGateway as never,
       registerRun,
@@ -443,8 +463,21 @@ describe("visible session placement and authority", () => {
       expect(methods).not.toContain("agent");
       expect(result.details).toMatchObject({ initialTaskStatus: "not-sent" });
     }
-    if (failure === "send-failed") {
-      expect(result.details).toMatchObject({ initialTaskStatus: "unknown" });
+    if (failure === "send-failed" || failure === "not-dispatched") {
+      expect(result.details).toMatchObject({
+        initialTaskStatus: failure === "send-failed" ? "unknown" : "not-sent",
+      });
+      const retry = await withCloudGateway(() =>
+        tool.execute("retry", {
+          task,
+          visible: true,
+          worktree: true,
+          placement: { kind: "profile", profileId: "build" },
+        }),
+      );
+      expect(retry.details).toMatchObject({
+        status: failure === "send-failed" ? "forbidden" : "accepted",
+      });
     }
     if (["send-failed", "registration-failed", "cancel-after-accept"].includes(failure)) {
       expect(callGateway).toHaveBeenCalledWith(

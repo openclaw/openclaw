@@ -1,4 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../config/sessions/types.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -100,6 +101,7 @@ export async function dispatchSessionsSendFollowup(
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
+    requesterEntry?: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">;
     targetSession?: AgentStepSession & { label?: string };
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
@@ -120,6 +122,32 @@ export async function dispatchSessionsSendFollowup(
   }
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
   const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
+  let launchOrigin: SubagentLaunchOrigin | undefined;
+  if (
+    registryTurn &&
+    options.targetSession &&
+    replyContext.requesterSession &&
+    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
+  ) {
+    const { bindLaunchTurn, inheritedOrigin } =
+      await import("../subagents/spawn/subagent-launch-budget.js");
+    const { requesterAgentId: agentId, requesterSessionKey: sessionKey } = options;
+    const sender = options.requesterEntry ?? replyContext.requesterSession;
+    launchOrigin = inheritedOrigin(sender, agentId, sessionKey, registryTurn) ?? {
+      agentId,
+      sessionKey,
+      sessionId: sender.sessionId,
+      taskId: registryTurn,
+    };
+    params.assertSendCurrent?.();
+    await bindLaunchTurn(launchOrigin, {
+      agentId: params.sessionStoreTarget.agentId,
+      sessionKey: params.sessionStoreTarget.canonicalKey,
+      sessionId: options.targetSession.sessionId,
+      storePath: params.sessionStoreTarget.storePath,
+      runId: params.runId,
+    });
+  }
   const completionTurn = isCronRequester ? undefined : registryTurn;
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
@@ -203,6 +231,7 @@ export async function dispatchSessionsSendFollowup(
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,
               requesterTurnRunId: registryTurn,
+              ...(launchOrigin ? { launchOrigin } : {}),
               requesterOrigin: replyContext.requesterOrigin,
               task: options.message,
               label: options.targetSession?.label,

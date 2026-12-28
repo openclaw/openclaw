@@ -325,7 +325,7 @@ export async function callSubagentGateway(
   ).response;
 }
 
-async function trackLaunchAttempt<T>(
+export async function trackLaunchAttempt<T>(
   onDispatch: () => () => void,
   send: () => Promise<T>,
 ): Promise<T> {
