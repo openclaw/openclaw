@@ -2291,6 +2291,110 @@ it.each(["committed", "missing"] as const)(
   },
 );
 
+it.each(["missing", "committed", "missing then discard"] as const)(
+  "protects a failed PDF through unconfirmed Retry: %s",
+  async (outcome) => {
+    const { text, mentions, reply } = waitingDrafts[0]!;
+    const { host, attachments, wire, dataUrls } = stopFileFixture(text);
+    host.chatMentions = mentions;
+    host.chatReplyTarget = reply;
+    host.chatAttachments = [attachments[1]!];
+    const owner = chatOutboxOwner(host);
+    const detach = owner.subscribe(host);
+    onTestFinished(detach);
+    const gate = holdPayloadWrite();
+    const sending = handleSendChat(host);
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await sending;
+    });
+    await enteredBeforeSettling(gate.entered.promise, sending);
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    host.chatRunId = null;
+    const dropped = interruptQueueReadback(host, text.trim(), true);
+    gate.release.resolve();
+    expect(await sending).toBe(false);
+    host.chatAttachments = [];
+    handleChatDraftChange(host, "Newer draft");
+    dropped();
+    owner.syncHost(host);
+    const row = expectDefined(host.chatQueue[0], "failed PDF");
+    expect(row.sendState).toBe("failed");
+    const reference = expectDefined(row.attachmentPayload, "original file");
+    const draft = expectDefined(owner.failedDraft(row.id), "editable input");
+    expect(draft).toMatchObject({ draftText: text, mentions, replyTarget: reply });
+    const missing = outcome !== "committed";
+    const recover = interruptQueueReadback(host, row.text, missing);
+    const retry = (pane: Parameters<typeof retryQueuedChatMessage>[0]) =>
+      retryQueuedChatMessage(pane, row.id, { source: "user" });
+    const removals = vi.spyOn(outboxPayloadStore, "removeOutboxPayloads");
+    await retry(host);
+    expect(host.chatError).toContain("Keep this tab open");
+    expect(owner.admissions.hasWaitingInput).toBe(true);
+    expect(owner.failedDraft(row.id)).toBe(draft);
+    expect(beginQueuedMessageEdit(host, row.id)).toBe("unavailable");
+    expect(removeQueuedMessage(host, row.id, { discard: true })).toBe("rejected");
+    await retry(host);
+    expect(wire()).toEqual([]);
+    detach();
+    expectDefined(host.client, "original client").retireOfflineRecoveryScope();
+    const next = makeChatHost({
+      client: createTestGatewayClient(host.request),
+      chatMessage: "Another draft",
+      hello: sessionMutationGatewayHello(["operator.read"]),
+    });
+    onTestFinished(chatOutboxOwner(next).subscribe(next));
+    expect(next.chatQueue).toMatchObject([{ id: row.id, attachmentPayload: reference }]);
+    expect(owner.admissions.hasWaitingInput).toBe(true);
+    recover();
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    expect(owner.admissions.hasWaitingInput).toBe(true);
+    expect(owner.failedDraft(row.id)).toBe(draft);
+    expect(wire()).toEqual([]);
+    next.hello = sessionMutationGatewayHello(["operator.write"]);
+    await drain();
+    expect(wire()).toEqual([]);
+    expect(removals).not.toHaveBeenCalled();
+    const stored = () => listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    expect(stored().map((entry) => entry.id)).toEqual(missing ? [] : [row.id]);
+    expect(next.chatQueue).toMatchObject([
+      { id: row.id, sendRunId: row.sendRunId, sendState: "failed", attachmentPayload: reference },
+    ]);
+    await expectPayload(next, next.chatQueue[0], [dataUrls[1]!]);
+    expect(owner.admissions.hasWaitingInput).toBe(false);
+    expect(owner.hasVolatile(next, row.id)).toBe(missing);
+    if (missing) {
+      expect(beginQueuedMessageEdit(next, row.id)).toBe("started");
+      const edit = expectDefined(activeQueuedMessageEdit(next), "recovered editor");
+      expect(edit).toMatchObject({ draftText: text, mentions, replyTarget: reply });
+      expect(edit.attachments.map(getChatAttachmentDataUrl)).toEqual([dataUrls[1]]);
+      expect(cancelQueuedMessageEdit(next)).toBe(true);
+    }
+    if (outcome === "missing then discard") {
+      expect(removeQueuedMessage(next, row.id, { discard: true })).toBe("removed");
+      expect(removals).toHaveBeenCalledExactlyOnceWith([reference]);
+      expect(wire()).toEqual([]);
+    } else {
+      await retry(next);
+      await drain();
+      await retry(next);
+      expect(wire()).toMatchObject([
+        {
+          ...expectedFollowUp({ text, mentions, reply }),
+          attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+        },
+      ]);
+      expect(wire()[0]?.idempotencyKey).not.toBe(row.sendRunId);
+    }
+    expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledOnce();
+    expect(owner.allItems(next)).toEqual([]);
+    expect(stored()).toEqual([]);
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(next.chatMessage).toBe("Another draft");
+  },
+);
+
 it.each(["Retry", "Discard"] as const)(
   "retains a missing paused PDF after the draft changes: %s",
   async (action) => {

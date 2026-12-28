@@ -21,7 +21,10 @@ import {
   visibleStoredSessionMatches,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey } from "../../lib/sessions/session-key.ts";
+import {
+  isUiGlobalSessionKey,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
@@ -30,9 +33,13 @@ import {
   type QueuedChatSendOptions,
   type StoredChatOutboxReadiness,
 } from "./chat-outbox-drain.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
-import { chatOutboxDeliveryTarget } from "./chat-outbox-scopes.ts";
+import {
+  chatOutboxDeliveryTarget,
+  findRecoveryPane,
+  noteRecoveryPane,
+} from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   chatOutboxRequiresIdle,
@@ -46,7 +53,11 @@ import {
 } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
-import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
+import {
+  canSendVolatileQueueItem,
+  canVerifyChatSave,
+  reconnectSafeQueuedSendState,
+} from "./chat-send-eligibility.ts";
 import {
   chatSendDisplayTarget,
   hasAttemptedChatDelivery,
@@ -61,7 +72,9 @@ import {
   formatChatQueueAdmissionError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
+import { verifyStoredChatQueueItem } from "./composer-queue-persistence.ts";
 import { formatConnectError } from "./connect-error.ts";
+import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
 
@@ -109,6 +122,36 @@ const resetRetryState = (
 export type ChatRetryIntent =
   | { source: "user"; action?: "steer" }
   | { source: "automatic"; canDispatch: () => boolean };
+
+function protectUnverifiedRetry(
+  host: ChatHost,
+  owner: ReturnType<typeof chatOutboxOwner>,
+  scope: StoredChatOutboxScope,
+  item: ChatQueueItem,
+) {
+  const route = resolveUiConversationIdentity(host, host.sessionKey, scope.agentId);
+  const claim = owner.admissions.track(route, item.sendRunId ?? item.id);
+  const current = captureOutboxPayloadOwner(host, scope);
+  const eligible = (pane: ChatHost) => current(pane) && canVerifyChatSave(pane, route);
+  claim.row = item;
+  claim.parkable = true;
+  claim.isParked = () => true;
+  claim.verify = () => {
+    const target =
+      chatOutboxPaneBinding(host) !== null && eligible(host)
+        ? host
+        : findRecoveryPane(owner, eligible);
+    if (!target) {
+      return "unverified";
+    }
+    const outcome = verifyStoredChatQueueItem(target, scope, item);
+    if (outcome !== "unverified") {
+      claim.release();
+      owner.settleRetry(item, outcome);
+    }
+    return outcome;
+  };
+}
 
 export async function retryStoppedChatDelivery(
   host: ChatHost,
@@ -205,8 +248,18 @@ export async function retryChatDelivery(
     return;
   }
   const owner = chatOutboxOwner(host);
+  const retryable = item.sendState === "failed" || item.sendState === "held";
+  const pending = retryable && owner.admissions.pending(id);
+  if (pending) {
+    noteRecoveryPane(host, owner);
+    if (owner.admissions.verifyForMutation(id) === "unverified") {
+      setChatError(host, t("chat.queue.saveUnverified"));
+      return;
+    }
+  }
   const located = owner.locate(host, item.id);
-  if (!located) {
+  const wasVolatile = owner.hasVolatile(host, id);
+  if (!located || ((pending || wasVolatile) && !sameQueuedDeliveryVersion(located.item, clicked))) {
     return;
   }
   if (!hasValidQueuedRoutingSessionKey(item, located.scope)) {
@@ -243,19 +296,25 @@ export async function retryChatDelivery(
     return;
   }
   if (!located.durable) {
-    const wasVolatile = owner.hasVolatile(host, item.id);
     const admission = {
       ...captureChatOutboxAdmission(host, located.scope.sessionKey, located.scope.agentId),
       scope: located.scope,
     };
-    const result = owner.admit(host, admission, item);
+    const localRetry = wasVolatile && retryable;
+    const result = owner.admit(
+      host,
+      admission,
+      item,
+      undefined,
+      localRetry ? (row) => protectUnverifiedRetry(host, owner, located.scope, row) : undefined,
+    );
     if (result !== "admitted") {
       if (
         result !== "unverified" &&
-        wasVolatile &&
+        result !== "source-changed" &&
+        localRetry &&
         !item.localCommandName &&
         item.sendRunId &&
-        (item.sendState === "failed" || item.sendState === "held") &&
         canSendVolatileQueueItem(host, item)
       ) {
         const retry = owner.change(host, id, (entry) =>

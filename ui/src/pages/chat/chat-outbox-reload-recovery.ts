@@ -33,6 +33,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
   ownerKey: () => string;
   inputs: ReadonlyMap<string, T>;
   hasWaitingInput?: () => boolean;
+  pending?: (id: string) => boolean;
   discard: (captured: CapturedChatOutboxInput<T>) => ChatQueueItem | null;
   retainedAttachmentIds: RetainedOutboxAttachments;
 }) {
@@ -57,10 +58,9 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       active.controller.abort();
     }
   };
-  const review = async () => {
-    const entry = options.inputs.values().next().value;
+  const review = async (entry: T) => {
     const selected = binding;
-    if (disposed || active || !entry || !selected || !ownerIsCurrent(selected.gateway)) {
+    if (disposed || active || !selected || !ownerIsCurrent(selected.gateway)) {
       return;
     }
     const { gateway } = selected;
@@ -75,6 +75,7 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
       gateway.snapshot.client === client &&
       gateway.connection === connection &&
       ownerIsCurrent(gateway) === true &&
+      !options.pending?.(item.id) &&
       options.inputs.get(item.id) === entry &&
       entry.item === item;
     active = { controller, current };
@@ -103,12 +104,12 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
   const unregister = registerControlUiReloadGuard(
     () => options.inputs.size === 0 && !options.hasWaitingInput?.(),
     () => {
-      const hasInput = options.inputs.size > 0;
-      const owner = hasInput && binding ? ownerIsCurrent(binding.gateway) : undefined;
+      const owner = binding && ownerIsCurrent(binding.gateway);
+      const entry = [...options.inputs.values()].find(({ item }) => !options.pending?.(item.id));
       showToast({
         severity: "error",
         message: t(
-          !hasInput
+          !entry && (!binding || owner)
             ? "chat.queue.waitingReloadBlocked"
             : owner
               ? "chat.queue.memoryOnlyReloadBlocked"
@@ -116,11 +117,11 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
                 ? "chat.queue.memoryOnlySwitchBack"
                 : "chat.queue.memoryOnlyReconnect",
         ),
-        ...(owner
+        ...(owner && entry
           ? {
               actionPrimary: true,
               actionLabel: t("chat.queue.memoryOnlyReview"),
-              onAction: () => void review(),
+              onAction: () => void review(entry),
             }
           : {}),
       });

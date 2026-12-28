@@ -144,6 +144,9 @@ attachment messages queue in the tab and send automatically after reconnect.
 - If the browser can’t confirm a save, keep the tab open. If the editor didn’t
   open, try **Edit** again shortly. If you already submitted a correction, choose
   **Send message** in the editor again to check whether it was saved.
+- If **Retry** can’t confirm a save, return to the original account and
+  conversation in the same tab. A message still marked **Not sent** won’t send
+  automatically. Choose **Retry** again to send it.
 - Edit, reorder, or remove queued messages above the composer. Messages the
   Gateway already holds can be removed but not edited.
 - **Stop** can queue a stop for a specific run, but not for the whole session.
@@ -190,6 +193,9 @@ Unsaved work blocks automatic reloads:
   them, or **Keep drafts** to stay protected.
 - **Open queued-message edit**: choose **Review edit**, save or cancel, then
   **Refresh for full capabilities**.
+- **Pending chat input**: keep the tab open. Switch back or reconnect to the
+  original account. If **Review pending input** appears, you can copy the message
+  before discarding it.
 - **Side chat comments**: wait while the composer shows **Saving…**.
 
 If the app cannot start, it retries up to three times, then offers **Try again**.

@@ -146,6 +146,7 @@ class ChatOutboxGatewayOwner {
     ownerKey: () => this.ownerGatewayKey,
     inputs: this.volatile,
     hasWaitingInput: () => this.admissions.hasWaitingInput,
+    pending: (id) => Boolean(this.admissions.pending(id)),
     discard: (captured) =>
       this.remove(captured.entry.owner, captured.item.id, { discard: true, captured }),
     retainedAttachmentIds: (collect) => {
@@ -271,6 +272,9 @@ class ChatOutboxGatewayOwner {
   private observeDurable(id: string): void {
     const volatile = this.volatile.get(id);
     if (volatile) {
+      if (this.admissions.pending(id)?.row === volatile.item) {
+        return;
+      }
       this.replaceStage(volatile.item);
     }
     this.admissions.release(id);
@@ -753,6 +757,7 @@ class ChatOutboxGatewayOwner {
     captured: ReturnType<typeof captureChatOutboxAdmission>,
     item: ChatQueueItem,
     replaces?: StoredChatQueueReplacement,
+    onUnverifiedRetry?: (row: ChatQueueItem) => void,
   ) {
     if (outboxStorageScope(host) !== JSON.stringify([captured.gatewayOwner, captured.owner])) {
       return "storage-failed";
@@ -784,9 +789,12 @@ class ChatOutboxGatewayOwner {
         }
       },
     );
-    if (result === "unverified") {
-      // A durable copy may exist. Keep its projection without granting the
-      // memory-only retry path that was valid before the admission attempt.
+    if (result === "unverified" && onUnverifiedRetry) {
+      if (this.volatile.get(item.id)?.item === positioned) {
+        onUnverifiedRetry(positioned);
+        this.publishAttention();
+      }
+    } else if (result === "unverified") {
       this.volatile.delete(item.id);
       this.keep(host, captured.scope, positioned);
     }
@@ -797,6 +805,18 @@ class ChatOutboxGatewayOwner {
       }
     }
     return result;
+  }
+  settleRetry(item: ChatQueueItem, outcome: "admitted" | "missing"): void {
+    const entry = this.volatile.get(item.id);
+    if (entry?.item !== item) {
+      return;
+    }
+    if (outcome === "admitted") {
+      this.observeDurable(item.id);
+    } else if (entry.draft && item.attachmentPayload) {
+      this.staged.set(item, { active: true });
+    }
+    this.publishAttention();
   }
   remove(
     host: Host,
@@ -886,7 +906,7 @@ class ChatOutboxGatewayOwner {
     return entry?.item.sendState === "failed" ? entry.draft : undefined;
   }
   hasVolatile(_host: Host, id: string): boolean {
-    return this.volatile.has(id);
+    return this.volatile.has(id) && !this.admissions.pending(id);
   }
   findPane(matches: (host: Host) => boolean) {
     return [...this.panes].find(matches);

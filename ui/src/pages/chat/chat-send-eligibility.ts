@@ -1,15 +1,52 @@
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
+import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
+import {
+  visibleDeliverySessionMatches,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
+import { currentSessionAccessSnapshot } from "./chat-commands.ts";
 import {
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
+  isChatSessionProvenAbsent,
 } from "./chat-history-state.ts";
+import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
 import { isChatBusy } from "./run-lifecycle.ts";
+
+export function canVerifyChatSave(
+  pane: ChatHost,
+  { sessionKey, agentId }: StoredChatOutboxScope,
+  originalConnection = false,
+) {
+  const snapshot = pane.outboxRecovery?.gateway.snapshot ?? currentSessionAccessSnapshot(pane);
+  if (snapshot.client !== pane.client || !visibleSessionMatches(pane, sessionKey, agentId)) {
+    return false;
+  }
+  if (originalConnection) {
+    return true;
+  }
+  const session = chatProviderReviewRow(pane, sessionKey, agentId);
+  return (
+    pane.connected &&
+    !pane.gatewayWorkPaused &&
+    pane.client?.recoveryScopeReady === true &&
+    !(session && sessionParticipationBlocked(session)) &&
+    readSessionMethodAccess(snapshot, {
+      method: "chat.send",
+      requiredScope: "operator.write",
+      sessionScope: true,
+      session,
+      sessionAbsent: !session && isChatSessionProvenAbsent(pane),
+    }).allowed
+  );
+}
 
 export function reconnectSafeQueuedSendState(
   host: Pick<ChatHost, "client" | "connected" | "gatewayWorkPaused">,

@@ -9,7 +9,6 @@ import {
   getControlUiSendTiming,
   registerControlUiSendTiming,
 } from "../../app/interaction-timing.ts";
-import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -24,7 +23,6 @@ import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-cod
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
-import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   resolveUiConversationIdentity,
@@ -34,7 +32,6 @@ import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
-  currentSessionAccessSnapshot,
   dispatchChatSlashCommand,
   requireChatSessionAction,
   shouldQueueLocalSlashCommand,
@@ -48,7 +45,6 @@ import {
 } from "./chat-goals.ts";
 import {
   getChatRefreshSendTarget,
-  isChatSessionProvenAbsent,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
@@ -78,6 +74,7 @@ import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-d
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
+  canVerifyChatSave,
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
@@ -745,33 +742,13 @@ async function submitChat(
             }) === queued.storageScope))
       );
     };
-    const canRecover = (pane: ChatHost) => {
-      const { sessionKey, agentId } = submitGuardOptions.scope;
-      if (!accountIsCurrent(pane) || !visibleSessionMatches(pane, sessionKey, agentId)) {
-        return false;
-      }
-      const snapshot = pane.outboxRecovery?.gateway.snapshot ?? currentSessionAccessSnapshot(pane);
-      if (snapshot.client !== pane.client) {
-        return false;
-      }
-      if (pane === host && submittedConnectionIsCurrent()) {
-        return true;
-      }
-      const session = chatProviderReviewRow(pane, sessionKey, agentId);
-      return (
-        pane.connected &&
-        !pane.gatewayWorkPaused &&
-        pane.client?.recoveryScopeReady === true &&
-        !(session && sessionParticipationBlocked(session)) &&
-        readSessionMethodAccess(snapshot, {
-          method: "chat.send",
-          requiredScope: "operator.write",
-          sessionScope: true,
-          session,
-          sessionAbsent: !session && isChatSessionProvenAbsent(pane),
-        }).allowed
+    const canRecover = (pane: ChatHost) =>
+      accountIsCurrent(pane) &&
+      canVerifyChatSave(
+        pane,
+        submitGuardOptions.scope,
+        pane === host && submittedConnectionIsCurrent(),
       );
-    };
     const foreground = () =>
       submissionOwnerIsCurrent() &&
       (!reservation?.ordered || (accountIsCurrent() && isLiveSubmitPane(host)));

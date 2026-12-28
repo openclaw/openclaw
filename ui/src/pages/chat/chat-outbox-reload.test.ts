@@ -23,6 +23,7 @@ import {
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { removeQueuedMessage } from "./chat-queue.ts";
+import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
@@ -153,6 +154,139 @@ it("explains how to review memory-only input after an account switch without rev
   expect(review.mock.lastCall?.[0].text).toBe(row.text);
   expect(owner.hasVolatile(host, row.id)).toBe(true);
   expect(removeQueuedMessage(host, row.id, { discard: true })).toBe("removed");
+  expect(canReloadControlUiDocument()).toBe(true);
+  expect(host.request).not.toHaveBeenCalled();
+});
+
+it("protects an unverified Retry and offers Review only for confirmed local input", async () => {
+  const host = makeChatHost({ sessionKey: "agent:main:report", requestHandlers: {} });
+  const { gateway } = createApplicationGateway(
+    createApplicationGatewaySnapshot({
+      client: host.client,
+      hello: host.hello,
+      phase: "connected",
+    }),
+  );
+  host.settings.gatewayUrl = gateway.connection.gatewayUrl;
+  host.outboxRecovery = { gateway, retainedAttachmentIds: () => new Set() };
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  const scope = { sessionKey: host.sessionKey, agentId: "main" };
+  const failed = owner.keep(
+    host,
+    scope,
+    {
+      id: "unsent",
+      text: "Original",
+      createdAt: 1,
+      sendRunId: "unsent-run",
+      sendState: "failed",
+    },
+    true,
+    { draftText: "Original", attachments: [] },
+  );
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  const original = vi.mocked(showToast).mock.lastCall?.[0];
+  expect(original?.actionLabel).toBe("Review pending input");
+  const recover = interruptQueueReadback(host, failed.text, true);
+  await retryQueuedChatMessage(host, failed.id, { source: "user" });
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  const reload = vi.fn();
+  const probe = vi.fn(async () => new Response(null, { status: 200 }));
+  vi.stubGlobal("fetch", probe);
+  expect(await scheduleStaleChunkReload({ reload })).toBe(false);
+  expect(reload).not.toHaveBeenCalled();
+  expect(probe).not.toHaveBeenCalled();
+  expect(vi.mocked(showToast).mock.lastCall?.[0]).toEqual({
+    severity: "error",
+    message: "Keep this tab open while your messages are being saved.",
+  });
+  const sibling = owner.keep(host, scope, { id: "other", text: "Other", createdAt: 2 }, true);
+  const review = vi.mocked(reviewPrivateComposerDraft);
+  const previous = review.mock.calls.length;
+  original?.onAction?.();
+  await vi.dynamicImportSettled();
+  expect(review).toHaveBeenCalledTimes(previous);
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  review.mockResolvedValueOnce(false);
+  vi.mocked(showToast).mock.lastCall?.[0].onAction?.();
+  await vi.dynamicImportSettled();
+  expect(review.mock.lastCall?.[0].text).toBe(sibling.text);
+  expect(removeQueuedMessage(host, sibling.id, { discard: true })).toBe("removed");
+  expect(canReloadControlUiDocument()).toBe(false);
+  recover();
+  owner.syncHost(host);
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  expect(vi.mocked(showToast).mock.lastCall?.[0].actionLabel).toBe("Review pending input");
+  expect(removeQueuedMessage(host, failed.id, { discard: true })).toBe("removed");
+  expect(canReloadControlUiDocument()).toBe(true);
+  expect(host.request).not.toHaveBeenCalled();
+});
+
+it("directs a waiting save back to its account without exposing Review", async () => {
+  const host = makeChatHost({
+    chatMessage: "Private report",
+    chatAttachments: [createStagedAttachment("pending-report")],
+    chatRunId: "active-run",
+    hasPendingInitialTurn: () => true,
+    requestHandlers: {},
+  });
+  const client = host.client!;
+  const account = vi.spyOn(client, "recoveryScope", "get").mockReturnValue("report-owner");
+  const events = createApplicationGateway(
+    createApplicationGatewaySnapshot({ client, hello: host.hello, phase: "connected" }),
+  );
+  host.settings.gatewayUrl = events.gateway.connection.gatewayUrl;
+  host.outboxRecovery = { gateway: events.gateway, retainedAttachmentIds: () => new Set() };
+  const owner = chatOutboxOwner(host);
+  onTestFinished(owner.subscribe(host));
+  const recover = interruptQueueReadback(host, host.chatMessage);
+  expect(await handleSendChat(host)).toBe(false);
+  const warning = () => {
+    vi.mocked(showToast).mockClear();
+    expect(canReloadControlUiDocument(true)).toBe(false);
+    return vi.mocked(showToast).mock.lastCall?.[0];
+  };
+  const waiting = {
+    severity: "error",
+    message: "Keep this tab open while your messages are being saved.",
+  };
+  expect(warning()).toEqual(waiting);
+  account.mockReturnValue("other-account");
+  events.publish({ ...events.gateway.snapshot });
+  const other = chatOutboxOwner(host);
+  expect(host.chatQueue).toEqual([]);
+  expect(warning()).toEqual({
+    severity: "error",
+    message:
+      "Keep this tab open. Switch back to the original account to review your pending message.",
+  });
+  const sibling = other.keep(
+    host,
+    { sessionKey: host.sessionKey },
+    { id: "other-input", text: "Other account notes", createdAt: 1 },
+    true,
+  );
+  expect(warning()?.onAction).toBeUndefined();
+  events.publish({ ...events.gateway.snapshot, client: null, phase: "offline" });
+  expect(warning()).toEqual({
+    severity: "error",
+    message:
+      "Keep this tab open. Reconnect to the original account to review your pending message.",
+  });
+  account.mockReturnValue("report-owner");
+  events.publish({ ...events.gateway.snapshot, client, phase: "connected" });
+  expect(chatOutboxOwner(host)).toBe(owner);
+  expect(warning()).toEqual(waiting);
+  recover();
+  owner.syncHost(host);
+  expect(host.chatQueue).toMatchObject([{ text: "Private report" }]);
+  expect(warning()?.onAction).toBeUndefined();
+  account.mockReturnValue("other-account");
+  events.publish({ ...events.gateway.snapshot });
+  expect(chatOutboxOwner(host)).toBe(other);
+  expect(warning()?.actionLabel).toBe("Review pending input");
+  expect(removeQueuedMessage(host, sibling.id, { discard: true })).toBe("removed");
   expect(canReloadControlUiDocument()).toBe(true);
   expect(host.request).not.toHaveBeenCalled();
 });
