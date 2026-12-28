@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/plivo-tts",
-  "version": "2026.12.7",
+  "version": "2026.12.19",
   "description": "OpenClaw Plivo (Koyal) text-to-speech plugin.",
   "repository": {
     "type": "git",
@@ -18,13 +18,13 @@
       "clawhubSpec": "clawhub:@openclaw/plivo-tts",
       "npmSpec": "@openclaw/plivo-tts",
       "defaultChoice": "npm",
-      "minHostVersion": ">=2026.6.8"
+      "minHostVersion": ">=2026.12.17"
     },
     "compat": {
-      "pluginApi": ">=2026.12.7"
+      "pluginApi": ">=2026.12.19"
     },
     "build": {
-      "openclawVersion": "2026.12.7",
+      "openclawVersion": "2026.12.19",
       "bundledDist": false
     },
     "release": {

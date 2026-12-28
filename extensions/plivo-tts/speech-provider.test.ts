@@ -2,6 +2,7 @@ import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import type { SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
   buildPlivoSpeechProvider,
   DEFAULT_PLIVO_VOICE_ID,
@@ -59,11 +60,17 @@ describe("plivo speech provider", () => {
     });
   });
 
-  it("uses the token from the environment when the host passes the auth id as the key", async () => {
-    vi.stubEnv("PLIVO_AUTH_ID", AUTH_ID);
+  it("offers only the token as an API key, so the auth id is never sent as one", () => {
+    expect(manifest.setup.providers[0]?.envVars).toEqual(["PLIVO_AUTH_TOKEN"]);
+  });
+
+  it("uses a configured auth id with the environment token over an old environment id", async () => {
+    vi.stubEnv("PLIVO_AUTH_ID", "old-malformed-id");
     vi.stubEnv("PLIVO_AUTH_TOKEN", AUTH_TOKEN);
-    await provider.synthesize({ ...request, providerConfig: { apiKey: AUTH_ID } });
-    expect(new Headers(lastCall().init.headers).get("authorization")).toBe(
+    await provider.synthesize({ ...request, providerConfig: { authId: AUTH_ID } });
+    const { url, init } = lastCall();
+    expect(url).toContain(`/Account/${AUTH_ID}/`);
+    expect(new Headers(init.headers).get("authorization")).toBe(
       `Basic ${Buffer.from(`${AUTH_ID}:${AUTH_TOKEN}`).toString("base64")}`,
     );
   });

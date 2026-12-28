@@ -505,7 +505,7 @@
           "clawhubSpec": "clawhub:@openclaw/plivo-tts",
           "npmSpec": "@openclaw/plivo-tts",
           "defaultChoice": "npm",
-          "minHostVersion": ">=2026.6.8"
+          "minHostVersion": ">=2026.12.17"
         }
       }
     },

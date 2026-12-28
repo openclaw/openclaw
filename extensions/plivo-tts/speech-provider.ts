@@ -100,19 +100,11 @@ function readPlivoProviderConfig(config: SpeechProviderConfig): PlivoProviderCon
   });
 }
 
-function resolvePlivoAuthToken(config: Pick<PlivoProviderConfig, "apiKey">): string | undefined {
-  // `openclaw infer tts` fills apiKey from the first Plivo variable it finds, the auth ID.
-  if (config.apiKey && !PLIVO_AUTH_ID_PATTERN.test(config.apiKey)) {
-    return config.apiKey;
-  }
-  return trimToUndefined(process.env.PLIVO_AUTH_TOKEN);
-}
-
 function resolvePlivoCredentials(
   config: Pick<PlivoProviderConfig, "authId" | "apiKey">,
 ): { authId: string; authToken: string } | undefined {
   const authId = config.authId ?? trimToUndefined(process.env.PLIVO_AUTH_ID);
-  const authToken = resolvePlivoAuthToken(config);
+  const authToken = config.apiKey ?? trimToUndefined(process.env.PLIVO_AUTH_TOKEN);
   if (!authId || !authToken || !PLIVO_AUTH_ID_PATTERN.test(authId)) {
     return undefined;
   }
@@ -291,7 +283,7 @@ export function buildPlivoSpeechProvider(): SpeechProviderPlugin {
       // The host reports this error for the provider and moves on. Returning false would only
       // say "not configured". Automatic selection treats both as unavailable.
       const config = readPlivoProviderConfig(ctx.providerConfig);
-      if (resolvePlivoAuthToken(config)) {
+      if (config.apiKey ?? trimToUndefined(process.env.PLIVO_AUTH_TOKEN)) {
         assertPlivoAuthIdFormat(config);
       }
       return false;
