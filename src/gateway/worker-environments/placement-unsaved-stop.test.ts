@@ -66,12 +66,6 @@ async function pairedDevice(options: { offline?: boolean } = {}) {
   if (active.state !== "active") {
     throw new Error("Expected active placement");
   }
-  const stop = vi.fn(async () => {
-    if (options.offline) {
-      throw new WorkerTunnelOwnerDisconnectedError();
-    }
-  });
-  const warn = vi.fn();
   const service = support.createService(
     support.createProvider({
       id: "device",
@@ -79,13 +73,17 @@ async function pairedDevice(options: { offline?: boolean } = {}) {
       inspect: async () => ({ status: "active", sharedHost: true }),
     }),
     {
-      logger: { warn },
+      logger: { warn: () => {} },
       placementStore: createWorkerSessionPlacementGate(placements),
       tunnelManager: {
         status: () => "stopped",
-        start: vi.fn(),
-        stop,
-        stopAll: vi.fn(async () => {}),
+        start: () => {},
+        stop: async () => {
+          if (options.offline) {
+            throw new WorkerTunnelOwnerDisconnectedError();
+          }
+        },
+        stopAll: async () => {},
       } as unknown as WorkerTunnelManager,
     },
   );
@@ -231,8 +229,8 @@ it("keeps an idle chat that cannot be saved running with its files until someone
     getConfig: () => ({
       cloudWorkers: { profiles: { "device:node-1": { provider: "device", suspendAfter: "1m" } } },
     }),
-    info: vi.fn(),
-    warn: vi.fn(),
+    info: () => {},
+    warn: () => {},
   });
   vi.spyOn(Date, "now").mockReturnValue(active.updatedAtMs + 60_000);
 
