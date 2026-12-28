@@ -116,7 +116,7 @@ final class IOSChatViewModelOwner {
             String(localized: "Couldn’t load agents. Open the sidebar and retry.")
         } else if appModel.hasEmptyGatewayAgentRoster {
             String(localized: "No agents available. Ask your administrator for access.")
-        } else if appModel.operatorConnected, !appModel.canStartNewChat {
+        } else if appModel.isOperatorGatewayConnected, !appModel.canStartNewChat {
             String(localized: "Agents are loading. Wait a moment and try again.")
         } else {
             String(localized: "Couldn’t start a new chat. Try again.")
