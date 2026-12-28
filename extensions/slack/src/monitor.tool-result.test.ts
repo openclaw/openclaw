@@ -721,11 +721,19 @@ describe("Slack joined reactions", () => {
     expect(reactions).toEqual([thumbsUp]);
   });
 
-  it("marks the message when Slack refused the acknowledgement", async () => {
-    reactMock.mockRejectedValueOnce(new Error("ratelimited"));
-    const reactions = await runDeferred({ events: [mention] });
-    expect(reactions).toEqual([{ ...thumbsUp, name: "eyes" }, thumbsUp]);
-  });
+  it.each([undefined, { enabled: true }])(
+    "marks the message when Slack refused the acknowledgement with status reactions %j",
+    async (statusReactions) => {
+      reactMock.mockImplementation(async (call) => {
+        if ((call as { name: string }).name === "eyes") {
+          throw new Error("invalid_name");
+        }
+      });
+      const reactions = await runDeferred({ events: [mention], messages: { statusReactions } });
+      expect(reactions[0]).toEqual({ ...thumbsUp, name: "eyes" });
+      expect(reactions.filter(({ name }) => name !== "eyes")).toEqual([thumbsUp]);
+    },
+  );
 
   it("finishes the turn when the joined reaction fails", async () => {
     reactMock.mockRejectedValue(new Error("missing_scope"));

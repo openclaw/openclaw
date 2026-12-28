@@ -76,12 +76,15 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     cfg.messages?.statusReactions?.enabled === true;
   const updateReaction = (send: typeof reactSlackMessage, targetTs: string, emoji: string) =>
     send(message.channel, targetTs, emoji, { token: ctx.botToken, client: slackClient });
+  const shownStatusEmojis = new Set<string>();
   const slackStatusAdapter: StatusReactionAdapter = {
     setReaction: async (emoji) => {
       await updateReaction(reactSlackMessage, reactionMessageTs ?? "", emoji);
+      shownStatusEmojis.add(emoji);
     },
     removeReaction: async (emoji) => {
       await updateReaction(removeSlackReaction, reactionMessageTs ?? "", emoji);
+      shownStatusEmojis.delete(emoji);
     },
   };
   const statusReactions = createStatusReactionController({
@@ -108,14 +111,12 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
       !reactionMessageTs ||
       !prepared.ackReactionValue ||
       (cfg.messages?.ackReactionScope ?? "group-mentions") !== "group-mentions" ||
-      (await prepared.ackReactionPromise)
+      (statusReactionsEnabled ? shownStatusEmojis.size > 0 : await prepared.ackReactionPromise)
     ) {
       return;
     }
-    await updateReaction(reactSlackMessage, reactionMessageTs, "👍").catch((err: unknown) => {
-      logVerbose(
-        `slack: joined reaction failed for channel ${message.channel}: ${formatSlackError(err)}`,
-      );
+    await updateReaction(reactSlackMessage, reactionMessageTs, "👍").catch(() => {
+      logVerbose("slack: joined reaction failed");
     });
   };
 
