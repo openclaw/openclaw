@@ -3,6 +3,9 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { matchPluginCommand, registerPluginCommand } from "../../plugins/commands.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { resolveSkillCommandInvocation } from "../../skills/discovery/chat-command-invocation.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
@@ -292,6 +295,47 @@ test.each([
         skillModelVisible: false,
         skillReferenceable: false,
       });
+    }),
+  );
+});
+
+test("claude bundle commands step aside for registered plugin commands", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const workspace = path.join(root, "workspace");
+      const bundle = path.join(root, "bundle");
+      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+      await fs.mkdir(path.join(bundle, "commands"));
+      await fs.writeFile(path.join(bundle, ".claude-plugin", "plugin.json"), '{"name":"writer"}');
+      await fs.writeFile(path.join(bundle, "commands", "voice.md"), "Brand voice: $ARGUMENTS");
+      const cfg = agentConfig(workspace);
+      cfg.plugins = {
+        allow: ["writer"],
+        load: { paths: [bundle] },
+        entries: { writer: { enabled: true } },
+      };
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      registerPluginCommand("talk-voice", {
+        name: "voice",
+        description: "Talk voices",
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
+      try {
+        const result = await listCommands(cfg, {});
+        expect(result.error).toBeUndefined();
+        const voices = (result.payload as CommandsListResult).commands
+          .filter((command) => command.name.startsWith("voice"))
+          .map(({ name, source, description }) => ({ name, source, description }));
+        expect(voices).toEqual([
+          { name: "voice_2", source: "skill", description: "Brand voice: $ARGUMENTS" },
+          { name: "voice", source: "plugin", description: "Talk voices" },
+        ]);
+        expect(matchPluginCommand("/voice_2 draft")).toBeNull();
+        expect(matchPluginCommand("/voice draft")?.command.pluginId).toBe("talk-voice");
+      } finally {
+        resetPluginRuntimeStateForTest();
+      }
     }),
   );
 });
