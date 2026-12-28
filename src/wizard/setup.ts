@@ -686,8 +686,8 @@ async function runSetupWizardOnce(
   });
 
   if (!usedImportFlow) {
-    const { runSetupMemoryImportStep } = await import("./setup.memory-import.js");
-    await runSetupMemoryImportStep({ config: nextConfig, prompter, runtime });
+    const { runSetupMemoryImportStep: offerMemory } = await import("./setup.memory-import.js");
+    await offerMemory({ config: nextConfig, agentId: onboardingTarget.agentId, prompter, runtime });
   }
 
   if (!opts.nonInteractive) {
