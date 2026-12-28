@@ -117,7 +117,7 @@ export async function resolveSlackThreadContextData(params: {
   let threadStarterBody: string | undefined;
   let threadHistoryBody: string | undefined;
   let threadHistoryBodyForReusedSession: string | undefined;
-  let renderQueuedHistory: ((starter: string | null) => string | null) | undefined;
+  let renderQueuedHistory: ((starter: string | null) => Promise<string | null>) | undefined;
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
@@ -351,36 +351,41 @@ export async function resolveSlackThreadContextData(params: {
             });
       const historyBody = (entry: SlackThreadStarter) =>
         entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
-      let remainingMessageIds: Set<string | undefined> | undefined;
-      let excludedBotRootTs: string | undefined;
-      if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
-        const { filterAnsweredChannelHistory, shouldRecoverSessionContextRecord } =
+      const filterAnsweredHistory = async (entries: SlackThreadStarter[]) => {
+        const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
-        const botRoot = visibleThreadHistory.find(
-          (entry) => entry.ts === currentBotRootTs && isCurrentBotAuthor(entry),
-        );
         const history = [];
-        for (const entry of visibleThreadHistory) {
-          if (entry === botRoot) {
-            continue;
-          }
-          const body = historyBody(entry);
-          const { render } = await resolveSlackUserMentions([body], (id) =>
+        for (const entry of entries) {
+          const { render } = await resolveSlackUserMentions([entry.text], (id) =>
             params.ctx.resolveUserName(id, params.eventScope),
           );
           history.push({
             sender: entry.userId ?? entry.botId ?? "",
             messageId: entry.ts,
             timestamp: resolveSlackTimestampMs(entry.ts),
-            body: render(body),
+            body: render(entry.text),
           });
         }
-        const remaining = await filterAnsweredChannelHistory({
+        return filterAnsweredChannelHistory({
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           storePath: params.storePath,
           history,
         });
+      };
+      let remainingMessageIds: Set<string | undefined> | undefined;
+      let excludedBotRootTs: string | undefined;
+      if (params.forceInitialHistory && visibleThreadHistory.length > 0) {
+        const { shouldRecoverSessionContextRecord } =
+          await import("openclaw/plugin-sdk/session-transcript-runtime");
+        const botRoot = visibleThreadHistory.find(
+          (entry) => entry.ts === currentBotRootTs && isCurrentBotAuthor(entry),
+        );
+        const remaining = await filterAnsweredHistory(
+          visibleThreadHistory
+            .filter((entry) => entry !== botRoot)
+            .map((entry) => ({ ...entry, text: historyBody(entry) })),
+        );
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
         if (botRoot) {
           const rootTimestamp = resolveSlackTimestampMs(botRoot.ts);
@@ -451,17 +456,23 @@ export async function resolveSlackThreadContextData(params: {
         if (excludedBotRootTs !== undefined && historyMsg.ts === excludedBotRootTs) {
           continue;
         }
-        const retained = Boolean(
+        const hasMedia = Boolean(
           historyMsg.files?.length ||
-          historyMsg.attachments?.some((attachment) => attachment.is_share === true) ||
-          remainingMessageIds?.has(historyMsg.ts),
+          historyMsg.attachments?.some((attachment) => attachment.is_share === true),
         );
+        const retained = hasMedia || remainingMessageIds?.has(historyMsg.ts);
         const index = retained ? reusedHistoryParts.push(formatted) - 1 : reusedHistoryParts.length;
         if (params.forceInitialHistory && historyMsg.ts === params.threadTs) {
-          renderQueuedHistory = (text) =>
-            reusedHistoryParts
-              .toSpliced(index, retained ? 1 : 0, ...(text === null ? [] : [format(text)]))
-              .join("\n\n") || null;
+          renderQueuedHistory = async (text) => {
+            const include =
+              text !== null &&
+              (hasMedia || (await filterAnsweredHistory([{ ...historyMsg, text }])).length > 0);
+            return (
+              reusedHistoryParts
+                .toSpliced(index, retained ? 1 : 0, ...(include ? [format(text)] : []))
+                .join("\n\n") || null
+            );
+          };
         }
       }
       if (historyParts.length > 0) {

@@ -1311,13 +1311,13 @@ export async function prepareSlackMessage(params: {
             const latest = await readThreadStarter(false, signal);
             if (latest?.deleted) {
               return {
-                body: renderQueuedHistory?.(null) ?? null,
+                body: (await renderQueuedHistory?.(null)) ?? null,
                 label: formatSlackThreadLabel(roomLabel, ""),
               };
             }
             if (
               !latest ||
-              latest.text === threadStarter.text ||
+              (latest.text === threadStarter.text && !renderQueuedHistory) ||
               latest.ts !== threadTs ||
               latest.userId !== threadStarter.userId ||
               latest.botId !== threadStarter.botId
@@ -1325,7 +1325,7 @@ export async function prepareSlackMessage(params: {
               return undefined;
             }
             return {
-              body: renderQueuedHistory?.(latest.text) ?? latest.text,
+              body: renderQueuedHistory ? await renderQueuedHistory(latest.text) : latest.text,
               label: formatSlackThreadLabel(roomLabel, latest.text),
             };
           }
