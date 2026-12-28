@@ -4,7 +4,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   resolveSessionCommunicationPolicy,
   type EffectiveSessionCommunicationPolicy,
-  type SessionCommunicationPolicy,
 } from "./communication-policy.js";
 
 export type CommunicationEndpoint = {
@@ -13,7 +12,6 @@ export type CommunicationEndpoint = {
   storePath: string;
   entry: SessionEntry | undefined;
   policyDefaults?: EffectiveSessionCommunicationPolicy;
-  createdPolicy?: SessionCommunicationPolicy;
 };
 
 export type CommunicationApproval = {
@@ -68,22 +66,14 @@ export function planSessionCommunication(params: {
         entry?.communication?.[direction] ??
         (endpoint.policyDefaults ??
           resolveSessionCommunicationPolicy({ config: params.config, entry }))[direction];
-      const created = endpoint.createdPolicy?.[direction];
-      if (mode !== "never" && created === "never") {
-        return {
-          allowed: false,
-          error: `Session communication ${direction} is disabled for ${endpoints[0]?.sessionKey} by the setting it was created with.`,
-        };
-      }
       if (mode === "never") {
         return {
           allowed: false,
           error:
-            `Session communication ${direction} is disabled for ${endpoints[0]?.sessionKey}` +
-            (endpoint === endpoints[0] ? "." : " by a session it was created from."),
+            "Session communication " + direction + " is disabled for " + endpoint.sessionKey + ".",
         };
       }
-      if (mode === "ask" || created === "ask") {
+      if (mode === "ask") {
         const automatic =
           endpoint === endpoints[0] &&
           resolveSessionFullAccessConsent(endpoint.entry) !== undefined &&

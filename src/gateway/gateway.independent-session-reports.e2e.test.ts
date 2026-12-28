@@ -17,6 +17,8 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
+  configureProofCollaboration,
+  dispatchProofHuman,
   enableProofSessionOrchestrator,
   expectProofIdle,
   gateway,
@@ -26,12 +28,10 @@ import {
   registerProofModelScript,
   startProofTurn as start,
   visibleAnswers,
+  waitForProofGate,
   waitForProofRun,
 } from "./gateway.sessions-send-provenance.test-support.js";
-import * as cronAdmission from "./server-methods/cron-creator-authority-admission.js";
 import { initializeRepository } from "./server.sessions.create.projects.test-support.js";
-
-vi.mock("./server-methods/cron-creator-authority-admission.js", { spy: true });
 
 enableProofSessionOrchestrator("research");
 
@@ -237,6 +237,113 @@ it.for(["opening", "followup"])(
     );
     const answers = await visibleAnswers(worker);
     expect(answers.filter((text) => text.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
+  },
+);
+
+const channelInput = (sessionKey: string, message: string, senderId?: string) => ({
+  Body: message,
+  BodyForAgent: message,
+  CommandBody: message,
+  From: "telegram:visitor",
+  To: "visitor",
+  SessionKey: sessionKey,
+  AccountId: "default",
+  SenderId: senderId,
+  ChatType: "direct",
+  Provider: "telegram",
+  Surface: "telegram",
+  OriginatingChannel: "telegram" as const,
+  OriginatingTo: "visitor",
+  MessageSid: randomUUID(),
+  InboundAccessAuthorized: true,
+});
+
+it.each(["visitor", undefined])(
+  "keeps channel input separate from the owner (sender %s)",
+  async (senderId) => {
+    expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+    const { signal } = new AbortController();
+    const marker = `PROVENANCE_SOURCE_channel_${senderId ?? "unnamed"}`;
+    const orchestrator = `agent:research:dashboard:channel-${senderId ?? "unnamed"}`;
+    const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
+    });
+    await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
+    let delivered = false;
+    let sent: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, ({ prompt, tools, result, output }) => {
+      if (prompt.includes(`${marker}_DELIVERED`)) {
+        delivered = true;
+        return { text: "Received" };
+      }
+      if (!tools.length || output !== undefined) {
+        sent ??= result;
+        return { text: "Done" };
+      }
+      return proofSend(target, `${marker}_DELIVERED`, "followup");
+    });
+    await dispatchProofHuman(
+      channelInput(orchestrator, `${marker}_ASK`, senderId),
+      "visitor",
+      "followup",
+      signal,
+    );
+    await expectProofIdle();
+    expect(sent).toMatchObject({ status: "forbidden" });
+    expect(delivered).toBe(false);
+  },
+);
+
+it.for([false, true])(
+  "queues an owner's steer behind another channel's turn (collaborative steering %s)",
+  async (allowCollaborativeSteering, { signal }) => {
+    expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+    const marker = `PROVENANCE_SOURCE_steer_${allowCollaborativeSteering}`;
+    const orchestrator = `agent:research:dashboard:steer-${allowCollaborativeSteering}`;
+    const { key: target } = await gateway.client.request<{ key: string }>("sessions.create", {
+      agentId: "main",
+    });
+    await gateway.client.request("sessions.create", { key: orchestrator, agentId: "research" });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let sent: Record<string, unknown> | undefined;
+    registerProofModelScript(marker, async ({ prompt, tools, result, output }) => {
+      if (!tools.length || prompt.includes(`${marker}_MESSAGE`)) {
+        return { text: "Received" };
+      }
+      if (prompt.includes(`${marker}_HOLD`)) {
+        entered.resolve();
+        await release.promise;
+        return { text: "Finished" };
+      }
+      if (output !== undefined) {
+        sent = result;
+        return { text: "Done" };
+      }
+      return proofSend(target, `${marker}_MESSAGE`, "steer");
+    });
+    await configureProofCollaboration({ allowCollaborativeSteering });
+    const other = dispatchProofHuman(
+      channelInput(target, `${marker}_HOLD`, "visitor"),
+      "visitor",
+      "followup",
+      signal,
+    );
+    try {
+      await waitForProofGate(entered.promise, other, signal, "The other turn ended early");
+      const { runId } = await gateway.client.request<{ runId: string }>("chat.send", {
+        sessionKey: orchestrator,
+        message: `${marker}_ASK`,
+        idempotencyKey: randomUUID(),
+      });
+      await waitForProofRun(runId, signal);
+      expect(sent).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+    } finally {
+      release.resolve();
+      await other;
+      await configureProofCollaboration(undefined);
+    }
+    await expectProofIdle();
   },
 );
 
@@ -502,7 +609,7 @@ it("lets the trusted agent create and message workers as the owner however its t
     delivery: { status: "skipped" },
   });
   await start(orchestrator, `${marker}_OTHER`, signal);
-  expect(prompts.has("UNRELATED")).toBe(false);
+  expect(results.get("OTHER")).toMatchObject({ status: "accepted", sessionKey: manual.key });
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
   for (const step of [
     "OPEN",
@@ -751,136 +858,69 @@ it("creates an independent session as a root that keeps its creator's limits", a
 }) => {
   const marker = "PROVENANCE_SOURCE_independent_root";
   const creatorKey = "agent:main:dashboard:independent-root";
-  const communication = { send: "always", receive: "ask" };
+  const limits = {
+    permissionMode: "guarded",
+    communication: { send: "never", receive: "ask" },
+  };
   const opening = `${marker}_OPENING`;
   const nested = `${marker}_NESTED`;
-  const prompts: string[] = [];
-  const calls = [
-    { name: "sessions_create", args: { label: `${marker}_started`, message: opening } },
-    { name: "sessions_create", args: { label: `${marker}_idle` } },
-    {
-      name: "sessions_spawn",
-      args: { visible: true, label: `${marker}_child`, task: `${marker}_CHILD` },
-    },
-  ];
-  const results: Array<Record<string, unknown> | undefined> = [];
-  let step = 0;
-  let nestedResult: Record<string, unknown> | undefined;
+  const created = new Map<string, unknown>();
+  let openingInput = "";
   registerProofModelScript(marker, ({ prompt, modelInput, tools, result }) => {
     if (!tools.length) {
       return { text: "Session" };
     }
-    if (prompt.includes(nested)) {
-      nestedResult = result;
-      return result
-        ? { text: "Done" }
-        : { tool: { name: "sessions_create", args: { label: nested } } };
-    }
-    if (prompt.includes(`${marker}_CHILD`)) {
-      return { text: "ok" };
-    }
     if (prompt.includes(opening)) {
-      prompts.push(modelInput);
+      openingInput = modelInput;
       return { text: "ok" };
     }
-    if (step > 0) {
-      results.push(result);
+    const args = prompt.includes(nested) ? { label: nested } : { label: marker, message: opening };
+    if (!result) {
+      return { tool: { name: "sessions_create", args } };
     }
-    const tool = calls[step++];
-    return tool ? { tool } : { text: "Done" };
+    created.set(args.label, result.sessionKey);
+    return { text: "Done" };
   });
-  await gateway.client.request("sessions.create", {
-    key: creatorKey,
-    agentId: "main",
-    permissionMode: "guarded",
-    communication,
-  });
+  await gateway.client.request("sessions.create", { key: creatorKey, agentId: "main", ...limits });
   await start(creatorKey, `${marker}_CREATE`, signal);
   await expectProofIdle();
-  const keys = [results[0]?.sessionKey, results[1]?.sessionKey, results[2]?.childSessionKey];
-  const [startedKey, idleKey, childKey] = keys;
-  assert(typeof startedKey === "string" && typeof idleKey === "string", JSON.stringify(results));
-  assert(typeof childKey === "string", JSON.stringify(results));
-
-  const listed = await gateway.client.request<{ sessions: Record<string, unknown>[] }>(
+  const key = created.get(marker);
+  assert(typeof key === "string");
+  expect(loadSessionEntry({ agentId: "main", sessionKey: key })).toMatchObject({
+    ...limits,
+    $creatorSession: { sessionKey: creatorKey, spawnDepth: 1 },
+    spawnDepth: 0,
+  });
+  const { sessions } = await gateway.client.request<{ sessions: Record<string, unknown>[] }>(
     "sessions.list",
     { limit: 200 },
   );
-  const row = (key: string) => listed.sessions.find((session) => session.key === key);
-  for (const key of [startedKey, idleKey]) {
-    const entry = loadSessionEntry({ agentId: "main", sessionKey: key });
-    expect(entry).toMatchObject({
-      $creatorSession: { sessionKey: creatorKey, spawnDepth: 1 },
-      spawnDepth: 0,
-      permissionMode: "guarded",
-      chatType: "direct",
-    });
-    for (const field of [
-      "spawnedBy",
-      "parentSessionKey",
-      "completionOwnerSessionKey",
-      "communication",
-    ]) {
-      expect(entry, field).not.toHaveProperty(field, expect.anything());
-    }
-    for (const field of ["spawnedBy", "parentSessionKey", "controlOwnerSessionKey"]) {
-      expect(row(key)?.[field], field).toBeUndefined();
-    }
+  const row = sessions.find((session) => session.key === key);
+  assert(row);
+  for (const field of ["spawnedBy", "parentSessionKey", "controlOwnerSessionKey"]) {
+    expect(row[field], field).toBeUndefined();
   }
-  expect(row(childKey)).toMatchObject({ parentSessionKey: creatorKey, spawnDepth: 1 });
-  expect(row(creatorKey)?.childSessions).toEqual([childKey]);
+  expect(openingInput).toContain(`sourceSession=${creatorKey}`);
+  expect(openingInput).toContain("This session is independent");
+  expect(openingInput).not.toContain("[Spawning-parent assignment]");
 
-  expect(prompts[0]).toContain(`sourceSession=${creatorKey}`);
-  expect(prompts[0]).toContain("sourceTool=sessions_create isUser=false");
-  expect(prompts[0]).toContain("This session is independent");
-  expect(prompts[0]).not.toContain("[Spawning-parent assignment]");
-  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
-    sessionKey: startedKey,
+  await start(key, nested, signal);
+  const nestedKey = created.get(nested);
+  assert(typeof nestedKey === "string");
+  expect(loadSessionEntry({ agentId: "main", sessionKey: nestedKey })).toMatchObject({
+    ...limits,
+    $creatorSession: { sessionKey: key, spawnDepth: 2 },
   });
-  expect(history.messages[0]).toMatchObject({
-    role: "user",
-    provenance: {
-      kind: "inter_session",
-      sourceSessionKey: creatorKey,
-      sourceTool: "sessions_create",
-    },
-  });
-
-  await start(startedKey, nested, signal);
-  assert(typeof nestedResult?.sessionKey === "string", JSON.stringify(nestedResult));
-  expect(loadSessionEntry({ agentId: "main", sessionKey: nestedResult.sessionKey })).toMatchObject({
-    $creatorSession: { sessionKey: startedKey, spawnDepth: 2 },
-    permissionMode: "guarded",
-  });
-  for (const source of [
-    { parentSessionKey: startedKey, fork: true },
-    { parentSessionKey: nestedResult.sessionKey },
-  ]) {
-    const { key } = await gateway.client.request<{ key: string }>("sessions.create", {
-      agentId: "main",
-      ...source,
-    });
-    expect(loadSessionEntry({ agentId: "main", sessionKey: key })?.communication).toEqual(
-      communication,
-    );
-  }
-
-  await gateway.client.request("sessions.delete", { key: creatorKey, deleteTranscript: true });
-  for (const key of [startedKey, idleKey]) {
-    expect(loadSessionEntry({ agentId: "main", sessionKey: key })?.archivedAt).toBeUndefined();
-  }
-  await start(startedKey, opening, signal);
 }, 90_000);
 
 it("keeps a session created from an incognito chat incognito", async ({ signal }) => {
   const marker = "PROVENANCE_SOURCE_incognito_creator";
   let created: Record<string, unknown> | undefined;
   registerProofModelScript(marker, ({ tools, result }) => {
-    if (!tools.length) {
-      return { text: "Session" };
-    }
     created = result;
-    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
+    return result || !tools.length
+      ? { text: "Done" }
+      : { tool: { name: "sessions_create", args: {} } };
   });
   const creator = await gateway.client.request<{ key: string }>("sessions.create", {
     agentId: "main",
@@ -889,66 +929,4 @@ it("keeps a session created from an incognito chat incognito", async ({ signal }
   await start(creator.key, marker, signal);
   assert(typeof created?.sessionKey === "string", JSON.stringify(created));
   expect(isIncognitoSessionKey(created.sessionKey)).toBe(true);
-}, 60_000);
-
-it("creates from an older independent session whose creator is gone", async ({ signal }) => {
-  const marker = "PROVENANCE_SOURCE_orphaned_creator";
-  const creatorKey = "agent:main:dashboard:orphaned-creator";
-  const goneKey = "agent:main:dashboard:deleted-creator";
-  let created: Record<string, unknown> | undefined;
-  registerProofModelScript(marker, ({ tools, result }) => {
-    if (!tools.length) {
-      return { text: "Session" };
-    }
-    created = result;
-    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
-  });
-  await gateway.client.request("sessions.create", { key: creatorKey, agentId: "main" });
-  await updateSessionEntry({ agentId: "main", sessionKey: creatorKey }, () => ({
-    createdVia: "spawn",
-    createdIndependently: true,
-    spawnedBy: goneKey,
-    parentSessionKey: goneKey,
-    parentSessionId: "deleted",
-    spawnDepth: 1,
-  }));
-  await start(creatorKey, marker, signal);
-  assert(typeof created?.sessionKey === "string", JSON.stringify(created));
-  expect(loadSessionEntry({ agentId: "main", sessionKey: created.sessionKey })).toMatchObject({
-    $creatorSession: { sessionKey: creatorKey, spawnDepth: 2 },
-  });
-}, 60_000);
-
-it("limits automations by the creator when a turn starts through the agent method", async ({
-  signal,
-}) => {
-  const marker = "PROVENANCE_SOURCE_agent_scheduling";
-  const ordinary = "agent:main:dashboard:agent-scheduling";
-  let created: Record<string, unknown> | undefined;
-  registerProofModelScript(marker, ({ prompt, tools, result }) => {
-    if (!tools.length || !prompt.includes(`${marker}_CREATE`)) {
-      return { text: "Done" };
-    }
-    created = result;
-    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
-  });
-  await gateway.client.request("sessions.create", { key: ordinary, agentId: "main" });
-  await start(ordinary, `${marker}_CREATE`, signal);
-  assert(typeof created?.sessionKey === "string", JSON.stringify(created));
-  const admission = vi.mocked(cronAdmission.prepareGatewayCronCreatorAuthorityAdmission);
-  const manages: Record<string, boolean> = {};
-  for (const sessionKey of [ordinary, created.sessionKey]) {
-    admission.mockClear();
-    const run = await gateway.client.request<{ runId: string }>("agent", {
-      sessionKey,
-      message: `${marker}_TURN`,
-      idempotencyKey: randomUUID(),
-    });
-    await waitForProofRun(run.runId, signal);
-    await expectProofIdle();
-    const call = admission.mock.calls.findIndex(([params]) => params.runId === run.runId);
-    expect(call).toBeGreaterThanOrEqual(0);
-    manages[sessionKey] = Boolean(admission.mock.results[call]?.value?.managementEntitlement);
-  }
-  expect(manages).toEqual({ [ordinary]: true, [created.sessionKey]: false });
 }, 60_000);

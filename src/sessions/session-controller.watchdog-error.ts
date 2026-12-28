@@ -72,7 +72,7 @@ export function readSessionWatchdogFailure(error: unknown) {
   return undefined;
 }
 
-export function readSessionWatchdogExecStopMessage(error: unknown): string | undefined {
+export function readSessionWatchdogStopMessage(error: unknown): string | undefined {
   for (const candidate of collectNestedErrorCandidates(error)) {
     if (
       candidate instanceof SessionWatchdogError &&
@@ -80,6 +80,9 @@ export function readSessionWatchdogExecStopMessage(error: unknown): string | und
       candidate.pendingTools.some((tool) => tool.awaiting?.some((wait) => wait.kind === "exec"))
     ) {
       return candidate.message;
+    }
+    if (candidate instanceof SessionWatchdogError && candidate.stalled) {
+      return SESSION_STALL_ERROR;
     }
   }
   return undefined;

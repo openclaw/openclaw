@@ -19,8 +19,6 @@ it("counts spawn limits from an independent root's creation depth", () => {
   const root: SessionEntry = {
     sessionId: "root-id",
     updatedAt: 1,
-    createdVia: "spawn",
-    createdIndependently: true,
     $creatorSession: {
       sessionKey: parent,
       sessionId: "parent-id",

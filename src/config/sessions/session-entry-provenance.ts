@@ -7,7 +7,6 @@ import type {
   SessionRow,
 } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
-import type { SessionCommunicationPolicy } from "../../../packages/gateway-protocol/src/session-communication.js";
 import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import { buildAgentMainSessionKey } from "../../routing/session-key.js";
 import type { HookExternalContentSource } from "../../security/external-content.js";
@@ -196,54 +195,7 @@ export type SessionCreatorSource = {
   sessionId: string;
   requesterSenderIsOwner: boolean;
   spawnDepth: number;
-  communication?: SessionCommunicationPolicy;
-  communicationSetBy?: { send?: string; receive?: string };
 };
-
-export function captureCreatorCommunication(
-  creator:
-    | {
-        communication?: SessionCommunicationPolicy;
-        $creatorSession?: SessionCreatorSource;
-      }
-    | undefined,
-): Pick<SessionCreatorSource, "communication" | "communicationSetBy"> {
-  const { communication } = inheritSessionCommunication(creator);
-  if (!communication) {
-    return {};
-  }
-  const older = creator?.$creatorSession;
-  const setBy: NonNullable<SessionCreatorSource["communicationSetBy"]> = {};
-  for (const direction of ["send", "receive"] as const) {
-    if (older && communication[direction] !== creator?.communication?.[direction]) {
-      setBy[direction] = older.communicationSetBy?.[direction] ?? older.sessionKey;
-    }
-  }
-  return {
-    communication,
-    ...(setBy.send || setBy.receive ? { communicationSetBy: setBy } : {}),
-  };
-}
-
-export function inheritSessionCommunication(
-  source:
-    | {
-        communication?: SessionCommunicationPolicy;
-        $creatorSession?: SessionCreatorSource;
-      }
-    | undefined,
-): { communication?: SessionCommunicationPolicy } {
-  const policies = [source?.communication, source?.$creatorSession?.communication];
-  const strictest = (direction: "send" | "receive") =>
-    (["never", "ask", "always"] as const).find((mode) =>
-      policies.some((policy) => policy?.[direction] === mode),
-    );
-  const send = strictest("send");
-  const receive = strictest("receive");
-  return send || receive
-    ? { communication: { ...(send ? { send } : {}), ...(receive ? { receive } : {}) } }
-    : {};
-}
 
 export function resolveSessionLimitSource(
   entry: { $creatorSession?: unknown; spawnedBy?: unknown; spawnDepth?: unknown } | undefined,

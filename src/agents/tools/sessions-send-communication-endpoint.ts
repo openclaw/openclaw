@@ -14,10 +14,7 @@ import {
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
-import {
-  resolveSessionCommunicationPolicy,
-  type SessionCommunicationMode,
-} from "../../sessions/communication-policy.js";
+import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
 export async function readSessionCommunicationLineage(
@@ -38,12 +35,6 @@ export async function readSessionCommunicationLineage(
   let child = root;
   let policyChild = root;
   let automationPolicy = false;
-  const createdLimits: Array<{
-    direction: "send" | "receive";
-    mode: SessionCommunicationMode;
-    setBy: string;
-    creator: CommunicationEndpoint;
-  }> = [];
   while (true) {
     if (options.includeScheduled && isCronSessionKey(child.sessionKey)) {
       automationPolicy = true;
@@ -136,17 +127,6 @@ export async function readSessionCommunicationLineage(
     if (options.includeScheduled && (policyChild !== child || scope.runId || !spawner)) {
       policyChild.policyDefaults = explicitOnlyDefaults;
     }
-    if (child.entry?.$creatorSession && !child.entry.spawnedBy) {
-      child.policyDefaults = explicitOnlyDefaults;
-      const { communication: own, $creatorSession: creator } = child.entry;
-      for (const direction of ["send", "receive"] as const) {
-        const mode = own?.[direction] ? undefined : creator.communication?.[direction];
-        if (mode) {
-          const setBy = creator.communicationSetBy?.[direction] ?? creator.sessionKey;
-          createdLimits.push({ direction, mode, setBy, creator: parent });
-        }
-      }
-    }
     if (automationPolicy) {
       parent.policyDefaults = currentDefaults;
     }
@@ -159,13 +139,6 @@ export async function readSessionCommunicationLineage(
     }
     child = parent;
     policyChild = parent;
-  }
-  for (const { direction, mode, setBy, creator } of createdLimits) {
-    const holder = chain.find((item) => item.sessionKey === setBy) ?? creator;
-    const known = holder.createdPolicy?.[direction];
-    if (known !== "never" && (known !== "ask" || mode === "never")) {
-      holder.createdPolicy = { ...holder.createdPolicy, [direction]: mode };
-    }
   }
   return chain;
 }

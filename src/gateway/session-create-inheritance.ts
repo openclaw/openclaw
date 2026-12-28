@@ -8,7 +8,6 @@ import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { inheritTelegramPostingLimits } from "../config/sessions/session-entry-lineage.js";
 import {
   attributeDelegatedSessionCreator,
-  inheritSessionCommunication,
   inheritSessionCreationPolicy,
   inheritSessionGitContributorProfileIds,
   inheritSpawnSessionOwner,
@@ -85,8 +84,8 @@ export function inheritSessionCreateParentFields(params: {
   if (overrides.fastMode !== undefined) {
     delete inherited.fastMode;
   }
-  if (params.newExplicitChild && overrides.communication === undefined) {
-    Object.assign(inherited, inheritSessionCommunication(parent));
+  if (params.newExplicitChild && overrides.communication === undefined && parent?.communication) {
+    inherited.communication = { ...parent.communication };
   }
   if (params.newStandaloneRoot && !params.selectedModel) {
     inherited.modelOverrideSource = "default";

@@ -4,7 +4,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
-import { captureCreatorCommunication } from "../../config/sessions/session-entry-provenance.js";
 import { runSessionRegistryMaintenanceForStore } from "../../config/sessions/session-registry-maintenance.js";
 import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -697,155 +696,34 @@ describe("sessions_send communication boundary", () => {
     },
   );
   it.each(["send", "receive"] as const)(
-    "follows the creator's %s setting over the Gateway default in a created session",
+    "applies the creator's current %s setting to every session created from it",
     async (direction) => {
-      state.config = { session: { communication: { [direction]: "never" } } };
-      const creator = endpoint("creator", { communication: { [direction]: "always" } });
-      const created = (entry: Partial<SessionEntry> = {}) => {
-        const session = endpoint("created", {
-          createdIndependently: true,
-          $creatorSession: {
-            sessionKey: creator.sessionKey,
-            sessionId: creator.entry!.sessionId,
-            requesterSenderIsOwner: false,
-            spawnDepth: 1,
-          },
-          ...entry,
-        });
-        const input = direction === "send" ? operation(session) : operation(undefined, session);
-        input.callGateway.mockClear();
-        return input;
-      };
-      await delivered(created());
-      expect(state.approve).not.toHaveBeenCalled();
-      await denied(created({ communication: { [direction]: "never" } }), "is disabled for");
-      endpoint("creator", { communication: { [direction]: "ask" } });
-      await delivered(created());
-      expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
-        { direction, endpoint: expect.objectContaining({ sessionKey: creator.sessionKey }) },
-      ]);
-      endpoint("creator");
-      await denied(created(), "is disabled for");
-    },
-  );
-  it.each(["send", "receive"] as const)(
-    "asks the creator's approver to %s for every session created from it",
-    async (direction) => {
-      let creator = endpoint("creator", { communication: { [direction]: "ask" } });
+      let newest = endpoint("creator");
       for (const name of ["first", "second"]) {
-        creator = endpoint(name, {
-          createdIndependently: true,
+        newest = endpoint(name, {
           $creatorSession: {
-            sessionKey: creator.sessionKey,
-            sessionId: creator.entry!.sessionId,
+            sessionKey: newest.sessionKey,
+            sessionId: newest.entry!.sessionId,
             requesterSenderIsOwner: false,
             spawnDepth: 1,
-            ...captureCreatorCommunication(creator.entry),
           },
-          permissionMode: "full",
-          fullAccessConsentSessionId: name,
+          communication: { [direction]: "always" },
         });
-        state.approve.mockClear();
-        const input = direction === "send" ? operation(creator) : operation(undefined, creator);
-        input.callGateway.mockClear();
-        await delivered(input);
-        expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
-          { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
-        ]);
       }
-      endpoint("creator", { communication: { [direction]: "always" } });
-      state.approve.mockClear();
-      const relaxed = direction === "send" ? operation(creator) : operation(undefined, creator);
-      relaxed.callGateway.mockClear();
-      await delivered(relaxed);
-      expect(
-        state.approve.mock.calls.map(([{ approval }]) => approval.endpoint.sessionKey),
-      ).toEqual(["agent:main:creator"]);
-      endpoint("creator", { communication: { [direction]: "never" } });
-      const disabled = direction === "send" ? operation(creator) : operation(undefined, creator);
-      disabled.callGateway.mockClear();
-      await denied(
-        disabled,
-        `Session communication ${direction} is disabled for agent:main:second by a session it was created from.`,
-      );
-      state.rows.delete("agent:main:creator");
-      const orphaned = direction === "send" ? operation(creator) : operation(undefined, creator);
-      orphaned.callGateway.mockClear();
-      await denied(
-        orphaned,
-        "Session agent:main:second cannot exchange messages: a session it was created from was deleted or replaced.",
-      );
-    },
-  );
-  it.each(["send", "receive"] as const)(
-    "keeps the creator's %s setting from creation until the created session replaces it",
-    async (direction) => {
-      const creator = endpoint("creator", {
-        communication: { send: "always", receive: "always" },
-      });
-      const created = (saved: "never" | "ask", own?: "always" | "ask") => {
-        const session = endpoint("created", {
-          createdIndependently: true,
-          $creatorSession: {
-            sessionKey: creator.sessionKey,
-            sessionId: creator.entry!.sessionId,
-            requesterSenderIsOwner: false,
-            spawnDepth: 1,
-            communication: { [direction]: saved },
-          },
-          ...(own ? { communication: { [direction]: own } } : {}),
-        });
-        const input = direction === "send" ? operation(session) : operation(undefined, session);
-        input.callGateway.mockClear();
-        state.approve.mockClear();
-        return input;
+      const input = () => {
+        const next = direction === "send" ? operation(newest) : operation(undefined, newest);
+        next.callGateway.mockClear();
+        return next;
       };
-      const approvers = () =>
-        state.approve.mock.calls.map(([{ approval }]) => approval.endpoint.sessionKey);
-      await denied(created("never"), "by the setting it was created with.");
-      await delivered(created("ask"));
-      expect(approvers()).toEqual([creator.sessionKey]);
-      await delivered(created("never", "always"));
-      expect(approvers()).toEqual([]);
-      await delivered(created("ask", "ask"));
-      expect(approvers()).toEqual(["agent:main:created"]);
-    },
-  );
-  it.each([
-    ["ask", "always", ["agent:main:middle"]],
-    [undefined, "always", ["agent:main:oldest"]],
-    ["always", "always", ["agent:main:oldest"]],
-  ] as const)(
-    "asks the session that set the saved limit when the middle session had %s",
-    async (own, relaxed, approvers) => {
-      const session = (
-        name: string,
-        creator: CommunicationEndpoint | undefined,
-        mode: "ask" | "always" | undefined,
-      ) =>
-        endpoint(name, {
-          ...(creator
-            ? {
-                createdIndependently: true as const,
-                $creatorSession: {
-                  sessionKey: creator.sessionKey,
-                  sessionId: creator.entry!.sessionId,
-                  requesterSenderIsOwner: false,
-                  spawnDepth: 1,
-                  ...captureCreatorCommunication(creator.entry),
-                },
-              }
-            : {}),
-          ...(mode ? { communication: { send: mode } } : {}),
-        });
-      const oldest = session("oldest", undefined, "ask");
-      const newest = session("newest", session("middle", oldest, own), undefined);
-      session("middle", oldest, relaxed);
-      session("oldest", undefined, "always");
-      await delivered(operation(newest));
-      expect(
-        state.approve.mock.calls.map(([{ approval }]) => approval.endpoint.sessionKey),
-      ).toEqual(approvers);
+      endpoint("creator", { communication: { [direction]: "ask" } });
+      await delivered(input());
+      expect(state.approve.mock.calls.map(([{ approval }]) => approval)).toEqual([
+        { direction, endpoint: expect.objectContaining({ sessionKey: "agent:main:creator" }) },
+      ]);
+      endpoint("creator", { communication: { [direction]: "never" } });
+      await denied(input(), `${direction} is disabled for agent:main:second`);
+      state.rows.delete("agent:main:creator");
+      await denied(input(), "a session it was created from was deleted or replaced");
     },
   );
   it("does not request fresh consent during durable delivery recovery", async () => {

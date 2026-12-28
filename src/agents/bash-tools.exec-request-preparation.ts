@@ -51,10 +51,12 @@ export type ExecToolArgs = Record<string, unknown> & {
   env?: Record<string, string>;
   yieldMs?: number;
   background?: boolean;
+  replyOnExit?: boolean;
   awaitResults?: boolean;
   timeoutSeconds?: number;
   pty?: boolean;
   elevated?: boolean;
+  secretProxy?: boolean;
   host?: string;
   ask?: string;
   node?: string;
@@ -92,6 +94,9 @@ export function assertSupportedExecParams(args: unknown): void {
   }
   if (args.awaitResults === true && args.background === true) {
     throw new ToolInputError("exec with awaitResults=true cannot be detached with background=true");
+  }
+  if (args.secretProxy !== undefined && typeof args.secretProxy !== "boolean") {
+    throw new ToolInputError("exec secretProxy must be a boolean");
   }
   if (Object.hasOwn(args, "timeout")) {
     throw new ToolInputError(

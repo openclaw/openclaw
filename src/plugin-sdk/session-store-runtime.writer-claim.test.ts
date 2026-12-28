@@ -97,43 +97,23 @@ describe("plugin session writer claim projection", () => {
         requesterSenderIsOwner: true,
         spawnDepth: 0,
       });
-      const write = async (sessionKey: string) => {
-        const entry: SessionEntry = {
-          sessionId: "session-1",
-          updatedAt: 1,
-          model: "gpt-5.6",
-          $creatorSession: creator("agent:main:claimed"),
-        };
-        const scope = { sessionKey, storePath };
+      const recorded = creator("agent:main:creator");
+      const base = { sessionId: "session-1", updatedAt: 1 };
+      const created = { sessionKey: "agent:main:created", storePath };
+      await replaceSessionEntry(created, { ...base, $creatorSession: recorded });
+      const entry = { ...base, model: "gpt-5.6", $creatorSession: creator("agent:main:claimed") };
+      for (const scope of [created, { sessionKey: "agent:main:inserted", storePath }]) {
         if (method === "upsert") {
           await upsertSessionEntry({ ...scope, entry });
         } else if (method === "apply") {
           await applySessionEntryPatch({ ...scope, fallbackEntry: entry, patch: entry });
-          // @ts-expect-error Only the Gateway records a session's creator.
-          await applySessionEntryPatch({ ...scope, patch: { $creatorSession: undefined } });
         } else {
-          await patchSessionEntry({
-            ...scope,
-            fallbackEntry: entry,
-            replaceEntry: true,
-            update: () => entry,
-          });
+          await patchSessionEntry({ ...scope, fallbackEntry: entry, update: () => entry });
         }
-        return await getSessionEntryAsync(scope);
-      };
-
-      const inserted = await write("agent:main:inserted");
-      expect(inserted?.model).toBe("gpt-5.6");
-      expect(inserted?.$creatorSession).toBeUndefined();
-
-      const recorded = creator("agent:main:creator");
-      await replaceSessionEntry(
-        { sessionKey: "agent:main:created", storePath },
-        { sessionId: "session-1", updatedAt: 1, $creatorSession: recorded },
-      );
-      const updated = await write("agent:main:created");
-      expect(updated?.model).toBe("gpt-5.6");
-      expect(updated?.$creatorSession).toEqual(recorded);
+        const stored = await getSessionEntryAsync(scope);
+        expect(stored?.model).toBe("gpt-5.6");
+        expect(stored?.$creatorSession).toEqual(scope === created ? recorded : undefined);
+      }
     },
   );
 

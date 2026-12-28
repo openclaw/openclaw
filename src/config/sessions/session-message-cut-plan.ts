@@ -13,10 +13,7 @@ import type {
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
 import { buildSessionForkSource } from "./session-entry-lineage.js";
 import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
-import {
-  buildSessionCreationStamp,
-  inheritSessionCommunication,
-} from "./session-entry-provenance.js";
+import { buildSessionCreationStamp } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
 import type {
@@ -392,7 +389,9 @@ function buildMessageCutSessionEntry(
             params.entryId,
           ),
           parentSessionKey: params.canonicalSourceKey,
-          ...inheritSessionCommunication(currentEntry),
+          ...(currentEntry.communication
+            ? { communication: { ...currentEntry.communication } }
+            : {}),
           ...(currentEntry.visibility === "draft" ? { visibility: "draft" as const } : {}),
           ...params.forkWorkspace,
           ...(params.creation ? buildSessionCreationStamp(params.creation) : {}),

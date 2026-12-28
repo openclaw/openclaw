@@ -20,22 +20,28 @@ export function createSandboxContext(overrides: {
   buildExecSpec?: Backend["buildExecSpec"];
   finalizeExec?: Backend["finalizeExec"];
   runShellCommand?: Backend["runShellCommand"];
+  workspaceDir?: string;
+  agentWorkspaceDir?: string;
+  workspaceAccess?: SandboxContext["workspaceAccess"];
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
+  readDirectory?: FsBridge["readDirectory"];
+  copySourceAdmission?: FsBridge["copySourceAdmission"];
   readFile?: FsBridge["readFile"];
   remove?: FsBridge["remove"];
   resolvePinnedMutationTarget?: FsBridge["resolvePinnedMutationTarget"];
   resolveReadPolicyPath?: FsBridge["resolveReadPolicyPath"];
   stat?: FsBridge["stat"];
+  statCopySource?: FsBridge["statCopySource"];
   writeFile?: FsBridge["writeFile"];
 }): SandboxContext {
   return {
     enabled: true,
     backendId: "docker",
     sessionKey: "agent:codex:test",
-    workspaceDir: "/host/workspace",
-    agentWorkspaceDir: "/host/workspace",
-    workspaceAccess: "rw",
+    workspaceDir: overrides.workspaceDir ?? "/host/workspace",
+    agentWorkspaceDir: overrides.agentWorkspaceDir ?? "/host/workspace",
+    workspaceAccess: overrides.workspaceAccess ?? "rw",
     runtimeId: "openclaw-test-runtime",
     runtimeLabel: "openclaw-test-runtime",
     containerName: "openclaw-test-runtime",
@@ -69,10 +75,13 @@ export function createSandboxContext(overrides: {
       readFile: overrides.readFile ?? (async () => Buffer.alloc(0)),
       writeFile: overrides.writeFile ?? (async () => undefined),
       mkdirp: overrides.mkdirp ?? (async () => undefined),
+      readDirectory: overrides.readDirectory,
+      copySourceAdmission: overrides.copySourceAdmission,
       remove: overrides.remove ?? (async () => undefined),
       rename: async () => undefined,
       resolvePinnedMutationTarget: overrides.resolvePinnedMutationTarget,
       resolveReadPolicyPath: overrides.resolveReadPolicyPath,
+      statCopySource: overrides.statCopySource,
       stat:
         overrides.stat ??
         (async ({ filePath }) => ({

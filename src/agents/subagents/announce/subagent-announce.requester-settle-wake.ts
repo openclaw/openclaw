@@ -726,7 +726,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       };
       try {
         delivery = await deliverGoalCommandResult(
-          { sessionKey: requesterSessionKey, runId: directIdempotencyKey },
+          { sessionKey: requesterSessionKey, runId: directIdempotencyKey, input: reservedInput },
           () =>
             withSubagentProgressDraft(settledBatch, directIdempotencyKey, () =>
               followup

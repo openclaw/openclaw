@@ -1,7 +1,13 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../test/helpers/gateway-integration-fixtures.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { mirrorDeliveredReplyToTranscript } from "../../auto-reply/reply/dispatch-from-config.transcript.js";
@@ -23,6 +29,7 @@ import * as sessionTranscript from "../../config/sessions/transcript.js";
 import { persistInternalSourceReply } from "../../gateway/internal-source-reply-persistence.js";
 import {
   cleanupManagedOutgoingMediaRecords,
+  handleManagedOutgoingMediaHttpRequest,
   MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX,
   resolveManagedOutgoingMediaArtifactDownload,
 } from "../../gateway/managed-image-attachments.js";
@@ -533,6 +540,155 @@ describe("WebChat message tool internal source reply", () => {
             stateDir,
           }),
         ).resolves.toMatchObject({ type: "file", title: "print-proof.pdf" });
+      }
+    });
+  });
+
+  it("delivers workspace diffs and patches and keeps other limits", async () => {
+    await withOpenClawTestState({ layout: "state-only", prefix: "diff-send-" }, async (state) => {
+      const { stateDir, workspaceDir } = state;
+      const sessionKey = "agent:main:webchat:dm:diff-proof";
+      const sessionId = "diff-proof-session";
+      const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
+      const scope = { agentId: "main", sessionKey, sessionId, storePath };
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      const diff = "diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-old\n+new\n";
+      const files = {
+        "fix.diff": diff,
+        "fix.patch": diff,
+        "alias.patch": diff.replace("+new", "+alias"),
+        "0001-fix.patch": `From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\nSubject: [PATCH] fix\n\n---\n${diff}`,
+        "debug.log": "plain text\n",
+        "binary.patch": Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]),
+        "tail.patch": Buffer.concat([Buffer.from(diff.repeat(200)), Buffer.from([0xff])]),
+      };
+      await fs.mkdir(workspaceDir, { recursive: true });
+      for (const [name, body] of Object.entries(files)) {
+        await fs.writeFile(path.join(workspaceDir, name), body);
+      }
+      const outside = path.join(stateDir, "private", "outside.diff");
+      await fs.mkdir(path.dirname(outside), { recursive: true });
+      await fs.writeFile(outside, diff);
+      const send = (
+        media: string,
+        {
+          workspaceOnly,
+          ...attachment
+        }: { workspaceOnly?: boolean; filename?: string; contentType?: string } = {},
+      ) =>
+        createCurrentSourceMessageTool({
+          config: {
+            agents: { entries: { main: {} } },
+            ...(workspaceOnly ? { tools: { fs: { workspaceOnly } } } : {}),
+          },
+          workspaceDir,
+          agentSessionKey: sessionKey,
+          currentChannelId: sessionKey,
+          sessionId,
+        }).execute(path.basename(media), {
+          action: "send",
+          media,
+          target: sessionKey,
+          ...attachment,
+        });
+
+      const outboundDir = path.join(stateDir, "media", "outbound");
+      await fs.mkdir(outboundDir, { recursive: true });
+      const cachedBinary = path.join(outboundDir, "cached-binary.patch");
+      await fs.writeFile(cachedBinary, files["binary.patch"]);
+      await expect(send(cachedBinary, { contentType: "binary/octet-stream" })).rejects.toThrow(
+        'Managed media attachment "cached-binary.patch" could not be prepared',
+      );
+      expect(await listManagedImageRecordEntries({ stateDir, sessionKey })).toEqual([]);
+
+      await send(path.join(workspaceDir, "fix.diff"));
+      await send(path.join(workspaceDir, "0001-fix.patch"));
+      const cached = (await fs.readdir(outboundDir)).find((name) => name.endsWith(".diff"));
+      expect(cached).toBeDefined();
+      await send(path.join(outboundDir, String(cached)));
+      await send(path.join(workspaceDir, "fix.diff"), { filename: "review.patch" });
+      for (const [name, contentType] of [
+        ["fix.patch", "application/octet-stream"],
+        ["alias.patch", "binary/octet-stream"],
+      ] as const) {
+        const sent = await send(path.join(workspaceDir, name), { contentType });
+        expect(sent.details).toMatchObject({ status: "ok", deliveryStatus: "sent" });
+      }
+      const forwarded = diff.replace("+new", "+forwarded");
+      const inboundDir = path.join(stateDir, "media", "inbound");
+      await fs.mkdir(inboundDir, { recursive: true });
+      await fs.writeFile(path.join(inboundDir, "forwarded.patch"), forwarded);
+      await send(path.join(inboundDir, "forwarded.patch"));
+      await expect(send(path.join(workspaceDir, "debug.log"))).rejects.toThrow(
+        "Current-source media could not be staged.\n⚠️ debug.log: Rejected by the local attachment allowlist.",
+      );
+      await expect(send(outside, { workspaceOnly: true })).rejects.toThrow(
+        "Current-source media could not be staged.",
+      );
+      for (const name of ["binary.patch", "tail.patch"]) {
+        await expect(send(path.join(workspaceDir, name), { workspaceOnly: true })).rejects.toThrow(
+          name,
+        );
+      }
+
+      const attachments = (await loadTranscriptEvents(scope))
+        .map(readTranscriptEventMessage)
+        .flatMap(readAssistantDisplayContent)
+        .filter((block) => block.type === "attachment")
+        .map((block) => asOptionalRecord(block.attachment));
+      const expected = [
+        ["fix.diff", diff],
+        ["0001-fix.patch", files["0001-fix.patch"]],
+        [expect.stringMatching(/\.diff$/), diff],
+        ["review.patch", diff],
+        ["fix.patch", diff],
+        ["alias.patch", files["alias.patch"]],
+        ["forwarded.patch", forwarded],
+      ] as const;
+      expect(attachments.map((a) => [a?.label, a?.mimeType])).toEqual(
+        expected.map(([label]) => [label, "text/x-diff"]),
+      );
+      const token = randomUUID();
+      const server = createServer((req, res) => {
+        void handleManagedOutgoingMediaHttpRequest(req, res, {
+          auth: { mode: "token", token, allowTailscale: false },
+          stateDir,
+        }).then(
+          (handled) => {
+            if (!handled) {
+              res.writeHead(404).end();
+            }
+          },
+          (error: unknown) => res.destroy(error instanceof Error ? error : undefined),
+        );
+      });
+      const origin = await listenLoopback(server);
+      try {
+        for (const [index, attachment] of attachments.entries()) {
+          const download = await resolveManagedOutgoingMediaArtifactDownload({
+            ...scope,
+            artifactId: String(attachment?.artifactId),
+            stateDir,
+          });
+          expect(download).toMatchObject({
+            type: "file",
+            title: attachment?.label,
+            mimeType: "text/x-diff",
+          });
+          const response = await fetch(new URL(download!.url, origin), {
+            headers: { authorization: `Bearer ${token}` },
+          });
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-type")).toBe("text/x-diff");
+          expect(response.headers.get("content-disposition")).toContain(
+            `filename="${String(attachment?.label)}"`,
+          );
+          expect(Buffer.from(await response.arrayBuffer())).toEqual(
+            Buffer.from(expected[index]![1]),
+          );
+        }
+      } finally {
+        await closeHttpServer(server);
       }
     });
   });

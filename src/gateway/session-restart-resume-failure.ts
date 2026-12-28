@@ -147,7 +147,8 @@ export async function recordRestartResumeFailure(params: {
   ) {
     const text =
       "The Gateway restarted and I couldn't continue your last request. Some steps may already be done. Check them, then send your message again.";
-    const idempotencyKey = `main-session-restart-recovery:refused:${entry.sessionId}:${noteRunId}`;
+    const idempotencyKey =
+      `main-session-restart-recovery:refused:${entry.sessionId}:${noteRunId}` as const;
     const isCurrent = () => !signal.aborted;
     void noteContext?.lifecycleRuntime
       ?.sendNotice({ channel, to, accountId, threadId, text, idempotencyKey, isCurrent })

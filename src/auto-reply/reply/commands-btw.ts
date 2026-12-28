@@ -18,6 +18,7 @@ import {
 } from "../../gateway/message-action-turn-capability.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
@@ -108,6 +109,13 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
               },
             })
           : undefined;
+      if (params.storePath) {
+        recordAcceptedSessionParticipantInput(params.ctx, {
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
+          storePath: params.storePath,
+        });
+      }
       let reply: Awaited<ReturnType<typeof runSessionSideFork>>;
       const senderId = params.ctx.SenderId ?? params.command.senderId;
       const groupChannel =
