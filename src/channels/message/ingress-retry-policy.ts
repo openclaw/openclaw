@@ -9,8 +9,6 @@ import { computeBackoff } from "../../infra/backoff.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 
 export const DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS = 8;
-/** Dead-letter reason for an event whose session only a Gateway restart can restore. */
-export const INGRESS_SESSION_RESTART_REQUIRED_REASON = "session-restart-required";
 export const DEFAULT_INGRESS_RETRY_DEAD_LETTER_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_INGRESS_RETRY_BASE_MS = 1_000;
 export const DEFAULT_INGRESS_RETRY_MAX_MS = 3 * 60_000;
@@ -146,9 +144,8 @@ export function resolveIngressFailureDisposition(params: {
       },
     };
   }
-  // Only a Gateway restart clears this; retrying replays the same refusal until dead-letter.
   if (errors.some(isSessionRestartRequired)) {
-    return { kind: "fail", reason: INGRESS_SESSION_RESTART_REQUIRED_REASON, message, attempt };
+    return { kind: "fail", reason: "session-restart-required", message, attempt };
   }
   const nonRetryable = params.resolveNonRetryableFailure?.(params.err) ?? null;
   if (nonRetryable) {

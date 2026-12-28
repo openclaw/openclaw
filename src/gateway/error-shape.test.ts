@@ -132,7 +132,6 @@ it("reports a session that needs a Gateway restart as not retryable", () => {
     retryable: false,
     details: { code: SESSION_RESTART_REQUIRED_CODE },
   });
-  // Storage that only needs to become ready again keeps its retry advice.
   const transient = errorShapeFromError(
     ErrorCodes.UNAVAILABLE,
     new SessionMutationFactsUnavailableError(),

@@ -413,7 +413,8 @@ class GroupRequestScheduler {
     if (replaceable && this.pendingPriority > 0) {
       return Promise.resolve(yieldToReply(replaceable.preview, replaceable.skip));
     }
-    return new Promise<T>((resolve, reject) => {
+    let cancel!: () => void;
+    const queued = new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
         run: replaceable
           ? async () =>
@@ -423,16 +424,10 @@ class GroupRequestScheduler {
           : run,
         skip: replaceable?.skip,
         preview: replaceable?.preview,
-        resolve: (value) => {
-          signal?.removeEventListener("abort", cancel);
-          (resolve as (value: unknown) => void)(value);
-        },
-        reject: (err) => {
-          signal?.removeEventListener("abort", cancel);
-          reject(err);
-        },
+        resolve: resolve as (value: unknown) => void,
+        reject,
       };
-      const cancel = () => {
+      cancel = () => {
         const queue = this.lanes.get(laneKey);
         const index = queue?.indexOf(request) ?? -1;
         // A request that already left the queue is settled by its own call.
@@ -443,7 +438,6 @@ class GroupRequestScheduler {
         request.reject(canceled());
         this.wakeBlockedDrain?.();
       };
-      signal?.addEventListener("abort", cancel, { once: true });
       const existing = this.lanes.get(laneKey);
       if (existing) {
         existing.push(request);
@@ -453,6 +447,8 @@ class GroupRequestScheduler {
       this.wakeBlockedDrain?.();
       this.start();
     });
+    signal?.addEventListener("abort", cancel, { once: true });
+    return queued.finally(() => signal?.removeEventListener("abort", cancel));
   }
 
   private start(): void {

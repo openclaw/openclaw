@@ -57,7 +57,6 @@ function extractUpdateSenderFacts(update: unknown) {
   };
 }
 
-/** The chat and message a spooled message or button tap came from. */
 export function readTelegramSpooledUpdateChat(update: unknown) {
   const facts = extractUpdateSenderFacts(update);
   if (!facts) {

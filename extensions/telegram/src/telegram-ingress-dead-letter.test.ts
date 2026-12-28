@@ -1,5 +1,4 @@
 import { setImmediate } from "node:timers/promises";
-import { INGRESS_SESSION_RESTART_REQUIRED_REASON } from "openclaw/plugin-sdk/channel-outbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { closeOpenClawStateDatabaseForTest } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -35,7 +34,7 @@ const tap = (senderId: number) => ({
     message: dm(senderId).message,
   },
 });
-const restart = { reason: INGRESS_SESSION_RESTART_REQUIRED_REASON };
+const restart = { reason: "session-restart-required" };
 
 // Notice memory lives for the process, so each test uses its own account.
 function setup(accountId: string, config: OpenClawConfig = cfg) {

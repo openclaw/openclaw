@@ -51,7 +51,6 @@ describe("ingress retry policy", () => {
         attempt: 1,
       });
     }
-    // Storage that only needs to become ready again still retries.
     expect(disposition(wrapError(new SessionMutationFactsUnavailableError()), 0)).toMatchObject({
       kind: "release",
     });

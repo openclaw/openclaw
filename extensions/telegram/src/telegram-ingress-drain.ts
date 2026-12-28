@@ -328,7 +328,6 @@ type CreateTelegramIngressMonitorParams = {
   pollIntervalMs?: number;
   dispatch: TelegramIngressDrainDispatch;
   onDurableAdmission?: (update: unknown, context: { isNew: boolean }) => void | Promise<void>;
-  /** Called after a spooled update is dead-lettered, with the decoded update. */
   onDeadLetter?: (
     update: unknown,
     failure: { reason: string; message: string },

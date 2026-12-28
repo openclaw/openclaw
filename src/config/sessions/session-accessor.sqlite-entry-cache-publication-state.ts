@@ -109,7 +109,6 @@ export function markSessionSharingAuthorityUnknown(
     return;
   }
   unknownSharingAuthorities.add(key);
-  // Nothing else reports this until a request on the session fails, which can be hours later.
   createSubsystemLogger("session-sqlite").warn(
     `Session ${sessionKey} needs a Gateway restart: a write's outcome is unknown, so its access cannot be confirmed until then.`,
   );

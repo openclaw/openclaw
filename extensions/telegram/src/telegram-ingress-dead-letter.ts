@@ -1,8 +1,5 @@
 import type { Api } from "grammy";
-import {
-  INGRESS_SESSION_RESTART_REQUIRED_REASON,
-  resolveChannelMessageSourceReplyDeliveryMode,
-} from "openclaw/plugin-sdk/channel-outbound";
+import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -12,6 +9,8 @@ import {
   readTelegramSpooledUpdateChat,
 } from "./telegram-ingress-supersede-auth.js";
 
+// The shared ingress retry policy reports this dead-letter reason.
+const SESSION_RESTART_REQUIRED_REASON = "session-restart-required";
 const TELEGRAM_SESSION_RESTART_REQUIRED_TEXT =
   "OpenClaw can't continue this conversation until its Gateway restarts. Restart it, then send your message again.";
 
@@ -26,18 +25,14 @@ type TelegramDeadLetterApi = {
   ) => Promise<unknown>;
 };
 
-// Gateway close clears the refusal, also when it restarts in the same process, so the record of
-// who was told ends there too. Polling recovery replaces the ingress monitor, not the refusal.
+// Lives as long as the refusal: cleared by Gateway close, kept when polling recovery replaces
+// the ingress monitor.
 const notifiedChatsByAccount = resolveGlobalMap<string, Set<string>>(
   Symbol.for("openclaw.telegram.restart-notices"),
   "close-and-restart",
 );
 
-/**
- * Tells an operator once per chat that its session needs a Gateway restart.
- * Ingress drops such an event instead of replaying it, so without this the
- * sender sees nothing. Other dead-letter reasons stay silent, as before.
- */
+/** Tells an operator once per chat that its session needs a Gateway restart. */
 export function createTelegramDeadLetterNotice(params: {
   api: TelegramDeadLetterApi;
   accountId: string;
@@ -56,7 +51,7 @@ export function createTelegramDeadLetterNotice(params: {
     failure: { reason: string },
     signal: AbortSignal,
   ): Promise<void> => {
-    if (failure.reason !== INGRESS_SESSION_RESTART_REQUIRED_REASON) {
+    if (failure.reason !== SESSION_RESTART_REQUIRED_REASON) {
       return;
     }
     const chat = readTelegramSpooledUpdateChat(update);
@@ -69,7 +64,6 @@ export function createTelegramDeadLetterNotice(params: {
       return;
     }
     const cfg = params.getConfig();
-    // A restart notice is for whoever can act on it; other senders keep today's silence.
     const authorized = await isTelegramSpooledUpdateSenderAuthorized(update, {
       cfg,
       accountId: params.accountId,
@@ -81,8 +75,7 @@ export function createTelegramDeadLetterNotice(params: {
       );
       return;
     }
-    // A button tap answers the bot's own card. An ordinary message follows the chat's reply
-    // visibility, which keeps explicit commands visible.
+    // A button tap answers the bot's own card, so the chat's reply visibility doesn't apply.
     if (
       !chat.buttonTap &&
       resolveChannelMessageSourceReplyDeliveryMode({

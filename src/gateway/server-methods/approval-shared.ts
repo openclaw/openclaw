@@ -129,8 +129,7 @@ export function respondApprovalStorageUnavailable(params: {
   params.respond(
     false,
     undefined,
-    // A session that needs a Gateway restart keeps its code, so a channel stops replaying the
-    // request and can tell the operator; every other storage failure stays a plain UNAVAILABLE.
+    // Channels stop replaying the request only if this code survives.
     isSessionRestartRequiredError(params.error)
       ? errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error, { message })
       : errorShape(ErrorCodes.UNAVAILABLE, message),

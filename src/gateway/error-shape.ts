@@ -44,7 +44,6 @@ function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | und
   return undefined;
 }
 
-/** True when a session that only a Gateway restart can restore is anywhere in the error's causes. */
 export function isSessionRestartRequiredError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(
     (candidate) => candidate instanceof SessionSharingAuthorityUnknownError,

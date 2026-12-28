@@ -23,6 +23,7 @@ import { resolveTelegramForumFlag, resolveTelegramMessageThreadSpec } from "./bo
 import { commitTelegramMessageDispatchReplay } from "./message-dispatch-dedupe.js";
 import { setTelegramRuntime } from "./runtime.js";
 import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
+import { createTelegramDeadLetterNotice } from "./telegram-ingress-dead-letter.js";
 import { createTelegramIngressMonitor } from "./telegram-ingress-drain.js";
 import {
   TelegramIngressPayloadError,
@@ -445,7 +446,14 @@ describe("createTelegramIngressMonitor", () => {
       const dispatch = vi
         .fn<MonitorOptions["dispatch"]>()
         .mockResolvedValue({ kind: "failed-retryable", error: restartRequired });
-      const onDeadLetter = vi.fn<NonNullable<MonitorOptions["onDeadLetter"]>>(async () => {});
+      const sendMessage = vi.fn(async (): Promise<unknown> => ({}));
+      const onDeadLetter = vi.fn<NonNullable<MonitorOptions["onDeadLetter"]>>(
+        createTelegramDeadLetterNotice({
+          api: { sendMessage },
+          accountId: "restart-required-drain",
+          getConfig: () => cfg,
+        }),
+      );
       const monitor = makeMonitor({ dispatch, onDeadLetter });
 
       monitor.start();
@@ -463,6 +471,8 @@ describe("createTelegramIngressMonitor", () => {
         [callbackPayload(3).update, "session-restart-required"],
         [updatePayload(4).update, "session-restart-required"],
       ]);
+      // The notice must recognize the reason that core's policy reports.
+      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
       await monitor.stop();
     });
   });
