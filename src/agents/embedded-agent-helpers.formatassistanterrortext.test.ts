@@ -697,6 +697,12 @@ describe("formatAssistantErrorText", () => {
     [503, {}, {}, "server_error"],
     [502, {}, {}, "server_error"],
     [503, { code: "unknown_parameter" }, {}, "format"],
+    [
+      503,
+      { code: "unknown_parameter" },
+      { details: { error: { type: "invalid_request_error", message: "Request rejected" } } },
+      "format",
+    ],
     [503, {}, { code: "unknown_parameter" }, "format"],
     [502, {}, { details: { code: "unknown_parameter" } }, "format"],
     [502, {}, { code: maskToken("unknown_parameter") }, "format"],
@@ -723,6 +729,43 @@ describe("formatAssistantErrorText", () => {
         expect(classifyFailoverSignalCore({ ...signal, code: "unknown_parameter" })).toMatchObject({
           reason: "format",
         });
+      }
+    },
+  );
+
+  it.each([
+    [false, 503, { code: "unknown_parameter" }, {}, "format"],
+    [true, 503, { code: "unknown_parameter" }, {}, "format"],
+    [true, 503, {}, { code: "unknown_parameter" }, "format"],
+    [true, 503, {}, {}, "server_error"],
+    [false, 400, {}, {}, "format"],
+    [true, 400, {}, {}, "format"],
+  ] as const)(
+    "uses the selected failure with a clipped preview (%s), HTTP %i, wrapper %j and final error %j",
+    (clipped, status, wrapper, final, reason) => {
+      const message = 'Invalid value for mode: "ordinary"';
+      const type = "invalid_request_error";
+      const error = {
+        message,
+        type,
+        ...wrapper,
+        attempts: [
+          { status: 400, details: clipped ? "x".repeat(800) : "" },
+          { status, details: { error: { type, message: "Request rejected", ...final } } },
+        ],
+      };
+      const projected = projectProviderError({ status: 502, code: "502", message, error });
+      const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+      expect(projected.errorBody?.endsWith("[truncated]")).toBe(clipped);
+      expect(projected.errorCode).toBe("502");
+      const classification = classifyFailoverSignalCore(signal);
+      expect(classification).toMatchObject({ reason });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "server_error");
+      if (reason === "server_error") {
+        expect(signal.message).toContain(message);
+        expect(JSON.stringify(signal)).not.toContain("Request rejected");
+        const different = { ...signal, message: '502 Invalid value for mode: "another"' };
+        expect(classifyFailoverSignalCore(different)).toMatchObject({ reason: "format" });
       }
     },
   );

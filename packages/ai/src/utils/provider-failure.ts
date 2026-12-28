@@ -279,6 +279,23 @@ export function apiErrorInfo(
 
   const attemptStatus = selectFailureStatus(statuses);
   const error = asOptionalRecord(payload.error);
+  const finalStatus =
+    purpose === "rejection" && selectedAttempt
+      ? selectFailureStatus([
+          rejectionStatus(selectedAttempt),
+          rejectionStatus(payload),
+          rejectionStatus(error),
+        ])
+      : undefined;
+  const proxy =
+    finalStatus !== undefined
+      ? {
+          status: finalStatus,
+          code:
+            readStringField(asOptionalRecord(initialPayload.error), "code") ??
+            readStringField(initialPayload, "code"),
+        }
+      : undefined;
   const errorCode = readStringField(error, "code");
   const errorType = readStringField(error, "type");
   const nestedType = error
@@ -306,6 +323,7 @@ export function apiErrorInfo(
   return {
     httpCode,
     ...(attemptStatus === undefined ? {} : { upstreamStatus: attemptStatus }),
+    ...(proxy && { proxy }),
     type,
     ...(code === undefined ? {} : { code }),
     // Only the last attempt, its details and its nested error describe
@@ -362,6 +380,7 @@ export type ApiRejection = {
   status?: number;
   errorCode?: string;
   errorType?: string;
+  proxy?: { status: number; code?: string };
   rejection?: {
     message: string;
     codePrefixed?: boolean;
@@ -377,7 +396,7 @@ export type ApiRejection = {
 // through the current turn, while JSON transcripts only get the display fields.
 const selectedFailure = Symbol.for("openclaw.ai.selectedProviderFailure");
 
-function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
+export function readProviderFailure(value: unknown, message: string): ApiRejection | undefined {
   // SAFETY: The transport only installs frozen, bounded fields under this symbol.
   const source = value as { [selectedFailure]?: ApiRejection } | undefined;
   const failure = source?.[selectedFailure];
@@ -402,8 +421,12 @@ export function linkProviderFailure(error: Error, failure: object) {
   return error;
 }
 
-export function copyProviderFailure(target: { errorMessage?: string }, source: object) {
-  const failure = target.errorMessage && readProviderFailure(source, target.errorMessage);
+export function copyProviderFailure(
+  target: { errorMessage?: string; message?: string },
+  source: object,
+) {
+  const message = target.errorMessage ?? target.message;
+  const failure = message && readProviderFailure(source, message);
   if (failure) {
     Object.assign(target, { [selectedFailure]: failure });
   }
@@ -444,6 +467,9 @@ export function rememberProviderFailure(
   // Tie replay to the whole failure so it preserves those headers too.
   const selected = Object.freeze({
     message: target.errorMessage,
+    ...(failure.proxy && {
+      proxy: Object.freeze({ status: failure.proxy.status, code: label(failure.proxy.code) }),
+    }),
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
   });
@@ -587,6 +613,14 @@ export function captureApiRejection(
     // effort offer cannot override it. A proxy still owns its final attempt.
     if (rendered && body !== rendered && !proxy && info.param && info.message && matchesDetail) {
       directField ??= { param: info.param, message: info.message };
+    }
+    if (
+      proxy &&
+      info.proxy &&
+      !result.proxy?.code &&
+      (!result.proxy || result.proxy.status === info.proxy.status)
+    ) {
+      result.proxy = info.proxy;
     }
     const selected = proxy ? prior : (directField ?? prior);
     const selectedMessage = selected?.message ?? info.message ?? "";

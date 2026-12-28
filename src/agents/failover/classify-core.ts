@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
 import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
+import { readProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
 import {
   extractLeadingHttpStatus,
@@ -256,32 +257,34 @@ function hasIndependentTransientMessage(
   );
 }
 
-function selectedProxyServerStatus(signal: FailoverSignal): number | undefined {
-  for (const text of [signal.message, ...(signal.details ?? [])]) {
-    const selected = parseApiErrorInfo(text, "rejection");
-    if (selected?.upstreamStatus === undefined) {
-      continue;
-    }
-    const labels = [
-      signal.code,
-      parseApiErrorInfo(text)?.code,
-      selected.code,
-      ...(selected.additionalLabels ?? []),
-    ];
-    if (
-      selected.upstreamStatus < 500 ||
-      labels.some(
-        (label) =>
-          label !== undefined &&
-          (readTransportDiagnosticLabel(label) === undefined ||
-            classifyFailoverReasonFromCode(label) === "format"),
-      )
-    ) {
-      return undefined;
-    }
-    return selected.upstreamStatus;
+function selectedProxyServerStatus(
+  input: FailoverSignal,
+  signal: FailoverSignal,
+): number | undefined {
+  const captured = readProviderFailure(input, input.message ?? "");
+  const selected = captured?.proxy
+    ? { ...captured.rejection, proxy: captured.proxy }
+    : [signal.message, ...(signal.details ?? [])]
+        .map((text) => parseApiErrorInfo(text, "rejection"))
+        .find((info) => info?.proxy);
+  if (!selected?.proxy || selected.proxy.status < 500) {
+    return undefined;
   }
-  return undefined;
+  const labels = [
+    signal.code,
+    selected.proxy.code,
+    selected.code,
+    selected.type,
+    ...(selected.additionalLabels ?? []),
+  ];
+  return labels.some(
+    (label) =>
+      label !== undefined &&
+      (readTransportDiagnosticLabel(label) === undefined ||
+        classifyFailoverReasonFromCode(label) === "format"),
+  )
+    ? undefined
+    : selected.proxy.status;
 }
 
 export function classifyFailoverSignalCore(
@@ -422,7 +425,7 @@ export function classifyFailoverSignalCore(
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
     inferredStatus < 600
-      ? selectedProxyServerStatus(signal)
+      ? selectedProxyServerStatus(input, signal)
       : undefined;
   const statusClassification = classifyFailoverClassificationFromHttpStatus(
     proxyStatus ?? inferredStatus,
