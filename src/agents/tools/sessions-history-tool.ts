@@ -906,9 +906,6 @@ export function createSessionsHistoryTool(opts?: {
                   continue;
                 }
               }
-              if (!page.newerCursor && (resumed ? pos : 0) + size < total) {
-                throw new Error("Current history page lacks a continuation");
-              }
               const skipped = new Set<string>();
               while (
                 page.newerCursor &&
@@ -926,6 +923,17 @@ export function createSessionsHistoryTool(opts?: {
                 ) {
                   throw new Error("Current window moved; replan");
                 }
+              }
+              if (
+                !page.newerCursor &&
+                !(resumed && pos === total) &&
+                !page.messages.some((message) => readChatHistoryMessageSeq(message) === total)
+              ) {
+                if (size > 1 && pageLimit === limit) {
+                  pageLimit = size - 1;
+                  continue;
+                }
+                throw new Error("Current history page lacks a continuation");
               }
               const forward = decodeChatHistoryPageCursor(page.newerCursor);
               const seq =

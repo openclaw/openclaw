@@ -8,6 +8,7 @@ import {
   ChatPendingInputsPageSchema,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
@@ -167,6 +168,57 @@ afterAll(async () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+it.each([1024, 1025])(
+  "does not finish mid-history after a filtered page (ID length %i)",
+  async (length) => {
+    const sessionKey = "agent:main:example";
+    const total = 2001;
+    const segment: { next?: string } = {};
+    const { tool } = historyFixture(
+      ({ method, params }) => {
+        if (method !== "chat.history") {
+          return { key: sessionKey };
+        }
+        const { cursor, offset } = params as { cursor?: string; offset?: number };
+        const seq = cursor ? 2 : offset === 0 ? total : 1;
+        const messages = [
+          {
+            role: seq === 1 ? "toolResult" : "user",
+            timestamp: seq,
+            content: "synthetic",
+            __openclaw: { seq, id: seq === 2 ? "b".repeat(length) : String(seq) },
+          },
+        ];
+        return {
+          sessionId: "same",
+          ...(cursor ? {} : { totalMessages: total, hasMore: seq > 1 }),
+          messages,
+          ...resolveChatHistoryPageCursors(
+            { sessionId: "same", source: "db", hasOlder: seq > 1, hasNewer: seq < total },
+            messages,
+            messages,
+          ),
+        };
+      },
+      {
+        agentSessionKey: sessionKey,
+        adaptiveRead: true,
+        historyAfter: (_, data) => {
+          conversationReadActivity.set(data, { scan: {}, activity: total, segment });
+          return undefined;
+        },
+      },
+    );
+    const page = readHistory(tool, { sessionKey, conversationOnly: true, offset: 0, limit: 1 });
+    if (length === 1025) {
+      await expect(page).rejects.toThrow("lacks a continuation");
+    } else {
+      expect((await page).messages).toMatchObject([{ timestamp: 2 }]);
+      expect(segment.next).toMatch(/^2\|/);
+    }
+  },
+);
 
 it.each(["reset", "projected", "filtered", "empty", "grouped"])(
   "resumes only a verified current boundary: %s",
