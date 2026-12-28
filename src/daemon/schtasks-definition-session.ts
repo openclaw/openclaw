@@ -22,6 +22,7 @@ import type { ServiceInspectionDiagnostic } from "./service-inspection-error.js"
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 
 const MAX_FRAME_BYTES = 1024 * 1024;
+const CHILD_CLOSE_GRACE_MS = 1_000;
 const script = [
   "$ErrorActionPreference='Stop'",
   "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
@@ -50,7 +51,10 @@ const outputLimit = () =>
 async function* readFrames(stdout: Readable) {
   let chunks: Buffer[] = [];
   let length = 0;
-  for await (const chunk of stdout as AsyncIterable<Buffer>) {
+  for await (const chunk of stdout) {
+    if (!Buffer.isBuffer(chunk)) {
+      throw invalid();
+    }
     length += chunk.length;
     if (length > MAX_FRAME_BYTES) {
       throw outputLimit();
@@ -143,7 +147,7 @@ export async function openScheduledTaskDefinitionSession(deadline: number) {
       !didClose &&
       (await awaitWithinDeadline(
         () => closed,
-        performance.now() + 1_000,
+        performance.now() + CHILD_CLOSE_GRACE_MS,
         () => performance.now(),
       )) === ABSOLUTE_DEADLINE_EXPIRED
     ) {
