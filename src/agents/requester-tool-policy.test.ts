@@ -8,13 +8,22 @@ import {
   consumeSubagentCompletionToolHandoff,
   registerSubagentCompletionToolHandoff,
 } from "../gateway/subagent-completion-tool-handoff.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
+import {
+  prepareAgentHarnessNativeToolPolicies,
+  resolvePluginHarnessToolPolicies,
+} from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
-import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import { isToolAllowedByPolicies, isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
+
+const codex = await loadBundledPluginFacade<{
+  CODEX_NATIVE_TOOL_REQUIREMENTS: readonly string[];
+  CODEX_TOOL_POLICY_SAFE_DENY_NAMES: readonly string[];
+}>({ pluginId: "codex", artifactBasename: "test-api.js" });
 
 describe("resolveRequesterToolPolicies", () => {
   const requester = "agent:main:discord:direct:alice";
@@ -222,6 +231,73 @@ describe("resolveRequesterToolPolicies", () => {
       });
     },
   );
+
+  const codexHarness = {
+    id: "codex",
+    label: "Codex",
+    conversationToolPolicySupport: "exact" as const,
+    conversationToolPolicySafeDenyTools: codex.CODEX_TOOL_POLICY_SAFE_DENY_NAMES,
+    conversationToolPolicyNativeTools: codex.CODEX_NATIVE_TOOL_REQUIREMENTS,
+  };
+
+  it("keeps the chat scope and forwards a non-owner's saved denies to Codex", async () => {
+    const sessionKey = "agent:main:main";
+    const child = "agent:main:subagent:helper";
+    await writeChild(child, {
+      spawnedBy: sessionKey,
+      inheritedToolPolicyScope: "conversation",
+      inheritedToolDeny: ["computer", "plugins", "session_project"],
+    });
+    const params = {
+      config: config(),
+      agentId: "main",
+      sessionKey,
+      preparedSessionEntry: null,
+      provider: "openai",
+      senderIsOwner: false,
+      ...completionHandoffFacts(child, sessionKey),
+    };
+    const result = await prepareAgentHarnessNativeToolPolicies(params, codexHarness);
+    expect(result).toMatchObject({ toolPolicyScope: "conversation", toolPolicyRestricted: false });
+    expect(result.safeDeniedToolNames).toEqual(expect.arrayContaining(["computer", "plugins"]));
+    expect(isToolAllowedByPolicies("session_project", result.runtimePolicies)).toBe(false);
+
+    const switched = await prepareAgentHarnessNativeToolPolicies(params, {
+      id: "acp-antigravity",
+      label: "Antigravity",
+      conversationToolPolicySupport: "exact",
+      conversationToolPolicySafeDenyTools: ["read", "exec"],
+    });
+    expect(switched).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
+  });
+
+  it("drops the stored helper scope when the Telegram room adds a restriction", async () => {
+    const sessionKey = "agent:main:telegram:group:dev";
+    const child = "agent:main:subagent:helper";
+    await writeChild(child, {
+      spawnedBy: sessionKey,
+      inheritedToolPolicyScope: "conversation",
+      inheritedToolAllow: [...codex.CODEX_NATIVE_TOOL_REQUIREMENTS, "sessions_spawn"],
+    });
+    const resolve = (channels?: OpenClawConfig["channels"]) =>
+      prepareAgentHarnessNativeToolPolicies(
+        {
+          config: config({ tools: { profile: "coding" }, channels }),
+          agentId: "main",
+          sessionKey,
+          preparedSessionEntry: null,
+          provider: "openai",
+          ...completionHandoffFacts(child, sessionKey),
+        },
+        codexHarness,
+      );
+
+    const before = await resolve();
+    expect(before).toMatchObject({ toolPolicyScope: "conversation", toolPolicyRestricted: false });
+    expect(isToolAllowedByPolicies("sessions_create", before.runtimePolicies)).toBe(false);
+    const after = await resolve({ telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } });
+    expect(after).toMatchObject({ toolPolicyScope: "turn", toolPolicyRestricted: true });
+  });
 
   it("classifies sender/channel restriction provenance", () => {
     const policy = { allow: ["read", "sessions_spawn"] };

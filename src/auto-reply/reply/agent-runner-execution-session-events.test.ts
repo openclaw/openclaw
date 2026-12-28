@@ -21,6 +21,7 @@ import {
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   createFollowupRun,
   createMinimalRunAgentTurnParams,
@@ -191,6 +192,41 @@ describe("ordinary session event execution", () => {
   );
 
   it.for(["embedded", "cli"] as const)(
+    "requests a final update without lifting privacy for the next command on a marked %s exec wake",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        inputProvenance: { kind: "internal_system", sourceTool: "exec" },
+        internalEventExecution: {
+          ...createEventExecution(),
+          deliver: false,
+          privateParentCompletion: true,
+          replyOnExit: true,
+        },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
+      runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      const registry = await import("../../infra/agent-run-registry.js");
+      expect(vi.mocked(registry.registerAgentRunContext)).toHaveBeenCalledWith(
+        result.runId,
+        expect.objectContaining({ sessionEventDelivery: false, privateParentCompletion: true }),
+      );
+      const turn = runner.mock.calls[0]?.[0];
+      expect(turn?.prompt).toContain("The user is waiting for this command");
+      expect(turn?.prompt).not.toContain("message(action=send");
+      expect(turn?.prompt).not.toContain("reply NO_REPLY only");
+      expect(turn?.prompt).not.toContain("Stay silent for routine output");
+      expect(turn?.prompt).toContain("must end with a visible result");
+      expect(turn?.terminalReplyExpectation).toBe("result-required");
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {
       const registry = await import("../../infra/agent-run-registry.js");
@@ -263,6 +299,7 @@ describe("ordinary session event execution", () => {
       expect(observed).toHaveLength(2);
       const prompt = observed[0]!.prompt;
       expect(prompt).toContain(completion.prompt);
+      expect(prompt).not.toContain("The user is waiting for this command");
       expect(prompt).toContain("[OpenClaw exec completion]");
       expect(prompt).toContain("internal continuation, not a new user request");
       expect(prompt).toContain("requested results not yet delivered");
@@ -438,6 +475,7 @@ describe("ordinary session event execution", () => {
     { delivery: "suppressed" as const, expectsRequired: true },
     { delivery: "failed" as const, expectsRequired: true },
     { delivery: "progress" as const, expectsRequired: true },
+    { delivery: "waiting" as const, expectsRequired: true },
     { delivery: "delivered" as const, expectsRequired: false },
   ])(
     "clears unanswered user turn state only after settled final delivery ($delivery)",
@@ -498,7 +536,12 @@ describe("ordinary session event execution", () => {
         );
       } else {
         for (const payload of payloads) {
-          ledger.sendQueued("final", payload);
+          ledger.sendQueued(
+            "final",
+            delivery === "waiting"
+              ? setReplyPayloadMetadata(payload, { continuationStatus: true })
+              : payload,
+          );
         }
         dispatcher.markComplete();
         await ledger.settleQueued();

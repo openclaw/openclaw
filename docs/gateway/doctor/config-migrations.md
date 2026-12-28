@@ -452,7 +452,7 @@ Doctor imports recoverable Codex child work from old task records. Work that it 
 
   </Accordion>
   <Accordion title="2. Legacy config key migrations">
-    Doctor migrates a single-file config when the result is valid. Configs with includes, and configs that another tool manages or a newer version wrote, need `openclaw doctor --fix` or a manual edit.
+    Doctor migrates old keys in one file when the result is valid. Other split configs, and configs that another tool manages or a newer version wrote, need `openclaw doctor --fix` or a manual edit.
 
     If the config changed while Doctor ran, rerun it. Restore an old backup through Doctor so that its keys are migrated too.
 

@@ -82,7 +82,7 @@ export function addGatewayRunCommand(cmd: Command, hooks: GatewayRunCommandHooks
     .addOption(
       new Option(
         "--dangerously-allow-worker-messages-as-user <agent-id>",
-        "Dangerous. Let this agent start workers with their own permissions and message them as you",
+        "Dangerous. Let this agent start workers and message any chat you can write to as you",
       ).hideHelp(),
     )
     .option(

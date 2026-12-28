@@ -1,7 +1,12 @@
 import { projectAgentToolActivity } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, vi } from "vitest";
+import type { createSlackDraftStream } from "../../draft-stream.js";
 import { requireRecord } from "./dispatch.preview.test-support.js";
+
+export type RetainedSlackMessage = NonNullable<
+  ReturnType<ReturnType<typeof createSlackDraftStream>["retainMessage"]>
+>;
 
 export function planUpdate(title: string) {
   return { type: "plan_update", title };
@@ -261,6 +266,13 @@ export function createDraftStreamStub() {
     stop: vi.fn(noop),
     forceNewMessage: vi.fn(),
     dropDetachedMessages: vi.fn(noopAsync),
+    retainMessage: vi.fn(
+      (_external?: { channelId: string; messageId: string }): RetainedSlackMessage => ({
+        edit: vi.fn(noopAsync),
+        remove: vi.fn(async () => true),
+        release: vi.fn(noop),
+      }),
+    ),
     finalizeMessage: vi.fn(async (_messageId: string, editFinal: () => Promise<void>) => {
       await editFinal();
       return true;

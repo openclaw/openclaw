@@ -24,6 +24,7 @@ import {
   canonicalizeProviderModelId,
   projectProviderModelRouteConfig,
 } from "../../../agents/provider-model-route.js";
+import { formatRecoveryCommand } from "../../../cli/command-format.js";
 import { mergeAgentModelEntryForConfig } from "../../../config/model-input.js";
 import {
   findConfiguredProviderModel,
@@ -441,6 +442,7 @@ type ModelRefRewriteContext = {
   warnings?: string[];
   preservePrimaryWithoutSuccessor?: boolean;
   authProfileOnly?: boolean;
+  env?: NodeJS.ProcessEnv;
 };
 type RetiredModelSlotRepair = ModelRefRewriteContext & {
   owner: Record<string, unknown>;
@@ -465,7 +467,7 @@ function createRetiredModelRefRewriter(params: ModelRefRewriteContext) {
       (path === `${params.path}.model` || path === `${params.path}.model.primary`)
     ) {
       params.warnings?.push(
-        `Retained retired ${path} "${modelRef}": no provider successor is declared and this global default has no agent default to inherit. Choose a supported default with openclaw models set.`,
+        `Retained retired ${path} "${modelRef}": no provider successor is declared and this global default has no agent default to inherit. Choose a supported default with ${formatRecoveryCommand("openclaw models set <provider/model>", params.env)}.`,
       );
       return undefined;
     }
@@ -619,6 +621,7 @@ export function repairRetiredConfigModelRefs(
   cfg: OpenClawConfig,
   resolve: ModelRefRepairResolver,
   warnings: string[] = [],
+  env?: NodeJS.ProcessEnv,
 ) {
   const config = structuredClone(cfg);
   const changes: string[] = [];
@@ -631,6 +634,7 @@ export function repairRetiredConfigModelRefs(
       changes,
       warnings,
       preservePrimaryWithoutSuccessor: true,
+      env,
     });
   }
   for (const { agent, agentId, path } of listMutableCodexRouteAgentEntries(config)) {

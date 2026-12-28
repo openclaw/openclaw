@@ -153,8 +153,8 @@ describe("doctor open-policy allowFrom repair", () => {
     });
   });
 
-  it.each(["@alice:example.org,@bob:example.org", " "])(
-    "keeps text in an account list: %j",
+  it.each(["@alice:example.org,@bob:example.org", " ", 222])(
+    "keeps a value outside a list in an account: %j",
     (text) => {
       const dm = { policy: "open", allowFrom: text };
       const config = { channels: { matrix: { accounts: { bot2: { dm } } } } } as never;

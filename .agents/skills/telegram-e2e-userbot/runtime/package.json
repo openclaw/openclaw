@@ -1,0 +1,12 @@
+{
+  "name": "openclaw-telegram-e2e-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test check.mjs"
+  },
+  "dependencies": {
+    "prebuilt-tdlib": "0.1008071.0",
+    "tdl": "8.1.0"
+  }
+}
