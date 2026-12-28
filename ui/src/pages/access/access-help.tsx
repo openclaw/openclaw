@@ -136,7 +136,7 @@ export function StolenKit(props: { page: AccessModel }) {
                 type="button"
                 class="btn danger access-action__button"
                 disabled={props.page.disabled()}
-                onClick={() => void props.page.host.resetAccess()}
+                onClick={() => props.page.host.resetAccess()}
               >
                 {t("openclawId.resetRemoteAccess")}
               </button>

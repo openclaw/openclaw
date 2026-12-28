@@ -123,7 +123,7 @@ export function bindJoinRequestPrompt(
     view: ReturnType<typeof showJoinRequestPrompt>;
   } | null = null;
   const needsPrompt = (request: JoinRequest) => {
-    if (request.action?.kind !== "navigate") {
+    if (!request.v2 || request.action?.kind !== "navigate") {
       return true;
     }
     const view = accessPageView.requestView(request.action.search ?? "");

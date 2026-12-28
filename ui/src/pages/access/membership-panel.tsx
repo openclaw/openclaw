@@ -164,7 +164,11 @@ export function MembershipPanel(props: {
   );
   const [error, setError] = createSignal<PeopleError>();
   const [notice, setNotice] = createSignal("");
-  const [created, setCreated] = createSignal<{ invite: CreatedInvite; revision?: number }>();
+  const [created, setCreated] = createSignal<{
+    invite: CreatedInvite;
+    connection?: number;
+    inventory: number;
+  }>();
   const [computerDialog, setComputerDialog] = createSignal<string>();
   let active = false;
   let disposed = false;
@@ -286,7 +290,9 @@ export function MembershipPanel(props: {
       if (valid()) {
         followOutcome(from, focusAtEnd());
         setError(peopleError(failure, options.approval ? "approve" : "update", props.host.redact));
-        onSettled(() => messages?.scrollIntoView?.({ block: "nearest" }));
+        if (explicit() === from) {
+          onSettled(() => messages?.scrollIntoView?.({ block: "nearest" }));
+        }
       }
     } finally {
       if (valid()) {
@@ -353,10 +359,28 @@ export function MembershipPanel(props: {
     invites,
     createdInvite: () => {
       const made = created();
-      return made && made.revision === props.host.connection.revision ? made.invite : undefined;
+      if (
+        !made ||
+        made.connection !== props.host.connection.revision ||
+        made.invite.expiresAt * 1000 <= now()
+      ) {
+        return undefined;
+      }
+      const usable =
+        props.inventory.revision <= made.inventory ||
+        props.inventory.invites.some((invite) => invite.inviteId === made.invite.inviteId);
+      return usable ? made.invite : undefined;
     },
     setCreatedInvite: (invite) => {
-      setCreated(invite ? { invite, revision: props.host.connection.revision } : undefined);
+      setCreated(
+        invite
+          ? {
+              invite,
+              connection: props.host.connection.revision,
+              inventory: props.inventory.revision,
+            }
+          : undefined,
+      );
     },
     waitingDevice: () => props.waitingDevice,
     waitingRow: (row) => props.waitingRow(row),
@@ -383,7 +407,10 @@ export function MembershipPanel(props: {
           if (leaveTo && explicit() === from) {
             page.go(leaveTo, { replace: true });
           }
-          if (change.action === "revokeInvite" && change.inviteId === created()?.invite.inviteId) {
+          if (
+            (change.action === "revokeInvite" || change.action === "approve") &&
+            change.inviteId === created()?.invite.inviteId
+          ) {
             setCreated(undefined);
           }
           setNotice(message);

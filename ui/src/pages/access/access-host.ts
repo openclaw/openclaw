@@ -1,6 +1,7 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
+import { openDialog } from "../../components/openclaw-id/open-dialog.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { openOwnerInboxAction } from "../../lib/openclaw-id/open-browser-approval.ts";
@@ -36,7 +37,7 @@ export type AccessHost = {
   subscribe: (listener: () => void) => () => void;
   onEvent: (event: string, listener: (payload: unknown) => void) => () => void;
   reviewDevice: (operationId?: string) => Promise<void>;
-  resetAccess: () => Promise<void>;
+  resetAccess: () => void;
   sessions: {
     readonly rows: readonly SessionRow[];
     normalizeKey: (sessionKey: string) => string;
@@ -138,15 +139,17 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
         () => !signal.aborted && revision === gateway.connectionRevision,
       );
     },
-    resetAccess: async () => {
+    resetAccess: () => {
       const client = gateway.snapshot.client;
       const revision = gateway.connectionRevision;
-      const { showResetDialog } = await retryControlUiImport(
-        () => import("../../components/openclaw-id/reset-dialog.tsx"),
-      );
-      if (client && !signal.aborted && revision === gateway.connectionRevision) {
-        await showResetDialog({ client, gateway, revision });
-      }
+      openDialog(async () => {
+        const { showResetDialog } = await retryControlUiImport(
+          () => import("../../components/openclaw-id/reset-dialog.tsx"),
+        );
+        if (client && !signal.aborted && revision === gateway.connectionRevision) {
+          await showResetDialog({ client, gateway, revision });
+        }
+      });
     },
     sessions: {
       get rows() {

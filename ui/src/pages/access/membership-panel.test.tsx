@@ -1022,3 +1022,100 @@ it.each([
     }
   }
 });
+
+async function createInvite(view: ReturnType<typeof setup>) {
+  const { container, inventory, mutate } = view;
+  mutate.mockImplementationOnce(async () => {
+    inventory.revision += 1;
+    inventory.invites.push({
+      inviteId: "inv-new",
+      label: "new@example.test",
+      role: "viewer",
+      kind: "member",
+      expiresAtMs: Date.now() + 600_000,
+    } as (typeof inventory.invites)[number]);
+    return { inviteId: "inv-new", url: "https://claw.example.test/invite" };
+  });
+  await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+  const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  email.value = "new@example.test";
+  email.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  button(container, "Create invite link")!.click();
+  await waitForSolid(() => expect(view.list).toHaveBeenCalledTimes(2));
+}
+
+it.each([
+  ["keeps a link that still works", false],
+  ["starts a new invite once the link was used or revoked anywhere", true],
+])("%s when Invite is opened again", async (_name, gone) => {
+  const view = setup(false, { view: "invite" });
+  const { container, inventory, emit, list, open } = view;
+  await createInvite(view);
+  await waitForSolid(() =>
+    expect(container.textContent).toContain("https://claw.example.test/invite"),
+  );
+  await open("Recovery kit");
+  inventory.revision += 1;
+  if (gone) {
+    inventory.invites = inventory.invites.filter((invite) => invite.inviteId !== "inv-new");
+  }
+  emit();
+  await waitForSolid(() => expect(list).toHaveBeenCalledTimes(3));
+  await waitForSolid(() => expect(container.textContent!.includes("new@example.test")).toBe(!gone));
+  container.querySelector<HTMLElement>('.access-page__list a[href*="view=invite"]')!.click();
+  flush();
+  expect(container.textContent!.includes("https://claw.example.test/invite")).toBe(!gone);
+  expect(container.querySelector('input[type="email"]') !== null).toBe(gone);
+});
+
+it("doesn't offer an invite link that has expired", async () => {
+  const view = setup(false, { view: "invite" });
+  const { container, inventory } = view;
+  await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 30 * 86_400_000);
+  try {
+    await createInvite(view);
+  } finally {
+    clock.mockRestore();
+  }
+  expect(inventory.invites.some((invite) => invite.inviteId === "inv-new")).toBe(true);
+  expect(container.textContent).not.toContain("https://claw.example.test/invite");
+});
+
+it.each([false, true])(
+  "scrolls to a late error only if the person is still on that screen, moved=%s",
+  async (moved) => {
+    const view = setup(false, { member: "acct-a" });
+    const { container, mutate, open } = view;
+    const saving = Promise.withResolvers<unknown>();
+    mutate.mockImplementation(() => saving.promise);
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scroll,
+    });
+    try {
+      await waitForSolid(() => expect(button(container, "Remove acct-a")).toBeDefined());
+      for (const step of ["Remove acct-a", "Remove"]) {
+        button(container, step)!.click();
+        flush();
+      }
+      await waitForSolid(() => expect(mutate).toHaveBeenCalledOnce());
+      if (moved) {
+        await open("Recovery kit");
+      }
+      scroll.mockClear();
+      saving.reject(new Error("unavailable"));
+      await waitForSolid(() => expect(view.list).toHaveBeenCalledTimes(2));
+      expect(scroll).toHaveBeenCalledTimes(moved ? 0 : 1);
+    } finally {
+      if (original) {
+        Object.defineProperty(Element.prototype, "scrollIntoView", original);
+      } else {
+        Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      }
+    }
+  },
+);
