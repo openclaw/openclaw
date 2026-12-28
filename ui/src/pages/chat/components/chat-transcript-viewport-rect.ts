@@ -5,7 +5,6 @@ import {
   type createPositionRailGutter,
 } from "./chat-transcript-geometry.ts";
 import { type TranscriptLayoutOwner, unscaledBorderBox } from "./chat-transcript-layout-owner.ts";
-import { writeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 type ViewportRectOwner = {
   getScrollElement(): HTMLDivElement | null;
@@ -52,8 +51,6 @@ export class TranscriptViewportRect {
     callback: (rect: Rect) => void,
   ): (() => void) => {
     let delivered = false;
-    let previousTop: number | undefined;
-    let hadStrip = false;
     const deliverRect = (rect: Rect) => {
       if (instance.scrollElement !== this.owner.getScrollElement() || !rect.width || !rect.height) {
         return;
@@ -71,23 +68,6 @@ export class TranscriptViewportRect {
         sameDimension(instance.scrollRect?.height, rect.height)
       ) {
         return;
-      }
-      const thread = instance.scrollElement;
-      const shell = thread?.closest(".shell--merged-chat-chrome");
-      if (thread && shell) {
-        const top = thread.getBoundingClientRect().top;
-        const hasStrip = shell.hasAttribute("data-update-strip");
-        const delta = top - (previousTop ?? top);
-        if (
-          (hasStrip || hadStrip) &&
-          delta &&
-          thread.scrollTop > 0 &&
-          this.observedWidth === rect.width
-        ) {
-          writeTranscriptScroll(thread, thread.scrollTop + delta, "instant");
-        }
-        previousTop = top;
-        hadStrip = hasStrip;
       }
       delivered = true;
       const railGeometry = this.owner.positionRail.read();

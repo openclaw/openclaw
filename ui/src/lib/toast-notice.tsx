@@ -67,26 +67,6 @@ export function ToastNotice(props: {
     measure();
     return () => observer.disconnect();
   });
-  onSettled(() => {
-    if (!toast().updateRun) {
-      return;
-    }
-    const card = contentElement.closest<HTMLElement>(".app-toast");
-    const shell = card?.closest<HTMLElement>(".shell");
-    if (!card || !shell) {
-      return;
-    }
-    shell.dataset.updateStrip = "";
-    const observer = new ResizeObserver(() => {
-      shell.style.setProperty("--update-strip-height", `${card.offsetHeight}px`);
-    });
-    observer.observe(card, { box: "border-box" });
-    return () => {
-      observer.disconnect();
-      delete shell.dataset.updateStrip;
-      shell.style.removeProperty("--update-strip-height");
-    };
-  });
   const copy = createMemo(() => {
     const value = content();
     const text = typeof value === "string" ? formatUiExternalText(value) : "";

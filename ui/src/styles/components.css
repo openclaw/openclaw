@@ -875,37 +875,6 @@ openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
     );
   }
 
-  .shell--merged-chat-chrome[data-update-strip] {
-    --app-toast-shell-top: calc(var(--safe-area-top) + 62px);
-    --update-strip-space: calc(var(--update-strip-height, 0px) + 16px);
-
-    .agent-chat__header--mobile {
-      flex-wrap: wrap;
-      margin-bottom: var(--update-strip-space);
-    }
-
-    .mobile-header__notices {
-      position: static;
-      flex-basis: 100%;
-      margin-block: var(--update-strip-space) calc(-1 * var(--update-strip-space));
-    }
-
-    .nav-drawer {
-      padding-bottom: calc(var(--update-strip-height, 0px) + 20px);
-    }
-  }
-
-  .app-toast-lane--top-right > .app-toast.app-toast--update {
-    padding-block: 6px;
-
-    .app-toast__body {
-      flex-flow: row wrap;
-      justify-content: flex-start;
-      align-items: baseline;
-      column-gap: 8px;
-    }
-  }
-
   .app-toast-lanes {
     pointer-events: none;
     position: fixed;
