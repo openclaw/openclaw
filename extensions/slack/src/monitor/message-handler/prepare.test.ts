@@ -1833,9 +1833,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(queuedBody?.includes(root.text) ?? false).toBe(testCase.repeated);
   });
 
-  it.each(["before queueing", "while queued", "batched before queueing"] as const)(
-    "refreshes a DM opener answered %s and then edited",
-    async (answered) => {
+  it.each([
+    ["before queueing", true, false, 700, undefined],
+    ["while queued", false, false, 710, undefined],
+    ["after an answered batch", true, true, 715, undefined],
+    ["when the initial opener lookup fails", false, false, 717, "initial"],
+    ["when the queued opener lookup fails", false, false, 718, "queued"],
+  ] as const)(
+    "refreshes selected DM history %s",
+    async (_timing, answeredBeforeQueue, batched, threadNumber, lookupFailure) => {
       const { storePath } = storeFixture.makeTmpStorePath();
       const now = Date.now();
       const target = {
@@ -1851,30 +1857,25 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           lastInteractionAt: now,
         },
       });
-      const batched = answered === "batched before queueing";
-      const answeredBeforeQueue = answered !== "while queued";
-      const threadNumber = batched ? 715 : answeredBeforeQueue ? 700 : 710;
+
       const root = {
         text: "the service uses port 3000",
         user: "U1",
         ts: `${threadNumber}.000`,
       };
-      const sibling =
-        batched || !answeredBeforeQueue
-          ? { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` }
-          : undefined;
+      const sibling = { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` };
       const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
         ...target,
         message: {
           role: "user",
-          content: batched && sibling ? `${root.text}\n${sibling.text}` : root.text,
+          content: batched ? `${root.text}\n${sibling.text}` : root.text,
           timestamp: now,
           __openclaw: {
             transport: {
               channel: "slack",
-              messageId: batched && sibling ? sibling.ts : root.ts,
-              ...(batched && sibling ? { messageIds: [root.ts, sibling.ts] } : {}),
+              messageId: batched ? sibling.ts : root.ts,
+              ...(batched ? { messageIds: [root.ts, sibling.ts] } : {}),
             },
           },
         },
@@ -1891,19 +1892,20 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       if (answeredBeforeQueue) {
         await answer();
       }
-      const replies = vi
-        .fn()
-        .mockResolvedValueOnce(slackReply([root]))
-        .mockResolvedValueOnce(
-          slackReply([
-            root,
-            ...(sibling ? [sibling] : []),
-            ...(answeredBeforeQueue
-              ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
-              : []),
-            { text: "which port?", user: "U1", ts: replyTs },
-          ]),
-        );
+      const history = [
+        root,
+        sibling,
+        ...(answeredBeforeQueue
+          ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
+          : []),
+        { text: "which port?", user: "U1", ts: replyTs },
+      ];
+      const replies = vi.fn(async (params: { limit?: number }) => {
+        if (params.limit === 1 && lookupFailure === "initial") {
+          throw new Error("opener lookup unavailable");
+        }
+        return slackReply(history.slice(0, params.limit === 1 ? 1 : history.length));
+      });
       const ctx = createInboundSlackCtx({
         cfg: slackConfig({}, { session: { store: storePath } }),
         appClient: { conversations: { replies } } as unknown as App["client"],
@@ -1917,50 +1919,90 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       assert(prepared);
       expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
       const read = prepared.readQueuedThreadStarter;
-      assert(read, "queued opener refresh");
-      if (answeredBeforeQueue) {
-        expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
-          sessionKey: target.sessionKey,
-          body: "",
+      const captured =
+        prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+        prepared.ctxPayload.ThreadHistoryBody;
+      const refreshedBody = async () => {
+        const latest = read
+          ? await read(new AbortController().signal).catch(() => undefined)
+          : undefined;
+        return latest === undefined ? captured : latest.body;
+      };
+      const { invalidateSlackThreadStarter } = await import("../thread.js");
+      const invalidate = () =>
+        invalidateSlackThreadStarter({
+          channelId: "D123",
+          threadTs: root.ts,
+          workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
         });
-        expect((await read(new AbortController().signal))?.body ?? null).toBeNull();
+      if (answeredBeforeQueue) {
+        if (batched) {
+          expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
+            sessionKey: target.sessionKey,
+            body: "",
+          });
+        } else {
+          expect(captured).toContain(sibling.text);
+          expect(captured).not.toContain(root.text);
+        }
+        expect((await refreshedBody()) ?? "").toBe(captured ?? "");
       } else {
         expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toBeUndefined();
-        const unfinished = await read(new AbortController().signal);
-        expect(
-          unfinished === undefined ? prepared.ctxPayload.ThreadHistoryBody : unfinished.body,
-        ).toBe(prepared.ctxPayload.ThreadHistoryBody);
+        expect(await refreshedBody()).toBe(captured);
         await answer();
-        if (sibling) {
-          await appendSessionTranscriptMessageByIdentity({
-            ...target,
-            message: {
-              role: "user",
-              content: sibling.text,
-              timestamp: now + 1,
-              __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
-            },
-          });
-          await answer();
+        await appendSessionTranscriptMessageByIdentity({
+          ...target,
+          message: {
+            role: "user",
+            content: sibling.text,
+            timestamp: now + 1,
+            __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+          },
+        });
+        await answer();
+        if (lookupFailure === "queued") {
+          await invalidate();
+          replies.mockRejectedValue(new Error("opener lookup unavailable"));
         }
-        expect((await read(new AbortController().signal))?.body).toBeNull();
+        expect(await refreshedBody()).toBeNull();
       }
-      const { invalidateSlackThreadStarter } = await import("../thread.js");
-      await invalidateSlackThreadStarter({
-        channelId: "D123",
-        threadTs: root.ts,
-        workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
-      });
+      if (lookupFailure === "initial") {
+        return;
+      }
+      await invalidate();
       replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
-      const latest = await read(new AbortController().signal);
-      if (sibling) {
-        expect(latest?.body).toContain("the service uses port 4000");
-        expect(latest?.body).not.toContain("port 3000");
-        expect(latest?.body).not.toContain(sibling.text);
-      } else {
-        expect(latest?.body).toBe(
-          prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
-        );
+      const filter =
+        (answeredBeforeQueue && !batched) || (!answeredBeforeQueue && !lookupFailure)
+          ? vi.spyOn(
+              await import("openclaw/plugin-sdk/session-transcript-runtime"),
+              "filterAnsweredChannelHistory",
+            )
+          : undefined;
+      try {
+        if (answeredBeforeQueue && !batched) {
+          filter?.mockRejectedValue(new Error("transcript history unavailable"));
+        }
+        const edited = await refreshedBody();
+        if (answeredBeforeQueue && !batched) {
+          expect(edited).toBe(
+            prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
+          );
+        } else {
+          expect(edited).toContain("the service uses port 4000");
+          expect(edited).not.toContain("port 3000");
+          expect(edited).not.toContain(sibling.text);
+        }
+        if (!answeredBeforeQueue && !lookupFailure) {
+          filter?.mockRejectedValue(new Error("transcript history unavailable"));
+          await invalidate();
+          replies.mockResolvedValue(slackReply([{ ...root, subtype: "tombstone" }]));
+          const deleted = await refreshedBody();
+          expect(deleted).toContain(sibling.text);
+          expect(deleted).not.toContain("port 3000");
+          expect(deleted).not.toContain("port 4000");
+        }
+      } finally {
+        filter?.mockRestore();
       }
     },
   );

@@ -117,7 +117,9 @@ export async function resolveSlackThreadContextData(params: {
   let threadStarterBody: string | undefined;
   let threadHistoryBody: string | undefined;
   let threadHistoryBodyForReusedSession: string | undefined;
-  let renderQueuedHistory: ((starter: string | null) => Promise<string | null>) | undefined;
+  let renderQueuedHistory:
+    | ((starter: string | null | undefined, signal: AbortSignal) => Promise<string | null>)
+    | undefined;
   const threadHistoryMedia: SlackMediaResult[] = [];
   let threadLabel: string | undefined;
   let threadStarterMedia: SlackMediaResult[] | null = null;
@@ -480,21 +482,32 @@ export async function resolveSlackThreadContextData(params: {
             .join("\n\n");
         }
         if (params.forceInitialHistory) {
-          renderQueuedHistory = async (text) => {
+          renderQueuedHistory = async (text, signal) => {
             const remaining = await filterAnsweredHistory(visibleThreadHistory, (entry) =>
-              entry.ts === params.threadTs && text !== null ? text : historyBody(entry),
-            );
-            const remainingIds = new Set(remaining.map((entry) => entry.messageId));
+              entry.ts === params.threadTs && typeof text === "string" ? text : historyBody(entry),
+            ).catch(() => undefined);
+            signal.throwIfAborted();
+            const remainingIds = remaining && new Set(remaining.map((entry) => entry.messageId));
             return (
               historyParts
                 .flatMap((part) => {
                   if (part.messageId === params.threadTs && formatStarter) {
-                    if (text === null || (!part.hasMedia && !remainingIds.has(part.messageId))) {
+                    const edited = typeof text === "string" && text !== starter?.text;
+                    if (
+                      text === null ||
+                      (!part.retained && !edited) ||
+                      (!part.hasMedia && remainingIds?.has(part.messageId) === false)
+                    ) {
                       return [];
                     }
-                    return [text === starter?.text ? part.body : formatStarter(text)];
+                    return [
+                      text === undefined || text === starter?.text
+                        ? part.body
+                        : formatStarter(text),
+                    ];
                   }
-                  return part.retained && (part.hasMedia || remainingIds.has(part.messageId))
+                  return part.retained &&
+                    (part.hasMedia || remainingIds?.has(part.messageId) !== false)
                     ? [part.body]
                     : [];
                 })
