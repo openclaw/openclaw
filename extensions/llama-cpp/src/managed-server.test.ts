@@ -410,6 +410,71 @@ it("rejects foreign reload redirects without forwarding the configured header", 
   expect(foreign.state.inspections).toBe(0);
 });
 
+it("keeps a redirected media revision pending until the reload operation reaches the router", async () => {
+  await createPresetFixture("reload-operation");
+  let drop = true;
+  let visible = false;
+  let attempts = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/models?reload=1") {
+      attempts++;
+      res.writeHead(307, { location: drop ? "/models/" : "/models/?reload=1" }).end();
+      return;
+    }
+    if (req.url === "/models/?reload=1") {
+      visible = true;
+    }
+    res.end(JSON.stringify({ data: visible ? [{ id: "embeddinggemma-2-media" }] : [] }));
+  });
+  servers.push(server);
+  const port = await listen(server, 0, "127.0.0.1");
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  await prepareManagedLlamaServer({
+    chatModel: { mode: "preserve" },
+    embeddingModelPath: "/models/embedding.gguf",
+    embeddingProjectorPath: "/models/projector.gguf",
+    port,
+  });
+  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(/reload.*redirect/i);
+  expect(visible).toBe(false);
+  drop = false;
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect(visible).toBe(true);
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect(attempts).toBe(2);
+});
+
+it("refuses a replacement media identity until the warm router stops", async () => {
+  const { presetPath } = await createPresetFixture("warm-generation");
+  const server = http.createServer((_req, res) => res.end("{}"));
+  onTestFinished(async () => {
+    if (server.listening) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+  const port = await listen(server, 0, "127.0.0.1");
+  const prepare = (embeddingLaunchSha256: string) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      embeddingModelPath: "/models/embedding.gguf",
+      embeddingProjectorPath: "/models/projector.gguf",
+      embeddingLaunchSha256,
+      port,
+    });
+  await prepare("mean");
+  const before = await fs.readFile(presetPath, "utf8");
+  await prepare("mean");
+  await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+  await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+  expect(await fs.readFile(presetPath, "utf8")).toBe(before);
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
+  expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+});
+
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();

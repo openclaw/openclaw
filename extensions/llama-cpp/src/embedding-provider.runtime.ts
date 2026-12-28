@@ -144,6 +144,7 @@ async function prepareEmbeddingServer(
     ...(mediaModels ? { mediaModels: [] } : {}),
     embeddingModelPath,
     embeddingSha256: sha256,
+    embeddingLaunchSha256: launchSettings,
     embeddingProjectorPath,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
