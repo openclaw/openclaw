@@ -14,7 +14,7 @@ import type { SessionListOptions } from "../../../lib/sessions/session-types.ts"
 
 const SESSION_TOKEN =
   /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
-const CLOSED_CODE_SPAN = /(?<![`\\])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
+const OPEN_CODE = /(?<!\\)(?:\\\\)*`/u;
 const RESULT_LIMIT = 12;
 const SEARCH_DELAY_MS = 150;
 
@@ -46,9 +46,13 @@ export function findSessionTarget(value: string, caret: number) {
     return null;
   }
   const start = caret - query.length - 1;
+  const code = findMarkdownCodeRegions(before);
+  const prose = code.reduceRight(
+    (text, region) => text.slice(0, region.start) + text.slice(region.end),
+    before,
+  );
   const inCode =
-    /(?<!\\)`/u.test(before.replace(CLOSED_CODE_SPAN, "")) ||
-    findMarkdownCodeRegions(before).some((code) => start >= code.start && start < code.end);
+    OPEN_CODE.test(prose) || code.some((region) => start >= region.start && start < region.end);
   return inCode ? null : { start, end: caret, query, session: true };
 }
 

@@ -177,7 +177,7 @@ suite.define(() => {
       await expect.poll(() => composer.inputValue()).toBe("compare #reland tell me why");
     });
   });
-  it("cancels a pending # search with Escape and leaves the reply running", async () => {
+  it("keeps Escape and the send shortcut working around a # search", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         methodResponses: {
@@ -208,6 +208,8 @@ suite.define(() => {
       await search("notes");
       await gateway.resolveDeferred("sessions.list", sessionsListResponse([older]));
       await menu.getByRole("option", { name: "Older notes" }).waitFor();
+      await composer.press("ControlOrMeta+Enter");
+      await expect.poll(() => composer.inputValue()).toBe("");
 
       await search("nothing");
       await gateway.resolveDeferred("sessions.list", sessionsListResponse([]));

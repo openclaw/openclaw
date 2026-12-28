@@ -262,6 +262,7 @@ export function createComposerEmojiEngine(
       target.selectionStart !== target.selectionEnd ||
       event.shiftKey ||
       event.altKey ||
+      (state.target?.session && event.key === "Enter" && (event.ctrlKey || event.metaKey)) ||
       event.isComposing ||
       event.keyCode === 229
     ) {
