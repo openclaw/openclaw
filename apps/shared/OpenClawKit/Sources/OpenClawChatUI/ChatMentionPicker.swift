@@ -50,7 +50,7 @@ public struct OpenClawChatMentionCandidate: Identifiable, Equatable, Sendable, D
 }
 
 /// The list above the composer: "@" and a name at the end of the message lists the people you can
-/// mention, "#" and a title the sessions you can link. Picking one inserts the name or the link.
+/// mention, "#" and a title before the cursor the sessions you can link. Picking one inserts the name or the link.
 /// Names only: nothing about access shows here.
 extension OpenClawChatViewModel {
     /// The "@query" being typed at the end of the composer, if any.
@@ -69,14 +69,27 @@ extension OpenClawChatViewModel {
     }
 
     private func isPickedMention(at index: String.Index) -> Bool {
-        guard let last = self.composerMentionPicks.last else { return false }
-        return index.utf16Offset(in: self.input) < last.start + last.token.utf16.count
+        let offset = index.utf16Offset(in: self.input)
+        return self.composerMentionPicks.contains { ($0.start..<$0.start + $0.token.utf16.count).contains(offset) }
+    }
+
+    /// The draft up to the cursor; nil while text is selected.
+    private var inputBeforeCursor: Substring? {
+        guard let selection = self.sessionPresence.composerSelection else { return self.input[...] }
+        guard selection.length == 0,
+              let range = Range(NSRange(location: 0, length: selection.location), in: self.input)
+        else { return nil }
+        return self.input[range]
     }
 
     var composerSessionQuery: String? {
-        guard self.composerMentionQuery == nil, let hash = self.input.lastIndex(of: "#"),
-              !self.isPickedMention(at: hash), self.input[..<hash].last?.isWhitespace != false else { return nil }
-        let query = String(self.input[self.input.index(after: hash)...])
+        guard let text = self.inputBeforeCursor,
+              text.endIndex < self.input.endIndex || self.composerMentionQuery == nil,
+              let hash = text.lastIndex(of: "#"),
+              !self.isPickedMention(at: hash), text[..<hash].last?.isWhitespace != false else { return nil }
+        let query = String(text[text.index(after: hash)...])
+        // "#" typed in front of a number, as in "#123".
+        if query.isEmpty, self.input[text.endIndex...].first?.isNumber == true { return nil }
         guard query.count <= 64, !query.contains(where: \.isNewline),
               !query.contains(/^\s|^\d+(?![\p{L}\p{N}_\-])|[.,;:!?)}](?:\s|$)/) else { return nil }
         return query
@@ -150,15 +163,21 @@ extension OpenClawChatViewModel {
     public func pickMention(_ candidate: OpenClawChatMentionCandidate) {
         guard let query = candidate.sessionKey == nil ? self.composerMentionQuery : self.composerSessionQuery
         else { return }
-        let prefix = String(self.input.dropLast(query.count + 1))
         if let key = candidate.sessionKey {
-            let picks = self.composerMentionPicks
-            self.input = prefix + OpenClawChatSessionLink.markdown(
+            guard let before = self.inputBeforeCursor else { return }
+            let linked = String(before.dropLast(query.count + 1)) + OpenClawChatSessionLink.markdown(
                 title: candidate.displayName, key: key, basePath: self.sourceLinkContext?.basePath ?? "") + " "
+            let cursor = before.utf16.count
+            let picks = self.composerMentionPicks.map {
+                $0.start < cursor ? $0 : $0.shifted(by: linked.utf16.count - cursor)
+            }
+            self.input = linked + self.input[before.endIndex...]
+            self.sessionPresence.composerSelection = NSRange(location: linked.utf16.count, length: 0)
             self.sessionPresence.mentionPicks = picks
             self.sessionPresence.mentionCandidates = []
             return
         }
+        let prefix = String(self.input.dropLast(query.count + 1))
         let pick = ChatMentionPick(
             profileID: candidate.profileId,
             name: candidate.displayName,
@@ -199,8 +218,9 @@ struct ChatMentionPickerList: View {
     }
 
     var body: some View {
-        let person = self.viewModel.composerMentionQuery
-        let query = person ?? self.viewModel.composerSessionQuery
+        let session = self.viewModel.composerSessionQuery
+        let person = session == nil ? self.viewModel.composerMentionQuery : nil
+        let query = session ?? person
         // The query can become valid without a keystroke, once the chat knows several people are here.
         // An empty list draws nothing, so the load hangs off a view that is always there.
         ZStack {

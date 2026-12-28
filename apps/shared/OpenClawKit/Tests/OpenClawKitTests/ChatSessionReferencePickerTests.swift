@@ -78,6 +78,49 @@ struct ChatSessionReferencePickerTests {
             "[A B](/openclaw/chat?session=main)")
     }
 
+    @Test(arguments: [
+        ("compare #rel| and tell me why", "rel"),
+        ("compare #rel|and tell me why", "rel"),
+        ("compare #|and tell me why", ""),
+        ("#rel|\nThen", "rel"),
+        ("🌱 #rel| 🌱", "rel"),
+    ])
+    func `a hash before the cursor starts a session search`(marked: String, query: String) {
+        let model = self.model(at: marked)
+        #expect(model.composerSessionQuery == query)
+    }
+
+    @Test func `text after the cursor and selected text start no search`() {
+        let model = self.model(at: "compare | with #rel")
+        #expect(model.composerSessionQuery == nil)
+        model.sessionPresence.composerSelection = NSRange(location: 14, length: 4)
+        #expect(model.composerSessionQuery == nil)
+        model.input += "ease"
+        #expect(model.composerSessionQuery == "release")
+        #expect(self.model(at: "fix #|123").composerSessionQuery == nil)
+    }
+
+    @Test func `picking mid message keeps the rest, moves later people and puts the cursor after the link`() {
+        let model = self.model(at: "ask #rel|then @Sam ")
+        let sam = ChatMentionPick(profileID: "sam", name: "Sam", start: 13)
+        model.sessionPresence.mentionPicks = [sam]
+        #expect(model.composerSessionQuery == "rel")
+        model.pickMention(.init(profileId: "", displayName: "Release", sessionKey: "agent:main:a"))
+        let linked = "ask [Release](/chat?session=agent:main:a) "
+        #expect(model.input == linked + "then @Sam ")
+        #expect(model.sessionPresence.composerSelection == NSRange(location: linked.utf16.count, length: 0))
+        #expect(model.composerMentionPicks == [sam.shifted(by: linked.utf16.count - 8)])
+    }
+
+    private func model(at marked: String) -> OpenClawChatViewModel {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:current", transport: TestChatTransport(historyResponses: []))
+        let parts = marked.components(separatedBy: "|")
+        model.input = parts.joined()
+        model.sessionPresence.composerSelection = NSRange(location: parts[0].utf16.count, length: 0)
+        return model
+    }
+
     private func query(in input: String) -> String? {
         let model = OpenClawChatViewModel(
             sessionKey: "agent:main:current", transport: TestChatTransport(historyResponses: []))

@@ -83,6 +83,16 @@ struct ChatComposerTextViewIOSTests {
         #expect(textView.text.isEmpty)
     }
 
+    @Test func `the draft selection counts a chip as its name`() {
+        let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
+        textView.applyDraftText("ask @Sam now", picks: [.init(profileID: "sam", name: "Sam", start: 4)])
+        textView.selectDraft(NSRange(location: 9, length: 3))
+        #expect(textView.selectedRange == NSRange(location: 6, length: 3))
+        #expect(textView.draftSelection == NSRange(location: 9, length: 3))
+        textView.selectDraft(NSRange(location: 4, length: 0))
+        #expect(textView.selectedRange == NSRange(location: 4, length: 0))
+    }
+
     @Test func `dictated words follow the draft in the secondary color until they land`() {
         let textView = ChatComposerTextViewIOSFactory.makeConfiguredTextView()
         textView.applyDraftText("Repotted it.", provisional: "What plant is this")

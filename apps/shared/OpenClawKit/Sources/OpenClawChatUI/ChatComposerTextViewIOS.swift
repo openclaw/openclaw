@@ -11,6 +11,9 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     @Binding var text: String
     var mentionPicks: [ChatMentionPick] = []
     var onMentionEdit: ((String, [ChatMentionPick]) -> Void)?
+    /// The selection in the draft; nil after the app replaced the text, which puts the cursor at its end.
+    var selection: NSRange?
+    var onSelectionChange: ((NSRange) -> Void)?
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawChatUserAccent) private var userAccent
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -73,6 +76,9 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
             dark: self.colorScheme == .dark,
             accent: self.userAccent,
             restyle: restyle)
+        if let selection = self.selection, self.provisionalText.isEmpty {
+            textView.selectDraft(selection)
+        }
         context.coordinator.lastReportedPicks = self.mentionPicks
         context.coordinator.isProgrammaticUpdate = false
         context.coordinator.lastReportedText = self.text
@@ -172,13 +178,41 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
                 self.lastReportedText = textView.text
                 self.parent.text = textView.text
             }
+            self.parent.onSelectionChange?(textView.draftSelection)
             textView.invalidateIntrinsicContentSize()
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            guard !self.isProgrammaticUpdate, !self.isReportingTextChange, textView.isFirstResponder else { return }
+            self.isReportingTextChange = true
+            defer { self.isReportingTextChange = false }
+            self.parent.onSelectionChange?(textView.draftSelection)
         }
     }
 }
 
 @MainActor
 extension UITextView {
+    /// The selection counted in the draft, where a picked person is "@Name" instead of one chip.
+    var draftSelection: NSRange {
+        func offset(_ location: Int) -> Int {
+            let before = NSRange(location: 0, length: location)
+            return self.textStorage.attributedSubstring(from: before).mentionDraft().text.utf16.count
+        }
+        let start = offset(self.selectedRange.location)
+        return NSRange(location: start, length: offset(NSMaxRange(self.selectedRange)) - start)
+    }
+
+    func selectDraft(_ selection: NSRange) {
+        let picks = self.textStorage.mentionDraft().picks
+        func location(_ offset: Int) -> Int {
+            let chips = picks.filter { $0.start < offset }
+            return min(chips.reduce(offset) { $0 - $1.token.utf16.count + 1 }, self.textStorage.length)
+        }
+        let start = location(selection.location)
+        self.selectedRange = NSRange(location: start, length: location(NSMaxRange(selection)) - start)
+    }
+
     func validatedMentionDraft() -> (text: String, picks: [ChatMentionPick]) {
         let draft = self.textStorage.mentionDraft()
         let mentions = ChatMentionPick.mentions(in: draft.text, picks: draft.picks)
