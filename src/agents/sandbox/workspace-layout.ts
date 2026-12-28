@@ -217,8 +217,10 @@ export async function ensureSandboxWorkspaceLayout(
       return {};
     }
   }
-  const syncedSkills = await syncSandboxSkillsToWorkspace();
-  if (lifetime && containerSkills && syncedSkills.skillsSelectionBound) {
+  async function retireUnusedSkills(delivery: SandboxSkillDelivery): Promise<void> {
+    if (!lifetime || !containerSkills || !delivery.skillsSelectionBound) {
+      return;
+    }
     const { retireUnusedSandboxSkillGenerations } = await import("./skill-runtime-retirement.js");
     await retireUnusedSandboxSkillGenerations({
       workspaceDir,
@@ -232,6 +234,12 @@ export async function ensureSandboxWorkspaceLayout(
           },
     });
     assertCurrent?.();
+  }
+  const syncedSkills = await syncSandboxSkillsToWorkspace();
+  // A first cutover can replace an ordinary copy only after backend admission.
+  // Retire once, after that publication, while preserving any existing users.
+  if (!params.deferRuntimeAdmission) {
+    await retireUnusedSkills(syncedSkills);
   }
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
   const ensureSkillMounts = async () => {
@@ -265,6 +273,7 @@ export async function ensureSandboxWorkspaceLayout(
           completeSkillRuntime: async (backend: SandboxBackendHandle) => {
             const result = await syncSandboxSkillsToWorkspace(backend);
             assertCurrent?.();
+            await retireUnusedSkills(result);
             return result;
           },
         }

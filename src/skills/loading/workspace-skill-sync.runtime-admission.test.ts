@@ -989,3 +989,89 @@ it.each([false, true])(
     expect(manifest.sourceVersion).toBe(-1);
   },
 );
+
+it.each([false, true])(
+  "preserves an interrupted first runtime publication until replacement or revocation (revoke=%s)",
+  async (revoke) => {
+    const f = await createFixture();
+    const declaration = await fs.readFile(path.join(f.skill, "SKILL.md"), "utf8");
+    await fs.writeFile(
+      path.join(f.skill, "SKILL.md"),
+      "---\nname: demo\ndescription: Historical Python helper\n---\nRun python3 helper.py.\n",
+    );
+    await fs.writeFile(path.join(f.skill, "helper.py"), "print('legacy')\n");
+    bumpSkillsSnapshotVersion({ workspaceDir: f.workspace });
+    const [legacy] = await f.sync();
+    expect(legacy?.sourceRevision).toBeUndefined();
+    const legacyHelper = path.join(path.dirname(legacy!.readPath), "helper.py");
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await fs.writeFile(path.join(f.skill, "SKILL.md"), declaration);
+    await fs.rm(path.join(f.skill, "helper.py"));
+    await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const dispatch = refresh.syncSkillsFilesystem;
+    const stop = new Error("First runtime publication interrupted.");
+    const interruption = vi
+      .spyOn(refresh, "syncSkillsFilesystem")
+      .mockImplementation((request, ...args) =>
+        request.operation === "generation" ? Promise.reject(stop) : dispatch(request, ...args),
+      );
+    await expect(f.sync()).rejects.toBe(stop);
+    interruption.mockRestore();
+    let retained = true;
+    try {
+      await fs.access(legacyHelper);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      retained = false;
+    }
+    expect(retained).toBe(true);
+    const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+    const checkpoint = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    expect(checkpoint.runtime.generations).toEqual([]);
+    expect(checkpoint.runtime.legacyRetirements).toHaveLength(1);
+    f.admission.mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
+    expect(await f.sync()).toEqual([]);
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    if (revoke) {
+      f.config.skills!.allowBundled = [];
+      expect(await f.sync()).toEqual([]);
+      await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime).toBeUndefined();
+      return;
+    }
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const [current] = await f.sync();
+    expect(current?.sourceRevision).toBeDefined();
+    expect(current!.readPath).not.toBe(legacy!.readPath);
+    expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    await retireWorkspaceSkillGenerations({
+      targetWorkspaceDir: f.target,
+      assertCurrent: () => {},
+      retire: async (run) => run(() => {}),
+    });
+    await expect(fs.access(legacyHelper)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(current!.readPath, "utf8")).toContain("Packaged helper");
+    expect(
+      JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime.legacyRetirements,
+    ).toBeUndefined();
+  },
+);

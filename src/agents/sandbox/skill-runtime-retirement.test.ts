@@ -10,9 +10,13 @@ import { retireUnusedSandboxSkillGenerations } from "./skill-runtime-retirement.
 
 const state = useSandboxRegistryState("sandbox-skill-retirement-");
 
-it.each(["background", "persistent"] as const)(
-  "preserves old generations while %s execution owns them",
-  async (kind) => {
+it.each(
+  (["background", "persistent", "lease"] as const).flatMap((kind) =>
+    [false, true].map((legacy) => ({ kind, legacy })),
+  ),
+)(
+  "preserves old copies while $kind execution owns them (legacy=$legacy)",
+  async ({ kind, legacy }) => {
     const workspaceDir = path.join(state.root, "workspace");
     const targetWorkspaceDir = path.join(state.root, "skill-workspace");
     const directory = path.join(targetWorkspaceDir, "skills");
@@ -37,7 +41,23 @@ it.each(["background", "persistent"] as const)(
         sourceVersion: 1,
         skillsVersion: 1,
         skillRootsFingerprint: "fixture",
-        runtime: { generations: [generation("old"), generation("current")] },
+        runtime: {
+          generations: legacy
+            ? [generation("current")]
+            : [generation("old"), generation("current")],
+          ...(legacy
+            ? {
+                legacyRetirements: [
+                  {
+                    contextKey: "a".repeat(64),
+                    identity: '["demo","demo"]',
+                    skillName: "demo",
+                    destination: "old",
+                  },
+                ],
+              }
+            : {}),
+        },
       }),
     );
     await updateRegistry({
@@ -53,6 +73,10 @@ it.each(["background", "persistent"] as const)(
     const custody = vi
       .spyOn(persistent, "hasSandboxPersistentExecCustody")
       .mockResolvedValue(kind === "persistent");
+    const competing =
+      kind === "lease"
+        ? await acquireSandboxRuntimeUse({ workspaceDir, scopeKey: "scope" })
+        : undefined;
     const release = kind === "background" ? retainSandboxContainerUsage("scope") : () => {};
     const retire = () =>
       retireUnusedSandboxSkillGenerations({
@@ -68,6 +92,7 @@ it.each(["background", "persistent"] as const)(
       expect(await fs.readFile(path.join(directory, "old", "SKILL.md"), "utf8")).toBe("old");
     } finally {
       release();
+      competing?.[Symbol.dispose]();
     }
     custody.mockResolvedValue(false);
     await retire();

@@ -276,31 +276,44 @@ export async function syncWorkspaceSkills(params: {
     // Turn-local filters control advertisement, not another live context's files.
     // Only explicit global policy revokes these previously committed bundled slots.
     const allowlist = resolveBundledAllowlist(params.config);
+    const globallyAllowed = (selection: { identity: string; skillName: string }) => {
+      let identity: unknown;
+      try {
+        identity = JSON.parse(selection.identity);
+      } catch {
+        return false;
+      }
+      if (!Array.isArray(identity) || identity.length !== 2) {
+        return false;
+      }
+      const [skillKey, name] = identity;
+      return (
+        typeof skillKey === "string" &&
+        name === selection.skillName &&
+        resolveSkillConfig(params.config, skillKey)?.enabled !== false &&
+        (!allowlist || allowlist.has(skillKey) || allowlist.has(selection.skillName))
+      );
+    };
     const generations = params.sandboxRuntime
-      ? (manifest?.runtime?.generations ?? []).filter((generation) => {
-          let identity: unknown;
-          try {
-            identity = JSON.parse(generation.identity);
-          } catch {
-            return false;
-          }
-          if (!Array.isArray(identity) || identity.length !== 2) {
-            return false;
-          }
-          const [skillKey, name] = identity;
-          return (
-            typeof skillKey === "string" &&
-            name === generation.skillName &&
-            resolveSkillConfig(params.config, skillKey)?.enabled !== false &&
-            (!allowlist || allowlist.has(skillKey) || allowlist.has(generation.skillName))
-          );
-        })
+      ? (manifest?.runtime?.generations ?? []).filter(globallyAllowed)
       : [];
+    const legacyRetirements = params.sandboxRuntime
+      ? (manifest?.runtime?.legacyRetirements ?? []).filter(globallyAllowed)
+      : [];
+    const runtimeState = (committed: SyncedSkillGeneration[]): SyncedSkillRuntime | undefined =>
+      committed.length || legacyRetirements.length
+        ? {
+            generations: committed,
+            ...(legacyRetirements.length ? { legacyRetirements } : {}),
+          }
+        : undefined;
     if (params.sandboxRuntime && manifest?.runtime) {
       params.sandboxRuntime.onSelection();
-      const retainedDestinations = new Set(generations.map((generation) => generation.destination));
+      const retainedDestinations = new Set(
+        [...generations, ...legacyRetirements].map((selection) => selection.destination),
+      );
       const revokedDestinations = new Set(
-        manifest.runtime.generations
+        [...manifest.runtime.generations, ...(manifest.runtime.legacyRetirements ?? [])]
           .filter((generation) => !retainedDestinations.has(generation.destination))
           .map((generation) => generation.destination),
       );
@@ -312,7 +325,7 @@ export async function syncWorkspaceSkills(params: {
         }
         manifest = {
           ...manifest,
-          runtime: generations.length > 0 ? { generations } : undefined,
+          runtime: runtimeState(generations),
           destinations: Object.fromEntries(
             Object.entries(manifest.destinations).filter(
               ([, destination]) =>
@@ -430,7 +443,9 @@ export async function syncWorkspaceSkills(params: {
     }
 
     const retainedRuntime = params.sandboxRuntime ? manifest?.runtime : undefined;
-    const preservedRuntime = new Set(generations.map((generation) => generation.destination));
+    const preservedRuntime = new Set(
+      [...generations, ...legacyRetirements].map((selection) => selection.destination),
+    );
     const committedGenerations = [...generations];
     const selectedRuntime = new Map<string, SyncedSkillGeneration>();
     const retainedUsage = new Map<string, SkillUsagePath>();
@@ -559,6 +574,24 @@ export async function syncWorkspaceSkills(params: {
         const revision = prepareSkillBundle(files).revision;
         runtimeFiles.set(plan.identity, files);
         const destination = `${path.basename(plan.destinationPath)}-${revision}`;
+        const previousDestination = manifest?.destinations[plan.identity];
+        if (
+          typeof previousDestination === "string" &&
+          /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(previousDestination) &&
+          previousDestination !== destination &&
+          !generations.some((generation) => generation.destination === previousDestination) &&
+          !legacyRetirements.some((retirement) => retirement.destination === previousDestination)
+        ) {
+          // Keep the original ordinary path until replacement publication and the
+          // existing sole-use retirement owner both succeed. It is not selectable.
+          legacyRetirements.push({
+            contextKey: params.sandboxRuntime.contextKey,
+            identity: plan.identity,
+            destination: previousDestination,
+            skillName: plan.entry.skill.name,
+          });
+          preservedRuntime.add(previousDestination);
+        }
         plan.destinationPath = path.join(targetSkillsDir, destination);
         const generation = {
           contextKey: params.sandboxRuntime.contextKey,
@@ -643,8 +676,8 @@ export async function syncWorkspaceSkills(params: {
         target,
         durable: true,
         manifest: {
-          ...(committedGenerations.length > 0
-            ? { runtime: { generations: committedGenerations } }
+          ...(runtimeState(committedGenerations)
+            ? { runtime: runtimeState(committedGenerations) }
             : {}),
           destinations: Object.fromEntries(
             plans
@@ -909,7 +942,9 @@ export async function syncWorkspaceSkills(params: {
     }
     if (!copyFailed || selectedRuntime.size > 0) {
       const nextManifest: SyncedSkillsManifest = {
-        ...(params.sandboxRuntime && generations.length > 0 ? { runtime: { generations } } : {}),
+        ...(params.sandboxRuntime && runtimeState(generations)
+          ? { runtime: runtimeState(generations) }
+          : {}),
         destinations: Object.fromEntries(
           plans.flatMap((plan, index) =>
             failedPlanIndices.has(index)

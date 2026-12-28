@@ -106,7 +106,7 @@ it.each([
     const test = await fixture();
     await test.run(async () => {
       const target = dirs.make("library-sandbox-target-");
-    const packageRoot = path.join(test.root, "package");
+      const packageRoot = path.join(test.root, "package");
       const packaged = path.join(packageRoot, "skills", "demo");
       fs.mkdirSync(packaged, { recursive: true });
       fs.writeFileSync(
@@ -155,6 +155,9 @@ it.each([
           guestSkillsDir: "/workspace/skills",
           contextKey: "a".repeat(64),
           onSelection,
+          onPending: () => {
+            throw new Error("The prepared library fixture must not be pending.");
+          },
         },
       });
       expect(onSelection).toHaveBeenCalled();

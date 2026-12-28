@@ -22,12 +22,31 @@ export type SyncedSkillGeneration = {
 
 export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
+  // Ordinary copies predate runtime admission. These paths protect existing users
+  // through first cutover; they never authorize a new selection or invocation.
+  legacyRetirements?: Pick<
+    SyncedSkillGeneration,
+    "contextKey" | "identity" | "destination" | "skillName"
+  >[];
 };
 
 export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | undefined {
   if (
     !isRecord(value) ||
     !Array.isArray(value.generations) ||
+    (value.legacyRetirements !== undefined &&
+      (!Array.isArray(value.legacyRetirements) ||
+        value.legacyRetirements.some(
+          (retirement) =>
+            !isRecord(retirement) ||
+            typeof retirement.contextKey !== "string" ||
+            !/^[a-f0-9]{64}$/u.test(retirement.contextKey) ||
+            typeof retirement.identity !== "string" ||
+            typeof retirement.destination !== "string" ||
+            !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(retirement.destination) ||
+            typeof retirement.skillName !== "string" ||
+            !retirement.skillName,
+        ))) ||
     value.generations.some(
       (generation) =>
         !isRecord(generation) ||
@@ -63,6 +82,20 @@ export function currentSkillGenerations(generations: SyncedSkillGeneration[]) {
     selected.set(JSON.stringify([generation.contextKey, generation.identity]), generation);
   }
   return [...selected.values()];
+}
+
+export function replacedLegacySkillDestinations(runtime: SyncedSkillRuntime): Set<string> {
+  return new Set(
+    (runtime.legacyRetirements ?? [])
+      .filter((retirement) =>
+        runtime.generations.some(
+          (generation) =>
+            generation.contextKey === retirement.contextKey &&
+            generation.identity === retirement.identity,
+        ),
+      )
+      .map((retirement) => retirement.destination),
+  );
 }
 
 export async function readSyncedSkillGeneration(

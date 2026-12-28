@@ -28,12 +28,13 @@ export async function retireUnusedSandboxSkillGenerations(params: {
   if (!isRecord(manifest) || !isRecord(manifest.runtime)) {
     return;
   }
-  const { currentSkillGenerations, parseSyncedSkillRuntime } =
+  const { currentSkillGenerations, parseSyncedSkillRuntime, replacedLegacySkillDestinations } =
     await import("../../skills/loading/workspace-skill-runtime-generation.js");
   const runtime = parseSyncedSkillRuntime(manifest.runtime);
   if (
     !runtime ||
-    currentSkillGenerations(runtime.generations).length === runtime.generations.length
+    (currentSkillGenerations(runtime.generations).length === runtime.generations.length &&
+      replacedLegacySkillDestinations(runtime).size === 0)
   ) {
     return;
   }

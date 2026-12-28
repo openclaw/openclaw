@@ -28,6 +28,7 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 import {
   currentSkillGenerations,
   parseSyncedSkillRuntime,
+  replacedLegacySkillDestinations,
 } from "./workspace-skill-runtime-generation.js";
 
 const fsp = fs.promises;
@@ -156,16 +157,34 @@ export async function runSkillsSyncFilesystem(
         break;
       }
       const generations = currentSkillGenerations(runtime.generations);
-      const kept = new Set(generations.map((generation) => generation.destination));
+      const kept = new Set([
+        ...generations.map((generation) => generation.destination),
+        ...(isRecord(manifest.destinations) ? Object.values(manifest.destinations) : []),
+      ]);
+      const replacedLegacy = replacedLegacySkillDestinations(runtime);
       for (const generation of runtime.generations) {
         if (!kept.has(generation.destination)) {
           await removeSyncedSkillPath(target, generation.destination, assertCurrent);
         }
       }
+      for (const destination of replacedLegacy) {
+        if (!kept.has(destination)) {
+          await removeSyncedSkillPath(target, destination, assertCurrent);
+        }
+      }
+      const legacyRetirements = runtime.legacyRetirements?.filter(
+        (retirement) => !replacedLegacy.has(retirement.destination),
+      );
       assertCurrent();
       await target.writeJson(
         MANIFEST,
-        { ...manifest, runtime: { generations } },
+        {
+          ...manifest,
+          runtime: {
+            generations,
+            ...(legacyRetirements?.length ? { legacyRetirements } : {}),
+          },
+        },
         { trailingNewline: true, durable: true },
       );
       break;
