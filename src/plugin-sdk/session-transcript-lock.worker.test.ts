@@ -17,6 +17,10 @@ import { recordChannelFeedbackEvent } from "../channels/feedback-reflection.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
+  stageSessionPendingInput,
+  type SessionPendingInputReceipt,
+} from "../config/sessions/session-accessor.pending-inputs.js";
+import {
   replaceSessionEntry,
   loadSessionEntryReadOnly,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -25,6 +29,7 @@ import { withTranscriptWriteLock } from "../config/sessions/session-accessor.sql
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { captureSessionEntryCurrentRead } from "../config/sessions/session-entry-current-runtime.js";
 import { withSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { createUserPendingInput } from "../config/sessions/session-pending-input.test-support.js";
 import {
   composeSessionSourceAssertion,
   type PreparedSessionSourceAuthority,
@@ -288,9 +293,16 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     setRuntimeConfigSnapshot({});
     const first = await seed(env);
+    const inputs = new Map<string, SessionPendingInputReceipt>();
     const chat = async (name: string) => {
       const target = { ...first, sessionId: `${name}-session`, sessionKey: `agent:main:${name}` };
       await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const input = await stageSessionPendingInput(
+        target,
+        createUserPendingInput(name, `${name}-input`, `${name}:user`),
+      );
+      assert(input);
+      inputs.set(target.sessionKey, input);
       return target;
     };
     const chats = {
@@ -311,21 +323,30 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       }
       authorize(request, grant);
     });
+    const saveMessage = (
+      target: typeof first,
+      message: { role: "assistant" | "user"; content: string; idempotencyKey: string },
+      assertCurrent: () => void = () => {},
+    ) => {
+      const append = () =>
+        appendCodexSessionTranscriptMirrorBatch({
+          ...target,
+          assertCurrent: composeSessionTranscriptWriteAssertion([
+            createNativeSessionBindingScope(assertCurrent).assertLegacyCurrent,
+          ]),
+          messages: [message],
+          onPublishError: (error) => assert.fail(String(error)),
+          onCommitted: ({ message: saved, messageId }) => ({ messageId, message: saved }),
+        });
+      const input = inputs.get(target.sessionKey);
+      return input ? input.run(append) : append();
+    };
     const save = (
       target: typeof first,
       key: string,
       content = key,
       assertCurrent: () => void = () => {},
-    ) =>
-      appendCodexSessionTranscriptMirrorBatch({
-        ...target,
-        assertCurrent: composeSessionTranscriptWriteAssertion([
-          createNativeSessionBindingScope(assertCurrent).assertLegacyCurrent,
-        ]),
-        messages: [{ role: "assistant", content, idempotencyKey: key }],
-        onPublishError: (error) => assert.fail(String(error)),
-        onCommitted: ({ message, messageId }) => ({ messageId, message }),
-      });
+    ) => saveMessage(target, { role: "assistant", content, idempotencyKey: key }, assertCurrent);
     const contents = (target: typeof first) =>
       loadTranscriptEventsSync(target).flatMap((event) =>
         isRecord(event) && isRecord(event.message) ? [event.message.content] : [],
@@ -421,15 +442,23 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         },
       );
       await Promise.all(later);
+      await saveMessage(chats.c, {
+        role: "user",
+        content: "c-input",
+        idempotencyKey: "c:user",
+      });
     } finally {
       off();
     }
     expect(Object.values(chats).map(contents)).toEqual([
       ["a1", "a2", "a3"],
       ["b1", "b2", "b3", "b4"],
-      ["c1"],
+      ["c1", "c-input"],
       ["d1"],
     ]);
+    expect(inputs.get(chats.c.sessionKey)?.state).toBe("consumed");
+    expect(inputs.get(chats.a.sessionKey)?.state).toBe("queued");
+    inputs.forEach((input) => input.relinquish());
     expect(loadTranscriptEventsSync(chats.d).at(-1)).toMatchObject({ id: "after-group" });
   });
 });

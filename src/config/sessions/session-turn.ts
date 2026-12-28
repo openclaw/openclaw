@@ -141,7 +141,6 @@ export async function appendSessionTurnInWorker(
   const fixedMessages =
     !actor &&
     !memory &&
-    !custody &&
     !options.sessionLifecyclePatch &&
     !options.initialSessionEntry &&
     messages.every(
@@ -154,7 +153,7 @@ export async function appendSessionTurnInWorker(
         !message.shouldAppendInTransaction &&
         (!message.predicate || message.predicate.kind === "message-unsaved"),
     );
-  const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
+  const fixedVoiceTranscript = fixedMessages && !custody && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
     !memory &&
     !fixedVoiceTranscript &&
@@ -172,6 +171,10 @@ export async function appendSessionTurnInWorker(
   }
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
+  if (restoreOnCold) {
+    plan.custody = undefined;
+    plan.relocation = undefined;
+  }
   const groupExecution =
     groupCommit &&
     restoreOnCold &&
