@@ -142,6 +142,26 @@ restart the Gateway. For rootless Docker, use
 OpenClaw does not reuse a sandbox from a different local daemon. Restore the original
 connection, or recreate the sandbox while its daemon is reachable.
 
+#### AppArmor blocks sandbox startup
+
+If the sandbox ends during preparation or Docker reports `container ... is not running`
+on the first command, test the Docker daemon the Gateway uses. After you build the
+sandbox image, this command should print `hi`.
+
+```bash
+docker run --rm --init --security-opt no-new-privileges openclaw-sandbox:trixie-slim echo hi
+```
+
+If you see `exec /sbin/docker-init: operation not permitted`, run `sudo journalctl -k`
+on the Docker host. Look for `apparmor="DENIED"` and `info="no new privs"` in the same
+entry. With Docker installed via Snap, AppArmor can block the switch from
+`snap.docker.dockerd` to `docker-default`.
+
+If you confirm this denial, keep sandboxing enabled and choose a daemon that passes the check.
+If `openclaw sandbox list` still shows the affected sandbox,
+[recreate it](/cli/sandbox#openclaw-sandbox-recreate) on the original daemon before
+[switching daemons](#docker-daemon). This removes files stored only in the container.
+
 ### Sandboxed browser
 
 The browser runs in its own container and starts when the browser tool needs it. These keys
