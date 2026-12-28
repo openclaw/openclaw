@@ -10,6 +10,7 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
 import { hasErrnoCode } from "./errno.js";
@@ -31,6 +32,7 @@ import {
   resolveUsageCostTranscriptPaths,
   resolveUsageCostTranscriptSourcePath,
   selectUsageCostSources,
+  usageCostTranscriptSourceFile,
 } from "./session-cost-usage-collection.js";
 import { USAGE_CACHE_READ_BYTES, UsageMemoryLimitError } from "./session-cost-usage-expressions.js";
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
@@ -220,16 +222,16 @@ export async function executeUsageCostWorker(
               !Number.isSafeInteger(source.appliedSeq) ||
               source.appliedSeq < checkpoint.maxSeq ||
               source.checkpointMtimeMs === null ||
-              !matchesUsageCostSqliteMutation(checkpoint, {
-                mtimeMs: source.checkpointMtimeMs,
-                generation: source.checkpointGeneration,
-              })))
+              (source.appliedSeq > checkpoint.maxSeq
+                ? source.checkpointMtimeMs !== checkpoint.mtimeMs
+                : !matchesUsageCostSqliteMutation(checkpoint, {
+                    mtimeMs: source.checkpointMtimeMs,
+                    generation: source.checkpointGeneration,
+                  }))))
         ) {
           checkpoints.push(undefined);
           continue;
         }
-        // Write-through may advance the usage rows beyond the statistics checkpoint.
-        // Only the statistics reader can reuse that prefix. Rollup replay still needs equality.
         const { eventCount, maxSeq, size, mtimeMs, generation, rewriteUpdatedAtMs } = checkpoint;
         checkpoints.push({
           eventCount,
@@ -505,9 +507,43 @@ export async function executeUsageCostWorker(
             return [new Set<string>(), undefined, checkpoints, undefined] as const;
           }
         } else {
-          const nonSqliteUpdates = readNonSqliteSessionUsageUpdatesInDatabase(db, checkProgress);
+          const currentSources = new Set<string>();
+          const hasEligibleJsonlSources = [...sourcesByPath.values()].some(
+            (source) =>
+              source.kind === "jsonl" && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs),
+          );
+          const nonSqliteUpdates = readNonSqliteSessionUsageUpdatesInDatabase(
+            db,
+            checkProgress,
+            hasEligibleJsonlSources
+              ? (key, updatedAt, rollupFacts) => {
+                  const source = sourcesByPath.get(key);
+                  if (
+                    source?.kind !== "jsonl" ||
+                    (minMtimeMs !== undefined && source.mtimeMs < minMtimeMs)
+                  ) {
+                    return;
+                  }
+                  const facts = decodeUsageCostRollupFacts(
+                    rollupFacts,
+                    updatedAt,
+                    operation.pricingFingerprint,
+                  );
+                  if (!facts) {
+                    return;
+                  }
+                  const file = usageCostTranscriptSourceFile(source);
+                  if (
+                    isCarriedArchiveCurrent(facts.checkpoint, file) ||
+                    (facts.includesTimedUsage &&
+                      isUsageCostRollupFresh({ checkpoint: facts.checkpoint, file }))
+                  ) {
+                    currentSources.add(key);
+                  }
+                }
+              : undefined,
+          );
           if (nonSqliteUpdates !== undefined) {
-            const currentSqlite = new Set<string>();
             const missingSqlite = new Set<string>();
             for (let index = 0; index < sqliteSourcesForFullRefresh.length; index += 500) {
               checkProgress();
@@ -537,7 +573,7 @@ export async function executeUsageCostWorker(
                   ) &&
                   cp.factsValid
                 ) {
-                  currentSqlite.add(key);
+                  currentSources.add(key);
                 }
               }
             }
@@ -545,7 +581,7 @@ export async function executeUsageCostWorker(
               new Set<string>(),
               undefined,
               undefined,
-              { currentSqlite, missingSqlite, nonSqliteUpdates },
+              { currentSources, missingSqlite, nonSqliteUpdates },
             ] as const;
           }
         }
@@ -588,7 +624,7 @@ export async function executeUsageCostWorker(
       ? Math.floor(operation.maxFiles)
       : undefined;
   const rebuildByPath = new Map(operation.rebuildRows?.map((row) => [row.key, row]));
-  const currentSqlite = new Set<string>();
+  const currentSources = new Set<string>();
   const archiveIndex = createUsageArchiveIndex(
     operation.sessionFiles
       ? requestedFiles.map((file) => [file.filePath, file] as const)
@@ -615,9 +651,9 @@ export async function executeUsageCostWorker(
   }
   if (sourcesByPath.size > 0 || supersededArchiveKey) {
     if (fullRefreshSqlite !== undefined) {
-      for (const key of fullRefreshSqlite.currentSqlite) {
+      for (const key of fullRefreshSqlite.currentSources) {
         if (!behindRebuild.has(key) && !rebuildByPath.has(key)) {
-          currentSqlite.add(key);
+          currentSources.add(key);
         }
       }
     } else if (!usesSqliteUsageTables) {
@@ -647,7 +683,7 @@ export async function executeUsageCostWorker(
             envelope?.projection &&
             row.bodyBytes === envelope.body.storedBytes
           ) {
-            currentSqlite.add(row.key);
+            currentSources.add(row.key);
           }
         }
       }
@@ -722,7 +758,7 @@ export async function executeUsageCostWorker(
       forkRecount?.has(key) ||
       needsArchiveCheck(key) ||
       quarterGaps.has(key) ||
-      (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs))
+      (!currentSources.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs))
     ) {
       selectedSources.push(entry);
     }
@@ -926,8 +962,7 @@ export async function executeUsageCostWorker(
           behindRebuild.has(filePath) ||
           !sqliteFacts ||
           (!isCarriedArchiveCurrent(checkpoint, file) &&
-            ((operation.sessionFiles !== undefined && !sqliteFacts.includesTimedUsage) ||
-              !isFreshRollup(checkpoint)))
+            (!sqliteFacts.includesTimedUsage || !isFreshRollup(checkpoint)))
         : rebuild ||
           (!isCarriedArchiveCurrent(checkpoint, file) &&
             (!envelope?.projection ||
@@ -1158,6 +1193,13 @@ export async function executeUsageCostWorker(
       ) {
         disappearedDuringScan.push(sourcePath);
         retainedArchiveKeys.add(filePath);
+        continue;
+      }
+      if (file.kind === "sqlite" && error instanceof SessionTranscriptColdError) {
+        unreadable.set(
+          file.sourcePath,
+          "Its history is not in the database and it has no cold archive record. To recover it, restore the agent database and its cold/ directory from a verified backup.",
+        );
         continue;
       }
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {

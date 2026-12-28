@@ -882,6 +882,7 @@ export type SessionUsageSourceCheckpoint = {
 export function readNonSqliteSessionUsageUpdatesInDatabase(
   db: EngineConnection,
   checkProgress?: () => void,
+  onFacts?: (rollupKey: string, updatedAt: number, rollupFacts: string | null) => void,
 ): Map<string, number> | undefined {
   if (
     isPostgresSqlConnection(db) ||
@@ -891,7 +892,7 @@ export function readNonSqliteSessionUsageUpdatesInDatabase(
   ) {
     return undefined;
   }
-  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress);
+  return readSessionUsageArchiveUpdatesInDatabase(db, undefined, checkProgress, onFacts);
 }
 
 export function readSessionUsageSourceCheckpointsInDatabase(
@@ -1031,14 +1032,17 @@ export function readSessionUsageArchiveUpdatesInDatabase(
     readonly exactKeys: readonly string[] | undefined;
   },
   checkProgress?: () => void,
+  onFacts?: (rollupKey: string, updatedAt: number, rollupFacts: string | null) => void,
 ): Map<string, number> {
   const updates = new Map<string, number>();
   if (isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
     return updates;
   }
-  const query = getNodeSqliteKysely<UsageTablesDatabase>(db)
-    .selectFrom("session_usage_sources")
-    .select(["rollup_key", "rollup_updated_at"]);
+  const baseQuery =
+    getNodeSqliteKysely<UsageTablesDatabase>(db).selectFrom("session_usage_sources");
+  const query = onFacts
+    ? baseQuery.select(["rollup_key", "rollup_updated_at", "rollup_facts"])
+    : baseQuery.select(["rollup_key", "rollup_updated_at"]);
   const keys = archive?.exactKeys;
   checkProgress?.();
   const ranges = keys
@@ -1052,6 +1056,13 @@ export function readSessionUsageArchiveUpdatesInDatabase(
       }
       if (!archive || archive.currentKey(row.rollup_key)) {
         updates.set(row.rollup_key, row.rollup_updated_at);
+        if (onFacts) {
+          onFacts(
+            row.rollup_key,
+            row.rollup_updated_at,
+            "rollup_facts" in row && typeof row.rollup_facts === "string" ? row.rollup_facts : null,
+          );
+        }
       }
     }
   }

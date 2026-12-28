@@ -152,6 +152,13 @@ function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAc
     if (!matches) {
       continue;
     }
+    // Matching deny globs apply to the target itself. Their literal prefix is
+    // only the fixed directory before the first wildcard, so it cannot be
+    // compared meaningfully against path entries: treat a match as decisive so
+    // a directory allow cannot reopen a denied path.
+    if (entry.kind === "glob" && entry.access === "none") {
+      return "none";
+    }
     const prefix = entry.kind === "path" ? entry.path : entry.literalPrefix;
     const candidate = {
       specificity: prefix.split("/").filter(Boolean).length,

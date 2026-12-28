@@ -368,6 +368,48 @@ it("returns compact Code Mode replay across new turns instead of retransferring 
     }
   }));
 
+it("keeps Code Mode replay incremental after a turn saves large values", () =>
+  withSessionState("maintenance-checkpoint-large-write", async ({ scope }) => {
+    const manager = await SessionManager.openAsync(scope);
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    let leaf = await manager.appendCustomEntryAsync(customType, storeWrite("previous"));
+    let saved = checkpoint(
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: leaf,
+      }),
+      leaf,
+    );
+    const values = Object.fromEntries(["a", "b", "c"].map((key) => [key, key.repeat(200 * 1024)]));
+    const readAfter = async (append: () => Promise<string | undefined>, times = 1) => {
+      for (let index = 0; index < times; index++) {
+        const appended = await append();
+        assert(appended);
+        leaf = appended;
+      }
+      const result = readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId: leaf,
+        checkpoint: saved,
+      });
+      saved = checkpoint(result, leaf);
+      return result.store;
+    };
+    const saveLarge = () =>
+      manager.appendCustomEntryAsync(customType, {
+        set: values,
+        delete: [],
+        networkContent: { a: false, b: false, c: false },
+      });
+    const result = await readAfter(saveLarge);
+    expect(result?.incremental).toBe(true);
+    expect(result?.writes.get(null)?.get("c")).toEqual({ value: values.c, networkContent: false });
+
+    const longTurn = () => manager.appendMessageAsync(makeUserMessage("x".repeat(200 * 1024), 2));
+    expect((await readAfter(longTurn, 3))?.incremental).toBe(false);
+    expect((await readAfter(saveLarge, 7))?.incremental).toBe(false);
+  }));
+
 it("reads only append work and rejects later checkpoints across branches and admission fences", () =>
   withSessionState("maintenance-checkpoint", async ({ scope }) => {
     const manager = await SessionManager.openAsync(scope);
@@ -993,4 +1035,123 @@ it("matches full-navigation replay across generated chats with opaque entries, m
       }
     }
     expect(mismatches).toEqual([]);
+  }));
+
+it("replays a rewound chat from the index and keeps the full read when a return is unclear", () =>
+  withSessionState("indexed-custom-branch-rewind", async ({ scope }) => {
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const entry = (id: string, parentId: string | null, value: string) => ({
+      type: "custom",
+      id,
+      parentId,
+      timestamp,
+      customType,
+      data: storeWrite(value),
+    });
+    const message = (id: string, parentId: string | null) =>
+      messageEvent(id, parentId, makeUserMessage(id, 1));
+    const header = { type: "session", id: scope.sessionId, version: 3 };
+    const rewind = { type: "leaf", id: "rewind", parentId: "dropped", timestamp, targetId: "kept" };
+    const start = [header, entry("kept", null, "kept")];
+    const abandoned = [message("aside", "kept"), entry("dropped", "aside", "dropped")];
+    const returnThrough = (...markers: Record<string, unknown>[]) => [
+      ...start,
+      ...abandoned,
+      ...markers,
+      message("next", "kept"),
+    ];
+    const reset = {
+      type: "reset",
+      id: "reset",
+      parentId: "kept",
+      timestamp,
+      reason: "new",
+      firstKeptEntryId: "kept",
+    };
+    const label = { type: "label", id: "label", parentId: "dropped", timestamp, targetId: "kept" };
+    const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+    const navigationSpy = vi.spyOn(reportReader, "readTranscriptReportNavigation");
+    const read = (leafEntryId: string) =>
+      readSessionTranscriptMaintenance(database, scope, {
+        operation: "code-mode-store",
+        leafEntryId,
+      })
+        .store?.writes.get(null)
+        ?.get("key")?.value;
+    try {
+      await replaceTranscriptEvents(scope, [
+        ...returnThrough(rewind),
+        message("aside-again", "next"),
+        { ...rewind, id: "rewind-again", parentId: "aside-again", targetId: "next" },
+        message("last", "next"),
+      ]);
+      expect(read("last")).toBe("kept");
+      await replaceTranscriptEvents(scope, [
+        header,
+        entry("dropped", null, "dropped"),
+        { ...rewind, targetId: null },
+        message("next", null),
+      ]);
+      expect(read("next")).toBeUndefined();
+      expect(navigationSpy).not.toHaveBeenCalled();
+
+      const side = { ...message("side", "kept"), appendMode: "side" };
+      const selectSide = { ...rewind, parentId: "side", targetId: "side" };
+      await replaceTranscriptEvents(scope, [
+        ...start,
+        message("skipped", "kept"),
+        side,
+        selectSide,
+        message("next", "side"),
+      ]);
+      expect(read("next")).toBe("kept");
+      expect(navigationSpy).not.toHaveBeenCalled();
+
+      for (const [name, events, damage] of [
+        ["no rewind marker", returnThrough()],
+        [
+          "ordinary sibling",
+          [
+            ...start,
+            message("skipped", "kept"),
+            message("side", "kept"),
+            selectSide,
+            message("next", "side"),
+          ],
+        ],
+        ["unselected side", [...start, message("skipped", "kept"), side, message("next", "side")]],
+        ["label", returnThrough(label, rewind)],
+        ["reset", [...start, reset, rewind, message("next", "kept")]],
+        ["append parent", returnThrough({ ...rewind, appendParentId: "kept" })],
+        ["side mode", returnThrough({ ...rewind, appendMode: "side" })],
+        ["missing identity", returnThrough(rewind), "aside"],
+        [
+          "padded write ID",
+          [
+            header,
+            entry(" write ", null, "write"),
+            message("kept", "write"),
+            ...abandoned,
+            rewind,
+            message("next", "kept"),
+          ],
+        ],
+      ] as const) {
+        await replaceTranscriptEvents(scope, [...events]);
+        if (damage) {
+          executeSqliteQuerySync(
+            database.db,
+            getSessionKysely(database.db)
+              .deleteFrom("transcript_event_identities")
+              .where("session_id", "=", scope.sessionId)
+              .where("event_id", "=", damage),
+          );
+        }
+        navigationSpy.mockClear();
+        read("next");
+        expect(navigationSpy, name).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      navigationSpy.mockRestore();
+    }
   }));

@@ -32,6 +32,7 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
     let holding = true;
     let step = 0;
     let resendNotices = 0;
+    let resendFailure: string | undefined;
     const sendRunIds: string[] = [];
     const requests: Array<{ busy: boolean; waiting: number; started: number }> = [];
     const count = (body: string, text: string) => body.split(text).length - 1;
@@ -67,6 +68,23 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
               if (item.type === "function_call_output" && runId) {
                 sendRunIds.push(runId);
               }
+            }
+          }
+          if (step === 5) {
+            const items: Array<{ type?: string; output?: unknown }> = JSON.parse(body).input ?? [];
+            const value = items.findLast((item) => item.type === "function_call_output")?.output;
+            const output = typeof value === "string" ? value : JSON.stringify(value ?? "");
+            const runId = /"runId":\s*"([^"]+)"/u.exec(output)?.[1];
+            if (!runId || sendRunIds.includes(runId) || !/"status":\s*"accepted"/u.test(output)) {
+              resendFailure = output.includes(
+                "Session communication state changed before admission",
+              )
+                ? "communication state changed"
+                : output.includes("Gateway admission is still pending")
+                  ? "admission pending"
+                  : output.includes("admission")
+                    ? "admission rejected"
+                    : "no fresh acceptance";
             }
           }
           if (step <= 2) {
@@ -287,7 +305,12 @@ it.skipIf(process.platform === "win32").for(["followup", "steer", "steer-global"
       const resendStart = requests.length;
       await send("sender", "RESEND-CORRECTION: it still matters; send it again.");
       await vi.waitUntil(
-        () => step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1),
+        () => {
+          if (resendFailure) {
+            throw new Error("sessions_send resend: " + resendFailure);
+          }
+          return step === 5 && requests.slice(resendStart).some((entry) => entry.waiting === 1);
+        },
         { timeout: 60_000 },
       );
       expect(resendNotices).toBe(1);

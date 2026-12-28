@@ -1,6 +1,7 @@
 import { createMemo, Show } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import { normalizeChatModelProviderId } from "../../../lib/chat/model-ref.ts";
 import {
   canonicalModelAuthProviderId,
@@ -10,13 +11,15 @@ import {
   describeModelProviderAuth,
   type ModelProviderAuthLabel,
 } from "../../../lib/model-provider-auth-label.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatModelAccountSection } from "./chat-model-account-control.ts";
 import { ChatModelAccountSectionView } from "./chat-model-account-control.tsx";
 import { normalizeChatModelProviderGroupId } from "./chat-model-catalog-presentation.ts";
 import type { ChatModelPickerOption } from "./chat-model-picker-options.ts";
 import { ChatModelCooldown } from "./chat-model-picker-options.tsx";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
+
+registerEnglishCatalog(registerModelPickerEnglish);
 
 function modelCooldownDeadline(options: readonly ChatModelPickerOption[]): number | undefined {
   return options.reduce<number | undefined>((soonest, option) => {

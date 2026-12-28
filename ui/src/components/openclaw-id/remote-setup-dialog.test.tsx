@@ -107,6 +107,7 @@ beforeEach(() => {
 afterEach(() => {
   finish();
   cleanupSolid();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -244,7 +245,13 @@ function open(
     }
     throw new Error("Unexpected call");
   });
-  const client = createTestGatewayClient(request);
+  const readOptions: unknown[] = [];
+  const client = createTestGatewayClient((method, params, options) => {
+    if (method === "openclawId.status" || (method === "openclawId.formerPeople" && options)) {
+      readOptions.push(options);
+    }
+    return request(method, params);
+  });
   const h = createGatewayHarness(client);
   const attempt = vi.fn();
   const reopen = () =>
@@ -259,6 +266,7 @@ function open(
     });
   return {
     request,
+    readOptions,
     attempt,
     invites,
     result: reopen(),
@@ -283,13 +291,14 @@ it.each([
   ["confirmed", "Address confirmed"],
   ["switching", "If this was interrupted, we’re checking whether it finished."],
   ["retiring", "Disconnecting old devices"],
-] as const)("reads progress from %s without repeating confirmation", async (state, text) => {
+] as const)("follows %s to ready without repeating confirmation", async (state, text) => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const { request } = open(upgrade(state));
   await shows(text);
   if (state === "switching" || state === "retiring") {
     expect(document.body.textContent).not.toContain("Sign in to cancel");
   }
-  await click("Refresh");
+  await vi.advanceTimersByTimeAsync(2_000);
   await shows("Remote access is ready");
   expect(request).not.toHaveBeenCalledWith("openclawId.authority", expect.anything());
 });
@@ -340,16 +349,176 @@ it("clears the interruption when the preparation is already gone", async () => {
   expect(attempt).toHaveBeenLastCalledWith(false);
   expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
 });
-it("explains a refused cancellation and follows the Gateway into switching", async () => {
+it("keeps the failed sign-in message while the upgrade can still be cancelled", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.mocked(account.signInWithOpenClawId).mockRejectedValueOnce(new Error("Unavailable"));
   const { request } = open(upgrade("preparing"), upgrade("switching"));
+  request.mockRejectedValueOnce(new Error("Timed out")).mockResolvedValueOnce(upgrade("preparing"));
+  await click("Sign in to cancel");
+  await shows("Sign-in with OpenClaw ID didn’t finish");
+  for (const reads of [1, 2]) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(request).toHaveBeenCalledTimes(reads);
+    await shows("Sign-in with OpenClaw ID didn’t finish");
+  }
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Switching remote access");
+});
+it("leaves the warning and focus alone when a check finds nothing new", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const blocked = upgrade("preparing");
+  blocked.upgrade!.reason = "Stop build-1 on worker-17.";
+  const { request } = open(blocked);
+  request.mockResolvedValueOnce(blocked).mockResolvedValueOnce(blocked);
+  await shows("Stop build-1 on worker-17.");
+  const dialog = document.querySelector("[data-remote-step]")!;
+  const cancel = [...dialog.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Sign in to cancel",
+  )!;
+  await waitForSolid(() => expect(cancel.disabled).toBe(false));
+  cancel.focus();
+  const changes: string[] = [];
+  const observer = new MutationObserver((records) =>
+    changes.push(
+      ...records.map(
+        (record) => `${record.type} ${record.attributeName ?? ""} ${record.target.nodeName}`,
+      ),
+    ),
+  );
+  observer.observe(dialog, {
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  for (const reads of [1, 2]) {
+    await vi.advanceTimersByTimeAsync(2_000);
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(reads));
+    flush();
+    await Promise.resolve();
+  }
+  observer.disconnect();
+  expect(changes).toEqual([]);
+  expect(document.activeElement).toBe(cancel);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+it("keeps focus on Sign in to cancel when the upgrade moves to its next step", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(upgrade("preparing"));
+  request.mockResolvedValueOnce(upgrade("confirmed"));
+  await shows("Preparing remote access");
+  const cancel = [...document.querySelectorAll("button")].find(
+    (item) => item.textContent?.trim() === "Sign in to cancel",
+  )!;
+  await waitForSolid(() => expect(cancel.disabled).toBe(false));
+  const disabled = vi.fn();
+  const observer = new MutationObserver(disabled);
+  observer.observe(cancel, { attributes: true });
+  cancel.focus();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Address confirmed");
+  observer.disconnect();
+  expect(disabled).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(cancel);
+});
+it("checks in the background so a hung read can't drop the connection", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { readOptions } = open(upgrade("switching"));
+  await shows("Switching remote access");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+  expect(readOptions).toEqual([
+    { background: true, timeoutMs: 30_000 },
+    { background: true, timeoutMs: 30_000 },
+  ]);
+});
+it.each(["Close", "Refresh", "Sign in to cancel"])(
+  "keeps keyboard focus in the dialog when setup finishes on %s",
+  async (label) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    open(
+      label === "Refresh"
+        ? { ...active, status: { state: "failed" } }
+        : label === "Close"
+          ? { ...active, status: { state: "standby", reason: "checking" } }
+          : upgrade("confirmed"),
+    );
+    const find = (name: string) =>
+      [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === name);
+    await waitForSolid(() => expect(find(label)?.disabled).toBe(false));
+    const close = find("Close")!;
+    find(label)!.focus();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await shows("Remote access is ready");
+    await waitForSolid(() => expect(document.activeElement).toBe(close));
+    expect(close.isConnected).toBe(true);
+    expect(
+      [...document.querySelectorAll("button")].filter(
+        (item) => item.textContent?.trim() === "Close",
+      ),
+    ).toHaveLength(1);
+  },
+);
+it("shows a setup problem that appears while waiting", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const starting: OpenClawIdStatusResult = {
+    ...active,
+    status: { state: "standby", reason: "checking" },
+  };
+  open(starting, { ...starting, setupProblem: "Restore the original Gateway key." });
+  await shows("Starting remote access");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Restore the original Gateway key.");
+});
+it("keeps upgrade instructions when a check fails", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const blocked = upgrade("switching");
+  blocked.upgrade!.reason = "Stop build-1 on worker-17.";
+  const { request } = open(blocked);
+  request.mockRejectedValueOnce(new Error("Timed out"));
+  await shows("Stop build-1 on worker-17.");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(request).toHaveBeenCalledTimes(1);
+  await shows("Stop build-1 on worker-17.");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+it("drops the cancel instructions when the upgrade finishes but its list can't load", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(upgrade("preparing"));
   request
     .mockRejectedValueOnce(refusal("setup_refused"))
-    .mockResolvedValueOnce(upgrade("confirmed"));
+    .mockResolvedValueOnce(upgrade("preparing"))
+    .mockResolvedValueOnce(active)
+    .mockRejectedValueOnce(new Error("Timed out"));
+  await click("Sign in to cancel");
+  await shows("Cancel setup in the original tab");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Couldn’t check progress");
+  expect(document.body.textContent).not.toContain("Sign in to cancel");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+it("explains a refused cancellation and follows the Gateway into switching", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request, h } = open(upgrade("preparing"), upgrade("switching"));
+  request
+    .mockRejectedValueOnce(refusal("setup_refused"))
+    .mockResolvedValueOnce(upgrade("preparing"))
+    .mockResolvedValueOnce({
+      ...upgrade("confirmed"),
+      status: { state: "on", tunnel: { state: "running", relayOnline: false } },
+    });
   await click("Sign in to cancel");
   await shows("Cancel setup in the original tab");
   expect(document.body.textContent).not.toContain("Private server diagnostic");
-  request.mockRejectedValueOnce(refusal("setup_refused"));
-  await click("Sign in to cancel");
+  h.emitEvent("openclawId.people.changed", {});
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledTimes(3);
+  await shows("Cancel setup in the original tab");
+  expect(document.body.textContent).toContain("Sign in to cancel");
+  await vi.advanceTimersByTimeAsync(2_000);
   await shows("Switching remote access");
   expect(document.body.textContent).not.toContain("Sign in to cancel");
   expect(document.body.textContent).not.toContain("Cancel setup in the original tab");
@@ -381,8 +550,10 @@ it("offers eligible members on Start again when the upgrade becomes available", 
   expect(document.querySelectorAll("li input[type=checkbox]:checked:enabled")).toHaveLength(2);
 });
 it("explains an expired attempt", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   open(upgrade("switching"), upgrade("available"));
-  await click("Refresh");
+  await shows("Switching remote access…");
+  await vi.advanceTimersByTimeAsync(2_000);
   await shows("The upgrade didn't finish");
   await click("Start again");
   await shows("Upgrade remote access");
@@ -859,12 +1030,255 @@ it("opens device approval and restores only reviewed schedules after confirmatio
   );
 });
 
-it("keeps a published but inactive address in progress until registration succeeds", async () => {
-  const { request } = open({ ...active, status: { state: "standby", reason: "held_elsewhere" } });
+const startingStatus: OpenClawIdStatusResult = {
+  ...active,
+  status: { state: "standby", reason: "checking" },
+};
+const refreshButton = () =>
+  [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === "Refresh");
+
+const useWaitTimers = () =>
+  vi.useFakeTimers({
+    toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
+  });
+
+it("shows a start as progress and moves to ready by itself", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request } = open(startingStatus);
+  const read = request.getMockImplementation()!;
+  const statuses: OpenClawIdStatusResult["status"][] = [
+    { state: "standby", reason: "unreachable" },
+    { state: "on", tunnel: { state: "running", relayOnline: false } },
+  ];
+  request.mockImplementation(async (method, params) => {
+    const next = method === "openclawId.status" ? statuses.shift() : undefined;
+    return next ? { ...active, status: next } : read(method, params);
+  });
+  for (const text of [
+    "Starting remote access",
+    "Remote access is paused",
+    "Starting remote access",
+  ]) {
+    await waitForSolid(() =>
+      expect(document.querySelector('[role="status"]')?.textContent).toContain(text),
+    );
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(refreshButton()).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+  }
+  await shows("Remote access is ready");
+});
+
+it("offers Refresh once a start takes too long", async () => {
+  useWaitTimers();
+  const remote = { ...startingStatus, channel: null, remoteAccessSetup: "personal_admin" } as const;
+  const { request } = open(remote, remote);
+  await shows("Starting remote access");
+  await vi.advanceTimersByTimeAsync(90_000);
+  await waitForSolid(() =>
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet"),
+  );
+  const reads = request.mock.calls.length;
+  window.dispatchEvent(new Event("focus"));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(request).toHaveBeenCalledTimes(reads + 1);
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("isn’t ready yet");
+  await click("Refresh");
+  await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
+  expect(refreshButton()).toBeUndefined();
+});
+
+it("offers Refresh on time when a status read hangs", async () => {
+  useWaitTimers();
+  const { request } = open(startingStatus);
+  await shows("Starting remote access");
+  request.mockReturnValueOnce(new Promise(() => {}));
+  await vi.advanceTimersByTimeAsync(88_000);
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  request.mockResolvedValueOnce(startingStatus);
+  await click("Refresh");
+  await waitForSolid(() => expect(document.querySelector('[role="alert"]')).toBeNull());
+  await shows("Starting remote access");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it("counts only visible time before offering Refresh", async () => {
+  useWaitTimers();
+  open(startingStatus, startingStatus);
+  await shows("Starting remote access");
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  const show = (state: "hidden" | "visible") => {
+    visibility.mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+  for (let index = 0; index < 40; index++) {
+    show("visible");
+    await vi.advanceTimersByTimeAsync(1_800);
+    show("hidden");
+    await vi.advanceTimersByTimeAsync(200);
+  }
+  await vi.advanceTimersByTimeAsync(120_000);
+  show("visible");
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await waitForSolid(() => expect(refreshButton()).toBeDefined());
+});
+
+it("shows the current upgrade phase after the wait runs out", async () => {
+  useWaitTimers();
+  const { request, h } = open(upgrade("preparing"), upgrade("preparing"));
+  await shows("Preparing remote access");
+  await vi.advanceTimersByTimeAsync(91_000);
+  await waitForSolid(() => expect(refreshButton()).toBeDefined());
+  request.mockResolvedValueOnce(upgrade("confirmed"));
+  h.emitEvent("openclawId.people.changed", {});
+  await shows("Address confirmed");
+  expect(refreshButton()).toBeDefined();
+});
+
+it("doesn't read the reconnect list for a closed dialog", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const { request, result } = open(startingStatus);
+  await shows("Starting remote access");
+  const status = Promise.withResolvers<OpenClawIdStatusResult>();
+  request.mockReturnValueOnce(status.promise);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await click("Close");
+  await result;
+  status.resolve(active);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledExactlyOnceWith("openclawId.status", {});
+});
+
+it("keeps checking while the Gateway is due to restart the tunnel", async () => {
+  useWaitTimers();
+  const retrying: OpenClawIdStatusResult = {
+    ...active,
+    status: { state: "on", tunnel: { state: "unavailable", retryInMs: 60_000 } },
+  };
+  const { request } = open(retrying);
+  await shows("Starting remote access");
+  request.mockResolvedValueOnce(retrying);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Starting remote access");
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it("moves on by itself when this copy takes over the registration", async () => {
+  useWaitTimers();
+  open({ ...active, status: { state: "standby", reason: "held_elsewhere" } });
   await shows("Another copy of this claw is running");
-  expect(request).not.toHaveBeenCalled();
+  expect(refreshButton()).toBeUndefined();
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it.each([
+  { state: "unavailable" },
+  { state: "running", relayOnline: false, relayDenied: "not authorized" },
+])("offers Refresh at once but keeps checking when the tunnel is $state", async (tunnel) => {
+  useWaitTimers();
+  const blocked: OpenClawIdStatusResult = { ...active, status: { state: "on", tunnel } };
+  const { request } = open(blocked);
+  await shows("isn’t ready yet");
+  expect(refreshButton()).toBeDefined();
+  request.mockResolvedValueOnce(blocked);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await shows("Remote access is ready");
+});
+
+it("restores the full 90 seconds when Refresh is pressed partway through", async () => {
+  useWaitTimers();
+  const failed: OpenClawIdStatusResult = { ...active, status: { state: "failed" } };
+  const { request } = open(failed);
+  request.mockResolvedValue(failed);
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(60_000);
+  await click("Refresh");
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(80_000);
+  request.mockImplementation(async (method) => (method === "openclawId.status" ? active : null));
+  await vi.advanceTimersByTimeAsync(4_000);
+  await shows("Remote access is ready");
+});
+
+it("stops checking a failed start after 90 seconds", async () => {
+  useWaitTimers();
+  const failed: OpenClawIdStatusResult = { ...active, status: { state: "failed" } };
+  const { request } = open(failed);
+  request.mockResolvedValue(failed);
+  await shows("isn’t ready yet");
+  await vi.advanceTimersByTimeAsync(92_000);
+  const reads = request.mock.calls.length;
+  expect(reads).toBeGreaterThan(40);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(request).toHaveBeenCalledTimes(reads);
+  expect(refreshButton()).toBeDefined();
+});
+
+it("offers Refresh again on time when the read it started hangs", async () => {
+  useWaitTimers();
+  const { request } = open({ ...active, status: { state: "failed" } });
+  await shows("isn’t ready yet");
+  request.mockReturnValueOnce(new Promise(() => {}));
+  await click("Refresh");
+  await waitForSolid(() => expect(refreshButton()).toBeUndefined());
+  await vi.advanceTimersByTimeAsync(90_000);
   await click("Refresh");
   await shows("Remote access is ready");
+});
+
+it("keeps Refresh when a late reply still isn't ready", async () => {
+  useWaitTimers();
+  const { request } = open(startingStatus);
+  await shows("Starting remote access");
+  const late = Promise.withResolvers<OpenClawIdStatusResult>();
+  request.mockReturnValueOnce(late.promise);
+  await vi.advanceTimersByTimeAsync(90_000);
+  await waitForSolid(() => expect(refreshButton()).toBeDefined());
+  late.resolve({
+    ...active,
+    status: { state: "on", tunnel: { state: "running", relayOnline: false } },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await waitForSolid(() => expect(refreshButton()?.disabled).toBe(false));
+  await click("Refresh");
+  await shows("Remote access is ready");
+});
+
+it("ignores a check that fails after a newer Refresh succeeded", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const remote = {
+    ...startingStatus,
+    channel: null,
+    accountSignIn: "device",
+    remoteAccessSetup: "personal_admin",
+  } as const;
+  const { request } = open({ ...remote, status: { state: "failed" } }, remote);
+  await shows("isn’t ready yet");
+  const older = Promise.withResolvers<never>();
+  request.mockReturnValueOnce(older.promise);
+  window.dispatchEvent(new Event("focus"));
+  expect(request).toHaveBeenCalledTimes(1);
+  await click("Refresh");
+  await shows("Starting remote access");
+  const settle = () =>
+    new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  await settle();
+  older.reject(new Error("Timed out"));
+  await settle();
+  flush();
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  await shows("Starting remote access");
 });
 
 const secureDiscovery =
@@ -1159,7 +1573,9 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
   mockPrepared(Date.now() + 60_000);
   const prepare = vi.mocked(setup.prepareRemoteSetup);
   const refused = { details: { code: "account_unconfirmed" } };
-  prepare.mockRejectedValueOnce(refused).mockRejectedValueOnce(refused);
+  prepare
+    .mockRejectedValueOnce(refused)
+    .mockRejectedValueOnce({ details: { ...refused.details, signInEmail: "pat@home.test" } });
   const ask = vi
     .spyOn(confirm, "showConfirmDialog")
     .mockResolvedValueOnce(false)
@@ -1173,8 +1589,17 @@ it("makes an unmatched OpenClaw ID the owner only after the admin confirms it", 
     await click("Continue");
     await waitForSolid(() => expect(ask).toHaveBeenCalledTimes(attempt));
   }
-  expect(ask.mock.calls[0]?.[0].message).toMatch(/isn’t verified.*account ID other/);
-  expect(ask.mock.calls[1]?.[0].message).toMatch(/pat@example.test\..*account ID owner/);
+  const owns = "The account you choose will own this claw’s remote access.";
+  expect(ask.mock.calls.map(([{ title, message }]) => [title, message])).toEqual([
+    [
+      "Use pat@example.test for this claw?",
+      `This account’s email isn’t verified. Your sign-in here has no email to compare. ${owns}`,
+    ],
+    [
+      "Use pat@example.test for this claw?",
+      `You’re signed in here with a different email, pat@home.test. ${owns}`,
+    ],
+  ]);
   await shows("Save your recovery kit");
   expect(prepare.mock.calls.map((call) => call[5]?.())).toHaveLength(3);
   expect(prepare.mock.lastCall?.[5]?.()).toEqual({ idToken: "held", ownerAccountId: "owner" });
@@ -1383,6 +1808,67 @@ it("sends a remote admin to the claw's address instead of offering approvals", a
   expect(document.body.textContent).not.toContain("Reconnected");
   returnWith({ ...people, ownerDevices: [{ label: "Phone", state: "reconnected" }] });
   await shows("Reconnected");
+});
+
+it("updates a remote admin's reconnect list while it stays open", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const remote = { ...active, channel: null, remoteAccessSetup: "personal_admin" } as const;
+  const people = (state: "waiting" | "reconnected"): setup.FormerPeople => ({
+    ownerDevices: [{ label: "Phone", state }],
+    members: [],
+    nodes: [],
+    pendingInvites: 0,
+  });
+  const { request } = open(remote, remote, people("waiting"));
+  await shows("Waiting");
+  const read = request.getMockImplementation()!;
+  request.mockImplementation(async (method, params) =>
+    method === "openclawId.formerPeople" ? people("reconnected") : read(method, params),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  await shows("Reconnected");
+  const reads = request.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(request).toHaveBeenCalledTimes(reads);
+});
+
+it("only touches the reconnect rows that changed", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const remote = { ...active, channel: null, remoteAccessSetup: "personal_admin" } as const;
+  const people = (state: "waiting" | "paired"): setup.FormerPeople => ({
+    ownerDevices: [{ label: "Phone", state: "waiting" }],
+    members: [{ accountId: "sam", label: "Sam", role: "reader", state: "not_invited" }],
+    nodes: [{ name: "worker-17", state }],
+    pendingInvites: 0,
+  });
+  const { request } = open(remote, remote, people("waiting"));
+  await shows("worker-17");
+  const read = request.getMockImplementation()!;
+  let state: "waiting" | "paired" = "waiting";
+  request.mockImplementation(async (method, params) =>
+    method === "openclawId.formerPeople" ? people(state) : read(method, params),
+  );
+  const list = document.querySelector(".remote-setup__rows")!;
+  const rows = [...list.children];
+  expect(rows).toHaveLength(3);
+  const changed: Node[] = [];
+  const observer = new MutationObserver((records) =>
+    changed.push(...records.map((record) => record.target)),
+  );
+  observer.observe(list, { attributes: true, characterData: true, childList: true, subtree: true });
+  const reads = request.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(10_000);
+  await waitForSolid(() => expect(request).toHaveBeenCalledTimes(reads + 2));
+  flush();
+  await Promise.resolve();
+  expect(changed).toEqual([]);
+  state = "paired";
+  await vi.advanceTimersByTimeAsync(5_000);
+  await shows("Paired");
+  observer.disconnect();
+  expect([...list.children]).toEqual(rows);
+  expect(changed.length).toBeGreaterThan(0);
+  expect(changed.every((node) => rows[2]!.contains(node))).toBe(true);
 });
 
 it.each([

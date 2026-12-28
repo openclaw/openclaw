@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { stat } from "node:fs/promises";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { createQueuedDiagnosticPhaseEmitter } from "../infra/diagnostic-events.js";
 import { getActiveDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
@@ -439,15 +440,19 @@ class StateReadTransport {
               },
             );
           }
-          cleanup.retire =
-            (retireAfterRead && !releaseInPlace) || Boolean(reply.nativeCleanupFailure);
           outcome = decodeOpenClawStateReadReply(reply);
+          cleanup.retire =
+            (retireAfterRead && !releaseInPlace) ||
+            Boolean(reply.nativeCleanupFailure) ||
+            "error" in outcome;
         } catch (error) {
+          cleanup.retire = !(
+            error instanceof WorkerTaskQueueAbortError && error === authority.signal.reason
+          );
           outcome = { error };
         }
         releaseAdmission?.();
         releaseAdmission = undefined;
-        cleanup.retire ||= "error" in outcome;
         if (
           !("error" in outcome) &&
           (retireAfterRead || outcome.value.type === "source.snapshotRequired")

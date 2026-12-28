@@ -1449,6 +1449,7 @@ describe("runCliAgent spawn path", () => {
             PATH: "/tmp/evil",
             HOME: "/tmp/evil-home",
             SAFE_KEY: "ok",
+            PYTHONPLATLIBDIR: "lib64",
           },
         },
       }),
@@ -1459,6 +1460,7 @@ describe("runCliAgent spawn path", () => {
       env?: Record<string, string | undefined>;
     };
     expect(input.env?.SAFE_KEY).toBe("ok");
+    expect(input.env?.PYTHONPLATLIBDIR).toBe("lib64");
     expect(input.env?.PATH).toBe(process.env.PATH);
     expect(input.env?.HOME).toBe(process.env.HOME);
     expect(input.env?.NODE_OPTIONS).toBeUndefined();

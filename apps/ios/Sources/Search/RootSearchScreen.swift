@@ -57,7 +57,7 @@ struct RootSearchScreen: View {
         .onChange(of: self.pageInputs, initial: true) { _, inputs in
             self.pageResults.update(query: inputs.query, base: self.basePages, catalog: self.catalogPages)
         }
-        .onChange(of: self.sidebarModel.sessions) {
+        .onChange(of: self.sidebarModel.listedSessions) {
             self.captureSessionOrder(keeping: self.model.sessionKeys)
         }
         .onChange(of: results.allSections) { _, sections in
@@ -167,7 +167,7 @@ struct RootSearchScreen: View {
     }
 
     private var searchableSessions: [OpenClawChatSessionEntry] {
-        self.sidebarModel.sessions.filter {
+        self.sidebarModel.listedSessions.filter {
             !$0.isArchived && !ChatSessionSidebarModel.isHiddenInternalSession($0.key)
         }
     }

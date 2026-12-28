@@ -3,6 +3,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { cancelLayout, scheduleLayout } from "../../lib/layout-frame.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { findPrimaryButton } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatView } from "./chat-view.test-helpers.ts";
 import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
@@ -81,12 +82,17 @@ it.each([
   expect(onSend).not.toHaveBeenCalled();
 });
 
-it("stops the waiting run without submitting or replacing a nonempty draft", () => {
+it.each([true, false])("stops a waiting run without changing the draft (canSend=%s)", (canSend) => {
   const onAbort = vi.fn();
   const onSend = vi.fn();
   const onDraftChange = vi.fn();
+  const onAttachmentsChange = vi.fn();
   const container = renderChatView({
     draft: "Keep this unsent draft",
+    canCompose: true,
+    canSend,
+    attachments: canSend ? [] : [{ id: "photo", mimeType: "image/png", fileName: "photo.png" }],
+    onAttachmentsChange,
     canAbort: true,
     runActive: true,
     runId: "waiting-run",
@@ -96,12 +102,16 @@ it("stops the waiting run without submitting or replacing a nonempty draft", () 
     onSend,
     onDraftChange,
   });
+  const send = findPrimaryButton(container);
+  expect(send.classList.contains("chat-send-btn--send")).toBe(true);
+  expect(send.disabled).toBe(!canSend);
   const stop = container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
   expect(stop?.disabled).toBe(false);
   stop!.click();
   expect(onAbort).toHaveBeenCalledOnce();
   expect(onSend).not.toHaveBeenCalled();
   expect(onDraftChange).not.toHaveBeenCalled();
+  expect(onAttachmentsChange).not.toHaveBeenCalled();
   expect(getComposerTextarea(container).value).toBe("Keep this unsent draft");
 });
 

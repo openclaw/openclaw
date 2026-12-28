@@ -63,6 +63,9 @@ export function projectToolResultDetails(
     }
     projected.status = record.status;
   }
+  if (typeof name === "string" && isExecLikeToolName(name) && record.status === "running") {
+    projected.status = record.status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     projected.browserDownload = true;
   }
@@ -109,10 +112,13 @@ export function projectToolResultDetails(
   if (isDisplayRouteIdentifier(record.sessionKey, maxChars)) {
     projected.sessionKey = record.sessionKey;
   }
-  for (const key of ["ok", "changed", "created", "bridgeDispatchStarted"] as const) {
+  for (const key of ["ok", "changed", "created", "timedOut", "bridgeDispatchStarted"] as const) {
     if (typeof record[key] === "boolean") {
       projected[key] = record[key];
     }
+  }
+  if (record.code === "SYSTEM_RUN_DENIED") {
+    projected.code = record.code;
   }
   if (typeof record.diff === "string" && record.diff.trim()) {
     const diff = truncateChatHistoryText(record.diff, maxChars);
