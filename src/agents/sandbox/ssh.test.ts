@@ -146,6 +146,9 @@ function useFailingSshCommand(reason: string) {
 it.each([
   "private.example: application rejected input",
   "application: connection timed out",
+  "registry authentication failed",
+  "application: too many authentication failures",
+  "permission denied (registry)",
   "Connection timed out",
   "database: connection refused",
 ])("preserves guest exit 255 without inventing an SSH failure: %s", async (diagnostic) => {

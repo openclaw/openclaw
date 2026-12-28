@@ -96,6 +96,7 @@ function isSshFailure(error: unknown): boolean {
     error instanceof Error &&
     "code" in error &&
     (error.code === "SANDBOX_BACKEND_SETUP" ||
+      error.code === "SANDBOX_SETUP_STORAGE" ||
       error.code === "SANDBOX_SSH_CONFIG" ||
       error.code === "SANDBOX_SSH_HOST_KEY" ||
       error.code === "SANDBOX_SSH_IDENTITY" ||
@@ -604,6 +605,15 @@ class OpenShellSandboxBackendImpl {
       context: this.params.execContext,
     }).catch((cause: unknown) => {
       params.signal?.throwIfAborted();
+      if (cause instanceof Error && "code" in cause && cause.code === "ENOSPC") {
+        throw Object.assign(
+          new Error(
+            "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+            { cause },
+          ),
+          { code: "SANDBOX_SETUP_STORAGE" },
+        );
+      }
       if (cause instanceof Error && cause.message === "Failed to parse SSH config output.") {
         throw Object.assign(
           new Error(

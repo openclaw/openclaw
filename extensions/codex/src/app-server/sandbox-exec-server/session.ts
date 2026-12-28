@@ -143,6 +143,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
           { cause: error },
         );
+      case "SANDBOX_SETUP_STORAGE":
+        return new Error(
+          "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+          { cause: error },
+        );
       case "SANDBOX_SSH_CONFIG":
         return new Error(
           "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",

@@ -134,6 +134,17 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       sshConnectionReason: result.sshConnectionReason,
     });
   }
+  if (result.code !== 0) {
+    if (
+      result.code === 1 &&
+      /^stat: .*: Permission denied$/m.test(result.stderr.toString("utf8"))
+    ) {
+      throw new Error("Permission denied");
+    }
+    throw Object.assign(new Error("Sandbox directory probe failed"), {
+      code: "SANDBOX_GUEST_COMMAND",
+    });
+  }
   if (!isUtf8(result.stdout)) {
     throw new Error("Invalid UTF-8 directory identity");
   }
@@ -154,8 +165,13 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     throw new Error("No such file or directory");
   }
   const [pinnedPath, ...fields] = output.split("\0");
-  if (result.code !== 0 || !pinnedPath?.startsWith("/")) {
+  if (output === "denied") {
     throw new Error("Permission denied");
+  }
+  if (!pinnedPath?.startsWith("/")) {
+    throw Object.assign(new Error("Sandbox directory probe failed"), {
+      code: "SANDBOX_GUEST_COMMAND",
+    });
   }
   const matches = new Set<string>();
   let verifiedBind: string | undefined;

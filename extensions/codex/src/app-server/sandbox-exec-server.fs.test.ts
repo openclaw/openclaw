@@ -273,6 +273,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
     ],
     [
+      "SANDBOX_SETUP_STORAGE",
+      "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+    ],
+    [
       "SANDBOX_BACKEND_SETUP",
       "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
     ],
@@ -296,6 +300,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     [
       "SANDBOX_SSH_CONFIG",
       "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
+    ],
+    [
+      "SANDBOX_SETUP_STORAGE",
+      "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
     ],
     [
       "SANDBOX_BACKEND_SETUP",

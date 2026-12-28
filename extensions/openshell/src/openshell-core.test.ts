@@ -507,6 +507,27 @@ describe("openshell backend manager", () => {
       expect(await fs.readdir(outside.dir)).toEqual([]);
     },
   );
+  it("reports temporary storage exhaustion before SSH without disclosing its path", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    const cause = Object.assign(new Error("ENOSPC /private/config"), { code: "ENOSPC" });
+    cliMocks.createOpenShellSshSession.mockRejectedValueOnce(cause);
+    await expect(backend.runRemoteShellScript!({ script: "true" })).rejects.toMatchObject({
+      code: "SANDBOX_SETUP_STORAGE",
+      message:
+        "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+      cause,
+    });
+    expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
   it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

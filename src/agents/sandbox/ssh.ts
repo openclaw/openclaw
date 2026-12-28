@@ -172,7 +172,7 @@ function classifySshFailure(stderr: Buffer): SandboxBackendCommandResult["sshFai
     return "SANDBOX_SSH_IDENTITY";
   }
   if (
-    /permission denied \(|authentication failed|too many authentication failures|no supported authentication methods/i.test(
+    /permission denied \((?:publickey|password|keyboard-interactive|gssapi|hostbased)|^received disconnect from .*too many authentication failures|^ssh: no supported authentication methods/i.test(
       diagnostic,
     )
   ) {

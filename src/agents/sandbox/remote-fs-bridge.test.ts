@@ -310,6 +310,23 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     );
   });
 
+  it.each([255, 1])(
+    "does not infer a path denial from a failed directory probe (%s)",
+    async (code) => {
+      const { runtime, bridge } = await createFixture(true);
+      runtime.runRemoteShellScript = async () => ({
+        code,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from("kex_exchange_identification: Connection closed by private.example"),
+      });
+      await expect(
+        bridge.resolveDirectoryReadPolicyPath!({ filePath: "reports" }),
+      ).rejects.toMatchObject({
+        code: "SANDBOX_GUEST_COMMAND",
+        message: "Sandbox directory probe failed",
+      });
+    },
+  );
   it("does not include physical paths in remote permission failures", async () => {
     const { runtime, bridge, remoteDir } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({
