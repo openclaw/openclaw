@@ -1266,8 +1266,8 @@ export async function prepareSlackMessage(params: {
     },
   }) satisfies FinalizedMsgContext;
   ctxPayload.ReplyToMode = replyToMode;
-  const refreshStarter = directThreadRoutedToDmSession
-    ? threadStarterBody && (!threadHistoryBody || renderQueuedHistory)
+  const refreshThreadContext = directThreadRoutedToDmSession
+    ? renderQueuedHistory || (threadStarterBody && !threadHistoryBody)
     : ctxPayload.ThreadStarterBody && !shouldSeedInitialThreadContext;
 
   const pinnedMainDmOwner = isDirectMessage
@@ -1306,8 +1306,15 @@ export async function prepareSlackMessage(params: {
     replyTarget,
     ctxPayload,
     readQueuedThreadStarter:
-      threadStarter && refreshStarter
+      threadStarter && refreshThreadContext
         ? async (signal) => {
+            if (renderQueuedHistory && !threadStarterBody) {
+              signal.throwIfAborted();
+              return {
+                body: await renderQueuedHistory(threadStarter.text),
+                label: threadLabel ?? formatSlackThreadLabel(roomLabel, ""),
+              };
+            }
             const latest = await readThreadStarter(false, signal);
             if (latest?.deleted) {
               return {

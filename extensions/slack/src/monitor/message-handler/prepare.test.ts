@@ -1660,16 +1660,28 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
       setRuntimeConfigSnapshot(ctx.cfg);
       const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
+      replies.mockImplementation(async (params: { limit?: number }) =>
+        slackReply(params.limit === 1 ? [root] : [...history]),
+      );
       for (const [index, text] of ["Change that to Sunday", "Keep the same time"].entries()) {
         const ts = ((now + index * 1_000) / 1_000).toFixed(6);
         history.push({ text, ts, user: "U1" });
-        replies
-          .mockResolvedValueOnce(slackReply([root]))
-          .mockResolvedValueOnce(slackReply([...history]));
         const prepared = await prepareInbound(ctx, { text, ts, thread_ts: root.ts });
         assert(prepared);
         expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
-        if (source === "short-root collision" && index === 0) {
+        if (source === "assistant" && index === 1) {
+          const queuedHistory =
+            prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
+            prepared.ctxPayload.ThreadHistoryBody;
+          expect(queuedHistory).toContain("Change that to Sunday");
+          expect(queuedHistory).not.toContain(root.text);
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: { role: "assistant", content: "Changed to Sunday", stopReason: "stop" },
+          });
+          const refreshed = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+          expect(refreshed?.body).toBeNull();
+        } else if (source === "short-root collision" && index === 0) {
           const body =
             prepared.ctxPayload.ThreadHistoryBodyForReusedSession?.body ??
             prepared.ctxPayload.ThreadHistoryBody;
@@ -1700,6 +1712,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             },
           },
         });
+        if (source === "assistant" && index === 0) {
+          continue;
+        }
         const answer = index === 0 ? "Changed to Sunday" : "Time retained";
         await appendSessionTranscriptMessageByIdentity({
           ...target,
