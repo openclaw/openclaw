@@ -211,6 +211,7 @@ const createDiscordRestClientSpy = vi.hoisted(() =>
 );
 export const targetMocksForTest = discordTargetMocks;
 export const sendMocksForTest = sendMocks;
+export const logVerboseForTest = runtimeEnvMocks.logVerbose;
 export const typingMocksForTest = typingMocks;
 export const dispatchInboundMessageForTest = dispatchInboundMessage;
 export const readAgentRunTerminalOutcomeForTest = readAgentRunTerminalOutcome;

@@ -84,6 +84,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
   headersTimeoutMs?: number;
+  providerRetryMaxRetries?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
 };
@@ -330,13 +331,16 @@ export function createModelLifecycle(params: {
   if (traceparent) {
     headers[TRACEPARENT_HEADER_NAME] = traceparent;
   }
-  const requestOptions = {
+  const requestOptions: NonNullable<ModelCallStreamOptions> = {
     ...options,
     requestId: callId,
     ...((options?.headers || traceparent) && { headers }),
     onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
     onResponse,
   };
+  if (ctx.providerRetryMaxRetries !== undefined) {
+    requestOptions.openclawProviderRetryManaged = true;
+  }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(
