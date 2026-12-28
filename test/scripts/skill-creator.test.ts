@@ -36,30 +36,45 @@ function fixture() {
 }
 
 describe("detached skill-creator CLI", () => {
-  it("validates UTF-8, typed YAML, nested metadata and Unicode limits", () => {
+  const cases: [string, boolean, string][] = [
+    ["name: y\ndescription: 1e3\nmetadata: {group: [yes, no]}", true, "valid"],
+    ["name: yes\ndescription: useful", false, "Name must be a string"],
+    ["name: valid\ndescription: 1.3e+2", false, "Description must be a string"],
+    ["name: old--name\nname: valid\ndescription: >-\n  a descriptive\n  sentence", true, "valid"],
+    ["name: valid\ndescription: !unknown text", false, "Invalid YAML"],
+    ["name: valid\ndescription: []", false, "Description must be a string"],
+    ["name: valid\ndescription: " + "🦊".repeat(1024), true, "valid"],
+    ["name: valid\ndescription: " + "🦊".repeat(1025), false, "1025 characters"],
+    ["name: valid\ndescription: '<example>'", false, "angle brackets"],
+    ["name: valid\ndescription: words\nunsupported: true", false, "Unexpected key"],
+    ["name: valid\ndescription: |\n  ---\n  Still in the scalar.", true, "valid"],
+    ['"name": quoted\n\'description\': "Summarize # reports" # <notes>', true, "valid"],
+    ["name: valid # note\ndescription: Summarize\n  reports # <notes>", true, "valid"],
+    ["name: valid\ndescription: 'User''s # <reports>' # note", false, "angle brackets"],
+    ["name: valid\ndescription: >2-\n  Summarize\n  ---\n  # <notes>", false, "angle brackets"],
+    ['name: valid\ndescription: |-\n  "Unclosed literal quote', true, "valid"],
+    ['name: valid\ndescription: "Unclosed quote', false, "Invalid YAML"],
+    ["name: '  '\ndescription: useful", false, "Name must not be empty"],
+    ["name: valid\ndescription: >-", false, "Description must not be empty"],
+    [
+      "name: valid\ndescription: invoke\nversion: 1.0.0\nuser-invocable: true\ndisable-model-invocation: true\ncommand-dispatch: tool\ncommand-tool: example\ncommand-arg-mode: raw",
+      true,
+      "valid",
+    ],
+  ];
+  it.each(cases)("validates frontmatter case %#", (fields, valid, message) => {
     const { manifest, run } = fixture();
-    const cases: [string, boolean, string][] = [
-      ["name: y\ndescription: 1e3\nmetadata: {group: [yes, no]}", true, "valid"],
-      ["name: yes\ndescription: useful", false, "Name must be a string"],
-      ["name: valid\ndescription: 1.3e+2", false, "Description must be a string"],
-      ["name: old--name\nname: valid\ndescription: >-\n  a descriptive\n  sentence", true, "valid"],
-      ["name: valid\ndescription: !unknown text", false, "Invalid YAML"],
-      ["name: valid\ndescription: []", false, "Description must be a string"],
-      ["name: valid\ndescription: " + "🦊".repeat(1024), true, "valid"],
-      ["name: valid\ndescription: " + "🦊".repeat(1025), false, "1025 characters"],
-      ["name: valid\ndescription: '<example>'", false, "angle brackets"],
-      ["name: valid\ndescription: words\nunsupported: true", false, "Unexpected key"],
-      ["name: valid\ndescription: |\n  ---\n  Still in the scalar.", true, "valid"],
-    ];
-    for (const [fields, valid, message] of cases) {
-      fs.writeFileSync(
-        manifest,
-        "\uFEFF---\r\n" + fields.replaceAll("\n", "\r\n") + "\r\n--- \t\r\n",
-      );
-      const result = run("validate");
-      expect(result.status, result.stderr).toBe(valid ? 0 : 1);
-      expect(result.stdout + result.stderr).toContain(message);
-    }
+    fs.writeFileSync(
+      manifest,
+      "\uFEFF---\r\n" + fields.replaceAll("\n", "\r\n") + "\r\n--- \t\r\n",
+    );
+    const result = run("validate");
+    expect(result.status, result.stderr).toBe(valid ? 0 : 1);
+    expect(result.stdout + result.stderr).toContain(message);
+  });
+
+  it("rejects invalid file encoding and a missing closing fence", () => {
+    const { manifest, run } = fixture();
     fs.writeFileSync(manifest, Buffer.from([0xff]));
     expect(run("validate").status).toBe(1);
     fs.writeFileSync(manifest, "---\nname: partial\ndescription: unfinished\n");
@@ -75,10 +90,12 @@ describe("detached skill-creator CLI", () => {
     fs.writeFileSync(script, Buffer.from([0, 255, 13, 10]), { mode: 0o755 });
     const date = new Date(2024, 2, 18, 11, 22, 35);
     fs.utimesSync(script, date, date);
-    for (const file of ["alpha-before", "🦊", "\ue000"])
+    for (const file of ["alpha-before", "🦊", "\ue000"]) {
       fs.writeFileSync(path.join(source, file), file);
-    if (process.platform !== "win32")
+    }
+    if (process.platform !== "win32") {
       fs.writeFileSync(path.join(source, "literal\\slash"), "backslash");
+    }
     const artifact = path.join(source, "my-skill.skill");
     fs.writeFileSync(artifact, "previous", { mode: 0o640 });
     const result = run("package", source);
@@ -86,7 +103,9 @@ describe("detached skill-creator CLI", () => {
     expect(result.stdout).toContain(artifact);
     const zip = await JSZip.loadAsync(fs.readFileSync(artifact), { checkCRC32: true });
     const names = ["my-skill/SKILL.md", "my-skill/alpha-before", "my-skill/alpha/script"];
-    if (process.platform !== "win32") names.push("my-skill/literal\\slash");
+    if (process.platform !== "win32") {
+      names.push("my-skill/literal\\slash");
+    }
     names.push("my-skill/\ue000", "my-skill/🦊");
     expect(Object.keys(zip.files)).toEqual(names);
     const entry = zip.file("my-skill/alpha/script")!;
@@ -106,6 +125,7 @@ describe("detached skill-creator CLI", () => {
       const file = path.join(cwd, "outside.txt");
       fs.writeFileSync(file, "outside");
       fs.symlinkSync(file, path.join(source, "linked.txt"));
+      fs.symlinkSync(cwd, path.join(source, "linked-dir"), "dir");
       const artifact = path.join(cwd, "my-skill.skill");
       expect(run("package").status).toBe(0);
       const bytes = fs.readFileSync(artifact);
@@ -128,4 +148,25 @@ describe("detached skill-creator CLI", () => {
     expect(fs.readFileSync(path.join(target, "sentinel"), "utf8")).toBe("existing");
     expect(fs.readdirSync(cwd).filter((name) => name.startsWith(".skill-"))).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "preserves an existing archive when a later file cannot be read",
+    () => {
+      const { cwd, source, run } = fixture();
+      const target = path.join(cwd, "my-skill.skill");
+      expect(run("package").status).toBe(0);
+      const previous = fs.readFileSync(target);
+      const unreadable = path.join(source, "z-resource");
+      fs.writeFileSync(unreadable, "private", { mode: 0 });
+      try {
+        const result = run("package");
+        expect(result.stdout).toContain("Added: my-skill/SKILL.md");
+        expect(result.status).toBe(1);
+        expect(fs.readFileSync(target)).toEqual(previous);
+        expect(fs.readdirSync(cwd).filter((name) => name.startsWith(".skill-"))).toEqual([]);
+      } finally {
+        fs.chmodSync(unreadable, 0o600);
+      }
+    },
+  );
 });

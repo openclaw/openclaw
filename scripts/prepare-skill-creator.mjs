@@ -35,10 +35,14 @@ async function standaloneCli() {
   // The ZIP distribution also credits bundled codec authors in its module headers.
   for (const source of Object.keys(result.metafile.inputs).sort()) {
     const relative = path.relative(zipRoot, path.resolve(root, source));
-    if (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) continue;
+    if (relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
+      continue;
+    }
     const contents = await readFile(path.resolve(root, source), "utf8");
     const header = contents.match(/^\s*\/\*[\s\S]*?\*\//)?.[0]?.trim();
-    if (header && /copyright|licen[cs]e/i.test(header)) notices.add(header);
+    if (header && /copyright|licen[cs]e/i.test(header)) {
+      notices.add(header);
+    }
   }
   const banner = [...notices]
     .map((notice) =>
@@ -58,18 +62,24 @@ async function standaloneCli() {
 }
 
 async function prepare() {
-  if (process.argv.length > (check ? 3 : 2))
+  if (process.argv.length > (check ? 3 : 2)) {
     throw new Error("Usage: prepare-skill-creator.mjs [--check]");
+  }
   const next = await standaloneCli();
   const current = await readFile(output, "utf8").catch((error) => {
-    if (error.code !== "ENOENT") throw error;
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
     return null;
   });
-  if (current === next) return;
-  if (check)
+  if (current === next) {
+    return;
+  }
+  if (check) {
     throw new Error(
       "The bundled skill-creator CLI is missing or stale. Run pnpm skills:creator:gen.",
     );
+  }
   await mkdir(outputDir, { recursive: true });
   const staging = await mkdtemp(path.join(outputDir, ".build-"));
   try {
