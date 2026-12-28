@@ -559,17 +559,13 @@ export class ChatPageRetainedSessions {
     }
     source.toggleAttribute("data-outgoing", true);
     const until = performance.now() + SWITCH_HOLD_TIMEOUT_MS;
-    const incoming = () => {
-      const pane = findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
-      const target =
-        pane && pane.sessionKey !== from ? this.findPane(pane.id, pane.sessionKey) : undefined;
-      return { pane, target };
-    };
     const check = (input?: Event) => {
       if (this.switchHold !== hold) {
         return;
       }
-      const { pane, target } = incoming();
+      const pane = findPane(this.bindings.layout(), source.paneId ?? "")?.pane;
+      const target =
+        pane && pane.sessionKey !== from ? this.findPane(pane.id, pane.sessionKey) : undefined;
       if (
         !pane ||
         (target?.presented && (input || target.transcriptSettled)) ||
@@ -597,23 +593,11 @@ export class ChatPageRetainedSessions {
       true,
     );
     const stopClicks = listen(source.parentElement ?? source, "click", check, true);
-    const placement = new MutationObserver(() => {
-      const { target } = incoming();
-      if (this.switchHold === hold && target?.presented && target.transcriptSettled) {
-        this.releaseSwitch();
-      }
-    });
-    placement.observe(source.parentElement ?? source, {
-      attributes: true,
-      childList: true,
-      subtree: true,
-    });
     const hold = {
       source,
       stop: () => {
         stopKeys();
         stopClicks();
-        placement.disconnect();
       },
     };
     this.switchHold = hold;

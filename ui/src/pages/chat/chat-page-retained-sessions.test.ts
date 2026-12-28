@@ -1049,14 +1049,6 @@ describe("chat page retained sessions", () => {
       expect(covered()).toBe(false);
     });
 
-    it("shows the picked chat as soon as its rows are placed, before the next frame", async () => {
-      const { incoming, covered } = await startSwitch();
-      incoming.transcriptSettled = true;
-      incoming.append(document.createElement("div"));
-      await Promise.resolve();
-      expect(covered()).toBe(false);
-    });
-
     it("waits for the last chat picked, not one that finishes loading first", async () => {
       const { page, pane, step, incoming, covered } = await startSwitch("agent:main:c");
       const last = pane("agent:main:c", false);
