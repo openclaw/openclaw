@@ -22,6 +22,13 @@ export const SourceAdmissionReceiptSchema = z.object({
       capturedRoot: z.string().min(1),
       managed: z.boolean(),
       referenceRoot: z.string().min(1).optional(),
+      redirectedGeneration: z
+        .object({
+          root: z.string().min(1),
+          directoryIdentity: z.string().min(1),
+          tokenIdentity: z.string().min(1),
+        })
+        .optional(),
       members: z.record(
         z.string(),
         z.object({

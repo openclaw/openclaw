@@ -1,0 +1,186 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
+import {
+  nativeAdmissionStateFor,
+  preparePluginNativeAdmissions,
+  settlePluginNativeAdmissions,
+} from "./plugin-native-admission-state.js";
+import { createPluginNativeAdmission } from "./plugin-native-admission.js";
+import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
+import { SourceAdmissionReceiptSchema } from "./plugin-source-admission.types.js";
+import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-directory.js";
+
+it.each([
+  "verified",
+  "older receipt",
+  "replaced directory",
+  "replaced token",
+  "redirected parent",
+  "mismatched binding",
+  "unreadable token",
+  "declared source",
+])("checks a prior redirected generation during cold admission: %s", async (mode) => {
+  await withOpenClawTestState({ label: "redirected-ordinary-generations" }, async (fixture) => {
+    const root = fixture.path("package");
+    const vendor = path.join(root, "vendor-data");
+    fs.mkdirSync(vendor, { recursive: true });
+    fs.mkdirSync(path.join(fixture.stateDir, "tmp"), { recursive: true });
+    fs.symlinkSync(vendor, path.join(fixture.stateDir, "tmp", "plugin-captures"), "junction");
+    const notice = path.join(vendor, "notice.txt");
+    fs.writeFileSync(notice, "operator-supplied companion");
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"native-fixture"}');
+    fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
+    const firstFile = path.join(root, "first.node");
+    fs.writeFileSync(firstFile, "first synthetic native member");
+    const { index } = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "fixture", rootDir: root }],
+    });
+    const record = index.plugins[0]!;
+    const capture = async (source: string, declared?: string) => {
+      await using resources = new AsyncDisposableStack();
+      const instance = retainPluginSourceCaptureInstance(fixture.stateDir, "state");
+      resources.defer(() => instance.releaseAsync());
+      const directory = instance.createDirectory("probe-");
+      const cache = createPluginCache();
+      resources.use(cache);
+      return await withPluginSourceCaptureStorage(
+        { stateDir: fixture.stateDir, placement: "state" },
+        () =>
+          withPluginCache(cache, async () => {
+            preparePluginNativeAdmissions(index, cache);
+            let acknowledged = false;
+            const namespace = await withPluginSourceAdmissionPublisher(
+              async (publication) => {
+                record.sourceAdmissions = {
+                  ...record.sourceAdmissions,
+                  [publication.key]: SourceAdmissionReceiptSchema.parse(publication.receipt),
+                };
+                acknowledged = true;
+                return true;
+              },
+              async () => {
+                const admission = createPluginNativeAdmission(
+                  root,
+                  directory,
+                  declared ? [declared] : undefined,
+                  undefined,
+                  instance.managedRoot,
+                );
+                const target = path.join(directory, path.basename(source));
+                const bytes = fs.readFileSync(source);
+                const digest = createHash("sha256").update(bytes).digest("hex");
+                const materialized = admission.materialize(
+                  source,
+                  root,
+                  target,
+                  fs.statSync(source, { bigint: true }),
+                )!;
+                materialized.record({ contentHash: digest, sizeBytes: bytes.length });
+                admission.finish({ sourceDigest: digest, signature: digest });
+                await settlePluginNativeAdmissions(cache);
+                const fact = nativeAdmissionStateFor(cache).namespaces.get(
+                  materialized.fact.namespace,
+                )!;
+                expect(fact).toBeDefined();
+                return fact;
+              },
+            );
+            expect(acknowledged).toBe(true);
+            return namespace;
+          }),
+      );
+    };
+    const first = await capture(firstFile);
+    const previousGeneration = path.dirname(path.dirname(first.capturedRoot));
+    expect(path.dirname(previousGeneration)).toBe(fs.realpathSync.native(vendor));
+    const priorToken = path.join(previousGeneration, "owner.sqlite");
+    expect(fs.lstatSync(priorToken).isFile()).toBe(true);
+    const firstArtifact = Object.values(record.sourceAdmissions!)[0]!.nativeArtifacts[firstFile]!;
+    expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+      "first synthetic native member",
+    );
+    const nextFile = path.join(root, "second.node");
+    fs.writeFileSync(nextFile, "second synthetic native member");
+    const prior = Object.values(record.sourceAdmissions!)[0]!;
+    const persisted = prior.nativeNamespaces[first.capturedRoot]!;
+    expect(persisted.redirectedGeneration?.root).toBe(previousGeneration);
+    let declared: string | undefined;
+    let restoreObservation: (() => void) | undefined;
+    switch (mode) {
+      case "older receipt":
+        delete persisted.redirectedGeneration;
+        break;
+      case "replaced directory": {
+        const saved = fixture.path("prior-generation");
+        fs.renameSync(previousGeneration, saved);
+        fs.cpSync(saved, previousGeneration, { recursive: true });
+        break;
+      }
+      case "replaced token":
+        fs.renameSync(priorToken, fixture.path("prior-token"));
+        fs.copyFileSync(fixture.path("prior-token"), priorToken);
+        break;
+      case "redirected parent": {
+        const stored = path.join(fixture.stateDir, "tmp", "plugin-captures");
+        const other = fixture.path("another-capture-volume");
+        fs.mkdirSync(other);
+        fs.unlinkSync(stored);
+        fs.symlinkSync(other, stored, "junction");
+        break;
+      }
+      case "mismatched binding":
+        persisted.redirectedGeneration!.root = vendor;
+        break;
+      case "unreadable token": {
+        const original = fs.lstatSync;
+        const observe = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+          if (args[0] === priorToken) {
+            throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+          }
+          return Reflect.apply(original, fs, args);
+        });
+        restoreObservation = () => observe.mockRestore();
+        break;
+      }
+      case "declared source":
+        declared = firstArtifact.capturedPath;
+        break;
+    }
+    if (mode !== "verified") {
+      try {
+        await expect(capture(nextFile, declared)).rejects.toThrow(
+          "Reinstall the plugin from a clean source directory",
+        );
+      } finally {
+        restoreObservation?.();
+      }
+      expect(fs.readFileSync(notice, "utf8")).toBe("operator-supplied companion");
+      expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+        "first synthetic native member",
+      );
+      return;
+    }
+    const next = await capture(nextFile);
+    expect(path.dirname(path.dirname(next.capturedRoot))).not.toBe(previousGeneration);
+    const tokenMember = Object.values(next.members).some((m) => m.source === priorToken);
+    const priorMember = Object.values(next.members).some(
+      (m) => m.source === firstArtifact.capturedPath,
+    );
+    const neighbor = Object.entries(next.members).find(
+      ([, m]) => m.source === fs.realpathSync.native(notice),
+    );
+    expect(fs.readFileSync(notice, "utf8")).toBe("operator-supplied companion");
+    expect(neighbor).toBeDefined();
+    expect(fs.readFileSync(path.join(next.capturedRoot, "content", neighbor![0]), "utf8")).toBe(
+      "operator-supplied companion",
+    );
+    expect(tokenMember).toBe(false);
+    expect(priorMember).toBe(false);
+  });
+});

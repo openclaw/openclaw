@@ -23,6 +23,7 @@ export function retainPluginNativeRoot(root: PluginNativeCaptureRoot) {
   const lease = {
     directory: root.directory,
     generationRoot: root.generationRoot,
+    redirectedGeneration: root.redirectedGeneration,
     commit: () => root.commit(),
     dispose: () => {
       if (release()) {

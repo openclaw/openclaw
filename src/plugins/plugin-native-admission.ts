@@ -12,6 +12,7 @@ import {
   startNativeAdmissionPublication,
   updatePluginNativeAdmissionReceipt,
 } from "./plugin-native-admission-state.js";
+import { retainedPluginGenerationOutputs } from "./plugin-native-generation-output.js";
 import {
   assertPluginNativeNamespaceHost,
   capturePluginNativeDirectoryAliases,
@@ -228,6 +229,30 @@ export function createPluginNativeAdmission(
   const publishAdmission =
     owner && !state.artifactPreservingReadOnly ? getPluginSourceAdmissionPublisher() : undefined;
   const prepared = recovery?.receipt ?? state.receipts.get(key);
+  const explicitEntries = [owner?.source, owner?.setupSource, ...(entryFiles ?? [])].filter(
+    (file): file is string => Boolean(file),
+  );
+  const outputFilter = (boundary: string) => {
+    const retained = retainedPluginGenerationOutputs(
+      owner?.sourceAdmissions,
+      state.captureStorage.stateDir,
+      boundary,
+      explicitEntries,
+    );
+    let size = -1;
+    let eligible: string[] = [];
+    return (physicalPath: string) => {
+      // A native directory may first be allocated while its package is being read.
+      if (size !== outputRoots.size) {
+        eligible = [...outputRoots].filter((output) => isPathInside(boundary, output));
+        size = outputRoots.size;
+      }
+      return (
+        eligible.some((output) => isPathInside(output, physicalPath)) ||
+        retained?.(physicalPath) === true
+      );
+    };
+  };
   const selected = new Map<string, PluginNativeNamespaceFact>();
   const priorNamespaces = new Set<PluginNativeNamespaceFact>();
   const files = new Map<string, PluginNativeArtifactFact>();
@@ -331,12 +356,15 @@ export function createPluginNativeAdmission(
       retainedRoot,
       managedRoots: [...state.managedRoots.keys()],
       capturedRoot: root.directory,
-      outputRoots,
+      outputRoots: outputFilter,
       inspectionRoots: [...new Set([boundary, ...(owner ? [owner.rootDir] : [])])],
       inspectedFiles: [owner?.source, owner?.setupSource, ...(entryFiles ?? [])].filter(
         (file): file is string => Boolean(file),
       ),
     });
+    if (root.redirectedGeneration) {
+      fact.redirectedGeneration = root.redirectedGeneration;
+    }
     for (const namespace of state.namespaces.values()) {
       for (const [relative, indexed] of Object.entries(namespace.members)) {
         const identity = changed.get(indexed.source);
@@ -531,18 +559,7 @@ export function createPluginNativeAdmission(
   };
   return {
     prepared,
-    outputFilter(boundary: string) {
-      let size = -1;
-      let eligible: string[] = [];
-      return (physicalPath: string) => {
-        // A native directory may first be allocated while its package is being read.
-        if (size !== outputRoots.size) {
-          eligible = [...outputRoots].filter((output) => isPathInside(boundary, output));
-          size = outputRoots.size;
-        }
-        return eligible.some((output) => isPathInside(output, physicalPath));
-      };
-    },
+    outputFilter,
     resolvePreparedSource,
     sourceForPrepared,
     captureRecovery(
@@ -640,7 +657,7 @@ export function createPluginNativeAdmission(
             return false;
           }
           try {
-            return pluginNativeNamespaceIsCurrent(candidate, admittedBoundary, outputRoots);
+            return pluginNativeNamespaceIsCurrent(candidate, admittedBoundary, outputFilter);
           } catch {
             return false;
           }

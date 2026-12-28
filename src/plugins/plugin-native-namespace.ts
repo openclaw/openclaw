@@ -137,18 +137,26 @@ export function assertPluginNativeNamespaceHost(
   }
 }
 
+type CaptureOutputs = Iterable<string> | ((directory: string) => (file: string) => boolean);
+
 function inspectDirectory(
   directory: string,
   boundary: string,
-  outputRoots: Iterable<string> = [],
+  outputRoots: CaptureOutputs = [],
   sourceDependencies = true,
 ) {
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
-  const excludedOutputs = Array.from(outputRoots).filter((output) =>
-    isPathInside(directory, output),
-  );
+  const isOutput =
+    typeof outputRoots === "function"
+      ? outputRoots(directory)
+      : (() => {
+          const eligible = Array.from(outputRoots).filter((output) =>
+            isPathInside(directory, output),
+          );
+          return (file: string) => eligible.some((output) => isPathInside(output, file));
+        })();
   const resolve = createPluginDependencyResolver();
   const visit = (
     filename: string,
@@ -157,7 +165,7 @@ function inspectDirectory(
     admittedDependency = false,
   ) => {
     const source = fs.realpathSync(filename);
-    if (excludedOutputs.some((output) => isPathInside(output, source))) {
+    if (isOutput(source)) {
       return;
     }
     if (!isPathInside(packageBoundary, source)) {
@@ -241,7 +249,7 @@ function inspectDirectory(
 export function pluginNativeNamespaceIsCurrent(
   fact: PluginNativeNamespaceFact,
   boundary: string,
-  outputRoots: Iterable<string> = [],
+  outputRoots: CaptureOutputs = [],
 ): boolean {
   const source = inspectDirectory(fact.sourceDirectory, boundary, outputRoots);
   const captured = inspectDirectory(
@@ -270,7 +278,7 @@ export function capturePluginNativeNamespace(params: {
   capturedRoot: string;
   managed: boolean;
   copyOnly: boolean;
-  outputRoots?: Iterable<string>;
+  outputRoots?: CaptureOutputs;
   previous?: PluginNativeNamespaceFact;
   inspectionRoots?: readonly string[];
   inspectedFiles?: readonly string[];

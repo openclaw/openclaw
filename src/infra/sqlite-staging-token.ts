@@ -27,14 +27,17 @@ export class SqliteStagingRetiredError extends Error {
   }
 }
 
+type StagingTokenOptions = {
+  allowMissing?: boolean;
+  expectedIdentity?: DatabaseFileIdentity;
+  exclusiveCreate?: boolean;
+  onAcquired?: (directoryIdentity: string, tokenIdentity: string) => void;
+};
+
 export function acquireSqliteStagingToken(
   directory: string,
   mode: "create" | "read" | "reclaim",
-  options: {
-    allowMissing?: boolean;
-    expectedIdentity?: DatabaseFileIdentity;
-    exclusiveCreate?: boolean;
-  } = {},
+  options: StagingTokenOptions = {},
 ): SqliteStagingToken {
   const settle = withSqliteDatabaseAdmissionSettlement;
   const acquire = () => acquireStagingToken(directory, mode, options);
@@ -54,11 +57,7 @@ export function acquireSqliteStagingToken(
 function acquireStagingToken(
   directory: string,
   mode: "create" | "read" | "reclaim",
-  options: {
-    allowMissing?: boolean;
-    expectedIdentity?: DatabaseFileIdentity;
-    exclusiveCreate?: boolean;
-  },
+  options: StagingTokenOptions,
 ): SqliteStagingToken {
   const location = path.join(directory, SQLITE_STAGING_TOKEN_FILES[0]);
   const readIdentity = (pathname: string, kind: "directory" | "file") => {
@@ -185,6 +184,10 @@ function acquireStagingToken(
       retired = version === 1;
     }
     assertIdentity();
+    options.onAcquired?.(
+      readSqliteDatabaseAdmissionIdentity(directoryIdentity),
+      readSqliteDatabaseAdmissionIdentity(tokenIdentity),
+    );
     return token;
   } catch (error) {
     release();

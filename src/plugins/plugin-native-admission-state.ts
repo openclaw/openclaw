@@ -366,6 +366,7 @@ export function preparePluginNativeAdmissions(
       installRecordHash: record.installRecordHash,
       source: record.source,
       setupSource: record.setupSource,
+      sourceAdmissions: record.sourceAdmissions,
     });
     const installOwner = resolveInstalledPluginIndexInstallOwner(record);
     const install = installOwner ? index.installRecords[installOwner] : undefined;

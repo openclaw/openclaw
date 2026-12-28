@@ -25,7 +25,7 @@ export type AdmissionState = {
     string,
     Pick<
       InstalledPluginIndexRecord,
-      "pluginId" | "rootDir" | "installRecordHash" | "source" | "setupSource"
+      "pluginId" | "rootDir" | "installRecordHash" | "source" | "setupSource" | "sourceAdmissions"
     >
   >;
   managedRoots: Map<string, "retained-npm" | "installed">;

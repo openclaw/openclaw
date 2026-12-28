@@ -240,6 +240,7 @@ function createPreparationSession(
     const root = {
       directory: reference.directory,
       generationRoot: reference.generationRoot,
+      redirectedGeneration: reference.redirectedGeneration,
       commit() {},
       dispose() {},
       async disposeAsync() {},
