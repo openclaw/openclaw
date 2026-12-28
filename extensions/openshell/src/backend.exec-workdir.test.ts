@@ -2333,18 +2333,29 @@ it.runIf(process.platform === "linux")(
   },
 );
 
-it.runIf(process.platform === "linux")(
-  "reattaches legacy skills with a non-UTF-8 host-only sibling",
-  async () => {
-    const workspaceDir = await createWorkspace();
-    const skillsWorkspaceDir = await createWorkspace("skills-invalid-host");
-    await writeFiles(skillsWorkspaceDir, { "demo/SKILL.md": "published" });
-    const probe = await skillsProbeOutput(skillsWorkspaceDir);
-    const scope = "agent:legacy-invalid-host";
-    const original = await createBackend(scope, workspaceDir, {
-      skillsWorkspaceDir,
-      gateway: "before",
-    });
+it
+  .runIf(process.platform === "linux")
+  .each([
+    "a non-UTF-8 host-only sibling",
+    ...(process.getuid?.() === 0 ? [] : ["an unreadable published host sibling"]),
+  ])("reattaches legacy skills with %s", async (scenario) => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-invalid-host");
+  await writeFiles(skillsWorkspaceDir, { "demo/SKILL.md": "published" });
+  const locked = path.join(skillsWorkspaceDir, "locked");
+  const unreadable = scenario.startsWith("an unreadable");
+  if (unreadable) {
+    await fs.mkdir(locked);
+  }
+  const probe = await skillsProbeOutput(skillsWorkspaceDir);
+  const scope = unreadable ? "agent:legacy-locked-host" : "agent:legacy-invalid-host";
+  const original = await createBackend(scope, workspaceDir, {
+    skillsWorkspaceDir,
+    gateway: "before",
+  });
+  if (unreadable) {
+    await fs.chmod(locked, 0o111);
+  } else {
     await fs.writeFile(
       Buffer.concat([
         Buffer.from(path.join(skillsWorkspaceDir, "demo", "host-")),
@@ -2352,6 +2363,8 @@ it.runIf(process.platform === "linux")(
       ]),
       "unpublished",
     );
+  }
+  try {
     sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
       const command = String(remoteCommand);
       return sshResult(
@@ -2403,8 +2416,21 @@ it.runIf(process.platform === "linux")(
       }),
     ).resolves.toEqual(Buffer.from("published"));
     expect(publicationStore.lookupAttempts).toBeGreaterThan(0);
-  },
-);
+    if (unreadable) {
+      const root = "/sandbox/.openclaw/sandbox-skills";
+      const authorize = (sourcePath: string) =>
+        admission.resolvePolicyPaths({ filePath: sourcePath, recursive: true });
+      await expect(authorize(root)).rejects.toThrow("publication is incomplete");
+      await expect(authorize(root + "/locked")).rejects.toThrow("publication is incomplete");
+      await fs.chmod(locked, 0o700);
+      await expect(authorize(root + "/locked")).resolves.toContain(root + "/locked");
+    }
+  } finally {
+    if (unreadable) {
+      await fs.chmod(locked, 0o700);
+    }
+  }
+});
 
 it("preserves direct host-backed skill copies when the legacy guest differs only by content", async () => {
   const workspaceDir = await createWorkspace();

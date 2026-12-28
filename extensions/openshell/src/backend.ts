@@ -4,7 +4,7 @@ import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
-import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
+import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import type {
   CreateSandboxBackendParams,
@@ -200,28 +200,36 @@ async function hostSkillsPublicationEntries(
       const rel = relative ? `${relative}/${name}` : name;
       const full = path.join(directory, name);
       const key = `${child.isDirectory() ? "d" : "f"}:${rel}`;
-      if (!guestKeys.has(key)) {
-        if (
-          !child.isDirectory() ||
-          !name.startsWith(".openclaw-mirror-") ||
-          !(await isOwnedMirrorStage(full))
-        ) {
-          hasUnpublished = true;
+      try {
+        if (!guestKeys.has(key)) {
+          if (
+            !child.isDirectory() ||
+            !name.startsWith(".openclaw-mirror-") ||
+            !(await isOwnedMirrorStage(full))
+          ) {
+            hasUnpublished = true;
+          }
+          continue;
         }
-        continue;
-      }
-      const stats = await lstatIfExists(full, "ENOENT");
-      if (!stats || (child.isDirectory() ? !stats.isDirectory() : !stats.isFile())) {
+        const stats = await lstatIfExists(full, "ENOENT");
+        if (!stats || (child.isDirectory() ? !stats.isDirectory() : !stats.isFile())) {
+          hasUnpublished = true;
+          continue;
+        }
+        if (stats.isDirectory() && (await isOwnedMirrorStage(full))) {
+          hasUnpublished = true;
+          continue;
+        }
+        if (stats.isDirectory()) {
+          await walk(full, rel, false);
+        }
+        availableEntries.add(key);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!hasNodeErrorCode(error, "EACCES") && !hasNodeErrorCode(error, "EPERM")) {
+          throw error;
+        }
         hasUnpublished = true;
-        continue;
-      }
-      if (stats.isDirectory() && (await isOwnedMirrorStage(full))) {
-        hasUnpublished = true;
-        continue;
-      }
-      availableEntries.add(key);
-      if (stats.isDirectory()) {
-        await walk(full, rel, false);
       }
     }
   };
