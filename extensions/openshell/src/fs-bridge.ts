@@ -112,13 +112,15 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   readonly copySourceAdmission: CopySourceAdmissionContract = {
     resolvePolicyPaths: async (params) => {
       const paths = await this.resolveCopySourcePolicyPaths(params);
-      const inventory = this.mirrorSkillsWorkspaceAvailableEntries();
+      const inventory = this.backend.skillsWorkspacePublicationAvailableEntries?.();
       if (
         params.recursive &&
         inventory &&
         this.mirrorSkillsPublicationAffectsPath(this.resolveTarget(params).containerPath)
       ) {
-        this.recursiveInventories.set(paths, inventory);
+        if (this.mirrorSkillsWorkspacePublicationState() === "incomplete") {
+          this.recursiveInventories.set(paths, inventory);
+        }
         if (params.copyScope) {
           this.copyInventories.set(params.copyScope, inventory);
           this.copyInventories.set(paths, inventory);
@@ -266,7 +268,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const snapshot = scope && this.copyInventories.get(scope);
     if (
       this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath) &&
-      (!snapshot || snapshot !== this.mirrorSkillsWorkspaceAvailableEntries())
+      (!snapshot || snapshot !== this.backend.skillsWorkspacePublicationAvailableEntries?.())
     ) {
       await this.backend.resolveLegacySkillsWorkspacePublication?.(
         params.signal,

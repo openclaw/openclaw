@@ -577,6 +577,29 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "uses publisher whitespace in pinned mirror listings",
+    async () => {
+      const fixture = await createFixture();
+      await fixture.put("listing/\u0085hooks", "published");
+      await fixture.put("listing/\uFEFFhooks", "excluded");
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+        }),
+        runtime: fixture.runtime,
+        mirrorListing: { excludedNames: ["hooks"], trimNames: true, preserveNames: [] },
+      });
+      await expect(
+        bridge.copySourceAdmission!.readDirectory({
+          filePath: "listing",
+          expectedPolicyPath: fixture.at("listing"),
+        }),
+      ).resolves.toEqual([{ name: "\u0085hooks", isDirectory: false, isFile: true }]);
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "checks mirror entry eligibility before decoding pinned guest names",
     async () => {
       const fixture = await createFixture();

@@ -1986,6 +1986,15 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
     const partialProbe = probe;
     probe = await skillsProbeOutput(skillsWorkspaceDir);
     const attempts = publicationStore.registerAttempts;
+    const fullStart = inspections();
+    for (const pass of [1, 2]) {
+      expect((await traverse(root + "/demo")).toSorted()).toEqual([
+        root + "/demo/EXTRA.md=not in guest",
+        root + "/demo/SKILL.md=host skill",
+      ]);
+      expect(inspections() - fullStart).toBe(pass);
+      expect(publicationStore.registerAttempts - attempts).toBe(pass);
+    }
     await expect(bridge.readFile(await authorize(root + "/demo/EXTRA.md"))).resolves.toEqual(
       Buffer.from("not in guest"),
     );
@@ -2211,6 +2220,29 @@ it("keeps direct skills tool mounts on the host through the production mirror wr
   ).resolves.toEqual([{ name: "SKILL.md", isDirectory: false, isFile: true }]);
   expect(sdkMocks.runSshSandboxCommand).not.toHaveBeenCalled();
 });
+
+it.runIf(process.platform === "linux")(
+  "uses publisher whitespace rules in the real legacy skills probe",
+  async () => {
+    const dir = await createWorkspace("skills-trim");
+    await writeFiles(dir, {
+      "\u0085hooks": "published",
+      "\uFEFFhooks": "excluded",
+      "nested/ hooks ": "nested",
+    });
+    const result = execFileSync("python3", ["-c", LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON, dir], {
+      encoding: "utf8",
+    });
+    expect(JSON.parse(result)).toEqual({
+      status: "entries",
+      entries: [
+        { type: "d", path: "nested" },
+        { type: "f", path: "nested/ hooks " },
+        { type: "f", path: "\u0085hooks" },
+      ],
+    });
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "scopes invalid legacy guest names to their containing skills subtree using the real probe",

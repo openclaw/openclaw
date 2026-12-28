@@ -36,12 +36,14 @@ def owned_stage(fd, name):
     finally:
         os.close(child)
 
+# ECMAScript WhiteSpace + LineTerminator, not Python's broader whitespace set.
+js_trim = "".join(map(chr, (9, 10, 11, 12, 13, 32, 160, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF)))
 def list_fd(fd):
     rules = json.loads(sys.argv[5]) if sys.argv[4:5] == ["mirror"] else None
     entries = []
     for name in os.listdir(fd):
         if rules is not None and name not in rules.get("preserveNames", []):
-            key = name.strip().lower() if rules.get("trimNames") else name.lower()
+            key = name.strip(js_trim).lower() if rules.get("trimNames") else name.lower()
             if key in rules.get("excludedNames", []):
                 continue
         entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)

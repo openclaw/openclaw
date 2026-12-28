@@ -568,7 +568,7 @@ class OpenShellSandboxBackendImpl {
       openShellLegacySkillsInspectionPending.delete(runtimeKey);
     }
     openShellSkillsPublicationStates.set(runtimeKey, inspection.state);
-    if (inspection.state === "incomplete" && inspection.availableEntries !== undefined) {
+    if (inspection.availableEntries && (inspection.state === "incomplete" || !persisted)) {
       if (persisted && this.params.publicationStore) {
         persistedPartialInventories.add(inspection.availableEntries);
       }
@@ -671,7 +671,7 @@ class OpenShellSandboxBackendImpl {
     }
     const { availableEntries, hasUnpublished } = hostEntries;
     if (!hasUnpublished && availableEntries.size === guestKeys.size) {
-      return { state: "uploaded" };
+      return { state: "uploaded", availableEntries };
     }
     availableEntries.add("d:");
     for (const key of guestKeys) {

@@ -10,6 +10,8 @@ except OSError:
     sys.exit(1)
 if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
     sys.exit(1)
+# ECMAScript WhiteSpace + LineTerminator, not Python's broader whitespace set.
+js_trim = "".join(map(chr, (9, 10, 11, 12, 13, 32, 160, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF)))
 exclude_top = {"hooks", "git-hooks", ".git"}
 entries = []
 def incomplete(relative):
@@ -34,7 +36,7 @@ def walk(directory, relative, top):
         incomplete(relative)
         return
     for name in names:
-        lower = name.strip().lower() if top else name.lower()
+        lower = name.strip(js_trim).lower() if top else name.lower()
         if (top and lower in exclude_top) or (not top and lower == ".git"):
             continue
         full = os.path.join(directory, name)
