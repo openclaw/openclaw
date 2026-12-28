@@ -627,7 +627,7 @@ export function carryMovedDisclosures(
     explicit: boolean,
   ) => void,
 ): void {
-  if (!previous) {
+  if (!previous || [...previous.keys()].every((id) => current.has(id))) {
     return;
   }
   const { expanded, explicit } = state;

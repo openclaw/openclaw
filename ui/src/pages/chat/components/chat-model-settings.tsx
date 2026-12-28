@@ -1,10 +1,13 @@
 import { createMemo, createUniqueId, For, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import { formatModelRuntimeLabel } from "../../../lib/model-runtime-label.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import type { ChatModelPickerOption } from "./chat-model-picker-options.ts";
 import type { ChatModelPickerParams } from "./chat-model-picker.tsx";
+
+registerEnglishCatalog(registerModelPickerEnglish);
 
 export const modelRuntimeId = (option: ChatModelPickerOption) =>
   option.agentRuntimeId ??
