@@ -124,7 +124,10 @@ it("rejects out-of-prefix listings before filtering invalid keys", async () => {
 
 it.each(["uninitialized", "missing"])("refuses a %s root", async (root) => {
   const parent = tempDirs.make("openclaw-storage-location-");
-  const params = filesystemParams(root === "missing" ? path.join(parent, root) : parent);
+  const params = {
+    ...filesystemParams(root === "missing" ? path.join(parent, root) : parent),
+    env: {},
+  };
   const open = root === "missing" ? initStorageLocation : openStorageLocation;
   await expect(open(params)).rejects.toMatchObject({
     ...unavailable,
