@@ -25,6 +25,22 @@ import type {
 import type { PluginRecoveryCaptureInput } from "./plugin-recovery-source-copy.js";
 import { subscribePluginNativeLoads } from "./plugin-source-capture-native-loads.js";
 
+type CaptureEvent = "allocated" | "released" | "retained-until-exit";
+const captureObservers = new Set<(event: CaptureEvent, physicalPath: string) => void>();
+export function observeNativeCaptureOwnerForTest(
+  observe: (event: CaptureEvent, physicalPath: string) => void,
+) {
+  captureObservers.add(observe);
+  return () => {
+    captureObservers.delete(observe);
+  };
+}
+function observeCaptureEvent(event: CaptureEvent, physicalPath: string) {
+  for (const observer of captureObservers) {
+    observer(event, physicalPath);
+  }
+}
+
 export function createPluginCaptureResourceClient(
   port: MessagePort,
   retainBrokerUntilProcessExit?: () => void,
@@ -156,6 +172,11 @@ export async function createPluginCaptureOwner(
   const loaded = subscribePluginNativeLoads((filename) => {
     void client
       .request({ type: "loaded", filename })
+      .then((reply) => {
+        if (reply.retainBrokerUntilProcessExit) {
+          observeCaptureEvent("retained-until-exit", filename);
+        }
+      })
       .catch((error: unknown) => process.emitWarning(String(error)));
   });
   const connect = (): NativeWorkerResourceConnection => {
@@ -175,6 +196,7 @@ export async function createPluginCaptureOwner(
           }
           try {
             await client.request({ type: "release-native", rootId });
+            observeCaptureEvent("released", announcement.root.directory);
             roots.delete(rootId);
             await closeWhenReleased();
           } catch (error) {
@@ -184,6 +206,7 @@ export async function createPluginCaptureOwner(
         })());
       const root = {
         directory: announcement.root.directory,
+        generationRoot: announcement.root.generationRoot,
         commit() {
           committed ??= client.request({ type: "commit-native", rootId }).then(() => {});
           void committed.catch(() => {});
@@ -204,6 +227,7 @@ export async function createPluginCaptureOwner(
           ok: true,
           root: callbacks.native(announcement.captureId, root),
         };
+        observeCaptureEvent("allocated", announcement.root.directory);
       } catch (error) {
         roots.delete(rootId);
         reply = {

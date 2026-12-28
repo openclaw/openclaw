@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess, type SendHandle } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import { rm } from "node:fs/promises";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -737,7 +738,9 @@ class BrokerHost implements SpawnBrokerHost {
 }
 
 export function createAttachmentBrokerHost(workerUrl: URL): AttachmentBrokerHost {
-  return new BrokerHost({ nativeResources: true, workerUrl }, true);
+  const host = new BrokerHost({ nativeResources: true, workerUrl }, true);
+  channel("openclaw.test.agent-exec.capture-broker").publish(host);
+  return host;
 }
 
 export function createSpawnBrokerHost(options?: SpawnBrokerHostOptions): SpawnBrokerHost {

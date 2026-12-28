@@ -20,7 +20,12 @@ import {
 } from "../infra/installation-target-context.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
 import { writeRuntimeJson, writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
-import { markExecCleanup } from "./agent-exec-cleanup-qualification.js";
+import type { CaptureHolder, CaptureWitness } from "./agent-exec-capture-holder-qualification.js";
+import {
+  markExecCaptureHolder,
+  markExecCleanup,
+  targetClass,
+} from "./agent-exec-cleanup-qualification.js";
 import {
   applyExecConfigOverrides,
   buildExecRunConfig,
@@ -103,7 +108,13 @@ export async function agentExecCommand(
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
-  const runtimeCleanup = createAgentCleanupScope(reportAgentExecCleanupDeadline);
+  let cleanupDeadline = 0;
+  const runtimeCleanup = createAgentCleanupScope((deadline) => {
+    cleanupDeadline = Math.max(cleanupDeadline, deadline);
+    reportAgentExecCleanupDeadline(deadline);
+  });
+  let captureWitness: CaptureWitness | undefined;
+  let captureResult: Promise<CaptureHolder | undefined> | undefined;
   let temporaryStateDir: string | undefined;
   let sandboxCleanupError: Error | undefined;
   let retireSandbox: LocalWorkRetirement | undefined;
@@ -223,6 +234,14 @@ export async function agentExecCommand(
     restoreEnvironment = () => applyProcessEnvKeys(Object.keys(previous), previous);
     runtimePaths.pinRuntimePaths();
     if (temporaryStateDir) {
+      if (
+        process.platform === "win32" &&
+        /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
+      ) {
+        captureWitness = await import("./agent-exec-capture-holder-qualification.js")
+          .then((fixture) => fixture.observeExecCaptureHolder(stateDir))
+          .catch(() => undefined);
+      }
       const { createOpenClawDatabaseMaintenanceScope } =
         await import("../state/openclaw-state-db-async-lifecycle.js");
       temporaryDatabaseScope = createOpenClawDatabaseMaintenanceScope();
@@ -468,6 +487,25 @@ export async function agentExecCommand(
     } catch (error) {
       markExecCleanup(removed ? "removed-ack" : "rm", error, temporaryStateDir);
       cleanupError ??= error;
+      const record = asOptionalObjectRecord(error);
+      if (
+        process.platform === "win32" &&
+        !removed &&
+        record?.code === "EBUSY" &&
+        typeof record.path === "string" &&
+        targetClass(temporaryStateDir, record.path) === "ordinary" &&
+        /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
+      ) {
+        const file = record.path;
+        // Start at the failing leaf while its worker is live. The supervisor's
+        // retained-state acknowledgement below takes precedence over waiting for the probe.
+        captureResult = (
+          captureWitness?.inspect(file, cleanupDeadline, record.syscall) ??
+          import("./agent-exec-capture-holder-qualification.js").then((fixture) =>
+            fixture.unverifiedCaptureHolder(file, record.syscall),
+          )
+        ).catch(() => undefined);
+      }
     }
   }
   const receivedSignal = signalBridge?.getReceivedSignal();
@@ -501,6 +539,11 @@ export async function agentExecCommand(
     }
   }
 
+  const captureHolder = await captureResult;
+  if (captureHolder) {
+    markExecCaptureHolder(captureHolder);
+  }
+  captureWitness?.close();
   signalBridge?.dispose();
   markExecCleanup("cleanup-end");
   if (receivedSignal) {

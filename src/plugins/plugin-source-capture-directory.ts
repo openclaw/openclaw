@@ -97,6 +97,10 @@ function retireInstanceForExit(key: string, instance: Instance): void {
   }
 }
 
+export function inspectLocalCaptureReferencesForTest(root: string): number {
+  return [...instances.values()].find((instance) => instance.root === root)?.references.size ?? 0;
+}
+
 function retireInstance(key: string, instance: Instance): string | undefined {
   if (instance.root && retainLoadedPluginSourceCapture(instance.root)) {
     instance.references.clear();

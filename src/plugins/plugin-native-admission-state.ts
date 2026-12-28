@@ -29,6 +29,18 @@ import {
   retainPluginNativeCapturePath,
 } from "./plugin-source-capture-directory.js";
 
+type AdmissionBinding = (
+  cache: PluginCache,
+  state: AdmissionState,
+  scope: Set<AdmissionState>,
+) => void;
+const admissionObservers = new Set<AdmissionBinding>();
+export function observeAdmissionBindingsForTest(observe: AdmissionBinding): () => void {
+  admissionObservers.add(observe);
+  return () => {
+    admissionObservers.delete(observe);
+  };
+}
 // Source and packaged loaders can evaluate this module separately while sharing
 // the same native root. Each lease must observe the same final owner.
 export const snapshotOwners = resolveGlobalSingleton(
@@ -253,6 +265,9 @@ function bindAdmissionState(cache: PluginCache, state: AdmissionState): Admissio
   scope.held.add(state);
   state.borrowers.add(scope.held);
   scope.views.set(state.viewKey, state);
+  for (const observe of admissionObservers) {
+    observe(cache, state, scope.held);
+  }
   return state;
 }
 

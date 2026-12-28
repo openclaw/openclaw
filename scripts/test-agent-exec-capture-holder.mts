@@ -1,0 +1,69 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { observeExecCaptureHolder } from "../src/commands/agent-exec-capture-holder-qualification.ts";
+import { targetClass } from "../src/commands/agent-exec-cleanup-qualification.ts";
+import { retainPluginSourceCaptureInstance } from "../src/plugins/plugin-source-capture-directory.ts";
+
+async function check() {
+  if (process.platform !== "win32") {
+    return { status: "unsupported-platform" };
+  }
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ocx-holder-")));
+  const observer = await observeExecCaptureHolder(root);
+  const token = retainPluginSourceCaptureInstance(root, "state");
+  let released = false;
+  try {
+    const capture = token.createDirectory();
+    const generation = path.dirname(path.dirname(capture));
+    const db = path.join(generation, "owner.sqlite");
+    const journal = db + "-journal";
+    if (targetClass(root, db) !== "ordinary" || !(await fs.lstat(journal)).isFile()) {
+      return { status: "missing-staging-pair" };
+    }
+    let busy;
+    let syscall;
+    try {
+      // Exercise a real failed unlink without partially removing the enclosing
+      // fixture the staging owner still needs in order to retire its transaction.
+      await fs.unlink(db);
+      return { status: "unlink-succeeded" };
+    } catch (error) {
+      const failure = asOptionalRecord(error);
+      const codes = new Set(["EBUSY", "EPERM", "EACCES"]);
+      if (typeof failure?.code !== "string" || !codes.has(failure.code) || failure.path !== db) {
+        return { status: "different-unlink-result" };
+      }
+      busy = failure.code;
+      syscall = failure.syscall;
+    }
+    const holder = await observer.inspect(db, Date.now() + 10_000, syscall);
+    if (holder.status !== "leaf-listed" || holder.worker !== 1 || holder.localReferences !== 1) {
+      return { status: "holder-unconfirmed", busy, holder };
+    }
+    await token.releaseAsync();
+    released = true;
+    try {
+      await fs.lstat(generation);
+      return { status: "retirement-unconfirmed", busy };
+    } catch (error) {
+      if (asOptionalRecord(error)?.code !== "ENOENT") {
+        return { status: "retirement-unconfirmed", busy };
+      }
+    }
+    return { status: "complete", busy, holder, generation: "absent" };
+  } finally {
+    observer.close();
+    if (!released) {
+      await token.releaseAsync();
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+}
+
+const result = await check().catch(() => ({ status: "unavailable" }));
+console.log("[agent-exec-capture-holder-control] " + JSON.stringify(result));
+if (result.status !== "complete") {
+  process.exitCode = 1;
+}
