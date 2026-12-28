@@ -347,7 +347,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             });
             const text =
               transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
-            if (text && text !== params.state.liveFallbackNotice?.text) {
+            if (text && text !== params.state.suppressedNoticeText) {
               try {
                 const payload = markReplyPayloadForSourceSuppressionDelivery({
                   text,
@@ -355,8 +355,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
                 });
                 const delivery = await deliverBlockReply(() => onBlockReply(payload));
                 if (delivery.outcome === "delivered" || hasBlockReplyDeliveryCustody(delivery)) {
+                  params.state.suppressedNoticeText = text;
+                }
+                if (
+                  delivery.outcome === "delivered" &&
+                  !delivery.pending &&
+                  delivery.source?.complete !== false
+                ) {
                   params.state.liveFallbackNotice = {
-                    text,
                     provider,
                     model,
                     selectedModelRef: transition.selectedModelRef,

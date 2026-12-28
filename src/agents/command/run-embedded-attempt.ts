@@ -22,7 +22,6 @@ import { resolveMessageChannel } from "../../utils/message-channel.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
   clearAutoFallbackPrimaryProbeOverrides,
-  clearAutoFallbackPrimaryProbeSelection,
   entryMatchesAutoFallbackPrimaryProbe,
   markAutoFallbackPrimaryProbe,
 } from "../agent-scope.js";
@@ -518,27 +517,48 @@ async function runCommandAttempts(
         },
         sessionOverride: {
           kind: "reconcile-completed",
-          reconcile: async ({ provider: winnerProvider, model: winnerModel, quietFinal }) => {
+          reconcile: async ({ provider: winnerProvider, model: winnerModel }, restoreFallback) => {
             if (
-              !autoFallbackPrimaryProbe ||
-              autoFallbackPrimaryProbeInterruptedByLiveSwitch ||
+              hasExplicitRunOverride ||
+              liveSwitchRetries > 0 ||
+              (!autoFallbackPrimaryProbe && !sessionEntry?.fallbackNotice) ||
               !sessionEntry ||
               !sessionStore ||
               !sessionKey ||
               isModelSelectionLocked(sessionEntry) ||
               params.suppressVisibleSessionEffects ||
               params.preserveUserFacingSessionModelState ||
-              !entryMatchesAutoFallbackPrimaryProbe(sessionEntry, autoFallbackPrimaryProbe) ||
-              winnerProvider !== autoFallbackPrimaryProbe.provider ||
-              winnerModel !== autoFallbackPrimaryProbe.model
+              winnerProvider !== provider ||
+              winnerModel !== model
             ) {
               return;
             }
+            const notice = sessionEntry.fallbackNotice;
+            const matchesSelection = (entry: RunEmbeddedAgentAttemptParams["sessionEntry"]) =>
+              Boolean(
+                entry &&
+                !isModelSelectionLocked(entry) &&
+                entry.sessionId === sessionId &&
+                entry.lifecycleRevision === sessionEntry?.lifecycleRevision &&
+                entry.fallbackNotice?.selectedModel === notice?.selectedModel &&
+                entry.fallbackNotice?.activeModel === notice?.activeModel &&
+                (autoFallbackPrimaryProbe
+                  ? entryMatchesAutoFallbackPrimaryProbe(entry, autoFallbackPrimaryProbe) &&
+                    winnerProvider === autoFallbackPrimaryProbe.provider &&
+                    winnerModel === autoFallbackPrimaryProbe.model
+                  : !entry.modelOverride && !entry.providerOverride),
+              );
+            if (!matchesSelection(sessionEntry) || !matchesSelection(sessionStore[sessionKey])) {
+              return;
+            }
             const nextSessionEntry = { ...sessionEntry };
-            if (quietFinal) {
+            if (autoFallbackPrimaryProbe) {
               clearAutoFallbackPrimaryProbeOverrides(nextSessionEntry);
-            } else {
-              clearAutoFallbackPrimaryProbeSelection(nextSessionEntry);
+            }
+            if (notice && (await restoreFallback(notice))) {
+              delete nextSessionEntry.fallbackNotice;
+            } else if (!autoFallbackPrimaryProbe) {
+              return;
             }
             sessionEntry = await persistAgentSession({
               agentId: sessionAgentId,
@@ -547,11 +567,7 @@ async function runCommandAttempts(
               storePath,
               initialEntry: sessionEntry,
               entry: nextSessionEntry,
-              shouldPersist: (current) =>
-                Boolean(
-                  current &&
-                  entryMatchesAutoFallbackPrimaryProbe(current, autoFallbackPrimaryProbe),
-                ),
+              shouldPersist: matchesSelection,
             });
           },
         },

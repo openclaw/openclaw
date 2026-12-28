@@ -1,6 +1,7 @@
 import { selectAutomationReplyPayloads } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { hasOwedSessionSpawn } from "../accepted-session-spawn.js";
 import type { AgentRunTerminalDeliverySnapshot } from "../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../agent-run-terminal-outcome.js";
 import {
@@ -17,7 +18,7 @@ import type {
 import { isProviderModelRerouted } from "../provider-model-route.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
-  hasVisibleOutboundDeliveryEvidence,
+  hasVisibleMessagingToolDelivery,
   resolveSourceReplyDelivery,
 } from "./delivery-evidence.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "./types.js";
@@ -75,7 +76,8 @@ export function isUndeliveredQuietFinal(
     !result.didSendDeterministicApprovalPrompt &&
     !hasCommittedSourceReplyDeliveryEvidence(result) &&
     resolveSourceReplyDelivery(result) === "missing" &&
-    !hasVisibleOutboundDeliveryEvidence(result) &&
+    !hasOwedSessionSpawn(result.acceptedSessionSpawns) &&
+    !hasVisibleMessagingToolDelivery(result) &&
     selectAutomationReplyPayloads(payloads, automationNoChange, true).length === 0
   );
 }

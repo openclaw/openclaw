@@ -3394,6 +3394,8 @@ describe("runReplyAgent typing", () => {
     { outcomes: ["delivered"], expected: "fixture/backup" },
     { outcomes: ["failed-before-deliver"], expected: undefined },
     { outcomes: ["delivered", "failed-before-deliver"], expected: "fixture/backup" },
+    { outcomes: ["pending"], expected: undefined },
+    { outcomes: ["delivered", "pending"], expected: "fixture/backup" },
   ] as const)(
     "tracks the accepted notice on a silent fallback: $outcomes",
     async ({ outcomes, expected }) => {
@@ -3401,7 +3403,13 @@ describe("runReplyAgent typing", () => {
       const onBlockReply = vi.fn();
       for (const outcome of outcomes) {
         onBlockReply.mockImplementationOnce(() =>
-          setBlockReplyDelivery(Promise.resolve({ outcome })),
+          setBlockReplyDelivery(
+            Promise.resolve(
+              outcome === "pending"
+                ? { outcome: "delivered-not-visible", pending: true }
+                : { outcome },
+            ),
+          ),
         );
       }
       const retry = outcomes.length === 2;

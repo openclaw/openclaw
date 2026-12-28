@@ -677,6 +677,7 @@ async function executeAgentTurnInternalLoop(
       exhausted: fallbackExhausted,
       attempts: fallbackAttempts,
       liveNotice: fallbackCycleState.liveFallbackNotice,
+      suppressedNoticeText: fallbackCycleState.suppressedNoticeText,
     },
     autoCompactionCount: compaction.count,
     hasDirectlySentBlockReply:

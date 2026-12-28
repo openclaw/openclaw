@@ -40,7 +40,6 @@ export type RuntimeFallbackAttempt = Pick<
 };
 
 export type LiveFallbackNotice = {
-  text: string;
   selectedModelRef: string;
   provider: string;
   model: string;
@@ -83,6 +82,7 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
     exhausted: boolean;
     attempts: RuntimeFallbackAttempt[];
     liveNotice?: LiveFallbackNotice;
+    suppressedNoticeText?: string;
   };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;

@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
@@ -50,6 +51,11 @@ import {
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
+import {
+  hasVisibleAgentPayload,
+  hasVisibleMessagingToolDelivery,
+  resolveSourceReplyDelivery,
+} from "./delivery-evidence.js";
 import {
   didEmbeddedCyberFailoverTargetCommitWork,
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
@@ -1077,11 +1083,53 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         outcome === "completed" &&
         params.sessionOverride.kind === "reconcile-completed"
       ) {
-        await params.sessionOverride.reconcile({
-          provider: fallbackResult.provider,
-          model: fallbackResult.model,
-          ...(quietFinal ? { quietFinal: true } : {}),
-        });
+        await params.sessionOverride.reconcile(
+          { provider: fallbackResult.provider, model: fallbackResult.model },
+          async ({ activeModel: from, selectedModel: to }) => {
+            const served = servedMeta?.runtimeModelSelection ?? servedMeta;
+            if (
+              params.behavior.kind !== "command-rpc" ||
+              !acceptedTerminal ||
+              quietFinal ||
+              params.privateCompletion ||
+              !served ||
+              from === to ||
+              to !== buildModelCatalogRef(served.provider, served.model) ||
+              to !== buildModelCatalogRef(fallbackResult.provider, fallbackResult.model) ||
+              result.meta.failureSignal ||
+              result.meta.replayInvalid ||
+              result.payloads?.some((payload) => payload.isError) ||
+              !(
+                hasVisibleAgentPayload(result, {
+                  requireTerminalContent: true,
+                  includeReasoningPayloads: false,
+                }) ||
+                hasVisibleMessagingToolDelivery(result) ||
+                resolveSourceReplyDelivery(result) === "delivered"
+              )
+            ) {
+              return false;
+            }
+            if (result.meta.modelFallbackTranscriptToModel === to) {
+              return true;
+            }
+            const recorded = await persistModelFallbackTranscriptNotice(
+              params,
+              {
+                from,
+                to,
+                restored: true,
+                position: 0,
+                requestedFastMode: servedMeta?.requestedFastMode,
+              },
+              assertCurrent,
+            );
+            if (recorded) {
+              result.meta.modelFallbackTranscriptToModel = to;
+            }
+            return recorded;
+          },
+        );
       }
     };
     return { ...fallbackResult, ...goalUsage, result, terminal, settleSessionOverride };

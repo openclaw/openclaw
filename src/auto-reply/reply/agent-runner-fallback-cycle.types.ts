@@ -71,6 +71,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
 
 export type AgentFallbackCycleState = {
   liveFallbackNotice?: LiveFallbackNotice;
+  suppressedNoticeText?: string;
   goalUsage: RunEntryGoalUsage;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];

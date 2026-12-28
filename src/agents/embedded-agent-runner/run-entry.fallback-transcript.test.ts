@@ -61,11 +61,12 @@ describe("run entry durable fallback notices", () => {
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
       entry?: Partial<InternalSessionEntry>;
+      primaryReply?: boolean;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
       cyberReturn?: boolean;
       thirdCandidate?: boolean;
-      final?: "silent" | "message" | "pending" | "no_change" | "block";
+      final?: "silent" | "message" | "pending" | "no_change" | "block" | "background";
       pipeline?: BlockReplyPipeline;
       elevatedAccess?: "daybreak_blue" | "daybreak_red";
       ultrafastFallback?: { current?: "fast" | "standard" };
@@ -142,7 +143,15 @@ describe("run entry durable fallback notices", () => {
                 }),
               }
             : { kind: "command-rpc" as const, hasCommittedSideEffect: () => false },
-        sessionOverride: { kind: "preserve" },
+        sessionOverride:
+          options.primaryReply && entry.fallbackNotice
+            ? {
+                kind: "reconcile-completed",
+                reconcile: async (_, restore) => {
+                  await restore(entry.fallbackNotice!);
+                },
+              }
+            : { kind: "preserve" },
         abortSignal: options.abortSignal,
         privateCompletion: options.privateCompletion,
         onFallbackStep: async (step) => {
@@ -191,6 +200,15 @@ describe("run entry durable fallback notices", () => {
               }
               if (options.final === "pending") {
                 result.meta.continuationPending = true;
+              }
+              if (options.final === "background") {
+                result.acceptedSessionSpawns = [
+                  {
+                    runId: "child",
+                    childSessionKey: "agent:main:subagent:child",
+                    expectsCompletionMessage: false,
+                  },
+                ];
               }
             }
             return result;
@@ -249,7 +267,7 @@ describe("run entry durable fallback notices", () => {
               },
             });
           }
-          if (provider === "openai") {
+          if (provider === "openai" && !options.primaryReply) {
             throw new FailoverError("private provider error: synthetic-secret", {
               provider,
               model,
@@ -374,6 +392,7 @@ describe("run entry durable fallback notices", () => {
     { final: "silent", thirdCandidate: true, expected: [primary, backup, last] },
     { final: "silent", cyberReturn: true, expected: [primary, backup, primary] },
     { final: "no_change", expected: [primary, backup] },
+    { final: "background", expected: [primary, backup] },
   ] as const)("writes no fallback history for $final after $expected", async (options) => {
     using f = await fixture(options);
     const result = await f.run();
@@ -381,6 +400,20 @@ describe("run entry durable fallback notices", () => {
     expect(result.outcome).toBe("completed");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBeUndefined();
     expect(await fallbackNotices(f.scope)).toEqual([]);
+  });
+
+  it("writes the saved command restoration once on a visible primary reply", async () => {
+    using f = await fixture({
+      primaryReply: true,
+      entry: { fallbackNotice: { kind: "active", selectedModel: primary, activeModel: backup } },
+    });
+    const result = await f.run();
+    await result.settleSessionOverride();
+    await result.settleSessionOverride();
+    expect(result.result.meta.modelFallbackTranscriptToModel).toBe(primary);
+    expect(await fallbackNotices(f.scope)).toMatchObject([
+      { phase: "restored", fromModel: backup, toModel: primary },
+    ]);
   });
 
   it("persists the ordered chain when the third candidate answers", async () => {

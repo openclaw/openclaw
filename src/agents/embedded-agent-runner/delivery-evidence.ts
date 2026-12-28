@@ -288,13 +288,19 @@ export function hasCommittedSourceReplyDeliveryEvidence(
   );
 }
 
-export function hasVisibleOutboundDeliveryEvidence(result: AgentDeliveryEvidence): boolean {
+export function hasVisibleMessagingToolDelivery(result: AgentDeliveryEvidence): boolean {
   return (
     hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
     (result.didSendViaMessagingTool === true &&
       result.messagingToolSentTexts === undefined &&
       result.messagingToolSentMediaUrls === undefined &&
-      result.messagingToolSentTargets === undefined) ||
+      result.messagingToolSentTargets === undefined)
+  );
+}
+
+export function hasVisibleOutboundDeliveryEvidence(result: AgentDeliveryEvidence): boolean {
+  return (
+    hasVisibleMessagingToolDelivery(result) ||
     hasAcceptedSessionSpawnEvidence(result.acceptedSessionSpawns) ||
     asPositiveFiniteNumber(result.successfulCronAdds) !== undefined
   );

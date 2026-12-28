@@ -3218,6 +3218,74 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     },
   );
 
+  it.each([true, false])(
+    "settles a quiet command probe on the first visible primary command (written=%s)",
+    async (written) => {
+      const notice = {
+        kind: "active" as const,
+        selectedModel: "anthropic/claude",
+        activeModel: "openai/claude",
+      };
+      const key = "agent:main:main";
+      const { store } = setupStoredSession({
+        providerOverride: "openai",
+        modelOverride: "claude",
+        modelOverrideSource: "auto",
+        modelOverrideFallbackOriginProvider: "anthropic",
+        modelOverrideFallbackOriginModel: "claude",
+        fallbackNotice: notice,
+      });
+      state.runtimeConfigMock = { agents: { defaults: { model: "anthropic/claude" } } };
+      state.resolveAutoFallbackPrimaryProbeMock.mockReturnValueOnce({
+        provider: "anthropic",
+        model: "claude",
+        fallbackProvider: "openai",
+        fallbackModel: "claude",
+      });
+      const writer = vi
+        .spyOn(
+          await import("./embedded-agent-runner/model-fallback-transcript.js"),
+          "persistModelFallbackTranscriptNotice",
+        )
+        .mockResolvedValueOnce(written)
+        .mockResolvedValue(true);
+      state.runWithModelFallbackMock.mockImplementation(async (params: FallbackRunnerParams) => ({
+        outcome: "completed",
+        result: await runInitialFallbackAttempt(params),
+        provider: params.provider,
+        model: params.model,
+        attempts: [],
+      }));
+      const reply = makeSuccessResult("anthropic", "claude");
+      state.runAgentAttemptMock
+        .mockResolvedValueOnce({
+          payloads: [],
+          meta: { ...reply.meta, terminalReply: { disposition: "silent" } },
+        })
+        .mockResolvedValue(reply);
+      await runBasicAgentCommand();
+      expect(store[key]?.modelOverride).toBeUndefined();
+      expect(store[key]?.fallbackNotice).toEqual(notice);
+      expect(writer).not.toHaveBeenCalled();
+      state.sessionEntryMock = store[key];
+      await runBasicAgentCommand();
+      expect(writer).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(),
+        expect.objectContaining({
+          restored: true,
+          from: notice.activeModel,
+          to: notice.selectedModel,
+        }),
+        expect.any(Function),
+      );
+      expect(store[key]?.fallbackNotice).toEqual(written ? undefined : notice);
+      state.sessionEntryMock = store[key];
+      await runBasicAgentCommand();
+      expect(writer).toHaveBeenCalledTimes(written ? 1 : 2);
+      expect(store[key]?.fallbackNotice).toBeUndefined();
+    },
+  );
+
   it("does not persist a user live switch as an auto fallback probe result", async () => {
     setupStoredSession(
       {
