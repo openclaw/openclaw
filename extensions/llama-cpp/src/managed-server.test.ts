@@ -544,6 +544,76 @@ it("does not claim a user-owned media name during legacy reload", async () => {
   expect([state.reloads, state.inspections]).toEqual([1, 1]);
 });
 
+it("requires strict acknowledgement only while a media profile is active", async () => {
+  const { presetPath } = await createPresetFixture("active-media");
+  const { port, baseUrl, state } = await createReloadServer("127.0.0.1", 0, (res) => {
+    res.writeHead(307, { location: "/models" }).end();
+  });
+  const prepare = (media?: AbortController) =>
+    prepareManagedLlamaServer({
+      chatModel: { mode: "preserve" },
+      port,
+      embeddingModelPath: "/models/embedding.gguf",
+      ...(media
+        ? { embeddingProjectorPath: "/models/projector.gguf", embeddingMediaLifetime: media.signal }
+        : {}),
+    });
+  const a = new AbortController();
+  const b = new AbortController();
+  await prepare(a);
+  await prepare(b);
+  a.abort();
+  await prepare();
+  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(/reload.*redirect/i);
+  b.abort();
+  await prepare();
+  expect(await fs.readFile(presetPath, "utf8")).toContain("OpenClaw managed media embeddings");
+  await reconcileManagedLlamaServer({ baseUrl });
+  expect(state.inspections).toBe(2);
+  const c = new AbortController();
+  await prepare(c);
+  await expect(reconcileManagedLlamaServer({ baseUrl })).rejects.toThrow(/reload.*redirect/i);
+  c.abort();
+});
+
+it.each(["cli", "env"] as const)(
+  "finds a stopped multi-address backend behind a listening proxy (%s)",
+  async (mode) => {
+    const { presetPath } = await createPresetFixture("multi-backend");
+    const proxy = await createReloadServer();
+    const backend = http.createServer((_req, res) => res.end());
+    onTestFinished(async () => {
+      if (backend.listening) {
+        await backend[Symbol.asyncDispose]();
+      }
+    });
+    const port = String(await listen(backend, 0));
+    const host = "::1,127.0.0.1";
+    const prepare = (embeddingLaunchSha256: string) =>
+      prepareManagedLlamaServer({
+        chatModel: { mode: "preserve" },
+        embeddingModelPath: "/models/embedding.gguf",
+        embeddingProjectorPath: "/models/projector.gguf",
+        port: proxy.port,
+        reconcileBaseUrl: proxy.baseUrl,
+        embeddingLaunchSha256,
+        localService: {
+          command: process.execPath,
+          args: [
+            "--models-preset",
+            presetPath,
+            ...(mode === "cli" ? ["--host", host, "--port", port] : []),
+          ],
+          env: mode === "env" ? { LLAMA_ARG_HOST: host, LLAMA_ARG_PORT: port } : undefined,
+        },
+      });
+    await prepare("mean");
+    await expect(prepare("last")).rejects.toThrow(/restart.*router/i);
+    await backend[Symbol.asyncDispose]();
+    expect((await prepare("last")).embeddingPresetSha256).toBeDefined();
+  },
+);
+
 it("retains a failed reload revision for the next reconciliation", async () => {
   await createPresetFixture("reload-failure");
   const { state, port, baseUrl } = await createReloadServer();

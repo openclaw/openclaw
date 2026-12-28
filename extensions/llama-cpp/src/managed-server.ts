@@ -97,7 +97,7 @@ const resolvedModelArtifacts = new Map<string, ModelArtifact>();
 type PresetRevision = {
   preset: string;
   applied?: string;
-  hasMedia?: boolean;
+  mediaUsers?: Set<AbortSignal>;
   embeddingLaunch?: { digest: string; hostname: string; port: number };
   weights?: {
     file: string;
@@ -509,6 +509,7 @@ async function updatePreset(
     signal?: AbortSignal;
     embeddingSha256?: string;
     embeddingLaunchSha256?: string;
+    embeddingMediaLifetime?: AbortSignal;
   },
 ): Promise<
   Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged" | "embeddingPresetSha256">
@@ -568,18 +569,39 @@ async function updatePreset(
     }
     const revision: PresetRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
     revision.preset = `${presetPath}\0${next}`;
-    revision.hasMedia = isManagedEmbeddingMediaSection(
-      readModelSections(next).sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID),
-    );
-    const firstMediaLaunch = params.embeddingLaunchSha256 && !previousLaunch;
+    const firstMediaLaunch = params.embeddingProjectorPath && !revision.mediaUsers?.size;
+    if (
+      params.embeddingProjectorPath &&
+      isManagedEmbeddingMediaSection(
+        readModelSections(next).sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID),
+      )
+    ) {
+      const lifetime = params.embeddingMediaLifetime ?? new AbortController().signal;
+      lifetime.throwIfAborted();
+      const users = (revision.mediaUsers ??= new Set<AbortSignal>());
+      if (!users.size) {
+        revision.applied = undefined;
+      }
+      users.add(lifetime);
+      lifetime.addEventListener(
+        "abort",
+        () => {
+          users.delete(lifetime);
+        },
+        { once: true },
+      );
+    }
     if (params.embeddingLaunchSha256) {
       const args = params.serviceSettings?.args ?? [];
       const endpoint = new URL(reconcileOrigin);
-      const backendPort = parseTcpPort(readUniqueArgument(args, "--port"));
+      const env = params.serviceSettings?.env;
+      const backendPort = parseTcpPort(readUniqueArgument(args, "--port") ?? env?.LLAMA_ARG_PORT);
       revision.embeddingLaunch = {
         digest: params.embeddingLaunchSha256,
         hostname:
-          readUniqueArgument(args, "--host") ?? (backendPort ? "127.0.0.1" : endpoint.hostname),
+          readUniqueArgument(args, "--host") ??
+          env?.LLAMA_ARG_HOST ??
+          (backendPort ? "127.0.0.1" : endpoint.hostname),
         port: backendPort ?? Number(endpoint.port),
       };
     }
@@ -722,7 +744,7 @@ export async function reconcileManagedLlamaServer(
         }
         if (
           action === "reload" &&
-          revision.hasMedia &&
+          revision.mediaUsers?.size &&
           finalUrl &&
           new URL(finalUrl).searchParams.get("reload") !== "1"
         ) {
@@ -810,8 +832,12 @@ export async function reconcileManagedLlamaServer(
 }
 
 async function isRouterStopped({ hostname, port }: { hostname: string; port: number }) {
-  const host = hostname === "[::1]" ? "::1" : hostname;
-  const hosts = host === "localhost" ? ["127.0.0.1", "::1"] : [host];
+  const hosts = new Set(
+    hostname.split(",").flatMap((entry) => {
+      const host = entry.trim();
+      return host === "localhost" ? ["127.0.0.1", "::1"] : [host === "[::1]" ? "::1" : host];
+    }),
+  );
   for (const address of hosts) {
     if (address !== "::1" && !(net.isIPv4(address) && address.startsWith("127."))) {
       return false;
@@ -823,7 +849,9 @@ async function isRouterStopped({ hostname, port }: { hostname: string; port: num
         resolve(closed);
       };
       socket.once("connect", () => finish(false));
-      socket.once("error", (error: NodeJS.ErrnoException) => finish(error.code === "ECONNREFUSED"));
+      socket.once("error", (error: NodeJS.ErrnoException) =>
+        finish(error.code === "ECONNREFUSED" || error.code === "EAFNOSUPPORT"),
+      );
       socket.setTimeout(1000, () => finish(false));
     });
     if (!stopped) {
@@ -892,6 +920,7 @@ export async function prepareManagedLlamaServer(
     embeddingProjectorPath?: string;
     embeddingSha256?: string;
     embeddingLaunchSha256?: string;
+    embeddingMediaLifetime?: AbortSignal;
     defaultEmbeddingModelPath?: string;
     port?: number;
     reconcileBaseUrl?: string;
@@ -1004,6 +1033,7 @@ export async function prepareManagedLlamaServer(
       embeddingProjectorPath: params.embeddingProjectorPath,
       embeddingSha256: params.embeddingSha256,
       embeddingLaunchSha256: params.embeddingLaunchSha256,
+      embeddingMediaLifetime: params.embeddingMediaLifetime,
       defaultEmbeddingModelPath: params.defaultEmbeddingModelPath,
       reconcileOrigin: params.isolated ? undefined : reconcileOrigin,
       mediaModels: params.mediaModels,

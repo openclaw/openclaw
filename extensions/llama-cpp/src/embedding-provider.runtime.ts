@@ -58,6 +58,7 @@ async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
   canonicalSource: string,
+  lifetime?: AbortSignal,
 ) {
   const { signal } = options;
   const provider = resolveManagedLlamaCppProviderConfig(options.config);
@@ -145,6 +146,7 @@ async function prepareEmbeddingServer(
     embeddingModelPath,
     embeddingSha256: sha256,
     embeddingLaunchSha256: launchSettings,
+    embeddingMediaLifetime: lifetime,
     embeddingProjectorPath,
     port: resolveProviderPort(provider),
     reconcileBaseUrl: provider.baseUrl,
@@ -209,7 +211,37 @@ export async function createLlamaCppEmbeddingProvider(
   ) {
     throw new Error("Local embeddings dimensions must be a positive integer.");
   }
-  const weights = await prepareEmbeddingServer(options, embeddingSource, identity.model);
+  const lifetime = options.mediaModalities?.length ? new AbortController() : undefined;
+  try {
+    const weights = await prepareEmbeddingServer(
+      options,
+      embeddingSource,
+      identity.model,
+      lifetime?.signal,
+    );
+    const result = await createPreparedProvider(options, identity, weights);
+    if (lifetime && result.provider) {
+      const provider = result.provider;
+      const close = provider.close?.bind(provider);
+      provider.close = async () => {
+        lifetime.abort();
+        await close?.();
+      };
+    } else {
+      lifetime?.abort();
+    }
+    return result;
+  } catch (error) {
+    lifetime?.abort();
+    throw error;
+  }
+}
+
+async function createPreparedProvider(
+  options: EmbeddingProviderCreateOptions,
+  identity: EmbeddingProviderIndexIdentity,
+  weights: Awaited<ReturnType<typeof prepareEmbeddingServer>>,
+): Promise<EmbeddingProviderCreateResult> {
   const genericAdapter = getEmbeddingProvider("openai-compatible", options.config);
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
