@@ -1,4 +1,4 @@
-import { createRoot, createSignal, flush, untrack } from "solid-js";
+import { createMemo, createRoot, createSignal, flush, untrack } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -8,7 +8,6 @@ import type { PluginListResult } from "../../lib/plugins/index.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
-import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
 import { createChatToolIcons } from "./chat-tool-icon-controller.ts";
 
@@ -55,7 +54,7 @@ const group = catalog.groups[0]!;
 const branded = plugins.plugins.map((plugin) => ({ ...plugin, hasToolBrandIcon: true }));
 const namedTool = (id: string) => ({ ...group.tools[0]!, id });
 
-function setup(isPresented?: () => boolean) {
+function setup() {
   const client = new GatewayBrowserClient({ url: window.location.origin.replace(/^http/u, "ws") });
   const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
     if (method === "plugins.list") {
@@ -100,7 +99,7 @@ function setup(isPresented?: () => boolean) {
       icons: createChatToolIcons(() => {
         revision();
         return { context, session };
-      }, isPresented),
+      }),
       notify: () => setRevision((value) => value + 1),
       dispose: disposeRoot,
     };
@@ -153,50 +152,22 @@ describe("chat tool icon ownership", () => {
     expect(request).toHaveBeenCalledTimes(4);
   });
 
-  it.each([false, true])("cancels hidden image loads (reconnect: %s)", async (reconnect) => {
-    const [visible, show] = createSignal(true);
-    const { icon, icons, request, snapshot, update, fetch, revoke } = setup(visible);
-    snapshot.hello!.server = { bootId: "stable-boot" };
-    snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
-    update();
-    const image = createDeferred<string | null>();
-    fetch.mockResolvedValueOnce(null).mockReturnValueOnce(image.promise);
-    const tools = ["read", "unseen_status", "meeting_status"];
-    tools.forEach((id) => icon(id));
-    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    snapshot.phase = reconnect ? "reconnecting" : "connected";
-    show(false);
-    update();
-    expect(fetch.mock.calls[1]?.[0].signal?.aborted).toBe(true);
-    if (reconnect) {
-      image.reject(new Error("offline"));
-      Object.assign(snapshot, { phase: "connected", hello: { ...snapshot.hello! } });
-      update();
-    } else {
-      image.resolve("blob:retired");
-      await vi.waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
-    }
-    expect(icon("meeting_status")).toBeUndefined();
-    show(true);
-    flush();
-    expect(tools.map((id) => icon(id, "cached"))).toEqual([undefined, undefined, undefined]);
-    await vi.dynamicImportSettled();
-    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([2, reconnect ? 2 : 3]);
-    await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
-    const row = mountSolid(() => () => icons.get("meeting_list", "cached")?.url);
-    expect(row.container.textContent).toBe("");
-    icon("meeting_list", "open");
-    flush();
-    expect(row.container.textContent).toBe("blob:plugin-icon");
-    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([reconnect ? 4 : 2, 3]);
-  });
-
   it.each(["socket", "reader", "generation"])("retires icons and reads on %s", async (change) => {
-    const { icon, request, snapshot, update, revoke, setInventory, fetch } = setup();
+    const { icon, icons, request, snapshot, update, revoke, setInventory, fetch } = setup();
+    snapshot.hello!.server = { bootId: "stable-boot" };
+    snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 1 };
     snapshot.hello!.auth!.recoveryScope = "reader-one";
     update();
     await vi.waitFor(() => expect(icon("meeting_status")).toBeDefined());
     expect(icon("unseen_status", "cached")).toBeUndefined();
+    const row = createRoot((dispose) => {
+      onTestFinished(dispose);
+      return createMemo(() => icons.get("meeting_list", "cached")?.url);
+    });
+    expect(row()).toBeUndefined();
+    icon("meeting_list", "open");
+    flush();
+    expect(row()).toBe("blob:plugin-icon");
     await vi.dynamicImportSettled();
     expect(fetch).toHaveBeenCalledOnce();
     const previous = createDeferred<ToolsEffectiveResult>();

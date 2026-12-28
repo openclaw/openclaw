@@ -119,7 +119,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       const module = await loadToolIcons();
       if (this.isConnectionScopeCurrent(scope)) {
         setSource(module);
-        await Promise.resolve();
+        const { artworkNames } = await module.loadIconDemand();
         const target = readSource().session;
         if (
           this.isConnectionScopeCurrent(scope) &&
@@ -128,9 +128,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           target.agentId === session.agentId &&
           isPresented()
         ) {
-          for (const name of module.artworkNames(...args)) {
-            icons()?.get(name, "open");
-          }
+          artworkNames(...args).forEach((name) => icons()?.get(name, "open"));
         }
       }
     };

@@ -14,6 +14,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneView } from "./chat-pane.tsx";
+import { createAssistantMessage, createToolCall } from "./components/chat-message.test-support.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
@@ -107,7 +108,7 @@ function mountHistory(messages: unknown[]) {
     artworkRequested.resolve();
     return "blob:tool-icon";
   });
-  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  const revoke = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
   const container = document.body.appendChild(createApplicationContextProvider(fixture.context));
   onTestFinished(() => container.remove());
   const view = mountSolid(
@@ -119,7 +120,7 @@ function mountHistory(messages: unknown[]) {
     { container },
   );
   onTestFinished(view.unmount);
-  return { view, request, artworkRequested, fixture, gate, misses };
+  return { view, request, artworkRequested, fixture, gate, misses, revoke };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -147,7 +148,6 @@ function mountTool() {
   const openRow = async (count = 0, images = count, plugins = count) => {
     const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
     const button = () => pane.view.container.querySelector<HTMLButtonElement>(selector);
-    await vi.dynamicImportSettled();
     await waitForSolid(() => expect(button()?.disabled).toBe(false));
     if (button()?.getAttribute("aria-expanded") === "true") {
       button()?.click();
@@ -164,7 +164,6 @@ function mountTool() {
 it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (result) => {
   const { view, request, artworkRequested, fixture, openRow, gate, counts, misses } = mountTool();
   gate.resolve();
-  await waitForSolid(() => expect(document.querySelector(".chat-tool-msg-summary")).toBeTruthy());
   misses.push(result);
   await openRow();
   await waitForSolid(() => counts(1, 0));
@@ -198,7 +197,7 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
 
 it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async (scenario) => {
   const setVisibility = mockDocumentVisibility();
-  const { view, fixture, openRow, counts, gate } = mountTool();
+  const { view, fixture, openRow, counts, gate, revoke } = mountTool();
   await openRow();
   const artwork = () => view.container.querySelector('img[src="blob:tool-icon"]');
   const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
@@ -242,20 +241,45 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
   }
   await present(false);
   for (const visibility of ["hidden", "visible"] as const) {
-    if (scenario === "pane") {
-      setVisibility(visibility);
-    }
+    setVisibility(scenario === "document" ? "hidden" : visibility);
     reconnect(fixture);
     await vi.dynamicImportSettled();
     counts(1);
   }
   await present(true);
+  const download = vi.mocked(iconLoader.fetchPluginActivityIconBlobUrl).mockResolvedValueOnce(null);
   await openRow(1);
-  await waitForSolid(() => expect(artwork()).not.toBeNull());
+  await waitForSolid(() => counts(2));
+  await present(false);
+  await present(true);
   counts(2);
+  const image = Promise.withResolvers<string | null>();
+  download.mockReturnValueOnce(image.promise);
+  await openRow(2);
+  await waitForSolid(() => counts(3));
+  await present(false);
+  expect(download.mock.calls[2]?.[0].signal?.aborted).toBe(true);
+  if (scenario === "pane") {
+    reconnect(fixture);
+    image.reject(new Error("offline"));
+    await present(true);
+    await openRow(3);
+  } else {
+    image.resolve("blob:retired");
+    await waitForSolid(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
+    await present(true);
+  }
+  await waitForSolid(() => expect(artwork()).not.toBeNull());
+  counts(scenario === "pane" ? 4 : 3, 4);
 });
 
+const note = (name: string) => createToolCall(name, name, { markdown: name });
 it.each([
+  {
+    label: "fixed progress receipts",
+    message: createAssistantMessage(["progress_card", "mcp__openclaw__progress_card"].map(note)),
+    detail: "Progress note updated",
+  },
   {
     label: "helper progress",
     message: {

@@ -7,7 +7,7 @@ import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
 import { buildChatItems } from "../chat-thread-build.ts";
 import { createProps } from "../chat-thread.test-support.ts";
-import { artworkNames } from "../chat-tool-icon-controller.ts";
+import { artworkNames } from "../chat-tool-icon-demand.ts";
 import {
   createActivityGroupHarness,
   createMessageGroupHarness,
