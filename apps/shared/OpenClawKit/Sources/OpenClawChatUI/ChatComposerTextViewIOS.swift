@@ -207,7 +207,7 @@ extension UITextView {
         let picks = self.textStorage.mentionDraft().picks
         func location(_ offset: Int) -> Int {
             let chips = picks.filter { $0.start < offset }
-            return min(chips.reduce(offset) { $0 - $1.token.utf16.count + 1 }, self.textStorage.length)
+            return min(chips.reduce(offset) { max($0 - $1.token.utf16.count + 1, 0) }, self.textStorage.length)
         }
         let start = location(selection.location)
         self.selectedRange = NSRange(location: start, length: location(NSMaxRange(selection)) - start)

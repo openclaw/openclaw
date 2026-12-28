@@ -922,7 +922,10 @@ struct OpenClawChatComposer: View {
                 selection: self.inputModel?.sessionPresence.composerSelection,
                 onSelectionChange: { selection in
                     guard let presence = self.inputModel?.sessionPresence else { return }
-                    if presence.composerSelection != selection { presence.composerSelection = selection }
+                    if presence.composerSelection != selection {
+                        presence.composerSelection = selection
+                        self.viewModel.loadMentionCandidates()
+                    }
                 },
                 provisionalText: self.dictationProvisionalText,
                 focusRequested: self.isFocused,
