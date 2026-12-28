@@ -1,4 +1,9 @@
 import Foundation
+import JavaScriptCore
+
+struct ArtworkError: LocalizedError {
+    let errorDescription: String?
+}
 
 let sourceRoot = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let work = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -14,9 +19,14 @@ let designs: [(name: String, source: String, darkFill: [String: Any], darkForegr
     ("openC", "AppIconDesigns/OpenC.icon", graphite, "#f8f5ec"),
 ]
 
+var sourcePath = "apps/macos"
 do {
+    guard let context = JSContext(), let json = context.objectForKeyedSubscript("JSON") else {
+        throw ArtworkError(errorDescription: "Cannot initialize the system JSON parser.")
+    }
     for design in designs {
         for appearance in ["light", "dark"] {
+            sourcePath = "apps/macos/\(design.source)"
             let directory = work.appendingPathComponent("\(design.name)-\(appearance)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let icon = directory.appendingPathComponent("Icon.icon")
@@ -24,19 +34,28 @@ do {
             guard appearance == "dark" else { continue }
 
             let descriptor = icon.appendingPathComponent("icon.json")
-            let data = try Data(contentsOf: descriptor)
-            guard var document = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: descriptor])
+            sourcePath += "/icon.json"
+            let text = try String(contentsOf: descriptor, encoding: .utf8)
+            // Foundation accepts trailing commas in JSON; the artwork format requires strict JSON.
+            let document = json.invokeMethod("parse", withArguments: [text])
+            if let error = context.exception {
+                throw ArtworkError(errorDescription: error.toString())
             }
-            document["fill"] = design.darkFill
-            try JSONSerialization.data(withJSONObject: document).write(to: descriptor)
+            guard let document, document.isObject, !document.isArray, !document.isNull else {
+                throw ArtworkError(errorDescription: "Expected a JSON object.")
+            }
+            document.setValue(design.darkFill, forProperty: "fill")
+            guard let updated = json.invokeMethod("stringify", withArguments: [document])?.toString() else {
+                throw ArtworkError(errorDescription: "Cannot serialize the icon descriptor.")
+            }
+            try updated.write(to: descriptor, atomically: false, encoding: .utf8)
 
-            // Monochrome pairs invert the glyph as well as the tile.
             if let foreground = design.darkForeground {
+                sourcePath = "apps/macos/\(design.source)/Assets/molty.svg"
                 let artwork = icon.appendingPathComponent("Assets/molty.svg")
                 let svg = try XMLDocument(contentsOf: artwork, options: .nodePreserveAll)
                 guard let root = svg.rootElement() else {
-                    throw CocoaError(.fileReadCorruptFile, userInfo: [NSURLErrorKey: artwork])
+                    throw ArtworkError(errorDescription: "Expected an SVG root element.")
                 }
                 let fill = XMLNode(kind: .attribute)
                 fill.name = "fill"
@@ -48,6 +67,6 @@ do {
         }
     }
 } catch {
-    FileHandle.standardError.write(Data("Unable to prepare app icons: \(error.localizedDescription)\n".utf8))
+    FileHandle.standardError.write(Data("\(sourcePath): \(error.localizedDescription)\n".utf8))
     exit(1)
 }
