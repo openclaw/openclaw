@@ -11,9 +11,11 @@ import {
   continueMarkdownFence,
   findListContinuationEdits,
   findMarkdownSplitSpans,
+  findNestedMarkdownSplitSpans,
   type MarkdownSplitFence,
   type MarkdownSplitSpans,
   type MarkdownTextEdit,
+  type NestedMarkdownSplitSpans,
 } from "../../packages/markdown-core/src/split-spans.js";
 import { scanParenAwareBreakpoints } from "../../packages/markdown-core/src/text-breakpoints.js";
 import type { ChannelId } from "../channels/plugins/types.core.js";
@@ -158,7 +160,7 @@ function packParagraphs(
   text: string,
   limit: number,
   splitLongParagraphs: boolean,
-  keepMarkdownListFences = false,
+  nestedSpansBySource?: Map<string, NestedMarkdownSplitSpans>,
 ): string[] {
   if (!text) {
     return [];
@@ -191,19 +193,21 @@ function packParagraphs(
     return chunkText(normalized, limit);
   }
 
+  const nestedSpans = nestedSpansBySource && findNestedMarkdownSplitSpans(normalized);
+  if (nestedSpans) {
+    nestedSpansBySource.set(normalized, nestedSpans);
+  }
   const codeRegions =
-    normalized === paragraphNormalized && normalizationCodeRegions
+    nestedSpans?.codeBlocks ??
+    (normalized === paragraphNormalized && normalizationCodeRegions
       ? normalizationCodeRegions
-      : findCodeRegions(normalized);
-  const listFenceRegions =
-    keepMarkdownListFences && /`{3}|~{3}/.test(normalized)
-      ? findMarkdownSplitSpans(normalized).fences.flatMap((fence) => {
-          const itemStart = fence.containers?.find(
-            (container) => container.itemStart !== undefined,
-          )?.itemStart;
-          return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end, fence }];
-        })
-      : [];
+      : findCodeRegions(normalized));
+  const listFenceRegions = (nestedSpans?.fences ?? []).flatMap((fence) => {
+    const itemStart = fence.containers?.find(
+      (container) => container.itemStart !== undefined,
+    )?.itemStart;
+    return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end, fence }];
+  });
 
   const parts: Array<{ text: string; end: number }> = [];
   const separators: string[] = [];
@@ -270,8 +274,11 @@ export function chunkTextWithMode(text: string, limit: number, mode: ChunkMode):
 export function chunkMarkdownTextWithMode(text: string, limit: number, mode: ChunkMode): string[] {
   const normalizedLimit = normalizeChunkLimit(limit);
   if (mode === "newline") {
-    const paragraphChunks = packParagraphs(text, normalizedLimit, false, true);
-    return paragraphChunks.flatMap((chunk) => chunkMarkdownText(chunk, normalizedLimit));
+    const nestedSpansBySource = new Map<string, NestedMarkdownSplitSpans>();
+    const paragraphChunks = packParagraphs(text, normalizedLimit, false, nestedSpansBySource);
+    return paragraphChunks.flatMap((chunk) =>
+      splitMarkdownText(chunk, normalizedLimit, nestedSpansBySource.get(chunk)),
+    );
   }
   return chunkMarkdownText(text, normalizedLimit);
 }
@@ -300,7 +307,14 @@ export function chunkText(text: string, limit: number): string[] {
 }
 
 export function chunkMarkdownText(text: string, limit: number): string[] {
-  const normalizedLimit = normalizeChunkLimit(limit);
+  return splitMarkdownText(text, normalizeChunkLimit(limit));
+}
+
+function splitMarkdownText(
+  text: string,
+  normalizedLimit: number,
+  nestedSpans?: MarkdownSplitSpans,
+): string[] {
   if (!text) {
     return [];
   }
@@ -310,7 +324,7 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
   const chunks: string[] = [];
   const findEnd = createGraphemeChunkEndFinder(text);
-  const splitSpans = findMarkdownSplitSpans(text);
+  const splitSpans = nestedSpans ?? findMarkdownSplitSpans(text);
   const { fences: spans, listItems } = splitSpans;
   const links = splitSpans.links.filter(
     ([linkStart, linkEnd]) => linkEnd - linkStart <= normalizedLimit,
@@ -338,8 +352,8 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
       ? resolveFenceReopenPrefix(reopenFence, start, normalizedLimit, isMidLine(text, start, edits))
       : "";
     const contentLimit = Math.max(1, normalizedLimit - reopenPrefix.length);
-    if (resolveSourceEnd(start, contentLimit, edits) === start) {
-      // The first edit is longer than a message. Send the source as it is, so nothing gets lost.
+    const firstEditExceedsMessage = resolveSourceEnd(start, contentLimit, edits) === start;
+    if (firstEditExceedsMessage) {
       edits = [];
     }
     const windowEnd = resolveSourceEnd(start, contentLimit, edits);
@@ -353,9 +367,8 @@ export function chunkMarkdownText(text: string, limit: number): string[] {
 
     reopenFence = undefined;
     const softBreak = pickSafeBreakIndex(text, start, windowEnd, breakSpans);
-    // A break inside a line prefix that gets replaced would drop the prefix.
-    const cutsPrefix = edits.some((edit) => edit.start < softBreak && softBreak < edit.end);
-    let breakIdx = findEnd(start, windowEnd, cutsPrefix ? -1 : softBreak);
+    const cutsReplacedPrefix = edits.some((edit) => edit.start < softBreak && softBreak < edit.end);
+    let breakIdx = findEnd(start, windowEnd, cutsReplacedPrefix ? -1 : softBreak);
     let link = links[linkIndex];
     while (link && link[1] <= breakIdx) {
       linkIndex += 1;
@@ -515,12 +528,10 @@ function resolveFenceReopenPrefix(
   return `${reopenLine}\n${midLine ? resolveCodePrefix(continued) : ""}`;
 }
 
-/** Prefix for the rest of a cut code line. A bare ">" would take the first space of that rest. */
 function resolveCodePrefix({ containers, indent }: MarkdownSplitFence): string {
   return containers ? indent.replace(/>$/, "> ") : "";
 }
 
-/** Moves a cut in a code line back until neither part of the line can close a fence. */
 function findCodeLineCut(
   text: string,
   start: number,
@@ -534,8 +545,8 @@ function findCodeLineCut(
   const closingLine = new RegExp(`^(?: {0,3}> ?)*[ \\t]{0,3}${fence.marker}+[ \\t]*(?:\\r?\\n|$)`);
   const prefix = resolveCodePrefix(fence);
   const lineStart = start + text.slice(start, end).lastIndexOf("\n") + 1;
-  // Only a line that starts in this message has the indent and quote marks of its containers.
-  const containerPrefix = lineStart > start ? /^[ \t>]*/.exec(text.slice(lineStart, end))?.[0] : "";
+  const startsInMessage = lineStart > start;
+  const containerPrefix = startsInMessage ? /^[ \t>]*/.exec(text.slice(lineStart, end))?.[0] : "";
   const codeStart = lineStart + (containerPrefix?.length ?? 0);
   for (let cut = end; cut > start; cut -= 1) {
     const parts = [text.slice(codeStart, cut), text.slice(cut, cut + limit)];

@@ -1,6 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { describe, expect, it, vi } from "vitest";
 import { findMarkdownLinkSourceSpans } from "./link-spans.js";
-import { findMarkdownSplitSpans } from "./split-spans.js";
+import { findMarkdownSplitSpans, findNestedMarkdownSplitSpans } from "./split-spans.js";
+
+vi.mock("mdast-util-from-markdown", { spy: true });
 
 describe("findMarkdownSplitSpans", () => {
   it("finds the same links as findMarkdownLinkSourceSpans", () => {
@@ -28,10 +31,22 @@ describe("findMarkdownSplitSpans", () => {
     expect(findMarkdownSplitSpans(text).fences[0]?.endsWithContainer).toBe(true);
   });
 
-  it.each(["- [ ] Check release notes and test results.\n", "> Run:\n\n```sh\ngo\n```\n"])(
-    "skips lists and quotes when no fence is indented or nested (%j)",
-    (text) => {
-      expect(findMarkdownSplitSpans(text)).toMatchObject({ listItems: [], containerLines: [] });
-    },
-  );
+  it("finds a list fence right after a literal HTML tag", () => {
+    const text = "10. Run:\n    <div>\n    ```sh\n    go\n    ```\n11. Done";
+
+    expect(
+      findMarkdownSplitSpans(text).fences.map(({ start, end }) => text.slice(start, end)),
+    ).toEqual(["    ```sh\n    go\n    ```"]);
+  });
+
+  it.each([
+    "- [ ] Check release notes and test results.\n",
+    "- [ ] Run ```npm test``` first.\n- ```npm test``` takes a minute.\n",
+    "> Run:\n\n```sh\ngo\n```\n",
+  ])("does not parse %j, which has no nested fence", (text) => {
+    vi.mocked(fromMarkdown).mockClear();
+
+    expect(findNestedMarkdownSplitSpans(text)).toBeUndefined();
+    expect(fromMarkdown).not.toHaveBeenCalled();
+  });
 });

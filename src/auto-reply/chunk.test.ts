@@ -370,6 +370,19 @@ describe("chunkMarkdownText", () => {
     ]);
   });
 
+  it.each(["length", "newline"] as const)(
+    "keeps a list fence after a literal HTML tag valid in %s mode",
+    (mode) => {
+      const text = `10. Run:\n    <div>\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\n11. Done`;
+
+      expect(chunkMarkdownTextWithMode(text, 4_000, mode)).toEqual([
+        "10. Run:\n    <div>",
+        `\`\`\`sh\n${"x".repeat(3_990)}\n\`\`\``,
+        `\`\`\`sh\n${"x".repeat(110)}\n\`\`\`\n\n11. Done`,
+      ]);
+    },
+  );
+
   it.each<[string, number, string[]]>([
     [
       "10. Run:\n\n    > > > > > > > draft\n\n    ```\n    go\n    ```",

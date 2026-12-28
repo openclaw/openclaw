@@ -1,4 +1,6 @@
 import { fromMarkdown, type CompileContext, type Token } from "mdast-util-from-markdown";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { gfmTable } from "micromark-extension-gfm-table";
 import { findFenceSpanAt, scanFenceSpans, type FenceScanState, type FenceSpan } from "./fences.js";
 import { findMarkdownLinkSourceSpans, isMarkdownLinkNode } from "./link-spans.js";
 
@@ -26,30 +28,39 @@ export type MarkdownSplitSpans = {
   listItems: SourceSpan[];
   containerLines: ContainerLine[];
 };
+export type NestedMarkdownSplitSpans = MarkdownSplitSpans & { codeBlocks: SourceSpan[] };
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
-const INDENTED_OR_NESTED_FENCE_RE = /^[^`~\n]+(?:`{3}|~{3})/m;
+const INDENTED_OR_NESTED_FENCE_RE =
+  /^(?:[ \t>]|[-+*](?=[ \t])|\d{1,9}[.)](?=[ \t]))+(?:`{3,}[^`\n]*$|~{3})/m;
 const JOINS_PRECEDING_PARAGRAPH_RE =
   /^((?: {0,3}> ?)*) {0,3}(?:(?!1[.)])\d+[.)](?=\s|$)|[-=]+\s*$)/;
 
 export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
-  // The parser drops a leading BOM. A line break in its place keeps offsets and indentation right.
-  const markdown = source.replace(BYTE_ORDER_MARK_RE, "\n");
-  // Lists and quotes only matter here when a fence sits inside one.
-  if (!INDENTED_OR_NESTED_FENCE_RE.test(markdown)) {
-    return {
+  const markdown = replaceLeadingByteOrderMark(source);
+  return (
+    findNestedMarkdownSplitSpans(markdown) ?? {
       links: findMarkdownLinkSourceSpans(markdown),
       fences: scanFenceSpans(markdown).spans,
       listItems: [],
       containerLines: [],
-    };
+    }
+  );
+}
+
+export function findNestedMarkdownSplitSpans(source: string): NestedMarkdownSplitSpans | undefined {
+  const markdown = replaceLeadingByteOrderMark(source);
+  if (!INDENTED_OR_NESTED_FENCE_RE.test(markdown)) {
+    return undefined;
   }
   const lines = new Map<number, ContainerLine>();
   const fencedCode = new WeakMap<MarkdownCode, boolean>();
   const scanIndent = createIndentScanner(markdown, lines);
   const tree = fromMarkdown(markdown, {
+    extensions: [{ disable: { null: ["htmlFlow", "htmlText"] } }, gfmTable()],
     mdastExtensions: [
+      gfmTableFromMarkdown(),
       {
         enter: {
           blockQuotePrefix: scanIndent,
@@ -67,6 +78,7 @@ export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
     ],
   });
   const links: Array<[number, number]> = [];
+  const codeBlocks: SourceSpan[] = [];
   const listItems: SourceSpan[] = [];
   const nestedFences: MarkdownSplitFence[] = [];
   const pending: MarkdownNode[] = [tree];
@@ -80,6 +92,10 @@ export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
       listItems.push({ start, end: findContentEnd(markdown, node, fencedCode) });
     }
     if (node.type === "code") {
+      codeBlocks.push({
+        start: node.position?.start.offset ?? 0,
+        end: node.position?.end.offset ?? markdown.length,
+      });
       const fence = readNestedFence(markdown, node, lines, fencedCode);
       if (fence) {
         nestedFences.push(fence);
@@ -93,6 +109,7 @@ export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
   const containerLines = [...lines.values()].filter((line) => line.containers.length > 0);
   return {
     links: links.toSorted((left, right) => left[0] - right[0]),
+    codeBlocks,
     fences: scanFencesAround(
       markdown,
       nestedFences.toSorted((left, right) => left.start - right.start),
@@ -101,6 +118,10 @@ export function findMarkdownSplitSpans(source: string): MarkdownSplitSpans {
     listItems: listItems.toSorted((left, right) => left.start - right.start),
     containerLines,
   };
+}
+
+function replaceLeadingByteOrderMark(source: string): string {
+  return source.replace(BYTE_ORDER_MARK_RE, "\n");
 }
 
 function createIndentScanner(markdown: string, lines: Map<number, ContainerLine>) {
@@ -155,10 +176,9 @@ function readNestedFence(
   const contentEnd = findContentEnd(markdown, node, fencedCode);
   const endsWithContainer = !hasCloser;
   const indent = blankMarkers(line.containers) + " ".repeat(line.ownIndent);
-  // Moved out of a list, code keeps the indent of its fence if one of its lines
-  // would close the fence without it.
   const closingLine = new RegExp(`^ {0,3}${marker}+[ \\t]*$`, "m");
-  const ownIndent = closingLine.test(node.value) ? " ".repeat(line.ownIndent) : "";
+  const closesWithoutIndent = closingLine.test(node.value);
+  const ownIndent = closesWithoutIndent ? " ".repeat(line.ownIndent) : "";
   if (ownIndent) {
     for (let number = start?.line ?? 0; number <= (end?.line ?? 0); number += 1) {
       const codeLine = lines.get(number);
@@ -206,10 +226,10 @@ export function findListContinuationEdits(
     if (!line || line.start >= end) {
       break;
     }
-    // A message can start inside a list marker that did not fit. Keep the rest of that line.
-    if (
-      line.containers.some(({ itemStart = start }) => itemStart >= line.start && itemStart < start)
-    ) {
+    const startsInsideMarker = line.containers.some(
+      ({ itemStart = start }) => itemStart >= line.start && itemStart < start,
+    );
+    if (startsInsideMarker) {
       continue;
     }
     const open = line.containers.filter(({ itemStart = start }) => itemStart >= start);
