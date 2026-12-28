@@ -1,4 +1,3 @@
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -125,10 +124,6 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     try {
       await entry.adapter.pendingInputCancellation;
     } catch (cause) {
-      const failure = classifyGatewayStorageFailure(cause);
-      if (failure === "SQLITE_BUSY" || failure === "SQLITE_LOCKED") {
-        throw cause;
-      }
       throw new UnconfirmedQueuedStopError(cause);
     }
   }

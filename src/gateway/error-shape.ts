@@ -17,6 +17,7 @@ import {
 import {
   classifyGatewayStorageFailure,
   findMaskedStorageDiagnosis,
+  isSqliteLockError,
 } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import {
@@ -122,13 +123,21 @@ export function errorShapeFromError(
       storageFailure === "session_actor_reconciliation" || storageFailure === "unavailable"
         ? findMaskedStorageDiagnosis(queuedStop)
         : storageFailure;
+    const contention = diagnosis === "SQLITE_BUSY" || diagnosis === "SQLITE_LOCKED";
+    if (contention && !outcomeUnknown && isSqliteLockError(queuedStop.cause)) {
+      shape.details = { errorKind: "state_contention" };
+    }
     const guidance =
       diagnosis === "SQLITE_FULL" && outcomeUnknown
         ? "The disk is full. Free up space on the computer running OpenClaw."
         : diagnosis === "SQLITE_IOERR" && outcomeUnknown
           ? "Check the storage on the computer running OpenClaw."
           : renderStorageFailureSummary(diagnosis);
-    shape.message = guidance ? [guidance, queuedStop.message].join(" ") : queuedStop.message;
+    shape.message = contention
+      ? "The server is busy. The queued message may still run.\n\nCheck its status before resending or restarting OpenClaw."
+      : guidance
+        ? [guidance, queuedStop.message].join(" ")
+        : queuedStop.message;
   }
   if (outcomeUnknown || queuedStop) {
     shape.retryable = false;
