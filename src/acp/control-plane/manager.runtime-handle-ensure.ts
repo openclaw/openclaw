@@ -33,6 +33,7 @@ import type {
   WriteManagerSessionMeta,
 } from "./manager.types.js";
 import {
+  ACP_METADATA_WRITE_FAILED,
   assertCurrentAcpActor,
   createSupersededActorError,
   isSupersededActorError,
@@ -275,11 +276,14 @@ export async function ensureManagerRuntimeHandle(
     }) ?? identityForEnsure;
   const nextHandleIdentifiers = resolveRuntimeHandleIdentifiersFromIdentity(nextIdentity);
   const normalizedBackend = ensured.backend || backend.id;
-  const nextHandle: AcpRuntimeHandle = {
+  const ensuredHandle: AcpRuntimeHandle = {
     ...ensured,
     backend: normalizedBackend,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
+  };
+  const nextHandle: AcpRuntimeHandle = {
+    ...ensuredHandle,
     ...(nextHandleIdentifiers.backendSessionId
       ? { backendSessionId: nextHandleIdentifiers.backendSessionId }
       : {}),
@@ -307,13 +311,13 @@ export async function ensureManagerRuntimeHandle(
     previousMeta.cwd !== nextMeta.cwd ||
     !runtimeOptionsEqual(previousMeta.runtimeOptions, nextMeta.runtimeOptions) ||
     hasLegacyAcpIdentityProjection(previousMeta);
+  const publication: { closeOnFailure?: boolean; refusal?: { error: unknown } } = {};
   try {
     assertCurrent();
     if (shouldPersistMeta) {
       const control = params.readAcpControl?.();
       const writeLocator = control?.runtimeLocator ?? setupLocator;
       const acpControl = control ? { ...control, runtimeLocator: writeLocator } : undefined;
-      const publication: { refusal?: { error: unknown } } = {};
       const assertPublicationCurrent = () => {
         try {
           assertCurrent();
@@ -330,22 +334,33 @@ export async function ensureManagerRuntimeHandle(
         }
       };
       assertPublicationCurrent();
-      await params.writeSessionMeta({
+      // Cancellation and reset own their cleanup. Closing their locator here can close a successor.
+      publication.closeOnFailure = !expectedControlBinding && !acpControl;
+      const persisted = await params.writeSessionMeta({
         assertCommitAllowed: assertPublicationCurrent,
-        ...(expectedControlBinding ? { expectedControlBinding, failOnError: true } : {}),
-        ...(acpControl ? { acpControl, failOnError: true } : {}),
+        failOnError: true,
+        expectedControlBinding,
+        acpControl,
         cfg: params.cfg,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         isCurrentActor,
         mutate: (_current, entry) => {
-          assertCurrent();
+          assertPublicationCurrent();
           return entry ? nextMeta : null;
         },
       });
       if (publication.refusal) {
         throw publication.refusal.error;
       }
+      if (!persisted?.acp) {
+        throw new AcpRuntimeError(
+          "ACP_SESSION_INIT_FAILED",
+          "The session store returned no ACP metadata.",
+          { detailCode: ACP_METADATA_WRITE_FAILED },
+        );
+      }
+      publication.closeOnFailure = false;
     }
     assertCurrent();
     params.runtimeHandles.set(params, {
@@ -371,6 +386,24 @@ export async function ensureManagerRuntimeHandle(
         handle: nextHandle,
         sessionKey: params.sessionKey,
       });
+    } else if (publication.closeOnFailure && !publication.refusal && !params.readAcpControl?.()) {
+      try {
+        await runtime.close({ handle: ensuredHandle, reason: "ensure-meta-failed" });
+      } catch (closeError) {
+        logVerbose(
+          `acp-manager: cleanup close failed after metadata write error for ${params.sessionKey}: ${String(closeError)}`,
+        );
+      }
+      if (!(error instanceof AcpRuntimeError && error.detailCode === ACP_METADATA_WRITE_FAILED)) {
+        throw new AcpRuntimeError(
+          "ACP_SESSION_INIT_FAILED",
+          "Could not persist ACP session metadata.",
+          {
+            cause: error,
+            detailCode: ACP_METADATA_WRITE_FAILED,
+          },
+        );
+      }
     }
     throw error;
   }

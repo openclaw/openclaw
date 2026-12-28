@@ -57,6 +57,7 @@ import type {
   WriteManagerSessionMeta,
 } from "./manager.types.js";
 import {
+  ACP_METADATA_WRITE_FAILED,
   assertCurrentAcpActor,
   acpSessionActorKey,
   requireReadySessionMeta,
@@ -668,7 +669,8 @@ export async function runManagerTurn(params: {
               assertActorCurrent();
               if (
                 !activeTurnStarted &&
-                acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend
+                (acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend ||
+                  acpError.detailCode === ACP_METADATA_WRITE_FAILED)
               ) {
                 skipPostTurnCleanup = true;
                 await recordTerminalState("error", signal.aborted);

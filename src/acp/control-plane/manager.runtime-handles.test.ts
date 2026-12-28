@@ -164,6 +164,74 @@ describe("AcpSessionManager runtime handles", () => {
     expect(lifecycle).toEqual(["ensure:old", "close:runtime-old", "ensure:new"]);
   });
 
+  it.each(["throw", "missing entry", "missing metadata"])(
+    "rejects an unsaved runtime identity and retries with a fresh handle (%s)",
+    async (failure) => {
+      const f = fixture(
+        failure === "missing metadata"
+          ? {
+              runtimeSessionName: "previous",
+              identity: resolvedIdentity({ acpxRecordId: "first", acpxSessionId: "previous" }),
+            }
+          : { identity: { state: "pending", source: "ensure", lastUpdatedAt: 1 } },
+      );
+      const candidate = (id: string) =>
+        runtimeHandle(f.target.sessionKey, "runtime-1", { acpxRecordId: id, backendSessionId: id });
+      f.ensureSession
+        .mockResolvedValueOnce(candidate("first"))
+        .mockResolvedValueOnce(candidate("second"));
+      const writeError = new Error("disk full");
+      if (failure === "throw") {
+        hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(writeError);
+        f.close.mockRejectedValueOnce(new Error("cleanup failed"));
+      } else {
+        hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce(
+          failure === "missing entry" ? null : { sessionId: "session-1", updatedAt: 1 },
+        );
+      }
+      const status = () => f.manager.getSessionStatus(f.target);
+      if (failure === "throw") {
+        await expect(status()).rejects.toMatchObject({
+          code: "ACP_SESSION_INIT_FAILED",
+          message: "Could not persist ACP session metadata.",
+          cause: writeError,
+        });
+      } else {
+        await expect(status()).rejects.toMatchObject({ code: "ACP_SESSION_INIT_FAILED" });
+      }
+      expect(f.getStatus).not.toHaveBeenCalled();
+      expect(f.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+      expect(f.close).toHaveBeenCalledExactlyOnceWith({
+        handle: expect.objectContaining(candidate("first")),
+        reason: "ensure-meta-failed",
+      });
+      await expect(status()).resolves.toMatchObject({ identity: { acpxSessionId: "second" } });
+      expect(f.persisted.currentMeta.identity?.acpxSessionId).toBe("second");
+    },
+  );
+
+  it("preserves the saved identity when a reset cannot persist its replacement", async () => {
+    const identity = resolvedIdentity({ acpxRecordId: "record", acpxSessionId: "saved" });
+    const f = fixture({ identity });
+    f.ensureSession.mockResolvedValueOnce(
+      runtimeHandle(f.target.sessionKey, "new-runtime", { backendSessionId: "replacement" }),
+    );
+    hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce(null);
+
+    await expect(
+      f.manager.closeSession({
+        ...f.target,
+        reason: "new-in-place-reset",
+        allowBackendUnavailable: true,
+        discardPersistentState: true,
+        clearMeta: true,
+      }),
+    ).rejects.toMatchObject({ code: "ACP_SESSION_INIT_FAILED" });
+    expect(f.prepareFreshSession).not.toHaveBeenCalled();
+    expect(hoisted.upsertAcpSessionMetaMock).toHaveBeenCalledOnce();
+    expect(f.persisted.currentMeta.identity).toEqual(identity);
+  });
+
   it("re-ensures cached handles when persisted session identity changes", async () => {
     const identity = (generation: number) =>
       resolvedIdentity({
@@ -404,6 +472,23 @@ function failoverFixture(primaryUnavailableError?: Error) {
 
 describe("AcpSessionManager backend failover", () => {
   installAcpSessionManagerTestLifecycle();
+
+  it("does not send a turn to the fallback when the metadata store is unavailable", async () => {
+    const f = failoverFixture();
+    f.primary.ensureSession.mockResolvedValueOnce(
+      runtimeHandle(f.primary.target.sessionKey, "new-runtime", {
+        backend: "primary",
+        backendSessionId: "replacement",
+      }),
+    );
+    const writeError = new Error("metadata store temporarily unavailable");
+    hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(writeError);
+    await expect(f.turn("save")).rejects.toMatchObject({ cause: writeError });
+    expect(f.primary.close).toHaveBeenCalledOnce();
+    expect(f.primary.runTurn).not.toHaveBeenCalled();
+    expect(f.fallback.ensureSession).not.toHaveBeenCalled();
+    expect(f.fallback.runTurn).not.toHaveBeenCalled();
+  });
 
   it("reports both unavailable backends", async () => {
     const f = failoverFixture(

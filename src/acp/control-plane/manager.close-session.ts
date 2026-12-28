@@ -21,6 +21,7 @@ import type {
   WriteManagerSessionMeta,
 } from "./manager.types.js";
 import {
+  ACP_METADATA_WRITE_FAILED,
   assertCurrentAcpActor,
   createSupersededActorError,
   isSupersededActorError,
@@ -141,7 +142,11 @@ export async function runManagerCloseSession(params: {
         fallbackCode: "ACP_TURN_FAILED",
         fallbackMessage: "ACP close failed before completion.",
       });
-      if (!params.isCurrentActor() || isSupersededActorError(acpError)) {
+      if (
+        !params.isCurrentActor() ||
+        isSupersededActorError(acpError) ||
+        acpError.detailCode === ACP_METADATA_WRITE_FAILED
+      ) {
         throw acpError;
       }
       input.assertActive?.();
