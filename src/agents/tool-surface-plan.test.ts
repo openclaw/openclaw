@@ -666,11 +666,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
 
   it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
     const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
-      const tool = {
-        ...createStubTool(name),
-        description: "x".repeat(descriptionChars),
-        catalogMode: "direct-and-searchable" as const,
-      };
+      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
       setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
       return tool;
     };
@@ -711,30 +707,45 @@ describe("applyAgentToolSurfaceCatalog", () => {
     );
   });
 
-  it("keeps a direct schema searchable when a saved listing omits it", () => {
+  it.each([
+    { exclude: "unrelated", expected: ["routine"] },
+    { exclude: "large", expected: ["large"] },
+    { exclude: "unrelated", pinned: true, expected: [] },
+    { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
+  ])("budgets routine tools with selectors %j", ({ exclude, include, pinned, expected }) => {
     const config: OpenClawConfig = {
-      tools: { toolSearch: { exclude: [{ source: "openclaw", name: "unrelated" }] } },
+      tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
     };
     const catalogRef = createToolSearchCatalogRef();
     onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-    const tool = { ...createStubTool("routine"), catalogMode: "direct-and-searchable" as const };
-    setPluginToolMeta(tool, { pluginId: "fixture", optional: false, alwaysLoadedRank: 0 });
+    if (pinned) {
+      catalogRef.hasSessionToolListing = true;
+      catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
+    }
+    const pluginTool = (name: string, size: number) => {
+      const tool = {
+        ...createStubTool(name),
+        description: "x".repeat(size),
+        catalogMode: "direct-and-searchable" as const,
+      };
+      setPluginToolMeta(tool, { pluginId: name, optional: false, alwaysLoadedRank: 0 });
+      return tool;
+    };
+    const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
+      (tool) => !include || tool.name !== "dispatch_action",
+    );
     const ordinary = createStubTool("ordinary");
     setPluginToolMeta(ordinary, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
-    const apply = () =>
-      applyAgentToolSurfaceCatalog({
-        config,
-        catalogRef,
-        ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
-        tools: [...createToolSearchTools({ config, catalogRef, executeTool }), tool, ordinary],
-      }).tools;
-    const fresh = apply();
-    expect(fresh).toContain(tool);
-    expect(fresh).not.toContain(ordinary);
-    catalogRef.hasSessionToolListing = true;
-    catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
-    expect(apply()).not.toContain(tool);
-    expect(catalogRef.current?.entries.map((entry) => entry.name)).toContain(tool.name);
+    const result = applyAgentToolSurfaceCatalog({
+      config,
+      catalogRef,
+      ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
+      tools: [...controls, pluginTool("routine", 6000), pluginTool("large", 8000), ordinary],
+    });
+    expect(result.tools.map((t) => t.name)).toEqual([...controls.map((t) => t.name), ...expected]);
+    expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
+      new Set(exclude === "large" ? ["routine", "ordinary"] : ["routine", "ordinary", "large"]),
+    );
   });
 
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {

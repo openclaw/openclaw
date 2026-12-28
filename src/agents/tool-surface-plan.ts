@@ -8,6 +8,7 @@ import { BASE_COMPACT_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generat
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { AgentRuntimePlan } from "./runtime-plan/types.js";
 import { TOOL_CALL_RAW_TOOL_NAME, type ToolSearchConfig } from "./tool-search-protocol.js";
+import { createToolSearchSelectionMatcher } from "./tool-search-selection.js";
 import type { CatalogTool } from "./tool-search-types.js";
 import { applyToolSchemaDirectoryCatalog, applyToolSearchCatalog } from "./tool-search.js";
 
@@ -65,7 +66,7 @@ let lastOverBudgetWarning: string | undefined;
 
 export function selectAlwaysLoadedPluginToolNames(
   tools: readonly CatalogTool[],
-  directMcp?: ReadonlySet<string>,
+  alreadyDirect?: ReadonlySet<string>,
 ): string[] {
   const requests = new Map<
     string,
@@ -73,7 +74,7 @@ export function selectAlwaysLoadedPluginToolNames(
   >();
   for (const tool of tools) {
     const meta = getPluginToolMeta(tool);
-    if (meta?.alwaysLoadedRank === undefined || (meta.mcp && !directMcp)) {
+    if (meta?.alwaysLoadedRank === undefined || (meta.mcp && !alreadyDirect)) {
       continue;
     }
     const { name, description, parameters } = tool;
@@ -85,7 +86,7 @@ export function selectAlwaysLoadedPluginToolNames(
       requests.set(pluginId, owner);
     }
     owner.bytes += bytes;
-    if (directMcp?.has(name)) {
+    if (alreadyDirect?.has(name)) {
       owner.used += bytes;
     } else {
       owner.queue.push({ name, bytes, rank: meta.alwaysLoadedRank });
@@ -186,15 +187,24 @@ export function applyAgentToolSurfaceCatalog({
       directToolNames.push("web_fetch", "memory_search", "memory_get");
     }
   }
-  if (
-    !catalogParams.catalogRef?.sessionPinnedToolNames &&
-    (codeModeControlsEnabled || (toolSearchConfig.enabled && !deferOptional))
-  ) {
-    const candidates =
-      !codeModeControlsEnabled && toolSearchConfig.exclude
-        ? catalogParams.tools.filter((tool) => tool.catalogMode === "direct-and-searchable")
-        : catalogParams.tools;
-    directToolNames.push(...selectAlwaysLoadedPluginToolNames(candidates));
+  if (!catalogParams.catalogRef?.sessionPinnedToolNames) {
+    if (
+      codeModeControlsEnabled ||
+      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude)
+    ) {
+      directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
+    } else if (toolSearchConfig.enabled && !toolSearchConfig.include && toolSearchConfig.exclude) {
+      const selected = createToolSearchSelectionMatcher(toolSearchConfig);
+      const candidates = catalogParams.tools.filter(
+        (tool) => tool.catalogMode === "direct-and-searchable",
+      );
+      const direct = new Set(
+        candidates
+          .filter(({ name }) => !selected({ source: "openclaw", name }))
+          .map(({ name }) => name),
+      );
+      directToolNames.push(...selectAlwaysLoadedPluginToolNames(candidates, direct));
+    }
   }
   return applyCatalog({
     ...catalogParams,
