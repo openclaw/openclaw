@@ -134,6 +134,7 @@ export async function loadCronStatus(
             }
             state.cronTransferConflict = undefined;
             if (
+              fresh.recoverExecutionAccount !== selectedJob.recoverExecutionAccount ||
               fresh.canManage !== selectedJob.canManage ||
               fresh.canAcceptTransfer !== selectedJob.canAcceptTransfer ||
               fresh.reauthorizationRequired !== selectedJob.reauthorizationRequired ||
@@ -142,6 +143,7 @@ export async function loadCronStatus(
             ) {
               state.cronEditingJob = {
                 ...selectedJob,
+                recoverExecutionAccount: fresh.recoverExecutionAccount,
                 canManage: fresh.canManage,
                 canAcceptTransfer: fresh.canAcceptTransfer,
                 reauthorizationRequired: fresh.reauthorizationRequired,

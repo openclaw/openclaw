@@ -216,6 +216,34 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
+export async function recoverCronAccount(state: CronState, job: CronJob) {
+  if (
+    state.cronEditingJob !== job ||
+    state.cronFormEdited ||
+    state.cronTransferConflict ||
+    job.recoverExecutionAccount !== "available" ||
+    !job.configRevision
+  ) {
+    return;
+  }
+  await withCronBusy(state, job, async (client, _feedback, isCurrent) => {
+    const saved = await client.request<CronJob>("cron.update", {
+      id: job.id,
+      expectedConfigRevision: job.configRevision,
+      executionAccount: "self",
+      patch: {},
+    });
+    if (!isCurrent()) {
+      return;
+    }
+    if (state.cronEditingJob === job && !state.cronFormEdited && saved.id === job.id) {
+      startCronEdit(state, saved);
+      state.cronNotice = t("cron.form.recoveredAccount");
+    }
+    await reloadCronJobsSnapshot(state);
+  });
+}
+
 export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
   if (
     state.cronEditingJob !== job ||

@@ -7,6 +7,7 @@ import { routeIdFromPath } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
 import { confirmCronJobRemoval } from "../../components/confirm-cron-job-removal.ts";
+import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
@@ -22,6 +23,7 @@ import {
 } from "../../lib/cron/human-owner.ts";
 import {
   acceptCronHandoff,
+  recoverCronAccount,
   addCronJob,
   cancelCronEdit,
   createInitialCronState,
@@ -50,7 +52,7 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { rememberSectionLocation } from "../../lib/section-navigation.ts";
@@ -805,6 +807,29 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
+    async onRecoverAccount(job: CronJob) {
+      const view = presentation.capture();
+      const scope = gateway.capture();
+      if (!scope || !canManageJob(job) || job !== cron.cronEditingJob) {
+        return;
+      }
+      const confirmed = await showConfirmDialog({
+        title: t("cron.form.recoverTitle", { name: job.displayName ?? job.name }),
+        message: t("cron.form.recoverMessage"),
+        confirmLabel: t("cron.form.recoverAccount"),
+      });
+      if (
+        confirmed &&
+        presentation.isCurrent(view) &&
+        gateway.isCurrent(scope) &&
+        job === cron.cronEditingJob &&
+        canManageJob(job)
+      ) {
+        await presentation
+          .runTask((state) => recoverCronAccount(state, job))
+          .catch((error: unknown) => presentation.reportError(view, error));
+      }
+    },
     get onAcceptTransfer() {
       const selected = cron.cronEditingJob;
       if (

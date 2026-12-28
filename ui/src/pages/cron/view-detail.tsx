@@ -197,6 +197,40 @@ function DetailHeader(
             {editStatus()}
           </div>
         ) : undefined}
+        <Show
+          when={
+            !props.editing &&
+            props.canManage &&
+            props.selectedJob?.recoverExecutionAccount &&
+            props.selectedJob
+          }
+        >
+          {(job) => (
+            <div class="cron-detail-description" data-test-id="cron-recovery">
+              {job().recoverExecutionAccount === "access-program" ? (
+                t("cron.form.separateAccess")
+              ) : (
+                <>
+                  <p>{t("cron.form.sharedExecution")}</p>
+                  <button
+                    type="button"
+                    class="btn btn--sm"
+                    data-test-id="cron-recover-account"
+                    disabled={
+                      props.busy ||
+                      !props.connected ||
+                      isCronJobRunning(job()) ||
+                      !props.onRecoverAccount
+                    }
+                    onClick={() => void props.onRecoverAccount?.(job())}
+                  >
+                    {t("cron.form.recoverAccount")}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </Show>
         <Show when={props.selectedJob?.pendingOwnerProfileId}>
           {(pending) => (
             <div class="cron-detail-description" data-test-id="cron-transfer-pending">

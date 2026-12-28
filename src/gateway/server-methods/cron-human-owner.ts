@@ -100,6 +100,7 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
       ownerId === readResidentUserProfileId(owner.profileId),
     );
   };
+  const profileId = client?.authenticatedUserProfile?.profileId;
   const canRecover = (job: CronStoredJob) =>
     directWriter &&
     owns(job) &&
@@ -119,7 +120,7 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
       ? owner.profileId
       : undefined;
   return {
-    profileId: client?.authenticatedUserProfile?.profileId,
+    profileId,
     admin,
     directWriter,
     canManageAny,
