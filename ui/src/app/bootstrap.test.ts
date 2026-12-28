@@ -474,10 +474,11 @@ describe("bootstrapApplication", () => {
         expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
       });
 
-      runtime.context.replace("about", target, {
-        kind: "canonical",
-        source: scenario === "stale" ? makeLocation("/stale") : source,
-      });
+      runtime.context.replace(
+        "about",
+        target,
+        scenario === "stale" ? makeLocation("/stale") : source,
+      );
 
       expect(runtime.context.canonicalHistoryWrite).toBeUndefined();
       expect(atWrite).toEqual(
@@ -525,7 +526,7 @@ describe("bootstrapApplication", () => {
       }
     });
 
-    runtime.context.replace("about", target, { kind: "canonical", source });
+    runtime.context.replace("about", target, source);
 
     expect(facts).toEqual([
       { source, destination: target },

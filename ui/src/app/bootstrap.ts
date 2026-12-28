@@ -62,11 +62,7 @@ import {
   createConnectionBootstrapCoordinator,
   pendingReconnectReply,
 } from "./connection-bootstrap.ts";
-import type {
-  CanonicalHistoryWrite,
-  CanonicalNavigationContinuation,
-  MountedApplicationShell,
-} from "./context-types.ts";
+import type { CanonicalHistoryWrite, MountedApplicationShell } from "./context-types.ts";
 import type { ApplicationNavigationOptions, ApplicationContext } from "./context.ts";
 import { createScopeUpgradeCapability } from "./device-scope-upgrade.ts";
 import type { EarlyApplicationGateway } from "./early-gateway.ts";
@@ -529,7 +525,7 @@ export function bootstrapApplication(
     routeId: RouteId,
     options: ApplicationNavigationOptions | undefined,
     requested: "push" | "replace",
-    continuation?: CanonicalNavigationContinuation,
+    canonicalSource?: Readonly<RouteLocation>,
   ) => {
     pluginLanding?.cancel();
     const location = applicationRouteLocation(router, basePath, routeId, options);
@@ -541,9 +537,9 @@ export function bootstrapApplication(
     const previousRequest = canonicalRequest;
     canonicalRequest =
       requested === "replace" &&
-      continuation?.kind === "canonical" &&
-      sameRouteLocation(history.location(), continuation.source)
-        ? { source: { ...continuation.source }, destination: { ...location } }
+      canonicalSource &&
+      sameRouteLocation(history.location(), canonicalSource)
+        ? { source: { ...canonicalSource }, destination: { ...location } }
         : undefined;
     try {
       const navigationPromise = router.navigate(
@@ -626,8 +622,8 @@ export function bootstrapApplication(
     get canonicalHistoryWrite() {
       return canonicalHistoryWrite;
     },
-    replace: (routeId, options, continuation) => {
-      void navigateWithMode(routeId, options, "replace", continuation);
+    replace: (routeId, options, canonicalSource) => {
+      void navigateWithMode(routeId, options, "replace", canonicalSource);
     },
     revalidate: (routeId) => router.revalidate(context, routeId),
     preload: (routeId) => router.preloadLocation(locationForRoute(routeId, basePath), context),

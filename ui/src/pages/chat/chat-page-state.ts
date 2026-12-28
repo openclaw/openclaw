@@ -205,7 +205,7 @@ export function createChatPageState(
           state.consumedDraftData === data
             ? locationWithoutDraft(data.canonicalLocation)
             : data.canonicalLocation,
-          { kind: "canonical", source: currentRouteLocation() },
+          currentRouteLocation(),
         );
         return;
       }
@@ -219,10 +219,7 @@ export function createChatPageState(
         ) {
           const canonical =
             state.consumedDraftData === data ? locationWithoutDraft(location) : location;
-          context().replace(data.face ?? "chat", canonical, {
-            kind: "canonical",
-            source: currentRouteLocation(),
-          });
+          context().replace(data.face ?? "chat", canonical, currentRouteLocation());
         }
       });
       if (routeChanged || !singleBoundPane()) {

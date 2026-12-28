@@ -386,13 +386,7 @@ describe("chat page split layout host", () => {
         expect(navigation.replace).toHaveBeenCalledWith(
           "chat",
           location("/chat/research", "?panel=details"),
-          {
-            kind: "canonical",
-            source: location(
-              "/chat/research/workspace",
-              sourceKind === "original" ? "?draft=ship" : "",
-            ),
-          },
+          location("/chat/research/workspace", sourceKind === "original" ? "?draft=ship" : ""),
         ),
       );
     },
@@ -431,7 +425,7 @@ describe("chat page split layout host", () => {
     expect(navigation.replace).toHaveBeenCalledWith(
       "dashboard",
       location("/dashboard/main/deploy-monitor-12345678"),
-      { kind: "canonical", source: location("/chat") },
+      location("/chat"),
     );
   });
 
