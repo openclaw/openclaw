@@ -77,7 +77,6 @@ export const button = (container: HTMLElement, label: string) =>
 export const link = (container: HTMLElement, name: string) =>
   [...container.querySelectorAll("a")].find((node) => node.textContent?.includes(name));
 
-/** Mounts the page with links and Back working, as the route does. */
 export function mountRouted(host: AccessHost, params: AccessParams = {}) {
   const [current, setCurrent] = createSignal(params);
   Object.assign(host, { navigate: (next: AccessParams) => setCurrent(next) });

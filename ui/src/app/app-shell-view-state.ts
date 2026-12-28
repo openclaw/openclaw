@@ -9,6 +9,7 @@ import { APP_ROUTE_IDS } from "../app-routes.ts";
 import type { GatewayStatusProps } from "../components/gateway-status.ts";
 import type { SettingsSidebarFallbackProps } from "../components/settings-sidebar-lazy.tsx";
 import { resolveGatewayStatus } from "../lib/gateway-status.ts";
+import { accessPageView } from "../lib/openclaw-id/access-page-view.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-dock-width.ts";
 import { sectionListsItems } from "../lib/section-navigation.ts";
@@ -16,7 +17,6 @@ import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
-import { accessParentSearch } from "../pages/access/access-location.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
 import { isPluginPromptLink } from "../pages/plugins/route-data.ts";
 import { isTemplatesAvailable } from "../pages/templates/availability.ts";
@@ -201,17 +201,13 @@ export function readShellView(host: ShellViewHost) {
     floatingHeader && settingsTakeover
       ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
       : null;
-  const accessParent =
-    floatingHeader && activeRoute === "access"
-      ? accessParentSearch(host.routeState.location?.search ?? "")
-      : null;
   const floatingBack = backTarget
     ? () => {
         const { routeId, ...location } = backTarget;
         host.shellNavigation.navigate(routeId, location);
       }
-    : accessParent !== null
-      ? () => context.replace("access", { search: accessParent })
+    : floatingHeader && activeRoute === "access" && host.routeState.location?.search
+      ? accessPageView.back
       : undefined;
   const pageSidebar = sidebarViewForPage(
     activeRoute,

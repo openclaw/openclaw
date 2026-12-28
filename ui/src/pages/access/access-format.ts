@@ -32,7 +32,6 @@ export function formatDate(atMs: number, nowMs = Date.now()): string {
   });
 }
 
-/** The Gateway saves use at most once an hour, so this names the day rather than a time. */
 function lastUse(device: MemberDevice): number | "now" | null {
   if (device.current || device.connections > 0) {
     return "now";
@@ -111,14 +110,18 @@ export function roleTitle(role: string): string {
 }
 
 const ACCESS_ORDER = ["none", "invited", "view", "suggest", "write"];
+const INVITED_ORDER = [undefined, "send", "suggest", "read"];
 
-/** Least access first, so the first usable role is the safest one to start from. */
 export function rolesByAccess(roles: readonly Role[]) {
   const rank = (role: Extract<Role, { defined: true }>) =>
     role.admin ? ACCESS_ORDER.length : ACCESS_ORDER.indexOf(role.sessions);
+  const invitedRank = (role: Extract<Role, { defined: true }>) =>
+    role.sessions === "invited" ? -INVITED_ORDER.indexOf(role.maxInvitedAccess) : 0;
   return roles
     .filter((role) => role.defined)
-    .toSorted((a, b) => rank(a) - rank(b) || (a.name < b.name ? -1 : 1));
+    .toSorted(
+      (a, b) => rank(a) - rank(b) || invitedRank(a) - invitedRank(b) || (a.name < b.name ? -1 : 1),
+    );
 }
 
 export function roleSummary(role: Role): string {
@@ -164,7 +167,6 @@ export function sessionTitleFrom(host: AccessHost) {
   };
 }
 
-/** What stops if the device or its person is removed. */
 export function runningText(
   devices: readonly MemberDevice[],
   sessionTitle: (sessionKey: string) => string | undefined,

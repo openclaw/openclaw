@@ -8,7 +8,6 @@ export type PendingDevice = {
   expiresAtMs: number;
 };
 
-/** The Gateway returns only a request that this person may decide, and none once it has expired. */
 export async function readPendingDevice(request: AccessRequest): Promise<PendingDevice | null> {
   const { pending } = await request<{ pending: PendingDevice | null }>(
     "openclawId.enrollment.pending",
@@ -17,11 +16,9 @@ export async function readPendingDevice(request: AccessRequest): Promise<Pending
   return pending;
 }
 
-/** One code check at a time for the whole page, whichever part of it asks. */
 export function createDeviceReview(options: {
   open: (operationId?: string) => Promise<void>;
   refresh: () => void;
-  /** Takes the keyboard focus when nothing else holds it once the code check closes. */
   home: () => HTMLElement | undefined;
 }) {
   const [opening, setOpening] = createSignal(false);

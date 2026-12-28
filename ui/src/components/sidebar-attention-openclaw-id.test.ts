@@ -5,9 +5,9 @@ import {
   createApplicationConfigCapability,
   type ApplicationConfigCapability,
 } from "../app/config.ts";
-import type { ApplicationContext } from "../app/context-types.ts";
 import { client, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
+import { accessPageView } from "../lib/openclaw-id/access-page-view.ts";
 import { startOpenClawIdFeatureLifetime } from "../lib/openclaw-id/feature-lifetime.ts";
 import type {
   OpenClawIdPeopleLink,
@@ -327,31 +327,26 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
   expect(newAfterVisit()).toEqual([false, false]);
 });
 
-it("leaves requests to Remote access while that page is open, then prompts", async () => {
+it("prompts for a request only while Remote access isn't showing it", async () => {
   const navigate = vi.fn();
   const h = setup(async () => tunnelOwner, { invites: [memberRequest("ada", "Ada")] });
-  let routeId = "access";
-  const listeners = new Set<() => void>();
-  const router = {
-    getState: () => ({ matches: [{ routeId }] }),
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  } as unknown as ApplicationContext["router"];
-  const visit = (next: string) => {
-    routeId = next;
-    listeners.forEach((listener) => listener());
-  };
-  unbindPrompt = bindJoinRequestPrompt({ ...h, sidebarAttention: store!, navigate, router });
+  let visible = true;
+  const showsRequest = vi.fn((_search: string) => visible);
+  const leave = accessPageView.publish({ back: () => undefined, showsRequest });
+  unbindPrompt = bindJoinRequestPrompt({ ...h, sidebarAttention: store!, navigate });
   await waitForFast(() => expect(store?.entries).toHaveLength(1));
   await Promise.resolve();
   expect(promptTitle()).toBeNull();
-  visit("chat");
+  expect(new URLSearchParams(showsRequest.mock.calls.at(-1)![0]).get("request")).toMatch(
+    /^member:/,
+  );
+  visible = false;
+  accessPageView.changed();
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
-  visit("access");
+  visible = true;
+  accessPageView.changed();
   await waitForFast(() => expect(promptTitle()).toBeNull());
-  visit("chat");
+  leave();
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
   expect(navigate).not.toHaveBeenCalled();
 });

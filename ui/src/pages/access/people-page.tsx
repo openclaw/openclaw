@@ -7,16 +7,19 @@ import {
   type PublicKeyText,
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { SettingsLoadingSkeleton } from "../../components/solid/settings-ui.tsx";
+import { accessPageView } from "../../lib/openclaw-id/access-page-view.ts";
 import {
   readMembership,
   usesMembership,
   type Membership,
 } from "../../lib/openclaw-id/membership.ts";
+import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { sessionTitleFrom } from "./access-format.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import { AddressStatus, WaitingRows, waitingDeviceRow } from "./access-list.tsx";
 import type { AccessParams } from "./access-location.ts";
+import { accessParent } from "./access-params.ts";
 import { roleText } from "./access-text.ts";
 import type { QuickjsSwitch } from "./code-mode-role-notice.tsx";
 import { quickjsExecutorPatch } from "./code-mode-switch.ts";
@@ -81,7 +84,11 @@ function viewerOf(status: StatusResult): "owner" | "member" {
 }
 
 function isReachable(status: StatusResult): boolean {
-  return status.channel === "tunnel" || status.status.tunnel?.relayOnline !== false;
+  return (
+    status.channel === "tunnel" ||
+    !status.status.tunnel ||
+    (status.status.tunnel.state === "running" && status.status.tunnel.relayOnline !== false)
+  );
 }
 
 const MEMBER_REFRESH_MS = 10_000;
@@ -108,16 +115,13 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
   let checksDevices = false;
   let page: HTMLElement | undefined;
   let pendingRow: HTMLElement | undefined;
+  let requestList: HTMLElement | undefined;
   const [pendingFailed, setPendingFailed] = createSignal(false);
-  // Known before the inventory, which can take longer.
   const [v2Status, setV2Status] = createSignal<StatusResult | null>(null);
   const viewer = () => v2Status() && viewerOf(v2Status()!);
   const actionsInFlight = new Set<"invite" | "update">();
   let refreshedError: PeopleOperationError | null = null;
 
-  // The only thing that decides whether the row shows, and where: under the title until the list
-  // arrives, then at the top of the list. Whatever takes the row away takes its button too, so a
-  // keyboard user who is in it moves to the page, which every layout shows.
   const waitingDevice = createMemo<{ device: PendingDevice; listed: boolean } | null>(
     (previous) => {
       const device = viewer() ? pendingDevice() : null;
@@ -149,6 +153,32 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       }
     }
   };
+  onSettled(() =>
+    accessPageView.publish({
+      back: () => host().navigate(accessParent(props.params ?? {}) ?? {}, { replace: true }),
+      showsRequest: (search) => {
+        const current = latest(state);
+        if (!current) {
+          return !latest(readError);
+        }
+        const wanted = new URLSearchParams(search).get("request");
+        if (current.inventory) {
+          return requestList?.checkVisibility() === true || wanted === props.params?.request;
+        }
+        return (
+          current.owner === true &&
+          !props.params?.member &&
+          (!props.params?.request || wanted === props.params.request)
+        );
+      },
+    }),
+  );
+  createLayoutMeasurement(
+    () => [state(), readError(), props.params],
+    () => accessPageView.changed(),
+    { targets: () => [page, requestList].filter((element) => element !== undefined) },
+  );
+
   const refreshMembership = () => {
     void checkPendingDevice();
     return observer?.refresh();
@@ -160,7 +190,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     home: () => page,
   });
 
-  /** The controls go with it, so a keyboard user who is in one of them moves to the page. */
   const clearPage = () => {
     if (page?.contains(document.activeElement)) {
       page.focus({ preventScroll: true });
@@ -172,7 +201,6 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
     setV2Status(null);
     setPendingDevice(null);
     setPendingFailed(false);
-    // Answers still on their way belong to what was here before.
     pendingShown = pendingLookups;
     checksDevices = false;
   };
@@ -714,6 +742,7 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
               waitingDevice={waitingDevice()?.listed ? waitingDevice()?.device : undefined}
               deviceReview={review}
               waitingRow={(row) => (pendingRow = row)}
+              listRef={(element) => (requestList = element)}
               refresh={refreshMembership}
             />
           </Show>

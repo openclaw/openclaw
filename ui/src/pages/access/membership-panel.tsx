@@ -23,11 +23,13 @@ import { HelpMenu, LostDevice, StolenKit, UnknownDevice } from "./access-help.ts
 import type { AccessHost } from "./access-host.ts";
 import { InviteScreen } from "./access-invite.tsx";
 import { AccessList, AddressStatus } from "./access-list.tsx";
-import { accessParent, type AccessParams } from "./access-location.ts";
+import type { AccessParams } from "./access-location.ts";
 import { devicesOf, membersOf, nodesOf, type AccessModel } from "./access-model.ts";
+import { accessParent } from "./access-params.ts";
 import { PageLink } from "./access-parts.tsx";
 import { roleText } from "./access-text.ts";
 import type { DeviceReview, PendingDevice } from "./device-request.ts";
+import type { CreatedInvite } from "./invites.ts";
 import { buildNodeJoinCommands } from "./node-commands.ts";
 import { NodeJoinDialog } from "./node-section.tsx";
 import { peopleError, type PeopleError } from "./people-error.ts";
@@ -136,6 +138,7 @@ export function MembershipPanel(props: {
   waitingDevice?: PendingDevice;
   deviceReview: DeviceReview;
   waitingRow: (row: HTMLElement) => void;
+  listRef: (list: HTMLElement) => void;
   reachable: boolean;
   local: boolean;
   host: AccessHost;
@@ -161,6 +164,7 @@ export function MembershipPanel(props: {
   );
   const [error, setError] = createSignal<PeopleError>();
   const [notice, setNotice] = createSignal("");
+  const [created, setCreated] = createSignal<{ invite: CreatedInvite; revision?: number }>();
   const [computerDialog, setComputerDialog] = createSignal<string>();
   let active = false;
   let disposed = false;
@@ -187,6 +191,7 @@ export function MembershipPanel(props: {
   let detail: HTMLElement | undefined;
   let heading: HTMLElement | undefined;
   let messages: HTMLElement | undefined;
+  let outcome: HTMLElement | undefined;
   let listScroll = 0;
   const rows = new Map<string, HTMLElement>();
   const scroller = () => list?.closest(".content");
@@ -239,15 +244,13 @@ export function MembershipPanel(props: {
     },
   });
 
-  /** Moves focus to how an action went, unless the person has moved on since starting it. */
   const followOutcome = (from: string, mayFocus: () => boolean) => {
     if (explicit() !== from) {
       return;
     }
     onSettled(() => {
-      const message = messages?.querySelector<HTMLElement>('[tabindex="-1"]');
-      if (message && mayFocus()) {
-        focusProgrammatically(message);
+      if (outcome?.isConnected && mayFocus()) {
+        focusProgrammatically(outcome);
       }
     });
   };
@@ -348,6 +351,13 @@ export function MembershipPanel(props: {
       ),
     toolsOf: (peerKey) => nodes().nodes?.find((node) => node.parentPeerKey === peerKey),
     invites,
+    createdInvite: () => {
+      const made = created();
+      return made && made.revision === props.host.connection.revision ? made.invite : undefined;
+    },
+    setCreatedInvite: (invite) => {
+      setCreated(invite ? { invite, revision: props.host.connection.revision } : undefined);
+    },
     waitingDevice: () => props.waitingDevice,
     waitingRow: (row) => props.waitingRow(row),
     roles: () => props.inventory.roles ?? [],
@@ -372,6 +382,9 @@ export function MembershipPanel(props: {
         done: () => {
           if (leaveTo && explicit() === from) {
             page.go(leaveTo, { replace: true });
+          }
+          if (change.action === "revokeInvite" && change.inviteId === created()?.invite.inviteId) {
+            setCreated(undefined);
           }
           setNotice(message);
         },
@@ -405,7 +418,7 @@ export function MembershipPanel(props: {
         <div class="access-page__messages" ref={(element) => (messages = element)}>
           <Show when={error()}>
             {(failure) => (
-              <div tabindex="-1">
+              <div tabindex="-1" ref={(element) => (outcome = element)}>
                 <OperationError error={failure()} page />
               </div>
             )}
@@ -417,12 +430,23 @@ export function MembershipPanel(props: {
             />
           </Show>
           <Show when={notice()}>
-            <p role="status" class="callout success" tabindex="-1">
+            <p
+              role="status"
+              class="callout success"
+              tabindex="-1"
+              ref={(element) => (outcome = element)}
+            >
               {notice()}
             </p>
           </Show>
         </div>
-        <div class="access-page__list" ref={(element) => (list = element)}>
+        <div
+          class="access-page__list"
+          ref={(element) => {
+            list = element;
+            props.listRef(element);
+          }}
+        >
           <AccessFocusContext
             value={{
               heading: () => {},

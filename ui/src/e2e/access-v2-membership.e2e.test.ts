@@ -252,6 +252,11 @@ suite.define(() => {
           await page.reload();
           await detail.getByRole("heading").first().waitFor();
           expect(page.url()).toBe(selected);
+          if (!member) {
+            const prompt = page.getByRole("dialog", { name: "Builder asked to join as a node" });
+            await prompt.getByRole("button", { name: "Later", exact: true }).click();
+            await prompt.waitFor({ state: "detached" });
+          }
           await back.click();
           await list.getByRole("heading", { name: "Your devices" }).waitFor();
           expect(new URL(page.url()).search).toBe("");

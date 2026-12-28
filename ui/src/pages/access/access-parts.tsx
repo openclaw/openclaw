@@ -130,7 +130,6 @@ export function Facts(props: { rows: readonly (readonly [string, JSX.Element] | 
 
 const CHOICE = "\u0000";
 
-/** Bolds the names of buttons inside a sentence, wherever a translation puts them. */
 export function ChoiceText(props: {
   text: string;
   choices: Record<string, string>;

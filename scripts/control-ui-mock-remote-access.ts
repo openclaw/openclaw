@@ -288,7 +288,7 @@ export function installRemoteAccessMock(): void {
     respond({
       status: {
         state: "on",
-        tunnel: { state: "connected", relayOnline: mode !== "problems" },
+        tunnel: { state: "running", relayOnline: mode !== "problems" },
       },
       owner: !member,
       channel: mode === "local" || mode === "problems" ? "local_operator" : "tunnel",

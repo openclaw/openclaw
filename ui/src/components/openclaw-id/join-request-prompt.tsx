@@ -2,6 +2,7 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { createSignal, Show } from "solid-js";
 import type { ApplicationContext } from "../../app/context.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
+import { accessPageView } from "../../lib/openclaw-id/access-page-view.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
@@ -112,11 +113,8 @@ function showJoinRequestPrompt(initial: readonly JoinRequest[]): {
 }
 
 export function bindJoinRequestPrompt(
-  context: Pick<ApplicationContext, "gateway" | "sidebarAttention" | "navigate"> &
-    Partial<Pick<ApplicationContext, "router">>,
+  context: Pick<ApplicationContext, "gateway" | "sidebarAttention" | "navigate">,
 ): () => void {
-  const listedOnPage = () =>
-    context.router?.getState().matches.some((match) => match.routeId === "access") === true;
   const shown = new Set<string>();
   let disposed = false;
   let prompt: {
@@ -137,17 +135,23 @@ export function bindJoinRequestPrompt(
       savePrompted(key, kept);
     }
     const fresh = requests.filter(
-      (request) => !kept.includes(request.signature) && !shown.has(`${key}\n${request.signature}`),
+      (request) =>
+        !kept.includes(request.signature) &&
+        !shown.has(`${key}\n${request.signature}`) &&
+        !(
+          request.action?.kind === "navigate" &&
+          accessPageView.showsRequest(request.action.search ?? "")
+        ),
     );
     if (prompt) {
-      if (fresh.length === 0 || listedOnPage()) {
+      if (fresh.length === 0) {
         prompt.view.close();
       } else {
         prompt.view.update(fresh);
       }
       return;
     }
-    if (!key || fresh.length === 0 || listedOnPage()) {
+    if (!key || fresh.length === 0) {
       return;
     }
     const opened = { key, view: showJoinRequestPrompt(fresh) };
@@ -172,10 +176,11 @@ export function bindJoinRequestPrompt(
       }
     });
   };
-  const stops = [context.sidebarAttention.subscribe(sync), context.gateway.subscribe(sync)];
-  if (context.router) {
-    stops.push(context.router.subscribe(sync));
-  }
+  const stops = [
+    context.sidebarAttention.subscribe(sync),
+    context.gateway.subscribe(sync),
+    accessPageView.subscribe(sync),
+  ];
   sync();
   return () => {
     disposed = true;

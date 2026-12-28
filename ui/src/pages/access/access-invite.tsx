@@ -7,7 +7,7 @@ import { rolesByAccess, roleSummary, roleTitle } from "./access-format.ts";
 import type { AccessModel } from "./access-model.ts";
 import { roleText } from "./access-text.ts";
 import { CodeModeRoleNotice } from "./code-mode-role-notice.tsx";
-import { createMembershipInvite, type CreatedInvite } from "./invites.ts";
+import { createMembershipInvite } from "./invites.ts";
 import { administratorWarning, definedRoles, grantableRoles, roleOptions } from "./people-roles.ts";
 import { SandboxRoleNotice } from "./sandbox-role-notice.tsx";
 
@@ -19,10 +19,9 @@ export function InviteScreen(props: { page: AccessModel }) {
   const [profileId, setProfileId] = createSignal("");
   const [picked, setPicked] = createSignal<string>();
   const [confirming, setConfirming] = createSignal(false);
-  const [created, setCreated] = createSignal<CreatedInvite>();
   let emailInput: HTMLInputElement | undefined;
   let submit: HTMLButtonElement | undefined;
-  let mayFocusLink = () => true;
+  let mayFocusLink = () => false;
   const cancelAdministrator = () => {
     setConfirming(false);
     queueMicrotask(() => submit && focusProgrammatically(submit));
@@ -30,7 +29,7 @@ export function InviteScreen(props: { page: AccessModel }) {
   const inviteAnother = () => {
     setPicked(undefined);
     setConfirming(false);
-    setCreated(undefined);
+    props.page.setCreatedInvite(undefined);
     queueMicrotask(() => emailInput && focusProgrammatically(emailInput));
   };
   const [copyState, setCopyState] = createSignal<"copied" | "copyFailed">();
@@ -64,7 +63,7 @@ export function InviteScreen(props: { page: AccessModel }) {
       {
         done: (made, mayFocus) => {
           mayFocusLink = mayFocus;
-          setCreated(made);
+          props.page.setCreatedInvite(made);
           setCopyState(undefined);
           setConfirming(false);
           setEmail("");
@@ -78,7 +77,7 @@ export function InviteScreen(props: { page: AccessModel }) {
   };
   return (
     <Show
-      when={created()}
+      when={props.page.createdInvite()}
       fallback={
         <>
           <DetailHeader title={roleText("inviteSomeone")} />
@@ -246,7 +245,10 @@ export function InviteScreen(props: { page: AccessModel }) {
               <button
                 type="button"
                 class="btn"
-                onClick={() => props.page.go({}, { replace: true })}
+                onClick={() => {
+                  props.page.setCreatedInvite(undefined);
+                  props.page.go({}, { replace: true });
+                }}
               >
                 {roleText("done")}
               </button>

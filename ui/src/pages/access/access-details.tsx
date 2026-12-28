@@ -169,18 +169,13 @@ function ChangeRole(props: { page: AccessModel; member: Member }) {
     );
   const shown = () =>
     props.page.roles().find((role) => role.name === (selected() ?? props.member.role));
-  let group: HTMLElement | undefined;
+  let picker: HTMLButtonElement | undefined;
   const cancel = () => {
     setSelected(undefined);
-    queueMicrotask(() => {
-      const picker = group?.querySelector("button");
-      if (picker) {
-        focusProgrammatically(picker);
-      }
-    });
+    queueMicrotask(() => picker && focusProgrammatically(picker));
   };
   return (
-    <div class="settings-group access-role" ref={(element) => (group = element)}>
+    <div class="settings-group access-role">
       <div class="access-role__row">
         <span class="access-role__label">{roleText("role")}</span>
         <RolePicker
@@ -188,6 +183,7 @@ function ChangeRole(props: { page: AccessModel; member: Member }) {
           roles={props.page.roles()}
           disabled={props.page.disabled()}
           onSelect={setSelected}
+          triggerRef={(element) => (picker = element)}
         />
       </div>
       <Show when={shown()}>{(role) => <p class="access-note">{roleSummary(role())}</p>}</Show>

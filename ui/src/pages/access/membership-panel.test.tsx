@@ -3,8 +3,10 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
+import { accessPageView } from "../../lib/openclaw-id/access-page-view.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { rolesByAccess } from "./access-format.ts";
 import type { AccessParams } from "./access-location.ts";
 import { ChoiceText } from "./access-parts.tsx";
 import {
@@ -591,7 +593,7 @@ it("shows whether the claw can be reached now when loading is tried again", asyn
   expect(container.querySelector(".access-status")!.textContent).toContain("On");
   Object.assign(summary, {
     channel: "local_operator",
-    status: { state: "on", tunnel: { state: "connected", relayOnline: false } },
+    status: { state: "on", tunnel: { state: "running", relayOnline: false } },
   });
   list.mockRejectedValueOnce(new Error("unavailable"));
   button(container, "Retry")!.click();
@@ -641,7 +643,6 @@ it("bolds only the button name after the sentence around it changes", () => {
   expect(container.querySelector("strong")).toBeNull();
 });
 
-/** Shows details in place of the list, as on a phone. */
 async function onPhone(
   view: ReturnType<typeof setup>,
   check: (list: () => HTMLElement, detail: () => HTMLElement) => Promise<void>,
@@ -826,3 +827,74 @@ it.each([false, true])(
     container.remove();
   },
 );
+
+it("keeps a new invite link for the owner who left the page while it was being made", async () => {
+  const { container, mutate, open } = setup(false, { view: "invite" });
+  const saving = Promise.withResolvers<unknown>();
+  mutate.mockImplementation(() => saving.promise);
+  await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+  const email = container.querySelector<HTMLInputElement>('input[type="email"]')!;
+  email.value = "new@example.test";
+  email.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+  button(container, "Create invite link")!.click();
+  await waitForSolid(() => expect(mutate).toHaveBeenCalledOnce());
+  await open("Recovery kit");
+  saving.resolve({ inviteId: "inv-new", url: "https://claw.example.test/invite" });
+  await waitForSolid(() => expect(button(container, "Turn off recovery kit") ?? true).toBeTruthy());
+  container.querySelector<HTMLElement>('.access-page__list a[href*="view=invite"]')!.click();
+  await waitForSolid(() =>
+    expect(container.textContent).toContain("https://claw.example.test/invite"),
+  );
+  button(container, "Done")!.click();
+  flush();
+  container.querySelector<HTMLElement>('.access-page__list a[href*="view=invite"]')!.click();
+  await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+  expect(container.textContent).not.toContain("https://claw.example.test/invite");
+});
+
+it("says which join requests a phone is showing", async () => {
+  await onPhone(setup(), async (list, detail) => {
+    const request = "?request=member%3Ainv-a";
+    await waitForSolid(() => expect(accessPageView.showsRequest(request)).toBe(true));
+    link(list(), "Recovery kit")!.click();
+    flush();
+    expect(accessPageView.showsRequest(request)).toBe(false);
+    goBack(detail());
+    expect(accessPageView.showsRequest(request)).toBe(true);
+    list().querySelector<HTMLElement>('button[aria-label="Review: invited@example.test"]')!.click();
+    flush();
+    expect(accessPageView.showsRequest(request)).toBe(true);
+    expect(accessPageView.showsRequest("?request=member%3Aother")).toBe(false);
+  });
+});
+
+it.each(["backoff", "starting", "unavailable"])(
+  "doesn't call the claw reachable while its tunnel is %s",
+  async (tunnel) => {
+    const { container, summary, emit } = setup();
+    Object.assign(summary, {
+      channel: "local_operator",
+      status: { state: "on", tunnel: { state: tunnel } },
+    });
+    emit();
+    await waitForSolid(() =>
+      expect(container.querySelector(".access-status")?.textContent).toContain(
+        "Can’t be reached right now",
+      ),
+    );
+  },
+);
+
+it("starts an invite from the role with the least access to invited conversations", () => {
+  const role = (name: string, maxInvitedAccess?: "read" | "suggest" | "send") => ({
+    name,
+    defined: true as const,
+    admin: false,
+    sessions: "invited" as const,
+    requiresSandbox: false,
+    maxInvitedAccess,
+  });
+  const roles = [role("a"), role("b", "send"), role("c", "suggest"), role("d", "read")];
+  expect(rolesByAccess(roles).map(({ name }) => name)).toEqual(["d", "c", "b", "a"]);
+});

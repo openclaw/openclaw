@@ -7,6 +7,7 @@ import type {
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
 import type { DeviceReview, PendingDevice } from "./device-request.ts";
+import type { CreatedInvite } from "./invites.ts";
 import { memberDeviceRemovalKeys } from "./people-format.ts";
 import type { PeopleMotion } from "./people-motion.ts";
 import type { SandboxSetup } from "./sandbox-role-notice.tsx";
@@ -26,6 +27,8 @@ export type AccessModel = {
   computers: () => NodeRecord[];
   toolsOf: (peerKey: string) => NodeRecord | undefined;
   invites: () => MembershipInvite[];
+  createdInvite: () => CreatedInvite | undefined;
+  setCreatedInvite: (invite: CreatedInvite | undefined) => void;
   waitingDevice: () => PendingDevice | undefined;
   waitingRow: (row: HTMLElement) => void;
   deviceReview: DeviceReview;
@@ -39,11 +42,9 @@ export type AccessModel = {
     action: (gateway: AccessRequest, inventory: Membership) => Promise<T>,
     options?: {
       approval?: boolean;
-      /** `mayFocus` says whether focus may move to the result once it's shown. */
       done?: (result: T, mayFocus: () => boolean) => void;
     },
   ) => Promise<T | undefined>;
-  /** Leaves for `leaveTo` only if the person is still where they made the change. */
   apply: (change: MembershipMutation, options: { notice: string; leaveTo?: AccessParams }) => void;
   getKit: () => void;
   addComputer: () => void;
