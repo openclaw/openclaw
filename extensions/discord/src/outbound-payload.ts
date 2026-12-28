@@ -391,7 +391,10 @@ const createDiscordOutbound = (
         });
       },
     });
-    return completeDelivery(result);
+    const delivery = completeDelivery(result);
+    return componentSpec?.text && componentSpec.text !== payload.text
+      ? { ...delivery, deliveredText: componentSpec.text }
+      : delivery;
   },
   ...createAttachedChannelResultAdapter({
     channel: "discord",

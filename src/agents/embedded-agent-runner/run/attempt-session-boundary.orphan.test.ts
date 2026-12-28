@@ -25,12 +25,14 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWrites,
 } from "../../../config/sessions/transcript-write-context.js";
+import { appendAssistantMessageToSessionTranscript } from "../../../config/sessions/transcript.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../../../gateway/worker-workspace-conflict-transcript.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { runOpenClawAgentWriteTransaction } from "../../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
+import { AGENT_RUN_RESTART_ABORT_ERROR_CODE } from "../../run-termination.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -278,9 +280,14 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
     },
   );
 
-  it("keeps an unanswered turn current across a skipped-file notice until a reply", async () => {
+  it("keeps an unanswered turn current across a private send and restart until a reply", async () => {
     await withPersistedOrphanBoundary(
-      { parent: false, metadata: false, idempotencyKey: "workspace:user", selectedOwner: true },
+      {
+        parent: false,
+        metadata: false,
+        idempotencyKey: "orphan-projection:user",
+        selectedOwner: true,
+      },
       async ({ manager, orphanId, target }) => {
         const entry = manager.getEntry(orphanId);
         assert(entry?.type === "message" && entry.message.role === "user");
@@ -295,9 +302,29 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
             sessionManager: manager,
             message,
             recorder,
-            runId: "workspace",
+            runId: "orphan-projection",
           });
         await reportNote("Skipped large.bin", "first");
+        expect(
+          await appendAssistantMessageToSessionTranscript({
+            ...target,
+            text: "Delivered",
+            runId: "orphan-projection",
+            deliveryMirror: { kind: "message-tool-source-reply", final: false, toolCallId: "call" },
+            idempotencyKey: "orphan-projection:message-tool:fingerprint:call",
+            beforeMessageWrite: ({ message: row }) => ({
+              ...row,
+              provenance: { kind: "internal_system", sourceTool: "message" },
+            }),
+          }),
+        ).toMatchObject({ ok: true });
+        await manager.appendMessageAsync(
+          makeAssistantMessageFixture({
+            stopReason: "aborted",
+            errorCode: AGENT_RUN_RESTART_ABORT_ERROR_CODE,
+            content: [],
+          }),
+        );
         const replay = await prepare();
         assert(typeof replay === "function");
         const admit = await replay();

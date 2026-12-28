@@ -7,6 +7,7 @@ import { resolveSessionWorkStartError } from "../../config/sessions/session-work
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
+import { isSentElsewhereMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -23,7 +24,7 @@ class PredictionObsoleteError extends Error {}
 
 function conversationText(messages: unknown[]): string | undefined {
   const turns = messages.flatMap((value) => {
-    const message = asOptionalRecord(value);
+    const message = isSentElsewhereMessage(value) ? undefined : asOptionalRecord(value);
     if (!message || (message.role !== "user" && message.role !== "assistant")) {
       return [];
     }

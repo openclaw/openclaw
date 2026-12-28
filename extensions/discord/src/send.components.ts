@@ -246,6 +246,10 @@ async function writeDiscordComponentMessage(
     });
   const deliveryResult = creating ? toDeliveryResult() : undefined;
   if (deliveryResult) {
+    const part = deliveryResult.receipt?.parts[0];
+    if (part && resolvedFileName) {
+      part.uploadedFilename = resolvedFileName;
+    }
     await opts.onDeliveryResult?.(deliveryResult);
   }
   await registerBuiltDiscordComponentMessage({

@@ -594,6 +594,20 @@ describe("createChatSendReplyDispatch", () => {
     },
   );
 
+  it("does not count a private send as delivery of the answer", async () => {
+    await withReplyTranscript(async ({ dispatch, append }) => {
+      dispatch.captureAgentTranscriptStart();
+      await append("private-send", {
+        ...assistant("Private note"),
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+        provenance: { kind: "internal_system", sourceTool: "message" },
+      });
+      expect(await dispatch.resolveReplyDelivery()).toBe("missing");
+      await append("answer", assistant("Done"));
+      expect(await dispatch.resolveReplyDelivery()).toBe("delivered");
+    });
+  });
+
   it("retains pending custody when committed answer projection is unavailable", async () => {
     await withReplyTranscript(async ({ dispatch, append, scope }) => {
       dispatch.captureAgentTranscriptStart();

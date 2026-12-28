@@ -5,6 +5,7 @@ import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveGlobalSet, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
+import { isSentElsewhereMessage } from "../shared/transcript-only-openclaw-assistant.js";
 
 type SessionTranscriptUpdateTarget = {
   agentId: string;
@@ -93,6 +94,7 @@ export function resolveTerminalAssistantTranscriptRunId(
     return undefined;
   }
   if (
+    isSentElsewhereMessage(message) ||
     message.stopReason === "toolUse" ||
     (Array.isArray(message.content) &&
       message.content.some(

@@ -34,6 +34,7 @@ import {
   extractAssistantTextForPhase,
 } from "../../shared/chat-message-content.js";
 import { combineNonStreamingReplyParts } from "../../shared/text/trim-code-text.js";
+import { isSentElsewhereMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { isToolHistoryBlockType } from "../chat-display-projection.canvas.js";
 import { projectChatDisplayMessage } from "../chat-display-projection.js";
@@ -263,7 +264,11 @@ export function createChatSendReplyDispatch(params: {
           decision = "missing";
           for (const row of facts.tail?.entries ?? []) {
             const message = asOptionalRecord(row.message);
-            if (message?.role !== "assistant" || readSessionTranscriptRunId(message) !== runId) {
+            if (
+              message?.role !== "assistant" ||
+              readSessionTranscriptRunId(message) !== runId ||
+              isSentElsewhereMessage(message)
+            ) {
               continue;
             }
             if (

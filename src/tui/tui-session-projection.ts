@@ -14,6 +14,7 @@ import {
   removePrivateCommandDisplay,
   retainPrivateCommandEntries,
 } from "../shared/private-command-display.js";
+import { isSentElsewhereMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { extractTextFromMessage, isTuiAssistantAttachmentBlock } from "./tui-formatters.js";
 import type {
   ChatEvent,
@@ -164,12 +165,13 @@ export function projectTuiSessionMessage(
   }
   const assistantMessageId =
     identity.role === "assistant" && !identity.isImported ? (identity.id ?? undefined) : undefined;
-  const authoritativeRunId = assistantMessageId
-    ? (identity.runId ??
-      event.clientRunId ??
-      state.activeChatRunId ??
-      (unboundDisplayedRunIds.length === 1 ? unboundDisplayedRunIds[0] : undefined))
-    : undefined;
+  const authoritativeRunId =
+    assistantMessageId && !isSentElsewhereMessage(event.message)
+      ? (identity.runId ??
+        event.clientRunId ??
+        state.activeChatRunId ??
+        (unboundDisplayedRunIds.length === 1 ? unboundDisplayedRunIds[0] : undefined))
+      : undefined;
   reduceTuiSessionProjection(state, {
     type: "messagePersisted",
     message: event.message,

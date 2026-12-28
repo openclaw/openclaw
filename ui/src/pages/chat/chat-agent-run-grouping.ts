@@ -3,6 +3,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatItem, MessageGroup, SystemEventGroup } from "../../lib/chat/chat-types.ts";
 import {
+  assistantGroupIsSentElsewhere,
   assistantMessageCanOwnTurnActions,
   groupEndsRunInFailure,
   hasTerminalRunOutcome,
@@ -88,6 +89,10 @@ function itemRunId(item: AgentRunFramePart): string | undefined {
   const groups = chatItemGroups(item);
   const runId = groups[0]?.runId;
   return runId && groups.every((group) => group.runId === runId) ? runId : undefined;
+}
+
+function partIsSentElsewhere(item: AgentRunFramePart): boolean {
+  return item.kind === "group" && assistantGroupIsSentElsewhere(item);
 }
 
 function itemIsActive(item: AgentRunFramePart): boolean {
@@ -221,7 +226,14 @@ export function coalesceAgentRunFrames(
       frameRunId !== opts.activeRunId &&
       opts.session?.abortedLastRun === true &&
       opts.session.lastRunId === runId;
-    const actionOwner = active || failed ? null : completedFrameActionOwner(parts);
+    // A note after the finished answer comes from a later hidden run; it keeps its own row and time.
+    const lastOwnPart = parts.findLastIndex((part) => !partIsSentElsewhere(part));
+    const ownParts = parts.slice(0, lastOwnPart + 1);
+    const actionOwner = active || failed ? null : completedFrameActionOwner(ownParts);
+    const laterNotes = actionOwner ? parts.slice(lastOwnPart + 1) : [];
+    if (actionOwner) {
+      parts = ownParts;
+    }
     if (!openedBoundaryId && !active && !actionOwner && !interrupted) {
       result.push(...parts);
       parts = [];
@@ -259,6 +271,7 @@ export function coalesceAgentRunFrames(
       parts,
       ...(detachedGroups.length > 0 ? { detachedGroups } : {}),
     });
+    result.push(...laterNotes);
     parts = [];
     runId = undefined;
   };
@@ -305,6 +318,11 @@ export function coalesceAgentRunFrames(
         continue;
       }
       boundaryId = nextBoundaryId;
+    }
+    // A note sent to another chat carries no run ID; it must not cut the turn around it in two.
+    if (runId && partIsSentElsewhere(item)) {
+      addPart(item);
+      continue;
     }
     const candidateBoundaryId = item.kind === "stream-run" ? item.boundaryId : undefined;
     const candidateRunId = itemRunId(item);

@@ -86,6 +86,18 @@ export function isOpenClawDeliveryMirrorAssistantMessage(message: unknown): bool
   );
 }
 
+export function isSentElsewhereMessage(message: unknown): boolean {
+  const entry = asOptionalRecord(message);
+  const mirror = asOptionalRecord(entry?.openclawDeliveryMirror);
+  const provenance = asOptionalRecord(entry?.provenance);
+  return (
+    mirror?.kind === "message-tool-source-reply" &&
+    mirror.final === false &&
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "message"
+  );
+}
+
 export function isOpenClawAutomationResultMessage(message: unknown): boolean {
   const entry = asOptionalRecord(message);
   return (

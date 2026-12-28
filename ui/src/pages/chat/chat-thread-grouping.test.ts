@@ -707,12 +707,21 @@ it("times completed work only against the run that owns it", () => {
       __openclaw: { runId: "announce:v1:child-a" },
     }),
   ];
-  const durationFor = (lastRunId: string) =>
-    collapseCompletedTurnWork(cachedGroups(messages), {
+  const note = message("assistant", "Private note", 2_500, {
+    provider: "openclaw",
+    model: "delivery-mirror",
+    provenance: { kind: "internal_system", sourceTool: "message" },
+    openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+  });
+  const withNote = messages.toSpliced(2, 0, note);
+  const durationFor = (lastRunId: string, rows = messages) =>
+    collapseCompletedTurnWork(cachedGroups(rows), {
       sessionKey,
       runWorking: false,
       session: { key: sessionKey, lastRunId, status: "done", runtimeMs: 7_000 },
     }).find((item) => item.kind === "work-group")?.durationMs;
   expect(durationFor("run-user")).toBe(7_000);
   expect(durationFor("announce:v1:child-a")).toBe(7_000);
+  expect(durationFor("run-user", withNote)).toBe(7_000);
+  expect(durationFor("run-user", withNote.slice(0, -1))).toBe(7_000);
 });

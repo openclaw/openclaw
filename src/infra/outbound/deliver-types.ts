@@ -29,6 +29,7 @@ export type OutboundDeliveryResult = {
   toJid?: string;
   pollId?: string;
   receipt?: MessageReceipt;
+  deliveredText?: string;
   meta?: Record<string, unknown>;
 };
 

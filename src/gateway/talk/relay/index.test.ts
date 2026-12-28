@@ -1710,6 +1710,16 @@ describe("talk realtime gateway relay", () => {
       };
     }
 
+    it("does not speak a private send during a steered consult", async () => {
+      const fixture = await createSteered("forced");
+      fixture.followUp();
+      commitPrivateSend();
+      expect(fixture.sendUserMessage).not.toHaveBeenCalled();
+      fixture.reply("Still checking.");
+      await fixture.finishSpeaking();
+      expect(fixture.spoken).toEqual(["Still checking."]);
+    });
+
     it("keeps a queued message-tool answer while newer progress lines replace each other", async () => {
       const fixture = await createSteered("forced");
       fixture.followUp();
@@ -3385,6 +3395,22 @@ describe("talk realtime gateway relay", () => {
     request?.onResponseDone?.({ status: "completed", responseId: "ask-1" });
   }
 
+  function commitPrivateSend() {
+    emitSessionTranscriptUpdate({
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "run-1",
+      message: {
+        role: "assistant",
+        stopReason: "stop",
+        content: [{ type: "text", text: "Private note" }],
+        __openclaw: { runId: "run-1" },
+        openclawDeliveryMirror: { kind: "message-tool-source-reply", final: false },
+        provenance: { kind: "internal_system", sourceTool: "message" },
+      },
+    });
+  }
+
   function commitAnswer(runId: string, text: string, sessionKey = "agent:main:main") {
     emitSessionTranscriptUpdate({
       agentId: "main",
@@ -3992,6 +4018,19 @@ describe("talk realtime gateway relay", () => {
     }
     await nextEventLoopTurn();
     expect(sendUserMessage.mock.calls.map(([text]) => text.split("\n").at(-1))).toEqual(spoken);
+  });
+
+  it("speaks the late answer, not a private send from the same consult", async () => {
+    const sendUserMessage = vi.fn();
+    const { captured, ...fixture } = await createRunRelay({ sendUserMessage });
+    askForTests(captured.request);
+    await fixture.submit({ error: "OpenClaw tool call timed out" });
+    commitPrivateSend();
+    expect(sendUserMessage).not.toHaveBeenCalled();
+    commitAnswer("run-1", "42 tests passed");
+    expect(sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/\n42 tests passed$/),
+    );
   });
 
   it("stays silent about a result the client asked not to speak", async () => {

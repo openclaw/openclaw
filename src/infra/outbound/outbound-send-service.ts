@@ -11,6 +11,7 @@ import { normalizeConversationReadInvocationOrigin } from "../../channels/plugin
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import { sentPayloadScope } from "../../config/sessions/transcript-write-context.js";
 import { stampAgentControls } from "../../interactive/agent-control.js";
 import {
   normalizeLegacyInteractiveReply,
@@ -23,7 +24,7 @@ import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capabili
 import { extractToolPayload } from "../../plugin-sdk/tool-payload.js";
 import {
   commitConfirmedVisibleMessage,
-  pluginActionSendRecorded,
+  type PluginActionHistory,
   runPluginActionHistoryScope,
 } from "../../sessions/confirmed-visible-message.js";
 import { formatErrorMessage } from "../errors.js";
@@ -216,17 +217,19 @@ export async function executeSendAction(params: SendActionParams): Promise<{
             ...params.ctx,
             params: { ...params.ctx.params, message: pluginMessage },
           };
+    const history: PluginActionHistory = { producer: producerSession, recorded: false, sent: [] };
     let pluginHandled: PluginHandledResult | null;
     try {
-      pluginHandled = await runPluginActionHistoryScope(producerSession, () =>
+      pluginHandled = await runPluginActionHistoryScope(history, () =>
         tryHandleWithPluginAction({
           ctx: pluginCtx,
           action: "send",
           reply: params.reply,
           onHandled: async (deliveryFact) => {
+            sentPayloadScope.getStore()?.push(...history.sent);
             try {
               await params.ctx.onSendAccepted?.();
-              if (!deliveryFact || deliveryFact.partialDelivery || pluginActionSendRecorded()) {
+              if (!deliveryFact || deliveryFact.partialDelivery || history.recorded) {
                 return;
               }
               if (deliveryFact.createdThreadIds.length > 1) {

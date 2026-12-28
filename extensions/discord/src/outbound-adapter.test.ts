@@ -679,6 +679,24 @@ it("renders channelData Discord components on payload sends", async () => {
   expect(sendMessage).not.toHaveBeenCalled();
 });
 
+it("posts a message containing only Discord component text", async () => {
+  const { discordMessageActions } = await import("./channel-actions.js");
+  const prepared = await discordMessageActions.prepareSendPayload?.({
+    ctx: {
+      channel: "discord",
+      action: "send",
+      cfg: {},
+      params: { components: { text: "Hello" } },
+    },
+    to: "channel:123456",
+    payload: {},
+  });
+  expect(prepared).toBeTruthy();
+  await sendPayload(prepared ?? {});
+
+  expect(mockObjectArg(sendComponent, 0, 1).text).toBe("Hello");
+});
+
 it("neutralizes approval mentions only for approval payloads", async () => {
   await sendPayload(approvalPayload("Approval @everyone <@123> <#456>"));
 

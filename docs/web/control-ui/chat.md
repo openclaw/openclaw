@@ -193,36 +193,42 @@ GPT-Live uses a ChatGPT sign-in before an OpenAI Platform API key. The browser n
 
 ### History and loading
 
-Scroll up or select **Show earlier** to load older messages. You can type and send while
-history loads. Most slash commands wait for it; `/stop` and `/approve` do not.
+Scroll up or select **Show earlier** to load older messages while typing and sending. Most
+slash commands wait; `/stop` and `/approve` do not.
 
-Very large messages may be replaced with `[chat.history omitted: message too large]`. Long
-tool output shows its first 2,000 characters; choose **Show full output** for the rest.
+Very large messages show `[chat.history omitted: message too large]`. Long tool output
+truncates at 2,000 characters; choose **Show full output** to expand.
 
 ### Tool activity
 
-Tool calls are grouped into rows such as **Read files, ran commands**. Expand a row to see
-inputs, outputs, and errors.
+Tool calls group into rows like **Read files, ran commands**; expand for inputs, outputs,
+and errors.
 
-A tool shows **Running**, then its outcome. **Outcome unknown** means OpenClaw could not
-confirm the result, so check before you repeat the action.
+Tools show **Running**, then an outcome. **Outcome unknown** means the result was
+unconfirmed; check before repeating.
 
-After a reply from an OpenAI model, the work folds into one **Worked for…** line above the
-answer. Other models keep it in place.
+OpenAI replies fold work into a **Worked for…** line above the answer; other models keep
+it inline.
 
 #### Inline command trail
 
-Choose **View → Inline command trail (this browser)** in the session menu to show compact command, read, and search rows in conversation order while work runs. Expand a row for details. If the trail does not load, turn it off and on.
+Enable **View → Inline command trail (this browser)** in the session menu for compact live
+command, read, and search rows; expand for details, or toggle it if it stalls.
+
+### Sent-message receipts
+
+Confirmed messaging-tool sends to another chat appear for signed-in readers as shaded
+receipts showing recipient, channel, sent text, and confirmed attachment filenames,
+separate from the reply and across reloads. Public links omit them. See
+[Public session transcripts](/web/urls#public-session-transcripts).
 
 ### Subagents and handoffs
 
-While sub-agents run, the working indicator shows how many, such as **3 subagents
-running**. Select it to open the **Subagents** panel. Select a sub-agent's row under the
-reply to open its transcript.
+While sub-agents run, the indicator (for example, **3 subagents running**) opens the
+**Subagents** panel; a sub-agent's row opens its transcript.
 
 **Waiting for subagents**, **Waiting for a background command**, or **Waiting for a
-message** means the agent paused and continues by itself when the result arrives. A
-**Resumed** line marks that point.
+message** means the agent paused until the result arrives, marked by **Resumed**.
 
 <a id="abort-partial-retention" />
 

@@ -467,6 +467,10 @@ export async function deliverOutboundPayloadsCore(
         );
         await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
+        if (delivery.deliveredText !== undefined) {
+          deliveredSummary = { ...deliveredSummary, text: delivery.deliveredText };
+          deliveredPayload = { ...deliveredPayload, text: delivery.deliveredText };
+        }
         if (results.length <= beforeCount) {
           finishDeliveryDiagnostics(0);
           recordSuppressedPayload(

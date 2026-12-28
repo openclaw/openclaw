@@ -10,6 +10,7 @@ import {
   extractAssistantPhaseText,
   isAssistantTextContentBlockType,
 } from "../../../../src/shared/chat-message-content.js";
+import { isSentElsewhereMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { stripAssistantMessageText } from "./assistant-message-text.ts";
 
 export const isInlineImageSource = (source: string | undefined): source is string =>
@@ -52,6 +53,9 @@ export function extractText(message: unknown): string | null {
     role === "assistant" ? extractAssistantPhaseText(projected) : extractRawText(projected);
   if (!raw) {
     return null;
+  }
+  if (role === "assistant" && isSentElsewhereMessage(projected)) {
+    return raw;
   }
   const shouldStripInboundMetadata = normalizeLowercaseStringOrEmpty(role) === "user";
   const withoutInternalContext = stripInternalRuntimeContext(raw);

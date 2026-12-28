@@ -105,6 +105,7 @@ A saved, non-Incognito session's creator or a Gateway admin can open **Session s
 | Other attachments                                                       | Filename only, no download                                                              |
 | Inline widgets visible in the conversation                              | Yes, in sandboxed frames with scripts, restricted network access, and no Gateway access |
 | Other `[embed ...]` content                                             | A plain link. Embeds of other Gateway pages are omitted                                 |
+| Sent-message receipts (messages sent to other chats)                    | No (text, recipients, and filenames stay visible only to signed-in readers)             |
 | Pinned dashboard widgets, reasoning, hidden messages, internal metadata | No                                                                                      |
 
 Public readers cannot send messages, invoke tools, or open private dashboards.

@@ -3,12 +3,15 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { escapeRegExp } from "../../../../src/shared/regexp.ts";
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import { markdownVisibleTexts } from "../../components/markdown-visible-text.ts";
+import {
+  stripAssistantMessageText,
+  useAssistantTranscriptFormatting,
+} from "../../lib/chat/assistant-message-text.ts";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping, normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import { stripThinkingTags } from "../../lib/strip-thinking-tags.ts";
 import { phraseQueryPattern } from "../../lib/text-match.ts";
 import {
   messageRecoveryKey,
@@ -116,14 +119,16 @@ export function compileTranscriptSearch(
       : undefined;
     if (expansion?.status === "loaded") {
       const markdown =
-        role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
+        role === "assistant"
+          ? stripAssistantMessageText(message, expansion.markdown, "display")
+          : expansion.markdown;
       return (
         sourceMatches(markdown) ||
         visibleMatches(
           markdownVisibleTexts(expansion, markdown, {
             mode: "document",
             prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-            assistant: role === "assistant",
+            assistant: useAssistantTranscriptFormatting(role, message),
             userSkillCommands: role === "user" ? skillCommands : undefined,
           }),
         )
@@ -144,7 +149,7 @@ export function compileTranscriptSearch(
     return visibleMatches(
       markdownVisibleTexts(message, prepared.displayMarkdown, {
         prepared,
-        assistant: prepared.normalizedMessage.role === "assistant",
+        assistant: useAssistantTranscriptFormatting(prepared.normalizedMessage.role, message),
         userSkillCommands: prepared.normalizedMessage.role === "user" ? skillCommands : undefined,
       }),
     );

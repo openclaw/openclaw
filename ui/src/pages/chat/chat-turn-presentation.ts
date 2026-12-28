@@ -16,6 +16,7 @@ import { hasVisiblePreparedActivity } from "../../lib/chat/tool-call-grouping.ts
 import { extractToolCardsCached, isToolCardError } from "../../lib/chat/tool-cards.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
+  assistantGroupIsSentElsewhere,
   assistantMessageCanOwnTurnActions,
   assistantMessageIsInterrupted,
   assistantMessageKind,
@@ -46,13 +47,14 @@ export function isActivityMessageGroup(group: MessageGroup, bubbleMode = false):
   ) {
     return false;
   }
-  const cards = group.messages.flatMap((item) => extractToolCardsCached(item.message));
   return (
     Boolean(group.compaction) ||
     bubbleMode ||
     group.messages.length > 1 ||
-    cards.length > 0 ||
-    group.messages.some(({ message }) => hasVisiblePreparedActivity(message))
+    group.messages.some(
+      ({ message }) =>
+        extractToolCardsCached(message).length > 0 || hasVisiblePreparedActivity(message),
+    )
   );
 }
 
@@ -76,13 +78,14 @@ export function coalesceStreamRuns(
     const [first] = run;
     if (first) {
       const { runId, boundaryId } = first;
+      const stream = run.find((part) => part.kind === "stream");
       result.push({
         kind: "stream-run",
         key: `stream-run:${first.key}`,
         parts: run,
-        replyToSender: run.find((part) => part.kind === "stream")?.replyToSender,
-        replyToMessage: run.find((part) => part.kind === "stream")?.replyToMessage,
-        replyPreviousMessageId: run.find((part) => part.kind === "stream")?.replyPreviousMessageId,
+        replyToSender: stream?.replyToSender,
+        replyToMessage: stream?.replyToMessage,
+        replyPreviousMessageId: stream?.replyPreviousMessageId,
         ...(runId ? { runId } : {}),
         ...(boundaryId ? { boundaryId } : {}),
       });
@@ -271,13 +274,8 @@ export function resolveTurnRunDurations(
     if (item.kind === "group" && hasForwardedSource(item)) {
       continue;
     }
-    const messages =
-      item.kind === "group"
-        ? item.messages.map(({ message }) => message)
-        : item.kind === "message"
-          ? [item.message]
-          : [];
-    for (const message of messages) {
+    const messages = item.kind === "group" ? item.messages : item.kind === "message" ? [item] : [];
+    for (const { message } of messages) {
       const promptRunId = userTurnRunId(message);
       const timestamp = asRecord(message)?.timestamp;
       if (promptRunId) {
@@ -484,7 +482,11 @@ export function collapseCompletedTurnWork(
       result.push(...turn);
       continue;
     }
-    const firstAnswer = answers.find((answer): answer is MessageGroup => answer.kind === "group");
+    // A note sent to another chat is not a reply here, so it cannot own the work.
+    const replies = answers.filter(
+      (answer) => answer.kind !== "group" || !assistantGroupIsSentElsewhere(answer),
+    );
+    const firstAnswer = replies.find((answer): answer is MessageGroup => answer.kind === "group");
     const ownerReply =
       earlierRunReplies.size === 0
         ? terminalReply
@@ -499,8 +501,8 @@ export function collapseCompletedTurnWork(
       !hasForwardedSource(owner) &&
       !groups.some(hasForwardedSource) &&
       (owner === firstOutput ||
-        answers
-          .slice(0, answers.indexOf(owner))
+        replies
+          .slice(0, replies.indexOf(owner))
           .every(
             (answer) =>
               answer.kind === "group" &&

@@ -4,6 +4,7 @@ import {
   extractAssistantTextForPhase,
   resolveAssistantMessagePhase,
 } from "../../../../src/shared/chat-message-content.js";
+import { isSentElsewhereMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
@@ -71,6 +72,7 @@ export function assistantMessageCanOwnTurnActions(message: unknown, explicitOnly
   if (
     !(extractTextCached(message)?.trim() || extractMessageMediaText(message)) ||
     assistantMessageIsInterrupted(message) ||
+    isSentElsewhereMessage(message) ||
     isProviderVoiceTranscript(message) ||
     phase === "commentary" ||
     stopReason === "toolUse" ||
@@ -136,11 +138,16 @@ export function groupEndsRunInFailure(group: MessageGroup): boolean {
   );
 }
 
+export function assistantGroupIsSentElsewhere(group: MessageGroup): boolean {
+  return group.messages.some(({ message }) => isSentElsewhereMessage(message));
+}
+
 export function assistantGroupCanOwnActiveRunStatus(group: MessageGroup): boolean {
   return (
     group.role.toLowerCase() === "assistant" &&
     !assistantGroupIsIndependentBoundary(group) &&
     !group.messages.some(({ message }) => isProviderVoiceTranscript(message)) &&
+    !assistantGroupIsSentElsewhere(group) &&
     (group.visibleContent === "text" || group.visibleContent === "non-text")
   );
 }
