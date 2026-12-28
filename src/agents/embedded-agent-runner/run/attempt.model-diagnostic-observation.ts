@@ -446,7 +446,7 @@ export function createModelObserver(params: {
       );
       if (
         !output ||
-        timing?.pendingOutput ||
+        (timing?.pendingOutput && !timing.liveAppend) ||
         (isRecord(chunk) &&
           chunk.type === "thinking_delta" &&
           (isRedactedThinkingEvent(chunk) ||
@@ -457,11 +457,16 @@ export function createModelObserver(params: {
       ) {
         return;
       }
-      if (state.bufferedResponse || (isRecord(chunk) && chunk.buffered === true)) {
+      if (
+        state.bufferedResponse ||
+        (!timing?.liveAppend && isRecord(chunk) && chunk.buffered === true)
+      ) {
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {
-        state.timeToFirstTokenMs = elapsed;
-        state.snapshotsAtFirstLive = timing?.snapshotsSeen;
+        state.timeToFirstTokenMs = timing?.liveAppend
+          ? Math.max(0, timing.liveAppend.first - startedAt)
+          : elapsed;
+        state.snapshotsAtFirstLive = timing?.liveAppend?.snapshotsSeen ?? timing?.snapshotsSeen;
         if (
           timing?.provisional &&
           timing.snapshotsSeen === undefined &&

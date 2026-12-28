@@ -1085,9 +1085,11 @@ it.each(
 });
 
 const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
-  (["removed", "retained", "replaced"] as const).flatMap((prefix) =>
-    (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
-  ),
+  (["removed", "retained", "replaced", "erase both", "rewrite both", "regex both"] as const)
+    .filter((prefix) => schedule === "queued" || !prefix.endsWith("both"))
+    .flatMap((prefix) =>
+      (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
+    ),
 );
 
 it.each(replaySchedules)(
@@ -1111,6 +1113,14 @@ it.each(replaySchedules)(
     const output = [
       { from: "DRAFTy", to: "" },
       ...(prefix === "removed" ? [{ from: "DRAFTx", to: "" }] : []),
+      ...(prefix.endsWith("both")
+        ? [
+            {
+              from: prefix === "regex both" ? /^DRAFTxReady$/ : "DRAFTxReady",
+              to: prefix === "rewrite both" ? "Changed" : "",
+            },
+          ]
+        : []),
     ];
     const call = wrapStreamFnWithDiagnosticModelCallEvents(
       wrapStreamFnTextTransforms({ streamFn: produce, output }),
@@ -1186,12 +1196,23 @@ it.each(replaySchedules)(
     source.push({ type: "done", reason: "stop", message }, terminalAt);
     source.end(message);
     while (await readThroughDelta()) {}
-    expect(seen.join("")).toBe(prefix === "removed" ? "Ready" : "DRAFTxReady");
+    const combined =
+      prefix === "rewrite both" ? "Changed" : prefix.endsWith("both") ? "" : undefined;
+    expect.soft(seen.join("")).toBe(combined ?? (prefix === "removed" ? "Ready" : "DRAFTxReady"));
     expect((await stream.result()).content).toMatchObject([
       { type: "text", text: "" },
-      { type: "text", text: prefix === "retained" ? "DRAFTxReady" : "Ready" },
+      { type: "text", text: combined ?? (prefix === "retained" ? "DRAFTxReady" : "Ready") },
     ]);
-    expect(await exportedTiming()).toEqual(
+    const timing = await exportedTiming();
+    if (combined !== undefined) {
+      expect(timing).toEqual({
+        bound: combined ? 60 : undefined,
+        first: undefined,
+        generation: undefined,
+      });
+      return;
+    }
+    expect(timing).toEqual(
       prefix === "retained"
         ? { bound: 50, first: undefined, generation: undefined }
         : { bound: undefined, first: 60, generation: 40 },

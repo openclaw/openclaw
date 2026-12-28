@@ -159,14 +159,17 @@ export function applyPluginTextReplacements(
   text: string,
   replacements?: PluginTextReplacement[],
   dataRanges?: RuntimeContextDataRange[],
-  queuedPrefix?: { length: number },
+  queuedPrefix?: { length: number; liveRange?: number[] },
 ): string {
   if (!replacements || replacements.length === 0 || !text) {
     return text;
   }
   let next = text;
   for (const { from, to } of replacements) {
-    if (queuedPrefix?.length) {
+    if (queuedPrefix?.liveRange) {
+      mapSnapshotRanges(next, queuedPrefix.liveRange, from, to);
+      queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
+    } else if (queuedPrefix?.length) {
       queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
     }
     if (!dataRanges?.length || to.includes("$")) {
@@ -253,11 +256,18 @@ function transformAssistantEventText(
   const next = { ...event };
   copyAssistantEventTimes(event, next);
   if (next.type === "text_delta" && typeof next.delta === "string") {
-    const length = getAssistantEventTimes(next)?.firstTextLength;
-    const prefix = length ? { length } : undefined;
+    const timing = getAssistantEventTimes(next);
+    const length = timing?.firstTextLength;
+    const end = timing?.liveAppend?.end;
+    const prefix = length
+      ? {
+          length,
+          liveRange: end === undefined ? undefined : [length, length, end, end, next.delta.length],
+        }
+      : undefined;
     next.delta = applyPluginTextReplacements(next.delta, replacements, undefined, prefix);
     if (prefix) {
-      updateAssistantTextPrefix(next, prefix.length);
+      updateAssistantTextPrefix(next, prefix.length, prefix.liveRange);
     }
   }
   if (next.type === "text_end" && typeof next.content === "string") {

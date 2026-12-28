@@ -29,6 +29,7 @@ type AssistantEventTiming = {
   first: number;
   last: number;
   firstTextLength?: number;
+  liveAppend?: { first: number; end: number; snapshotsSeen?: number };
   snapshotAt?: number;
   snapshotsSeen?: number;
   trailingSnapshotAt?: number;
@@ -83,9 +84,41 @@ export function recordAssistantEventSnapshot(
   });
 }
 
-export function updateAssistantTextPrefix(event: Record<string, unknown>, length: number) {
+export function updateAssistantTextPrefix(
+  event: Record<string, unknown>,
+  length: number,
+  liveRange?: number[],
+) {
   const times = assistantEventTimes.get(event);
-  if (times?.firstTextLength === undefined || times.firstTextLength === length) {
+  if (times?.firstTextLength === undefined) {
+    return;
+  }
+  if (times.liveAppend && liveRange) {
+    const [start, latestStart, end] = liveRange;
+    if (start !== undefined && start === latestStart && end !== undefined && end > start) {
+      if (start === 0) {
+        delete event.buffered;
+        assistantEventTimes.set(event, {
+          first: times.liveAppend.first,
+          last: times.last,
+          firstTextLength: end,
+          snapshotsSeen: times.liveAppend.snapshotsSeen,
+        });
+      } else {
+        assistantEventTimes.set(event, {
+          ...times,
+          firstTextLength: start,
+          liveAppend: { ...times.liveAppend, end },
+        });
+      }
+    } else if (length === 0) {
+      assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
+    } else {
+      assistantEventTimes.set(event, { ...times, firstTextLength: length, liveAppend: undefined });
+    }
+    return;
+  }
+  if (times.firstTextLength === length) {
     return;
   }
   if (length === 0) {
@@ -284,19 +317,24 @@ export class AssistantMessageEventStream
         const first = previous.delta ? previous : event;
         const start = assistantEventTimes.get(first);
         const end = assistantEventTimes.get(event);
-        if (start?.pendingOutput !== end?.pendingOutput) {
-          super.push(event);
-          return;
-        }
         const combined = { ...first, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);
         }
         if (start && end) {
+          const liveAppend =
+            start.liveAppend ??
+            (start.pendingOutput === "text" && !end.pendingOutput && !event.buffered && event.delta
+              ? { first: end.first, end: combined.delta.length, snapshotsSeen: end.snapshotsSeen }
+              : undefined);
           assistantEventTimes.set(combined, {
             first: start.first,
             last: end.last,
-            firstTextLength: start.firstTextLength ?? first.delta.length,
+            firstTextLength:
+              liveAppend && !start.liveAppend
+                ? previous.delta.length
+                : (start.firstTextLength ?? first.delta.length),
+            liveAppend,
             pendingOutput: start.pendingOutput,
             snapshotsSeen: start.snapshotsSeen,
             snapshotAt: start.snapshotAt,
