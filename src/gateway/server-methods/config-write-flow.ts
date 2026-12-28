@@ -242,17 +242,22 @@ export async function commitGatewayConfigWrite(params: {
   writeOptions: ConfigWriteOptions;
   nextConfig: OpenClawConfig;
   context?: GatewayRequestContext;
-  disconnectSharedAuthClients?: boolean;
+  disconnectSharedAuthClients?: boolean | (() => boolean);
   awaitRuntimeApplication?: boolean;
+  reapplySaved?: ConfigWriteSnapshot;
   respond?: RespondFn;
 }) {
   const previousRuntimeConfig =
     params.context?.getCommittedRuntimeConfig?.() ?? params.snapshot.config;
   const application = params.awaitRuntimeApplication
-    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run)
+    ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run, {
+        requireImmediateApplication:
+          params.writeOptions.runtimeRefresh?.requireImmediateApplication,
+      })
     : undefined;
   holdGatewayPolicyResponse(params.respond);
   const result = await replaceConfigFile({
+    ...(params.reapplySaved ? { reapplySaved: params.reapplySaved } : {}),
     sourceConfig: params.nextConfig,
     baseHash: resolveConfigSnapshotHash(params.snapshot) ?? undefined,
     writeOptions: attachRuntimeConfigWriteApplication<ConfigWriteOptions>(
@@ -289,7 +294,11 @@ export async function commitGatewayConfigWrite(params: {
             result.nextConfig,
             previousRuntimeConfig,
           );
-          if (params.disconnectSharedAuthClients) {
+          if (
+            typeof params.disconnectSharedAuthClients === "function"
+              ? params.disconnectSharedAuthClients()
+              : params.disconnectSharedAuthClients
+          ) {
             params.context?.disconnectClientsUsingSharedGatewayAuth?.();
           }
         });

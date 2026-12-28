@@ -1,17 +1,13 @@
 import type { ScopedPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.types.js";
 import type { PluginCacheScope } from "./plugin-cache.types.js";
 import type { PluginInvocationInstance, PluginRetentionOwner } from "./plugin-instance.types.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 
 export type PluginInstanceInvocation = {
   instance: PluginInvocationInstance;
   token: object;
   readonly parent?: PluginInstanceInvocation;
 };
-
-export type PluginSourceCaptureStorage = Readonly<{
-  stateDir: string;
-  placement: "state" | "temporary";
-}>;
 
 export type PluginExecutionScopes = {
   readonly retentionOwner?: PluginRetentionOwner;
