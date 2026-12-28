@@ -134,6 +134,7 @@ export async function prepareBundledSandboxSkillSources(
     generations: SyncedSkillGeneration[];
     bundledRoot?: string;
     custodianAllowed: boolean;
+    claimedNames: readonly string[];
   },
 ) {
   const declared = entries.filter(
@@ -168,7 +169,7 @@ export async function prepareBundledSandboxSkillSources(
   const currentBundledRoot =
     retained?.bundledRoot && (await fs.realpath(retained.bundledRoot).catch(() => undefined));
   if (retained && manifest && currentBundledRoot === path.join(packageRoot, "skills")) {
-    const claimed = new Set(entries.map((entry) => entry.skill.name));
+    const claimed = new Set(retained.claimedNames);
     // Prefer the producer-matched revision. A different retained revision can
     // explain a requested slot's unavailability, never authorize its old bytes.
     const candidates = retained.generations

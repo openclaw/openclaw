@@ -636,6 +636,7 @@ it("does not restore a missing packaged slot when the selected bundled root chan
       generations: manifest.runtime.generations,
       bundledRoot: f.workspace,
       custodianAllowed: false,
+      claimedNames: [],
     }),
   ).toEqual(new Map());
 });
@@ -668,4 +669,47 @@ it("reports a current missing slot without admitting a different retained revisi
   f.pending.mockClear();
   expect(await f.sync([])).toEqual([]);
   expect(f.pending).not.toHaveBeenCalled();
+});
+
+it("commits global revocation before a still-selected sibling lookup can fail", async () => {
+  const f = await createFixture();
+  const sibling = path.join(f.packageRoot, "skills", "sibling");
+  await fs.mkdir(sibling);
+  await fs.writeFile(
+    path.join(sibling, "SKILL.md"),
+    '---\nname: sibling\ndescription: Selected sibling\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n',
+  );
+  await fs.writeFile(path.join(sibling, "helper.mjs"), 'console.log("sibling");');
+  await f.publish();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  const original = await f.sync();
+  const revoked = original.find((row) => row.skillName === "demo")!;
+  const retained = original.find((row) => row.skillName === "sibling")!;
+  f.config.skills!.allowBundled = ["sibling"];
+  const failure = new Error("Selected sibling package lookup failed");
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockRejectedValueOnce(failure);
+  await expect(f.sync()).rejects.toBe(failure);
+  await expect(fs.access(revoked.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await fs.access(retained.readPath);
+  const manifest = JSON.parse(
+    await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+  );
+  expect(manifest.runtime.generations.map((row: { skillName: string }) => row.skillName)).toEqual([
+    "sibling",
+  ]);
+  expect(Object.keys(manifest.destinations)).toEqual(['["sibling","sibling"]']);
+});
+
+it("does not read an unselected package merely because it declares a runtime", async () => {
+  const f = await createFixture();
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockClear();
+  expect(await f.sync([])).toEqual([]);
+  expect(packageRoots.resolveOpenClawPackageRoot).not.toHaveBeenCalled();
+  expect(f.bound).not.toHaveBeenCalled();
 });

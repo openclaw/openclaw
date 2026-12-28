@@ -227,7 +227,7 @@ export async function syncWorkspaceSkills(params: {
       throw new Error("Skills filesystem preparation returned no target");
     }
     const target = prepared.target;
-    const manifest = parseSyncedSkillsManifest(prepared.manifest);
+    let manifest = parseSyncedSkillsManifest(prepared.manifest);
     assertCurrent?.();
     phases.mark("attempt.setup.sandbox.layout.skills_sync.reuse");
     const expectedManifestKey =
@@ -243,7 +243,7 @@ export async function syncWorkspaceSkills(params: {
               .toSorted(),
           )
         : undefined;
-    const cachedUsage = syncedSkillsUsageCache.get(targetSkillsDir);
+    let cachedUsage = syncedSkillsUsageCache.get(targetSkillsDir);
     const manifestKey = manifest
       ? resolveSyncedSkillsManifestKey(manifest, Object.keys(manifest.destinations).toSorted())
       : undefined;
@@ -296,42 +296,51 @@ export async function syncWorkspaceSkills(params: {
           );
         })
       : [];
-    if (manifest?.runtime) {
-      params.sandboxRuntime?.onSelection();
+    if (params.sandboxRuntime && manifest?.runtime) {
+      params.sandboxRuntime.onSelection();
+      const retainedDestinations = new Set(generations.map((generation) => generation.destination));
+      const revokedDestinations = new Set(
+        manifest.runtime.generations
+          .filter((generation) => !retainedDestinations.has(generation.destination))
+          .map((generation) => generation.destination),
+      );
+      if (revokedDestinations.size) {
+        // Global revocation precedes fallible sibling discovery. A surviving
+        // authorized generation sharing the same destination still owns its bytes.
+        for (const relativePath of revokedDestinations) {
+          await filesystem({ operation: "remove", target, relativePath });
+        }
+        manifest = {
+          ...manifest,
+          runtime: { generations },
+          destinations: Object.fromEntries(
+            Object.entries(manifest.destinations).filter(
+              ([, destination]) =>
+                typeof destination !== "string" || !revokedDestinations.has(destination),
+            ),
+          ),
+        };
+        await filesystem({ operation: "manifest", target, manifest, durable: true });
+        syncedSkillsUsageCache.delete(targetSkillsDir);
+        cachedUsage = undefined;
+        bumpSkillsSnapshotVersion({ workspaceDir: targetDir, reason: "manual" });
+      }
     }
     const discovery = params.sandboxRuntime
       ? await prepareWorkspaceSkillEntries(sourceWorkspace, discoveryOptions, assertCurrent)
       : undefined;
-    const preparedSources = discovery
-      ? await prepareBundledSandboxSkillSources(discovery.entries, {
-          directory: targetSkillsDir,
-          bundledRoot: params.bundledSkillsDir ?? resolveBundledSkillsDir(),
-          custodianAllowed: Boolean(resolveCustodianSkillAgentId(params.config, params.agentId)),
-          generations: generations.filter(
-            (generation) => generation.contextKey === params.sandboxRuntime!.contextKey,
-          ),
-        })
-      : new Map<SkillEntry, BundledSandboxSkillSource>();
     const entries = discovery
       ? (
           await filterPreparedWorkspaceSkills(
             sourceWorkspace,
-            {
-              ...discovery,
-              entries: [...new Set([...discovery.entries, ...preparedSources.keys()])],
-            },
+            discovery,
             discoveryOptions,
             assertCurrent,
             "prompt",
           )
         ).entries
       : await prepareWorkspaceSkills(sourceWorkspace, discoveryOptions, assertCurrent);
-    const runtimeSources = new Map(
-      [...preparedSources].filter(([entry]) => entries.includes(entry)),
-    );
-    assertCurrent?.();
-    const sourceVersion = getSkillsResourceVersion(sourceWorkspace);
-    const skillsVersion = getSkillsSnapshotVersion(sourceWorkspace);
+    const libraryEntries: SkillEntry[] = [];
     if (skillsSnapshot?.librarySelections?.length) {
       const selectedNames = new Set(skillsSnapshot.skills.map((skill) => skill.name));
       phases.mark("attempt.setup.sandbox.layout.skills_sync.library_selection");
@@ -341,8 +350,43 @@ export async function syncWorkspaceSkills(params: {
         assertCurrent ?? (() => {}),
       );
       assertCurrent?.();
-      entries.push(...selectedEntries.filter((entry) => selectedNames.has(entry.skill.name)));
+      libraryEntries.push(
+        ...selectedEntries.filter((entry) => selectedNames.has(entry.skill.name)),
+      );
     }
+
+    const preparedSources = discovery
+      ? await prepareBundledSandboxSkillSources(entries, {
+          directory: targetSkillsDir,
+          bundledRoot: params.bundledSkillsDir ?? resolveBundledSkillsDir(),
+          custodianAllowed: Boolean(resolveCustodianSkillAgentId(params.config, params.agentId)),
+          claimedNames: [...discovery.entries, ...libraryEntries].map((entry) => entry.skill.name),
+          generations: generations.filter(
+            (generation) => generation.contextKey === params.sandboxRuntime!.contextKey,
+          ),
+        })
+      : new Map<SkillEntry, BundledSandboxSkillSource>();
+    const recovered = [...preparedSources.keys()].filter((entry) => !entries.includes(entry));
+    if (discovery && recovered.length) {
+      entries.push(
+        ...(
+          await filterPreparedWorkspaceSkills(
+            sourceWorkspace,
+            { ...discovery, entries: recovered },
+            discoveryOptions,
+            assertCurrent,
+            "prompt",
+          )
+        ).entries,
+      );
+    }
+    const runtimeSources = new Map(
+      [...preparedSources].filter(([entry]) => entries.includes(entry)),
+    );
+    assertCurrent?.();
+    const sourceVersion = getSkillsResourceVersion(sourceWorkspace);
+    const skillsVersion = getSkillsSnapshotVersion(sourceWorkspace);
+    entries.push(...libraryEntries);
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
     const usedDirNames = new Set<string>([SANDBOX_NODE_DIRECTORY]);
