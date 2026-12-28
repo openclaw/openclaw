@@ -384,11 +384,10 @@ export function settleDeliverySettings(
   const readPending =
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
   const initial = repair ?? options?.pendingSettings ?? readPending(host, route, item.agentId);
-  return initial || options?.verifyBackgroundRetry
-    ? settle(initial)
-    : Promise.resolve(deliver(item));
+  return initial || options?.verifyBackgroundRetry ? settle() : Promise.resolve(deliver(item));
 
-  async function settle(pendingSettings?: Promise<boolean>): Promise<QueuedChatSendResult> {
+  async function settle(): Promise<QueuedChatSendResult> {
+    let pendingSettings = initial;
     const setState = deliveryStateWriter(host, storageMode, item.id);
     const routeVisible = (agentId = item.agentId) =>
       visibleDeliverySessionMatches(
