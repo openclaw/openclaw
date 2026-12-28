@@ -507,9 +507,10 @@ it.each(["telegram", "discord", "slack"] as const)(
   },
 );
 
-it.each(["unchanged", "visible alias", "revision conflict", "no resolver"] as const)(
+it.each(["unchanged", "visible alias", "revision conflict", "empty", "no resolver"] as const)(
   "reauthorizes a Telegram owner's tools without an unrelated MCP sign-in (%s)",
   async (scenario) => {
+    const conflict = scenario === "revision conflict" || scenario === "empty";
     const parentSessionKey = "agent:main:main:thread:policy-recovery";
     replaceSessionEntrySync(
       { sessionKey: parentSessionKey },
@@ -544,7 +545,7 @@ it.each(["unchanged", "visible alias", "revision conflict", "no resolver"] as co
       async (identity, _management, capability) => {
         const update = service.updateWithPrecondition.bind(service);
         const writes = vi.spyOn(service, "updateWithPrecondition");
-        if (scenario === "revision conflict") {
+        if (conflict) {
           writes.mockImplementationOnce(async (...args) => {
             await service.update(created.id, { name: "Renamed during renewal" });
             return await update(...args);
@@ -597,11 +598,18 @@ it.each(["unchanged", "visible alias", "revision conflict", "no resolver"] as co
               payload:
                 scenario === "visible alias"
                   ? { kind: "agentTurn", toolsAllow: ["gateway_exec", "message"] }
-                  : { toolsAllow },
+                  : scenario === "empty"
+                    ? { kind: "agentTurn", message: "Read the checkpoint", toolsAllow: [] }
+                    : { toolsAllow },
             },
           }),
         ).resolves.toMatchObject({ details: { id: created.id, reauthorizationRequired: false } });
-        const attempts = scenario === "revision conflict" ? 2 : 1;
+        const attempts = conflict ? 2 : 1;
+        const revisions = calls.mock.calls
+          .filter(([method]) => method === "cron.update")
+          .map((call) => requireRecord(call[2], "update").expectedConfigRevision);
+        expect(revisions).toEqual(Array.from({ length: attempts }, () => expect.any(String)));
+        expect(new Set(revisions).size).toBe(attempts);
         expect(writes).toHaveBeenCalledTimes(attempts);
         expect(calls.mock.calls.filter(([method]) => method === "cron.get")).toHaveLength(attempts);
       },
@@ -613,6 +621,17 @@ it.each(["unchanged", "visible alias", "revision conflict", "no resolver"] as co
     );
 
     const stored = (await loadCronStore(storePath)).jobs[0];
+    if (conflict) {
+      expect(stored?.name).toBe("Renamed during renewal");
+    }
+    if (scenario === "empty") {
+      expect(stored).toMatchObject({
+        owner,
+        schedule: created.schedule,
+        payload: { kind: "agentTurn", message: "Read the checkpoint", toolsAllow: [] },
+      });
+      return;
+    }
     expect(stored).toMatchObject({
       id: created.id,
       enabled: true,
@@ -631,9 +650,6 @@ it.each(["unchanged", "visible alias", "revision conflict", "no resolver"] as co
         callerOrigin: { kind: "external", channel: "telegram" },
       },
     });
-    if (scenario === "revision conflict") {
-      expect(stored?.name).toBe("Renamed during renewal");
-    }
     if (scenario !== "no resolver") {
       expect(stored?.toolsAllowExecTarget).toEqual({ version: 1, host: "gateway", ask: "always" });
     }

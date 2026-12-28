@@ -512,9 +512,8 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
 
     expect(harness.requests.map((request) => request.method)).not.toContain("mcpServerStatus/list");
     expect(mcpMocks.captureCalls).toHaveLength(1);
-    expect(mcpMocks.captureCalls[0]!.storedNames).toEqual(
-      expect.arrayContaining(["fake__show", "fake__show_2"]),
-    );
+    expect(mcpMocks.captureCalls[0]!.storedNames).toContain("fake__show");
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show_2");
     expect(new Set(mcpMocks.captureCalls[0]!.storedNames).size).toBe(
       mcpMocks.captureCalls[0]!.storedNames.length,
     );
@@ -679,6 +678,29 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
       expect(mcpMocks.authorityResolvers).toHaveLength(0);
     },
   );
+
+  it("excludes requester tools from both visible and inherited automation grants", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.requesterCollisionTool = true;
+
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      const threadStart = harness.requests.find((request) => request.method === "thread/start")
+        ?.params as { dynamicTools?: CodexDynamicToolSpec[] } | undefined;
+      const advertised = flattenCodexDynamicToolFunctions(threadStart?.dynamicTools);
+      expect(advertised.map((tool) => tool.name)).toContain("fake__show_2");
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      for (const snapshot of [await resolve({ toolScope: "visible" }), await resolve()]) {
+        const names = snapshot.tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
+        expect(names).toContain("fake__show");
+        expect(names).not.toContain("fake__show_2");
+      }
+    } finally {
+      await finish();
+    }
+  });
 
   it("keeps prompt-only configured tools in chat and out of scheduled authority", async () => {
     const params = createMcpAuthorityParams();

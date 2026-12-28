@@ -661,9 +661,12 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       ),
       hookContext,
     });
-    const interactiveToolNames = configuredMcp?.interactiveToolNames;
-    const creatorTools = interactiveToolNames
-      ? toolBridge.availableTools.filter((tool) => !interactiveToolNames.has(tool.name))
+    const chatOnlyToolNames = new Set(configuredMcp?.interactiveToolNames);
+    for (const tool of scopedMcpTools?.tools ?? []) {
+      chatOnlyToolNames.add(tool.name);
+    }
+    const creatorTools = chatOnlyToolNames.size
+      ? toolBridge.availableTools.filter((tool) => !chatOnlyToolNames.has(tool.name))
       : toolBridge.availableTools;
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(

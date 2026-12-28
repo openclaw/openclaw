@@ -345,7 +345,7 @@ async function prepareCronJobUpdateForGateway(
     creatorAuthorityComplete: params.creatorAuthorityComplete,
     refreshCreatorAuthority: params.refreshCreatorAuthority,
   };
-  if (!params.creatorJob) {
+  if (!params.refreshCreatorAuthority) {
     const initialPlan = planCronJobUpdatePatch(planInput);
     if (initialPlan.kind === "ready" && !readCronScheduleWithoutTimezone(initialPlan.patch)) {
       return {
