@@ -23,7 +23,7 @@ import {
   matchesShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
-import { lastPointerTarget } from "../../lib/programmatic-focus.ts";
+import { lastPointerTarget, PRESSED_CONTROL } from "../../lib/programmatic-focus.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -368,9 +368,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (focused) {
       return focused;
     }
-    const clicked = lastPointerTarget()?.closest<HTMLElement>(
-      "a[href], button, [tabindex]:not([tabindex='-1'])",
-    );
+    const clicked = lastPointerTarget()?.closest<HTMLElement>(PRESSED_CONTROL);
     return clicked && !clicked.closest("[inert]") ? clicked : event.target;
   }
 

@@ -5,12 +5,16 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Meta",
 
 let keyboardInput = false;
 let unmarked: WeakRef<HTMLElement> | undefined;
-let pointerTarget: WeakRef<Element> | undefined;
+let pointerTargets: WeakRef<Element>[] = [];
 
-/** The element last pressed anywhere on the page. WebKit does not focus a clicked link or button. */
+export const PRESSED_CONTROL = "a[href], button, [tabindex]:not([tabindex='-1'])";
+
+/**
+ * The element last pressed anywhere on the page, or the control around it once the pressed part is
+ * gone, like a badge that opening its chat removes. WebKit does not focus a clicked link or button.
+ */
 export function lastPointerTarget(): Element | undefined {
-  const target = pointerTarget?.deref();
-  return target?.isConnected ? target : undefined;
+  return pointerTargets.map((ref) => ref.deref()).find((target) => target?.isConnected);
 }
 
 export function focusProgrammatically(element: HTMLElement, options?: FocusOptions): void {
@@ -50,7 +54,10 @@ if (typeof window !== "undefined") {
     "pointerdown",
     (event: PointerEvent) => {
       keyboardInput = false;
-      pointerTarget = event.target instanceof Element ? new WeakRef(event.target) : undefined;
+      const target = event.target instanceof Element ? event.target : null;
+      pointerTargets = [target, target?.closest(PRESSED_CONTROL)].flatMap((element) =>
+        element ? [new WeakRef(element)] : [],
+      );
     },
     { capture: true, passive: true },
   );

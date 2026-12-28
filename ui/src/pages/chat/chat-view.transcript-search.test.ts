@@ -316,6 +316,20 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
     await waitForSolid(() => expect(document.activeElement).toBe(link));
   });
 
+  it("returns focus to the sidebar link when opening its chat removes the clicked badge", async () => {
+    const pane = await mountPagePane();
+    const link = document.body.appendChild(document.createElement("a"));
+    link.href = "#chat";
+    const badge = link.appendChild(document.createElement("span"));
+    badge.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    badge.remove();
+
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+    press(document.activeElement!, "Escape");
+    await waitForSolid(() => expect(document.activeElement).toBe(link));
+  });
+
   it.each(["dock", "page"] as const)(
     "leaves Cmd+F to the Home dock after a click on dock text, seen from the %s chat",
     async (region) => {
