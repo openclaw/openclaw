@@ -118,6 +118,8 @@ test(
     });
     assert.deepEqual(await once(recorder, "close"), [1, null]);
     assert.match(error, /Trusted proof owner is no longer active/u);
-    for (const file of [ready, tape, summary]) assert.equal(existsSync(file), false);
+    for (const file of [ready, tape, summary]) {
+      assert.equal(existsSync(file), false);
+    }
   },
 );

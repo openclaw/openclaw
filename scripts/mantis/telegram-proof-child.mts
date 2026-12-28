@@ -11,7 +11,9 @@ export function telegramProofChild<T extends { env: NodeJS.ProcessEnv }>(
   args: string[],
   options: T,
 ) {
-  if (process.platform !== "linux") throw new Error("Telegram proof requires a Linux controller");
+  if (process.platform !== "linux") {
+    throw new Error("Telegram proof requires a Linux controller");
+  }
   return [
     "/usr/bin/setpriv",
     ["--pdeathsig", "KILL", "--", program, ...args],
