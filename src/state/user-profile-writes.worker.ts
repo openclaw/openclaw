@@ -95,6 +95,7 @@ type PendingPublication = {
   display: Set<string>;
   profiles: Set<string>;
   identities: Set<string>;
+  modelAccountLinks?: Set<string>;
   githubConnections: UserGitHubConnectionCommit;
 };
 
@@ -240,6 +241,7 @@ export function createUserProfileWriteOperation<Input, Output>(
             }),
             after: ids.map((id) => [id, after.get(id)]),
             emailBindings,
+            ...(current.modelAccountLinks && { modelAccountLinks: [...current.modelAccountLinks] }),
             ...(current.githubConnections.changedOwners.length ||
             current.githubConnections.retiredProfileIds.length
               ? { githubConnections: current.githubConnections }
@@ -298,6 +300,11 @@ export function createUserProfileWriteOperation<Input, Output>(
       },
       authority: (...ids) => ids.forEach((id) => pending?.profiles.add(id)),
       identity: (...ids) => ids.forEach((id) => pending?.identities.add(id)),
+      modelAccountLinks: (id) => {
+        if (pending) {
+          (pending.modelAccountLinks ??= new Set()).add(id);
+        }
+      },
       publish: (...ids) => ids.forEach((id) => pending?.display.add(id)),
       publishGitHubConnections: (receipt) => {
         pending?.githubConnections.changedOwners.push(...receipt.changedOwners);
