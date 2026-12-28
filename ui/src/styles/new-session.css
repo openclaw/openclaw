@@ -1131,6 +1131,17 @@ span.new-session-page__select {
     min-inline-size: 5.75rem;
     justify-content: center;
   }
+
+  .new-session-page__composer .chat-controls__effort-picker--reserved {
+    display: block;
+    visibility: hidden;
+  }
+}
+
+.new-session-page__composer .chat-controls__effort-value {
+  display: inline-block;
+  min-inline-size: 4.75rem;
+  text-align: start;
 }
 
 .new-session-page__composer .new-session-page__message {

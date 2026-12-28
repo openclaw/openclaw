@@ -106,6 +106,74 @@ suite.define(() => {
     },
   );
 
+  it.each([820, 1280])(
+    "holds the Effort slot while the model catalog is unavailable at %s px",
+    async (width) => {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, {
+            methodResponses: {
+              "models.list": { __mockError: unavailableError("metadata request timed out") },
+            },
+          });
+          await page.goto(`${suite.server.baseUrl}new`);
+          const composer = page.locator(".new-session-page__composer");
+          const model = composer.locator('[data-chat-model-select="true"]');
+          await expect
+            .poll(() => model.getByText("Models unavailable", { exact: true }).isVisible())
+            .toBe(true);
+          await page.evaluate(() => document.fonts.ready);
+          const rightEdge = async () => {
+            const box = await model.boundingBox();
+            return Math.round((box?.x ?? 0) + (box?.width ?? 0));
+          };
+          const before = await rightEdge();
+          await gateway.setMethodResponse("models.list", {
+            commands: [],
+            models: NEW_SESSION_MODEL_CATALOG,
+          });
+          await gateway.emitGatewayEvent("chat.metadata.changed", {});
+          await pollVisible(
+            composer.locator(
+              ".chat-controls__effort-picker:not(.chat-controls__effort-picker--reserved)",
+            ),
+          ).toBe(true);
+          expect(await rightEdge()).toBe(before);
+        },
+      );
+    },
+  );
+
+  it.each([400, 820, 1280])(
+    "keeps the Effort value in place in the open picker at %s px",
+    async (width) => {
+      await suite.withPage(
+        { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
+        async ({ page }) => {
+          await installMockGateway(page, {
+            agentModel: "openai/gpt-5.5",
+            models: NEW_SESSION_MODEL_CATALOG,
+          });
+          await page.goto(`${suite.server.baseUrl}new`);
+          const composer = page.locator(".new-session-page__composer");
+          await composer.locator('[data-chat-thinking-select="true"]').click();
+          await page.locator('[data-chat-thinking-slider="true"]').waitFor();
+          const value = page.locator(".chat-controls__effort-value > span:not([hidden])");
+          await value.waitFor();
+          await page.evaluate(() => document.fonts.ready);
+          await page.locator(".chat-controls__effort-menu").evaluate(finishElementAnimations);
+          const starts = new Map<string, number | undefined>();
+          for (const name of ["Default", "Medium", "High", "Extra high"]) {
+            await value.evaluate((element, text) => (element.textContent = text), name);
+            starts.set(name, await value.evaluate((element: HTMLElement) => element.offsetLeft));
+          }
+          expect(new Set(starts.values()).size, JSON.stringify([...starts])).toBe(1);
+        },
+      );
+    },
+  );
+
   it.each([320, 400, 560])(
     "keeps background model reads steady at %s px under CPU throttling",
     async (width) => {
