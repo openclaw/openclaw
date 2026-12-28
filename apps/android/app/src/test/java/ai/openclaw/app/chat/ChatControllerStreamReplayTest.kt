@@ -1438,6 +1438,24 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun catalogProcessPollRemainsVisibleWithAPreparedCompletion() =
+    runTest {
+      for (id in listOf("mcp:tracker:process", "client:client:process")) {
+        val controller = loadSubscribedController()
+        controller.handleGatewayEvent("sessions.changed", remoteActive)
+        controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"$id","args":{"action":"poll"}}}""")
+        controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":false,"result":{"content":[{"type":"text","text":"Report ready"}],"details":{}}}""")
+        controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"process","title":"Process","status":"completed"}""")
+        assertEquals(listOf("Report ready"), controller.attachedRows().map { it.result })
+        assertTrue(
+          controller.toolActivities.value
+            .single()
+            .showsProgress,
+        )
+      }
+    }
+
+  @Test
   fun dispatchedPollUsesTheProcessActionWithoutDroppingFailedDiagnostics() =
     runTest {
       val controller = loadSubscribedController()

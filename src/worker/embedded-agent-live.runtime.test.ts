@@ -214,6 +214,37 @@ describe("createWorkerLiveRuntime", () => {
     expect(emitted.every((event) => Value.Check(WorkerLiveEventSchema, event))).toBe(true);
   });
 
+  it("keeps the verified process target on oversized dispatched log results", () => {
+    const { emitted, send } = liveFixture();
+    const output = "build log\n".repeat(4_000);
+    const target = { id: "openclaw:core:process", name: "process", source: "openclaw" };
+    send({
+      type: "tool_execution_end",
+      toolCallId: "log",
+      toolName: "dispatch_action",
+      isError: false,
+      result: {
+        content: [{ type: "text", text: output }],
+        details: {
+          tool: target,
+          result: {
+            content: [{ type: "text", text: output }],
+            details: { status: "completed", sessionId: "job", output, totalLines: 4_000 },
+          },
+        },
+      },
+    });
+    expect(emitted).toMatchObject([
+      {
+        payload: {
+          result: { details: { tool: target }, preview: expect.stringMatching(/^build log/u) },
+        },
+      },
+    ]);
+    expect(JSON.stringify(emitted)).not.toContain(output);
+    expect(Value.Check(WorkerLiveEventSchema, emitted[0])).toBe(true);
+  });
+
   it("previews only the visible text of oversized catalog reads", () => {
     const { emitted, send } = liveFixture();
     const text = "draft\n".repeat(7_000);

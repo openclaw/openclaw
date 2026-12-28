@@ -7730,10 +7730,13 @@ class ChatController internal constructor(
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
           val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
           val args = data["args"].asObjectOrNull()
+          val input = mergeToolArgs(call.args, args)
           val result = data["result"]
           val envelope = result.asObjectOrNull()
           val outer = envelope?.get("details").asObjectOrNull()
-          val dispatched = if (outer != null && isToolDispatcher(name)) outer["result"].asObjectOrNull() else null
+          val dispatcher = isToolDispatcher(name)
+          val dispatched = if (outer != null && dispatcher) outer["result"].asObjectOrNull() else null
+          val target = if (dispatched == null) null else outer?.get("tool").asObjectOrNull()
           val details = dispatched?.get("details").asObjectOrNull() ?: outer
           val merged =
             when {
@@ -7752,7 +7755,7 @@ class ChatController internal constructor(
                   val completed = unwrapToolCallForDisplay(call.name, call.args, start.name)
                   call.copy(name = completed.name, args = mergeToolArgs(start.args, completed.args), startedAtMs = minOf(ts, call.startedAtMs))
                 } else {
-                  call.copy(name = name, args = mergeToolArgs(call.args, args))
+                  call.copy(name = name, args = input)
                 }
               }
 
@@ -7767,8 +7770,6 @@ class ChatController internal constructor(
                     ?: details.nonBlankString("aggregated")
                     ?: envelope.truncatedToolPreview()
                     ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") && it.isNotEmpty() }?.toString()
-                val target = if (dispatched == null) null else outer?.get("tool").asObjectOrNull()
-                val input = mergeToolArgs(call.args, args)
                 val completed = unwrapToolCallForDisplay(if (args.isNullOrEmpty()) call.name else name, input, target.nonBlankString("name"))
                 call.copy(
                   name = completed.name,
@@ -7791,11 +7792,18 @@ class ChatController internal constructor(
               }
             }
           val display = unwrapToolCallForDisplay(merged.name, merged.args, merged.activity?.name)
-          val rawPoll = display.name.equals("process", ignoreCase = true) && isProcessPoll(display.args, details)
+          val rawPoll =
+            display.name.equals("process", ignoreCase = true) &&
+              isProcessPoll(display.args, details) &&
+              when {
+                !dispatcher && !call.dispatcher -> true
+                dispatched != null -> matchesCoreTarget(target, input, "process")
+                else -> input.nonBlankString("id") in processToolIds
+              }
           val updated =
             if (activity == null) {
               merged.copy(
-                dispatcher = merged.dispatcher || isToolDispatcher(name),
+                dispatcher = merged.dispatcher || dispatcher,
                 parentToolCallId = merged.parentToolCallId ?: data.nonBlankString("parentToolCallId"),
                 hideFromChannelProgress = merged.hideFromChannelProgress || rawPoll || data["hideFromChannelProgress"].asBooleanOrNull() == true,
               )
@@ -9930,6 +9938,8 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
   return activity?.copy(phase = "end", status = status)
     ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
 }
+
+private val processToolIds = setOf("process", "openclaw:core:process", "openclaw:tools:process")
 
 private fun isProcessPoll(
   args: JsonObject?,

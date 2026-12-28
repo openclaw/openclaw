@@ -79,8 +79,11 @@ export function compactCommandResultDetails(
   const code = details?.exitCode;
   const poll = command === "process" && isProcessPollResultDetails(details);
   const exited = typeof code === "number" && Number.isFinite(code);
+  const tool = dispatched
+    ? { id: dispatched.id, name: dispatched.name, source: "openclaw" }
+    : undefined;
   if (!poll && !(status === "completed" && exited) && !(dispatched && status === "failed")) {
-    return undefined;
+    return tool ? { tool } : undefined;
   }
   const summary = {
     status,
@@ -90,12 +93,7 @@ export function compactCommandResultDetails(
       : {}),
     ...(poll ? { persistedDetailsTruncated: true, nativeOperation: "process.poll" } : {}),
   };
-  return dispatched
-    ? {
-        tool: { id: dispatched.id, name: dispatched.name, source: "openclaw" },
-        result: { details: summary },
-      }
-    : summary;
+  return tool ? { tool, result: { details: summary } } : summary;
 }
 
 export function stripOpenClawMcpToolPrefix(toolName: string): string {

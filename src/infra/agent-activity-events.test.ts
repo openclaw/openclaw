@@ -257,6 +257,29 @@ test("keeps successful polls quiet and failed command names intact on compact re
   }
 });
 
+test("keeps an oversized dispatcher's process log visible on a result-only page", () => {
+  const output = "line".repeat(9_000);
+  const message = {
+    role: "toolResult" as const,
+    toolName: "dispatch_action",
+    toolCallId: "outer",
+    timestamp: 10,
+    isError: false,
+    content: [{ type: "text" as const, text: "log tail" }],
+    details: {
+      tool: { id: "openclaw:core:process", source: "openclaw", name: "process" },
+      result: { details: { status: "running", sessionId: "job", output, totalLines: 9_000 } },
+    },
+  };
+  const compact = capToolResultForPersistence(message, 2_000);
+  expect(JSON.stringify(compact)).not.toContain(output);
+  for (const receipt of [message, compact]) {
+    const items = projectAgentHistoryActivity([{ messageId: "result", message: receipt }])[0]
+      ?.items;
+    expect(items).toMatchObject([{ name: "process", status: "completed", toolCallId: "outer" }]);
+  }
+});
+
 test("derives historical Tool Search metadata from the executed inner input", () => {
   const projected = projectAgentHistoryActivity([
     nestedEntry("child", {
