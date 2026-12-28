@@ -1331,6 +1331,18 @@ describe("qa mock openai server", () => {
         resumed,
       );
       expect(await openAiReply(server, otherRoot, options("waiting"))).toBe("");
+      const field = native ? "input" : "arguments";
+      const changed = String(exec[field]).replace("compaction-retry-summary.txt", "other.txt");
+      expect(changed).toContain("other.txt");
+      const otherFile = { ...exec, [field]: changed };
+      for (const replay of [
+        [otherFile, wait, resumed],
+        [otherFile, resumed],
+        [otherFile, exec, pending, wait, resumed],
+      ]) {
+        expect(await openAiReply(server, replay, options("waiting"))).toBe("");
+      }
+      expect(await openAiReply(server, [exec, wait, resumed], options("waiting"))).toBe(marker);
       const otherWait = { ...wait, id: "other-wait" };
       expect(await openAiReply(server, [...running, otherWait, resumed], options("waiting"))).toBe(
         "",

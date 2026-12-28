@@ -360,6 +360,45 @@ export function buildPendingCodeModeWait(
   return undefined;
 }
 
+// A wait result may omit any earlier part of its transcript. Check each
+// supplied identity against the session, independently of the waiting receipt.
+function conflictsWithToolPlan(
+  input: ResponsesInputItem[],
+  plan: NonNullable<ReturnType<FindMockToolPlan>>,
+) {
+  return input.some((call) => {
+    if (
+      (call.type !== "function_call" && call.type !== "custom_tool_call") ||
+      typeof call.call_id !== "string"
+    ) {
+      return false;
+    }
+    const expected = call.call_id === plan.plannedToolCallId ? plan : plan.matchedWait;
+    if (!expected || call.call_id !== expected.plannedToolCallId) {
+      return false;
+    }
+    if (expected.plannedToolItemId && call.id && call.id !== expected.plannedToolItemId) {
+      return true;
+    }
+    if (expected.plannedToolName === "wait") {
+      return (
+        call.name !== "wait" ||
+        !isDeepStrictEqual(readWaitArguments(call), expected.plannedToolArgs)
+      );
+    }
+    if (expected.plannedToolName !== "write" && expected.plannedToolName !== "sessions_yield") {
+      return false;
+    }
+    const target = readScenarioCompletedTool(call);
+    return (
+      !target ||
+      target.name !== expected.plannedToolName ||
+      (expected.plannedToolName === "write" &&
+        !isDeepStrictEqual(target.args, expected.plannedToolArgs))
+    );
+  });
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -432,17 +471,6 @@ export function readScenarioToolCompletion(
           ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
         }
       : undefined;
-  // A result can omit both echoes. If supplied, the wait and the original
-  // call must each match their own identity, even for a bare result ID.
-  const wait = plan?.matchedWait;
-  const conflictingWait =
-    completedToolCall &&
-    wait &&
-    (completedToolCall.name !== "wait" ||
-      (wait.plannedToolItemId &&
-        completedToolCall.id &&
-        completedToolCall.id !== wait.plannedToolItemId) ||
-      !isDeepStrictEqual(readWaitArguments(completedToolCall), wait.plannedToolArgs));
   return {
     rawToolOutput,
     hasCodeModeControlOutput,
@@ -463,15 +491,8 @@ export function readScenarioToolCompletion(
         : undefined,
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
-      conflictingWait ||
-      (plan &&
-        rootCall &&
-        rootCall.name !== "wait" &&
-        (rootCallId !== plan.plannedToolCallId ||
-          (plan.plannedToolItemId && rootCall.id && rootCall.id !== plan.plannedToolItemId) ||
-          (plan.plannedToolName === "write" &&
-            (completedTool?.name !== "write" ||
-              !isDeepStrictEqual(completedTool.args, plan.plannedToolArgs))))),
+      plan &&
+      ((waitTarget && rootCallId !== plan.plannedToolCallId) || conflictsWithToolPlan(input, plan)),
     ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
