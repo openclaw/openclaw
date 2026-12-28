@@ -37,6 +37,11 @@ import type { ReplyRunVerbosity } from "./get-reply.types.js";
 
 type HarnessSourceVisibleRepliesDefault = "automatic" | "message_tool";
 
+type HarnessTurnDeliveryDefaults = {
+  visibleReplies?: HarnessSourceVisibleRepliesDefault;
+  groupedToolProgress: boolean;
+};
+
 type HarnessDefaultCandidate = {
   provider: string;
   model?: string;
@@ -108,19 +113,22 @@ export async function resolveVisibleRepliesPolicy(params: {
 }): Promise<{
   configuredVisibleReplies?: "automatic" | "message_tool";
   harnessDefaultVisibleReplies?: "automatic" | "message_tool";
+  harnessGroupedToolProgress?: boolean;
 }> {
   const isGroup = params.chatType === "group" || params.chatType === "channel";
   const configuredVisibleReplies = isGroup
     ? (params.cfg.messages?.groupChat?.visibleReplies ?? params.cfg.messages?.visibleReplies)
     : params.cfg.messages?.visibleReplies;
+  const harnessDefaults = await resolveHarnessTurnDeliveryDefaults(params);
   const harnessDefaultVisibleReplies =
     configuredVisibleReplies === undefined && !isGroup
-      ? await resolveHarnessSourceVisibleRepliesDefault(params)
+      ? harnessDefaults?.visibleReplies
       : undefined;
-  return { configuredVisibleReplies, harnessDefaultVisibleReplies };
+  const harnessGroupedToolProgress = harnessDefaults?.groupedToolProgress === true;
+  return { configuredVisibleReplies, harnessDefaultVisibleReplies, harnessGroupedToolProgress };
 }
 
-async function resolveHarnessSourceVisibleRepliesDefault(params: {
+async function resolveHarnessTurnDeliveryDefaults(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
   entry?: SessionEntry;
@@ -129,7 +137,7 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
   sessionStore?: Record<string, SessionEntry>;
   turnModelOverride?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
-}): Promise<HarnessSourceVisibleRepliesDefault | undefined> {
+}): Promise<HarnessTurnDeliveryDefaults | undefined> {
   if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
     return undefined;
   }
@@ -214,7 +222,9 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
     const turnModelCandidate = params.turnModelOverride
       ? resolveModelCandidate(params.turnModelOverride)
       : undefined;
-    const resolveCandidateDefault = (candidate: HarnessDefaultCandidate) => {
+    const resolveCandidateDefault = (
+      candidate: HarnessDefaultCandidate,
+    ): HarnessTurnDeliveryDefaults | undefined => {
       const agentHarnessRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
         provider: candidate.provider,
         entry: params.entry,
@@ -229,7 +239,14 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
         agentHarnessId: resolveSessionPinnedHarnessId(params.entry),
         agentHarnessRuntimeOverride,
       });
-      return defaults?.visibleReplies ?? defaults?.sourceVisibleReplies;
+      if (!defaults) {
+        return undefined;
+      }
+      const visibleReplies = defaults.visibleReplies ?? defaults.sourceVisibleReplies;
+      return {
+        ...(visibleReplies ? { visibleReplies } : {}),
+        groupedToolProgress: defaults.groupedToolProgress === true,
+      };
     };
     const selectedModelCandidate =
       turnModelCandidate ?? storedModelCandidate ?? channelModelCandidate;

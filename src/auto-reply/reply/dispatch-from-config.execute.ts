@@ -169,6 +169,9 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
             ctx,
             {
               ...replyOptions,
+              ...(replyOptions?.groupedToolProgress === true
+                ? { groupedToolProgress: state.harnessGroupedToolProgress === true }
+                : {}),
               createQueuedToolProgress: shouldRouteToOriginating
                 ? undefined
                 : replyOptions?.createQueuedToolProgress,

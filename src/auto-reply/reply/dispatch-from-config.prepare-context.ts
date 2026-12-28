@@ -188,7 +188,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     }),
     "empty",
   );
-  const { configuredVisibleReplies, harnessDefaultVisibleReplies } =
+  const { configuredVisibleReplies, harnessDefaultVisibleReplies, harnessGroupedToolProgress } =
     await resolveVisibleRepliesPolicy({
       cfg,
       chatType,
@@ -515,6 +515,7 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     };
   }
   const nextState = Object.assign(state, {
+    harnessGroupedToolProgress: harnessGroupedToolProgress === true,
     sendBindingNotice,
     pluginOwnedBinding,
     pluginBindingSessionKey,

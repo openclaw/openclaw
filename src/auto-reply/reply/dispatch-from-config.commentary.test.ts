@@ -1,4 +1,5 @@
-import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import type { GetReplyOptions } from "../types.js";
 import * as fixture from "./dispatch-from-config.shared.test-harness.js";
 import * as dispatch from "./dispatch-from-config.test-support.js";
@@ -9,6 +10,18 @@ beforeEach(() => {
   dispatch.describe0BeforeEach0();
   dispatch.setNoAbort();
 });
+afterEach(() => {
+  clearAgentHarnesses();
+});
+function registerGroupingHarness(groupedToolProgress: boolean) {
+  registerAgentHarness({
+    id: "codex",
+    label: "Codex",
+    deliveryDefaults: { visibleReplies: "message_tool", groupedToolProgress },
+    supports: () => ({ supported: true, priority: 100 }),
+    runAttempt: vi.fn(async () => ({}) as never),
+  });
+}
 const preamble = (itemId: string, progressText: string, phase?: "update" | "end") => ({
   kind: "preamble",
   itemId,
@@ -19,7 +32,8 @@ const preamble = (itemId: string, progressText: string, phase?: "update" | "end"
 it.each(["message_tool_only", "automatic"] as const)(
   "uses plain commentary only for explicit grouped replies (%s)",
   async (sourceReplyDeliveryMode) => {
-    fixture.sessionStoreMocks.currentEntry = { verboseLevel: "on" };
+    registerGroupingHarness(true);
+    fixture.sessionStoreMocks.currentEntry = { verboseLevel: "on", agentHarnessId: "codex" };
     const dispatcher = fixture.createDispatcher();
     const visible: string[] = [];
     dispatcher.appendBeforeDeliver?.((payload, info) => {
@@ -45,6 +59,40 @@ it.each(["message_tool_only", "automatic"] as const)(
     });
     const prefix = sourceReplyDeliveryMode === "message_tool_only" ? "" : "💬 ";
     expect(visible).toEqual([prefix + "Checking the status.", prefix + "💬 An intentional icon."]);
+  },
+);
+
+it.each(["message_tool_only", "automatic"] as const)(
+  "keeps the channel commentary prefix when the selected runtime has no grouped progress (%s)",
+  async (sourceReplyDeliveryMode) => {
+    registerGroupingHarness(false);
+    fixture.sessionStoreMocks.currentEntry = { verboseLevel: "on", agentHarnessId: "codex" };
+    const dispatcher = fixture.createDispatcher();
+    const visible: string[] = [];
+    dispatcher.appendBeforeDeliver?.((payload, info) => {
+      if (info.kind === "tool" && payload.text) {
+        visible.push(payload.text);
+      }
+      return payload;
+    });
+    let seenGrouped: boolean | undefined;
+    await dispatch.dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "matrix",
+        Surface: "matrix",
+        SessionKey: "agent:main:matrix:direct:U1",
+      }),
+      cfg: fixture.emptyConfig,
+      dispatcher,
+      replyOptions: { groupedToolProgress: true, sourceReplyDeliveryMode },
+      replyResolver: async (_ctx, options) => {
+        seenGrouped = options?.groupedToolProgress;
+        await options?.onItemEvent?.(preamble("first", "Checking the status.", "end"));
+        return { text: "Done." };
+      },
+    });
+    expect(seenGrouped).toBe(false);
+    expect(visible).toEqual(["💬 Checking the status."]);
   },
 );
 

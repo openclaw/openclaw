@@ -141,6 +141,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     createDispatchCommentaryProgress({
       usePlainCommentary: () =>
         replyOptions?.groupedToolProgress === true &&
+        state.harnessGroupedToolProgress === true &&
         !shouldRouteToOriginating &&
         state.sourceReplyDeliveryMode === "message_tool_only",
       shouldSendToolSummaries: shouldSendToolSummariesAsync,

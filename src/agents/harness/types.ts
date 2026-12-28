@@ -404,6 +404,8 @@ export type AgentHarnessResultClassification =
 
 export type AgentHarnessDeliveryDefaults = {
   visibleReplies?: "automatic" | "message_tool";
+  /** Whether this harness emits grouped tool progress that a channel can present as one editable notice. */
+  groupedToolProgress?: boolean;
   /**
    * @deprecated Use visibleReplies. Kept for existing harness plugins.
    */
