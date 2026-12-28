@@ -397,9 +397,14 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         let introduction = keyboard.buttons["Continue"]
-        if introduction.exists { introduction.tap() }
         let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "h")).firstMatch
-        XCTAssertTrue(letter.waitForExistence(timeout: 3))
+        // The keyboard can appear before either QuickPath's introduction or its keys.
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { introduction.isHittable || letter.isHittable }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed)
+        if introduction.isHittable { introduction.tap() }
+        XCTAssertTrue(letter.wait(for: \.isHittable, toEqual: true, timeout: 3))
 
         // Repositioning within an already-focused protected field must not let the
         // message-list background gesture resign its first responder.
