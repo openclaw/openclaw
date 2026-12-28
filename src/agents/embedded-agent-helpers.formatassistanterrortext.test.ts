@@ -713,6 +713,23 @@ describe("formatAssistantErrorText", () => {
     ).toBe(true);
   });
 
+  it("filters a complete rejected value before a clipped field without hiding a later outage", () => {
+    const message = 'Invalid value for mode: "too many requests"';
+    for (const padding of ["", "x".repeat(800), "x".repeat(5200)]) {
+      for (const notice of ["", "Service temporarily unavailable"]) {
+        const error = new APIError(400, { message, notice, padding }, undefined, new Headers());
+        const assistant = makeAssistantMessageFixture(projectProviderError(error));
+        const signal = buildAssistantFailoverSignal(assistant);
+        expect(assistant.errorBody?.endsWith("[truncated]")).toBe(Boolean(padding));
+        expect(assistant.errorMessage).toContain(message);
+        const classification = classifyFailoverSignalCore(signal);
+        expect(classification).toMatchObject({ reason: notice ? "overloaded" : "format" });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+        expect(isRetryableAssistantError(assistant)).toBe(false);
+      }
+    }
+  });
+
   it("recognizes a clipped preview only when it repeats a complete rejected value", () => {
     const message = `Invalid value for mode: "too many concurrent requests ${"a".repeat(1100)}"`;
     const error = new APIError(400, { message }, undefined, new Headers());
@@ -1056,6 +1073,30 @@ describe("formatAssistantErrorText", () => {
       "overloaded",
     ],
     [{}, { detail: { status: 503, message: "Dependency incident." } }, {}, "server_error"],
+    [
+      {},
+      {
+        detail: {
+          status: 503,
+          message: "Invalid request format",
+          error: "Service temporarily unavailable",
+        },
+      },
+      {},
+      "overloaded",
+    ],
+    [
+      {},
+      {
+        detail: {
+          code: 503,
+          message: "Service temporarily unavailable",
+          error: { message: "Invalid request format" },
+        },
+      },
+      {},
+      "overloaded",
+    ],
     [
       {},
       {

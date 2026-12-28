@@ -7,8 +7,14 @@ import {
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { FailoverSignal } from "./signal.js";
 
-function cleanDetail(detail: string, rejected?: readonly string[]) {
+function cleanDetail(raw: string, rejected?: readonly string[]) {
+  let detail = raw;
   if (rejected?.length && detail.endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
+    // The body can end in a later field. Remove only the confirmed JSON
+    // copy so an independent diagnostic after it can still drive recovery.
+    for (const text of rejected) {
+      detail = detail.replaceAll(JSON.stringify(text).slice(1, -1), "(omitted)");
+    }
     const start = detail.search(REJECTED_LABEL);
     if (start >= 0) {
       const prefix = detail.slice(start, -PROVIDER_TRUNCATION_SUFFIX.length);

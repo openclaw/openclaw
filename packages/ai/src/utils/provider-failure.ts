@@ -333,22 +333,33 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
         // A separate error can declare an outage without an HTTP status.
         // Keep its own labels and never borrow the selected attempt's status.
         if (status || code || type) {
-          const message =
-            readStringField(error, "message") ??
-            readStringField(record, "message") ??
-            readStringField(record, "error");
-          candidates.add(
-            Object.freeze({
-              status,
-              ...((readStringField(error, "param") ?? readStringField(record, "param")) && {
-                hasParam: true,
-              }),
-              message: message && boundedDetail(message, true),
-              code: code && truncateUtf16Safe(code, 256),
-              type: type && truncateUtf16Safe(type, 256),
+          const nested = readStringField(error, "message");
+          const headline = readStringField(record, "message");
+          const description = readStringField(record, "error");
+          const message = nested ?? headline ?? description;
+          const diagnostic = Object.freeze({
+            status,
+            ...((readStringField(error, "param") ?? readStringField(record, "param")) && {
+              hasParam: true,
             }),
-          );
+            message: message && boundedDetail(message, true),
+            code: code && truncateUtf16Safe(code, 256),
+            type: type && truncateUtf16Safe(type, 256),
+          });
+          candidates.add(diagnostic);
           if (status) {
+            // Keep a separate outage in the sibling field without counting the
+            // same status twice or dropping the provider's rejection code.
+            const other = nested ? headline : description;
+            if (other && other !== message && candidates.size < MAX_DETAIL_CANDIDATES) {
+              candidates.add(
+                Object.freeze({
+                  ...diagnostic,
+                  status: undefined,
+                  message: boundedDetail(other, true),
+                }),
+              );
+            }
             collectFields(record, diagnostics);
             if (error) {
               collectFields(error, diagnostics);
