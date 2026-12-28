@@ -15,7 +15,7 @@ import {
   shouldCreateEnvironmentOnlyQQBotConfig,
 } from "./legacy-config-migrations.qqbot-account.js";
 
-const APPROVALS_DISABLED_SENTINEL = "openclaw:approval-disabled";
+export const APPROVALS_DISABLED_SENTINEL = "openclaw:approval-disabled";
 
 type QQBotConfigMigrationParams = ReturnType<typeof listQQBotConfigEntries>[number] & {
   changes: string[];

@@ -87,12 +87,6 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     }
     return;
   }
-  const stopped = Object.entries(accounts).flatMap(([id, value]) => {
-    const account = getRecord(value);
-    return id !== "default" && account?.appId && account.enabled !== false ? [id] : [];
-  });
-  const stopsOthers =
-    stopped.length > 0 && defaultAccount.enabled === false && qqbot.enabled !== false;
   for (const [key, value] of Object.entries(defaultAccount)) {
     if (key !== "accounts" && !isBlockedObjectKey(key)) {
       qqbot[key] = value;
@@ -106,11 +100,6 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
   changes.push(
     "Moved channels.qqbot.accounts.default overrides to channels.qqbot for Tencent QQBot 2.0 default-account resolution.",
   );
-  if (stopsOthers) {
-    changes.push(
-      `QQBot account${stopped.length > 1 ? "s" : ""} ${stopped.join(", ")} ${stopped.length > 1 ? "are" : "is"} now off too, because turning off the main account turns off the whole channel in Tencent QQBot 2.0. To run ${stopped.length > 1 ? "them" : "it"} without the main account: 1. If QQBOT_APP_ID is set for the Gateway, remove it; otherwise the main account can start again. 2. Save channels.qqbot.appId and channels.qqbot.clientSecret somewhere safe, then remove both from the config. 3. Set channels.qqbot.enabled to true and restart the Gateway.`,
-    );
-  }
 }
 
 function normalizeProviderAliasSegment(value: string): string {

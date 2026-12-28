@@ -145,39 +145,6 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     expect(qqbot).toEqual({ appId: "default-app", dmPolicy: "allowlist", allowFrom: locked });
   });
 
-  it.each<[string, Record<string, unknown>, string | undefined]>([
-    ["one running account", { work: { appId: "2" } }, "QQBot account work is now off too"],
-    [
-      "two running accounts",
-      {
-        work: { appId: "2" },
-        shop: { appId: "3", enabled: true },
-        off: { appId: "4", enabled: false },
-      },
-      "QQBot accounts work, shop are now off too",
-    ],
-    ["an account without an app ID", { work: { enabled: true } }, undefined],
-    ["an account that is off itself", { work: { appId: "2", enabled: false } }, undefined],
-  ])("names accounts that stop with the main account: %s", (_name, others, expected) => {
-    const root = { appId: "main-app", clientSecret: "main-secret", allowFrom: ["OWNER1"] };
-    const stopped = (changes: string[]) => changes.filter((line) => line.includes("now off too"));
-    const { config, changes, qqbot } = migrateChannel({
-      ...root,
-      accounts: { default: { enabled: false }, ...others },
-    });
-    expect(qqbot).toMatchObject({ ...root, enabled: false, accounts: others });
-    expect(stopped(changes)).toEqual(expected ? [expect.stringContaining(expected)] : []);
-    expect(changes.join("\n")).not.toMatch(/main-app|main-secret/);
-    expect(stopped(migrate(config).changes)).toEqual([]);
-  });
-
-  it("doesn't name other accounts when the channel was off or the main account stays on", () => {
-    const accounts = { default: { enabled: false }, work: { appId: "2" } };
-    const off = migrateChannel({ enabled: false, accounts });
-    const on = migrateChannel({ accounts: { ...accounts, default: { enabled: true } } });
-    expect([...off.changes, ...on.changes].join("\n")).not.toContain("now off too");
-  });
-
   const closed = { dmPolicy: "allowlist", allowFrom: locked };
   const open = { dmPolicy: "open", allowFrom: locked };
   it.each<[string, Record<string, unknown>, Record<string, unknown>]>([

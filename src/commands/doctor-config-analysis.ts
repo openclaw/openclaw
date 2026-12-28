@@ -27,6 +27,7 @@ import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligi
 import { isRecord } from "../utils.js";
 import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
+import { APPROVALS_DISABLED_SENTINEL } from "./doctor/shared/legacy-config-migrations.qqbot.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
 
 const configLog = createSubsystemLogger("config");
@@ -261,6 +262,7 @@ export async function noteConfigAdvisories(
   noteMediaCliModelWarnings(cfg);
   noteMissingDefaultAgentOwner(cfg);
   noteQQBotRestrictedTools(cfg);
+  noteQQBotSilentAccounts(cfg);
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
@@ -285,6 +287,33 @@ function noteQQBotRestrictedTools(cfg: OpenClawConfig): void {
       : "";
     const text = `- toolPolicy "restricted" doesn't block any tools with the installed QQBot plugin ${version}: ${paths.join(", ")}. To turn tools off for messages in a group, use "none". If the group ID has uppercase letters, set it under the lowercase ID too.${wildcard} Automations created in a group with "none" stop working; recreate them in another chat.`;
     note(sanitizeDoctorNote(text), "Doctor warnings");
+  }
+}
+
+function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
+  const qqbot = getRecord(cfg.channels?.qqbot) ?? {};
+  const accounts = listQQBotConfigEntries(qqbot).filter(
+    ({ entry, aliasSuffix }) =>
+      aliasSuffix !== "default" &&
+      entry.enabled !== false &&
+      (entry.appId || (!aliasSuffix && process.env.QQBOT_APP_ID?.trim())),
+  );
+  if (qqbot.enabled === false) {
+    const ids = accounts.flatMap(({ aliasSuffix }) => aliasSuffix ?? []);
+    const [other, are, them] =
+      ids.length > 1 ? ["accounts", "are", "them"] : ["account", "is", "it"];
+    if (ids.length > 0) {
+      const text = `QQBot is off, so its other ${other} (${ids.join(", ")}) ${are} off too. To run ${them} without the main account: 1. If QQBOT_APP_ID is set for the Gateway, remove it; otherwise the main account can start again. 2. Save channels.qqbot.appId and channels.qqbot.clientSecret somewhere safe, then remove both from the config. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
+    return;
+  }
+  for (const { entry, path: entryPath } of accounts) {
+    const allowed = entry.dmPolicy === "allowlist" ? entry.allowFrom : undefined;
+    if (Array.isArray(allowed) && allowed.join() === APPROVALS_DISABLED_SENTINEL) {
+      const text = `Nobody can message the QQ bot: ${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers. They can then also use the admin commands, including changing approvals.`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
   }
 }
 
