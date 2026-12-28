@@ -604,6 +604,78 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
       [1000],
       [],
     ],
+    [
+      "capture-arrow",
+      "function run(){const req=new Request(url,{signal:A}), alias=req; retry(()=>fetch(alias))}",
+      [1000],
+      [],
+    ],
+    [
+      "capture-function",
+      "const req=new Request(url,{signal:A}); const send=function(){return fetch(req)}; retry(send)",
+      [1000],
+      [],
+    ],
+    [
+      "capture-init-override",
+      "const req=new Request(url,{signal:A}); retry(()=>fetch(req,{signal:B}))",
+      [5000],
+      [1000],
+    ],
+    [
+      "capture-forward",
+      "const send=()=>fetch(req); retry(send); const req=new Request(url,{signal:A})",
+      [],
+      [1000],
+    ],
+    [
+      "capture-hoisted",
+      "retry(send); const req=new Request(url,{signal:A}); function send(){return fetch(req)}",
+      [],
+      [1000],
+    ],
+    [
+      "capture-conditional",
+      "const req=new Request(url,{signal:A}); enabled && retry(()=>fetch(req))",
+      [],
+      [1000],
+    ],
+    [
+      "capture-conditional-value",
+      "const req=flag ? new Request(url,{signal:A}) : input; retry(()=>fetch(req))",
+      [],
+      [1000],
+    ],
+    [
+      "capture-after-return",
+      "function run(){const req=new Request(url,{signal:A}); return; retry(()=>fetch(req))}",
+      [],
+      [1000],
+    ],
+    [
+      "capture-rebound",
+      "let req=new Request(url,{signal:A}); req=other; retry(()=>fetch(req))",
+      [],
+      [1000],
+    ],
+    [
+      "capture-shadow",
+      "const req=new Request(url,{signal:A}); retry((req)=>fetch(req))",
+      [],
+      [1000],
+    ],
+    [
+      "capture-foreign",
+      "import * as u from 'undici'; const req=new u.Request(url,{signal:A}); retry(()=>fetch(req))",
+      [],
+      [1000],
+    ],
+    [
+      "capture-unknown",
+      "const req=new Request(url,{signal:A}); retry(()=>client.fetch(req))",
+      [],
+      [1000],
+    ],
     ["request-options", "fetch(new Request(url,flag ? {signal:A} : {signal:B}))", [1000, 5000], []],
     ["mapped", child + "spawn(cmd,paths.map(String),{signal:A,env:{signal:B}})", [1000], [5000]],
     ["parameter", child + "function run(argv){execFile(cmd,argv,{signal:A},done)}", [1000], []],
@@ -647,6 +719,40 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
       [1000],
     ],
   ];
+  for (const protocol of ["http", "https"]) {
+    const setup = `import client from 'node:${protocol}';const endpoint='${protocol}://example.test/';`;
+    for (const api of ["get", "request"]) {
+      const send = `client.${api}`;
+      cases.push(
+        [
+          `${protocol}-${api}-optional`,
+          `${setup} ${send}(endpoint, flag ? {signal:A,headers:{data:B}} : undefined)`,
+          [1000],
+          [5000],
+        ],
+        [
+          `${protocol}-${api}-url-object`,
+          `${setup} ${send}(new URL(endpoint), false ? {signal:A} : flag && {signal:B})`,
+          [5000],
+          [1000],
+        ],
+      );
+    }
+  }
+  for (const [name, input, setup] of [
+    ["ambiguous", "input", ""],
+    ["wrong-protocol", "'https://example.test/'", ""],
+    ["wrong-url-protocol", "new URL('https://example.test/')", ""],
+    ["shadow-url", "new URL('http://example.test/')", "const URL=Local;"],
+    ["replaced-url", "new URL('http://example.test/')", "globalThis.URL=Local;"],
+  ]) {
+    cases.push([
+      `${name}-request-options`,
+      `import http from 'node:http'; ${setup} http.request(${input}, flag ? {signal:A} : undefined)`,
+      [],
+      [1000],
+    ]);
+  }
   for (const [name, setup, launch] of [
     ["global", "", "Bun.spawn"],
     ["qualified", "", "globalThis.Bun.spawn"],
@@ -735,6 +841,58 @@ it("blocks only reachable fixed signals in effective options alternatives and ov
   );
   expect.soft(blocked.toSorted()).toEqual(findings.toSorted());
   expect(advisories.toSorted()).toEqual(warnings.toSorted());
+});
+
+it("uses the same effective options argument for fixed durations and cancellation", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const child = 'import {spawn,spawnSync,execFile} from "node:child_process";';
+  const cases: [string, string, number[]][] = [
+    ["bun-first", "Bun.spawn({cmd,...A},B)", [2400, 5100]],
+    ["bun-argv", "Bun.spawnSync(cmd,A)", [2400, 5100]],
+    ["spawn-first", child + "spawn(cmd,A,B)", [2400, 5100]],
+    ["spawn-sync-first", child + "spawnSync(cmd,A,B)", [2400]],
+    ["execfile-callback", child + "execFile(cmd,callback,B); function callback(){}", []],
+    ["execfile-wrong-callback", child + "execFile(cmd,A,B)", []],
+    ["execfile-correct", child + "execFile(cmd,argv,A,done)", [2400, 5100]],
+    [
+      "qualified-alias",
+      'import * as cp from "node:child_process";const op=cp.exec;op(cmd,A)',
+      [2400, 5100],
+    ],
+    ["fetch-init", "const send=fetch.bind(globalThis);send(url,A)", [5100]],
+    ["axios-data", 'import client from "axios";client.post(url,A,B)', [3100, 6200]],
+    [
+      "http-notification",
+      'import {get} from "node:http";get("http://example.test", flag ? A : undefined)',
+      [5100],
+    ],
+    [
+      "final-overrides",
+      'import client from "axios";client.get(url,{...A,timeout:0,signal:null})',
+      [],
+    ],
+  ];
+  for (const [name, code] of cases) {
+    write(
+      `src/${name}.ts`,
+      code
+        .replaceAll(/\bA\b/gu, "{timeout:2400,signal:AbortSignal.timeout(5100)}")
+        .replaceAll(/\bB\b/gu, "{timeout:3100,signal:AbortSignal.timeout(6200)}"),
+    );
+  }
+  const found = await findNewFixedTimeouts(root, ["--base", "HEAD"], () => {});
+  for (const [name, , expected] of cases) {
+    expect
+      .soft(
+        found
+          .filter((message) => message.startsWith(`src/${name}.ts:`))
+          .map((message) => Number(message.split(" ").at(-1)))
+          .toSorted((a, b) => a - b),
+        name,
+      )
+      .toEqual(expected);
+  }
 });
 
 it("compares staged and working signal debt by severity, amount and occurrence", async () => {
@@ -897,6 +1055,14 @@ it("reads the actual positive duration operand of shell timeout", async () => {
     ["bash -co pipefail 'timeout 33s worker'", ["33s"]],
     ["bash -c -e 'timeout 34s worker'", ["34s"]],
     ["env sh -c \"bash -ec 'timeout 35s worker'\"", ["35s"]],
+    ["bash -nc 'timeout 30s worker'", []],
+    ["bash -cn 'timeout 30s worker'", []],
+    ["bash -c -n -- 'timeout 30s worker' +n", []],
+    ["bash -o noexec +n -c 'timeout 30s worker' -n", ["30s"]],
+    ["bash -n +o noexec -ec 'timeout 30s worker'", ["30s"]],
+    ["bash -nc +n -- 'timeout 30s worker'", ["30s"]],
+    ["bash -n +n -o noexec -c 'timeout 30s worker'", []],
+    ["bash +n ./render.sh -c 'timeout 30s worker'", []],
     ["timeout 30s; timeout 12ms worker", []],
   ] as const;
   write("scripts/probe.sh", cases.map(([line]) => line).join("\n"));
@@ -3517,6 +3683,14 @@ it("selects the proven options argument of an overloaded Node request", async ()
     ],
     ["", `request(new URL(url), ${options}, imported)`, stop, [5000, 10000], []],
     ["", `request("http://example.test", ${options})`, stop, [5000, 10000], []],
+    ["", 'request("http://example.test", flag ? { timeout: 5100 } : undefined)', stop, [5100], []],
+    [
+      "",
+      'https.get("https://example.test", flag ? { timeout: 5100 } : undefined)',
+      "notify",
+      [],
+      [5100],
+    ],
     ["", "request(flag ? new URL(url) : { timeout: 5700 }, imported)", stop, [], [5700]],
     ["", "request(flag ? { timeout: 5800 } : input, onResponse)", stop, [], [5800]],
     [
