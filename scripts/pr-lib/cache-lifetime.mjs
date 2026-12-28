@@ -1292,10 +1292,12 @@ function collectDependencyRetirements(lock, current, retired) {
         if (!row.retired) {
           publishers.add(anchorKey(row));
         }
-      } else if (lstatSync(row.path, { throwIfNoEntry: false })) {
-        continue;
+        // Resolve competitors first. An old, already-drained retirement cannot
+        // own the renamed stage or take a slot from its publication.
+        blocking.set(row.path, row === publication ? 1 : 2);
+      } else if (!publication && !lstatSync(row.path, { throwIfNoEntry: false })) {
+        blocking.set(row.path, 1);
       }
-      blocking.set(row.path, row === publication ? 1 : 2);
     }
   }
   const sweepLimit = 4;
@@ -1408,6 +1410,9 @@ function collectDependencyRetirements(lock, current, retired) {
     }
   }
   const ordered = context.db.prepare(`${transitions} ORDER BY t.path`).all();
+  const competingStages = context.db.prepare(
+    `${transitions} WHERE t.entry_key = ? AND t.path != ? AND t.kind = 'install'`,
+  );
   if (blocking.size) {
     ordered.sort((a, b) => (blocking.get(b.path) ?? 0) - (blocking.get(a.path) ?? 0));
   }
@@ -1436,22 +1441,34 @@ function collectDependencyRetirements(lock, current, retired) {
       continue;
     }
     const identity = directory(source);
+    // An old retirement can match a live publication after inode reuse. A
+    // competing install still at its recorded stage cannot own the entry.
+    if (source === entry) {
+      const stages = competingStages.all(row.entry_key, row.path);
+      const blocked = stages.some((stage) => {
+        if (row.kind === "install" || rowMatches(stage, "", identity)) {
+          return true;
+        }
+        // Failed legacy stages with no lifetime and a different identity
+        // cannot have published this directory.
+        if (stage.retired === null) {
+          return false;
+        }
+        return (
+          dirname(stage.path) !== context.cache ||
+          !lstatSync(stage.path, { throwIfNoEntry: false }) ||
+          !rowMatches(stage, "", directory(stage.path))
+        );
+      });
+      if (blocked) {
+        continue;
+      }
+    }
     const unrecordedStage = row.kind === "install" && source === row.path && row.dev === null;
     if (!unrecordedStage && !rowMatches(row, "", identity)) {
       throw new Error("PR dependency transition identity changed");
     }
     if (row.kind === "install") {
-      // Do not remove an entry another pending publisher owns.
-      if (
-        source === entry &&
-        context.db
-          .prepare(
-            "SELECT 1 FROM dependency_transitions WHERE entry_key = ? AND path != ? AND kind = 'install'",
-          )
-          .get(row.entry_key, row.path)
-      ) {
-        continue;
-      }
       rmSync(source, { recursive: true });
       context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
     } else {
@@ -1901,14 +1918,12 @@ function collectAndDrain(cache, current, hold) {
     if (outcome.holdError) {
       throw outcome.holdError;
     }
-    return outcome.held;
-  }
-  if (failures.length === 1) {
+  } else if (failures.length === 1) {
     throw failures[0];
-  }
-  if (failures.length) {
+  } else if (failures.length) {
     throw new AggregateError(failures, failures.map((error) => error.message).join("; "));
   }
+  return outcome.held;
 }
 
 function warnCollection(error) {

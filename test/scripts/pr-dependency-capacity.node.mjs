@@ -474,6 +474,8 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
       assert.match(partial.stderr, /Warning:.*fixture retirement denied/);
       assert.match(partial.stderr, /installation ledger differs; retain installation/);
       assert.equal(existsSync(invalid), true);
+      const competitor = join(cache, `install-${process.pid}-active`);
+      mkdirSync(competitor, { mode: 0o700 });
       api.withDependencyCacheLock(cache, (cacheLock) => {
         const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
         try {
@@ -502,11 +504,21 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
           assert.deepEqual(identity(requested), before);
           db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(detached);
           transition.run(detached, entries[0], ...before);
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'install', ?, ?, ?, ?, ?, ?, ?)",
+          ).run(
+            competitor,
+            entries[0],
+            anchor,
+            ...identity(anchor).slice(0, 2),
+            ...identity(competitor),
+          );
         } finally {
           db.close();
         }
       });
       succeeded(runBootstrap([floor, floor]), "same-key interrupted detach recovery");
+      assert.equal(existsSync(competitor), true);
       assert.deepEqual(retired.filter(existsSync), [retired[9]]);
       assert.equal(existsSync(join(cache, key(100))), false);
       assert.equal(existsSync(join(cache, key(101))), true);
@@ -515,6 +527,105 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\ninstall\n");
     } finally {
       closeSync(fd);
+    }
+  },
+);
+
+function seedInstallations(cache, db) {
+  for (let index = 0; index < 5; index++) {
+    const entry = join(cache, key(index));
+    mkdirSync(entry, { mode: 0o700 });
+    db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
+      key(index),
+      ...identity(entry),
+      index,
+    );
+  }
+}
+
+test(
+  "interrupted publication after a completed eviction replays before the stale retirement",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const api = await import(pathToFileURL(lifetime));
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    api.withDependencyCacheLock(cache, () => {});
+    const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+    t.after(() => db.close());
+    seedInstallations(cache, db);
+    const requested = join(cache, key(0));
+    const transitions = db.prepare("SELECT kind FROM dependency_transitions ORDER BY kind");
+    const kinds = () => transitions.all().map((row) => row.kind);
+    const stdio = ["pipe", "pipe", "pipe", ...Array(4).fill("ignore")];
+    const run = (role, body, lifetimePath, lifetimeFd) => {
+      const path = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${role}`);
+      mkdirSync(path, { mode: 0o700 });
+      const anchorFd = openSync(path, "r");
+      try {
+        return f.run(process.execPath, ["--input-type=module", "-", cache, requested, path], {
+          input: `import * as api from ${JSON.stringify(pathToFileURL(lifetime).href)};
+import { renameSync } from "node:fs";
+const [cache, entry, path] = process.argv.slice(2);
+const anchor = api.claimCreatedAnchor(path, process.ppid);
+${body}`,
+          env: lifetimePath ? { ...f.env, OPENCLAW_PR_LIFETIME_FILE: lifetimePath } : f.env,
+          stdio: [...stdio, lifetimeFd ?? "ignore", "ignore", anchorFd],
+        });
+      } finally {
+        closeSync(anchorFd);
+      }
+    };
+    const prior = identity(requested);
+    succeeded(f.run(process.execPath, [lifetime, "collect"]));
+    assert.equal(existsSync(requested), false);
+    assert.deepEqual(kinds(), ["retire"]);
+    const lease = join(cache, `lifetime-${process.pid}-abc`);
+    const fd = openSync(lease, "wx+", 0o600);
+    try {
+      succeeded(
+        f.run(
+          "python3",
+          ["-I", "-B", "-S", resolve("scripts/pr-lib/cache-lifetime-process.py"), "shared", "7"],
+          { stdio: [...stdio, fd] },
+        ),
+      );
+      succeeded(
+        run(
+          "publisher",
+          `const stage = api.withDependencyCacheLock(cache, lock => api.stageDependencyCache(lock, entry, anchor));
+renameSync(stage, entry);`,
+          lease,
+          fd,
+        ),
+      );
+      assert.deepEqual(kinds(), ["install", "retire"]);
+      // Model inode reuse while the publisher still owns the renamed stage.
+      const publication = identity(requested);
+      const update = db.prepare("UPDATE dependency_transitions SET ino = ? WHERE kind = 'retire'");
+      update.run(publication[1]);
+      for (const current of ["", join(cache, key(1)), requested]) {
+        const detached = api.withDependencyCacheLock(cache, (cacheLock) =>
+          api.collectUnusedDependencyCaches(cacheLock, current),
+        );
+        assert.deepEqual(detached, []);
+        assert.deepEqual(identity(requested), publication);
+        assert.deepEqual(kinds(), ["install", "retire"]);
+      }
+      update.run(prior[1]);
+    } finally {
+      closeSync(fd);
+    }
+    for (const role of ["caller", "again"]) {
+      const result = run(
+        role,
+        'if (api.collectAndHoldDependencyCache(cache, entry, anchor)) throw new Error("unexpected hit");',
+      );
+      succeeded(result);
+      assert.doesNotMatch(result.stderr, /Warning:/);
+      assert.equal(existsSync(requested), false);
+      assert.deepEqual(kinds(), []);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
     }
   },
 );
@@ -529,15 +640,7 @@ test(
     api.withDependencyCacheLock(cache, () => {});
     const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
     try {
-      for (let index = 0; index < 5; index++) {
-        const entry = join(cache, key(index));
-        mkdirSync(entry, { mode: 0o700 });
-        db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
-          key(index),
-          ...identity(entry),
-          index,
-        );
-      }
+      seedInstallations(cache, db);
       const anchors = [];
       for (let index = 0; index < 2; index++) {
         const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${index}`);
