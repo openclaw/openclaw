@@ -492,13 +492,7 @@ export const streamGoogleInteractions: StreamFunction<
       throwIfModelStreamAborted(options?.signal);
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
-      let toolTiming: { confirmed?: boolean } | undefined;
-      const toolDecisions: { confirmed?: boolean }[] = [];
-      const rejectToolTiming = () => {
-        for (const decision of toolDecisions) {
-          decision.confirmed = false;
-        }
-      };
+      const toolTiming: { confirmed?: boolean } = {};
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
       const usage: Record<string, number | undefined> = {};
@@ -532,18 +526,22 @@ export const streamGoogleInteractions: StreamFunction<
           return;
         }
         if (currentBlock.type === "toolCall") {
-          if (settleTiming && toolTiming) {
-            toolTiming.confirmed = false;
+          try {
+            if (currentBlock.partialJson?.trim()) {
+              currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
+            }
+            currentBlock.arguments = mapGoogleToolArguments(
+              providerContext.tools,
+              currentBlock.name,
+              currentBlock.arguments,
+              "decode",
+            );
+          } catch (error) {
+            if (settleTiming) {
+              toolTiming.confirmed = false;
+            }
+            throw error;
           }
-          if (currentBlock.partialJson?.trim()) {
-            currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
-          }
-          currentBlock.arguments = mapGoogleToolArguments(
-            providerContext.tools,
-            currentBlock.name,
-            currentBlock.arguments,
-            "decode",
-          );
           delete currentBlock.partialJson;
           const completion = {
             type: "toolcall_end" as const,
@@ -551,13 +549,7 @@ export const streamGoogleInteractions: StreamFunction<
             toolCall: currentBlock,
             partial: output,
           };
-          if (toolTiming) {
-            if (settleTiming) {
-              toolTiming.confirmed = true;
-            }
-            recordAssistantEventSnapshot(completion, undefined, true, toolTiming);
-            toolTiming = undefined;
-          }
+          recordAssistantEventSnapshot(completion, undefined, true, toolTiming);
           stream.push(completion);
         } else {
           if (currentBlock.type === "thinking") {
@@ -639,8 +631,6 @@ export const streamGoogleInteractions: StreamFunction<
           partialJson: Object.keys(args).length > 0 ? JSON.stringify(args) : "",
         };
         output.content.push(toolCall);
-        toolTiming = {};
-        toolDecisions.push(toolTiming);
         const start = {
           type: "toolcall_start" as const,
           contentIndex: currentBlockIndex,
@@ -678,7 +668,7 @@ export const streamGoogleInteractions: StreamFunction<
         const { event, eventType, data: dataStr } = record;
 
         if (eventType === "error") {
-          rejectToolTiming();
+          toolTiming.confirmed = false;
           const providerError = asOptionalRecord(event.error);
           const message =
             readStringField(providerError, "message") ?? "Google Interactions stream failed";
@@ -838,7 +828,7 @@ export const streamGoogleInteractions: StreamFunction<
             const hasToolCalls = output.content.some((b) => b.type === "toolCall");
             output.stopReason = hasToolCalls ? "toolUse" : "stop";
           } else {
-            rejectToolTiming();
+            toolTiming.confirmed = false;
             if (status !== "incomplete") {
               throw new Error(`Google Interactions API completed with status: ${status}`);
             }
@@ -886,6 +876,7 @@ export const streamGoogleInteractions: StreamFunction<
         throw new Error("An unknown error occurred");
       }
 
+      toolTiming.confirmed = output.stopReason === "toolUse";
       stream.push(
         {
           type: "done",

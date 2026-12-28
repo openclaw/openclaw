@@ -1,4 +1,5 @@
 import {
+  BedrockRuntimeServiceException,
   type CachePointBlock,
   CacheTTL,
   type BedrockRuntimeClient,
@@ -16,7 +17,6 @@ import {
   type ToolChoice,
   type ToolConfiguration,
   ToolResultStatus,
-  ValidationException,
 } from "@aws-sdk/client-bedrock-runtime";
 import type { DocumentType } from "@smithy/types";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
@@ -471,17 +471,21 @@ function streamBedrock(
           }
         } else if (item.metadata) {
           handleMetadata(item.metadata);
-        } else if (item.internalServerException) {
-          throw item.internalServerException;
         } else if (item.modelStreamErrorException) {
+          if (item.modelStreamErrorException.originalStatusCode !== undefined) {
+            toolAcceptance.confirmed = false;
+          }
           throw item.modelStreamErrorException;
-        } else if (item.validationException) {
-          toolAcceptance.confirmed = false;
-          throw item.validationException;
-        } else if (item.throttlingException) {
-          throw item.throttlingException;
-        } else if (item.serviceUnavailableException) {
-          throw item.serviceUnavailableException;
+        } else {
+          const rejection =
+            item.internalServerException ??
+            item.validationException ??
+            item.throttlingException ??
+            item.serviceUnavailableException;
+          if (rejection) {
+            toolAcceptance.confirmed = false;
+            throw rejection;
+          }
         }
       }
 
@@ -506,7 +510,7 @@ function streamBedrock(
       stream.push({ type: "done", reason: output.stopReason, message: output }, messageStopAt);
       stream.end();
     } catch (error) {
-      if (error instanceof ValidationException) {
+      if (error instanceof BedrockRuntimeServiceException) {
         toolAcceptance.confirmed = false;
       }
       failTransportStream({

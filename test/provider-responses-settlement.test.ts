@@ -2317,6 +2317,25 @@ const terminalToolCases = (["anthropic", "anthropic-sdk", "bedrock", "google"] a
         "interrupted",
         "limit then disconnect",
         "provider error",
+        ...(provider === "google"
+          ? [
+              "invalid sibling",
+              "invalid sibling on next step",
+              "invalid sibling at terminal",
+              "sibling interrupted",
+              "valid sibling",
+            ]
+          : []),
+        ...(provider === "bedrock"
+          ? [
+              "model 400",
+              "model 429",
+              "model 500",
+              "service unavailable",
+              "throttled",
+              "internal error",
+            ]
+          : []),
       ] as const
     ).flatMap((outcome) => [true, false].map((text) => ({ provider, outcome, text }))),
 );
@@ -2329,9 +2348,27 @@ it.each(terminalToolCases)(
     const { signal } = new AbortController();
     const host = getAiTransportHost();
     const args = { q: "ready" };
-    const providerError = outcome === "provider error";
-    const rejected = outcome === "rejected" || providerError;
-    const interrupted = outcome === "interrupted";
+    const sibling = outcome.includes("sibling");
+    const invalidSibling = outcome.startsWith("invalid sibling");
+    const serviceError = new Error("provider rejected");
+    const bedrockError = outcome.startsWith("model ")
+      ? {
+          modelStreamErrorException: Object.assign(serviceError, {
+            originalStatusCode: Number(outcome.slice(6)),
+          }),
+        }
+      : outcome === "throttled"
+        ? { throttlingException: serviceError }
+        : outcome === "service unavailable"
+          ? { serviceUnavailableException: serviceError }
+          : outcome === "internal error"
+            ? { internalServerException: serviceError }
+            : outcome === "provider error" && provider === "bedrock"
+              ? { validationException: serviceError }
+              : undefined;
+    const providerError = outcome === "provider error" || bedrockError !== undefined;
+    const rejected = outcome === "rejected" || providerError || invalidSibling;
+    const interrupted = outcome === "interrupted" || outcome === "sibling interrupted";
     const disconnected = outcome === "limit then disconnect";
     const truncated = outcome === "length" || disconnected;
     const preview =
@@ -2380,6 +2417,27 @@ it.each(terminalToolCases)(
     };
     const finish = () => {
       clock.mockReturnValue(start + 100);
+      if (sibling) {
+        send("step.stop");
+        send("step.start", {
+          step: { type: "function_call", id: "next", name: "read", arguments: {} },
+        });
+        send("step.delta", {
+          delta: { type: "arguments_delta", arguments: outcome === "valid sibling" ? "{}" : "[]" },
+        });
+        if (interrupted) {
+          breakOnNextRead = true;
+          return;
+        }
+        if (outcome === "invalid sibling on next step") {
+          send("step.start", { step: { type: "model_output", content: [] } });
+        } else if (outcome !== "invalid sibling at terminal") {
+          send("step.stop");
+        }
+        send("interaction.completed", { interaction: { id: "resp", status: "requires_action" } });
+        input.close();
+        return;
+      }
       if (interrupted) {
         input.error(new Error("interrupted"));
         return;
@@ -2440,8 +2498,8 @@ it.each(terminalToolCases)(
                 { contentBlockStop: { contentBlockIndex: 1 } },
               ]
             : []),
-          ...(providerError
-            ? [{ validationException: new Error("provider rejected") }]
+          ...(bedrockError
+            ? [bedrockError]
             : interrupted
               ? []
               : [
@@ -2503,7 +2561,10 @@ it.each(terminalToolCases)(
         if (event.type === "toolcall_end") {
           calls.push(event.toolCall.arguments);
         }
-        if (provider === "bedrock") {
+        if (
+          provider === "bedrock" ||
+          (sibling && "contentIndex" in event && event.contentIndex >= (text ? 2 : 1))
+        ) {
           continue;
         }
         if (event.type === "start") {
@@ -2554,20 +2615,37 @@ it.each(terminalToolCases)(
       if (providerError) {
         expect(reply.errorMessage).toContain("provider rejected");
       }
-      expect(delivered).toEqual(text ? [preview, "visible"] : [preview]);
+      if (invalidSibling) {
+        expect(reply.errorCode).toBe("malformed_tool_call_arguments");
+      }
+      expect(delivered).toEqual([
+        preview,
+        ...(text ? ["visible"] : []),
+        ...(sibling ? [outcome === "valid sibling" ? "{}" : "[]"] : []),
+      ]);
       expect(reply.stopReason, reply.errorMessage).toBe(
         rejected || interrupted || disconnected ? "error" : truncated ? "length" : "toolUse",
       );
       expect(calls).toEqual(
-        (!rejected && !interrupted && !disconnected) ||
-          (provider === "google" && (text || disconnected))
-          ? [args]
-          : [],
+        sibling
+          ? outcome === "valid sibling"
+            ? [args, {}]
+            : [args]
+          : (!rejected && !interrupted && !disconnected) ||
+              (provider === "google" && (text || disconnected))
+            ? [args]
+            : [],
       );
       expect(reply.content.filter((x) => x.type === "text").map((x) => x.text)).toEqual(
         text ? ["visible"] : [],
       );
-      const first = interrupted ? undefined : outcome === "accepted" ? 60 : text ? 80 : undefined;
+      const first = interrupted
+        ? undefined
+        : outcome === "accepted" || outcome === "valid sibling"
+          ? 60
+          : text
+            ? 80
+            : undefined;
       expect(await exportedTiming()).toEqual({
         first,
         bound: interrupted ? 60 : undefined,
