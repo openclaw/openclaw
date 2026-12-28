@@ -1,7 +1,6 @@
-import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { resolveSessionLaunchPresentation } from "./chat-spawned-subagent.ts";
-import { showsAvatar } from "./components/chat-activity-operations.ts";
+import { artworkToolName, showsAvatar } from "./components/chat-activity-operations.ts";
 import type { segmentActivityGroup } from "./components/chat-activity-projection.ts";
 import type { ActivityOperationProps } from "./components/chat-message-bubble-options.ts";
 import { prepareGroupedMessage } from "./components/chat-message-bubble-presentation.ts";
@@ -20,9 +19,12 @@ export function artworkNames(target: IconTarget, childrenOnly = false): string[]
     const rows = childrenOnly ? [...group.children] : [group];
     const peers = options.subagents?.subagentSessions;
     for (const { card, children } of rows) {
-      const launch = resolveSessionLaunchPresentation(card, undefined, peers);
-      if (!showsAvatar(launch)) {
-        names.push(...artworkNames(unwrapToolCallForDisplay(card).name));
+      const name = artworkToolName(card);
+      if (name === undefined) {
+        continue;
+      }
+      if (!showsAvatar(resolveSessionLaunchPresentation(card, undefined, peers))) {
+        names.push(...artworkNames(name));
       }
       if (children.length && options.isToolExpanded?.(contexts.get(card)!.disclosureId, card)) {
         rows.push(...children);
@@ -34,7 +36,7 @@ export function artworkNames(target: IconTarget, childrenOnly = false): string[]
     const inline = target.onlyToolCards || !target.expandsSingleToolCard;
     return target.toolCards.flatMap((card) => {
       const op = inline ? target.toolRenderOptions.toolCardOverrides?.get(card) : undefined;
-      return op === null ? [] : artworkNames(op ?? unwrapToolCallForDisplay(card).name);
+      return op === null ? [] : artworkNames(op ?? artworkToolName(card));
     });
   }
   const { options } = target.context;
@@ -49,9 +51,8 @@ export function artworkNames(target: IconTarget, childrenOnly = false): string[]
     const rendered = prepareChatMessageRender(group.messages[0]!.message);
     const opts = { ...options, isStreaming: group.isStreaming, toolCardOverrides: overrides };
     const row = prepareGroupedMessage(rendered, key, opts);
-    const card = row.singleToolCard;
     return row.onlyToolCards || row.toolMessageExpanded
       ? artworkNames(row)
-      : artworkNames(card ? unwrapToolCallForDisplay(card).name : undefined);
+      : artworkNames(artworkToolName(row.singleToolCard));
   });
 }

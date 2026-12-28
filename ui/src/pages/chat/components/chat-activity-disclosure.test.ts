@@ -235,15 +235,16 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   const call = (id: string, parentToolCallId?: string) =>
     createToolCall(id, id, {}, { runId, parentToolCallId });
   const blocks = [call("parent"), call("child", "parent"), call("leaf", "child"), call("sibling")];
+  const denied = { ...call("denied", "parent"), details: { permissionMissing } };
+  blocks.push(denied, call("under_denied", "denied"));
   const activity = blocks.map(({ id }) => preparedOutcome(undefined, id, { name: id, title: id }));
   const message = createAssistantMessage(blocks, { runId, activity });
   const pair = ["rain", "wind"].map((id) => createToolResultBlock(id, id, "Done"));
   pair.push(createToolResultBlock("gust", "gust", "Brief", { parentToolCallId: "wind", runId }));
   const result = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
   const direct = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
-  const note = (id: string) =>
-    createToolResultMessage(id, "progress_card", "Progress card cleared");
-  const items = [message, result, direct, note("one"), note("two")];
+  const ack = (id: string) => createToolResultMessage(id, "progress_card", "Progress card cleared");
+  const items = [message, result, direct, ack("one"), ack("two")];
   const entries = items.map((item, i) => createMessageEntry(String(i), item));
   const groups = [createToolGroup("nested", entries)];
   const expanded = new Set<string>();

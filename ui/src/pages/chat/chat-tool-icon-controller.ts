@@ -61,6 +61,9 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
     const known = new Set<string>();
     const requested = new Set<string>();
     const pending = new Set<string>();
+    const reopened = new Set<string>();
+    const retryImages = (keys?: string[]) =>
+      keys?.forEach((key) => loader?.isUnavailable(key) && loader.invalidate(key));
     const isCurrent = () => !disposed && sameBinding(owner, readBinding());
     let loader:
       | ReturnType<typeof import("./chat-tool-icon-artwork.ts").createToolArtworkLoader>
@@ -79,6 +82,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
       if (!isPresented()) {
         pending.forEach((name) => requested.delete(name));
         pending.clear();
+        reopened.clear();
         return;
       }
       for (const name of pending) {
@@ -113,6 +117,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
             },
           );
           const keys = resolveToolArtwork(tools, plugins, artwork);
+          reopened.forEach((name) => retryImages(keys.get(name)));
           for (const key of keys.keys()) {
             pending.delete(key);
           }
@@ -131,6 +136,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
             return;
           }
           active.loading = false;
+          reopened.clear();
           refresh();
         });
     }
@@ -148,12 +154,11 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
         }
         requested.add(name);
         const opening = mode === "open";
-        const missed = opening && loader ? keys.get(name)?.filter(loader.isUnavailable) : null;
-        missed?.forEach((key) => loader?.invalidate(key));
         const retry = opening && !owner.loading;
         const revalidate = opening && loader && owner.generation === undefined;
         if (revalidate || (!cached && !keys.has(name) && (retry || !known.has(name)))) {
           if (revalidate) {
+            reopened.add(name);
             setToolKeys((previous) => new Map(previous).set(name, []));
             if (owner.loading) {
               return undefined;
@@ -167,6 +172,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
           }
           return undefined;
         }
+        retryImages(opening ? keys.get(name) : undefined);
         const currentLoader = loader;
         if (!currentLoader) {
           return undefined;

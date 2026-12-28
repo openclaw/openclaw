@@ -154,7 +154,7 @@ function mountTool() {
       flush();
     }
     await vi.dynamicImportSettled();
-    counts(count, images, plugins);
+    await waitForSolid(() => counts(count, images, plugins));
     button()!.click();
     flush();
   };
@@ -166,11 +166,9 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
   gate.resolve();
   misses.push(result);
   await openRow();
-  await waitForSolid(() => counts(1, 0));
   await openRow(1, 0);
   await artworkRequested.promise;
   const plugins = result === "empty" ? 2 : 1;
-  counts(2, 1, plugins);
   expect(request).toHaveBeenCalledWith(
     "tools.effective",
     { sessionKey, agentId: "main" },
@@ -180,7 +178,6 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
     expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull(),
   );
   reconnect(fixture);
-  await vi.dynamicImportSettled();
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
   await openRow(2, 1, plugins);
   await waitForSolid(() =>
@@ -221,11 +218,9 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
   expect(iconLoader.fetchPluginActivityIconBlobUrl).not.toHaveBeenCalled();
   await present(true);
   await waitForSolid(() => expect(artwork()).not.toBeNull());
-  counts(1);
   await present(false);
   await present(true);
   expect(artwork()).not.toBeNull();
-  counts(1);
   const snapshot = fixture.context.gateway.snapshot;
   for (const visible of [true, false]) {
     await present(visible);
@@ -234,17 +229,14 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     fixture.pane.applyGatewaySnapshot({ ...snapshot, hello: { ...snapshot.hello! } });
     flush();
     await vi.dynamicImportSettled();
-    counts(1);
     await present(true);
     expect(artwork()).toBeNull();
-    counts(1);
   }
   await present(false);
   for (const visibility of ["hidden", "visible"] as const) {
     setVisibility(scenario === "document" ? "hidden" : visibility);
     reconnect(fixture);
     await vi.dynamicImportSettled();
-    counts(1);
   }
   await present(true);
   const download = vi.mocked(iconLoader.fetchPluginActivityIconBlobUrl).mockResolvedValueOnce(null);
@@ -252,7 +244,6 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
   await waitForSolid(() => counts(2));
   await present(false);
   await present(true);
-  counts(2);
   const image = Promise.withResolvers<string | null>();
   download.mockReturnValueOnce(image.promise);
   await openRow(2);

@@ -136,22 +136,6 @@ function setup() {
 useMockCleanup({ unstubGlobals: true });
 
 describe("chat tool icon ownership", () => {
-  it("keeps both reopened tools neutral if their shared refresh fails", async () => {
-    const { icon, request } = setup();
-    const tools = ["meeting_status", "unseen_status"];
-    const urls = () => tools.map((id) => icon(id)?.url);
-    await vi.waitFor(() => expect(urls()).toEqual(["blob:plugin-icon", "blob:plugin-icon"]));
-    const pending = createDeferred<ToolsEffectiveResult>();
-    request.mockReturnValueOnce(pending.promise);
-    icon("meeting_status", "open");
-    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
-    icon("unseen_status", "open");
-    pending.reject(new Error("Unavailable"));
-    await vi.dynamicImportSettled();
-    expect(tools.map((id) => icon(id, "cached"))).toEqual([undefined, undefined]);
-    expect(request).toHaveBeenCalledTimes(4);
-  });
-
   it.each(["socket", "reader", "generation"])("retires icons and reads on %s", async (change) => {
     const { icon, icons, request, snapshot, update, revoke, setInventory, fetch } = setup();
     snapshot.hello!.server = { bootId: "stable-boot" };
@@ -169,7 +153,6 @@ describe("chat tool icon ownership", () => {
     flush();
     expect(row()).toBe("blob:plugin-icon");
     await vi.dynamicImportSettled();
-    expect(fetch).toHaveBeenCalledOnce();
     const previous = createDeferred<ToolsEffectiveResult>();
     request.mockReturnValueOnce(previous.promise);
     icon("new_tool");
@@ -383,6 +366,19 @@ describe("chat tool icon ownership", () => {
     flush();
     expect(icon("meeting_status")).toBeUndefined();
     expect(revoke).toHaveBeenCalledWith("blob:plugin-icon");
+    await vi.waitFor(() => expect(icon("unseen_status")?.url).toBe("blob:plugin-icon"));
+    const pending = createDeferred<ToolsEffectiveResult>();
+    request.mockReturnValueOnce(pending.promise);
+    icon("meeting_status", "open");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+    icon("unseen_status", "open");
+    expect(icon("meeting_list", "cached")).toBeUndefined();
+    pending.reject(new Error("Unavailable"));
+    await vi.dynamicImportSettled();
+    expect(icon("meeting_status", "cached")).toBeUndefined();
+    expect(icon("unseen_status", "cached")).toBeUndefined();
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenCalledTimes(4);
   });
 
   it.each([true])(

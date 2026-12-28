@@ -76,6 +76,11 @@ export function descendantCards(group: ToolCallGroup<ToolCard>) {
   return cards;
 }
 
+export const artworkToolName = (card: ToolCard | null | undefined) =>
+  card && !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing)
+    ? unwrapToolCallForDisplay(card).name
+    : undefined;
+
 export const showsAvatar = (launch: ReturnType<typeof resolveSessionLaunchPresentation>) =>
   launch?.kind === "subagent" && Boolean(launch.label && launch.childKey);
 
