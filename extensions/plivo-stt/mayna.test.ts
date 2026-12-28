@@ -1,6 +1,7 @@
 import { resolveConfiguredCapabilityProviderAsync } from "openclaw/plugin-sdk/provider-selection-runtime";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import plugin from "./index.js";
 import { readMaynaTranscript, transcribeMaynaAudio } from "./mayna-audio.js";
 import {
   buildMaynaRealtimeTranscriptionProvider,
@@ -13,6 +14,16 @@ import {
   normalizeMaynaLanguageList,
 } from "./mayna-shared.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => {
+  const original = await importOriginal<typeof import("openclaw/plugin-sdk/runtime-env")>();
+  return {
+    ...original,
+    createSubsystemLogger: (name: string) =>
+      Object.assign(original.createSubsystemLogger(name), { warn }),
+  };
+});
 
 const AUTH_ID = "MAXXXXXXXXXXXXXXXXXX";
 
@@ -223,6 +234,17 @@ describe("Mayna realtime credentials", () => {
     },
   );
 
+  it("logs which credential is wrong when Voice Call checks an explicit choice", async () => {
+    warn.mockReset();
+    const providerConfig = { authId: "not/an-id", apiKey: "config-token" };
+    const check = (selectedExplicitly: boolean) =>
+      provider.isConfiguredAsync?.({ cfg: {}, providerConfig, selectedExplicitly });
+    expect(await check(false)).toBe(false);
+    expect(warn).not.toHaveBeenCalled();
+    expect(await check(true)).toBe(false);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/auth ID is invalid/));
+  });
+
   it("takes live calls only when the user picks Mayna", async () => {
     vi.stubEnv("PLIVO_AUTH_ID", AUTH_ID);
     vi.stubEnv("PLIVO_AUTH_TOKEN", "env-token");
@@ -245,6 +267,21 @@ describe("Mayna realtime credentials", () => {
 });
 
 describe("Plivo STT manifest", () => {
+  it("offers only the token as an API key", () => {
+    expect(manifest.setup.providers[0]?.envVars).toEqual(["PLIVO_AUTH_TOKEN"]);
+  });
+
+  it("opts out of automatic file transcription", () => {
+    const registerMediaUnderstandingProvider = vi.fn();
+    plugin.register({
+      registerMediaUnderstandingProvider,
+      registerRealtimeTranscriptionProvider: vi.fn(),
+    } as never);
+    expect(registerMediaUnderstandingProvider).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "plivo", autoSelect: { audio: false } }),
+    );
+  });
+
   it("does not rank Mayna for automatic audio transcription", () => {
     expect(manifest.mediaUnderstandingProviderMetadata.plivo).not.toHaveProperty("autoPriority");
   });

@@ -153,7 +153,18 @@ export function buildMaynaRealtimeTranscriptionProvider({
     // No autoSelectOrder: isConfigured turns down automatic selection.
     resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
     isConfigured,
-    isConfiguredAsync: async (ctx) => isConfigured(ctx),
+    isConfiguredAsync: async (ctx) => {
+      const configured = isConfigured(ctx);
+      if (!configured && ctx.selectedExplicitly) {
+        // Voice Call only reports "not configured", so say which credential to fix.
+        // Loaded here because the capability catalog must not import host logging.
+        const { createSubsystemLogger } = await import("openclaw/plugin-sdk/runtime-env");
+        createSubsystemLogger("plivo-stt").warn(
+          plivoCredentialsError(normalizeProviderConfig(ctx.providerConfig).authId).message,
+        );
+      }
+      return configured;
+    },
     createSession: (req) => {
       const normalized = normalizeProviderConfig(req.providerConfig);
       const credentials = resolveConfiguredCredentials(normalized);

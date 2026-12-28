@@ -11,6 +11,8 @@ export default definePluginEntry({
     api.registerMediaUnderstandingProvider({
       id: "plivo",
       capabilities: ["audio"],
+      // Transcribe files with Mayna only when the user names it as the audio model.
+      autoSelect: { audio: false },
       defaultModels: { audio: DEFAULT_MAYNA_MODEL },
       transcribeAudio: transcribeMaynaAudio,
     });

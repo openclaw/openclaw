@@ -14,10 +14,7 @@
     "providers": [
       {
         "id": "plivo",
-        "envVars": [
-          "PLIVO_AUTH_ID",
-          "PLIVO_AUTH_TOKEN"
-        ]
+        "envVars": ["PLIVO_AUTH_TOKEN"]
       }
     ]
   },

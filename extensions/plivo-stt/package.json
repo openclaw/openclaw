@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/plivo-stt",
-  "version": "2026.12.7",
+  "version": "2026.12.19",
   "description": "OpenClaw Plivo (Mayna) speech-to-text plugin.",
   "repository": {
     "type": "git",
@@ -18,13 +18,13 @@
       "clawhubSpec": "clawhub:@openclaw/plivo-stt",
       "npmSpec": "@openclaw/plivo-stt",
       "defaultChoice": "npm",
-      "minHostVersion": ">=2026.6.8"
+      "minHostVersion": ">=2026.12.19"
     },
     "compat": {
-      "pluginApi": ">=2026.12.7"
+      "pluginApi": ">=2026.12.19"
     },
     "build": {
-      "openclawVersion": "2026.12.7",
+      "openclawVersion": "2026.12.19",
       "bundledDist": false
     },
     "release": {
