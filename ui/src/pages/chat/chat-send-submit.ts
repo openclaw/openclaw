@@ -494,6 +494,7 @@ async function submitChat(
       const waitsForPicker = key === "redirect";
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
+      const opensChatWithMessage = key === "new" && parsed.args.trim() !== "";
       const exportsSession = key === "export-session";
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
@@ -515,7 +516,13 @@ async function submitChat(
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
-          : clearComposer(forksConversation ? "all" : isRunCommand ? "annotations" : "references");
+          : clearComposer(
+              forksConversation || opensChatWithMessage
+                ? "all"
+                : isRunCommand
+                  ? "annotations"
+                  : "references",
+            );
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
         if (isRunCommand) {
           scheduleChatScroll(host, true, false, { source: "manual" });

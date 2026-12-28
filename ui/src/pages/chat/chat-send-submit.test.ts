@@ -858,13 +858,19 @@ describe("handleSendChat immediate local commands", () => {
     },
   );
 
-  it.each([true, false])(
-    "settles staged attachments when session creation succeeds: %s",
-    async (created) => {
+  it.each(
+    ["/new", "/new Describe this file"].flatMap((command) =>
+      [true, false].map((created) => ({ command, created })),
+    ),
+  )(
+    "settles staged attachments for $command when session creation succeeds: $created",
+    async ({ command, created }) => {
       const attachment = createStagedAttachment("new-session-att");
       let attachmentsAtCreation: ChatAttachment[] | undefined;
       const replyTarget = { messageId: "quoted-before-new", text: "Keep this quote" };
-      const host = createImmediateCommandHost("/new", attachment, { chatReplyTarget: replyTarget });
+      const host = createImmediateCommandHost(command, attachment, {
+        chatReplyTarget: replyTarget,
+      });
       host.createChatSession = vi.fn(async () => {
         if (created) {
           attachmentsAtCreation = [...host.chatAttachments];
@@ -874,11 +880,15 @@ describe("handleSendChat immediate local commands", () => {
       });
       await handleSendChat(host);
       expect(host.createChatSession).toHaveBeenCalledOnce();
-      if (created) {
+      if (created && command === "/new") {
         expect(attachmentsAtCreation).toStrictEqual([]);
         expect(host.chatAttachments).toStrictEqual([]);
+      } else if (created) {
+        expect(attachmentsAtCreation).toHaveLength(1);
+        expect(attachmentsAtCreation?.[0]).toMatchObject(attachment);
+        expect(getChatAttachmentDataUrl(attachmentsAtCreation![0]!)).toBe(attachmentDataUrl);
       } else {
-        expect(host.chatMessage).toBe("/new");
+        expect(host.chatMessage).toBe(command);
         expect(host.chatReplyTarget).toEqual(replyTarget);
         expect(host.chatAttachments).toHaveLength(1);
         expect(host.chatAttachments[0]).toMatchObject(attachment);
