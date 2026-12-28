@@ -18,8 +18,9 @@ describe("openclaw path CLI input limits", () => {
   it("keeps JSONL appends within the readable UTF-8 byte limit", async () => {
     const cwd = tempDirs.make("oc-path-cli-");
     const filePath = join(cwd, "events.jsonl");
-    // The remaining five bytes must cover the quotes and final newline too.
-    const before = Buffer.alloc(JSONC_INPUT_LIMIT_BYTES - 5, 0x20);
+    const exactFit = '"é"';
+    const record = Buffer.from(exactFit + "\n");
+    const before = Buffer.alloc(JSONC_INPUT_LIMIT_BYTES - record.length, 0x20);
     before.write("0\n", before.length - 2);
     writeFileSync(filePath, before);
     const target = "oc://events.jsonl/+";
@@ -36,13 +37,13 @@ describe("openclaw path CLI input limits", () => {
     }
 
     const rt = createTestRuntime();
-    await pathSetCommand(target, '"é"', { cwd, json: true }, rt);
+    await pathSetCommand(target, exactFit, { cwd, json: true }, rt);
     expect(rt.exitCode).toBe(0);
     expect(JSON.parse(stdoutText(rt))).toMatchObject({
       ok: true,
       bytesWritten: JSONC_INPUT_LIMIT_BYTES,
     });
-    expect(readFileSync(filePath).subarray(-5).toString()).toBe('"é"\n');
+    expect(readFileSync(filePath).subarray(-record.length)).toEqual(record);
   });
 
   it("preserves the JSONC size refusal when read-only decoding expands invalid UTF-8", async () => {
