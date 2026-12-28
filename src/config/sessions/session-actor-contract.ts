@@ -274,7 +274,7 @@ export type SessionActorOperations = {
   };
 } & {
   "session.actor.read": {
-    input: { target: SessionActorTarget };
+    input: { target: SessionActorTarget; hasPostgresOwner?: boolean };
     output: SessionActorHotState;
   };
 };

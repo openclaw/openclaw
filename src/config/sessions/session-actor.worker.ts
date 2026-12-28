@@ -419,6 +419,15 @@ export function createSessionActorWorker(
       let stale: Extract<SessionActorOutcome<never>, { kind: "stale-version" }> | undefined;
       try {
         requireTarget(target);
+        // Without a live scope owner, an old worker must not reissue a superseded epoch.
+        if (
+          context.postgresWriter !== undefined &&
+          !(command.type === "session.actor.read"
+            ? command.input.hasPostgresOwner
+            : command.input.handoff)
+        ) {
+          residents.drop(target.sessionKey);
+        }
         if (command.type === "session.actor.read") {
           database = context.open();
           registerSessionActorEntryPatchOwner(database, prepareEntryPatch);
@@ -485,7 +494,9 @@ export function createSessionActorWorker(
           if (
             expected !== undefined &&
             (!isDeepStrictEqual(before.hot.version, expected) ||
-              (handoff !== undefined && !isDeepStrictEqual(handoff.version, expected)))
+              (handoff !== undefined &&
+                (handoff.writeToken !== writeToken ||
+                  !isDeepStrictEqual(handoff.version, expected))))
           ) {
             const error = new Error("Session actor version changed before command admission");
             error.name = "SessionActorStaleVersionError";
@@ -501,6 +512,7 @@ export function createSessionActorWorker(
             context.postgresWriter !== undefined &&
             expected === undefined &&
             handoff?.writeToken === writeToken &&
+            handoff.version.postgresWriter !== context.postgresWriter &&
             isDeepStrictEqual(target, preimageTarget)
               ? handoff.version
               : before.hot.version;

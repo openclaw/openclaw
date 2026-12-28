@@ -58,6 +58,7 @@ function bindDurableSessionActor(
   const replica = createSessionActorReplica({
     target: params.target,
     lifetime,
+    postgres: Boolean(getDatabaseEngineInput("agent")),
     currentGeneration(postgresWriter) {
       return execution.capturePreparedGenerationClaim(postgresWriter)?.incarnation;
     },

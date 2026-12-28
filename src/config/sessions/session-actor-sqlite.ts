@@ -215,7 +215,13 @@ export function createSqliteSessionActorExecutor(
             let snapshot = params.replica.read();
             if (!snapshot) {
               const install = params.replica.beginRead();
-              snapshot = await scope.execute({ type: "session.actor.read", input: { target } });
+              snapshot = await scope.execute({
+                type: "session.actor.read",
+                input: {
+                  target,
+                  ...(params.replica.postgresOwner() && { hasPostgresOwner: true }),
+                },
+              });
               install(snapshot);
               snapshot = params.replica.read();
             }

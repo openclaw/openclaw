@@ -31,6 +31,10 @@ export type ReplicaCell = {
   bytes: number;
 };
 export type ReplicaPool = {
+  postgresOwners: WeakMap<
+    object,
+    Pick<SessionActorHotState, "version" | "writeToken"> & { key: string; generation: string }
+  >;
   cells: Map<string, ReplicaCell>;
   cellsBySessionKey: Map<string, Set<ReplicaCell>>;
   sharedFields: Map<object, { bytes: number; references: number }>;

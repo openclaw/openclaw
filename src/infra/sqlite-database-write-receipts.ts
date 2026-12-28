@@ -481,6 +481,20 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return readScopedWriteToken(sqlPublicationAnchor(connection), scope);
   }
 
+  // A weak key for host metadata with the same lifetime as an admitted write scope.
+  // Looking it up must neither create the scope nor extend its retention.
+  function sqliteDatabaseWriteScopeOwnerForPath(
+    location: string,
+    sessionKey: string,
+  ): object | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    const revision = record.writeScopes.get(normalizedWriteScopes(sessionKey)[0]!);
+    return revision && Atomics.load(revision.state, 1) === 0 ? revision : undefined;
+  }
+
   function readSqliteDatabaseScopedWriteTokenForPath(
     location: string,
     scope: string | readonly SqliteDatabaseWriteScope[],
@@ -629,6 +643,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     withoutSqliteDatabaseWriteScope,
     readSqliteDatabaseScopedWriteToken,
     readSqliteDatabaseScopedWriteTokenForPath,
+    sqliteDatabaseWriteScopeOwnerForPath,
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,

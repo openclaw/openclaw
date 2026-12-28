@@ -421,7 +421,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await Promise.all([board, cohort, held.done]);
     expect(log.toSorted()).toEqual(["board", "cohort:2", "independent"]);
   });
-  it.each(["explicit", "implicit", "append", "noop"])(
+  it.each(["explicit", "implicit", "append", "noop", "evicted"])(
     "keeps actor continuity for %s",
     async (mode) => {
       const [a, b] = pair("secondary");
@@ -442,31 +442,44 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       const messageJson = JSON.stringify({ role: "user", content: "handoff", timestamp: 1 });
       const input = { scope: a.scope, cwd: "/synthetic", messageJson };
       const append = { kind: "message" as const, input };
+      const noop = mode === "noop" || mode === "evicted";
       const write = async () => {
         using busy = await reserve(chat(), version.postgresWriter);
         const same = [{ kind: "activity" as const, updatedAt: entry!.updatedAt }];
-        const result =
-          mode === "noop"
-            ? await inTime(actor.patch({ ...cmd, reducers: same }, authority))
-            : await inTime(actor.appendTranscriptEvent({ ...cmd, append }, authority));
+        const result = noop
+          ? await inTime(actor.patch({ ...cmd, reducers: same }, authority))
+          : await inTime(actor.appendTranscriptEvent({ ...cmd, append }, authority));
         expect(result).toMatchObject({ kind: "committed" });
         const after = actor.snapshot(authority)!.version;
         expect(after).toMatchObject({ epoch: version.epoch, sequence: version.sequence + 1 });
         expect(after.postgresWriter).not.toBe(busy.index);
-        expect(await ids(a)).toHaveLength(mode === "noop" ? 0 : 1);
+        expect(await ids(a)).toHaveLength(noop ? 0 : 1);
         return result;
       };
-      const result = mode === "append" || mode === "noop" ? await write() : await patch();
+      const result = mode === "append" || noop ? await write() : await patch();
       expect(result).toMatchObject({ kind: "committed", receipt: { beforeVersion: version } });
       const retry = { ...cmd, commandId: randomUUID(), reducers, expected: version };
       const committed = actor.snapshot(authority)!.version;
+      if (mode === "evicted") {
+        for (let i = 0; i < 128; i++) {
+          const scope = { ...b.scope, sessionKey: "agent:secondary:" + randomUUID() };
+          await using sibling = await actorFor({ ...b, scope });
+          await sibling.actor.read(authority);
+        }
+        expect(actor.snapshot(authority)).toBeUndefined();
+      }
       const stale = await actor.patch(retry, authority);
       const snapshot = actor.snapshot(authority)!.version;
-      if (mode === "noop") {
+      if (noop) {
         expect((await exact(a))?.updatedAt).toBe(entry!.updatedAt);
       }
       const next = await actor.appendTranscriptEvent(
-        { ...cmd, commandId: randomUUID(), append },
+        {
+          ...cmd,
+          commandId: randomUUID(),
+          append,
+          expected: mode === "evicted" ? committed : undefined,
+        },
         authority,
       );
       expect({ stale, snapshot, next }).toMatchObject({

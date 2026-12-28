@@ -1,3 +1,4 @@
+import { sqliteDatabaseWriteScopeOwnerForPath } from "../../infra/sqlite-database-admission.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { sessionChangeAffectsStoredRow } from "../../sessions/session-row-facts.js";
@@ -276,6 +277,26 @@ function retainSnapshot(
   Object.freeze(state.transcript.watermark);
   cell.snapshot = state;
   cell.generation = generation;
+  // A committed no-op advances the actor version without changing the row token.
+  // Keep only the version witness, not the evictable entry or transcript, on its scope.
+  if (
+    generation &&
+    state.version.postgresWriter !== undefined &&
+    cell.target.database.kind === "file"
+  ) {
+    const scope = sqliteDatabaseWriteScopeOwnerForPath(
+      cell.target.database.nativeLocation,
+      cell.target.sessionKey,
+    );
+    if (scope) {
+      pool.postgresOwners.set(scope, {
+        key: sessionActorReplicaTargetKey(cell.target),
+        generation,
+        version: Object.freeze(state.version),
+        writeToken: state.writeToken,
+      });
+    }
+  }
   cell.bytes = chargeSessionActorReplicaEntryFields(pool, cell, state);
   pool.snapshots += 1;
   pool.bytes += cell.bytes;
@@ -611,6 +632,7 @@ export function retainSessionActorEntryFacts(
 export function createSessionActorReplica(params: {
   lifetime: SessionActorLifetime;
   target: FileTarget;
+  postgres?: boolean;
   currentGeneration: (postgresWriter?: number) => string | undefined;
 }) {
   ensureReplicaSubscription();
@@ -640,6 +662,30 @@ export function createSessionActorReplica(params: {
     expectedGeneration === generation(state.version.postgresWriter) &&
     sessionActorReplicaTargetKey(state.target) === key &&
     state.writeToken === writeToken;
+  const postgresOwner = () => {
+    const scope =
+      params.postgres &&
+      sqliteDatabaseWriteScopeOwnerForPath(target.database.nativeLocation, target.sessionKey);
+    const owner = scope && pool.postgresOwners.get(scope);
+    return owner &&
+      owner.key === key &&
+      owner.generation === generation(owner.version.postgresWriter)
+      ? owner
+      : undefined;
+  };
+  // Cold reads and stale replies prove row contents, not a transfer of ownership.
+  const reconcile = (state: SessionActorHotState, expectedGeneration: string | undefined) => {
+    const owner = postgresOwner();
+    if (
+      owner &&
+      owner.version.postgresWriter !== state.version.postgresWriter &&
+      owner.writeToken === state.writeToken &&
+      accepts(state, expectedGeneration)
+    ) {
+      return { state: { ...state, version: owner.version }, generation: owner.generation };
+    }
+    return { state, generation: expectedGeneration };
+  };
   const install = (
     state: SessionActorHotState,
     expectedGeneration: string | undefined,
@@ -677,9 +723,13 @@ export function createSessionActorReplica(params: {
       return owned.snapshot;
     },
     readEntry: () => (!closed ? readCurrentEntryCell(target)?.state : undefined),
+    postgresOwner,
     beginRead() {
       const expectedGeneration = begin();
-      return (state: SessionActorHotState) => install(state, expectedGeneration);
+      return (state: SessionActorHotState) => {
+        const current = reconcile(state, expectedGeneration);
+        return install(current.state, current.generation);
+      };
     },
     beginCommand() {
       const previous = owned.snapshot;
@@ -687,25 +737,17 @@ export function createSessionActorReplica(params: {
       const reference = previous ?? (owned.entry?.snapshots === "full" ? owned.entry : undefined);
       const previousGeneration = owned.generation;
       const expectedGeneration = begin();
+      const owner = postgresOwner();
+      let staleGeneration = expectedGeneration;
       return {
         preimage: previousGeneration === expectedGeneration ? reference : undefined,
-        handoff:
-          previousGeneration !== expectedGeneration &&
-          previous?.version.postgresWriter !== undefined &&
-          accepts(previous, previousGeneration)
-            ? { version: previous.version, writeToken: previous.writeToken }
-            : undefined,
+        handoff: owner && { version: owner.version, writeToken: owner.writeToken },
         accountingSeed:
           previousGeneration === expectedGeneration ? owned.accountingSeed : undefined,
         stalePostimage(state: SessionActorHotState): SessionActorHotState {
-          return previous?.version.postgresWriter !== undefined &&
-            previous.version.postgresWriter !== state.version.postgresWriter &&
-            previous.writeToken === state.writeToken &&
-            owned.snapshot === previous &&
-            accepts(previous, previousGeneration) &&
-            accepts(state, expectedGeneration)
-            ? previous
-            : state;
+          const current = reconcile(state, expectedGeneration);
+          staleGeneration = current.generation;
+          return current.state;
         },
         settle<Value>(outcome: SessionActorOutcome<Value>): boolean {
           if (outcome.kind === "rolled-back") {
@@ -720,9 +762,7 @@ export function createSessionActorReplica(params: {
             return false;
           }
           if (outcome.kind === "stale-version") {
-            return outcome.postimage === previous
-              ? owned.snapshot === previous && accepts(previous, previousGeneration)
-              : install(outcome.postimage, expectedGeneration);
+            return install(outcome.postimage, staleGeneration);
           }
           const installed = install(outcome.receipt.postimage, expectedGeneration);
           if (installed) {
