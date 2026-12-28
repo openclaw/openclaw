@@ -56,8 +56,12 @@ export async function withOpenShellCreationSource<T>(params: {
   const lexicalRoots = roots.map((root) => path.resolve(resolveUserPath(root)));
   const writableRoots = await Promise.all(lexicalRoots.map(canonicalPathFromExistingAncestor));
   const reject = (source: string, detail: string): never => {
-    throw new Error(
-      `OpenShell creation source ${JSON.stringify(source)} is not operator-owned: ${detail}. Move it outside agent workspaces and configure its trusted path.`,
+    throw Object.assign(
+      new Error(
+        "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
+        { cause: new Error(`OpenShell creation source ${JSON.stringify(source)}: ${detail}`) },
+      ),
+      { code: "SANDBOX_UNTRUSTED_CREATION_SOURCE" },
     );
   };
   const assertOutsideWorkspaces = async (source: string) => {

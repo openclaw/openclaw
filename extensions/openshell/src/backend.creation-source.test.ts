@@ -127,7 +127,13 @@ describe("OpenShell creation-source admission", () => {
         agentWorkspaceDir: workspace,
         cfg: createOpenShellBackendSandboxConfig(),
       });
-      await expect(backend.runShellCommand({ script: "true" })).rejects.toThrow(/operator-owned/);
+      const result = backend.runShellCommand({ script: "true" });
+      await expect(result).rejects.toThrow(/operator-owned/);
+      await expect(result).rejects.toMatchObject({
+        code: "SANDBOX_UNTRUSTED_CREATION_SOURCE",
+        message:
+          "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
+      });
       expect(
         cliMocks.runOpenShellCli.mock.calls.some(
           ([call]) => call.args[1] === "create" && !call.args.includes("--help"),

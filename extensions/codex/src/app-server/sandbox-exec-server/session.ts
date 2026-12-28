@@ -153,6 +153,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
           { cause: error },
         );
+      case "SANDBOX_UNTRUSTED_CREATION_SOURCE":
+        return new Error(
+          "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",
+          { cause: error },
+        );
       case "SANDBOX_UNVERIFIED_RUNTIME":
         return new Error(
           "OpenShell sandbox creation source could not be verified. Files were preserved. Ask the operator to export and verify a backup of remote work, stop the OpenClaw Gateway, wait for state ownership to release, then run openclaw sandbox recreate --session <scope> offline with the original OpenShell gateway and workspace selected.",
