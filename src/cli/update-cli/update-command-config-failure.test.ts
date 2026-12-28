@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import nodePath from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/io.js";
 import { createConfigFileSnapshot } from "../../config/io.snapshot-shared.js";
@@ -107,9 +107,11 @@ describe("update config failure guidance", () => {
     { path: "agents.list", included: false, manual: false, retired: false },
     { path: "gateway.port", included: true, manual: false, retired: false },
     { path: "agents.list", included: true, manual: true, retired: true },
+    { path: "agents.list", included: true, manual: true, retired: false, profile: "work" },
+    { path: "gateway.port", included: true, manual: false, retired: false, profile: "work" },
   ])(
-    "preserves safe recovery guidance for $path (included=$included, retired=$retired)",
-    ({ path, included, manual, retired }) => {
+    "preserves safe recovery guidance for $path (included=$included, retired=$retired, profile=$profile)",
+    ({ path, included, manual, retired, profile = "" }) => {
       const rejectedValue = "synthetic-private-rejected-value";
       const issue = { path, message: `Rejected ${rejectedValue}` };
       const originalConfig = {
@@ -131,7 +133,9 @@ describe("update config failure guidance", () => {
         legacyIssues: [issue],
       });
 
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
       const failure = createUpdateConfigFailure(snapshot);
+      vi.unstubAllEnvs();
 
       expect(failure.reason).toBe("invalid-config");
       expect(failure.message).toContain(`${path}: Invalid configuration field`);
@@ -160,8 +164,14 @@ describe("update config failure guidance", () => {
         expect(failure.nextAction).toContain(
           "https://docs.openclaw.ai/gateway/doctor/config-migrations#agent-roster-migration",
         );
+        if (profile) {
+          expect(failure.nextAction).toContain("openclaw --profile work doctor --fix");
+          expect(failure.nextAction).toContain("openclaw --profile work config validate");
+        }
       } else {
-        expect(failure.nextAction).toMatch(/^Run `openclaw doctor --fix`/);
+        expect(failure.nextAction).toMatch(
+          profile ? /^Run `openclaw --profile work doctor --fix`/ : /^Run `openclaw doctor --fix`/,
+        );
         expect(failure.nextAction).not.toContain("consolidate");
       }
       expect(
