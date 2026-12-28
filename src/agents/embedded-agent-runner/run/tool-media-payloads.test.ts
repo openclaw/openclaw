@@ -182,12 +182,13 @@ describe("mergeAttemptToolMediaPayloads", () => {
       toolMediaUrls: ["/tmp/chart.png", "/tmp/diagnostic.png"],
       toolTrustedLocalMedia: true,
     };
+    const note = { text: "Checking.\nMEDIA:/tmp/diagnostic.png", isCommentary: true };
     const answer = {
-      payloads: [reply],
+      payloads: [note, reply],
       toolAutoDeliveryMediaUrls: spoken,
       selectedToolMediaOnly: true,
     };
-    expect(mergeAttemptToolMediaPayloads({ ...batch, ...answer })).toEqual([expected]);
+    expect(mergeAttemptToolMediaPayloads({ ...batch, ...answer })).toEqual([note, expected]);
     const carried = pending(batch).merge({ ...answer, toolAutoDeliveryMediaUrls: undefined }) ?? [];
     expect(carried.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
       spoken || !("mediaUrls" in expected) ? [] : expected.mediaUrls,

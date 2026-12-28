@@ -34,12 +34,48 @@ type ToolMediaMergeParams = ToolMediaBatch & {
   selectedToolMediaOnly?: boolean;
 };
 
+function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUrls: string[]) {
+  let index = -1;
+  let selected: string[] = [];
+  for (const [candidate, payload] of payloads.entries()) {
+    if (
+      payload.isReasoning ||
+      payload.isError ||
+      payload.isCommentary ||
+      getReplyPayloadMetadata(payload)?.precedingInputAnswer
+    ) {
+      continue;
+    }
+    index = candidate;
+    const referenced = new Set(
+      normalizeUniqueTrimmedStringList([
+        ...(payload.mediaUrls ?? []),
+        ...(payload.mediaUrl ? [payload.mediaUrl] : []),
+        ...(splitMediaFromOutput(payload.text ?? "", { markdownImageAllowlist: toolMediaUrls })
+          .mediaUrls ?? []),
+      ]),
+    );
+    selected = toolMediaUrls.filter((url) => referenced.has(url));
+    if (selected.length) {
+      break;
+    }
+  }
+  return { index, selected };
+}
+
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
   const payloads = params.payloads?.length ? [...params.payloads] : [];
-  const payloadIndex = payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
+  const answer = params.selectedToolMediaOnly
+    ? findAnswerWithSelectedMedia(payloads, mediaUrls)
+    : undefined;
+  if (answer) {
+    const automatic = normalizeUniqueTrimmedStringList(params.toolAutoDeliveryMediaUrls);
+    mediaUrls = mediaUrls.filter((url) => answer.selected.includes(url) || automatic.includes(url));
+  }
+  const payloadIndex =
+    answer?.index ?? payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
   const visiblePayload = payloads[payloadIndex];
-  let textSelectsMedia = false;
   const isSourceReplyTranscriptMirror =
     params.sourceReplyDeliveryMode === "message_tool_only" &&
     visiblePayload &&
@@ -51,25 +87,15 @@ function selectToolMedia(params: ToolMediaMergeParams) {
       markdownImageAllowlist: mediaUrls,
     });
     if (selected.mediaUrls?.length) {
-      textSelectsMedia = true;
       const selectedMediaUrls = new Set(selected.mediaUrls);
-      mediaUrls = mediaUrls.filter((url) => selectedMediaUrls.has(url));
+      if (!answer) {
+        mediaUrls = mediaUrls.filter((url) => selectedMediaUrls.has(url));
+      }
       payloads[payloadIndex] = copyReplyPayloadMetadata(visiblePayload, {
         ...visiblePayload,
         text: selected.text,
       });
     }
-  }
-  if (params.selectedToolMediaOnly && !textSelectsMedia) {
-    const chosen = new Set(
-      [
-        ...(visiblePayload?.mediaUrls ?? []),
-        visiblePayload?.mediaUrl ?? "",
-        ...(splitMediaFromOutput(visiblePayload?.text ?? "").mediaUrls ?? []),
-        ...(params.toolAutoDeliveryMediaUrls ?? []),
-      ].map((url) => url.trim()),
-    );
-    mediaUrls = mediaUrls.filter((url) => chosen.has(url));
   }
   return { payloads, mediaUrls, payloadIndex, isSourceReplyTranscriptMirror };
 }
