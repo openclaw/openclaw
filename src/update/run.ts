@@ -11,6 +11,7 @@ import {
   resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
+import { unwritablePackageAdvice } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
@@ -421,7 +422,7 @@ export async function prepareUpdate(params: {
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
-          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+          `The global package at ${runningRoot} is not writable. ${await unwritablePackageAdvice(env, runningRoot, packageTarget?.spec, params.restart)}`,
         );
       }
       const onStep = (name: string, status: UpdateRunStep["status"], detail?: string) => {
