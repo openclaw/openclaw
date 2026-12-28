@@ -472,17 +472,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const selected = selectExecStoreEntries({
           storeEnv,
           requested: requestedSecrets,
-          requestedSource:
+          // Names saved after the run's snapshot are read now; known names keep the snapshot.
+          lateEntries:
             hasStoredSecretEntries(storeEnv, requestedSecrets) || defaults?.preparedStoreEnvironment
-              ? storeEnv
-              : await readStoreEnv(),
+              ? undefined
+              : (await readStoreEnv()).entries,
           proxyDeclined: skipsSecretEgress,
         });
-        if (requestedSecrets.length > 0) {
-          logInfo(
-            `exec: stored secrets requested: ${requestedSecrets.join(", ")} (session ${defaults?.sessionKey ?? "none"})`,
-          );
-        }
         const useSecretEgress =
           secretEgressEnabled &&
           host === "gateway" &&

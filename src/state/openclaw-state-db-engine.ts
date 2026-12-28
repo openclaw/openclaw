@@ -6,12 +6,18 @@ import {
   getPostgresPhysicalFacts,
   requireNativeDatabaseFile,
 } from "../infra/database-engine/physical-facts.js";
-import { assertPostgresCatalog } from "../infra/database-engine/postgres-catalog.js";
+import {
+  assertPostgresCatalog,
+  hasPostgresCatalogColumn,
+} from "../infra/database-engine/postgres-catalog.js";
 import {
   postgresIndexOrderingMigration,
   withLegacyPostgresIndexOrdering,
 } from "../infra/database-engine/postgres-index-ordering.js";
-import { getAdmittedPostgresSchema } from "../infra/database-engine/postgres-schema.js";
+import {
+  absentPostgresColumns,
+  getAdmittedPostgresSchema,
+} from "../infra/database-engine/postgres-schema.js";
 import { isPostgresSqlConnection, type PostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   invalidateLocalSqliteSchemaAdmissions,
@@ -110,11 +116,20 @@ export function admitStatePostgres(db: PostgresSqlConnection, fresh: boolean): v
     ),
   );
   if (facts.version === OPENCLAW_STATE_SCHEMA_VERSION) {
+    // Read-only and inspection opens may see a store before a writable open adds these.
+    const pending = absentPostgresColumns(stateEngineSchema, facts.catalog);
     assertPostgresCatalog(
       facts.catalog.filter(
         (fact) => !fact.kind.endsWith("Definition") && fact.table !== "openclaw_schema_meta",
       ),
-      runtime.expectedCatalog.filter((fact) => !absent.has(fact.table)),
+      runtime.expectedCatalog.filter(
+        (fact) =>
+          !absent.has(fact.table) &&
+          !pending.some(
+            ({ table, column }) =>
+              fact.table === table && hasPostgresCatalogColumn([fact], table, column),
+          ),
+      ),
       { allowAdditive: true },
     );
   }
@@ -459,6 +474,9 @@ export const stateEngineSchema: StoreSchema & {
   id: "state",
   version: OPENCLAW_STATE_SCHEMA_VERSION,
   sqlite: "",
+  postgresAddedColumns: [
+    { table: "secret_store_entries", column: "injection", type: 'text COLLATE "C"' },
+  ],
   get postgres() {
     const value = runtime.eagerSql;
     Object.defineProperty(this, "postgres", {

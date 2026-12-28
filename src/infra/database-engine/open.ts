@@ -16,6 +16,7 @@ import type { AdmittedStore, EngineConnection, StoreSchema } from "./contract.js
 import { observeConnection } from "./observation.js";
 import { admitPostgresPhysicalFacts } from "./physical-facts.js";
 import {
+  addMissingPostgresColumns,
   admitPostgresCapabilities,
   postgresSchemaMetadataSql,
   getAdmittedPostgresSchema,
@@ -268,6 +269,9 @@ export function openEngineStore(ref: {
                 }
               }
             }
+          }
+          if (meta && !ref.existingVersion && Number(meta.version) <= schema.version) {
+            addMissingPostgresColumns(db, identity.namespace, schema);
           }
           admittedVersion = admit(!meta).version;
           ref.admitPostgres?.(db, !meta);

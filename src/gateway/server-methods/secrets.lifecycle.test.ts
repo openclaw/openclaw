@@ -123,8 +123,14 @@ describe("secret store mutation lifecycle", () => {
         resolveSecrets,
         storeWriteService,
       });
+      const reader = makeGatewayClient({
+        connId: "secrets-injection-reader",
+        clientId: GATEWAY_CLIENT_IDS.CONTROL_UI,
+        scopes: ["operator.admin"],
+        caps: [GATEWAY_CLIENT_CAPS.SECRET_STORE_INJECTION],
+      });
       const injections = async () => {
-        const [, inventory] = await invoke("secrets.store.list", {});
+        const [, inventory] = await invoke("secrets.store.list", {}, reader);
         return (inventory as SecretsStoreListResult).entries.map(({ name, injection }) => [
           name,
           injection,
@@ -142,6 +148,10 @@ describe("secret store mutation lifecycle", () => {
           ["PLAIN_REGION", "on-request"],
           ["SHARED_REGION", "always"],
         ]);
+        const [, plain] = await invoke("secrets.store.list", {});
+        for (const entry of (plain as SecretsStoreListResult).entries) {
+          expect(entry).not.toHaveProperty("injection");
+        }
         const edit = { name: "PLAIN_REGION", injection: "always", expectedOwnerId: ownerId };
         expect(
           await invoke("secrets.store.injection", { ...edit, expectedOwnerId: "retired-owner" }),
@@ -153,6 +163,24 @@ describe("secret store mutation lifecycle", () => {
         expect(await injections()).toEqual([
           ["PLAIN_REGION", "always"],
           ["SHARED_REGION", "always"],
+        ]);
+        // Hosts travel in the same write: a refused host change leaves the injection alone.
+        const hosts = ["api.example.test"];
+        expect(
+          await invoke("secrets.store.injection", {
+            ...edit,
+            injection: "on-request",
+            allowedHosts: hosts,
+          }),
+        ).toMatchObject([false, undefined, { code: "INVALID_REQUEST" }]);
+        await invoke("secrets.store.set", { name: "BOTH_KEY", value: "k", kind: "secret" });
+        const both = { ...edit, name: "BOTH_KEY", injection: "always", allowedHosts: hosts };
+        expect(await invoke("secrets.store.injection", both)).toMatchObject([true, { ok: true }]);
+        const [, listed] = await invoke("secrets.store.list", {}, reader);
+        expect((listed as SecretsStoreListResult).entries).toMatchObject([
+          { name: "BOTH_KEY", injection: "always", allowedHosts: hosts },
+          { name: "PLAIN_REGION", injection: "always" },
+          { name: "SHARED_REGION", injection: "always" },
         ]);
       } finally {
         await lock.release();
@@ -301,9 +329,13 @@ describe("secret store mutation lifecycle", () => {
   it("reports committed operator policy without secrets", async () => {
     await withState(async () => {
       const run = claimRun("tool");
+      // The mocked transport below skips the capability the real one declares for the list.
       const client = {
         ...run.client,
-        connect: { scopes: ["operator.admin"] },
+        connect: {
+          scopes: ["operator.admin"],
+          caps: [GATEWAY_CLIENT_CAPS.SECRET_STORE_INJECTION],
+        },
       } as GatewayClient;
       const scheduler = createTestGatewayScheduler();
       const manager = new QuestionManager(scheduler);

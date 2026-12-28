@@ -539,6 +539,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
       ? { caps: [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION] }
       : {}),
     ...(method === "computer.status" ? { caps: [GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS] } : {}),
+    ...(method === "secrets.store.list"
+      ? { caps: [GATEWAY_CLIENT_CAPS.SECRET_STORE_INJECTION] }
+      : {}),
     requiredCapabilities:
       (nodeInvoke?.command === "system.run" || nodeInvoke?.command === "system.run.prepare") &&
       asNullableRecord(nodeInvoke.params)?.executionContext !== undefined

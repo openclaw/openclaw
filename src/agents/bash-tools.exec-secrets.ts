@@ -33,14 +33,15 @@ export function hasStoredSecretEntries(
 export function selectExecStoreEntries(params: {
   storeEnv: SecretStoreExecEnvironment;
   requested: readonly string[];
-  requestedSource: SecretStoreExecEnvironment;
+  lateEntries?: SecretStoreExecEnvironment["entries"];
   proxyDeclined: boolean;
 }) {
   const env = { ...params.storeEnv.env };
   const secretSentinels = { ...params.storeEnv.secretSentinels };
   const secretEgressBindings = [...(params.storeEnv.secretEgressBindings ?? [])];
   for (const name of params.requested) {
-    const entry = params.requestedSource.entries?.find((candidate) => candidate.name === name);
+    const named = (candidate: { name: string }) => candidate.name === name;
+    const entry = params.storeEnv.entries?.find(named) ?? params.lateEntries?.find(named);
     if (!entry) {
       throw new ToolInputError(
         `exec secrets: no stored secret or env entry named ${name} reaches this command. The secrets tool (action list) shows the stored names.`,
@@ -74,9 +75,13 @@ export function selectExecStoreEntries(params: {
     env: Object.keys(env).length > 0 ? env : undefined,
     secretSentinels: Object.keys(secretSentinels).length > 0 ? secretSentinels : undefined,
     secretEgressBindings,
+    // An entry with no allowed hosts (a config SecretRef) is never delivered, so it opts nothing out.
     withholdsProtected:
       params.storeEnv.entries?.some(
-        (entry) => entry.kind === "secret" && entry.injection === "on-request",
+        (entry) =>
+          entry.kind === "secret" &&
+          entry.injection === "on-request" &&
+          entry.allowedHosts.length > 0,
       ) === true,
   };
 }

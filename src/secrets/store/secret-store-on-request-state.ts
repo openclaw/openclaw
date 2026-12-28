@@ -23,7 +23,10 @@ export async function refreshSecretStoreOnRequestState(): Promise<void> {
   }
   const onRequest = entries.filter((entry) => entry.injection === "on-request");
   state.env = onRequest.some((entry) => entry.kind === "env");
-  state.protected = onRequest.some((entry) => entry.kind === "secret");
+  // Without allowed hosts a protected entry is never delivered to a command.
+  state.protected = onRequest.some(
+    (entry) => entry.kind === "secret" && (entry.allowedHosts?.length ?? 0) > 0,
+  );
 }
 
 export async function ensureSecretStoreOnRequestState(

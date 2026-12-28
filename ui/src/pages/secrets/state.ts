@@ -123,15 +123,17 @@ export class SecretsPageState {
     );
   }
 
-  canSetInjection() {
-    return (
-      this.hostsInventoryReady &&
-      canCallGatewayMethod(
-        this.context.gateway.snapshot,
-        "secrets.store.injection",
-        "operator.admin",
-      )
+  /** Whether this Gateway stores the setting; one that does saves new entries on request. */
+  private get hasInjectionSetting() {
+    return canCallGatewayMethod(
+      this.context.gateway.snapshot,
+      "secrets.store.injection",
+      "operator.admin",
     );
+  }
+
+  canSetInjection() {
+    return this.hostsInventoryReady && this.hasInjectionSetting;
   }
 
   get hostsInventoryReady() {
@@ -336,14 +338,20 @@ export class SecretsPageState {
       everyCommand:
         this.draft.everyCommand === this.savedEveryCommand ? undefined : this.draft.everyCommand,
     };
+    const onRequest = this.draft.everyCommand !== true && this.hasInjectionSetting;
     return this.saveEntryTask(
       (store) => setSecretsStoreEntry(store, draft),
       () => {
         this.dialogMode = null;
-        return t(
-          draft.kind === "secret" ? "secretsStore.savedProtected" : "secretsStore.savedReadable",
-          { name: draft.name },
-        );
+        const notice =
+          draft.kind === "secret"
+            ? onRequest
+              ? "secretsStore.savedProtectedOnRequest"
+              : "secretsStore.savedProtected"
+            : onRequest
+              ? "secretsStore.savedReadableOnRequest"
+              : "secretsStore.savedReadable";
+        return t(notice, { name: draft.name });
       },
     );
   }
@@ -387,7 +395,10 @@ export class SecretsPageState {
       (store) => bulkSetSecretsStoreEntries(store, parsed.entries),
       (result) => {
         this.bulkOpen = false;
-        return t("secretsStore.savedMany", {
+        const notice = this.hasInjectionSetting
+          ? "secretsStore.savedManyOnRequest"
+          : "secretsStore.savedMany";
+        return t(notice, {
           count: String(result.saved),
           protected: String(parsed.entries.filter((entry) => entry.kind === "secret").length),
           readable: String(parsed.entries.filter((entry) => entry.kind === "env").length),

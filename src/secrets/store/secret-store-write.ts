@@ -351,6 +351,8 @@ export function updateSecretStoreInjectionInDatabase(
     scope: SecretStoreScope;
     name: string;
     injection: SecretStoreInjection;
+    /** Changes a protected entry's hosts in the same write. */
+    allowedHosts?: readonly string[];
     updatedBy: string | null;
     database?: OpenClawStateDatabaseOptions;
     now: number;
@@ -359,25 +361,37 @@ export function updateSecretStoreInjectionInDatabase(
 ): void {
   assertSecretStoreEnvName(params.name);
   const injection = assertSecretStoreInjection(params.injection);
+  const hosts =
+    params.allowedHosts === undefined
+      ? undefined
+      : normalizeSecretAllowedHosts(params.allowedHosts);
   const { now } = params;
   runOpenClawStateWriteTransaction(
     ({ db: sqlite }) => {
       admit("transaction");
       const db = getNodeSqliteKysely<SecretStoreDatabase>(sqlite);
-      const updated = executeSqliteQuerySync(
-        sqlite,
-        db
-          .updateTable("secret_store_entries")
-          .set({ injection, updated_at_ms: now, updated_by: params.updatedBy })
-          .where("scope_kind", "=", "team")
-          .where("scope_id", "=", "")
-          .where("name", "=", params.name)
-          .where("deleted_at_ms", "is", null),
-      );
+      let update = db
+        .updateTable("secret_store_entries")
+        .set({
+          injection,
+          ...(hosts ? { allowed_hosts: hosts.length ? JSON.stringify(hosts) : null } : {}),
+          updated_at_ms: now,
+          updated_by: params.updatedBy,
+        })
+        .where("scope_kind", "=", "team")
+        .where("scope_id", "=", "")
+        .where("name", "=", params.name)
+        .where("deleted_at_ms", "is", null);
+      if (hosts) {
+        update = update.where("kind", "=", "secret");
+      }
+      const updated = executeSqliteQuerySync(sqlite, update);
       if (Number(updated.numAffectedRows ?? 0n) !== 1) {
         throw new SecretStoreValidationError(
           "SECRET_STORE_INVALID_INJECTION",
-          `Secret store entry "${params.name}" was not found.`,
+          hosts
+            ? `Secret store entry "${params.name}" is missing or is not a secret entry.`
+            : `Secret store entry "${params.name}" was not found.`,
         );
       }
       admit("commit");

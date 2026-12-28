@@ -289,7 +289,24 @@ export function registerSecretStoreCli(secrets: Command): void {
             }
             return;
           }
-          if (allowedHosts !== undefined) {
+          // Both settings go in one write, so a failed refresh cannot apply only half.
+          if (injection !== undefined) {
+            const edit = { name, injection, ...(allowedHosts ? { allowedHosts } : {}) };
+            await mutateStore(
+              "secrets.store.injection",
+              edit,
+              name,
+              async ({ env, assertCurrent }) => {
+                await storeModule.updateSecretStoreInjection({
+                  scope,
+                  ...edit,
+                  updatedBy: "cli",
+                  database: { env },
+                  assertCurrent,
+                });
+              },
+            );
+          } else if (allowedHosts !== undefined) {
             await mutateStore(
               "secrets.store.allowedHosts",
               { name, allowedHosts },
@@ -305,6 +322,8 @@ export function registerSecretStoreCli(secrets: Command): void {
                 });
               },
             );
+          }
+          if (allowedHosts !== undefined) {
             defaultRuntime.log(
               allowedHosts.length > 0
                 ? terminalText`Allowed ${name} for ${allowedHosts.join(", ")}.`
@@ -312,21 +331,6 @@ export function registerSecretStoreCli(secrets: Command): void {
             );
           }
           if (injection !== undefined) {
-            await mutateStore(
-              "secrets.store.injection",
-              { name, injection },
-              name,
-              async ({ env, assertCurrent }) => {
-                await storeModule.updateSecretStoreInjection({
-                  scope,
-                  name,
-                  injection,
-                  updatedBy: "cli",
-                  database: { env },
-                  assertCurrent,
-                });
-              },
-            );
             defaultRuntime.log(
               injection === "always"
                 ? terminalText`Every Gateway command now gets ${name}.`

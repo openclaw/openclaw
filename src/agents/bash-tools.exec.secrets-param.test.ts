@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as logger from "../logger.js";
 import { looksLikeSecretSentinel } from "../secrets/sentinel.js";
 import { refreshSecretStoreOnRequestState } from "../secrets/store/secret-store-on-request-state.js";
 import * as secretStore from "../secrets/store/secret-store.js";
@@ -20,9 +19,9 @@ const { mocks } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../plugins/hook-runner-global.js", () => ({
+vi.mock("../plugins/hook-runner-global.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/hook-runner-global.js")>()),
   getGlobalHookRunner: () => null,
-  getGlobalHookRunnerRegistry: () => null,
 }));
 // mock-isolation: Record synthetic proxy bindings without starting a credential-bearing proxy.
 vi.mock("../secrets/egress-proxy/registry.js", () => ({
@@ -147,6 +146,14 @@ it("keeps the proxy for every command while no protected entry is on request", a
   expect(boundNames()).toEqual([[]]);
 });
 
+it("keeps the proxy when the only protected entry on request could never be delivered", async () => {
+  mocks.egressActive = true;
+  // A config SecretRef writes such a row: protected, on request, no allowed hosts.
+  await write("CONFIG_TOKEN", { kind: "secret", hosts: [] });
+  expect((await run({})).HTTPS_PROXY).toBe("http://proxy.invalid");
+  expect(boundNames()).toEqual([[]]);
+});
+
 it("keeps the proxy under a traffic allowlist even with nothing bound", async () => {
   mocks.egressActive = true;
   mocks.restrictsTraffic = true;
@@ -210,22 +217,22 @@ it("rejects a protected name while the proxy is off and any name on a node", asy
 });
 
 it("reads a named entry saved after the run's first command, keeping the run's snapshot", async () => {
+  await write("EARLY_REGION");
   const tool = gatewayTool();
   await run({}, tool);
   await write("LATE_REGION");
   await write("LATE_ALWAYS", { injection: "always" });
-  const env = await run({ secrets: ["LATE_REGION"] }, tool);
+  await secretStore.writeSecretStoreEntry({
+    scope: { kind: "team" },
+    name: "EARLY_REGION",
+    value: "rotated",
+    kind: "env",
+    updatedBy: "test",
+  });
+  const env = await run({ secrets: ["LATE_REGION", "EARLY_REGION"] }, tool);
   expect(env.LATE_REGION).toBe("late_region-value");
+  expect(env.EARLY_REGION).toBe("early_region-value");
   expect(env.LATE_ALWAYS).toBeUndefined();
-});
-
-it("logs the requested names, not values", async () => {
-  const info = vi.spyOn(logger, "logInfo");
-  await write("NAMED_REGION");
-  await run({ secrets: ["NAMED_REGION"] });
-  const lines = info.mock.calls.map(([line]) => line).filter((line) => line.includes("secrets"));
-  expect(lines).toEqual([expect.stringContaining("stored secrets requested: NAMED_REGION")]);
-  expect(lines.join("\n")).not.toContain("named_region-value");
 });
 
 describe("exec schema", () => {
@@ -234,6 +241,9 @@ describe("exec schema", () => {
 
   it("advertises secrets only while a deliverable entry is on request", async () => {
     mocks.egressActive = true;
+    await refreshSecretStoreOnRequestState();
+    expect(offers({ host: "gateway" })).toBe(false);
+    await write("CONFIG_TOKEN", { kind: "secret", hosts: [] });
     await refreshSecretStoreOnRequestState();
     expect(offers({ host: "gateway" })).toBe(false);
     await write("NAMED_KEY", { kind: "secret" });

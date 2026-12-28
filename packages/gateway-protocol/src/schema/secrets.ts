@@ -113,6 +113,7 @@ export const SecretsStoreInjectionParamsSchema = closedObject({
   expectedOwnerId: NonEmptyString,
   name: SecretStoreNameSchema,
   injection: SecretStoreInjectionSchema,
+  allowedHosts: Type.Optional(SecretStoreAllowedHostsSchema),
 });
 
 export const SecretsStoreMutationResultSchema = closedObject({

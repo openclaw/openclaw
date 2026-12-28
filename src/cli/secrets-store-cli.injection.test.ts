@@ -12,8 +12,12 @@ const mocks = await vi.hoisted(async () => {
   return createCliRuntimeMock(vi);
 });
 
-vi.mock("../runtime.js", () => ({ defaultRuntime: mocks.defaultRuntime }));
-vi.mock("./one-shot-exit.js", () => ({
+vi.mock("../runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../runtime.js")>()),
+  defaultRuntime: mocks.defaultRuntime,
+}));
+vi.mock("./one-shot-exit.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./one-shot-exit.js")>()),
   exitCliAfterOutput: (runtime: typeof mocks.defaultRuntime, exitCode: number) =>
     runtime.exit(exitCode),
 }));
@@ -32,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await closeOpenClawStateDatabaseAsync();
   vi.unstubAllEnvs();
   tempDirs.cleanup();
@@ -76,6 +81,7 @@ it("creates entries on request and says how to inject them everywhere", async ()
 
 it("changes hosts and injection of a secret without reading a value", async () => {
   await run("set", "SERVICE_API_KEY", "--value-file", file("key", "sk-test"));
+  const hostsOnlyWrite = vi.spyOn(store, "updateSecretStoreAllowedHosts");
   expect(
     await run("set", "SERVICE_API_KEY", "--allow-host", "api.example.test", "--inject", "always"),
   ).toEqual([
@@ -86,6 +92,8 @@ it("changes hosts and injection of a secret without reading a value", async () =
     injection: "always",
     allowedHosts: ["api.example.test"],
   });
+  // Both went in one write, not a hosts write followed by an injection write.
+  expect(hostsOnlyWrite).not.toHaveBeenCalled();
   expect(await run("set", "SERVICE_API_KEY", "--inject", "on-request")).toEqual([
     "Commands now get SERVICE_API_KEY only when they name it.",
   ]);

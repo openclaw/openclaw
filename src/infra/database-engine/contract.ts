@@ -36,6 +36,7 @@ export type PostgresSchemaFragment = {
   activation: "first-use" | "version-additive";
 };
 export type PostgresTextSearchVersion = 1 | 2 | 3;
+export type PostgresAddedColumn = { table: string; column: string; type: string };
 
 type PostgresSchemaDefinition = {
   postgres: string;
@@ -61,6 +62,8 @@ export type StoreSchema = {
   }[];
   postgresFragments?: readonly PostgresSchemaFragment[];
   postgresWithoutOptionalColumn?: PostgresSchemaDefinition["postgresWithoutOptionalColumn"];
+  /** Nullable columns added without a version change; a writable open adds them to older stores. */
+  postgresAddedColumns?: readonly PostgresAddedColumn[];
   postgresVectorDecoderVersion?: 1 | 2;
   postgresVectorSearchVersion?: 1 | 2;
   postgresTextSearchVersion?: PostgresTextSearchVersion;

@@ -56,6 +56,7 @@ const teamScope = { kind: "team" } as const;
 
 function toProtocolStoreEntry(
   entry: Awaited<ReturnType<typeof listSecretStoreEntries>>[number],
+  withInjection: boolean,
 ): SecretStoreEntry {
   const metadata = {
     name: entry.name,
@@ -64,7 +65,8 @@ function toProtocolStoreEntry(
     createdAtMs: entry.createdAtMs,
     updatedAtMs: entry.updatedAtMs,
     ...(entry.updatedBy ? { updatedBy: entry.updatedBy } : {}),
-    injection: entry.injection,
+    // Published clients validate closed entry schemas, so the field is opt-in.
+    ...(withInjection ? { injection: entry.injection } : {}),
   };
   if (entry.kind === "env") {
     if (typeof entry.valuePreview !== "string") {
@@ -357,13 +359,15 @@ export function createSecretsHandlers(params: {
         const { respond } = options;
         const { assertCurrent } = readGatewayRequestMutationAuthority(options);
         try {
-          const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
-            toProtocolStoreEntry,
+          const caps = options.client?.connect.caps;
+          const withInjection = hasGatewayClientCap(
+            caps,
+            GATEWAY_CLIENT_CAPS.SECRET_STORE_INJECTION,
           );
-          const ownerId = hasGatewayClientCap(
-            options.client?.connect.caps,
-            GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER,
-          )
+          const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
+            (entry) => toProtocolStoreEntry(entry, withInjection),
+          );
+          const ownerId = hasGatewayClientCap(caps, GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER)
             ? params.getSecretsStoreOwnerId?.()
             : undefined;
           const result = { entries, ...(ownerId ? { ownerId } : {}) };
@@ -455,6 +459,9 @@ export function createSecretsHandlers(params: {
               scope: teamScope,
               name: requestParams.name,
               injection: requestParams.injection,
+              ...(requestParams.allowedHosts !== undefined
+                ? { allowedHosts: requestParams.allowedHosts }
+                : {}),
               updatedBy: params.storeWriteService.resolveUpdatedBy(client),
               assertCurrent,
             }),

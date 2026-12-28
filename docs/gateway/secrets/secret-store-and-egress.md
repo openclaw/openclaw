@@ -71,10 +71,14 @@ An agent names what a command needs:
 
 - It finds the names with the [`secrets` tool](/tools/secrets), from you, or from a skill. The exec description never lists them, so editing the store does not change the prompt.
 - A protected entry can be named only while the egress proxy runs and the entry has an allowed host.
-- A name saved after the run's first command works when it is named.
-- Once a protected entry is `on-request`, a command that gets no protected entry also runs without the proxy, like [`secretProxy: false`](#run-a-command-without-the-proxy). With `allowedHosts` set, every command keeps the proxy.
+- A name saved after the run's first command works when it is named. Names the run already knew keep the values it started with.
+- Once a protected entry with an allowed host is `on-request`, a command that gets no protected entry also runs without the proxy, like [`secretProxy: false`](#run-a-command-without-the-proxy). With `allowedHosts` set, every command keeps the proxy.
 
 This narrows what an ordinary or mistaken command can use. It does not stop an agent from naming any entry it knows, so keep allowed hosts tight.
+
+### Go back to an older version
+
+An older build that can still open the state database ignores the setting and gives every entry to every command again, `env` values included. If that matters, delete those entries before going back. A protected value cannot be read back, so have a copy before you delete it.
 
 ## Secret egress proxy
 

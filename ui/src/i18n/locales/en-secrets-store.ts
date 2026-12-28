@@ -58,8 +58,14 @@ const enSecretsStore = {
       "Saved {name} as Protected secret. Add a SecretRef or enable destination-bound Gateway egress to use it.",
     savedReadable:
       "Saved {name} as Agent-readable environment. It is available to Gateway-hosted agent commands from the next reply.",
+    savedProtectedOnRequest:
+      "Saved {name} as Protected secret. Add a SecretRef, or enable destination-bound Gateway egress and let a command name it.",
+    savedReadableOnRequest:
+      "Saved {name} as Agent-readable environment. A Gateway-hosted agent command gets it when it names it.",
     savedMany:
       "Entries saved: {count} ({protected} protected, {readable} agent-readable). Protected secrets need a SecretRef or enabled destination-bound Gateway egress; agent-readable environment values reach Gateway-hosted agent commands from the next reply.",
+    savedManyOnRequest:
+      "Entries saved: {count} ({protected} protected, {readable} agent-readable). A Gateway-hosted agent command gets a new entry only when it names it. Protected secrets also need a SecretRef or enabled destination-bound Gateway egress.",
     warnings: "Runtime warnings: {count}.",
     partial: "OpenClaw confirmed {saved} of {total} saves.",
     partialFailure: "Couldn’t finish the import. Reload the list to check what was saved.\n{error}",

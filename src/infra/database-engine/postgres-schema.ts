@@ -2,10 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PostgresSqlConnection } from "../sql-connection.js";
 import {
   getSqliteDatabaseAdmission,
+  invalidateLocalSqliteSchemaAdmissions,
   publishSqliteDatabaseAdmission,
+  publishSqliteDatabaseSchemaChange,
   type SqliteDatabaseFactKey,
 } from "../sqlite-database-admission.js";
-import type { StoreSchema } from "./contract.js";
+import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
+import type { PostgresAddedColumn, StoreSchema } from "./contract.js";
 import type { PostgresCapabilities } from "./physical-facts-contract.js";
 import {
   hasPostgresCatalogColumn,
@@ -181,7 +184,68 @@ export function postgresSchemaSql(
     optional && catalog && !hasPostgresCatalogColumn(catalog, optional.table, optional.column)
       ? optional.sql
       : schema.postgres;
-  return [eager ?? "", ...ordered.values(), ...searchSql].join("\n");
+  const sql = [eager ?? "", ...ordered.values(), ...searchSql].join("\n");
+  return absentPostgresColumns(schema, catalog).reduce(withoutPostgresColumn, sql);
+}
+
+/** Added columns that an existing table of this store does not have yet. */
+export function absentPostgresColumns(
+  schema: StoreSchema,
+  catalog: readonly PostgresCatalogFact[] | undefined,
+): PostgresAddedColumn[] {
+  return (schema.postgresAddedColumns ?? []).filter(
+    ({ table, column }) =>
+      catalog?.some((fact) => fact.kind === "table" && fact.table === table) === true &&
+      !hasPostgresCatalogColumn(catalog, table, column),
+  );
+}
+
+function withoutPostgresColumn(sql: string, added: PostgresAddedColumn): string {
+  const table = sql.indexOf(`CREATE TABLE ${quote(added.table)} (`);
+  const line = `\n  ${quote(added.column)} ${added.type},`;
+  const at = table < 0 ? -1 : sql.indexOf(line, table);
+  if (at < 0 || at > sql.indexOf("\n);", table)) {
+    throw new Error(`PostgreSQL DDL does not declare ${added.table}.${added.column}`);
+  }
+  return sql.slice(0, at) + sql.slice(at + line.length);
+}
+
+/**
+ * Adds columns that joined the current schema version after a store was created. The store
+ * must first verify without them, so the new seal cannot adopt unrelated drift.
+ */
+export function addMissingPostgresColumns(
+  db: PostgresSqlConnection,
+  namespace: string,
+  schema: StoreSchema,
+): void {
+  // One row per column, so an ordinary open still reads the whole catalog only once.
+  const pending = schema.postgresAddedColumns?.some(({ table, column }) => {
+    const relation = `${quote(namespace)}.${quote(table)}`;
+    // sqlite-allow-raw: PostgreSQL column presence under the owner's writer transaction.
+    const missing = db.prepare(
+      `SELECT 1 FROM (SELECT to_regclass(?) AS relation) target
+        WHERE relation IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+          WHERE attrelid = relation AND attname = ? AND NOT attisdropped)`,
+    );
+    return missing.get(relation, column) !== undefined;
+  });
+  if (!pending) {
+    return;
+  }
+  const before = readPostgresSchema(db, namespace, schema.id);
+  const missing = absentPostgresColumns(schema, before.catalog);
+  const current = withPostgresSearchExtensions(schema, before);
+  verifyPostgresSchema(db, namespace, current, before, true);
+  invalidateLocalSqliteSchemaAdmissions(db);
+  stageSqliteTransactionState(db, {
+    commit: () => publishSqliteDatabaseSchemaChange(db),
+    invalidate: () => publishSqliteDatabaseSchemaChange(db),
+  });
+  for (const { table, column, type } of missing) {
+    db.exec(`ALTER TABLE ${quote(namespace)}.${quote(table)} ADD COLUMN ${quote(column)} ${type}`);
+  }
+  verifyAndRecordPostgresSchema(db, namespace, current);
 }
 
 export function postgresSchemaHash(
