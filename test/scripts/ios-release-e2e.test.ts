@@ -846,11 +846,11 @@ describe("release qualification workflow authority", () => {
     };
     for (const platform of ["android", "ios"]) {
       const { jobs } = parse(readFileSync(`.github/workflows/${platform}-release-e2e.yml`, "utf8"));
-      const result = spawnSync("/bin/bash", ["-e", "-c", jobs.qualify.steps[0].run], {
+      const initialExecution = spawnSync("/bin/bash", ["-e", "-c", jobs.qualify.steps[0].run], {
         cwd: root,
         env,
       });
-      expect(result.status).toBe(1);
+      expect(initialExecution.status).toBe(1);
       const proofPath = path.join(root, `${platform}-release-e2e-proof.json`);
       const initial = JSON.parse(readFileSync(proofPath, "utf8"));
       expect(initial).toMatchObject({
