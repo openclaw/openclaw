@@ -452,8 +452,8 @@ it.each([false, true])("refreshes mixed metadata on demand (pending: %s)", async
   await expectEventually(state, [0, 4]);
 });
 
-it("rechecks unavailable automatic Talk after its original deadline", async () => {
-  const { props, request, focus } = scopedVoice();
+it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async (mixed) => {
+  const { props, request, focus, emit } = scopedVoice();
   const start = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   onTestFinished(() => clock.mockRestore());
@@ -464,6 +464,9 @@ it("rechecks unavailable automatic Talk after its original deadline", async () =
   clock.mockReturnValue(start + 30_000);
   await focus();
   await expectEventually(state, [0, 4]);
+  if (mixed) {
+    emit("chat.metadata.changed", { authChanged: true, modelCatalogChanged: true });
+  }
   request.mockImplementation(catalogClient(true, true).request);
   clock.mockReturnValue(start + 59_999);
   await Promise.all([focus(), focus()]);

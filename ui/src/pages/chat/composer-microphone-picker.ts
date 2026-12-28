@@ -20,11 +20,7 @@ import {
 } from "./talk/input.ts";
 
 const READINESS_REFRESH_MS = 30_000;
-const readinessRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
-
-function hasFreshReadiness(read: Promise<TalkCatalogResult> | null | undefined): boolean {
-  return read != null && Date.now() < (readinessRefreshAt.get(read) ?? 0);
-}
+const sharedRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
 
 type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
 
@@ -75,6 +71,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private catalogRequest = 0;
   private catalogRead?: Promise<TalkCatalogResult> | null;
   #idle?: boolean;
+  #refreshAt = 0;
   #failed = false;
   #automaticRead?: ReturnType<typeof readyVoiceByAgent>;
 
@@ -186,7 +183,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     });
     const ready = switching && canRead && !this.open && readyVoiceByAgent(active).get(agentId);
-    if (ready && hasFreshReadiness(ready)) {
+    this.#refreshAt = ready ? (sharedRefreshAt.get(ready) ?? 0) : 0;
+    if (ready && Date.now() < this.#refreshAt) {
       this.catalogRead = ready;
       this.realtimeStatus = this.dictationStatus = "ready";
     }
@@ -267,10 +265,10 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     }
     const managed = this.#idle !== undefined;
-    if (
-      managed &&
-      (this.#automaticRead || (automatic && (!this.#idle || hasFreshReadiness(this.catalogRead))))
-    ) {
+    const fresh =
+      Date.now() < this.#refreshAt &&
+      (this.catalogRead !== null || this.realtimeStatus === "unavailable");
+    if (managed && (this.#automaticRead || (automatic && (!this.#idle || fresh)))) {
       return;
     }
     if (
@@ -378,8 +376,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
     } finally {
       if (request === this.catalogRequest) {
         this.#automaticRead = undefined;
-        if (this.catalogRead && !this.#failed && !cold) {
-          readinessRefreshAt.set(this.catalogRead, Date.now() + READINESS_REFRESH_MS);
+        this.#refreshAt = this.#failed || cold ? 0 : Date.now() + READINESS_REFRESH_MS;
+        if (this.catalogRead != null) {
+          sharedRefreshAt.set(this.catalogRead, this.#refreshAt);
         }
         this.notify();
       }
