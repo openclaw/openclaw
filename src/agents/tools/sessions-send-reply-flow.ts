@@ -397,7 +397,7 @@ export async function finishSessionsSendReply(params: {
       delivery: delayedDelivery,
       ...(wait?.signal.aborted
         ? {
-            note: "The message is queued behind work waiting for this task's execution slot. End this turn to free the slot. Do not resend.",
+            note: "The message is queued behind work waiting for an execution slot this turn holds. End this turn to free the slot. Do not resend.",
           }
         : {}),
     });

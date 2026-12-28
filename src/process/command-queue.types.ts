@@ -36,6 +36,7 @@ export type SubagentTaskCapacity = {
 
 export type CommandQueueAdmissionOptions = {
   subagentTask?: SubagentTaskCapacity;
+  subagentTaskOwner?: object;
   sessionTarget?: Readonly<{ agentId?: string; sessionKey?: string; sessionId: string }>;
   taskIdentity?: Readonly<{
     taskKind: string;

@@ -10,12 +10,14 @@ import {
 } from "../../../config/runtime-snapshot.js";
 import { resetAgentEventsForTest } from "../../../infra/agent-events.js";
 import {
+  enqueueCommandInLane,
   getCommandLaneSnapshot,
   getTotalQueueSize,
   listCommandLaneTotals,
   setCommandLaneConcurrency,
 } from "../../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../../process/command-queue.test-support.js";
+import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
 import { CommandLane } from "../../../process/lanes.js";
 import { createTestPreparedRunAdmission } from "../../admitted-run-context.test-support.js";
 import { withLocalSessionPlacementTurnSettlement } from "../../session-placement-admission.js";
@@ -70,7 +72,7 @@ function run(
   child: Child,
   cap: number | undefined,
   work: () => Promise<unknown>,
-  options: { signal?: AbortSignal; queued?: () => void } = {},
+  options: { signal?: AbortSignal; queued?: () => void; enqueue?: CommandQueueEnqueueFn } = {},
 ) {
   const { sessionId, sessionKey, runId, preparedRunAdmission } = child;
   const spawnedBy = child.entry.controllerSessionKey;
@@ -85,6 +87,7 @@ function run(
       lane,
       config: { agents: { defaults: { subagents: { maxConcurrentPerTask: cap } } } },
       abortSignal: options.signal,
+      enqueue: options.enqueue,
       workspaceDir: ".",
       sessionFile: sessionId,
       sessionPersistence: "detached",
@@ -211,6 +214,53 @@ it.each([
   },
 );
 
+it.each(["main", "injected", "cancel"] as const)(
+  "keeps a visible first turn behind the selected queue (%s)",
+  async (mode) => {
+    const lane = mode === "injected" ? "custom-visible" : CommandLane.Main;
+    const held = createDeferred(),
+      decided = createDeferred();
+    const stop = new AbortController();
+    const parent = turn("root"),
+      child = spawn(parent, "visible", 2, true);
+    const budget = execution(child)!.capacity;
+    const blocking = enqueueCommandInLane(lane, () => held.promise);
+    const starts: number[] = [];
+    const pending = run(
+      child,
+      2,
+      async () => {
+        starts.push(budget.active);
+        decided.resolve();
+      },
+      {
+        signal: stop.signal,
+        queued: decided.resolve,
+        enqueue:
+          mode === "injected" ? (work, opts) => enqueueCommandInLane(lane, work, opts) : undefined,
+      },
+    );
+    try {
+      await awaitGateBeforeSettlement(decided.promise, pending, "no admission decision");
+      expect(starts).toEqual([]);
+      expect(getCommandLaneSnapshot(lane)).toMatchObject({ activeCount: 1, queuedCount: 1 });
+      expect(budget).toMatchObject({ active: 0, waiting: new Map([[lane, 1]]) });
+      if (mode === "cancel") {
+        stop.abort();
+        await expect(pending).rejects.toBe(stop.signal.reason);
+      }
+    } finally {
+      held.resolve();
+      await blocking;
+      if (!stop.signal.aborted) {
+        await pending;
+      }
+    }
+    expect(starts).toEqual(mode === "cancel" ? [] : [1]);
+    expect(budget).toMatchObject({ active: 0, waiting: new Map() });
+  },
+);
+
 it.each([false, true])(
   "releases one slot to a grandchild and requeues once behind older work (cancel: %s)",
   async (cancel) => {
@@ -246,12 +296,14 @@ it.each([false, true])(
         expect(parent.callerUsesTaskSlot).toBe(false);
         expect(grandchild.callerUsesTaskSlot).toBe(true);
         await outsideExecutionCapacity(() => child);
+        expect(getCommandLaneSnapshot(CommandLane.Main).activeCount).toBe(1);
         order.push("resume");
       },
       { signal: stop.signal, queued: requeued.resolve },
     );
     await awaitGateBeforeSettlement(running.promise, pending, "parent did not yield to the child");
     expect(getCommandLaneSnapshot("subagent:" + root.sessionKey).activeCount).toBe(0);
+    expect(getCommandLaneSnapshot(CommandLane.Main).activeCount).toBe(0);
     const older = run(
       spawn(parent, "h", 1),
       1,

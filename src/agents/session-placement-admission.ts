@@ -479,14 +479,15 @@ export async function withLocalSessionPlacementTurnSettlement(
               },
               {
                 subagentTask: taskExecution.capacity,
+                subagentTaskOwner: taskExecution.owner,
                 abortSignal: signal,
                 priority: resolveEmbeddedRunSessionLanePolicy(
                   options.trigger,
                   options.inputProvenance,
                 ).priority,
-                onQueued: () => {
+                onQueued: (wait) => {
                   operation?.markWaitingForGlobalLane();
-                  const releaseTask = taskExecution.trackWait(operation);
+                  const releaseTask = taskExecution.trackWait(operation, wait);
                   const releaseRun = registerAgentRunCapacityWait(claim.runId, lifecycleGeneration);
                   releaseWait = () => {
                     releaseTask?.();

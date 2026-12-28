@@ -181,7 +181,12 @@ function drainSubagentTask(task: NonNullable<QueueEntry["subagentTask"]>): void 
   let next: QueueEntry | undefined;
   for (const lane of task.waiting.keys()) {
     const state = getQueueState().lanes.get(lane);
-    if (!state || state.draining || state.activeTasks.size >= state.maxConcurrent) {
+    if (
+      !state ||
+      state.draining ||
+      state.activeTasks.size >= state.maxConcurrent ||
+      !canAdmitInGroup(lane)
+    ) {
       continue;
     }
     const head = peekLaneQueue(state.queue);
@@ -230,6 +235,10 @@ function drainLane(
       const startTime = Date.now();
       entry.startedAt = startTime;
       state.activeTasks.set(taskId, entry);
+      const owner = entry.subagentTaskOwner;
+      if (owner) {
+        getQueueState().subagentHolders.set(owner, { taskId, entry });
+      }
       started += 1;
       void (async () => {
         try {
@@ -251,6 +260,9 @@ function drainLane(
           const current = taskGeneration === state.generation;
           if (current) {
             state.activeTasks.delete(taskId);
+          }
+          if (owner && getQueueState().subagentHolders.get(owner)?.entry === entry) {
+            getQueueState().subagentHolders.delete(owner);
           }
           if (entry.subagentTask) {
             entry.subagentTask.active -= 1;
@@ -425,12 +437,11 @@ export function enqueueCommandInLane<T>(
     state.maxConcurrent = Math.max(0, Math.floor(opts.maxConcurrent));
   }
   return new Promise<T>((resolve, reject) => {
+    const subagentTask = cleaned.startsWith(SWARM_LANE_PREFIX) ? undefined : opts?.subagentTask;
     const entry: QueueEntry = {
       lane: cleaned,
-      subagentTask:
-        cleaned.startsWith(SUBAGENT_LANE_PREFIX) && !cleaned.startsWith(SWARM_LANE_PREFIX)
-          ? opts?.subagentTask
-          : undefined,
+      subagentTask,
+      subagentTaskOwner: subagentTask ? opts?.subagentTaskOwner : undefined,
       task: () =>
         runInAsyncContext(() =>
           runningLaneTask.run(entry, runWithGatewayRootWorkReadmission, task),

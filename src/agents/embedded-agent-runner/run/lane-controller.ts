@@ -474,7 +474,9 @@ export function createEmbeddedRunLaneController<
           )
         : undefined;
     const queueOptions: CommandQueueAdmissionOptions & AdmissionDiagnostics = {
-      ...(taskExecution ? { subagentTask: taskExecution.capacity } : {}),
+      ...(taskExecution
+        ? { subagentTask: taskExecution.capacity, subagentTaskOwner: taskExecution.owner }
+        : {}),
       taskIdentity,
       abortSignal,
       maxConcurrent: options.getParams().swarmExecutionLane?.maxConcurrent,
@@ -482,7 +484,7 @@ export function createEmbeddedRunLaneController<
         ? "background"
         : sessionLanePolicy.priority,
       onQueued: (wait) => {
-        releaseTaskWait = taskExecution?.trackWait(options.getParams().replyOperation);
+        releaseTaskWait = taskExecution?.trackWait(options.getParams().replyOperation, wait);
         beginCapacityWait();
         noteCapacityWait();
         options
@@ -525,14 +527,9 @@ export function createEmbeddedRunLaneController<
               activeGlobalCapacityTickets -= 1;
             }
           };
-          const queued =
-            enqueue && !taskExecution
-              ? enqueue(runTicket, queueOptions)
-              : enqueueCommandInLane(
-                  taskExecution?.lane ?? options.globalLane,
-                  runTicket,
-                  queueOptions,
-                );
+          const queued = enqueue
+            ? enqueue(runTicket, queueOptions)
+            : enqueueCommandInLane(options.globalLane, runTicket, queueOptions);
           return queued.catch((error: unknown) => {
             if (isCommandLaneTaskTimeoutError(error)) {
               laneTaskAbortController.abort(error);

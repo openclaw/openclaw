@@ -428,16 +428,30 @@ describe("sessions_send dispatch admission", () => {
       title: "stops the reply wait if the sibling later queues for the sender's slot",
     },
     {
+      relation: "lane",
+      title: "returns a queued receipt when the sender holds the last spawner slot",
+    },
+    {
+      relation: "late-lane",
+      title: "stops a pending sibling reply when the sender's spawner slot blocks it",
+    },
+    {
+      relation: "other-lane",
+      title: "keeps the reply observation when a different turn holds the spawner slot",
+    },
+    {
       relation: "child",
       title: "gives a pinned caller a supported way to request a return message",
     },
     { relation: "supervised", title: "explains passive reports to a pinned caller" },
   ] as const)("$title", async ({ relation }) => {
-    const late = relation === "late";
-    const blocked = relation === "blocked" || late;
-    const cap = blocked ? 1 : 2;
+    const late = relation === "late" || relation === "late-lane";
+    const sameLane = relation === "lane" || relation === "late-lane";
+    const other = relation === "other-lane";
+    const cap = relation === "blocked" || relation === "late" ? 1 : 2;
+    const blocked = cap === 1 || sameLane;
     const { root, caller, cfg } = prepareTaskSender(cap);
-    const sibling = relation === "sibling" || blocked;
+    const sibling = relation === "sibling" || blocked || other;
     const parent = sibling ? root.sessionKey : requesterSessionKey;
     await putSession(root.sessionKey, { sessionId: "origin-session", updatedAt: Date.now() });
     await putSession(requesterSessionKey, {
@@ -520,9 +534,17 @@ describe("sessions_send dispatch admission", () => {
           queued = true;
         }
       });
+      const occupying = other
+        ? enqueueCommandInLane(sender.lane, () => release.promise, { maxConcurrent: 1 })
+        : undefined;
+      const ticket = {
+        subagentTask: sender.capacity,
+        subagentTaskOwner: caller.operationalRunInstance,
+        maxConcurrent: 1,
+      };
       try {
         const result = await enqueueCommandInLane(
-          "subagent:test-sender",
+          sameLane ? sender.lane : "subagent:test-sender",
           async () => {
             earlier = withSessionTurn(target, async (replyOperation) => {
               if (late) {
@@ -544,7 +566,7 @@ describe("sessions_send dispatch admission", () => {
                   timeoutMs: 15000,
                   config: cfg,
                 },
-                { globalLane: "main", configureRuntime: false },
+                { globalLane: sameLane || other ? sender.lane : "main", configureRuntime: false },
               );
               return controller.enqueueGlobal(
                 async () => {
@@ -566,10 +588,13 @@ describe("sessions_send dispatch admission", () => {
               earlier,
               "incumbent ended before taking its mailbox",
             );
-            expect(starts).toEqual(blocked ? [] : ["earlier"]);
+            expect(starts).toEqual(blocked || other ? [] : ["earlier"]);
+            if (sameLane || other) {
+              expect(sender.capacity.active).toBe(1);
+            }
             return send();
           },
-          { subagentTask: sender.capacity },
+          ticket,
         );
         release.resolve();
         expect(queued).toBe(true);
@@ -597,7 +622,7 @@ describe("sessions_send dispatch admission", () => {
         maintenance.resolve();
         release.resolve();
         unlisten();
-        await Promise.allSettled([earlier, response]);
+        await Promise.allSettled([earlier, response, occupying]);
       }
     } else {
       const result = await send();

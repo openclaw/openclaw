@@ -1,10 +1,15 @@
 import { execRequestMatches, type ExecRequestOwner } from "../../../infra/exec-request-context.js";
-import type { SubagentTaskCapacity } from "../../../process/command-queue.types.js";
+import { isSubagentWaitBlockedBy } from "../../../process/command-queue.state.js";
+import type {
+  CommandQueueWait,
+  SubagentTaskCapacity,
+} from "../../../process/command-queue.types.js";
 import { SUBAGENT_LANE_PREFIX } from "../../../process/lanes.js";
 import type {
   ReplyOperation,
   SessionControllerMailbox,
 } from "../../../sessions/session-controller.contracts.js";
+import { controllerEntryByOperation } from "../../../sessions/session-controller.storage.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { createChangeListeners } from "../../../shared/listeners.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
@@ -31,8 +36,11 @@ const { turns, members, launching, waiting, waitChanges, execRoots } = resolveGl
     turns: new WeakMap<OperationalRunInstanceRef, Member>(),
     members: new WeakMap<object, Member>(),
     launching: new Map<string, Launch>(),
-    waiting: new WeakMap<ReplyOperation, { capacity: SubagentTaskCapacity }>(),
-    waitChanges: new WeakMap<SubagentTaskCapacity, ReturnType<typeof createChangeListeners>>(),
+    waiting: new WeakMap<
+      ReplyOperation,
+      { capacity: SubagentTaskCapacity; ticket: Readonly<CommandQueueWait> }
+    >(),
+    waitChanges: new WeakMap<SessionControllerMailbox, ReturnType<typeof createChangeListeners>>(),
     execRoots: new WeakMap<ExecRequestOwner, Map<string, Member>>(),
   }),
 );
@@ -163,34 +171,41 @@ export function watchSubagentTaskMailbox(
   if (!member?.parent || !mailbox) {
     return undefined;
   }
-  const { capacity } = member;
   const blocked = new AbortController();
   const check = () => {
     const operation = mailbox.claim?.operation;
+    const wait = operation && waiting.get(operation);
     if (
       operation?.sessionId === sessionId &&
       !operation.abortSignal.aborted &&
       !operation.result &&
-      capacity.active >= capacity.maxConcurrent &&
-      waiting.get(operation)?.capacity === capacity
+      wait &&
+      isSubagentWaitBlockedBy(instance, wait.ticket, wait.capacity)
     ) {
       blocked.abort();
     }
   };
-  const changes = waitChanges.get(capacity) ?? createChangeListeners();
-  waitChanges.set(capacity, changes);
+  const changes = waitChanges.get(mailbox) ?? createChangeListeners();
+  waitChanges.set(mailbox, changes);
   const unsubscribe = changes.subscribe(check);
   check();
   return { signal: blocked.signal, [Symbol.dispose]: unsubscribe };
 }
 
-function trackWait(capacity: SubagentTaskCapacity, operation: ReplyOperation | undefined) {
-  if (!operation) {
+function trackWait(
+  capacity: SubagentTaskCapacity,
+  operation: ReplyOperation | undefined,
+  ticket: Readonly<CommandQueueWait> | undefined,
+) {
+  if (!operation || !ticket) {
     return undefined;
   }
-  const wait = { capacity };
+  const wait = { capacity, ticket };
   waiting.set(operation, wait);
-  waitChanges.get(capacity)?.publish();
+  const mailbox = controllerEntryByOperation.get(operation)?.mailbox;
+  if (mailbox) {
+    waitChanges.get(mailbox)?.publish();
+  }
   return () => {
     if (waiting.get(operation) === wait) {
       waiting.delete(operation);
@@ -287,6 +302,8 @@ export function resolveSubagentTaskExecution(
   return {
     lane: SUBAGENT_LANE_PREFIX + member.parent.sessionKey,
     capacity,
-    trackWait: (operation: ReplyOperation | undefined) => trackWait(capacity, operation),
+    owner: instance,
+    trackWait: (operation: ReplyOperation | undefined, wait?: Readonly<CommandQueueWait>) =>
+      trackWait(capacity, operation, wait),
   };
 }

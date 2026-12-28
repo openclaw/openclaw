@@ -17,6 +17,7 @@ const PRIORITY_HEAD_START_MS = 15_000;
 
 export type QueueEntry = CommandQueueWait & {
   subagentTask?: CommandQueueAdmissionOptions["subagentTask"];
+  subagentTaskOwner?: object;
   startedAt?: number;
   previous?: QueueEntry;
   next?: QueueEntry;
@@ -193,6 +194,7 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
 const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
 const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
   lanes: new Map<string, LaneState>(),
+  subagentHolders: new WeakMap<object, { taskId: number; entry: QueueEntry }>(),
   nextTaskId: 1,
   nextQueueSequence: 1,
   laneGroups: new Map<string, LaneGroupState>(),
@@ -201,6 +203,26 @@ const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
 
 export function getQueueState() {
   return queueState;
+}
+
+export function isSubagentWaitBlockedBy(
+  owner: object,
+  wait: Readonly<CommandQueueWait>,
+  capacity: NonNullable<QueueEntry["subagentTask"]>,
+) {
+  const held = queueState.subagentHolders.get(owner);
+  if (!held || !wait.queued) {
+    return false;
+  }
+  if (held.entry.subagentTask === capacity && capacity.active >= capacity.maxConcurrent) {
+    return true;
+  }
+  const lane = queueState.lanes.get(wait.lane);
+  return Boolean(
+    lane &&
+    lane.activeTasks.get(held.taskId) === held.entry &&
+    lane.activeTasks.size >= lane.maxConcurrent,
+  );
 }
 
 export function normalizeLane(lane: string): string {

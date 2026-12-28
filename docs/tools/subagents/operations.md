@@ -34,7 +34,9 @@ including the orchestrators while they execute. The initiating turn doesn't use 
 slot. Both limits apply. Waiting for a slot doesn't consume one, and finishing a
 run makes its slot available for more work. This isn't a limit on total launches.
 
-Visible and hidden native children share the limit. A later independent turn in
+Visible and hidden native children share the task limit. It doesn't replace the
+usual queue limits. For example, the first chat turn of a visible child still
+waits for a slot under `agents.defaults.maxConcurrent`. A later independent turn in
 the same chat starts a new task. Use [sessions_yield](/tools/subagents/tool-reference#tool-sessions_yield)
 to wait for child results: the turn ends, releasing its slot, and its continuation
 queues again under the same task. If you yield for a background command whose
@@ -43,9 +45,9 @@ original task's limit.
 
 A sub-agent with `sessions_send` can steer a running child in place. It can also
 wait for a new turn in an authorized sibling session, even if that sibling's
-current turn shares its limit. If the sibling is waiting for a slot in that
-saturated task, the message queues and the send returns without waiting for a
-reply. End the current turn to free the slot. Don't resend the message.
+current turn shares its limit. If the sibling needs a slot the sender holds in
+the same task or queue, the message queues and the send returns without waiting
+for a reply. End the current turn to free the slot. Don't resend the message.
 
 A new turn for the sender's own child needs a slot in the same task. OpenClaw
 refuses a synchronous wait for that turn before sending.
