@@ -550,17 +550,24 @@ export function registerPluginRetainedWorkReloadTests(
     { work: "turn call", turnHandover: true, drainSettled: true, drains: true },
     { work: "call", turnHandover: true, drainSettled: true, drains: false },
     { work: "consumer", turnHandover: true, drainSettled: true, drains: false },
-    { work: "other lease", turnHandover: true, drainSettled: true, drains: false },
-    { work: "other lease call", turnHandover: true, drainSettled: true, drains: false },
+    {
+      work: "Side chat or compaction lease",
+      turnHandover: true,
+      drainSettled: true,
+      drains: false,
+    },
+    { work: "Side chat or compaction call", turnHandover: true, drainSettled: true, drains: false },
     { work: "other work", turnHandover: true, drainSettled: true, drains: false },
   ])(
     "automatic reload with a held $work, turnHandover=$turnHandover, drainSettled=$drainSettled drains: $drains",
     async ({ work, turnHandover, drainSettled, drains }) => {
+      const holdNewRuns = vi.fn(() => ({ retire: () => {}, rollback: async () => {} }));
       const fixture = await createRecoveryFixture({
         automatic: true,
         drainSettled,
         turnHandover,
         abortOnCandidateStart: false,
+        prepareConfigEffects: holdNewRuns,
       });
       const instance = fixture.instance();
       const call = createDeferredCore();
@@ -571,7 +578,7 @@ export function registerPluginRetainedWorkReloadTests(
           refresh.run(() => captureAgentPluginRuntimeRefresh().bindConsumer(() => true)),
         );
       }
-      if (work === "turn" || work === "other lease") {
+      if (work === "turn" || work === "Side chat or compaction lease") {
         lease.run(() => instance.run(() => {}));
       }
       const releaseOther = work === "other work" ? instance.retainWork() : undefined;
@@ -580,7 +587,7 @@ export function registerPluginRetainedWorkReloadTests(
       const activeCall =
         work === "call"
           ? runCall()
-          : work === "turn call" || work === "other lease call"
+          : work === "turn call" || work === "Side chat or compaction call"
             ? lease.run(runCall)
             : undefined;
       const release = () => {
@@ -601,6 +608,10 @@ export function registerPluginRetainedWorkReloadTests(
             details: { committed: false },
             cause: { message: expect.stringContaining("waiting for retained work") },
           });
+          expect(holdNewRuns).not.toHaveBeenCalled();
+          const newRun = createFixtureLease(fixture);
+          expect(newRun.run(() => instance.run(() => "admitted"))).toBe("admitted");
+          await newRun[Symbol.asyncDispose]();
           return;
         }
         release();
