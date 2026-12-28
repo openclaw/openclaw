@@ -163,7 +163,7 @@ async function withAvailableWriter<T>(
   }
 }
 
-export type PostgresWriterSelection = number | { preferSessionKey: string };
+export type PostgresWriterSelection = number | (() => number | undefined);
 
 type AdmissionScope =
   | "store"
@@ -532,12 +532,8 @@ async function runAgentDatabasePathWriteAdmission<T>(
                 ? await withAvailableWriter(
                     dispatch,
                     signal,
-                    typeof readWriter === "number" ? readWriter : undefined,
-                    typeof readWriter === "object"
-                      ? admissionKeys({ chatKeys: [readWriter.preferSessionKey] })?.[0]
-                      : keys?.[0]?.startsWith("session:")
-                        ? keys[0]
-                        : undefined,
+                    typeof readWriter === "function" ? readWriter() : readWriter,
+                    keys?.[0]?.startsWith("session:") ? keys[0] : undefined,
                   )
                 : await dispatch();
             } finally {

@@ -55,16 +55,18 @@ function bindDurableSessionActor(
       execution.assertCurrent();
     },
   };
+  const replica = createSessionActorReplica({
+    target: params.target,
+    lifetime,
+    currentGeneration(postgresWriter) {
+      return execution.capturePreparedGenerationClaim(postgresWriter)?.incarnation;
+    },
+  });
+  const liveWriter = () => replica.read()?.version.postgresWriter;
   return createSessionActor({
     target: params.target,
     lifetime,
-    replica: createSessionActorReplica({
-      target: params.target,
-      lifetime,
-      currentGeneration(postgresWriter) {
-        return execution.capturePreparedGenerationClaim(postgresWriter)?.incarnation;
-      },
-    }),
+    replica,
     transport: {
       agentId: database.agentId,
       run: (operation, authorize, concurrentBoardReads, source, postgresWriter, chatKeys) => {
@@ -118,10 +120,7 @@ function bindDurableSessionActor(
           source?.workspaceEvidence,
           source?.readCustody,
           chatKeys ?? [params.target.sessionKey],
-          postgresWriter ??
-            (postgres && chatKeys?.length === 0
-              ? { preferSessionKey: params.target.sessionKey }
-              : undefined),
+          postgresWriter ?? (postgres && chatKeys ? liveWriter : undefined),
         );
       },
       release: () => execution.release(),

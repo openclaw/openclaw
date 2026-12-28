@@ -149,11 +149,10 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const check = () => c.assertCurrent();
     return { reader: c.reader, claim: c, check, [Symbol.asyncDispose]: () => c.release() };
   }
-  async function reserve(target = chat(), postgresWriter?: number) {
+  async function reserve(target = chat(), postgresWriter?: number, key = target.scope.sessionKey) {
     const entered = Promise.withResolvers<number>();
     const { promise: released, resolve: free } = Promise.withResolvers<void>();
-    const admissionScope = { chatKeys: [target.scope.sessionKey], postgresWriter };
-    const options = { ...dbFor(target), admissionScope };
+    const options = { ...dbFor(target), admissionScope: { chatKeys: [key], postgresWriter } };
     const start = () => {
       entered.resolve(state.writer.getStore()!.index);
       return released;
@@ -161,8 +160,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const done = track(admission.runOpenClawAgentWorkerWrite(options, start));
     return { index: await entered.promise, release: free, done, [Symbol.dispose]: free };
   }
-  const barriers = ["source", "unrelated", "SQL", "initial", "initial SQL"];
-  it.each(barriers)("blocks turn behind %s", async (mode) => {
+  it.each(["source", "unrelated", "SQL", "initial", "initial SQL"])("blocks %s", async (mode) => {
     const initial = mode.startsWith("initial");
     const b = chat({ fresh: initial });
     const { agentId, sessionKey, sessionId, storePath } = b.scope;
@@ -330,12 +328,11 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await poll(blocked).toBe(1);
     return blocked;
   }
-  const modes = ["main", "secondary", "preparation", "SDK", "compaction"];
-  it.each(modes)("commits beside blocked A: %s", async (mode) => {
+  it.each(["main", "secondary", "prepare", "SDK", "compaction"])("beside A: %s", async (mode) => {
     const [a, b] = pair(mode === "secondary" ? mode : "main");
     const kept = mode === "compaction" ? await send(b, "keep") : undefined;
     const blocked = await block(a);
-    const preparing = mode === "preparation" && track(prepareIdentity(dbFor(a), checkCurrent));
+    const preparing = mode === "prepare" && track(prepareIdentity(dbFor(a), checkCurrent));
     const message = { role: "user" as const, content: "unbound", timestamp: 1 };
     const write = kept
       ? boundary(b, kept).then((r) => r.result.id)
@@ -404,21 +401,24 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect(events.toSorted()).toEqual(["board", "cohort:2", "independent"]);
     await held.done;
   });
-  it("retains the actor version when another writer becomes available first", async () => {
-    await using owner = await actorFor(chat());
-    const before = await owner.actor.read(authority);
-    using held = await reserve(),
-      other = await reserve();
+  it.each([true, false])("retains the actor version with explicit claim %s", async (explicit) => {
+    const [a, b] = pair("secondary");
+    await using owner = await actorFor(a);
+    using held = await reserve(b, undefined, a.scope.sessionKey);
+    const { version } = await owner.actor.read(authority);
+    using other = await reserve();
     expect(held.index).not.toBe(other.index);
     held.release();
     await held.done;
     other.release();
     await other.done;
     const reducers = [{ kind: "activity" as const, updatedAt: Date.now() + 1 }];
-    const patch = { commandId: randomUUID(), phaseId: "turn", expected: before.version, reducers };
-    expect((await owner.actor.patch(patch, authority)).kind).toBe("committed");
-    const retry = await owner.actor.patch({ ...patch, commandId: randomUUID() }, authority);
-    expect(retry.kind).toBe("stale-version");
+    const cmd = { phaseId: "turn", reducers };
+    const patch = (expected?: typeof version) =>
+      owner.actor.patch({ ...cmd, commandId: randomUUID(), expected }, authority);
+    const result = await patch(explicit ? version : undefined);
+    expect(result).toMatchObject({ kind: "committed", receipt: { beforeVersion: version } });
+    expect((await patch(version)).kind).toBe("stale-version");
   });
   it("replies to Stop and saves C as killed while A and B are blocked", async () => {
     const runId = randomUUID();
