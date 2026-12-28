@@ -12,6 +12,7 @@ export function planSupersede(
   current: LoadedRecord[],
   input: SupersedeInput,
   actor: string,
+  wasCorrected?: (record: LoadedRecord) => boolean,
 ) {
   const ids = input.superseded.map((f) => f.id);
   if (new Set(ids).size !== ids.length) {
@@ -46,7 +47,7 @@ export function planSupersede(
           `${r.title} (${r.id}) is not superseded by ${by.id}. No publication accepted.`,
         );
       }
-      if (by.metadata.supersedes === r.id) {
+      if (by.metadata.supersedes === r.id || wasCorrected?.(r)) {
         throw new Error(
           `${r.title} (${r.id}) was replaced by knowledge_correct, which wrote ${by.id} as its new version. Correct or withdraw ${by.id} instead. No publication accepted.`,
         );

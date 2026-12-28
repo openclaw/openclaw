@@ -273,8 +273,18 @@ export async function showDetail(
     );
   }
   let versionsNode: HTMLElement | undefined;
-  if (r.kind === "claim" && (meta?.supersedes || meta?.superseded_by)) {
+  if (
+    r.kind === "claim" &&
+    (meta?.supersedes ||
+      meta?.superseded_by ||
+      (history &&
+        (history.nextOffset !== null ||
+          history.mutations.some(
+            (receipt) => receipt.operation === "correct" && receipt.replacementId === r.id,
+          ))))
+  ) {
     const versions = el("section", undefined, "knowledge-versions");
+    versions.hidden = true;
     versionsNode = versions;
     versions.append(el("h3", t("knowledge.record.versions")));
     if (reason && reasonInVersions) {
@@ -282,7 +292,7 @@ export async function showDetail(
         el("p", t("knowledge.record.correctionReason", { reason }), "knowledge-muted"),
       );
     }
-    pending.push(claimVersions(ui, r, n, versions));
+    pending.push(claimVersions(ui, r, n, versions, history));
   }
   const body = el("div", undefined, "knowledge-summary"),
     bodyText = withoutTitleHeading(r.body ?? "", r.title);

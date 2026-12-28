@@ -1,6 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
-import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
   conversationReadActivity,
@@ -354,17 +353,24 @@ export class ConversationScribeWork {
         if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
           window.through = Math.max(stamp, window.through ?? 0);
           if (row?.role === "user" && stamp > (window.cursor?.through ?? -1)) {
-            const text = extractTextFromChatContent(row.content, {
-              normalizeText: (value) => value,
-            });
+            const passages =
+              typeof row.content === "string"
+                ? [row.content]
+                : Array.isArray(row.content)
+                  ? row.content.flatMap((part) => {
+                      const block = asOptionalRecord(part);
+                      return block?.type === "text" && typeof block.text === "string"
+                        ? [block.text]
+                        : [];
+                    })
+                  : [];
             if (
-              text &&
               isQuotableUserMessage(
-                { ...row, role: "user", content: text, timestamp: stamp },
+                { ...row, role: "user", content: "", timestamp: stamp },
                 "conversation-history",
               )
             ) {
-              window.userPassages?.push(text);
+              window.userPassages?.push(...passages);
             }
           }
         }

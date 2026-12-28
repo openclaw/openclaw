@@ -12,7 +12,7 @@ import {
   correctInputErrors,
   type CorrectToolInput,
   WithdrawInput,
-  type Receipt,
+  Receipt,
   MergeInput,
   UnmergeInput,
   SupersedeInput,
@@ -107,7 +107,23 @@ export class StorageLifecycle extends StorageEdits {
       const current = this.store.withDatabase((db) =>
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
-      const plan = planSupersede(data, current, input, actor);
+      const plan = planSupersede(data, current, input, actor, (record) => {
+        const request = record.metadata.lifecycle_change?.request_id;
+        if (!request) {
+          return false;
+        }
+        return this.store.withDatabase((db) => {
+          const row = this.row(db, scope, request);
+          const receipt: unknown = row ? JSON.parse(row.receipt) : undefined;
+          return (
+            Check(Receipt, receipt) &&
+            receipt.state === "published" &&
+            receipt.operation === "correct" &&
+            receipt.targetId === record.id &&
+            receipt.replacementId === input.by.id
+          );
+        });
+      });
       const [first, ...rest] = plan.changes;
       return {
         previous: first!.before,

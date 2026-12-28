@@ -806,6 +806,13 @@ export function createKnowledgeService(
           }
           authoredExcerpt = observed;
         } else {
+          if (excerpt !== undefined && input.replacement.body !== undefined) {
+            return Promise.reject(
+              new Error(
+                "Invalid correction input: a clean body with userExcerpt requires historical attestation. Use body and evidence for a structured correction.",
+              ),
+            );
+          }
           authoredExcerpt =
             excerpt && !context.tool.memoryFlush
               ? context.tool.resolveUserMessageExcerpt?.(excerpt)

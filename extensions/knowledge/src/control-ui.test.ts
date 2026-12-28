@@ -889,6 +889,66 @@ it("points to Recent or Browse when the selected record is unavailable", async (
   );
 });
 
+it.each([false, true])(
+  "shows every corrected copy for a pre-existing replacement: %s",
+  async (existing) => {
+    const currentId = "delivery-current";
+    const originals = ["delivery-old-one", "delivery-old-two"];
+    const bodies = [
+      "Delivery is due on May 22.",
+      "Delivery on May 15.",
+      "We agreed to deliver on May 15.",
+    ];
+    const records = [currentId, ...originals].map((id, index) => ({
+      id,
+      kind: "claim",
+      type: "fact",
+      title: bodies[index],
+      body: bodies[index],
+      hash: "0".repeat(64),
+      revision: 1,
+      lifecycle: index ? "superseded" : "active",
+      valid: true,
+      metadata: index ? { superseded_by: currentId } : existing ? {} : { supersedes: originals[0] },
+    }));
+    mount(
+      [],
+      [],
+      { record: currentId },
+      {
+        actions: {
+          record_detail: ({ id }: { id: string }) => ({
+            record: records.find((record) => record.id === id),
+            content: { offset: 0, totalChars: 30, nextOffset: null },
+          }),
+          history: ({ id, offset = 0 }: { id: string; offset?: number }) => ({
+            entries: [],
+            mutations:
+              id === currentId
+                ? [
+                    {
+                      state: "published",
+                      operation: "correct",
+                      replacementId: currentId,
+                      targetId: originals[offset ? 1 : 0],
+                    },
+                  ]
+                : [],
+            nextOffset: id === currentId && offset === 0 ? 50 : null,
+          }),
+          connections_detail: { connections: [], total: 0, nextOffset: null },
+        },
+      },
+    );
+    await vi.waitFor(() =>
+      expect(
+        [...document.querySelectorAll(".knowledge-version button")].map((node) => node.textContent),
+      ).toEqual([bodies[0], bodies[2], bodies[1]]),
+    );
+    expect(document.querySelector<HTMLElement>(".knowledge-versions")!.hidden).toBe(false);
+  },
+);
+
 it.each([
   ["page", "active", 1],
   ["page", "active", 2],

@@ -1,8 +1,22 @@
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
-import { button, chip, date, el, type Detail, type RecordDetail } from "./page-dom.js";
+import {
+  button,
+  chip,
+  date,
+  el,
+  type Detail,
+  type History,
+  type RecordDetail,
+} from "./page-dom.js";
 
-export function claimVersions(ui: Page, r: RecordDetail, n: number, versions: HTMLElement) {
+export function claimVersions(
+  ui: Page,
+  r: RecordDetail,
+  n: number,
+  versions: HTMLElement,
+  history?: History,
+) {
   const { feature, live, failure, open } = ui;
   return (async () => {
     type Version = NonNullable<Detail["record"]>;
@@ -35,25 +49,47 @@ export function claimVersions(ui: Page, r: RecordDetail, n: number, versions: HT
           queue.push(linked);
         }
       }
-    }
-    const oldest =
-        [...found.values()].find(
-          (v) => !v.metadata?.supersedes || !found.has(v.metadata.supersedes),
-        ) ?? r,
-      chain: Version[] = [];
-    for (
-      let v: Version | undefined = oldest;
-      v && !chain.includes(v);
-      v = v.metadata?.superseded_by ? found.get(v.metadata.superseded_by) : undefined
-    ) {
-      chain.push(v);
-    }
-    for (const v of found.values()) {
-      if (!chain.includes(v)) {
-        chain.push(v);
+      let page = nextId === r.id ? history : undefined;
+      for (let offset: number | null = 0; offset !== null;) {
+        page ??= await feature.invoke("history", { id: nextId, offset, limit: 50 });
+        if (!live(n)) {
+          return;
+        }
+        for (const receipt of page.mutations) {
+          if (
+            receipt.state === "published" &&
+            receipt.operation === "correct" &&
+            receipt.replacementId === nextId &&
+            receipt.targetId &&
+            !found.has(receipt.targetId) &&
+            !queue.includes(receipt.targetId)
+          ) {
+            queue.push(receipt.targetId);
+          }
+        }
+        offset = found.size + queue.length < 10 ? page.nextOffset : null;
+        page = undefined;
       }
     }
-    const numbered = !oldest.metadata?.supersedes;
+    const chain: Version[] = [],
+      visited = new Set<string>();
+    const visit = (version: Version) => {
+      if (visited.has(version.id)) {
+        return;
+      }
+      visited.add(version.id);
+      for (const earlier of found.values()) {
+        if (earlier.metadata?.superseded_by === version.id) {
+          visit(earlier);
+        }
+      }
+      chain.push(version);
+    };
+    for (const version of found.values()) {
+      visit(version);
+    }
+    versions.hidden = found.size < 2;
+    const numbered = !chain[0]?.metadata?.supersedes;
     for (const [index, version] of [...chain.entries()].toReversed()) {
       const item = el("div", undefined, "knowledge-version"),
         number = el("code", numbered ? `v${index + 1}` : "·");
@@ -86,6 +122,7 @@ export function claimVersions(ui: Page, r: RecordDetail, n: number, versions: HT
     }
   })().catch((error: unknown) => {
     if (live(n)) {
+      versions.hidden = false;
       versions.append(failure(error));
     }
   });

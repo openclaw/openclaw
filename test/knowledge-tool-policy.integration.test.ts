@@ -2053,7 +2053,17 @@ async function historicalCorrectionFixture() {
     history: { sessionKey: source, through: 1003 },
     replacement: { kind: "claim", userExcerpt: excerpt, body: fact },
   });
-  return { ...f, copies, excerpt, fact, source, messages, open, correction };
+  return {
+    ...f,
+    copies,
+    excerpt,
+    fact,
+    source,
+    messages,
+    open,
+    correction,
+    ordinary: () => surface("ordinary-correction-undo"),
+  };
 }
 
 it("corrects every imported old copy before checkpointing the window", async () => {
@@ -2092,16 +2102,43 @@ it("corrects every imported old copy before checkpointing the window", async () 
     lessons: [],
   });
   expect(await run.plan()).toMatchObject({ pending: [] });
+  await f.ordinary();
+  const current = await f.detail(ids[0]!);
+  for (const copy of f.copies) {
+    const old = await f.detail(copy.id);
+    const fence = (record: typeof current) => ({
+      id: record.id,
+      expectedRevision: record.revision,
+      expectedHash: record.hash,
+    });
+    await expect(
+      f.tool("knowledge_supersede", {
+        requestId: randomUUID(),
+        by: fence(current),
+        superseded: [fence(old)],
+        reason: "Inspect undo for the shared correction.",
+        undo: true,
+      }),
+    ).rejects.toThrow(/replaced by knowledge_correct/);
+    expect((await f.detail(copy.id)).lifecycle).toBe("superseded");
+  }
 });
 
-it.each(["assistant", "synthetic", "internal", "unattributed", "widget"])(
+it.each(["assistant", "synthetic", "internal", "unattributed", "widget", "joined blocks"])(
   "rejects %s historical correction evidence",
   async (origin) => {
     const f = await historicalCorrectionFixture();
     f.messages.splice(0, 1, {
       role: origin === "assistant" ? "assistant" : "user",
       timestamp: 1003,
-      content: f.excerpt,
+      content:
+        origin === "joined blocks"
+          ? [
+              { type: "text", text: "No, delivery" },
+              { type: "image", data: "synthetic", mimeType: "image/png" },
+              { type: "text", text: "moved to May 22." },
+            ]
+          : f.excerpt,
       synthetic: origin === "synthetic" || undefined,
       provenance: origin === "internal" ? { kind: "internal_system" } : undefined,
       __openclaw: {

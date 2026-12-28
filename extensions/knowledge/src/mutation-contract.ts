@@ -392,12 +392,12 @@ export const CorrectToolInput = Type.Object(
         kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]),
         due_at: ClaimInput.properties.due_at,
         userExcerpt: Type.Optional(ClaimUserStatement.properties.userExcerpt),
-        body: ClaimUserStatement.properties.body,
+        body: Type.Optional(Type.String({ maxLength: BODY_INPUT_MAX_CHARS })),
       },
       {
         additionalProperties: true,
         description:
-          'Quote the current user: {kind:"claim",userExcerpt}, including deadlines in fact text. Add body to store a clean fact while retaining that quotation; repeating the same body and quotation reuses a compatible current fact. Structured claim: {kind:"claim",body,evidence:[{source,start_line,end_line}]} or full citations; due_at only for commitments. Event date only: {kind:"claim",occurred_at}. Relationships use create fields without fences.',
+          "Claim: userExcerpt alone for current-user words, body+evidence for structured fields, or occurred_at alone for an event date. Include deadlines in quoted fact text; due_at is commitment-only. Relationships use create fields without fences.",
       },
     ),
   },
@@ -416,8 +416,7 @@ export const CorrectAgentInput = Type.Object(
         },
         {
           additionalProperties: false,
-          description:
-            "Conversation Scribe only: exact source and last processed message time from a complete read. Use a self-contained userExcerpt quotation and a clean fact body.",
+          description: "Scribe only: fully read source/time; userExcerpt + clean body.",
         },
       ),
     ),
@@ -426,13 +425,13 @@ export const CorrectAgentInput = Type.Object(
     requestId: Type.Optional(
       Type.String({
         ...requestId,
-        description: "Generated if omitted. Reuse the receipt UUID for an identical retry.",
+        description: "Omit for new; reuse for exact retries.",
       }),
     ),
     correctionRef: Type.Optional(
       Type.String({
         ...CorrectionRef,
-        description: "Copy the entire correctionRef from one active knowledge_grep hit.",
+        description: "Copy one active search hit unchanged.",
       }),
     ),
   },
