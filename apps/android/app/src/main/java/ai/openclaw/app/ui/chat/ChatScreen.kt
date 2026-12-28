@@ -3038,7 +3038,7 @@ private fun ToolActivityItem(
   val command = if (kind == CompletedToolKind.Command) completedCommandText(tool, singleLine = false) else null
   val summary =
     if (kind == CompletedToolKind.Command) {
-      command?.lineSequence()?.firstOrNull()?.trim()
+      command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
         ?: if (normalizedToolName(tool.name) == "exec") {
           tool.arguments
             ?.get("title")
@@ -3129,7 +3129,7 @@ private fun ToolActivityItem(
       }
     }
     if (expanded && kind == CompletedToolKind.Command) {
-      CompletedCommandOutput(command, resultPresentation)
+      CompletedCommandOutput(command, resultPresentation, tool.detail.takeIf { command == null })
     } else if (expanded) {
       tool.detail?.let { detail ->
         Text(
@@ -3175,6 +3175,7 @@ private fun ToolActivityItem(
 private fun CompletedCommandOutput(
   command: String?,
   resultPresentation: CompletedToolResultPresentation,
+  detail: String?,
 ) {
   val shellShape = RoundedCornerShape(14.dp)
   Column(
@@ -3204,6 +3205,13 @@ private fun CompletedCommandOutput(
               color = ClawTheme.colors.text,
             )
           }
+        }
+        detail?.let {
+          Text(
+            text = it,
+            style = ClawTheme.type.caption,
+            color = ClawTheme.colors.textMuted,
+          )
         }
         resultPresentation.output?.let { result ->
           Text(

@@ -59,6 +59,32 @@ class ChatUnifiedToolActivityTest {
     assertEquals("ready", tool.result)
     assertEquals(call.copy(isComplete = true), group.liveTools.values.single())
 
+    for ((historyName, historyArguments) in listOf("mcp_openclaw_tool_call" to null, "exec" to JsonObject(emptyMap()), "mcp__openclaw__exec" to JsonObject(emptyMap()))) {
+      val original = ChatToolActivity("read", historyName, null, "ready", false, historyArguments)
+      val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = original)))
+      val projected = timeline(listOf(user, retained), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      val resolved = projected.tools.single().activity
+      assertEquals(if (historyName == "mcp_openclaw_tool_call") "exec" else historyName, resolved.name)
+      assertEquals("printf ready", completedCommandText(resolved))
+      assertEquals("ready", resolved.result)
+      assertEquals(group.tools.single().identity, projected.tools.single().identity)
+      assertEquals(original, retained.content.single().toolActivity)
+    }
+    for (name in listOf("progress_card", "mcp_openclaw_progress_card", "mcp__openclaw__progress_card", "update_plan")) {
+      val clear = ChatToolActivity("read", name, null, "Progress card cleared", false, JsonObject(emptyMap()))
+      val retained = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = clear)))
+      val note = call.copy(name = name, args = Json.parseToJsonElement("""{"markdown":"Earlier progress"}""").jsonObject)
+      val projected = timeline(listOf(user, retained), listOf(note)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals(
+        clear.arguments,
+        projected.tools
+          .single()
+          .activity.arguments,
+      )
+      assertTrue(toolActivityDetails(projected.tools).isEmpty())
+      assertFalse(hasToolActivityPresentation(projected))
+    }
+
     val raw = Json.parseToJsonElement("""{"id":"exec","args":{"command":42,"cmd":false}}""").jsonObject
     val invalid = call.copy(name = "mcp_openclaw_tool_call", args = raw)
     val rejected = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "exec", null, "Live failure output retained.", true))))

@@ -152,6 +152,11 @@ class ToolActivityPresentationTest {
       )
 
     assertEquals("node scripts/check.mjs", completedCommandText(tool))
+    for (key in listOf("description", "path", "query")) {
+      val described = tool.copy(arguments = null, detail = "$key: Check the saved report", result = null)
+      assertEquals(null, completedCommandText(described))
+      assertTrue(completedToolResultPresentation(described).expandable)
+    }
   }
 
   @Test
@@ -160,6 +165,9 @@ class ToolActivityPresentationTest {
     val tool = tool("bash", buildJsonObject { put("command", command) })
     assertEquals("pwd", completedCommandText(tool))
     assertEquals(command, completedCommandText(tool, singleLine = false))
+    val wrapped = tool.copy(arguments = buildJsonObject { put("command", "/bin/sh -lc '\n$command'") })
+    assertEquals("pwd", completedCommandText(wrapped))
+    assertEquals("\n$command", completedCommandText(wrapped, singleLine = false))
   }
 
   @Test

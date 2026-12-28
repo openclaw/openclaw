@@ -286,7 +286,7 @@ internal fun completedCommandText(
         ?.get("cmd")
         .asJsonStringOrNull()
         ?.takeIf { it.isNotBlank() }
-      ?: tool.detail?.substringAfter(": ", tool.detail)
+      ?: tool.detail?.takeIf { it.startsWith("command: ") || it.startsWith("cmd: ") }?.substringAfter(": ")
   var command = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
   command = command.replace(Regex("^(?:/bin/)?(?:bash|zsh|sh)\\s+-lc\\s+"), "").trim()
   if (command.length >= 2 && command.first() == command.last() && command.first() in charArrayOf('\'', '"')) {
@@ -295,11 +295,11 @@ internal fun completedCommandText(
   return if (singleLine) {
     command
       .lineSequence()
-      .firstOrNull()
+      .firstOrNull { it.isNotBlank() }
       ?.trim()
       ?.takeIf(String::isNotEmpty)
   } else {
-    command
+    command.takeIf { it.isNotBlank() }
   }
 }
 
@@ -318,12 +318,8 @@ internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedT
   val isError = tool.hasFailedOutcome
   return CompletedToolResultPresentation(
     expandable =
-      result != null || isError ||
-        if (completedToolKind(tool.name) == CompletedToolKind.Command) {
-          completedCommandText(tool, singleLine = false)?.isNotBlank() == true
-        } else {
-          tool.detail?.isNotBlank() == true
-        },
+      result != null || isError || tool.detail?.isNotBlank() == true ||
+        (completedToolKind(tool.name) == CompletedToolKind.Command && completedCommandText(tool, singleLine = false)?.isNotBlank() == true),
     output = result ?: if (isError) nativeString("No output — tool failed.") else null,
     outputLabel = if (isError) nativeString("Tool error") else null,
     outcome =
