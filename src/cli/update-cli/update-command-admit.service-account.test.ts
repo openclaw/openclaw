@@ -388,6 +388,10 @@ describe("advice for an unwritable package", () => {
     expect(await unwritablePackageAdvice(process.env, root, spec, false)).toBe(
       "Run: sudo openclaw --profile work update --yes --tag 2026.12.23 --no-restart",
     );
+    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "my-gateway.service");
+    expect(await unwritablePackageAdvice(process.env, root, spec)).toBe(
+      "Run: sudo env OPENCLAW_SYSTEMD_UNIT=my-gateway.service openclaw --profile work update --yes --tag 2026.12.23",
+    );
   });
 
   it.each([

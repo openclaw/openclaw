@@ -104,8 +104,9 @@ export async function systemServiceUpdateAdvice(env: NodeJS.ProcessEnv, root: st
     root,
     onOwnCommand: (command) => own.push(command),
   });
+  const unit = env.OPENCLAW_SYSTEMD_UNIT?.trim();
   return other || (own[0] && (await gatewayServiceCommandMatchesRoot(root, own[0])))
-    ? `Run: sudo ${formatRecoveryCommand(`openclaw update${args}`, env)}`
+    ? `Run: sudo ${unit ? `env OPENCLAW_SYSTEMD_UNIT=${quoteCliArg(unit)} ` : ""}${formatRecoveryCommand(`openclaw update${args}`, env)}`
     : undefined;
 }
 
