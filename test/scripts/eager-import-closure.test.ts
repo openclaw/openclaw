@@ -399,7 +399,7 @@ itPosix("distinguishes a pre-helper anchor from a missing or shadowed cache help
   const helper = join(canonical, "scripts/pr-lib/cache-lifetime.mjs");
   const input = wrapperGitSource();
   writeFixture(canonical, { "scripts/pr": "wrapper", [wrapperInventory]: "scripts/pr\n" });
-  const verify = (tree: string) =>
+  const verify = (tree: string, components = ["scripts/pr", "scripts/pr-lib"]) =>
     run(
       resolveTestNodeExecPath(),
       [
@@ -410,14 +410,14 @@ itPosix("distinguishes a pre-helper anchor from a missing or shadowed cache help
         canonical,
         tree,
         canonical,
-        "scripts/pr",
-        "scripts/pr-lib",
+        ...components,
       ],
       { input, env },
     );
   git(canonical, "add", "scripts");
   const legacy = git(canonical, "write-tree");
   expectResult(verify(legacy), { status: 0, stdout: "absent" });
+  expectResult(verify(legacy, ["scripts/pr-lib"]), { status: 1 });
   writeFileSync(helper, "wrapper");
   expectResult(verify(legacy), { status: 1 });
   git(canonical, "add", "scripts");

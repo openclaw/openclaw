@@ -834,9 +834,8 @@ try {
     if (!Buffer.from(text).equals(listing) || rows.pop() !== "" || rows.length === 0) {
       throw new Error("Incomplete anchor listing");
     }
-    const names = new Set();
+    const names = new Map();
     const directories = new Set();
-    const expected = [];
     if (!lstatSync(directory).isDirectory()) throw new Error("Invalid extraction root");
     for (const row of rows) {
       const entry = /^(100644|100755) blob ([a-f0-9]+)\t([^\0]+)$/.exec(row);
@@ -854,8 +853,7 @@ try {
         }
       }
       if (!lstatSync(join(directory, path)).isFile()) throw new Error("Non-regular anchor file");
-      names.add(path);
-      expected.push(hash);
+      names.set(path, hash);
     }
     if (components.some(path => !names.has(path) && !directories.has(path))) throw new Error("Incomplete anchor components");
     if (operation === "bootstrap-verify") {
@@ -871,18 +869,26 @@ try {
       visit(directory);
     }
     // Git's stdin path quoting uses C/octal escapes, not JSON's Unicode escapes.
-    const input = [...names].map(path => '"' + join(directory, path).replace(/[\x00-\x1f\x7f\\"]/g, char =>
+    const input = [...names.keys()].map(path => '"' + join(directory, path).replace(/[\x00-\x1f\x7f\\"]/g, char =>
       char === "\\" || char === '"' ? "\\" + char : "\\" + char.charCodeAt(0).toString(8).padStart(3, "0"),
     ) + '"').join("\n") + "\n";
     const actual = git(repository, ["hash-object", "--no-filters", "--stdin-paths"], input);
-    if (!actual.equals(Buffer.from(expected.join("\n") + "\n"))) throw new Error("Anchor bytes differ");
+    if (!actual.equals(Buffer.from([...names.values()].join("\n") + "\n"))) throw new Error("Anchor bytes differ");
     if (operation === "handoff-verify") {
       const helper = "scripts/pr-lib/cache-lifetime.mjs";
-      if (!components.includes("scripts/pr-lib")) throw new Error("Incomplete handoff inventory");
+      if (!names.has("scripts/pr") || !components.includes("scripts/pr-lib")) throw new Error("Incomplete handoff inventory");
       if (!names.has(helper) && lstatSync(join(directory, helper), { throwIfNoEntry: false })) {
         throw new Error("Unexpected cache lifetime helper in selected workflow");
       }
-      process.stdout.write(names.has(helper) ? "present" : "absent");
+      const needsBootstrap = [
+        "9948c0cdd282b998a5c42d59d66d75f94fbfa41c",
+        "59ab9b8dc32702e39ace76dcc27effd13d393a1a",
+        "0ff0a0505fcc4ebf60133f83dcf654436aa8d7aa",
+        "76e46f6c88748674485a364bb74ecf9979f97460",
+        "1a0cacc00d95762f610e2dbd0f97bd865a62ba85",
+        "b229477f10504b5fe863d2960d5cdaa09a73092b",
+      ].includes(names.get(helper));
+      process.stdout.write(needsBootstrap ? "bootstrap" : names.has(helper) ? "present" : "absent");
     }
   } else {
     throw new Error("Unknown wrapper Git operation");
@@ -1163,7 +1169,7 @@ pr_start_dependency_lifetime() {
 }
 
 pr_collect_dependencies() {
-  local mode="${2:-collect}" policy
+  local mode="${2:-collect}" policy status=0
   if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION+x}" = x ]; then
     case "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" in
       1) [ "$mode" = handoff ] || return 0 ;;
@@ -1174,29 +1180,46 @@ pr_collect_dependencies() {
     esac
   fi
   [ "$mode" = handoff ] || [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
-  if [ "$mode" = handoff ]; then
-    case "${4:-}" in
-      absent) return 0 ;;
-      present) ;;
-      *) echo "Cannot verify selected PR dependency cache helper." >&2; return 1 ;;
-    esac
-  fi
-  # Recovery must retain its target and lock-recover needs no Node toolchain.
-  case "$requested_subcommand:$mode" in
-    workspace:* | *-recover:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing) ;;
-    *)
+  case "$mode:${4:-}" in
+    handoff:absent) return 0 ;;
+    handoff:bootstrap)
+      [ -n "${pr_bootstrap_root:-}" ] && [ -n "${pr_bootstrap_revision:-}" ] || {
+        echo "Retained workflow requires a verified dependency bootstrap." >&2
+        return 1
+      }
+      ;;
+    handoff:present | collect: | materializing:)
+      # Recovery must retain its target and lock-recover needs no Node toolchain.
+      case "$requested_subcommand:$mode" in
+        workspace:* | *-recover:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing)
+          export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+          return 0
+          ;;
+      esac
       [ "$mode" != materializing ] || return 0
       local pr_bootstrap_root="${1%/scripts/pr-lib/cache-lifetime.mjs}" pr_bootstrap_revision="${3:-}"
-      policy=$(pr_dependency_tooling "$mode" "") || return $?
-      case "$policy" in
-        defer) export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1 ;;
-        current) ;;
-        *) echo "Cannot verify PR dependency cache collection policy." >&2; return 1 ;;
-      esac
-      [ "$mode" != handoff ] || return 0
+      ;;
+    *) echo "Cannot verify selected PR dependency cache helper." >&2; return 1 ;;
+  esac
+  policy=$(pr_dependency_tooling "$mode" "") || status=$?
+  case "$status:$policy" in
+    0:current)
+      if [ "${4:-}" = bootstrap ]; then
+        [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" = 1 ] || echo "Skipping PR dependency cache collection: retained workflow $3 requires the authenticated bootstrap." >&2
+        export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+      fi
+      ;;
+    0:defer) export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1 ;;
+    *)
+      if [ "${4:-}" = bootstrap ]; then
+        echo "Keep the workflow binding. Refresh the owner's qualified origin/main to a revision supporting cache deferral and retry from the current trusted wrapper." >&2
+      fi
+      [ "$status" = 0 ] || return "$status"
+      echo "Cannot verify PR dependency cache collection policy." >&2
+      return 1
       ;;
   esac
-  export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  [ "$mode" = handoff ] || export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
 }
 
 pr_materialize_dependencies() {
@@ -1261,7 +1284,7 @@ function deferLegacyCollection() {
       "c9daf447e88f5ff6ebe65748151b66eda918d667",
       "942c3d02b06a52a5cae980d98ea12f275cd761cc",
     ].includes(blob)) {
-      throw new Error(`Cannot verify cache collection deferral for the authenticated workflow${source}. Select a qualified workflow with safe cache collection before retrying.`);
+      throw new Error(`Cannot verify cache collection deferral for the authenticated helper${source}. Check the qualified workflow and bootstrap revisions before retrying.`);
     }
   }
   if (!deferred && (handoff || !alreadyCollected)) {
@@ -1618,12 +1641,14 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           ) &&
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
-          hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
           anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
-          pr_collect_dependencies "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" "$anchor_helper" || exit $?
-          echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
-          pr_bind_git_invocation || exit 1
-          exec "$canonical_self" "$@"
+          if [ "$anchor_helper" != bootstrap ]; then
+            hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
+            pr_collect_dependencies "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" "$anchor_helper" || exit $?
+            echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
+            pr_bind_git_invocation || exit 1
+            exec "$canonical_self" "$@"
+          fi
         fi
         # The canonical checkout cannot supply trusted code and dependency context.
         # Materialize the anchor wrapper bytes directly

@@ -534,6 +534,7 @@ ${body}`,
             "fixture",
             f.repo,
             olderLifetime,
+            resolve("."),
           ],
           { env: { ...f.env, ...env } },
         );
@@ -559,7 +560,29 @@ pr_collect_dependencies "$2" handoff "" present`,
         assert.notEqual(unknown.status, 0);
         assert.match(unknown.stderr, /cannot verify.*deferral/i);
       }
+      const retainedHandoff = `pr_bootstrap_revision="${bootstrapRevision}"
+pr_collect_dependencies "$2" handoff "${f.revision}" bootstrap`;
+      const unqualified = `pr_bootstrap_root="\${2%/scripts/pr-lib/cache-lifetime.mjs}"
+${retainedHandoff}`;
+      const unsafe = standalone(unqualified, { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" });
+      assert.equal(unsafe.status, 1);
+      assert.match(unsafe.stderr, /cannot verify.*deferral/i);
+      assert.match(unsafe.stderr, /Keep the workflow binding.*qualified origin\/main/);
       writeFileSync(olderLifetime, "process.exit(0);\n");
+      const silent = standalone(unqualified);
+      assert.equal(silent.status, 1);
+      assert.match(silent.stderr, /cannot verify.*collection policy/i);
+      const anchored = `pr_bootstrap_root="$3"
+${retainedHandoff}`;
+      assert.equal(standalone(anchored, { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "0" }).status, 2);
+      const deferred = standalone(`${anchored}
+test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1
+test -z "\${OPENCLAW_PR_CACHE_COLLECTION_PID:-}"
+node "$3/scripts/pr-lib/cache-lifetime.mjs" collect
+/bin/bash -euc 'test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1; node "$1" collect' child "$3/scripts/pr-lib/cache-lifetime.mjs"`);
+      succeeded(deferred, "pre-deferral workflow with a qualified bootstrap");
+      assert.match(deferred.stderr, /Skipping PR dependency cache collection: retained workflow/);
+      assert.equal(retired.filter(existsSync).length, retired.length);
       const unverified = standalone('pr_collect_dependencies "$2" handoff "" ""');
       assert.notEqual(unverified.status, 0);
       assert.match(unverified.stderr, /cannot verify selected.*helper/i);

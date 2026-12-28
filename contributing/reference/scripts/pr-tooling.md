@@ -261,11 +261,20 @@ invocation, or select a matching installed `OPENCLAW_PR_TOOLING_ROOT`.
 Before executing a retained workflow, the launcher carries collection deferral
 through the handoff and supervised children when the selected helper lacks
 combined collection and hold. Six authenticated legacy helper blobs from
-`7ea78eb47719` through `7f961d1da26f` honor that flag. The launcher checks the
-selected bytes directly so shallow checkouts need no extra history. It refuses
-other legacy collectors because they may remove unrecorded staging data.
-Remove this compatibility check once retained workflows all support combined
-collection and hold.
+`7ea78eb47719` through `7f961d1da26f` honor that flag. Six earlier helper
+versions starting at `39b3d94413ba` require a materialized workflow even when
+the canonical checkout matches. These workflows call the authenticated parent
+bootstrap before any local collection. The launcher verifies that the bootstrap
+supports deferral and passes the flag through supervised reentry. It keeps the
+original workflow binding, dependency pins and holds.
+
+The launcher checks the selected Git inventory and extracted bytes directly so
+shallow checkouts need no extra history. A workflow predating the helper can
+still run. Missing expected helpers, shadow files and unknown legacy collectors
+fail verification. If the bootstrap lacks deferral support, keep the binding,
+refresh the owner's qualified `origin/main` and retry from a current trusted
+wrapper. Remove these compatibility checks once retained workflows all support
+combined collection and hold.
 
 Installed checkouts and matching donors also collect. Same-process anchor handoff
 keeps the collection marker. Supervised reentry uses its own process marker while
