@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelOutboundAdapter } from "../channels/plugins/types.public.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -626,7 +626,9 @@ describe("restart sentinel notice recovery", () => {
           expect.objectContaining({ deliveryId: queueId, attemptNumber: 2, messageId: "notice-1" }),
           expect.any(Object),
         );
-        for (const value of hooks.runMessageSent.mock.calls[0]) {
+        const call = hooks.runMessageSent.mock.calls[0];
+        assert.isDefined(call);
+        for (const value of call) {
           expect(value).not.toHaveProperty("runId");
         }
       }

@@ -138,15 +138,14 @@ describe("channel turn pipeline", () => {
     {
       deliveryResult: { messageIds: [], visibleReplySent: false },
       outcome: "failed",
-      messageId: undefined,
     },
     {
-      deliveryResult: { messageIds: ["accepted"] },
+      deliveryResult: { content: "accepted fragment", messageIds: ["accepted"] },
       outcome: "partial_failed",
-      messageId: "accepted",
     },
     {
       deliveryResult: {
+        content: "preview fragment",
         visibleReplySent: false,
         receipt: {
           platformMessageIds: [],
@@ -155,11 +154,10 @@ describe("channel turn pipeline", () => {
         },
       },
       outcome: "partial_failed",
-      messageId: "preview",
     },
   ])(
     "reports $outcome for partial delivery evidence $deliveryResult",
-    async ({ deliveryResult, outcome, messageId }) => {
+    async ({ deliveryResult, outcome }) => {
       const error = Object.assign(new Error("final edit failed"), {
         code: "CHANNEL_PARTIAL_DELIVERY",
         deliveryResult,
@@ -174,11 +172,15 @@ describe("channel turn pipeline", () => {
           createDirectDeliveryDispatch(),
         ),
       ).rejects.toBe(error);
-      expect(emitMessageSent).toHaveBeenCalledOnce();
-      const [event] = emitMessageSent.mock.calls[0];
-      expect(event).toMatchObject({ success: false, outcome, messageId });
-      expect(event.receipt).toEqual(
-        "receipt" in deliveryResult ? deliveryResult.receipt : undefined,
+      expect(emitMessageSent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          success: false,
+          outcome,
+          content: "reply",
+          messageId: undefined,
+          messageIds: "messageIds" in deliveryResult ? deliveryResult.messageIds : undefined,
+          receipt: "receipt" in deliveryResult ? deliveryResult.receipt : undefined,
+        }),
       );
     },
   );

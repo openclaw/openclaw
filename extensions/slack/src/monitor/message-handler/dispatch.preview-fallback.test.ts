@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import {
   createTestRegistry,
@@ -1313,6 +1314,27 @@ it.each([false, true])(
     expect(deliverRepliesMock).not.toHaveBeenCalled();
   },
 );
+
+it("reports accepted Slack fallback parts once when a later chunk fails", async () => {
+  mockedNativeStreaming = true;
+  const text = "fallback reply";
+  mockedDispatchSequence = [textReply("already visible"), textReply(text)];
+  const session = createNativeStreamSession();
+  startSlackStreamMock.mockResolvedValueOnce(session);
+  appendSlackStreamMock.mockRejectedValueOnce(new TooLongError(text, "msg_too_long"));
+  const partial = createChannelPartialDeliveryError(new Error("second chunk failed"), {
+    visibleReplySent: true,
+    receipt: normalDeliveryResult.receipt,
+  });
+  deliverRepliesMock.mockRejectedValueOnce(partial);
+  await expect(dispatch()).rejects.toMatchObject({ code: partial.code, message: partial.message });
+  expect(emitSlackMessageSentHooksMock).toHaveBeenCalledTimes(2);
+  expectSentHook(1, text, {
+    success: false,
+    receipt: normalDeliveryResult.receipt,
+    visibleReplySent: true,
+  });
+});
 
 it.each(["stop-delivered", "oversized-fallback", "msg_too_long"] as const)(
   "settles definitely rejected native text through %s",

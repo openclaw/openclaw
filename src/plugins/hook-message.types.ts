@@ -159,7 +159,7 @@ export type PluginHookMessageSentEvent = {
   success: boolean;
   deliveryId?: string;
   attemptNumber?: number;
-  outcome?: "sent" | "suppressed" | "partial_failed" | "failed";
+  outcome?: "sent" | "suppressed" | "unconfirmed" | "partial_failed" | "failed";
   failureStage?: "queue" | "platform_send" | "unknown";
   receipt?: {
     readonly scope?: "payload" | "batch";

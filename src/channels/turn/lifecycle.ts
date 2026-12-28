@@ -270,9 +270,9 @@ function emitChannelDeliveryFailure(
     const messageId = resolveChannelDeliveryMessageId(partial);
     emitMessageSent?.({
       success: false,
-      content: partial?.content ?? payload.text ?? "",
+      content: (partial?.visibleReplySent ? partial.content : undefined) ?? payload.text ?? "",
       error: formatErrorMessage(error),
-      messageId,
+      messageId: partial?.visibleReplySent ? messageId : undefined,
       receipt: partial?.receipt,
       messageIds: partial?.messageIds,
       outcome:

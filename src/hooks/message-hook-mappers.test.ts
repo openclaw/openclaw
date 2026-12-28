@@ -396,6 +396,33 @@ it("maps sent context consistently for plugin/internal hooks", () => {
   });
 });
 
+it("combines accepted part IDs and explicit lists without replacing the legacy ID", () => {
+  const canonical = buildCanonicalSentMessageHookContext({
+    channelId: "demo-chat",
+    to: "room",
+    content: "reply",
+    success: true,
+    messageId: "preview-1",
+  });
+  const parts = [
+    { platformMessageId: "preview-1", index: 0, kind: "preview" },
+    { platformMessageId: "media-2", index: 1, kind: "media" },
+  ] as const;
+  const sent = toPluginMessageSentEvent(canonical, { receipt: { platformMessageIds: [], parts } });
+  expect(sent.messageId).toBe("preview-1");
+  expect(sent.receipt).toEqual({
+    scope: "payload",
+    platformMessageIds: ["preview-1", "media-2"],
+    parts,
+  });
+  expect(
+    toPluginMessageSentEvent(canonical, {
+      receipt: { platformMessageIds: ["preview-1", "media-2"], parts },
+      messageIds: ["media-2", "text-3"],
+    }).receipt?.platformMessageIds,
+  ).toEqual(["preview-1", "media-2", "text-3"]);
+});
+
 it("reports a failed send without a receipt when nothing was accepted", () => {
   const event = toPluginMessageSentEvent(
     buildCanonicalSentMessageHookContext({

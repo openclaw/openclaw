@@ -95,7 +95,9 @@ const queueMocks = vi.hoisted(() => ({
     id,
     created: true,
   })),
-  loadPendingDelivery: vi.fn(async () => null),
+  loadPendingDelivery: vi.fn<typeof import("./delivery-queue-storage.js").loadPendingDelivery>(
+    async () => null,
+  ),
   findDeliveryIntentOwner: vi.fn<
     () => Promise<{
       namespace: "prepared" | "preparing" | "migration" | "legacy-preparing" | "legacy";
@@ -2633,7 +2635,7 @@ describe("deliverOutboundPayloads", () => {
 
     expect(results).toEqual([partialResult]);
     expect(mocks.commitConfirmedVisibleMessage).not.toHaveBeenCalled();
-    const [event] = hookMocks.runner.runMessageSent.mock.calls[0];
+    const event = requireMockCallArg(hookMocks.runner.runMessageSent, "message_sent");
     expect(event).not.toHaveProperty("deliveryId");
     expect(event).not.toHaveProperty("attemptNumber");
     expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
@@ -2865,6 +2867,29 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
+  it("reports the recorded attempt when reusing an intent without reserving a retry", async () => {
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+    const payloads = [{ text: "retry" }];
+    const id = "reused-queue";
+    queueMocks.withStableDeliveryPreparation.mockResolvedValueOnce({ status: "existing" });
+    queueMocks.loadPendingDelivery.mockResolvedValue({
+      id,
+      channel: "matrix",
+      to: "!room:example",
+      enqueuedAt: 1,
+      retryCount: 0,
+      attemptCount: 1,
+      producerClaimId: "mock-producer-claim",
+      preparedBatch: createUnmodifiedPreparedOutboundBatch(payloads),
+    });
+    installTextOutbound({ channel: "matrix", messageId: "accepted" });
+    await deliverMatrix({ payloads, deliveryIntentId: id, reusePendingDeliveryIntent: true });
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ deliveryId: id, attemptNumber: 1, messageId: "accepted" }),
+      expect.any(Object),
+    );
+  });
+
   it("reports the attempt that succeeded after an in-process queued retry", async () => {
     hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
     const owner = createQueuedDeliveryOwner({ queueId: "retry-queue" });
@@ -2991,7 +3016,7 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
-  it("does not reuse a previous payload message id for a suppressed text send", async () => {
+  it("reports an unconfirmed text send without reusing a previous payload message id", async () => {
     hookMocks.runner.hasHooks.mockReturnValue(true);
     const sendText = vi
       .fn()
@@ -3019,15 +3044,17 @@ describe("deliverOutboundPayloads", () => {
       2,
       expect.objectContaining({
         content: "second",
-        outcome: "suppressed",
+        outcome: "unconfirmed",
         success: false,
       }),
       expect.objectContaining({ channelId: "matrix" }),
     );
-    for (const value of hookMocks.runner.runMessageSent.mock.calls[0]) {
+    for (const value of requireMockCall(hookMocks.runner.runMessageSent, "message_sent")) {
       expect(value).not.toHaveProperty("runId");
     }
-    expect(hookMocks.runner.runMessageSent.mock.calls[1]?.[0]).not.toHaveProperty("messageId");
+    expect(
+      requireMockCall(hookMocks.runner.runMessageSent, "message_sent", 1)[0],
+    ).not.toHaveProperty("messageId");
   });
 
   it("fails sends when required delivery pinning fails", async () => {

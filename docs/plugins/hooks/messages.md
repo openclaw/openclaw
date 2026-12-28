@@ -73,7 +73,9 @@ Use message hooks for channel-level routing and delivery policy:
   kind is `unknown` when the channel does not report it. Receipts exclude raw
   provider objects, targets, media URLs, local paths, and edit/delete tokens.
 
-The optional `outcome` is `sent`, `suppressed`, `partial_failed`, or `failed`.
+The optional `outcome` is `sent`, `suppressed`, `unconfirmed`, `partial_failed`, or `failed`.
+`unconfirmed` means the channel returned no message identity and did not confirm
+that it skipped the send. Unlike deliberate suppression, delivery may have occurred.
 A failure may also carry `failureStage` (`queue`, `platform_send`, or `unknown`).
 A receipt lists accepted parts only; it does not claim every intended attachment
 was sent. Check the outcome as well as the receipt. Legacy `success` remains

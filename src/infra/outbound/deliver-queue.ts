@@ -576,7 +576,7 @@ async function runOutboundDeliveryWithQueue(
         }
         claimedDeliveryParams = restoreQueuedDeliveryCustody(deliveryParams, queuedEntry);
         if (queueOwner) {
-          queueOwner.attemptNumber = resolveDeliveryQueueAttemptCount(queuedEntry) + 1;
+          queueOwner.attemptNumber = Math.max(1, resolveDeliveryQueueAttemptCount(queuedEntry));
         }
         maxAttempts = resolveMaxRetries(queuedEntry);
       }

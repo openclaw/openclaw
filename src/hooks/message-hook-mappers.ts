@@ -494,16 +494,20 @@ export function toPluginMessageSentEvent(
     receiptScope?: "payload" | "batch";
   } = {},
 ): PluginHookMessageSentEvent {
-  const ids = delivery.receipt?.platformMessageIds.length
-    ? delivery.receipt.platformMessageIds
-    : delivery.messageIds?.length
-      ? delivery.messageIds
-      : canonical.messageId
-        ? [canonical.messageId]
-        : [];
+  const ids = new Set(delivery.receipt?.platformMessageIds);
+  for (const part of delivery.receipt?.parts ?? []) {
+    ids.add(part.platformMessageId);
+  }
+  for (const id of delivery.messageIds ?? []) {
+    ids.add(id);
+  }
+  if (!ids.size && canonical.messageId) {
+    ids.add(canonical.messageId);
+  }
+  const platformMessageIds = [...ids];
   const parts = delivery.receipt?.parts.length
     ? delivery.receipt.parts
-    : ids.map((platformMessageId, index) => ({
+    : platformMessageIds.map((platformMessageId, index) => ({
         platformMessageId,
         index,
         kind: "unknown" as const,
@@ -513,18 +517,17 @@ export function toPluginMessageSentEvent(
     content: canonical.content,
     success: canonical.success,
     outcome:
-      delivery.outcome ??
-      (canonical.success ? "sent" : ids.length || parts.length ? "partial_failed" : "failed"),
+      delivery.outcome ?? (canonical.success ? "sent" : ids.size ? "partial_failed" : "failed"),
     ...(delivery.failureStage ? { failureStage: delivery.failureStage } : {}),
     ...(canonical.messageId ? { messageId: canonical.messageId } : {}),
     ...(canonical.sessionKey ? { sessionKey: canonical.sessionKey } : {}),
     ...(canonical.runId ? { runId: canonical.runId } : {}),
     ...(canonical.error ? { error: canonical.error } : {}),
   };
-  if (ids.length || parts.length) {
+  if (ids.size) {
     event.receipt = {
       scope: delivery.receiptScope ?? "payload",
-      platformMessageIds: [...ids],
+      platformMessageIds,
       parts: parts.map(({ platformMessageId, index, kind }) => ({
         platformMessageId,
         index,

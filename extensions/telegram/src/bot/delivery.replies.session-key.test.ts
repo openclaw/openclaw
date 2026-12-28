@@ -5,7 +5,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { LocalMediaAccessError } from "openclaw/plugin-sdk/web-media";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { useTelegramHttpFixture } from "../send.telegram-http.test-support.js";
 import { deliverReplies, emitTelegramMessageSentHooks } from "./delivery.js";
 
@@ -55,7 +55,9 @@ describe("telegram message hook session key", () => {
       const correlated = expect.objectContaining({ runId: options.runId });
       expect(sent).toHaveBeenCalledWith(correlated, correlated);
     } else {
-      for (const value of sent.mock.calls[0]) {
+      const call = sent.mock.calls[0];
+      assert.isDefined(call);
+      for (const value of call) {
         expect(value).not.toHaveProperty("runId");
       }
     }
@@ -103,7 +105,8 @@ describe("telegram message hook session key", () => {
     initializeGlobalHookRunner(registry);
     emitTelegramMessageSentHooks({ chatId: "123", content: "", success: true, mediaFailed: true });
     await vi.waitFor(() => expect(observe).toHaveBeenCalledOnce());
-    const [event] = observe.mock.calls[0];
+    const event = observe.mock.calls[0]?.[0];
+    assert.isDefined(event);
     expect(event).toMatchObject({ success: true, outcome: "partial_failed" });
     expect(event).not.toHaveProperty("receipt");
   });
@@ -124,7 +127,8 @@ describe("telegram message hook session key", () => {
     ).rejects.toThrow("transport interrupted");
     expect(fixture.requests.map(({ method }) => method)).toEqual(["setMessageReaction"]);
     await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
-    const [event] = sent.mock.calls[0];
+    const event = sent.mock.calls[0]?.[0];
+    assert.isDefined(event);
     expect(event).toMatchObject({ success: false, outcome: "partial_failed" });
     expect(event).not.toHaveProperty("receipt");
   });

@@ -567,7 +567,7 @@ export async function deliverOutboundPayloadsCore(
       recordMessageSentEvent({
         success: deliveredResults.length > 0,
         outcome: !deliveredResults.length
-          ? "suppressed"
+          ? "unconfirmed"
           : incompleteReason
             ? "partial_failed"
             : "sent",

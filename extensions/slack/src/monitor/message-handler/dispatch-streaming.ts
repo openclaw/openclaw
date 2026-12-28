@@ -1,4 +1,5 @@
 import type { AnyChunk } from "@slack/types";
+import { isChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import type { LivePreviewDeliveryResult } from "openclaw/plugin-sdk/channel-outbound";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
@@ -151,6 +152,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
       messageId?: string;
       error?: string;
       receipt?: LivePreviewDeliveryResult["receipt"];
+      visibleReplySent?: boolean;
     },
   ) => {
     emitSlackMessageSentHooks({
@@ -606,9 +608,15 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         fallbackDelivery = fallback;
         messageId = fallback?.receipt ? undefined : fallback?.messageIds?.[0];
       } catch (fallbackError) {
+        const partial = isChannelPartialDeliveryError(fallbackError)
+          ? fallbackError.deliveryResult
+          : undefined;
         emitStreamedDelivery(hookContent, {
           success: false,
           error: formatErrorMessage(fallbackError),
+          ...(partial
+            ? { receipt: partial.receipt, visibleReplySent: partial.visibleReplySent }
+            : {}),
         });
         throw fallbackError;
       }
