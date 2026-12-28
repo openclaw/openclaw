@@ -63,16 +63,6 @@
   box-shadow: 0 0 0 1px var(--details-subagent-surface);
 }
 
-.chat-details-subagents__spinner {
-  --spinner-art: var(--spinner-mask-small);
-  color: var(--accent);
-  display: block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  animation: run-breathe 4.8s ease-in-out infinite;
-}
-
 .chat-details-subagents__check {
   color: var(--ok);
   width: 8px;
@@ -92,12 +82,6 @@
   height: 8px;
   corner-shape: round;
   box-shadow: 0 0 0 1.5px var(--details-subagent-surface);
-}
-
-.chat-details-subagents:not(.chat-details-subagents--mobile)
-  .chat-details-subagents__badge
-  > .chat-details-subagents__spinner {
-  corner-shape: round;
 }
 
 .chat-details-subagents:not(.chat-details-subagents--mobile) .chat-details-subagents__check {
@@ -224,10 +208,4 @@
 
 .chat-details-subagents--mobile .chat-details-subagents__status {
   font-size: var(--control-ui-text-sm);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-details-subagents__spinner {
-    animation: none;
-  }
 }
