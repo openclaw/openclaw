@@ -133,6 +133,9 @@ actor OutboxTransportState {
     var historyRequestCount = 0
     var heldSendGate: DeleteGate?
     var sendGate: OutboxTestGate?
+    var sendGatesByMessage: [String: OutboxTestGate] = [:]
+    var rejectedMessages: Set<String> = []
+    var startedMessages: [String] = []
     var historyGate: OutboxTestGate?
     var routeLeaseGate: OutboxTestGate?
     var collaborationLease: OpenClawChatCollaborationRouteLease?
@@ -196,6 +199,7 @@ actor OutboxTransportState {
 
     var sentIdempotencyKeys: [String] = []
     var sentMessages: [String] = []
+    var patchedModels: [String?] = []
     var sentSessionKeys: [String] = []
     var sentAgentIDs: [String?] = []
     var historyRequestSessionKeys: [String] = []
@@ -222,6 +226,11 @@ actor OutboxTransportState {
         self.branchListCalls += 1
         self.resumeStateWaiters()
         return self.branchListingBehavior
+    }
+
+    func recordStart(_ message: String) {
+        self.startedMessages.append(message)
+        self.resumeStateWaiters()
     }
 
     func recordSend(
@@ -350,6 +359,7 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
     {
         try await self.sessionSettingsPatchHook?()
         if let model = patch.model {
+            await self.state.update { $0.patchedModels.append(model) }
             try await self.setSessionModel(sessionKey: sessionKey, model: model)
         }
         return nil
@@ -477,6 +487,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         if let expectedRoute, await state.routeGeneration != expectedRoute {
             throw OpenClawChatTransportSendError.notDispatched
         }
+        await self.state.recordStart(message)
+        await self.state.sendGatesByMessage[message]?.wait()
         await self.state.sendGate?.wait()
         if let gate = await state.heldSendGate {
             // One-shot: only the first send is held so tests can pin the
@@ -497,7 +509,8 @@ final class OutboxTestTransport: @unchecked Sendable, OpenClawChatTransport {
         if await self.state.sendFails {
             throw OutboxSendError()
         }
-        if await self.state.sendResponseErrors {
+        let isRejected = await self.state.rejectedMessages.contains(message)
+        if await self.state.sendResponseErrors || isRejected {
             throw GatewayResponseError(
                 method: "chat.send",
                 code: "INVALID_REQUEST",
@@ -765,10 +778,10 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     private var terminalWriteResult: OpenClawChatOutboxUpdateResult = .updated
     private var terminalWriteGate: OutboxTestGate?
     private var parkingAvailable = true
+    private var isSuperseding = false
     private var captured = DeleteGate()
     private var snapshotRelease = DeleteGate()
     private var shouldHoldNextLoad = false
-    private var shouldHoldLoadAfterFailure = false
     private let enqueueStarted = DeleteGate()
     private let recoveryAttempted = DeleteGate()
     private let canceled = DeleteGate()
@@ -832,12 +845,6 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     func releaseEnqueue() async {
         await self.enqueueRelease?.open()
         self.enqueueRelease = nil
-    }
-
-    func holdLoadAfterFailure() {
-        self.captured = DeleteGate()
-        self.snapshotRelease = DeleteGate()
-        self.shouldHoldLoadAfterFailure = true
     }
 
     func holdNextLoad() {
@@ -912,6 +919,10 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
         await self.base.claimNextCommand()
     }
 
+    func claimNextCommand(in scopes: Set<OpenClawChatOutboxScope>?) async -> OpenClawChatOutboxCommand? {
+        self.isSuperseding ? nil : await self.base.claimNextCommand(in: scopes)
+    }
+
     func markCommandQueued(
         id: String,
         attemptVersion: Int,
@@ -942,6 +953,8 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
             _ = await self.base.confirmCommand(id: id, attemptVersion: attemptVersion)
             return self.terminalWriteResult
         case .superseded:
+            self.isSuperseding = true
+            defer { self.isSuperseding = false }
             _ = await self.base.markCommandQueued(
                 id: id, attemptVersion: attemptVersion, retryCount: retryCount, lastError: nil)
             _ = await self.base.claimNextCommand()
@@ -949,16 +962,11 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
         case .updated:
             break
         }
-        let result = await self.base.markCommandFailedIfPresent(
+        return await self.base.markCommandFailedIfPresent(
             id: id,
             attemptVersion: attemptVersion,
             retryCount: retryCount,
             lastError: lastError)
-        if result == .updated, self.shouldHoldLoadAfterFailure {
-            self.shouldHoldLoadAfterFailure = false
-            self.shouldHoldNextLoad = true
-        }
-        return result
     }
 
     func parkQueuedCommands(
@@ -1689,6 +1697,7 @@ struct ChatViewModelOutboxTests {
         let relaunched = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
         defer { relaunched.detachTransport() }
         relaunched.load()
+        try await waitForOutboxState { !relaunched.isLoading && relaunched.sessions.count == 2 }
         try await waitForOutboxState { relaunched.outboxStatesByMessageID.values.first?.isFailed == true }
         let messageID = try #require(relaunched.outboxStatesByMessageID.keys.first)
         relaunched.retryOutboxMessage(messageID)
@@ -1701,7 +1710,6 @@ struct ChatViewModelOutboxTests {
             $0.branchListingBehavior = replaced
             $0.branchListGate = lookup
         }
-        try await waitForOutboxState { relaunched.sessions.count == 2 }
         relaunched.retryOutboxMessage(messageID)
         await lookup.waitUntilStarted()
         relaunched.switchSession(to: "other")
@@ -3204,8 +3212,8 @@ struct ChatViewModelOutboxTests {
         await transport.goOnline()
         try await finishOutboxFlush(vm, at: sendGate)
         #expect(await store.loadCommands().isEmpty)
-        #expect(await transport.state.sentThinkingLevels == ["high", "off"])
-        #expect(await transport.state.sentSessionKeys == ["reasoning-session", "plain-session"])
+        let sent = await zip(transport.state.sentSessionKeys, transport.state.sentThinkingLevels)
+        #expect(Dictionary(uniqueKeysWithValues: sent) == ["reasoning-session": "high", "plain-session": "off"])
         _ = vm
     }
 

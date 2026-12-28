@@ -58,6 +58,7 @@ import * as stateWriter from "../../state/openclaw-state-worker-store.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
 import { GitHubPublicationRecoveryPendingError } from "../github-publication-failure.js";
 import { admitGitHubPublicationRequester } from "../github-publication-requester.js";
@@ -71,6 +72,7 @@ import { createLazyGatewayCronState } from "../server-cron-lazy.js";
 import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { disconnectDisallowedGatewayPolicyClients } from "../server/ws-origin-policy.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { clawOriginOfRecord } from "./claw-origin.js";
@@ -86,6 +88,7 @@ import { createDeviceEnrollment } from "./device-enrollment.js";
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
+import { ownerScopeDigest } from "./live-authority-inventory.js";
 import * as authorityKey from "./live-authority-key.js";
 import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createRegistrationLease } from "./registration-lease.js";
@@ -94,7 +97,9 @@ import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-chan
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import {
   admitRecordedOpenClawIdPrincipal,
+  guardBrowserChannel,
   isOpenClawIdTunnelPrincipalCurrent,
+  onOpenClawIdTunnelPrincipalsChanged,
   setOpenClawIdTunnelPrincipalLookup,
 } from "./tunnel-principal.js";
 
@@ -2285,7 +2290,7 @@ async function enrollFirstOwner(
   expect(await api.commitDevice(f.connection, request.operationId, proof)).toBe(true);
   await service.publish();
   expect(await service.publish()).toMatchObject({ state: "published" });
-  return { api, initial, plan, request };
+  return { api, initial, plan, request, first };
 }
 
 it("publishes a newer device on restart after losing a refresh acknowledgment", async ({
@@ -2729,6 +2734,12 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await approve(false)).toMatchObject([false, undefined, expect.anything()]);
     expect(await approve(true)).toEqual([true, { ok: true }]);
     expect(incumbent.isCurrent()).toBe(true);
+    const committed = (await readStoredClaw())!;
+    expect(committed.client_trust).toMatchObject({
+      revision: 3,
+      delivery: { accepted: { checkpoint: { membershipRevision: 2 } } },
+    });
+    expect(clawOriginOfRecord(committed)).toBe("https://example.test");
     expect(await api.enrollment.approve(operationId, code, () => {})).toEqual({
       ok: false,
       refused: "no_matching_request",
@@ -2742,6 +2753,12 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(incumbent.isCurrent()).toBe(true);
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
     expect((await readStoredClaw())?.client_trust?.notices).toHaveLength(1);
+    // Another copy of this claw takes over: its address no longer admits anyone here.
+    const connected = api.browserMembership()!;
+    f.release();
+    expect(connected.isCurrent()).toBe(false);
+    expect(connected.principal(peer(19))).toBeUndefined();
+    expect(api.browserMembership()).toBeNull();
   } finally {
     await service.stop();
   }
@@ -3336,14 +3353,233 @@ it("ends a member's session and saved work when a browser replaced by kit is rem
   await checkMemberAndNodeGrants(state.stateDir, "endReplacedDevice");
 });
 
+it("keeps other people connected while each membership change waits to be published", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await checkMemberAndNodeGrants(state.stateDir, "connections");
+});
+
 it("retires member and node grants and pairings together on unlink", async ({ state }) => {
   state.applyEnv();
   await checkMemberAndNodeGrants(state.stateDir, "unlink");
 });
 
+type Joined = {
+  signer: Awaited<ReturnType<typeof createBrowserDevice>>["signer"];
+  request: { peerKey: IrohEndpointKey; target: { role: "owner" | "member" | "node" } };
+  result: { grantId: string; scopeDigest: string };
+};
+
+/** Real channels to one Gateway, whose membership changes while Discovery cannot be updated. */
+async function checkConnections(
+  f: ReturnType<typeof liveFixture>,
+  service: ReturnType<ReturnType<typeof liveFixture>["open"]>,
+  api: NonNullable<
+    Awaited<ReturnType<ReturnType<ReturnType<typeof liveFixture>["open"]>["liveAuthority"]>>
+  >,
+  plan: Awaited<ReturnType<typeof prepareClawBinding>>,
+  people: Record<string, Joined>,
+) {
+  const guard = () => {};
+  const { serverKey, route } = (await readStoredClaw())!.client_trust!.delivery!.accepted!;
+  const channel = async ({ request, signer, result }: Joined) => {
+    const transport = {
+      serverKey,
+      clientKey: request.peerKey,
+      channelBinding: randomBytes(32),
+    };
+    const client = await beginBrowserChannel(
+      {
+        ...transport,
+        binding: plan.binding,
+        bindingDigest: plan.bindingDigest,
+        route: { serverKey, checkpoint: route },
+        keys: signer.keys,
+        role: request.target.role,
+        ...result,
+      },
+      nativeMlDsa87,
+      signer.sign.bind(signer),
+    );
+    const gateway = await api.answerBrowserChannel({ ...transport, hello: client.hello });
+    return gateway && (await gateway.finish(await client.respond(gateway.challenge)));
+  };
+  const browserOrigin = {
+    origin: "https://example.test",
+    requestHost: "localhost",
+    isLocalClient: false,
+    openclawIdTunnel: true as const,
+  };
+  const connections = await Promise.all(
+    Object.entries(people).map(async ([name, joined]) => {
+      const { peerKey } = joined.request;
+      const grant = (await channel(joined))!;
+      const principal = Object.freeze({ ...api.browserMembership()!.principal(peerKey)! });
+      guardBrowserChannel(principal, grant.isCurrent);
+      const client = {
+        browserOrigin,
+        connect: gatewayConnect([]),
+        internal: { openclawIdPrincipal: principal },
+        authPolicy: captureGatewayAuthPolicy({}, { role: "operator", browserOrigin }),
+        socket: { close: vi.fn() },
+      };
+      return { name, peerKey, principal, client };
+    }),
+  );
+  service.bindEffects(async () => ({
+    captureConnections: (peers) =>
+      connections.filter((c) => peers.includes(c.peerKey)).map((c) => c.name),
+    closeConnections: (names) =>
+      connections
+        .filter((c) => names.includes(c.name))
+        .forEach((c) => c.client.socket.close(1008, "removed")),
+    cancelRuns: async (ids) => ids.length,
+    revokeDeviceTokens: async (tokens) => [...tokens],
+    removeNodePairings: async () => {},
+  }));
+  await service.reconcileRuntimePolicy();
+  const { send } = f.inputs.publication;
+  f.inputs.publication.send = async () => {
+    throw new Error("Discovery unavailable");
+  };
+  const stop = onOpenClawIdTunnelPrincipalsChanged(() =>
+    disconnectDisallowedGatewayPolicyClients(
+      connections.map((c) => c.client),
+      {},
+    ),
+  );
+  const change = async (
+    op: Record<string, unknown>,
+    actor: Parameters<typeof api.membership.mutate>[0] = { kind: "owner" },
+  ) => {
+    const { revision, digest: stateDigest } = await vi.waitFor(() =>
+      api.membership.list(actor, guard),
+    );
+    return api.membership.mutate(actor, { ...op, revision, digest: stateDigest }, guard);
+  };
+  const expectConnected = async (...names: string[]) => {
+    await vi.waitFor(() =>
+      expect(
+        connections.filter((c) => !c.client.socket.close.mock.calls.length).map((c) => c.name),
+      ).toEqual(names),
+    );
+    // The channel decides HTTP requests and new sockets too, so a closed one must also be refused.
+    expect(
+      connections.filter((c) => isOpenClawIdTunnelPrincipalCurrent(c.principal)).map((c) => c.name),
+    ).toEqual(names);
+    expect(checkGatewayWsBrowserOrigin(browserOrigin, {}).ok).toBe(true);
+  };
+  const unpublished = async () => {
+    const { delivery, revision } = (await readStoredClaw())!.client_trust!;
+    return revision - delivery!.accepted!.checkpoint.membershipRevision;
+  };
+  const ask = async (accountId: string, n: number) => {
+    const created = await change({
+      action: "inviteMember",
+      role: "reader",
+      audience: { kind: "account_id", value: accountId },
+      expiresAtMs: Date.now() + 60_000,
+    });
+    if (!("url" in created) || !created.url) {
+      throw new Error("No invitation");
+    }
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const request = {
+      clawId: f.identity.clawId,
+      generation: f.identity.generation,
+      bindingDigest: plan.bindingDigest,
+      inviteId: created.inviteId!,
+      peerKey: peer(n),
+      keys: signer.keys,
+      target: { role: "member" as const, accountId, label: "Browser" },
+    };
+    const secret = new URLSearchParams(new URL(created.url).hash.slice(1)).get("secret")!;
+    await api.membership.receive(
+      {
+        requestId: crypto.randomUUID(),
+        email: null,
+        join: await proveJoin(request, secret, signer.sign.bind(signer)),
+        expiresAtMs: Date.now() + 300_000,
+      },
+      guard,
+    );
+    const waiting = { inviteId: created.inviteId!, code: await joinCode(request) };
+    const { invites } = await api.membership.list({ kind: "owner" }, guard);
+    expect(invites.find((invite) => invite.inviteId === waiting.inviteId)?.pending?.code).toBe(
+      waiting.code,
+    );
+    return waiting;
+  };
+  try {
+    const everyone = ["owner", "alice", "bob", "carol", "dave"];
+    const denied = await ask("erin", 25);
+    await expectConnected(...everyone);
+    await change({ action: "deny", inviteId: denied.inviteId });
+    await expectConnected(...everyone);
+    await change({ action: "approve", ...(await ask("frank", 26)) });
+    expect(await unpublished()).toBe(1);
+    await expectConnected(...everyone);
+    const open = await change({
+      action: "inviteMember",
+      role: "reader",
+      audience: { kind: "account_id", value: "grace" },
+      expiresAtMs: Date.now() + 60_000,
+    });
+    await change({ action: "revokeInvite", inviteId: "inviteId" in open && open.inviteId });
+    await expectConnected(...everyone);
+    const context = {
+      ...(await readStoredClaw())!.client_trust!.binding,
+      role: "member" as const,
+      accountId: "alice",
+    };
+    const kit = await issueClientRecoveryKit(context);
+    const alice = { kind: "member" as const, accountId: "alice", peerKey: peer(20) };
+    await change(
+      {
+        action: "setRecoveryKey",
+        recoveryKey: await clientRecoveryPublicKey(kit, context, nativeRecoveryMlDsa87),
+      },
+      alice,
+    );
+    await expectConnected(...everyone);
+    await change({ action: "setRole", accountId: "bob", role: "observer" });
+    await expectConnected("owner", "alice", "carol", "dave");
+    await change({ action: "removeDevice", peerKey: peer(23) });
+    await expectConnected("owner", "alice", "dave");
+    await change({ action: "removeMember", accountId: "dave" });
+    await expectConnected("owner", "alice");
+    const { signer } = await createBrowserDevice(nativeMlDsa87);
+    const request = (await api.prepareDevice(f.memberConnection, signer.keys, {
+      method: "kit",
+      peerKey: peer(20),
+    }))!;
+    const proof = await proveClientRecoveryEnrollment(
+      kit,
+      await clientRecoveryEnrollmentForRequest(request),
+      signer,
+      nativeRecoveryMlDsa87,
+    );
+    expect(await api.commitDevice(f.memberConnection, request.operationId, proof)).toBe(true);
+    await expectConnected("owner");
+    expect(await unpublished()).toBeGreaterThanOrEqual(5);
+
+    f.inputs.publication.send = send;
+    await vi.waitFor(async () =>
+      expect(await service.publish()).toMatchObject({ state: "published" }),
+    );
+    for (const name of ["alice", "bob", "carol", "dave"]) {
+      expect(await channel(people[name]!).catch(() => null), name).toBeNull();
+    }
+    expect((await channel(people.owner!))?.isCurrent()).toBe(true);
+  } finally {
+    stop();
+  }
+}
+
 async function checkMemberAndNodeGrants(
   stateDir: string,
-  action: "remove" | "endMember" | "endDevice" | "endReplacedDevice" | "unlink",
+  action: "remove" | "endMember" | "endDevice" | "endReplacedDevice" | "unlink" | "connections",
 ) {
   setRuntimeConfigSnapshot({
     gateway: {
@@ -3351,6 +3587,7 @@ async function checkMemberAndNodeGrants(
       roles: {
         definitions: {
           reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
+          observer: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
         },
       },
     },
@@ -3358,7 +3595,7 @@ async function checkMemberAndNodeGrants(
   const f = liveFixture(stateDir);
   let service = f.open();
   try {
-    const { api, plan } = await enrollFirstOwner(f, service);
+    const { api, plan, request: ownerRequest, first } = await enrollFirstOwner(f, service);
     const owner = { kind: "owner" as const };
     const guard = () => {};
     const list = () => api.membership.list(owner, guard);
@@ -3423,6 +3660,24 @@ async function checkMemberAndNodeGrants(
       return { signer, result, request };
     };
     const member = await join({ role: "member", accountId: "alice", label: "Laptop" }, 20);
+    if (action === "connections") {
+      const bob = await join({ role: "member", accountId: "bob", label: "Tablet" }, 22);
+      const carol = await join({ role: "member", accountId: "carol", label: "Desktop" }, 23);
+      const dave = await join({ role: "member", accountId: "dave", label: "Phone" }, 24);
+      f.acknowledgeUpdates();
+      await checkConnections(f, service, api, plan, {
+        owner: {
+          signer: first,
+          request: { peerKey: peer(19), target: { role: "owner" } },
+          result: { grantId: ownerRequest.grantId, scopeDigest: await ownerScopeDigest() },
+        },
+        alice: member,
+        bob,
+        carol,
+        dave,
+      });
+      return;
+    }
     const node = await join(
       {
         role: "node",
@@ -3557,10 +3812,15 @@ async function checkMemberAndNodeGrants(
       );
       const closeConnections = vi.fn();
       const cancelRuns = vi.fn(async (ids: readonly string[]) => ids.length);
+      // A command that never stops must not hold up the removal or the membership changes after it.
+      const stopRemovedMember = vi.fn(
+        (_profileId: string, _active: ReadonlySet<string>) => new Promise<void>(() => {}),
+      );
       service.bindEffects(async () => ({
         captureConnections,
         closeConnections,
         cancelRuns,
+        stopRemovedMember,
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
       await service.reconcileRuntimePolicy();
@@ -3595,6 +3855,13 @@ async function checkMemberAndNodeGrants(
       expect(session.isCurrent()).toBe(false);
       await vi.waitFor(() => expect(cancelRuns).toHaveBeenCalledWith(["member-run"]));
       expect(closeConnections).toHaveBeenCalledWith(["member-run"]);
+      if (action === "endMember") {
+        await vi.waitFor(() => expect(stopRemovedMember).toHaveBeenCalledOnce());
+        const active = stopRemovedMember.mock.calls[0]![1];
+        expect(active.size).toBeGreaterThan(0);
+        expect(active.has(member.result.grantId)).toBe(false);
+        await vi.waitFor(() => membership.list(owner, guard));
+      }
       const subjects = (await readStoredClaw())!.client_trust!.subjects;
       expect(subjects.some((s) => s.registration.accountId === "alice")).toBe(
         action !== "endMember",
@@ -3859,4 +4126,28 @@ it("refuses a new browser whose connection key another account took first", asyn
   asMember();
   expect(await recovery.complete(connection, late.pending.operationId, late.proof)).toBe(false);
   expect(authority.current()!.client_trust).toEqual(settled);
+});
+
+it("publishes membership changes after a clock that ran ahead is set back", async ({ state }) => {
+  state.applyEnv();
+  const { discovery, publication, publish } = discoveryStub();
+  const { authority } = await setup(undefined, publication);
+  await publish(authority);
+  const signal = new AbortController().signal;
+  const ahead = Date.now() + 2 * 24 * 60 * 60 * 1000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(ahead);
+  try {
+    discovery.revision++;
+    await authority.clientRecovery.publish(signal);
+  } finally {
+    clock.mockRestore();
+  }
+  discovery.revision++;
+  await expect(authority.clientRecovery.publish(signal)).resolves.toMatchObject({
+    state: "published",
+    snapshotSeq: discovery.revision,
+  });
+  expect(authority.current()!.client_trust!.delivery!.accepted!.checkpoint.issuedAtMs).toBe(
+    ahead + 1,
+  );
 });

@@ -161,6 +161,31 @@ const finalization = (status: "completed" | "failed", token: unknown) => ({
   token,
 });
 
+it("leaves an empty initial scan to the launcher’s single checkpoint", async () => {
+  const checkpoint = vi.fn(async () => {});
+  const { backend, bind } = createLocalSandbox("/workspace", () => {}, {
+    prepareProcessCleanup: (env) => ({
+      env,
+      [sandboxSurvivors]: { probe: async () => false },
+      terminate: async () => {},
+      interrupt: async () => false,
+    }),
+  });
+  bind({
+    checkpoint,
+    terminate: async (run) => {
+      await run();
+      await checkpoint();
+    },
+  });
+  const cleanup = backend.prepareProcessCleanup!({});
+  const spec = await backend.buildExecSpec(execParams);
+  await expect(getSandboxSurvivors(cleanup)!.probe()).resolves.toBe(false);
+  expect(checkpoint).not.toHaveBeenCalled();
+  await backend.finalizeExec!(finalization("completed", spec.finalizeToken));
+  expect(checkpoint).toHaveBeenCalledOnce();
+});
+
 it("hands a workspace lease to a waiting sandbox call before later checkpoints", async () => {
   await withOpenClawTestState({ label: "sandbox-lease-handoff" }, async ({ env, workspaceDir }) => {
     const params = { worktreeId: "own-worktree", env };

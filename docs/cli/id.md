@@ -108,9 +108,9 @@ If a browser loses its saved keys, open the claw's address in it, choose
   At your device limit, remove it first.
 
 If someone else used your kit, removing the device isn't enough, because the kit still
-works:
+works. Open **Remote access → Something wrong?** for the steps, or:
 
-- **Members:** replace or clear the kit, then remove the device, or ask the owner to do
+- **Members:** get a new kit or turn yours off, then remove the device, or ask the owner to do
   both.
 - **Owners:** [reset all remote access](#reset-all-remote-access).
 

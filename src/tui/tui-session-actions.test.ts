@@ -91,6 +91,7 @@ function createHarness({
       createEventHandlers({ ...shared, loadHistory: actions.loadHistory, ...overrides }),
     commands: (overrides: Partial<Parameters<typeof createCommandHandlers>[0]>) =>
       createCommandHandlers({
+        returnTextToEditor: vi.fn(),
         ...shared,
         ...actions,
         loadHistory: (reason) => actions.loadHistory({ preserveBtw: reason === "toggle-thinking" }),
