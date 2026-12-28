@@ -23,7 +23,11 @@ import {
   runSessionReadWithCapacityWait,
   SESSION_READ_CAPACITY_WAIT_MS,
 } from "../../infra/worker-task-capacity-wait.js";
-import { isWorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import {
+  isWorkerTaskError,
+  WorkerTaskError,
+  WorkerTaskPool,
+} from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type {
@@ -334,6 +338,7 @@ async function recordProviderPrompt(params: {
   signal?: AbortSignal;
   firstEventTimeoutMs?: number;
   requestStartedAt: number;
+  getTurnDeadlineAtMs?: () => number | undefined;
   effectiveContextTokenBudget: number;
   encode?: boolean;
   preparedRequest?: PreparedProviderRequest;
@@ -349,58 +354,64 @@ async function recordProviderPrompt(params: {
   });
   const inputBytes = providerPromptWorkerBytes(params.payload);
   const task = { payload: params.payload, encode: params.encode === true };
-  const capacityWaitMs =
-    params.firstEventTimeoutMs === undefined
-      ? SESSION_READ_CAPACITY_WAIT_MS
-      : Math.max(
-          0,
-          Math.min(
-            SESSION_READ_CAPACITY_WAIT_MS,
-            params.firstEventTimeoutMs -
-              (performance.now() - params.requestStartedAt) -
-              PROVIDER_DISPATCH_RESERVE_MS,
-          ),
-        );
-  const preparationBudgetMs = () =>
-    Math.max(
-      1,
-      Math.min(
-        SESSION_READ_CAPACITY_WAIT_MS,
-        params.firstEventTimeoutMs === undefined
-          ? Number.POSITIVE_INFINITY
-          : params.firstEventTimeoutMs -
-              (performance.now() - params.requestStartedAt) -
-              PROVIDER_DISPATCH_RESERVE_MS,
-      ),
-    );
-  const payload =
-    inputBytes !== undefined
-      ? await runSessionReadWithCapacityWait(
-          () =>
-            promptHashPool.run(() => task, {
-              inputBytes,
-              signal: params.signal,
-              // A worker admitted before compute is free must still reach the
-              // inline fallback before the first-event watchdog consumes the
-              // provider dispatch window.
-              timeoutMs: preparationBudgetMs(),
-            }),
-          capacityWaitMs,
-          params.signal,
-        )
-          .then((result) => {
-            if (result.kind !== "provider") {
-              throw new Error("Unexpected prompt preparation result");
-            }
-            return result.prompt;
-          })
-          .catch((error: unknown) => {
-            if (params.signal?.aborted) {
-              throw error;
-            }
-            return prepareProviderPrompt(task);
-          })
-      : prepareProviderPrompt(task);
+  const preparationBudgetMs = () => {
+    const firstEventBudget =
+      params.firstEventTimeoutMs === undefined
+        ? Number.POSITIVE_INFINITY
+        : params.firstEventTimeoutMs -
+          (performance.now() - params.requestStartedAt) -
+          PROVIDER_DISPATCH_RESERVE_MS;
+    const turnBudget =
+      params.getTurnDeadlineAtMs === undefined
+        ? Number.POSITIVE_INFINITY
+        : (params.getTurnDeadlineAtMs() ?? Number.POSITIVE_INFINITY) -
+          Date.now() -
+          PROVIDER_DISPATCH_RESERVE_MS;
+    return Math.min(SESSION_READ_CAPACITY_WAIT_MS, firstEventBudget, turnBudget);
+  };
+  let payload;
+  if (inputBytes === undefined || !(preparationBudgetMs() > 0)) {
+    // The preparation budget is already spent; do not admit a worker task
+    // that can only time out and retire a worker before falling back.
+    params.signal?.throwIfAborted();
+    payload = prepareProviderPrompt(task);
+  } else {
+    payload = await runSessionReadWithCapacityWait(
+      () => {
+        const timeoutMs = preparationBudgetMs();
+        if (!(timeoutMs > 0)) {
+          return Promise.reject(
+            new WorkerTaskError(
+              "provider preparation budget exhausted before worker submission",
+              "timeout",
+            ),
+          );
+        }
+        return promptHashPool.run(() => task, {
+          inputBytes,
+          signal: params.signal,
+          // A worker admitted before compute is free must still reach the
+          // inline fallback before the first-event watchdog consumes the
+          // provider dispatch window.
+          timeoutMs,
+        });
+      },
+      preparationBudgetMs(),
+      params.signal,
+    )
+      .then((result) => {
+        if (result.kind !== "provider") {
+          throw new Error("Unexpected prompt preparation result");
+        }
+        return result.prompt;
+      })
+      .catch((error: unknown) => {
+        if (params.signal?.aborted) {
+          throw error;
+        }
+        return prepareProviderPrompt(task);
+      });
+  }
   params.signal?.throwIfAborted();
   const snapshot = {
     scopeDigest: sha256Hex(scope),
@@ -508,6 +519,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
+  getRunAbortDeadlineAtMs?: () => number | undefined;
 }): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const requestStartedAt = performance.now();
@@ -576,6 +588,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
           signal: options?.signal,
           firstEventTimeoutMs,
           requestStartedAt,
+          getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
         return finalPayload;
@@ -644,6 +657,7 @@ export function wrapStreamFnWithProviderPromptState<T>(params: {
         signal: options?.signal,
         firstEventTimeoutMs,
         requestStartedAt,
+        getTurnDeadlineAtMs: params.getRunAbortDeadlineAtMs,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,
         thinking,
@@ -739,6 +753,7 @@ export async function preparePromptCacheHistory(
   messages: readonly Message[],
   signal?: AbortSignal,
   preparePressure = false,
+  turnDeadlineAtMs?: number,
 ): Promise<void> {
   signal?.throwIfAborted();
   const missing: Message[] = [];
@@ -754,8 +769,16 @@ export async function preparePromptCacheHistory(
     }
   }
   const batchCount = Math.max(missing.length, standaloneTexts.length);
-  const capacityWaitDeadline = performance.now() + SESSION_READ_CAPACITY_WAIT_MS;
+  const capacityWaitDeadline =
+    turnDeadlineAtMs === undefined
+      ? performance.now() + SESSION_READ_CAPACITY_WAIT_MS
+      : performance.now() +
+        Math.min(
+          SESSION_READ_CAPACITY_WAIT_MS,
+          Math.max(0, turnDeadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS),
+        );
   for (let start = 0; start < batchCount; start += 128) {
+    signal?.throwIfAborted();
     const batch = missing.slice(start, start + 128);
     const texts = standaloneTexts.slice(start, start + 128);
     if (preparePressure) {
@@ -764,57 +787,74 @@ export async function preparePromptCacheHistory(
       }
     }
     let fingerprints: PromptHistoryFingerprint[];
-    const waitBudget = Math.max(0, capacityWaitDeadline - performance.now());
-    try {
-      const textSources = texts.map(({ source }) => source);
-      const input = {
-        history: batch,
-        ...(textSources.length > 0 ? { textSources } : {}),
-      };
-      const inputBytes =
-        promptHistoryInputBytes(batch) +
-        (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
-      const result = await runSessionReadWithCapacityWait(
-        () =>
-          promptHashPool.run(input, {
-            signal,
-            inputBytes,
-            // Carry the remaining preparation budget into every submission,
-            // including recovered retries that pass admission while compute
-            // permits are still occupied.
-            timeoutMs: Math.max(1, capacityWaitDeadline - performance.now()),
-          }),
-        waitBudget,
-        signal,
-      );
-      if (result.kind !== "history") {
-        throw new Error("Unexpected history preparation result");
-      }
-      fingerprints = result.fingerprints;
-      if (result.textTokens) {
-        for (const [index, { owner, text }] of texts.entries()) {
-          const tokens = result.textTokens[index];
-          if (tokens !== undefined) {
-            prepareTextPressure(owner, text, tokens);
+    const waitBudget = capacityWaitDeadline - performance.now();
+    if (!(waitBudget > 0)) {
+      // The preparation budget is spent; keep the remaining batches inline
+      // instead of admitting a worker task with no usable timeout budget.
+      log.warn("[prompt-cache] history preparation worker capacity saturated; preparing locally");
+      fingerprints = batch.map((message) => fingerprintMessage(message));
+    } else {
+      try {
+        const textSources = texts.map(({ source }) => source);
+        const input = {
+          history: batch,
+          ...(textSources.length > 0 ? { textSources } : {}),
+        };
+        const inputBytes =
+          promptHistoryInputBytes(batch) +
+          (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
+        const result = await runSessionReadWithCapacityWait(
+          () => {
+            const timeoutMs = capacityWaitDeadline - performance.now();
+            if (!(timeoutMs > 0)) {
+              return Promise.reject(
+                new WorkerTaskError(
+                  "history preparation budget exhausted before worker submission",
+                  "timeout",
+                ),
+              );
+            }
+            return promptHashPool.run(input, {
+              signal,
+              inputBytes,
+              // Carry the remaining preparation budget into every submission,
+              // including recovered retries that pass admission while compute
+              // permits are still occupied.
+              timeoutMs,
+            });
+          },
+          waitBudget,
+          signal,
+        );
+        if (result.kind !== "history") {
+          throw new Error("Unexpected history preparation result");
+        }
+        fingerprints = result.fingerprints;
+        if (result.textTokens) {
+          for (const [index, { owner, text }] of texts.entries()) {
+            const tokens = result.textTokens[index];
+            if (tokens !== undefined) {
+              prepareTextPressure(owner, text, tokens);
+            }
           }
         }
+      } catch (error) {
+        if (signal?.aborted) {
+          throw error;
+        }
+        log.warn(
+          isWorkerTaskError(error, "overloaded")
+            ? !error.capacityAvailable
+              ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
+              : waitBudget > 0
+                ? "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
+                : "[prompt-cache] history preparation worker capacity saturated; preparing locally"
+            : isWorkerTaskError(error, "timeout")
+              ? "[prompt-cache] history preparation worker timed out; preparing locally"
+              : "[prompt-cache] history preparation worker unavailable; preparing locally",
+        );
+        fingerprints = batch.map((message) => fingerprintMessage(message));
       }
-    } catch (error) {
-      if (signal?.aborted) {
-        throw error;
-      }
-      log.warn(
-        isWorkerTaskError(error, "overloaded")
-          ? !error.capacityAvailable
-            ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
-            : waitBudget > 0
-              ? "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
-              : "[prompt-cache] history preparation worker capacity saturated; preparing locally"
-          : isWorkerTaskError(error, "timeout")
-            ? "[prompt-cache] history preparation worker timed out; preparing locally"
-            : "[prompt-cache] history preparation worker unavailable; preparing locally",
-      );
-      fingerprints = batch.map((message) => fingerprintMessage(message));
     }
     for (let index = 0; index < batch.length; index++) {
       messageFingerprints.set(batch[index]!, fingerprints[index]!);

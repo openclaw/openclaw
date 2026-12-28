@@ -8,7 +8,13 @@ export async function runSessionReadWithCapacityWait<T>(
   waitMs = SESSION_READ_CAPACITY_WAIT_MS,
   signal?: AbortSignal,
 ): Promise<T> {
-  const deadline = performance.now() + Math.max(0, waitMs);
+  if (!(waitMs > 0)) {
+    if (signal?.aborted) {
+      signal.throwIfAborted();
+    }
+    throw new WorkerTaskError("worker task capacity wait budget exhausted", "timeout");
+  }
+  const deadline = performance.now() + waitMs;
   for (;;) {
     try {
       return await run();

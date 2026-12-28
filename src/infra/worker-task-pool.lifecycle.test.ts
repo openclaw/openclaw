@@ -72,6 +72,10 @@ it("2. rejects a timed-out stuck input preparation and releases custody once pre
 
 it("3. times out and releases resources when the real worker never sends a completion message", async () => {
   const { pool, computeCapacity } = createPool();
+  // Warm the worker so startup time is not charged against the active-task timeout.
+  await expect(pool.run({ label: "warm" }, { inputBytes: 8 })).resolves.toMatchObject({
+    label: "warm",
+  });
   const counters = new Int32Array(new SharedArrayBuffer(8));
   const result = pool.run(
     { label: "blocked", counters: counters.buffer, wait: true },
@@ -92,6 +96,9 @@ it("3. times out and releases resources when the real worker never sends a compl
 
 it("4. cancels an active real worker task and releases resources", async () => {
   const { pool, computeCapacity } = createPool();
+  await expect(pool.run({ label: "warm" }, { inputBytes: 8 })).resolves.toMatchObject({
+    label: "warm",
+  });
   const counters = new Int32Array(new SharedArrayBuffer(8));
   const controller = new AbortController();
   const cancelReason = new Error("turn cancelled");
@@ -150,16 +157,21 @@ it("6. completes a delayed host exchange response and releases resources", async
   assertClean(pool, computeCapacity);
 }, 15_000);
 
-it("7. resolves exactly once when timeout and completion race", async () => {
+it("7. times out an active task and ignores its late fixture completion", async () => {
   const { pool, computeCapacity } = createPool();
+  // Warm the worker so startup time is not charged against the active-task timeout.
+  await expect(pool.run({ label: "warm" }, { inputBytes: 8 })).resolves.toMatchObject({
+    label: "warm",
+  });
   const counters = new Int32Array(new SharedArrayBuffer(8));
   const result = pool.run(
-    { label: "race", counters: counters.buffer, wait: true },
+    { label: "late-completion", counters: counters.buffer, wait: true },
     { inputBytes: 64, timeoutMs: 150 },
   );
   const outcome = Promise.allSettled([result]);
   await expect.poll(() => Atomics.load(counters, 0)).toBe(1);
   await expect(result).rejects.toMatchObject({ code: "timeout" });
+  // Release the fixture only after timeout rejection and retirement.
   Atomics.store(counters, 1, 1);
   Atomics.notify(counters, 1);
   await outcome;

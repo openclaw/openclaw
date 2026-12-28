@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 import type { Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -16,7 +18,9 @@ import {
 import { sampleWorkerPoolAdmission } from "../infra/worker-task-pool-registry.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
+import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 
 type WorkerComputePermit = NonNullable<
   ReturnType<ReturnType<typeof getWorkerComputeCapacity>["acquire"]>
@@ -65,13 +69,49 @@ const counters = {
   providerRequests: 0,
 };
 
+type PromptSubmission = {
+  kind: "history" | "provider";
+  inputBytes?: number;
+  timeoutMs?: number;
+  tMs: number;
+};
+
+const traceFile = process.env.OPENCLAW_E2E_TRACE_FILE;
 let fixture: ReturnType<typeof createChatFixture>;
+let healthClient: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
 let workerTaskEvents: WorkerTaskDiagnostic[] = [];
 const recentTaskEvents: WorkerTaskDiagnostic[] = [];
-const promptSubmissions: Array<{ inputBytes?: number; timeoutMs?: number }> = [];
+const promptSubmissions: PromptSubmission[] = [];
 const taskEventWaiters = new Set<() => void>();
 const workerHandles = new Map<number, Worker>();
 const cleanupCallbacks = new Set<() => void>();
+let activeScenario: string | undefined;
+let scenarioStartedAt = 0;
+
+function roundedMs(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function traceEvent(event: string, data: Record<string, unknown> = {}) {
+  if (!activeScenario) {
+    return;
+  }
+  const entry = {
+    scenario: activeScenario,
+    event,
+    tMs: roundedMs(performance.now() - scenarioStartedAt),
+    ...data,
+  };
+  if (traceFile) {
+    appendFileSync(traceFile, `${JSON.stringify(entry)}\n`);
+  }
+}
+
+function beginScenario(name: string, data: Record<string, unknown> = {}) {
+  activeScenario = name;
+  scenarioStartedAt = performance.now();
+  traceEvent("scenario_start", data);
+}
 
 function resetCounters() {
   counters.workerSuccess = 0;
@@ -198,6 +238,7 @@ async function expectIdleResources() {
       `Idle resource diagnostics: ${JSON.stringify({
         capacity: getWorkerComputeCapacity().getSnapshot(),
         promptPool: promptHashPool().getSnapshot(),
+        promptAdmission: promptHashPool().getAdmissionSnapshot(),
         promptSubmissions,
         admissionByKind: sampleWorkerPoolAdmission(),
         recentTaskEvents,
@@ -239,11 +280,26 @@ describe("gateway prompt worker capacity behavior", () => {
       workerHandles.set(worker.threadId, worker);
       worker.once("exit", () => workerHandles.delete(worker.threadId));
     });
+    if (traceFile) {
+      mkdirSync(dirname(traceFile), { recursive: true });
+    }
     await import("../agents/embedded-agent-runner/provider-prompt-state.js");
     const pool = promptHashPool();
     const runPromptTask = pool.run.bind(pool);
     pool.run = (input, options) => {
-      promptSubmissions.push({ inputBytes: options.inputBytes, timeoutMs: options.timeoutMs });
+      const kind = typeof input === "function" ? "provider" : "history";
+      const submission = {
+        kind,
+        inputBytes: options.inputBytes,
+        timeoutMs: options.timeoutMs,
+        tMs: roundedMs(performance.now() - scenarioStartedAt),
+      } satisfies PromptSubmission;
+      promptSubmissions.push(submission);
+      traceEvent("worker_submission", {
+        kind: submission.kind,
+        inputBytes: submission.inputBytes,
+        timeoutMs: submission.timeoutMs,
+      });
       return runPromptTask(input, options);
     };
     const { prepareProviderPrompt } =
@@ -256,10 +312,18 @@ describe("gateway prompt worker capacity behavior", () => {
     const realHistory = historySpy.getMockImplementation() ?? fingerprintMessage;
     providerSpy.mockImplementation((...args) => {
       counters.inlineProvider++;
+      traceEvent("inline_provider_preparation", { count: counters.inlineProvider });
       return realProvider(...args);
     });
     historySpy.mockImplementation((...args) => {
-      counters.inlineHistory++;
+      // Cache observation fingerprints messages on the request path even when
+      // history preparation succeeded on the worker; only count inline
+      // preparation fallbacks as inline history work.
+      const stack = new Error().stack ?? "";
+      if (stack.includes("preparePromptCacheHistory")) {
+        counters.inlineHistory++;
+        traceEvent("inline_history_preparation", { count: counters.inlineHistory });
+      }
       return realHistory(...args);
     });
 
@@ -279,6 +343,17 @@ describe("gateway prompt worker capacity behavior", () => {
       } else if (event.outcome === "failed") {
         counters.workerFailed++;
       }
+      traceEvent("worker_task", {
+        outcome: event.outcome,
+        maxWorkers: event.maxWorkers,
+        workers: event.workers,
+        activeTasks: event.activeTasks,
+        pendingTasks: event.pendingTasks,
+        pendingBytes: event.pendingBytes,
+        queueMs: event.queueMs,
+        preparationMs: event.preparationMs,
+        runMs: event.runMs,
+      });
       for (const check of taskEventWaiters) {
         check();
       }
@@ -302,10 +377,19 @@ describe("gateway prompt worker capacity behavior", () => {
       }),
       respond: async () => {
         counters.providerRequests++;
+        traceEvent("provider_request", { count: counters.providerRequests });
         return "Gateway worker capacity reply.";
       },
     });
     await fixture.start();
+    healthClient = await connectGatewayClient({
+      url: fixture.connection.url,
+      token: fixture.connection.token,
+      clientName: GATEWAY_CLIENT_NAMES.CLI,
+      mode: GATEWAY_CLIENT_MODES.CLI,
+      clientDisplayName: "prompt-worker-capacity-health",
+      scopes: ["operator.read"],
+    });
     // Warm the Gateway's first-turn model/catalog runtime before measuring
     // capacity behavior, so cold startup is not mistaken for saturation.
     await sendChatAndWait(
@@ -318,9 +402,16 @@ describe("gateway prompt worker capacity behavior", () => {
 
   afterAll(async () => {
     try {
-      await fixture?.close();
+      if (healthClient) {
+        await disconnectGatewayClient(healthClient);
+        healthClient = undefined;
+      }
     } finally {
-      vi.restoreAllMocks();
+      try {
+        await fixture?.close();
+      } finally {
+        vi.restoreAllMocks();
+      }
     }
   });
 
@@ -330,6 +421,7 @@ describe("gateway prompt worker capacity behavior", () => {
     }
     cleanupCallbacks.clear();
     await expectIdleResources();
+    activeScenario = undefined;
   });
 
   beforeEach(() => {
@@ -338,30 +430,63 @@ describe("gateway prompt worker capacity behavior", () => {
 
   for (let round = 1; round <= rounds; round += 1) {
     describe(`round ${round}`, () => {
-      it("A: refuses while the shared budget is full and completes through the worker after recovery", async () => {
+      it("A: large prompt and history complete on the worker after refusal while health responds", async () => {
         const capacity = getWorkerComputeCapacity();
+        const sessionKey = `agent:main:capacity-a-${randomUUID()}`;
+        await sendChatAndWait(
+          fixture.client,
+          sessionKey,
+          `Seed session history ${"h".repeat(4_000)}`,
+          60_000,
+        );
+        resetCounters();
+        beginScenario("A", { promptChars: 64_000, historySeedChars: 4_000 });
         const blocker = await startBudgetBlocker();
+        traceEvent("budget_blocked", { pendingBytes: capacity.getSnapshot().pendingBytes });
         try {
           const pending = sendChatAndWait(
             fixture.client,
-            `agent:main:capacity-a-${randomUUID()}`,
-            "Reply after shared capacity recovers.",
+            sessionKey,
+            `Large follow-up prompt ${"p".repeat(64_000)}`,
             30_000,
           );
           const refusal = await waitForWorkerTask((event) => event.outcome === "failed");
           expect(refusal.pendingBytes).toBe(0);
           expect(capacity.getSnapshot().pendingBytes).toBe(DEFAULT_WORKER_PENDING_BYTES);
+          traceEvent("worker_refused", { pendingBytes: refusal.pendingBytes });
+          const healthStartedAt = performance.now();
+          const health = await healthClient!.request("health", {});
+          const healthMs = performance.now() - healthStartedAt;
+          expect(health).toEqual(expect.any(Object));
+          expect(healthMs).toBeLessThan(1_500);
+          traceEvent("health_rpc", { elapsedMs: roundedMs(healthMs), ok: true });
           const eventBase = workerTaskEvents.length;
           blocker.release();
+          traceEvent("budget_released", {
+            holderPendingBytes: capacity.getSnapshot().pendingBytes,
+          });
           await pending;
+          await vi.waitFor(() => {
+            expect(counters.workerSuccess).toBeGreaterThanOrEqual(2);
+          });
           await waitForWorkerTask((event) => event.outcome === "ok", eventBase);
+          traceEvent("chat_settled", {
+            providerRequests: counters.providerRequests,
+            inlineProvider: counters.inlineProvider,
+            inlineHistory: counters.inlineHistory,
+            workerSuccess: counters.workerSuccess,
+            workerFailed: counters.workerFailed,
+          });
           expect(counters.inlineProvider).toBe(0);
-          expect(counters.workerSuccess).toBeGreaterThanOrEqual(1);
+          expect(counters.inlineHistory).toBe(0);
           expect(counters.providerRequests).toBe(1);
+          expect(promptSubmissions.some((entry) => entry.kind === "history")).toBe(true);
+          expect(promptSubmissions.some((entry) => entry.kind === "provider")).toBe(true);
+          expect(promptHashPool().getAdmissionSnapshot()).toEqual({ tasks: 0, inputBytes: 0 });
         } finally {
           blocker.release();
         }
-      }, 60_000);
+      }, 90_000);
 
       it("B: sustained shared-budget saturation falls back inline without blocking the Gateway", async () => {
         const blocker = await startBudgetBlocker();
@@ -387,62 +512,131 @@ describe("gateway prompt worker capacity behavior", () => {
         }
       }, 60_000);
 
-      it("C: reopens admission with compute permits occupied and falls back history on deadline", async () => {
+      it("C: history admission refusal recovers while compute permits stay occupied and falls back on deadline", async () => {
         const capacity = getWorkerComputeCapacity();
         const sessionKey = `agent:main:capacity-c-${randomUUID()}`;
         await sendChatAndWait(fixture.client, sessionKey, "Warm the session history.", 30_000);
         resetCounters();
+        beginScenario("C");
         const holders = await startComputePermitHolders();
-        await vi.waitFor(
-          () => {
-            expect(capacity.getSnapshot().pendingBytes).toBe(0);
-          },
-          { timeout: 10_000 },
-        );
-        expect(capacity.admit(DEFAULT_WORKER_PENDING_BYTES)).toBe(true);
-        capacity.finish(DEFAULT_WORKER_PENDING_BYTES);
-        expect(capacity.getSnapshot()).toMatchObject({
-          active: holders.limit,
-          pendingTasks: 0,
-          pendingBytes: 0,
+        const blocker = await startBudgetBlocker();
+        traceEvent("resources_held", {
+          active: capacity.getSnapshot().active,
+          pendingBytes: capacity.getSnapshot().pendingBytes,
         });
         try {
-          await sendChatAndWait(
+          const pending = sendChatAndWait(
             fixture.client,
             sessionKey,
-            "Reply with history waiting on occupied compute permits.",
+            "Follow up while history admission is refused.",
             30_000,
           );
+          const refusal = await waitForWorkerTask((event) => event.outcome === "failed");
+          expect(refusal.pendingBytes).toBe(0);
+          expect(promptSubmissions.some((entry) => entry.kind === "history")).toBe(true);
+          expect(capacity.getSnapshot().active).toBe(holders.limit);
+          traceEvent("history_refused", {
+            pendingBytes: refusal.pendingBytes,
+            workerFailed: counters.workerFailed,
+            active: capacity.getSnapshot().active,
+          });
+          const historySubmissionsBeforeRelease = promptSubmissions.filter(
+            (entry) => entry.kind === "history",
+          ).length;
+          blocker.release();
+          traceEvent("history_admission_released", {
+            active: capacity.getSnapshot().active,
+            pendingBytes: capacity.getSnapshot().pendingBytes,
+          });
+          expect(capacity.getSnapshot().active).toBe(holders.limit);
+          await pending;
+          traceEvent("chat_settled", {
+            providerRequests: counters.providerRequests,
+            inlineHistory: counters.inlineHistory,
+            inlineProvider: counters.inlineProvider,
+            workerFailed: counters.workerFailed,
+            historySubmissions: promptSubmissions.filter((entry) => entry.kind === "history")
+              .length,
+          });
           expect(counters.inlineHistory).toBeGreaterThanOrEqual(1);
           expect(counters.providerRequests).toBe(1);
+          expect(capacity.getSnapshot().active).toBe(holders.limit);
+          const historySubmissions = promptSubmissions.filter((entry) => entry.kind === "history");
+          expect(historySubmissions.length).toBeGreaterThan(historySubmissionsBeforeRelease);
+          const retry = historySubmissions[historySubmissions.length - 1]!;
+          expect(retry.timeoutMs).toBeGreaterThan(0);
+          expect(retry.timeoutMs).toBeLessThanOrEqual(2_000);
+          await vi.waitFor(() => {
+            expect(promptHashPool().getAdmissionSnapshot()).toEqual({ tasks: 0, inputBytes: 0 });
+            expect(promptHashPool().getSnapshot()).toMatchObject({
+              pendingTasks: 0,
+              activeTasks: 0,
+            });
+          });
         } finally {
+          blocker.release();
           holders.release();
         }
-      }, 60_000);
+      }, 90_000);
 
-      it("D: short first-event window still dispatches a fast provider request under saturation", async () => {
+      it("D: sealed history with a one-second turn deadline reaches a fast provider under saturation", async () => {
+        const sessionKey = `agent:main:capacity-d-${randomUUID()}`;
+        await sendChatAndWait(
+          fixture.client,
+          sessionKey,
+          "Seed sealed history for the short turn deadline.",
+          30_000,
+        );
+        resetCounters();
         await patchAgentTimeoutSeconds(1);
+        beginScenario("D", { timeoutSeconds: 1 });
         try {
           const blocker = await startBudgetBlocker();
           try {
+            const startedAt = performance.now();
             const pending = sendChatAndWait(
               fixture.client,
-              `agent:main:capacity-d-${randomUUID()}`,
-              "Reply within the short first-event window.",
+              sessionKey,
+              "Follow up with sealed history within one second.",
               30_000,
             );
             await waitForWorkerTask((event) => event.outcome === "failed");
+            traceEvent("history_refused_short_turn", {
+              elapsedMs: roundedMs(performance.now() - startedAt),
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
             await pending;
-            expect(counters.workerFailed).toBeGreaterThanOrEqual(1);
-            expect(counters.inlineProvider).toBeGreaterThanOrEqual(1);
+            const elapsed = performance.now() - startedAt;
+            traceEvent("chat_settled", {
+              elapsedMs: roundedMs(elapsed),
+              providerRequests: counters.providerRequests,
+              inlineHistory: counters.inlineHistory,
+              inlineProvider: counters.inlineProvider,
+              workerFailed: counters.workerFailed,
+              submissions: promptSubmissions.map((entry) => ({
+                kind: entry.kind,
+                timeoutMs: entry.timeoutMs,
+                tMs: entry.tMs,
+              })),
+            });
             expect(counters.providerRequests).toBe(1);
+            expect(counters.inlineHistory).toBeGreaterThanOrEqual(1);
+            const historySubmission = promptSubmissions.find((entry) => entry.kind === "history");
+            expect(historySubmission).toBeDefined();
+            expect(historySubmission!.timeoutMs).toBeGreaterThan(0);
+            expect(historySubmission!.timeoutMs).toBeLessThan(1_000);
+            expect(promptSubmissions.filter((entry) => entry.kind === "provider")).toHaveLength(0);
           } finally {
             blocker.release();
           }
         } finally {
           await patchAgentTimeoutSeconds(30);
         }
-      }, 60_000);
+      }, 90_000);
 
       it("E: turn cancellation propagates without leaked tasks or late provider dispatch", async () => {
         const blocker = await startBudgetBlocker();
@@ -543,16 +737,9 @@ describe("gateway prompt worker capacity behavior", () => {
           expect(counters.providerRequests).toBe(1);
           try {
             await vi.waitFor(() => {
-              const snapshot = capacity.getSnapshot();
-              const otherPools = sampleWorkerPoolAdmission().filter(
-                (entry) => entry.kind !== "providerPromptState",
-              );
-              const otherBytes = otherPools.reduce((total, entry) => total + entry.inputBytes, 0);
-              const otherTasks = otherPools.reduce((total, entry) => total + entry.tasks, 0);
-              // Other shared-compute pools may legitimately queue behind the held permits;
-              // only the provider prompt pool's admission and bytes must be released.
-              expect(snapshot.pendingBytes - otherBytes).toBe(0);
-              expect(snapshot.pendingTasks - otherTasks).toBe(0);
+              // Read the provider prompt pool's own admission accounting so
+              // unrelated shared-compute or private-admission pools cannot skew it.
+              expect(promptHashPool().getAdmissionSnapshot()).toEqual({ tasks: 0, inputBytes: 0 });
               expect(promptHashPool().getSnapshot()).toMatchObject({
                 pendingTasks: 0,
                 activeTasks: 0,
@@ -563,6 +750,7 @@ describe("gateway prompt worker capacity behavior", () => {
               `G idle diagnostics: ${JSON.stringify({
                 capacity: capacity.getSnapshot(),
                 promptPool: promptHashPool().getSnapshot(),
+                promptAdmission: promptHashPool().getAdmissionSnapshot(),
                 promptSubmissions,
                 admissionByKind: sampleWorkerPoolAdmission(),
                 recentTaskEvents,

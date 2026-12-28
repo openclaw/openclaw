@@ -53,8 +53,15 @@ it("observes canonical request prefixes before managed cache consumption and ski
     observations,
   );
   const observeRequest = vi.fn(
-    async (...args: Parameters<typeof observer.onModelRequest>): Promise<undefined> => {
-      await observer.onModelRequest(...args);
+    async (
+      model: Parameters<typeof observer.onModelRequest>[0],
+      context: Parameters<typeof observer.onModelRequest>[1],
+      signal?: AbortSignal,
+      _fixedTokenPressure?: unknown,
+      _extendsRequest?: unknown,
+      turnDeadlineAtMs?: number,
+    ): Promise<undefined> => {
+      await observer.onModelRequest(model, context, signal, turnDeadlineAtMs);
     },
   );
   const provider: StreamFn = (model) =>

@@ -41,4 +41,23 @@ describe("runSessionReadWithCapacityWait", () => {
     expect(run).toHaveBeenCalledTimes(1);
     capacity.resolve();
   });
+
+  it.each([
+    ["zero", 0],
+    ["negative", -250],
+  ])("does not submit a worker task with a %s capacity wait budget", async (_label, waitMs) => {
+    const run = vi.fn().mockResolvedValue("unexpected submission");
+
+    await expect(runSessionReadWithCapacityWait(run, waitMs)).rejects.toThrow(
+      /capacity wait budget exhausted/i,
+    );
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("submits normally when the capacity wait budget is positive", async () => {
+    const run = vi.fn().mockResolvedValue("prepared");
+
+    await expect(runSessionReadWithCapacityWait(run, 1)).resolves.toBe("prepared");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
 });

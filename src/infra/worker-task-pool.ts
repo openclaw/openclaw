@@ -37,6 +37,10 @@ export class WorkerTaskPool<Input, Output> {
     return this.core.getSnapshot();
   }
 
+  getAdmissionSnapshot() {
+    return this.core.getAdmissionSnapshot();
+  }
+
   retryFailedRetirements(): Promise<void> {
     return this.core.retryFailedRetirements();
   }

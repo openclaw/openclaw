@@ -488,11 +488,12 @@ export function installEmbeddedAttemptStreamGuards(
       signal?: AbortSignal,
       fixedTokenPressure?: FixedRequestTokenPressure,
       extendsRequest?: MeasuredRequestContext,
+      turnDeadlineAtMs?: number,
     ) => {
       const previous = cacheObserver.getContextUsage();
       const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
       const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
-      const request = await cacheObserver.onModelRequest(model, context, signal);
+      const request = await cacheObserver.onModelRequest(model, context, signal, turnDeadlineAtMs);
       if (cacheStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }

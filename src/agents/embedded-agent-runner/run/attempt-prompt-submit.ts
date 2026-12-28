@@ -121,7 +121,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
+    turnDeadlineAtMs?: number,
   ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
+  getTurnDeadlineAtMs?: () => number | undefined;
   persistToolResultProjections: () => Promise<void>;
   recordPrepWait?: (name: string, startedAt: number) => void;
   startProviderRequestPreparation?: () => void;
@@ -222,7 +224,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
             recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
           }
           const observation = foregroundRequest
-            ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
+            ? await input.onModelRequest?.(
+                model,
+                context,
+                options?.signal,
+                fixedTokenPressure,
+                undefined,
+                input.getTurnDeadlineAtMs?.(),
+              )
             : undefined;
           assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
@@ -236,6 +245,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                     compactionOptions?.signal,
                     input.prepareRequestTokenPressure?.(compactionContext),
                     extendsRequest,
+                    input.getTurnDeadlineAtMs?.(),
                   );
                   assertRequestCurrent();
                   input.startProviderRequestPreparation?.();
