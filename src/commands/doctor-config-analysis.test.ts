@@ -490,6 +490,4 @@ describe("origin warnings", () => {
     expect(text).toContain("channels.qqbot.allowFrom names no one");
     expect(text?.includes("List them in commands.allowFrom.qqbot too")).toBe(limited);
   });
-    expect(text?.match(/Add them to (\S+) too/u)?.[1]).toBe(list);
-  });
 });
