@@ -100,22 +100,26 @@ export function insertJsoncOcPath(
   return reparse(applyEdits(ast.raw, edits));
 }
 
-function leadingCommentStart(raw: string, from: number, lineStart: number): number {
-  const comments: Array<readonly [number, number]> = [];
+function commentRanges(raw: string, from: number, to = raw.length): Array<[number, number]> {
+  const comments: Array<[number, number]> = [];
   visit(
     raw,
     {
       onComment: (offset, length) => {
-        if (offset >= from && offset + length <= lineStart) {
+        if (offset >= from && offset + length <= to) {
           comments.push([offset, offset + length]);
         }
       },
     },
     { allowTrailingComma: true },
   );
+  return comments;
+}
+
+function leadingCommentStart(raw: string, from: number, lineStart: number): number {
   let insertAt = lineStart;
   let cursor = lineStart;
-  for (const [start, end] of comments.toReversed()) {
+  for (const [start, end] of commentRanges(raw, from, lineStart).toReversed()) {
     const gap = cursor === insertAt ? /^[ \t]*\r?\n$/ : /^[ \t]*$/;
     if (!gap.test(raw.slice(end, cursor))) {
       break;
@@ -158,19 +162,33 @@ function insertEntryOnOwnLine(
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
   }
-  const tail = /^[ \t]*(,?)[ \t]*(?:\/\*(?:(?!\*\/).)*\*\/[ \t]*)*(?:\/\/.*)?$/.exec(
-    raw.slice(anchorEnd, lineEnd),
-  );
-  if (!tail) {
+  const comments = new Map(commentRanges(raw, anchorEnd));
+  let tailEnd = anchorEnd;
+  let trailingComma = false;
+  for (;;) {
+    while (raw[tailEnd] === " " || raw[tailEnd] === "\t") {
+      tailEnd += 1;
+    }
+    if (raw[tailEnd] === "," && !trailingComma) {
+      trailingComma = true;
+      tailEnd += 1;
+      continue;
+    }
+    const commentEnd = comments.get(tailEnd);
+    if (commentEnd === undefined) {
+      break;
+    }
+    tailEnd = commentEnd;
+  }
+  if (raw[tailEnd] === "\r" ? raw[tailEnd + 1] !== "\n" : raw[tailEnd] !== "\n") {
     return undefined;
   }
-  const trailingComma = tail[1] === ",";
   return [
     raw.slice(0, anchorEnd),
     trailingComma ? "" : ",",
-    raw.slice(anchorEnd, lineEnd),
+    raw.slice(anchorEnd, tailEnd),
     `${eol}${indent}${entry}${trailingComma ? "," : ""}`,
-    raw.slice(lineEnd),
+    raw.slice(tailEnd),
   ].join("");
 }
 

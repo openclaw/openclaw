@@ -331,15 +331,32 @@ describe("setOcPath", () => {
   );
 
   it.each([
-    ["a block and a line comment", "1 /* old */ // keep with 1", "1, /* old */ // keep with 1"],
-    ["two block comments", "1 /* a */ /* b */", "1, /* a */ /* b */"],
-    ["a trailing comma and two comments", "1, /* old */ // keep", "1, /* old */ // keep"],
-  ])("keeps %s with the last entry when appending", (_case, last, kept) => {
+    [
+      "a block and a line comment",
+      "1 /* old */ // keep with 1",
+      "1, /* old */ // keep with 1",
+      "2",
+    ],
+    ["two block comments", "1 /* a */ /* b */", "1, /* a */ /* b */", "2"],
+    ["a trailing comma and two comments", "1, /* old */ // keep", "1, /* old */ // keep", "2,"],
+    ["a comma after a block comment", "1 /* describes 1 */,", "1 /* describes 1 */,", "2,"],
+    [
+      "a block comment that continues on the next line",
+      "1 /* describes 1\n       and more */",
+      "1, /* describes 1\n       and more */",
+      "2",
+    ],
+    [
+      "a comment on the next line",
+      "1\n    // about the next entry",
+      "1,\n    2\n    // about the next entry",
+      "",
+    ],
+  ])("keeps %s with the last entry when appending", (_case, last, kept, added) => {
     const raw = `{\n  "items": [\n    0,\n    ${last}\n  ]\n}\n`;
     const result = edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2");
-    expect(result.raw).toBe(
-      `{\n  "items": [\n    0,\n    ${kept}\n    2${last.startsWith("1,") ? "," : ""}\n  ]\n}\n`,
-    );
+    const next = added ? `\n    ${added}` : "";
+    expect(result.raw).toBe(`{\n  "items": [\n    0,\n    ${kept}${next}\n  ]\n}\n`);
     expect(parseJsoncValue(result.raw).items).toEqual([0, 1, 2]);
   });
 
