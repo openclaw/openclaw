@@ -20,9 +20,12 @@ extension OpenClawForwardedSessionAccess {
 }
 
 extension NodeAppModel {
+    var savedControlUIPage: URL? {
+        AuthenticatedControlUI.pageURL(config: self.activeGatewayConnectConfig, path: "", queryItems: [])
+    }
+
     func transcriptSessionLink(_ url: URL) -> OpenClawChatSessionLink? {
-        let page = AuthenticatedControlUI.pageURL(config: self.activeGatewayConnectConfig, path: "", queryItems: [])
-        let context = self.chatPresentation.viewModel?.sourceLinkContext ?? page.map {
+        let context = self.chatPresentation.viewModel?.sourceLinkContext ?? self.savedControlUIPage.map {
             OpenClawChatSourceContext(gatewayURL: $0, basePath: $0.path(percentEncoded: true))
         }
         let mainKey = OpenClawChatSessionRoutingContract.parse(self.chatSessionRoutingContract)?.mainKey ?? "main"

@@ -200,6 +200,9 @@ final class IOSChatViewModelOwner {
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         viewModel.sessionTitle = { SessionPresentation.title($0) }
+        viewModel.savedGatewayPath = { [weak appModel] in
+            appModel?.savedControlUIPage?.path(percentEncoded: true) ?? ""
+        }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

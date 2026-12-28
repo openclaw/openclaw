@@ -58,6 +58,7 @@ public final class OpenClawChatViewModel {
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var openNewChat: (@MainActor () -> Void)?
     public var sessionTitle: (OpenClawChatSessionEntry) -> String = { ChatSessionSidebarModel.displayName(for: $0) }
+    public var savedGatewayPath: @MainActor () -> String = { "" }
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?

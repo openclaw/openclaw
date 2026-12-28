@@ -9,6 +9,7 @@ struct ChatSessionReferencePickerTests {
         ("see #release check", "release check"),
         ("see #release ", "release "),
         ("`a` #rel", "rel"),
+        ("``a ` b`` #rel", "rel"),
         ("#12-hour clock", "12-hour clock"),
         ("#v2.1 notes", "v2.1 notes"),
     ])
@@ -27,6 +28,8 @@ struct ChatSessionReferencePickerTests {
         "https://a.b/#x",
         "[Fix \\#a](/chat) ",
         "Use `text #rel",
+        "``a ` #rel",
+        "```\n`a` #rel",
         "```\n#rel",
     ])
     func `other hashes stay text`(input: String) {
@@ -74,6 +77,10 @@ struct ChatSessionReferencePickerTests {
             profileId: "", displayName: "Release [v2]", sessionKey: "agent:main:discord:a/b"))
         #expect(model.input == #"@Sam see [Release &#91;v2\]](/chat?session=agent:main:discord:a%2Fb) "#)
         #expect(model.composerMentionPicks == [sam])
+        model.savedGatewayPath = { "/openclaw/" }
+        model.input = "#notes"
+        model.pickMention(.init(profileId: "", displayName: "Notes", sessionKey: "agent:main:notes"))
+        #expect(model.input == "[Notes](/openclaw/chat?session=agent:main:notes) ")
         model.input = "@Sam #Ops "
         model.sessionPresence.mentionPicks = [.init(profileID: "sam", name: "Sam #Ops", start: 0)]
         #expect(model.composerSessionQuery == nil)

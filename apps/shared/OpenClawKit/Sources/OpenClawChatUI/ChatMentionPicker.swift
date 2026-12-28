@@ -88,9 +88,9 @@ extension OpenClawChatViewModel {
               let hash = text.lastIndex(of: "#"),
               !self.isPickedMention(at: hash), text[..<hash].last?.isWhitespace != false else { return nil }
         let query = String(text[text.index(after: hash)...])
-        // An odd number of backticks before it: the "#" is inside code.
-        if text[..<hash].count(where: { $0 == "`" }) % 2 == 1 { return nil }
-        // "#" typed in front of a number, as in "#123".
+        let withoutClosedCode = text[..<hash].replacingOccurrences(
+            of: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)"#, with: "", options: .regularExpression)
+        if withoutClosedCode.contains("`") { return nil }
         if query.isEmpty, self.input[text.endIndex...].first?.isNumber == true { return nil }
         guard query.count <= 64, !query.contains(where: \.isNewline),
               !query.contains(/^\s|^\d+(?![\p{L}\p{N}_\-])|[.,;:!?)}](?:\s|$)/) else { return nil }
@@ -168,7 +168,7 @@ extension OpenClawChatViewModel {
         if let key = candidate.sessionKey {
             guard let before = self.inputBeforeCursor else { return }
             let linked = String(before.dropLast(query.count + 1)) + OpenClawChatSessionLink.markdown(
-                title: candidate.displayName, key: key, basePath: self.sourceLinkContext?.basePath ?? "") + " "
+                title: candidate.displayName, key: key, basePath: self.sourceLinkContext?.basePath ?? self.savedGatewayPath()) + " "
             let cursor = before.utf16.count
             let picks = self.composerMentionPicks.map {
                 $0.start < cursor ? $0 : $0.shifted(by: linked.utf16.count - cursor)
