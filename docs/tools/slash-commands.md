@@ -351,12 +351,11 @@ To change profiles and overrides, use the Control UI Tools panel or config.
 | `-a`, `--agent`   | This session and the agent's default. Owner/admin only                 |
 | `-g`, `--global`  | This session and the shared global default. Owner/admin only           |
 
-To make `/model` without a flag also change a default, set `agents.defaults.modelSelectionScope` to `"agent"` or
-`"global"`. See [Model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
+For model-only commands, [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope)
+can default to `"agent"` or `"global"`. With `@profile`, changing a default requires an explicit `-a` or `-g`.
 
-Changing the model during a session can change context limits, tool behavior, and prompt caching, so choose it when you
-create the session if you can. See
-[Choose a model for a session](/concepts/models#choose-a-model-for-a-session).
+[Choose the model when starting a session](/concepts/models#choose-a-model-for-a-session)
+to avoid mid-chat changes to context limits, tool behavior, and prompt caching.
 
 Use `provider/model` or a configured alias. `/<alias>` accepts the same options for aliases in
 `agents.defaults.models` and `agents.entries.<id>.models`. `/default` means `/model default`.

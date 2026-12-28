@@ -151,7 +151,7 @@ export function extractModelDirective(
     (quotedProfile !== undefined && !decodedProfile) ||
     modelReference?.endsWith("@") ||
     (quotedModel && tail.startsWith("@")) ||
-    (profileSelection && /^\S/.test(tail));
+    (profileSelection && (/^\S/.test(tail) || INCOMPLETE_RUNTIME_OPTION.test(tail)));
   const competingSelection = profileSelection
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
         start: modelEnd,
@@ -224,9 +224,8 @@ export function extractModelDirective(
   let rawProfile: string | undefined;
   if (accountOnly && modelMatch && raw) {
     rawModel = undefined;
-    const invalidTail = INCOMPLETE_RUNTIME_OPTION.test(tail);
     rawProfile =
-      invalidTail || quotedProfileOffset > 0
+      quotedProfileOffset > 0
         ? ""
         : (decodedProfile ?? normalizeOptionalString(raw.slice(1)) ?? "");
   } else if (raw && (decodedModel || decodedProfile)) {
@@ -268,7 +267,7 @@ export function extractModelDirective(
     rawProfile,
     ...(numericProfileConflict ? { numericProfileConflict } : {}),
     rawRuntime,
-    scope: scope ?? (accountOnly ? "session" : undefined),
+    scope: scope ?? (rawProfile !== undefined ? "session" : undefined),
     scopeConflict,
     hasDirective: true,
     source: modelMatch ? "model" : "alias",

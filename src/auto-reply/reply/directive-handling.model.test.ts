@@ -723,6 +723,62 @@ describe("/model chat UX", () => {
     },
   );
 
+  it.each([
+    ["", undefined],
+    [" -a", "agent"],
+    [" -g", "defaults"],
+  ] as const)(
+    "keeps a forwarded account selection in the chat unless given an explicit scope: %j",
+    async (flag, target) => {
+      setAuthProfiles({ "openai:work": { type: "api_key", provider: "openai", key: "test-key" } });
+      const sessionEntry = createSessionEntry();
+      const input = createInlineDirectiveParams({
+        body: `/model openai/gpt-4o@openai:work${flag}`,
+        channel: "webchat",
+        gatewayClientScopes: ["operator.admin"],
+        cfg: { agents: { defaults: { modelSelectionScope: "global" } } },
+        allowedModels: [{ provider: "openai", id: "gpt-4o", name: "GPT" }],
+        sessionEntry,
+      });
+      await applyInlineDirectiveOverrides(input);
+      expect(sessionEntry.authProfileOverride).toBe("openai:work");
+      if (target) {
+        expect(stickyModelMock.persistBestEffort).toHaveBeenCalledWith(
+          expect.objectContaining({ target, model: "openai/gpt-4o" }),
+        );
+      } else {
+        expect(stickyModelMock.persistBestEffort).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["openrouter:work", OPENAI_DATE_PROFILE_ID])(
+    "matches a saved profile against the selected model endpoint: %s",
+    async (profileId) => {
+      const model = "trinity-large-thinking";
+      const direct = "https://api.arcee.ai/api/v1";
+      const router = "https://openrouter.ai/api/v1";
+      setAuthProfiles({
+        [profileId]: { type: "api_key", provider: "openrouter", key: "test-key" },
+      });
+      const select = (baseUrl: string, modelUrl: string) =>
+        resolveModelSelectionForCommand({
+          command: `/model arcee/${model}@${profileId} -s`,
+          allowedModelKeys: new Set([`arcee/${model}`]),
+          cfg: {
+            plugins: { allow: ["arcee"] },
+            ...providerConfig("arcee", {
+              baseUrl,
+              api: "openai-completions",
+              models: [modelDefinition(model, { baseUrl: modelUrl })],
+            }),
+          },
+        });
+      expect.soft((await select(direct, router)).profileOverride).toBe(profileId);
+      expect.soft((await select(router, direct)).profileOverride).toBeUndefined();
+    },
+  );
+
   it("accepts a saved regional account through the model provider's configured auth alias", async () => {
     const { result, sessionEntry } = await persistModelDirectiveForTest({
       command: "/model @minimax-cn:work",

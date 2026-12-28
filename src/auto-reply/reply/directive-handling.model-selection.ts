@@ -9,6 +9,7 @@ import {
   ensureAuthProfileStoreAsync,
   findPersistedAuthProfileCredentialAsync,
 } from "../../agents/auth-profiles/store-runtime.js";
+import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import type { ModelAliasIndex, ModelRef } from "../../agents/model-selection.js";
 import {
   createModelVisibilityPolicy,
@@ -36,6 +37,15 @@ function validateOperatorSelection(
   } catch (error) {
     return formatErrorMessage(error);
   }
+}
+
+function acceptsStoredProfile(cfg: OpenClawConfig, selection: ModelRef, profileProvider: string) {
+  const { provider, model } = selection;
+  return isStoredCredentialCompatibleWithAuthProvider({
+    cfg: resolveModelProviderAuthConfig({ config: cfg, provider, modelId: model }),
+    provider,
+    credential: { provider: profileProvider },
+  });
 }
 
 async function resolveStoredNumericProfileModelDirective(
@@ -173,11 +183,11 @@ export async function resolveModelSelectionFromDirective(
   const useStoredNumericProfile =
     storedNumericProfile &&
     storedNumericProfileSelection?.selection &&
-    isStoredCredentialCompatibleWithAuthProvider({
-      cfg: params.cfg,
-      provider: storedNumericProfileSelection.selection.provider,
-      credential: { provider: storedNumericProfile.profileProvider },
-    });
+    acceptsStoredProfile(
+      params.cfg,
+      storedNumericProfileSelection.selection,
+      storedNumericProfile.profileProvider,
+    );
   if (useStoredNumericProfile && directives.numericProfileConflict) {
     return { errorText: "Use one /model command when selecting an account." };
   }
@@ -260,11 +270,7 @@ async function validateModelAndProfile(
       }
       const compatible = personal
         ? profileProvider === provider
-        : isStoredCredentialCompatibleWithAuthProvider({
-            cfg: params.cfg,
-            provider,
-            credential: { provider: profileProvider },
-          });
+        : acceptsStoredProfile(params.cfg, modelSelection, profileProvider);
       if (!compatible) {
         return {
           errorText: `Auth profile "${profileId}" is for ${profileProvider}, not ${provider}.`,
