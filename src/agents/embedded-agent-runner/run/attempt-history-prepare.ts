@@ -1,3 +1,4 @@
+import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -19,6 +20,7 @@ import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/h
 import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcript-byte-limit.js";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
+import { projectRecordedModelPrompt } from "../../../sessions/user-turn-transcript.message.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
@@ -44,6 +46,10 @@ import {
 } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import {
+  readCompactionOutputLimit,
+  requiredReplyTokens,
+} from "../../sessions/compaction/request-budget.js";
+import {
   SAFETY_MARGIN,
   createFreshLlmBoundaryTokenEstimator,
   estimateVariableRequestTokens,
@@ -67,7 +73,7 @@ import type { CompactedTurnRetry, EmbeddedRunAttemptInternalParams } from "./int
 import { requestImagePressure } from "./request-image-pressure.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
-function shrinkCompactedTurn(
+async function shrinkCompactedTurn(
   turn: AgentMessage[],
   origins: Map<unknown, AgentMessage>,
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -75,7 +81,7 @@ function shrinkCompactedTurn(
 ) {
   const { attempt } = input;
   const { contextTokenBudget, toolMetas } = retry;
-  const { agentSession, state } = input.prepared.sessionRuntime;
+  const { agentSession, state, transport } = input.prepared.sessionRuntime;
   const reserveTokens = resolveEffectiveCompactionReserveTokens({
     contextTokenBudget,
     reserveTokens: agentSession.settingsManager.getCompactionReserveTokens(),
@@ -88,7 +94,10 @@ function shrinkCompactedTurn(
     safetyMargin: 1,
     estimateMessage,
   });
-  let tokens = estimate({ messages: turn, prompt: "" });
+  let tokens = estimate({
+    messages: turn.map((message) => projectRecordedModelPrompt(message)),
+    prompt: "",
+  });
   const budget = contextTokenBudget - reserveTokens;
   const historyBudget = (limit: number) => ({
     contextTokens: contextTokenBudget,
@@ -98,7 +107,21 @@ function shrinkCompactedTurn(
   if (tokens <= budget) {
     return historyBudget(budget);
   }
-  const target = Math.floor(budget / SAFETY_MARGIN);
+  const maxTokens = resolveMaxTokensParam(transport.effectiveExtraParams);
+  const limit = readCompactionOutputLimit(
+    await transport.resolveOutputTokens?.(attempt.model, {
+      maxTokens,
+      hasTools: Boolean(agentSession.activeSession.agent.state.tools?.length),
+    }),
+  );
+  const window = Math.min(contextTokenBudget, limit.contextWindow ?? contextTokenBudget);
+  const reply =
+    requiredReplyTokens(window, limit) ?? maxTokens ?? attempt.model.maxTokens ?? reserveTokens;
+  const capacity = window - limit.additionalInputTokens - Math.min(reserveTokens, reply);
+  if (tokens <= capacity) {
+    return historyBudget(budget);
+  }
+  const target = Math.floor(capacity / SAFETY_MARGIN);
   const safe = new Map<string, string | undefined>();
   for (const tool of toolMetas) {
     const id = tool.toolCallId;
@@ -138,7 +161,7 @@ function shrinkCompactedTurn(
       }
     }
   }
-  return historyBudget(target);
+  return historyBudget(Math.min(budget, target));
 }
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
@@ -214,7 +237,7 @@ export async function prepareEmbeddedAttemptHistory(
   const projectsTools =
     activeContextEngine?.info.ownsCompaction &&
     activeContextEngine.info.activeTurnProjection === "tool-results";
-  let retryBudget: ReturnType<typeof shrinkCompactedTurn> | undefined;
+  let retryBudget: Awaited<ReturnType<typeof shrinkCompactedTurn>> | undefined;
   let activeTurn: typeof activeSession.messages | undefined;
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
@@ -463,7 +486,8 @@ export async function prepareEmbeddedAttemptHistory(
           activeContextEngine?.info.ownsCompaction &&
           !projectsTools
         ) {
-          retryBudget = shrinkCompactedTurn(activeTurn, replayOrigins, input, retry);
+          retryBudget = await shrinkCompactedTurn(activeTurn, replayOrigins, input, retry);
+          assertActive();
         }
       }
       limited = limitHistoryTurns(
