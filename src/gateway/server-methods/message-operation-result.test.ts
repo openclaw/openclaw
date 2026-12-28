@@ -87,7 +87,7 @@ it("still warns when an eligible final source reply cannot be mirrored", async (
     },
   });
   expect(warn).toHaveBeenCalledWith(
-    "Final source reply was delivered but could not be mirrored to the chat history.",
+    "Source reply was delivered but could not be saved to chat history.",
     {
       channel: "whatsapp",
       sessionKey: "agent:main:whatsapp:direct:+15550001111",

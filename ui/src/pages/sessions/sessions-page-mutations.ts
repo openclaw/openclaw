@@ -9,7 +9,7 @@ import {
   withBoundAutomationNotice,
 } from "../../components/session-automation-confirm.tsx";
 import {
-  formatBatchSessionRemovalError,
+  formatBatchSessionDeleteErrors,
   withSessionWorkspaceRecovery,
 } from "../../components/session-workspace-recovery.runtime.ts";
 import { t } from "../../i18n/index.ts";
@@ -286,9 +286,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       return result.errors.length > 0
         ? {
             status: "failed",
-            error: result.errors
-              .map(({ error }) => formatBatchSessionRemovalError(error))
-              .join("; "),
+            error: formatBatchSessionDeleteErrors(rows, result.errors),
           }
         : "completed";
     });

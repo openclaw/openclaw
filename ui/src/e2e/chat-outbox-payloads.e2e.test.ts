@@ -97,7 +97,7 @@ suite.define(() => {
       await waitForControlUiGatewayReady(page);
       const retainedTurn = paneFor(page).locator(".chat-group.user", { hasText: message });
       const status = retainedTurn.getByRole("status");
-      await status.filter({ hasText: "Waiting to send" }).waitFor();
+      await status.filter({ hasText: "Restoring…" }).waitFor();
       expect(await retainedTurn.locator("time, .chat-send-status button").count()).toBe(0);
       await expectRequestCountStable(gateway, "chat.send", 0);
       expect(await releasePreviewReads()).toBeGreaterThan(0);

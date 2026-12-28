@@ -207,9 +207,11 @@ struct ChatLoadFailure: Equatable {
 
     let errorText: String
     let reason: Reason
+    let catchingUp: Bool
 
-    init(errorText: String, error: any Error) {
+    init(errorText: String, error: any Error, catchingUp: Bool = false) {
         self.errorText = errorText
+        self.catchingUp = catchingUp
         self.reason = Self.timedOut(error) ? .timedOut : .unrecognized
     }
 

@@ -25,7 +25,7 @@ You need:
 From the VM:
 
 ```bash
-git clone https://github.com/openclaw/openclaw.git
+git clone --single-branch --filter=blob:none https://github.com/openclaw/openclaw.git
 cd openclaw
 docker --version
 docker compose version

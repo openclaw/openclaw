@@ -145,7 +145,7 @@ export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
   hasPendingInput?: () => boolean;
   drainContext?: () => AgentMessage[];
-  reserve: (messages: readonly AgentMessage[]) => () => void;
+  reserve: (messages: readonly AgentMessage[], claimed?: boolean) => () => void;
   onChange?: () => void;
   subscribe?: (listener: () => void) => () => void;
 };

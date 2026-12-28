@@ -234,6 +234,60 @@ final class RootSidebarModel {
         }
     }
 
+    /// Chats that exist only in the send queue, plus delivered ones the roster has not listed yet.
+    private(set) var pendingChats: [OpenClawChatPendingChat] = []
+
+    var listedSessions: [OpenClawChatSessionEntry] {
+        guard !self.pendingChats.isEmpty else { return self.sessions }
+        let listed = self.sessionsByKey
+        let titles = Dictionary(self.pendingChats.map { ($0.session.key, $0.session.derivedTitle) }) { first, _ in
+            first
+        }
+        return self.pendingChats.map(\.session).filter { listed[$0.key] == nil } + self.sessions.map { row in
+            guard let title = titles[row.key], Self.isUntitled(row) else { return row }
+            var titled = row
+            titled.label = title
+            return titled
+        }
+    }
+
+    private static func isUntitled(_ session: OpenClawChatSessionEntry) -> Bool {
+        SessionPresentation.title(session, includesRoutingFallback: false) == nil
+    }
+
+    @ObservationIgnored private var pendingChatsGatewayID: String?
+    @ObservationIgnored private var pendingChatsAgentID: String?
+
+    func observePendingChats(appModel: NodeAppModel) async {
+        let gatewayID = appModel.chatTranscriptCacheGatewayID
+        if gatewayID != self.pendingChatsGatewayID {
+            self.pendingChatsGatewayID = gatewayID
+            self.pendingChats = []
+        }
+        guard let agentID = appModel.chatDeliveryAgentId,
+              let store = await appModel.prepareChatOfflineStore(), !Task.isCancelled else { return }
+        let changes = store.changes()
+        let queued = await store.pendingChats(agentID: agentID)
+        guard !Task.isCancelled else { return }
+        self.updatePendingChats(queued, keepsDelivered: agentID == self.pendingChatsAgentID)
+        self.pendingChatsAgentID = agentID
+        for await change in changes {
+            let queued = await store.pendingChats(agentID: agentID)
+            guard !Task.isCancelled else { return }
+            if case let .canceled(_, id) = change { self.pendingChats.removeAll { $0.commandID == id } }
+            self.updatePendingChats(queued, keepsDelivered: true)
+        }
+    }
+
+    private func updatePendingChats(_ queued: [OpenClawChatPendingChat], keepsDelivered: Bool) {
+        let keys = Set(queued.map(\.session.key))
+        let delivered = !keepsDelivered ? [] : self.pendingChats.filter {
+            !keys.contains($0.session.key) && self.sessionsByKey[$0.session.key].map(Self.isUntitled) ?? true
+        }
+        let next = queued + delivered
+        if next != self.pendingChats { self.pendingChats = next }
+    }
+
     /// The app model that publishes this roster to the share sheet.
     @ObservationIgnored private weak var shareDestinationsOwner: NodeAppModel?
 
@@ -845,10 +899,7 @@ final class RootSidebarModel {
                     self.hiddenRunActivity[key] = running
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
-            } else if change.reason != "delete", let row = change.session,
-                      row.key == change.sessionKey, row.sessionId != nil, row.kind != nil, !row.isArchived,
-                      ChatSessionSidebarModel.isSessionInActiveAgentScope(
-                          key: row.key, agentID: row.agentId, activeAgentID: appModel.chatDeliveryAgentId),
+            } else if let row = Self.completeRow(in: change, activeAgentID: appModel.chatDeliveryAgentId),
                       let updated = ChatSessionSidebarModel.applying(
                           sessionChange: change, to: self.sessions, activeAgentId: appModel.chatDeliveryAgentId)
             {
@@ -865,8 +916,11 @@ final class RootSidebarModel {
                 {
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
-            } else {
-                if let key = change.sessionKey { self.sessionChangesDuringLoad[key] = nil }
+            } else if !self.holdsNewerRow(than: change, activeAgentID: appModel.chatDeliveryAgentId) {
+                if let key = change.sessionKey {
+                    self.sessionChangesDuringLoad[key] = nil
+                    if change.reason == "delete" { self.pendingChats.removeAll { $0.session.key == key } }
+                }
                 if await !self.reconcileMissingRow(change, appModel: appModel) {
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
@@ -930,6 +984,25 @@ final class RootSidebarModel {
             await appModel.storeCachedChatSessions(self.sessions, gatewayID: gatewayID, agentID: owner.agentID)
         }
         return true
+    }
+
+    private static func completeRow(
+        in change: OpenClawChatSessionsChangedEvent,
+        activeAgentID: String?) -> OpenClawChatSessionEntry?
+    {
+        guard change.reason != "delete", let row = change.session,
+              row.key == change.sessionKey, row.sessionId != nil, row.kind != nil, !row.isArchived,
+              ChatSessionSidebarModel.isSessionInActiveAgentScope(
+                  key: row.key, agentID: row.agentId, activeAgentID: activeAgentID)
+        else { return nil }
+        return row
+    }
+
+    private func holdsNewerRow(than change: OpenClawChatSessionsChangedEvent, activeAgentID: String?) -> Bool {
+        guard let row = Self.completeRow(in: change, activeAgentID: activeAgentID),
+              (change.parentSessionKey ?? row.parentSessionKey) == nil
+        else { return false }
+        return self.sessionsByKey[row.key] != nil
     }
 
     private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {

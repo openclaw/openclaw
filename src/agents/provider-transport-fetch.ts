@@ -281,6 +281,11 @@ function resolveModelRequestPolicy(model: Model) {
   return { requestConfig, proxyEnv };
 }
 
+export function hasDefaultModelRoute(model: Model): boolean {
+  const { requestConfig, proxyEnv } = resolveModelRequestPolicy(model);
+  return !proxyEnv && !buildProviderRequestDispatcherPolicy(requestConfig);
+}
+
 export function resolveModelRequestTimeoutMs(
   model: Model,
   timeoutMs: number | undefined,

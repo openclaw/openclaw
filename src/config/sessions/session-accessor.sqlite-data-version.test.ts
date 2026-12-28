@@ -341,7 +341,11 @@ it("looks up a plugin cleanup target and folded session IDs before reading plugi
   const pluginExtensions = { fixture: { state: { active: true } } };
   put(scope.sessionKey, { sessionId: "selected", pluginExtensions });
   put("agent:main:alias", { sessionId: "AGENT:MAIN:\u212Aey", pluginExtensions });
-  put("agent:main:unrelated", { sessionId: "other", pluginExtensions });
+  put("agent:main:padded", { sessionId: "\u00a0Agent:MAIN:key ", pluginExtensions });
+  put("agent:main:unrelated", {
+    sessionId: "a0000000-0000-4000-8000-000000000001",
+    pluginExtensions,
+  });
   const database = openOpenClawAgentDatabase(scope);
   const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
   using _ = { [Symbol.dispose]: observe.restore };
@@ -357,12 +361,15 @@ it("looks up a plugin cleanup target and folded session IDs before reading plugi
   expect(result.entries.map(({ sessionKey }) => sessionKey)).toEqual([
     "agent:main:alias",
     scope.sessionKey,
+    "agent:main:padded",
   ]);
   const discovery = observe.queries.find(
     (sql) => /json_type\(/i.test(sql) && sql.includes("session_nodes"),
   );
   expect(discovery).toBeDefined();
-  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${discovery}`).all();
+  const plan = observe.queries
+    .filter((sql) => /from "session_nodes"/i.test(sql))
+    .flatMap((sql) => database.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all());
   expect(plan).not.toContainEqual(
     expect.objectContaining({ detail: expect.stringMatching(/^SCAN session_nodes\b/i) }),
   );

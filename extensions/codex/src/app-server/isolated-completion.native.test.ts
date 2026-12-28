@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { getChildLogger, resetLogger, setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
+import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { type ClientOptions, WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { afterEach, expect, it, vi } from "vitest";
@@ -101,7 +102,12 @@ it.skipIf(process.platform === "win32")(
   "reuses one pinned app-server across bounded turns and isolates authority, credentials and state",
   { timeout: 90_000 },
   async (context) => {
-    const dirs = useAutoCleanupTempDirTracker(context.onTestFinished);
+    const dirs = useAutoCleanupTempDirTracker((cleanup) =>
+      context.onTestFinished(async () => {
+        await closeOpenClawStateDatabaseAsync();
+        cleanup();
+      }),
+    );
     const root = await fs.realpath(dirs.make("codex-isolated-native-"));
     const logFile = path.join(root, "gateway.log");
     await fs.writeFile(logFile, "");

@@ -29,7 +29,9 @@ import {
   getReplyPayloadMetadata,
   hasExplicitReplyTarget,
   hasReplyPayloadSpeechContent,
+  isRenderablePayload,
   isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
   type ReplyDeliveryContext,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -49,10 +51,41 @@ type MessagingToolDedupeRouteParams = {
   accountId?: string;
 };
 
-export async function omitRewrittenSentMedia(sent: {
+type SentMedia = {
   messagingToolSentTargets?: MessagingToolSend[];
   messagingToolSentMediaUrls?: string[];
-}) {
+};
+
+export async function omitRewrittenSentMedia(sent: SentMedia, payloads?: readonly ReplyPayload[]) {
+  // A retry may replace a file after an earlier answer closed. Check every
+  // input at the same delivery boundary, including synchronous queued replies.
+  for (const payload of payloads ?? []) {
+    const metadata = getReplyPayloadMetadata(payload);
+    const prior = metadata?.precedingInputSends;
+    if (prior && (payload.mediaUrl || payload.mediaUrls?.length)) {
+      const unchanged = await unchangedMedia({
+        messagingToolSentTargets: prior.messagingToolSentTargets,
+        messagingToolSentMediaUrls: prior.sentMediaUrls,
+      });
+      setReplyPayloadMetadata(payload, { precedingInputSends: { ...prior, ...unchanged } });
+    }
+    if (metadata?.carriedMediaSends?.length) {
+      const carriedMediaSends = [];
+      for (const receipt of metadata.carriedMediaSends) {
+        const unchanged = await unchangedMedia(receipt);
+        carriedMediaSends.push({
+          sources: receipt.sources,
+          messagingToolSentTargets: unchanged.messagingToolSentTargets,
+          messagingToolSentMediaUrls: unchanged.sentMediaUrls ?? [],
+        });
+      }
+      setReplyPayloadMetadata(payload, { carriedMediaSends });
+    }
+  }
+  return unchangedMedia(sent);
+}
+
+async function unchangedMedia(sent: SentMedia) {
   const fileName = (url: string) => path.basename(normalizeMediaReferenceForComparison(url));
   const stale = new Set<string>();
   const messagingToolSentTargets: MessagingToolSend[] = [];
@@ -87,7 +120,8 @@ export function filterMessagingToolMediaDuplicates(params: {
     }
     const mediaUrl = payload.mediaUrl;
     const mediaUrls = payload.mediaUrls;
-    const sources = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
+    const metadata = getReplyPayloadMetadata(payload);
+    const sources = metadata?.replyMediaSourceUrls;
     const wasSent = (url: string): boolean => {
       const reference = normalizeMediaReferenceForComparison(url);
       return (
@@ -112,6 +146,17 @@ export function filterMessagingToolMediaDuplicates(params: {
           ...new Set([...(nextMediaUrls ?? []), ...(nextMediaUrl ? [nextMediaUrl] : [])]),
         ]).map(({ attachment }) => attachment)
       : undefined;
+    // Tool-derived voice delivery belongs to the surviving files. An
+    // assistant's own voice directive has no tool URL restriction.
+    const voiceUrls = metadata?.toolVoiceMediaUrls;
+    const hasVoice = (url: string) =>
+      voiceUrls?.includes(url) ||
+      sources
+        ?.get(normalizeMediaReferenceForComparison(url))
+        ?.some((source) => voiceUrls?.includes(source));
+    const keepVoice = voiceUrls?.length
+      ? (nextMediaUrl && hasVoice(nextMediaUrl)) || nextMediaUrls?.some(hasVoice)
+      : nextMediaUrl || nextMediaUrls?.length;
     const nextPayload = copyReplyPayloadMetadata(payload, {
       ...payload,
       mediaUrl: nextMediaUrl,
@@ -123,9 +168,7 @@ export function filterMessagingToolMediaDuplicates(params: {
               : undefined,
           }
         : {}),
-      ...(payload.audioAsVoice === true && !nextMediaUrl && !nextMediaUrls?.length
-        ? { audioAsVoice: undefined }
-        : {}),
+      ...(payload.audioAsVoice === true && !keepVoice ? { audioAsVoice: undefined } : {}),
     });
     nextPayloads ??= payloads.slice(0, index);
     nextPayloads.push(nextPayload);
@@ -288,6 +331,9 @@ export function resolveMessagingToolPayloadDedupe(
     matchingRoute,
     routeSentTexts,
     routeSentMediaUrls,
+    allMediaDelivered: matchingTargets.every(
+      (target) => !target.mediaUrls?.length || target.allMediaDelivered,
+    ),
     useGlobalSentTextEvidenceFallback:
       allTargetsMatchRoute && routeSentTexts.length === 0 && !matchingTargets.some(getProgressPost),
     useGlobalSentMediaUrlEvidenceFallback: allTargetsMatchRoute && routeSentMediaUrls.length === 0,
@@ -335,34 +381,47 @@ export function filterMessagingToolReplyPayload(
   },
 ): ReplyPayload[] | Promise<ReplyPayload[]> {
   const metadata = getReplyPayloadMetadata(params.payload);
+  const sent = metadata?.precedingInputSends ?? params;
   const route = {
     ...params,
+    messagingToolSentTargets: sent.messagingToolSentTargets,
     replyToId: params.payload.replyToId,
     replyToIsExplicit: hasExplicitReplyTarget(params.payload),
     replyToCurrent: params.payload.replyToCurrent,
     replyDelivery: metadata?.replyDelivery,
   };
   const decision = resolveMessagingToolPayloadDedupe(route);
-  if (!decision.shouldDedupePayloads) {
+  const carried = metadata?.carriedMediaSends;
+  if (!decision.shouldDedupePayloads && !carried?.length) {
     if (params.preparePayload) {
       return params.preparePayload(params.payload).then((payload) => [payload]);
     }
     const payloads = [params.payload];
     return params.normalizeSentMediaUrls ? Promise.resolve(payloads) : payloads;
   }
-  const sentMediaUrls =
-    decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
-      ? decision.routeSentMediaUrls
-      : (params.sentMediaUrls ?? []);
-  const sentTexts =
-    decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+  const routeMedia = (match: typeof decision, urls?: string[]) =>
+    !match.shouldDedupePayloads
+      ? []
+      : match.matchingRoute && !match.useGlobalSentMediaUrlEvidenceFallback
+        ? match.routeSentMediaUrls
+        : (urls ?? []);
+  const sentMediaUrls = routeMedia(decision, sent.sentMediaUrls);
+  const sentTexts = !decision.shouldDedupePayloads
+    ? []
+    : decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
       ? decision.routeSentTexts
-      : (params.sentTexts ?? []);
+      : (sent.sentTexts ?? []);
   const filterPayload = (normalizedSentMediaUrls: string[], preparedPayload = params.payload) => {
     const payloads = filterMessagingToolMediaDuplicates({
       payloads: [preparedPayload],
       sentMediaUrls: normalizedSentMediaUrls,
-    });
+    }).filter(
+      (next) =>
+        next === params.payload ||
+        !decision.allMediaDelivered ||
+        isRenderablePayload(next) ||
+        next.isError,
+    );
     const remaining =
       sentTexts.length === 0
         ? payloads
@@ -387,24 +446,63 @@ export function filterMessagingToolReplyPayload(
     }
     return remaining;
   };
-  const normalizeSentMediaUrls = params.normalizeSentMediaUrls;
-  if (params.preparePayload && normalizeSentMediaUrls) {
-    const [unstaged = params.payload] = filterMessagingToolMediaDuplicates({
-      payloads: [params.payload],
-      sentMediaUrls,
-    });
-    return params
-      .preparePayload(unstaged)
-      .then(async (payload) =>
-        filterPayload(
-          payload.mediaUrl || payload.mediaUrls?.length
-            ? await normalizeSentMediaUrls(sentMediaUrls)
-            : sentMediaUrls,
-          payload,
-        ),
-      );
+  const normalize = params.normalizeSentMediaUrls;
+  if (!carried?.length && !params.preparePayload) {
+    return normalize ? normalize(sentMediaUrls).then(filterPayload) : filterPayload(sentMediaUrls);
   }
-  return normalizeSentMediaUrls
-    ? normalizeSentMediaUrls(sentMediaUrls).then(filterPayload)
-    : filterPayload(sentMediaUrls);
+  // A prior input's send can suppress its own generated files only.
+  // Resolve the same route and source constraints with or without path expansion.
+  const groups = carried?.map((receipt) => {
+    const match = resolveMessagingToolPayloadDedupe({
+      ...route,
+      messagingToolSentTargets: receipt.messagingToolSentTargets,
+    });
+    return routeMedia(match, receipt.messagingToolSentMediaUrls);
+  });
+  const sentFiles = ([urls, ...confirmed]: string[][], payload: ReplyPayload) => {
+    if (!carried?.length) {
+      return urls ?? [];
+    }
+    const sourceUrls = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
+    const files = new Set(urls);
+    for (const [index, receipt] of carried.entries()) {
+      const sources = new Set(receipt.sources.map(normalizeMediaReferenceForComparison));
+      for (const file of confirmed[index] ?? []) {
+        const key = normalizeMediaReferenceForComparison(file);
+        if (
+          sources.has(key) ||
+          sourceUrls
+            ?.get(key)
+            ?.some((source) => sources.has(normalizeMediaReferenceForComparison(source)))
+        ) {
+          files.add(file);
+        }
+      }
+    }
+    return [...files];
+  };
+  const all = groups?.length ? [sentMediaUrls, ...groups] : [sentMediaUrls];
+  if (!normalize) {
+    return filterPayload(sentFiles(all, params.payload));
+  }
+  const normalized = async (payload: ReplyPayload) =>
+    filterPayload(
+      sentFiles(await Promise.all(all.map((urls) => normalize(urls))), payload),
+      payload,
+    );
+  if (!params.preparePayload) {
+    return normalized(params.payload);
+  }
+  const raw = sentFiles(all, params.payload);
+  const [unstaged = params.payload] = filterMessagingToolMediaDuplicates({
+    payloads: [params.payload],
+    sentMediaUrls: raw,
+  });
+  return params
+    .preparePayload(unstaged)
+    .then((payload) =>
+      payload.mediaUrl || payload.mediaUrls?.length
+        ? normalized(payload)
+        : filterPayload(raw, payload),
+    );
 }

@@ -244,7 +244,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   const assistantFinalText = normalizeAssistantFinalDeliveryText(
     result.meta?.finalAssistantVisibleText ?? "",
   );
-  const unchangedSent = await omitRewrittenSentMedia(result);
+  const unchangedSent = await omitRewrittenSentMedia(result, sourcePayloads);
   let payloads = await preparePayloads(sourcePayloads, {
     reasoningPayloadsEnabled,
     commentaryPayloadsEnabled: opts?.commentaryPayloadsEnabled === true,
@@ -320,6 +320,7 @@ export async function resolveFollowupDeliveryDecision(params: {
       !hasCompletionMessageSessionSpawn(result.acceptedSessionSpawns),
     yielded: result.meta?.yielded === true,
     yieldAcknowledgment: result.meta?.yieldAcknowledgment,
+    runId: execution.runId,
     hasVisibleMessageDelivery:
       hasCommittedSourceReplyDeliveryEvidence(result) ||
       hasVisibleCommittedMessagingToolDeliveryEvidence(result) ||
@@ -329,9 +330,10 @@ export async function resolveFollowupDeliveryDecision(params: {
   const waitingStatusPayload = terminalRunFailed
     ? undefined
     : buildWaitingStatusPayload(waitingStatusParams);
-  if (waitingStatusPayload && result.acceptedSessionSpawns?.length) {
+  if (waitingStatusPayload) {
     await attachWaitingStatusProgressContinuation({
       payload: waitingStatusPayload,
+      runId: execution.runId,
       acceptedSessionSpawns: result.acceptedSessionSpawns,
       operation: turn.operation,
     });
@@ -488,7 +490,10 @@ export async function deliverFollowupDecision(params: {
   const kind = params.kind ?? "final";
   const observe = (payload: ReplyPayload) =>
     onObservedReplyDelivery?.(
-      kind === "final" && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload),
+      kind === "final" &&
+        isReplyPayloadTerminalContent(payload) &&
+        !isHostNoticePayload(payload) &&
+        !getReplyPayloadMetadata(payload)?.continuationStatus,
     );
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;

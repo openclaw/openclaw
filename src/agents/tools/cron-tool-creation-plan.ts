@@ -105,8 +105,19 @@ export function createCronCreationPlans(onePlanPerTurn = false, runId?: string) 
     bindAdd(params: Record<string, unknown>) {
       const { declared, pending } = state();
       let { planId, slotId } = params;
+      const positionBindsSlot = onePlanPerTurn && !hasPluginCommandScheduleCreation();
+      if ((planId === undefined) !== (slotId === undefined)) {
+        const [missing, supplied] =
+          planId === undefined ? ["planId", "slotId"] : ["slotId", "planId"];
+        const retry = positionBindsSlot
+          ? "Retry with position alone, or with both planId and slotId."
+          : "Retry with both planId and slotId.";
+        throw new Error(
+          `${missing} is required with ${supplied}. ${retry} Do not ask the user for IDs.`,
+        );
+      }
       if (planId === undefined && slotId === undefined) {
-        if (!onePlanPerTurn || hasPluginCommandScheduleCreation()) {
+        if (!positionBindsSlot) {
           return undefined;
         }
         if (!declared) {

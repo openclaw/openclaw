@@ -164,6 +164,7 @@ export function openEngineStore(ref: {
   const store: AdmittedStore = { ...ref, input: ref.input, ...identity };
   const adapter = databaseEngineAdapters.postgres;
   const db = adapter.openConnection(store);
+  db.traceStore = schema.id;
   const admit = (fresh: boolean) =>
     admitPostgresPhysicalFacts({
       db,

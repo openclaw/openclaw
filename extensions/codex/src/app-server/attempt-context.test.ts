@@ -88,6 +88,42 @@ describe("Codex app-server attempt context", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("keeps shared AGENTS.md rules out of the saved workspace snapshot", async () => {
+    const workspaceDir = tempDirs.make("codex-shared-agents-workspace-");
+    const sharedAgentsDir = tempDirs.make("codex-shared-agents-");
+    await fs.writeFile(path.join(workspaceDir, "AGENTS.md"), "Workspace rules.");
+    await fs.writeFile(path.join(sharedAgentsDir, "AGENTS.md"), "Shared rules.");
+    const load = (
+      options: Partial<Omit<WorkspaceOptions, "params">> = {},
+      params: Partial<EmbeddedRunAttemptParams> = {},
+    ) =>
+      workspaceContext(workspaceDir, options, {
+        config: { agents: { entries: { main: { workspace: workspaceDir, sharedAgentsDir } } } },
+        ...params,
+      });
+
+    const native = await load();
+    expect(native.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(native.sharedAgentsInstructions).not.toContain("Workspace rules.");
+    expect(native.threadDeveloperInstructions).toBeUndefined();
+    expect(native.promptContext ?? "").not.toContain("Shared rules.");
+
+    const inherited = await load({
+      executionWorkspace: tempDirs.make("codex-shared-agents-execution-"),
+    });
+    expect(inherited.sharedAgentsInstructions).toContain("Shared rules.");
+    expect(inherited.threadDeveloperInstructions).toContain("Workspace rules.");
+    expect(inherited.threadDeveloperInstructions).not.toContain("Shared rules.");
+
+    const excluded = [
+      await load({ ringZeroActive: true }),
+      await load({}, { pluginHarnessToolPolicyRestricted: true, disableTools: true }),
+    ];
+    for (const context of excluded) {
+      expect(context.sharedAgentsInstructions).toBeUndefined();
+    }
+  });
+
   it("reports native AGENTS.md status without reading deferred Codex tool schemas", () => {
     let deferredSchemaReads = 0;
     const tools = [
@@ -229,6 +265,24 @@ describe("Codex app-server attempt context", () => {
         truncated: null,
       },
     ]);
+
+    const unsentShared = buildCodexSystemPromptReport({
+      ...reportParams,
+      workspaceBootstrapContext: {
+        bootstrapFiles: [
+          {
+            name: "AGENTS.md",
+            path: "/shared/AGENTS.md",
+            content: "Shared rules.",
+            missing: false,
+            sharedAgents: true,
+          },
+        ],
+        contextFiles: [],
+      },
+    }).injectedWorkspaceFiles[0];
+    expect(unsentShared).toMatchObject({ injectedChars: 0, truncated: true });
+    expect(unsentShared?.injectionStatus).toBeUndefined();
 
     const layeredPaths = ["/AGENTS.md", "/workspace/AGENTS.md"];
     const nativeText = "# Parent rules\n\nnative instructions\n";

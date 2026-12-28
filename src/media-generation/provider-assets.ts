@@ -12,6 +12,7 @@ import {
   type ProviderOperationTimeoutMs,
 } from "../media-understanding/shared.js";
 import type { GeneratedVideoAsset } from "../video-generation/types.js";
+import { canShareVideoUrl } from "./video-url.js";
 
 type GeneratedVideoResponseHandle = {
   response: Response;
@@ -22,16 +23,6 @@ type GeneratedVideoResponseFactory = (params: {
   deadline: ProviderOperationDeadline;
   timeoutMs: () => number;
 }) => Promise<GeneratedVideoResponseHandle>;
-
-function canShareVideoUrl(value: string): boolean {
-  const url = URL.parse(value);
-  if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
-    return false;
-  }
-  return !Array.from(url.searchParams.keys()).some((name) =>
-    /^(?:key|(?:x[-_](?:goog[-_])?)?api[-_]?key)$/iu.test(name),
-  );
-}
 
 export async function readGeneratedVideoAsset(
   response: Response,

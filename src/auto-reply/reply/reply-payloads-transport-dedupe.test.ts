@@ -155,9 +155,10 @@ it("suppresses the queued final only for the same physical conversation and thre
   expect(replies.map(({ text }) => text)).toEqual(["Different conversation", "Different thread"]);
 });
 
-it.each([false, true])(
-  "keeps metadata with the surviving staged attachment (distinct staged references=%s)",
-  async (distinctStaging) => {
+it.each(["shared staging", "distinct staging", "preceding send"] as const)(
+  "keeps metadata with the surviving staged attachment (%s)",
+  async (scenario) => {
+    const distinctStaging = scenario !== "shared staging";
     const first = "/workspace/exports/first.png";
     const second = "/workspace/exports/second.txt";
     const managed = (url: string) => url.replace("/workspace/", "/managed/");
@@ -191,10 +192,37 @@ it.each([false, true])(
       originatingTo: "room",
       originatingReplyToMode: "off",
       normalizePayload,
-      payloads: [{ mediaUrls: [first, second] }],
-      sentTargets: [{ tool: "message", provider: "test-flat", to: "room", mediaUrls: [first] }],
+      payloads: [
+        scenario === "preceding send"
+          ? setReplyPayloadMetadata(
+              { mediaUrls: [first, second], audioAsVoice: true },
+              {
+                toolVoiceMediaUrls: [first],
+                carriedMediaSends: [
+                  {
+                    sources: [first],
+                    messagingToolSentTargets: [
+                      {
+                        tool: "message",
+                        provider: "test-flat",
+                        to: "room",
+                        mediaUrls: [first, second],
+                      },
+                    ],
+                    messagingToolSentMediaUrls: [first, second],
+                  },
+                ],
+              },
+            )
+          : { mediaUrls: [first, second] },
+      ],
+      sentTargets:
+        scenario === "preceding send"
+          ? []
+          : [{ tool: "message", provider: "test-flat", to: "room", mediaUrls: [first] }],
     });
     expect(replies).toMatchObject([{ mediaUrls: [managed(second)] }]);
+    expect(replies[0]?.audioAsVoice).toBeUndefined();
     expect(replies[0]?.attachments).toEqual([{ name: "second.txt", mimeType: "text/plain" }]);
   },
 );

@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   AgentHarnessPreflightError,
@@ -8,6 +9,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { loadUserTurnTranscriptRecorderFactoryForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { patchSessionEntry, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import {
   claimCodexAppServerLiveThread,
@@ -15,18 +17,22 @@ import {
   hasCodexAppServerLiveThread,
   isCodexAppServerLiveThreadClaimed,
 } from "./client-runtime.js";
+import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
+import { startCodexModelListing } from "./models.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   assistantMessage,
+  bindProductionHarnessHostCapabilitiesForTest,
   createCodexRuntimePlanFixture,
   createParams,
   createTestParams,
   createStartedThreadHarness,
   runCodexAppServerAttempt,
+  setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
@@ -581,6 +587,21 @@ it.each([
   "approved",
   "resume-text-only",
   "resume-approved",
+  "read-approved",
+  "read-remote-workspace",
+  "read-native-approved",
+  "read-native-switched",
+  "read-catalog-other",
+  "read-catalog-approved",
+  "read-selected-other",
+  "read-owned-catalog-other",
+  "read-owned-catalog-approved",
+  "read-owned-selected-catalog-approved",
+  "read-owned-switched",
+  "read-owned-catalog-switched",
+  "read-frame-limit",
+  "read-switched",
+  "ultrafast-read",
   "resume-switched",
   "resume-different-user",
   "resume-catalog-text",
@@ -624,13 +645,16 @@ it.each([
     params.sandbox = createSandboxContext({});
   }
   const platform = scenario.startsWith("key-") || scenario.endsWith("owned-key");
+  const remoteRead = scenario === "read-remote-workspace";
+  const nativeLogin = scenario.startsWith("read-native-");
+  const localRead = scenario.startsWith("read-") || scenario === "ultrafast-read";
   const textOnly = scenario.endsWith("text-only");
   const api = platform ? "openai-responses" : "openai-chatgpt-responses";
   params.provider = "openai";
   params.model = { ...params.model, provider: params.provider, api };
   if (platform) {
     params.resolvedApiKey = "synthetic-platform-key";
-  } else {
+  } else if (!nativeLogin) {
     params.authProfileId = profileId;
     params.authProfileStore.profiles[profileId] = {
       type: "token",
@@ -645,7 +669,7 @@ it.each([
   params.runtimePlan.auth = {
     providerForAuth: params.provider,
     authProfileProviderForAuth: params.provider,
-    ...(!platform ? { forwardedAuthProfileId: profileId } : {}),
+    ...(!platform && !nativeLogin ? { forwardedAuthProfileId: profileId } : {}),
     modelRoute: {
       provider: params.provider,
       modelId: params.modelId,
@@ -660,7 +684,9 @@ it.each([
     params.fastMode = "ultrafast";
   }
   const catalog = scenario.startsWith("catalog-");
-  if (catalog) {
+  const ownedSwitch = scenario === "read-owned-selected-catalog-approved";
+  const selectedRead = scenario === "read-selected-other" || ownedSwitch;
+  if (catalog || selectedRead) {
     params.cyberAccessProgram = "daybreak_blue";
   }
   const resumeCatalog = scenario.startsWith("resume-catalog-");
@@ -690,11 +716,23 @@ it.each([
       model: resumeCatalog ? "previous-model" : native.model,
       modelProvider: native.modelProvider,
     });
-  } else if (!textOnly) {
+  } else if (!textOnly && !localRead) {
     params.hostCapabilities = {
       ...params.hostCapabilities,
       prepareInputAudio: async () => [{ mimeType: "audio/wav", data: "UklGRg==" }],
     };
+  }
+  const file = path.join(params.workspaceDir, "d’accord.wav");
+  const wav = Buffer.from(
+    "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+    "hex",
+  );
+  if (localRead) {
+    await fs.mkdir(params.workspaceDir, { recursive: true });
+    await fs.writeFile(file, wav);
+
+    setCodexTestModelSupportsTools(params, true);
+    await bindProductionHarnessHostCapabilitiesForTest(params, undefined, true);
   }
   let reads = 0;
   const harness = createStartedThreadHarness(
@@ -704,7 +742,8 @@ it.each([
       }
       if (
         (scenario === "notified-after-write" && method === "turn/start") ||
-        (scenario === "ultrafast-invalidated" && method === "thread/start")
+        ((scenario === "ultrafast-invalidated" || scenario === "read-owned-switched") &&
+          method === "thread/start")
       ) {
         await harness.notify({
           method: "account/updated",
@@ -714,7 +753,7 @@ it.each([
           return turnStartResult("turn-1");
         }
       }
-      if ((catalog || ultrafast || resumeCatalog) && method === "model/list") {
+      if ((catalog || selectedRead || ultrafast || resumeCatalog) && method === "model/list") {
         const row = (audio: boolean) => ({
           ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
           ...(ultrafast
@@ -726,7 +765,7 @@ it.each([
           data:
             scenario === "catalog-duplicate"
               ? [row(true), row(false)]
-              : [row(scenario.endsWith("-audio"))],
+              : [row(scenario.endsWith("-audio") || ownedSwitch)],
           nextCursor: null,
         };
       }
@@ -734,6 +773,12 @@ it.each([
         return undefined;
       }
       reads++;
+      if (scenario === "read-owned-catalog-switched") {
+        await harness.notify({
+          method: "account/updated",
+          params: { authMode: "chatgpt", planType: "plus" },
+        });
+      }
       if (
         scenario === "changed-again" ||
         (reads === 1 && (scenario === "late-login" || scenario === "changed-on-reread"))
@@ -760,7 +805,11 @@ it.each([
             : scenario.endsWith("different-user") || (scenario === "changed-on-reread" && reads > 1)
               ? "other-user"
               : "approved-user",
-        workspaceRouting: observed ? { chatgptAccountId: observed } : null,
+        workspaceRouting: observed
+          ? {
+              chatgptAccountId: selectedRead && reads === 1 ? "other" : observed,
+            }
+          : null,
       };
     },
     resume ? { persistedThreads: ["thread-1"] } : undefined,
@@ -804,12 +853,81 @@ it.each([
     };
   }
   const run = runCodexAppServerAttempt(params, {
-    pluginConfig: scenario.endsWith("owned-key")
-      ? {}
-      : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
+    pluginConfig: remoteRead
+      ? { appServer: { transport: "stdio", remoteWorkspaceRoot: "/remote-only" } }
+      : nativeLogin
+        ? { appServer: { homeScope: "user" } }
+        : scenario.endsWith("owned-key") || scenario.startsWith("read-owned-")
+          ? {}
+          : { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } },
   });
   await Promise.race([run.catch(() => undefined), harness.waitForMethod("turn/start")]);
   const turns = harness.requests.filter(({ method }) => method === "turn/start");
+  if (localRead) {
+    await run.waitForTurnAccepted();
+    if (ownedSwitch || scenario === "read-native-switched") {
+      await harness.notify({
+        method: "account/updated",
+        params: { authMode: "chatgpt", planType: "plus" },
+      });
+    }
+    if (scenario.includes("-catalog-")) {
+      rememberCodexAccessProgramCatalog(harness.client, {
+        ...startCodexModelListing(),
+        isCurrent: () => true,
+        account: JSON.stringify({
+          requiresOpenaiAuth: true,
+          account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+          userId: "approved-user",
+          workspaceRouting: {
+            chatgptAccountId: scenario.endsWith("-other") ? "other" : "approved",
+          },
+        }),
+        models: [{ ...createModelFixture(params.modelId), inputModalities: ["text"] }],
+      });
+    }
+    if (scenario === "read-frame-limit") {
+      Object.assign(harness.client, { maxFrameBytes: 175 });
+    }
+    const deliversAudio =
+      scenario === "read-native-approved" ||
+      scenario === "read-approved" ||
+      scenario.endsWith("-other");
+    const reply = await harness.handleServerRequest({
+      id: "read",
+      method: "item/tool/call",
+      params: createDynamicToolCall("read", {
+        path: remoteRead ? path.basename(file) : deliversAudio ? file.replace("’", "'") : file,
+      }),
+    });
+    if (scenario === "read-frame-limit") {
+      expect(Buffer.byteLength(JSON.stringify({ id: "read", result: reply }))).toBeLessThanOrEqual(
+        175,
+      );
+    }
+    expect(reply).toEqual({
+      success: !remoteRead,
+      contentItems: deliversAudio
+        ? [
+            { type: "inputText", text: expect.stringContaining("d’accord.wav") },
+            { type: "inputAudio", audioUrl: `data:audio/wav;base64,${wav.toString("base64")}` },
+          ]
+        : [
+            {
+              type: "inputText",
+              text: expect.stringContaining(
+                remoteRead
+                  ? "read"
+                  : scenario.endsWith("switched")
+                    ? "Check your Codex account"
+                    : scenario === "ultrafast-read" || scenario.endsWith("-catalog-approved")
+                      ? "Choose a model that accepts audio"
+                      : "Audio omitted",
+              ),
+            },
+          ],
+    });
+  }
   if (turns.length) {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
   }
@@ -843,6 +961,8 @@ it.each([
     expect(requestsFor(harness, "model/list")).toHaveLength(1);
     expect(turns).toHaveLength(0);
     await expect(run).rejects.toThrow("audio input");
+  } else if (localRead) {
+    await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
   } else if (textOnly) {
     await expect(run).resolves.toMatchObject({ terminal: { kind: "ok" } });
     expect(harness.requests.some(({ method }) => method === "account/read")).toBe(false);

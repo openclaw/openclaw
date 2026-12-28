@@ -7,6 +7,7 @@ import { agentRouteFromPath, isRouteId, pathForRoute } from "../app-route-paths.
 import { createControlUiE2eArtifactDir } from "./control-ui-e2e-artifacts.ts";
 import { readControlUiE2eBrowserState } from "./control-ui-e2e-browser-state.ts";
 import { captureControlUiE2eRendererStall } from "./control-ui-e2e-renderer-stall.ts";
+import { ControlUiWebSocketFrames } from "./control-ui-websocket-frames.ts";
 
 const CONTROL_UI_E2E_DIAGNOSTIC_RING_LIMIT = 200;
 const controlUiE2ePageDiagnostics = new WeakMap<Page, ControlUiE2eDiagnosticEvent[]>();
@@ -179,9 +180,11 @@ export function installControlUiRpcDiagnostics(page: Page): void {
     }
   };
   page.on("websocket", (socket) => {
+    const observedFrames = new ControlUiWebSocketFrames();
     const pending = new Map<string, string>();
     socket.on("framesent", ({ payload }) => {
       try {
+        observedFrames.sent(payload);
         const frame = asOptionalRecord(JSON.parse(String(payload)));
         if (
           frame?.type === "req" &&
@@ -213,7 +216,11 @@ export function installControlUiRpcDiagnostics(page: Page): void {
     });
     socket.on("framereceived", ({ payload }) => {
       try {
-        const frame = asOptionalRecord(JSON.parse(String(payload)));
+        const observed = observedFrames.received(payload);
+        if (!observed?.complete) {
+          return;
+        }
+        const frame = asOptionalRecord(JSON.parse(observed.text));
         const id = frame?.type === "res" && typeof frame.id === "string" ? frame.id : undefined;
         const method = id ? pending.get(id) : undefined;
         if (method && id) {
@@ -222,7 +229,10 @@ export function installControlUiRpcDiagnostics(page: Page): void {
         }
       } catch {}
     });
-    socket.on("close", () => pending.clear());
+    socket.on("close", () => {
+      observedFrames.dispose();
+      pending.clear();
+    });
   });
 }
 

@@ -51,6 +51,7 @@ export async function requestChatSend(
   params: {
     message: string;
     detachedCommand?: true;
+    resentOnReconnect?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -204,7 +205,11 @@ export async function requestChatSend(
         timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
         ...(onSent ? { onSent } : {}),
-        ...(params.detachedCommand ? { detachedCommand: true } : {}),
+        ...(params.detachedCommand
+          ? { detachedCommand: true }
+          : params.resentOnReconnect
+            ? { resentOnReconnect: true }
+            : {}),
         retainSentResultOnAbort: true,
       },
     );

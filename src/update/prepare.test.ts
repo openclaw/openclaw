@@ -8,6 +8,7 @@ import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import * as terminal from "../cli/terminal-interactivity.js";
+import * as serviceAccount from "../cli/update-cli/update-command-admit-service-account.js";
 import * as prompts from "../commands/configure.shared.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
@@ -64,7 +65,7 @@ import {
   useIsolatedGitPath,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
-import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
+import { readTrial, readUpdateLock, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as targets from "./target.js";
 import { resolveTarget } from "./target.js";
 
@@ -542,6 +543,7 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
       surfaces: [],
     });
     const interrupt = new AbortController();
+    const restoredUnder: (string | undefined)[] = [];
     const publish = vi.spyOn(fs, "rename");
     try {
       openOpenClawStateDatabase({ env: process.env });
@@ -554,7 +556,11 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
         node,
         signal: interrupt.signal,
         onProgress: (record) => record.phase === "validating" && interrupt.abort(),
+        restoreChannel: async () => {
+          restoredUnder.push((await readUpdateLock())?.runId);
+        },
       });
+      expect(restoredUnder).toEqual([run.runId]);
       expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
       expect(await getUpdateRunAsync(run.runId)).toMatchObject({
         status: "failed",
@@ -1292,16 +1298,23 @@ describe("package release conversion", () => {
     },
   );
 
-  it.each([false, true])(
-    "refuses an unwritable global package before preparing or forwarding it (Windows=%s)",
-    async (windows) => {
+  it.each([
+    [false, "openclaw@2026.11.21"],
+    [true, "openclaw@2026.11.21"],
+    [false, "/builds/openclaw-2026.11.21.tgz"],
+  ])(
+    "refuses an unwritable global package before preparing or forwarding it (Windows=%s, %s)",
+    async (windows, spec) => {
+      const advice = vi
+        .spyOn(serviceAccount, "unwritablePackageAdvice")
+        .mockResolvedValue("Working update.");
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningRoot = path.join(root, "global-package");
       await fs.mkdir(runningRoot);
       vi.spyOn(targets, "resolveTarget").mockResolvedValue({
         kind: "package",
         version: "2026.11.21",
-        spec: "openclaw@2026.11.21",
+        spec,
       });
       const access = vi.mocked(fs.access).getMockImplementation()!;
       vi.mocked(fs.access).mockImplementation(async (file, mode) => {
@@ -1328,10 +1341,9 @@ describe("package release conversion", () => {
         ).toMatchObject({
           status: "failed",
           reason: "package-not-writable",
-          message: windows
-            ? `The global package at ${runningRoot} is not writable. Run the update as the user that owns it.`
-            : `The global package at ${runningRoot} is not writable. Run the update as the user that owns it, or, if OpenClaw runs as a system service, run: sudo openclaw update`,
+          message: `The global package at ${runningRoot} is not writable. Working update.`,
         });
+        expect(advice).toHaveBeenCalledWith(expect.anything(), runningRoot, spec, undefined);
         expect(await fs.readdir(runningRoot)).toEqual([]);
         expect(await readTrial()).toBeNull();
       } finally {
@@ -1548,6 +1560,8 @@ if (process.argv[2] !== 'install') {
           trigger: "cli",
           before: { version: runningVersion },
         });
+        const admissions: { current: boolean; built: boolean }[] = [];
+        const restoreChannel = vi.fn(async () => {});
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
@@ -1555,10 +1569,16 @@ if (process.argv[2] !== 'install') {
           channel: "stable",
           requestedChannel: gitChannel,
           restart,
+          admitTarget: async (current) => {
+            const steps = (await getUpdateRunAsync(run.runId))?.steps ?? [];
+            admissions.push({ current, built: steps.some(({ step }) => step === "prepare:pack") });
+          },
+          restoreChannel,
           node: runner,
           ...(adopt ? { tag: `file:${frontend}` } : {}),
         });
         const preparedRun = await getUpdateRunAsync(run.runId);
+        expect(restoreChannel).toHaveBeenCalledTimes(outcome.status === "failed" ? 1 : 0);
         for (const name of ["pack", "install"]) {
           expect(preparedRun?.steps.find(({ step }) => step === `prepare:${name}`)).toMatchObject({
             status: "completed",
@@ -1595,6 +1615,7 @@ if (process.argv[2] !== 'install') {
           return;
         }
         if (build === "installed" && !gitChannel) {
+          expect(admissions).toEqual([{ current: true, built: true }]);
           expect(outcome).toMatchObject({ status: "current", version: "2026.11.21" });
           expect(await getUpdateRunAsync(run.runId)).toMatchObject({
             status: "skipped",
@@ -1609,6 +1630,8 @@ if (process.argv[2] !== 'install') {
           return;
         }
         expect(outcome).toMatchObject({ status: "pending" });
+        const sameVersion = !gitChannel && runningVersion === "2026.11.21";
+        expect(admissions[0]).toEqual({ current: false, built: sameVersion });
         expect(preparedRun?.steps).toContainEqual(
           expect.objectContaining({ step: "candidate-release-check", status: "completed" }),
         );

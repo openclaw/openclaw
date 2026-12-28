@@ -94,6 +94,8 @@ enum ChatContentBlockMetrics {
     }
     #endif
 
+    static let edgeShade: CGFloat = 14
+
     static func hiddenEdges(
         contentOffset: CGFloat,
         containerWidth: CGFloat,
@@ -116,6 +118,7 @@ extension View {
 
 @MainActor
 struct ChatContentBlockScroller<Content: View>: View {
+    var shadesEdges = false
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -123,11 +126,13 @@ struct ChatContentBlockScroller<Content: View>: View {
             self.content
                 .padding(.horizontal, ChatContentBlockMetrics.inset)
         }
-        .modifier(ChatHorizontalOverflowFade())
+        .modifier(ChatHorizontalOverflowFade(shadesEdges: self.shadesEdges))
     }
 }
 
 struct ChatHorizontalOverflowFade: ViewModifier {
+    var shadesEdges = false
+    @Environment(\.colorScheme) private var colorScheme
     @State private var fadesLeading = false
     @State private var fadesTrailing = false
 
@@ -152,6 +157,25 @@ struct ChatHorizontalOverflowFade: ViewModifier {
                         .frame(width: self.fadesTrailing ? ChatContentBlockMetrics.fade : 0)
                 }
             }
+            .overlay {
+                if self.shadesEdges {
+                    HStack(spacing: 0) {
+                        self.shade(from: .leading, to: .trailing).opacity(self.fadesLeading ? 1 : 0)
+                        Spacer(minLength: 0)
+                        self.shade(from: .trailing, to: .leading).opacity(self.fadesTrailing ? 1 : 0)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+    }
+
+    private func shade(from edge: UnitPoint, to center: UnitPoint) -> some View {
+        LinearGradient(
+            colors: [.black.opacity(self.colorScheme == .dark ? 0.4 : 0.08), .clear],
+            startPoint: edge,
+            endPoint: center)
+            .frame(width: ChatContentBlockMetrics.edgeShade)
     }
 }
 
