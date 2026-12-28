@@ -625,6 +625,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         ),
         ...(warmSummary ? { warm: warmSummary } : {}),
         cold: bound(cold),
+        retryProviderErrors: this.settingsManager.getProviderRetrySettings().maxRetries !== 0,
         signal: options.signal,
         recordUsage: (usage) =>
           billed.push({ usage, provider: model.provider, model: model.id, timestamp: Date.now() }),

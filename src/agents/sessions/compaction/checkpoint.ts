@@ -136,6 +136,7 @@ export type CheckpointReply = Pick<
 > & {
   api?: AssistantMessage["api"];
   requestKey?: string;
+  refitAfterOverflow?: boolean;
   usage?: UsageLike;
   historyDropped?: boolean;
 };
@@ -864,6 +865,7 @@ export function createColdCheckpointRequest(params: {
       onProgress,
     );
     params.onResponse?.(response);
+    let refitAfterOverflow = false;
     if (
       response.stopReason === "error" &&
       !isProviderRefusalAssistantError(response) &&
@@ -872,6 +874,7 @@ export function createColdCheckpointRequest(params: {
         isContextOverflowErrorFromTables(response.errorMessage) ||
         matchesContextOverflowMessage(response.errorMessage ?? "", "request-body-too-large"))
     ) {
+      refitAfterOverflow = Boolean(useLarger);
       largerReply = undefined;
       if (extractObservedOverflowTokenCount(response.errorMessage) === undefined) {
         const sentHistory = messages.reduce(
@@ -880,12 +883,14 @@ export function createColdCheckpointRequest(params: {
         );
         retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
         refusedReasoning = sentReasoning;
+        refitAfterOverflow = true;
       }
     }
     const reply = dropped ? { ...response, historyDropped: true } : response;
+    const result = refitAfterOverflow ? { ...reply, refitAfterOverflow } : reply;
     return requestKey && response.stopReason === "error" && response.api === requestApi
-      ? { ...reply, requestKey }
-      : reply;
+      ? { ...result, requestKey }
+      : result;
   };
 }
 
@@ -975,6 +980,7 @@ export async function runCheckpointCompaction(params: {
   additionalInstructions?: string;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
+  retryProviderErrors?: boolean;
   signal: AbortSignal;
   recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
@@ -1071,12 +1077,17 @@ export async function runCheckpointCompaction(params: {
         ["cold", params.cold],
         ["second cold", params.cold],
       ] as const);
+  let canRetryCold = params.retryProviderErrors !== false;
   for (const [variant, summarize] of attempts) {
+    if (variant === "second cold" && requestFailures.length > 0 && !canRetryCold) {
+      break;
+    }
     if (!summarize) {
       continue;
     }
     const request: CheckpointRequest = async (...args) => {
       const reply = await summarize(...args);
+      canRetryCold ||= reply.refitAfterOverflow === true;
       const { usage } = reply;
       if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
         params.recordUsage?.(usage);

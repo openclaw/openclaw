@@ -374,12 +374,28 @@ describe("AgentSession small-context compaction", () => {
   );
 
   it.each([
-    ["Your input exceeds the context window of this model.", true],
-    ["INVALID_ARGUMENT: input exceeds the maximum number of tokens", true],
-    ["Temporary provider failure", false],
-    ["429: too many tokens per minute", false],
-    ["Rate limit exceeded: too many tokens per minute", false],
-  ] as const)("retries a cold checkpoint after %s", async (errorMessage, overflow) => {
+    { errorMessage: "Your input exceeds the context window of this model.", overflow: true },
+    {
+      errorMessage: "INVALID_ARGUMENT: input exceeds the maximum number of tokens",
+      overflow: true,
+    },
+    { errorMessage: "Temporary provider failure" },
+    { errorMessage: "429: too many tokens per minute" },
+    { errorMessage: "Rate limit exceeded: too many tokens per minute" },
+    { errorMessage: "429 Too Many Requests; Retry-After: 120 seconds", maxRetries: 0 },
+    { errorMessage: "503 Service unavailable", maxRetries: 0 },
+    { errorMessage: "Model response headers timed out after 100ms", maxRetries: 0 },
+    { errorMessage: "429: too many tokens per minute", maxRetries: 0 },
+    { errorMessage: "Temporary provider failure", maxRetries: 0 },
+    { errorMessage: "503 Service unavailable", maxRetries: 0, rewrite: true },
+    { errorMessage: "500 context length exceeded", overflow: true, maxRetries: 0 },
+    {
+      errorMessage: "Your input exceeds the context window of this model.",
+      overflow: true,
+      maxRetries: 0,
+    },
+  ])("cold #$# after $errorMessage", async (row) => {
+    const { errorMessage, overflow = false, maxRetries, rewrite = false } = row;
     const model = { ...testModel, contextWindow: 64_000, maxTokens: 1_024 };
     const sessionManager = SessionManager.inMemory();
     for (let turn = 0; turn < 12; turn += 1) {
@@ -390,9 +406,11 @@ describe("AgentSession small-context compaction", () => {
     }
     const latest = "Keep the latest request.";
     await sessionManager.appendMessageAsync(makeUserMessage(latest, 13));
+    const settingsManager = smallSettings();
+    settingsManager.applyOverrides({ retry: { provider: { maxRetries } } });
     const { session } = await createTestSession({
       model,
-      settingsManager: smallSettings(),
+      settingsManager,
       sessionManager,
     });
     const requests: string[] = [];
@@ -400,7 +418,13 @@ describe("AgentSession small-context compaction", () => {
       (activeModel: Model, context: { messages: unknown[] }) => {
         const payload = JSON.stringify(context.messages.slice(0, -1));
         requests.push(payload);
-        if (requests.length === 1 || (overflow && payload.length >= requests[0]!.length)) {
+        if (rewrite && requests.length === 1) {
+          return createAssistantResultStream(createAssistant(activeModel, "Missing headings"));
+        }
+        if (
+          requests.length === (rewrite ? 2 : 1) ||
+          (overflow && payload.length >= requests[0]!.length)
+        ) {
           return createAssistantResultStream({
             ...createAssistant(activeModel, [], "error"),
             errorMessage,
@@ -410,6 +434,12 @@ describe("AgentSession small-context compaction", () => {
       },
     );
 
+    if (maxRetries === 0 && !overflow) {
+      await expect(session.compact()).rejects.toThrow(errorMessage);
+      expect(requests).toHaveLength(rewrite ? 2 : 1);
+      expect(sessionManager.getBranch().some((entry) => entry.type === "compaction")).toBe(false);
+      return;
+    }
     await session.compact();
 
     expect(requests).toHaveLength(2);
