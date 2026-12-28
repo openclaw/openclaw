@@ -28,10 +28,10 @@ openclaw plugins search "notion"
 ## Installs and updates
 
 For requested updates, preserve settings and get approval for new capabilities.
-Update tracked skills with `openclaw skills update <skill-ref>`. Preview plugin
-updates with `openclaw plugins update <id> --dry-run`. If an update is available,
-have the operator stop the Gateway, rerun without `--dry-run`, then restart it.
-If the preview skips the source, check how that package supports updates.
+Update [tracked skills](#manage-installed-skills) in their original scope.
+Preview plugin updates with `openclaw plugins update <id> --dry-run`. If an
+update is available, have the operator stop the Gateway, rerun without
+`--dry-run`, then restart it. For skipped sources, check the package's updater.
 
 For reinstalls, specific releases, external install-only references, and shared
 skill installs, use the [exact handoff](#exact-handoff). For other installs,
@@ -146,14 +146,15 @@ for review and give the user the [Template review and Add instructions](https://
 
 ## Manage installed skills
 
+Use `--agent` with the target agent's ID for workspace updates. For shared
+skills, use `--global` instead for both verification and updates.
+
 ```bash
 openclaw skills list
 openclaw skills check
-openclaw skills update my-skill
-openclaw skills update --all
+openclaw skills update @owner/my-skill --agent research
+openclaw skills update --all --agent research
 ```
-
-For skills shared by all local agents, use `--global` with `verify` and `update`.
 
 ## Remove an installed skill
 
