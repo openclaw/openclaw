@@ -70,9 +70,14 @@ export function defineRetiredPluginStateMigration(params: {
       return { changes: [], warnings: await warnings(input) };
     },
     async assertSupportedState(input, candidates) {
-      const found = await warnings(input, candidates);
-      if (found.length) {
-        throw new Error(found.join("\n"));
+      const sources = await inspect(input, candidates);
+      if (sources.length) {
+        const recovery =
+          params.recoveryInstructions ?? "Run openclaw doctor --fix there, then update again.";
+        throw new Error(
+          `${params.label}: these files are from before July 2026 and are no longer used: ${sources.join(", ")}. Nothing was changed. Move them to another folder, then try again. ` +
+            `To import them instead, install OpenClaw ${params.intermediateVersion} first, but only if this install has never run a newer version. ${recovery}`,
+        );
       }
     },
   };

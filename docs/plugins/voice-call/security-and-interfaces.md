@@ -84,11 +84,10 @@ Custom `--file` inputs for `latency` and `tail` must be regular files (symlinks
 to regular files are supported). FIFOs and other nonregular inputs are rejected
 without waiting for a writer.
 
-Voice Call JSONL logs are retired pre-July state. Upgrade through OpenClaw
-2026.9.7 and run `openclaw doctor --fix` to import them into SQLite before
-updating. That release preserves call data, event ordering, and the original
-log as `calls.jsonl.migrated`. Current Doctor preserves any remaining source
-and reports the intermediate upgrade; runtime reads only the current SQLite format.
+OpenClaw no longer uses Voice Call JSONL logs from before July 2026, and `openclaw update`
+stops while `calls.jsonl` is in the Voice Call store. If you don't need the old log, move it to another
+folder, then update again. To import it, leave it in place, upgrade to OpenClaw 2026.9.7 first, and run
+`openclaw doctor --fix` there. Only do this if the install has never run a newer version.
 
 Calls retain the agent selected when they were created. Changing the configured
 agent affects new calls. Older active records without an explicit `agentId` are
