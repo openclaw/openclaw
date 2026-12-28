@@ -357,7 +357,7 @@ wss.on("connection", (ws) => {
       method: req.method,
       sessionKey: params.sessionKey,
       id: params.id,
-      includeDerivedTitles: params.includeDerivedTitles,
+      ifRowsRevision: params.ifRowsRevision,
     });
     console.log(JSON.stringify(requests.at(-1)));
     const reply = (payload) =>

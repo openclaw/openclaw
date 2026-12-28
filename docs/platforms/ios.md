@@ -131,6 +131,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
+- **Session links**: type `#` and part of a title, then tap a session to insert its [link](/web/control-ui/chat#session-links-in-messages).
 - **Side Chat**: in a saved conversation on a supported Gateway, tap **… → Side Chat** to ask a separate question with the agent's current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after a compaction or reset, usually only kept and later messages. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand or down to return. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: unsent messages, new chats included, wait above the composer (hold to **Delete**). On reconnect, up to 50 per Gateway send in order. They expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
 - **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.

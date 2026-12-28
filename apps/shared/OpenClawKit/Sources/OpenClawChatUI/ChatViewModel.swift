@@ -56,6 +56,7 @@ public final class OpenClawChatViewModel {
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var openNewChat: (@MainActor () -> Void)?
+    public var sessionTitle: (OpenClawChatSessionEntry) -> String = { ChatSessionSidebarModel.displayName(for: $0) }
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?

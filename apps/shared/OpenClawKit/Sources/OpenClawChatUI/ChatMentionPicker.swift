@@ -39,26 +39,24 @@ struct ChatMentionPick: Equatable, Sendable {
     }
 }
 
-/// Someone the Gateway lets you mention in this chat (`users.mentionable`).
+/// Someone the Gateway lets you mention in this chat (`users.mentionable`), or a session to link.
 public struct OpenClawChatMentionCandidate: Identifiable, Equatable, Sendable, Decodable {
     public let profileId: String
     public let displayName: String
+    var sessionKey: String?
     public var id: String {
-        self.profileId
+        self.sessionKey ?? self.profileId
     }
 }
 
-/// The "@" list above the composer: typing "@" and a name at the end of the message lists the people
-/// you can mention; picking one inserts their name. Names only: nothing about access shows here.
+/// The list above the composer: "@" and a name at the end of the message lists the people you can
+/// mention, "#" and a title the sessions you can link. Picking one inserts the name or the link.
+/// Names only: nothing about access shows here.
 extension OpenClawChatViewModel {
     /// The "@query" being typed at the end of the composer, if any.
     var composerMentionQuery: String? {
         guard self.gatewayHasMultiplePeople, let at = self.input.lastIndex(of: "@") else { return nil }
-        if let last = self.composerMentionPicks.last,
-           at.utf16Offset(in: self.input) < last.start + last.token.utf16.count
-        {
-            return nil
-        }
+        guard !self.isPickedMention(at: at) else { return nil }
         if at > self.input.startIndex {
             let before = self.input[self.input.index(before: at)]
             guard before.isWhitespace else { return nil }
@@ -70,9 +68,62 @@ extension OpenClawChatViewModel {
         return String(query)
     }
 
-    /// Reads who matches the query; the latest query wins.
+    private func isPickedMention(at index: String.Index) -> Bool {
+        guard let last = self.composerMentionPicks.last else { return false }
+        return index.utf16Offset(in: self.input) < last.start + last.token.utf16.count
+    }
+
+    var composerSessionQuery: String? {
+        guard self.composerMentionQuery == nil, let hash = self.input.lastIndex(of: "#"),
+              !self.isPickedMention(at: hash), self.input[..<hash].last?.isWhitespace != false else { return nil }
+        let query = String(self.input[self.input.index(after: hash)...])
+        guard query.count <= 64, !query.contains(where: \.isNewline),
+              !query.contains(/^\s|^\d+(?![\p{L}\p{N}_\-])|[.,;:!?)}](?:\s|$)/) else { return nil }
+        return query
+    }
+
+    func sessionCandidates(
+        in rows: [OpenClawChatSessionEntry],
+        matching query: String) -> [OpenClawChatMentionCandidate]
+    {
+        let title = query.trimmingCharacters(in: .whitespaces)
+        func isExact(_ candidate: OpenClawChatMentionCandidate) -> Bool {
+            candidate.displayName.localizedCaseInsensitiveCompare(title) == .orderedSame
+        }
+        var seen = Set<String>()
+        let candidates = rows.filter {
+            seen.insert($0.key).inserted && OpenClawChatSessionLink.key($0.key) != nil &&
+                !self.matchesCurrentSessionKey(incoming: $0.key, agentId: $0.agentId, current: self.sessionKey) &&
+                !ChatSessionSidebarModel.isHiddenInternalSession($0.key) &&
+                !ChatSessionSidebarModel.isSidebarRun($0.key) &&
+                (!title.isEmpty || !OpenClawChatSessionListVisibility.isAutomationSession($0))
+        }.sorted {
+            (ChatSessionSidebarModel.activityTimestamp(for: $0) ?? 0) >
+                (ChatSessionSidebarModel.activityTimestamp(for: $1) ?? 0)
+        }.map {
+            OpenClawChatMentionCandidate(profileId: "", displayName: self.sessionTitle($0), sessionKey: $0.key)
+        }.filter { title.isEmpty || $0.displayName.localizedCaseInsensitiveContains(title) }
+        return candidates.filter(isExact) + candidates.filter { !isExact($0) }
+    }
+
+    /// Reads the people or sessions that match the query; the latest query wins.
     func loadMentionCandidates() {
         let presence = self.sessionPresence
+        #if os(iOS)
+        if let query = self.composerSessionQuery {
+            presence.mentionTask?.cancel()
+            presence.mentionCandidates = self.sessionCandidates(in: self.sessions, matching: query)
+            presence.mentionTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, let self else { return }
+                let found = await self.fetchSessionList(search: query, archived: false)
+                guard !Task.isCancelled else { return }
+                self.sessionPresence.mentionCandidates = self.sessionCandidates(
+                    in: found + self.sessions, matching: query)
+            }
+            return
+        }
+        #endif
         guard let query = self.composerMentionQuery else {
             presence.mentionTask?.cancel()
             if !presence.mentionCandidates.isEmpty { presence.mentionCandidates = [] }
@@ -97,8 +148,17 @@ extension OpenClawChatViewModel {
 
     /// Replaces the "@query" with "@Name " and remembers who was picked.
     public func pickMention(_ candidate: OpenClawChatMentionCandidate) {
-        guard let query = self.composerMentionQuery else { return }
+        guard let query = candidate.sessionKey == nil ? self.composerMentionQuery : self.composerSessionQuery
+        else { return }
         let prefix = String(self.input.dropLast(query.count + 1))
+        if let key = candidate.sessionKey {
+            let picks = self.composerMentionPicks
+            self.input = prefix + OpenClawChatSessionLink.markdown(
+                title: candidate.displayName, key: key, basePath: self.sourceLinkContext?.basePath ?? "") + " "
+            self.sessionPresence.mentionPicks = picks
+            self.sessionPresence.mentionCandidates = []
+            return
+        }
         let pick = ChatMentionPick(
             profileID: candidate.profileId,
             name: candidate.displayName,
@@ -115,12 +175,12 @@ extension OpenClawChatViewModel {
 }
 
 #if os(iOS)
-/// The list of people to mention, above the composer.
+/// The list of people to mention or sessions to link, above the composer.
 struct ChatMentionPickerList: View {
     let viewModel: OpenClawChatViewModel
     /// How far down the screen the card ends, from the top of the screen.
     @State private var spaceAbove: CGFloat = .infinity
-    /// Edges with more people past them; only those fade.
+    /// Edges with more rows past them; only those fade.
     @State private var hiddenEdges: Edge.Set = []
     /// The height of every row together; rows grow with the text size.
     @State private var contentHeight: CGFloat?
@@ -139,12 +199,17 @@ struct ChatMentionPickerList: View {
     }
 
     var body: some View {
-        let query = self.viewModel.composerMentionQuery
+        let person = self.viewModel.composerMentionQuery
+        let query = person ?? self.viewModel.composerSessionQuery
         // The query can become valid without a keystroke, once the chat knows several people are here.
         // An empty list draws nothing, so the load hangs off a view that is always there.
         ZStack {
-            Color.clear.frame(height: 0).task(id: query) { self.viewModel.loadMentionCandidates() }
-            self.list(query == nil ? [] : self.viewModel.sessionPresence.mentionCandidates)
+            Color.clear.frame(height: 0).task(id: query.map { [person == nil ? "#" : "@", $0] }) {
+                self.viewModel.loadMentionCandidates()
+            }
+            self.list(query == nil ? [] : self.viewModel.sessionPresence.mentionCandidates.filter {
+                ($0.sessionKey == nil) == (person != nil)
+            })
         }
     }
 
@@ -174,7 +239,7 @@ struct ChatMentionPickerList: View {
                     self.spaceAbove = $0
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(Text("People to mention"))
+                .accessibilityLabel(shown[0].sessionKey == nil ? Text("People to mention") : Text("Sessions to link"))
                 .accessibilityIdentifier("chat-mention-picker")
         }
     }
@@ -194,10 +259,16 @@ struct ChatMentionPickerList: View {
             ForEach(candidates) { candidate in
                 Button { self.viewModel.pickMention(candidate) } label: {
                     HStack(spacing: 10) {
-                        OpenClawChatPersonInitials(
-                            name: ChatHumanMentions.avatarName(candidate.displayName, profileID: candidate.profileId),
-                            hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
-                            size: 28)
+                        if candidate.sessionKey != nil {
+                            Image(systemName: "number").foregroundStyle(.secondary)
+                        } else {
+                            OpenClawChatPersonInitials(
+                                name: ChatHumanMentions.avatarName(
+                                    candidate.displayName,
+                                    profileID: candidate.profileId),
+                                hue: OpenClawChatParticipantColors.hue(for: candidate.profileId),
+                                size: 28)
+                        }
                         Text(verbatim: candidate.displayName).lineLimit(1)
                         Spacer(minLength: 0)
                     }
@@ -207,7 +278,7 @@ struct ChatMentionPickerList: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("chat-mention-\(candidate.profileId)")
+                .accessibilityIdentifier("chat-mention-\(candidate.id)")
             }
         }
         .padding(.vertical, Self.verticalPadding)

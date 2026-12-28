@@ -59,6 +59,17 @@ public struct OpenClawChatSessionLink: Hashable, Sendable {
         return Self(destination: destination, agentID: agent, reference: .slug(key: key, slug: slug))
     }
 
+    static func markdown(title: String, key: String, basePath: String) -> String {
+        let label = title.replacing(/[\r\n]+/, with: " ")
+            .replacing(/[!-\/:-@\[-`{-~]/) { "\\\($0.output)" }
+            .replacing("\\[", with: "&#91;").replacing("\\(", with: "&#40;")
+        let allowed = CharacterSet(
+            charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:-._*")
+        let session = key.addingPercentEncoding(withAllowedCharacters: allowed) ?? key
+        let mount = basePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "[\(label)](\(mount.isEmpty ? "" : "/\(mount)")/chat?session=\(session))"
+    }
+
     static func key(_ raw: String) -> Self? {
         let parts = raw.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
         guard parts.count == 3, parts[0].lowercased() == "agent", !parts[1].isEmpty, !parts[2].isEmpty,

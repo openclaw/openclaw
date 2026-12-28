@@ -156,7 +156,7 @@ final class SidebarAttentionUITests: XCTestCase {
 
     private func sidebarRosterRequests(_ fixture: URL) async throws -> Int {
         let state = try await self.fixtureState(fixture)
-        return state.requests.filter { $0.method == "sessions.list" && $0.includeDerivedTitles == true }.count
+        return state.requests.filter { $0.method == "sessions.list" && $0.ifRowsRevision != nil }.count
     }
 
     private func launchConnectedChat() async throws -> (XCUIApplication, URL) {
@@ -248,7 +248,7 @@ final class SidebarAttentionUITests: XCTestCase {
     private struct FixtureState: Decodable {
         struct Request: Decodable {
             let method: String
-            let includeDerivedTitles: Bool?
+            let ifRowsRevision: String?
             let sessionKey: String?
             let id: String?
         }

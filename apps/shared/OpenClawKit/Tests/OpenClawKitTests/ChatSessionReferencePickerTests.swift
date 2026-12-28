@@ -1,0 +1,87 @@
+import Foundation
+import Testing
+@testable import OpenClawChatUI
+
+@MainActor
+struct ChatSessionReferencePickerTests {
+    @Test(arguments: [
+        ("#", ""),
+        ("see #release check", "release check"),
+        ("see #release ", "release "),
+        ("#12-hour clock", "12-hour clock"),
+        ("#v2.1 notes", "v2.1 notes"),
+    ])
+    func `a hash at the end starts a session search`(input: String, query: String) {
+        #expect(self.query(in: input) == query)
+    }
+
+    @Test(arguments: [
+        "#123",
+        "#12 foo",
+        "is it #123?",
+        "(see #release)",
+        "see #release. Then",
+        "# Heading",
+        "C#",
+        "https://a.b/#x",
+        "[Fix \\#a](/chat) ",
+    ])
+    func `other hashes stay text`(input: String) {
+        #expect(self.query(in: input) == nil)
+    }
+
+    @Test func `lists recent sessions and puts an exact title first`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: TestChatTransport(historyResponses: []))
+        let rows = [
+            OpenClawChatSessionEntry(key: "agent:main:pinned", displayName: "Release plan", updatedAt: 1, pinned: true),
+            OpenClawChatSessionEntry(key: "agent:main:main", displayName: "Release now", updatedAt: 9),
+            OpenClawChatSessionEntry(key: "global", displayName: "Release everywhere", updatedAt: 8),
+            OpenClawChatSessionEntry(key: "agent:main:subagent:a", displayName: "Release run", updatedAt: 7),
+            OpenClawChatSessionEntry(key: "agent:main:cron:daily", displayName: "Release report", updatedAt: 6),
+            OpenClawChatSessionEntry(key: "agent:main:notes", displayName: "Release notes", updatedAt: 5),
+            OpenClawChatSessionEntry(key: "agent:main:notes", displayName: "Old release name", updatedAt: 5),
+            OpenClawChatSessionEntry(key: "agent:main:release", displayName: "Groceries", updatedAt: 4),
+            OpenClawChatSessionEntry(key: "agent:main:exact", displayName: "Release", updatedAt: 0),
+        ]
+        let recent = model.sessionCandidates(in: rows, matching: "")
+        #expect(recent.map(\.displayName) == ["Release notes", "Groceries", "Release plan", "Release"])
+        let found = model.sessionCandidates(in: rows, matching: "release ")
+        #expect(found.map(\.displayName) == ["Release", "Release report", "Release notes", "Release plan"])
+    }
+
+    @Test func `finds a session by the title the app shows for it`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:current", transport: TestChatTransport(historyResponses: []))
+        model.sessionTitle = { $0.derivedTitle ?? "Main chat" }
+        var derived = OpenClawChatSessionEntry(key: "agent:main:dashboard:a")
+        derived.derivedTitle = "Plan a weekend in Porto"
+        let rows = [derived, OpenClawChatSessionEntry(key: "agent:main:main")]
+        #expect(model.sessionCandidates(in: rows, matching: "porto").map(\.id) == [derived.key])
+        #expect(model.sessionCandidates(in: rows, matching: "main chat").map(\.id) == ["agent:main:main"])
+    }
+
+    @Test func `picking a session inserts its link and keeps the people already picked`() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:current", transport: TestChatTransport(historyResponses: []))
+        let sam = ChatMentionPick(profileID: "sam", name: "Sam", start: 0)
+        model.input = "@Sam see #release [v2"
+        model.sessionPresence.mentionPicks = [sam]
+        model.pickMention(.init(
+            profileId: "", displayName: "Release [v2]", sessionKey: "agent:main:discord:a/b"))
+        #expect(model.input == #"@Sam see [Release &#91;v2\]](/chat?session=agent:main:discord:a%2Fb) "#)
+        #expect(model.composerMentionPicks == [sam])
+        model.input = "@Sam #Ops "
+        model.sessionPresence.mentionPicks = [.init(profileID: "sam", name: "Sam #Ops", start: 0)]
+        #expect(model.composerSessionQuery == nil)
+        #expect(OpenClawChatSessionLink.markdown(title: "A\nB", key: "main", basePath: "/openclaw/") ==
+            "[A B](/openclaw/chat?session=main)")
+    }
+
+    private func query(in input: String) -> String? {
+        let model = OpenClawChatViewModel(
+            sessionKey: "agent:main:current", transport: TestChatTransport(historyResponses: []))
+        model.input = input
+        return model.composerSessionQuery
+    }
+}

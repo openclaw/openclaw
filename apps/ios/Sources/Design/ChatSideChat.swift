@@ -74,6 +74,7 @@ struct ChatSideChatVisit: Identifiable {
             transcriptCache: store,
             outbox: store)
         self.model.statusStrip.toasts = appModel.toasts
+        self.model.sessionTitle = { SessionPresentation.title($0) }
     }
 }
 

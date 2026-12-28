@@ -445,7 +445,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
             limit: limit,
             search: search,
             archived: archived,
-            agentID: agentID)
+            agentID: agentID,
+            includeDerivedTitles: true)
         let res = try await gateway.request(request)
         return try OpenClawChatGatewayPayloadCodec.decodeSessionsList(res, agentID: agentID)
     }
