@@ -11,7 +11,10 @@ import { createLocalRemoteShellScriptRunner } from "../../agents/sandbox/remote-
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { expectRpcFailure, expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { callAgentHandler } from "./agents-mutate.test-support.js";
-import { agentsHandlers } from "./agents.js";
+import { coreGatewayHandlers as agentsHandlers } from "./core-handlers.js";
+
+// mock-isolation: Agent documents must load without the agent mutation runtime.
+vi.mock(import("./agents.js"), () => ({ agentsHandlers: {} }));
 
 function hashContent(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");

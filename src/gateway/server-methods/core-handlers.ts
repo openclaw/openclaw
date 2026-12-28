@@ -15,6 +15,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
   "agent-identity": () =>
     import("./agent-identity.js").then((module) => module.agentIdentityHandlers),
   agents: () => import("./agents.js").then((module) => module.agentsHandlers),
+  "agents-files": () => import("./agents-files.js").then((module) => module.agentFileHandlers),
   "agents-list": () => import("./agents-list.js").then((module) => module.agentListHandlers),
   templates: () => import("./templates.js").then((module) => module.templatesHandlers),
   "templates-drafts": () =>
