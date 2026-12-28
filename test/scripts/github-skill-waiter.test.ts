@@ -10,8 +10,9 @@ if (!waiter) {
 }
 
 const fixture = `
+grep_bin=$(type -P grep || command -p -v grep) || exit 98
 PATH=/dev/null
-grep() { command -p grep "$@"; }
+grep() { "$grep_bin" "$@"; }
 git() { echo tip; }
 polls=("$@")
 poll=0
@@ -30,6 +31,11 @@ gh() {
 }
 `;
 
+const bash =
+  process.platform === "win32"
+    ? (await import("../../src/agents/shell-utils.js")).getBashShellConfig().shell
+    : "bash";
+
 it.each([
   ["error error error error error", 2, "API-ERROR tip"],
   ["empty empty empty empty empty", 2, "API-ERROR tip"],
@@ -37,10 +43,10 @@ it.each([
   ["error error error old error error error error pass", 0, "PASS tip"],
 ] as const)("runs the documented CI waiter for %s", (polls, status, message) => {
   const steps = polls.split(" ");
-  const args = ["--noprofile", "--norc", "-c", fixture + waiter, "waiter", ...steps];
-  const result = spawnSync("bash", args, {
+  const result = spawnSync(bash, ["-s"], {
+    input: `set -- ${polls}\n${fixture}${waiter}`,
     encoding: "utf8",
-    env: { PATH: process.env.PATH },
+    env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     timeout: 5_000,
   });
   expect(result.error).toBeUndefined();
