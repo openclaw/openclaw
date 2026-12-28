@@ -462,6 +462,8 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
       `${report} ${"x ".repeat(16_380)}status still degraded`,
     );
     expect(await hitIds(`${report.normalize("NFD")} status=degraded`)).toEqual(["late-report-hit"]);
+    await append("resume", "resume-hit", `résumé ${"status=ok ".repeat(300)}status=degraded`);
+    expect(await hitIds("re\u0301sume\u0301 status=degraded")).toEqual(["resume-hit"]);
   });
 
   it("previews the source phrase after PostgreSQL runs out of word positions", async () => {
