@@ -115,7 +115,7 @@ export async function requestChatSend(
     params.runId,
   );
   const head = canReuseCurrentSessionId && state.chatQueue[0];
-  const sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
+  let sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
@@ -222,12 +222,14 @@ export async function requestChatSend(
       },
     );
   } catch (err) {
-    const saved = sent && projectedPrompts.get(sent);
-    if (saved && err instanceof GatewayProtocolRequestTimeoutError && err.requestSent) {
-      owner.savedInputs.set(saved.item.id, saved);
-    }
+    sent = err instanceof GatewayProtocolRequestTimeoutError && err.requestSent && sent;
     throw err;
   } finally {
+    const saved = sent && projectedPrompts.get(sent);
+    const status = typeof payload === "object" && payload && "status" in payload && payload.status;
+    if (saved && status !== "error" && status !== "timeout") {
+      owner.savedInputs.set(saved.item.id, saved);
+    }
     expectedLeafEntryId = undefined;
     request.release();
   }

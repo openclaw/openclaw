@@ -134,7 +134,6 @@ it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", a
   chat.host.request.mockClear().mockReturnValue(held.promise);
   const payload = { sessionKey, runId, state: "final", message };
   handlePageGatewayEvent(chat.host, { type: "event", event: "chat", payload });
-  await vi.advanceTimersByTimeAsync(10);
   chat.change("agent.input.settled", { ...session, session, clientRunId: runId });
   const change = phase === "idless" ? "agent.input.settled" : "agent.input.queued";
   chat.change(phase === "idle" ? "mailbox" : change, { ...session, session });

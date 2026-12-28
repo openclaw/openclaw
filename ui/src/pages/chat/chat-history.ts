@@ -122,14 +122,13 @@ export async function loadChatHistory(
       history?.stateRevision,
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
-  const savedRun = opts.supersedeInFlight && projectedPrompts.get(previous)?.item.sendRunId;
-  const defer = savedRun && !requests.historyRead && opts.completedRun?.() === savedRun;
+  const run = opts.supersedeInFlight && projectedPrompts.get(previous)?.item.sendRunId;
+  const defer = run && !requests.historyRead && opts.completedRun?.() === run;
   if (defer) {
     const { signal } = (requests.historyRead = new AbortController());
     const done = (): undefined => void pendingHistoryReads.delete(state);
     const request = sleepWithAbort(64, signal).then(done, done);
-    const key = requestKey;
-    previous = { ...connection, phase: "in-flight", key, startup, request, promise: request };
+    previous = { ...connection, phase: "in-flight", key: run, startup, request, promise: request };
   }
   if (
     opts.reconcileBeforeSend ||
