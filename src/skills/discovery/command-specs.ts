@@ -40,7 +40,10 @@ import type {
 import { resolveEffectiveAgentSkillFilter } from "./agent-filter.js";
 import { sanitizeSkillCommandName, SKILL_COMMAND_MAX_LENGTH } from "./command-name.js";
 import { normalizeSkillFilter } from "./filter.js";
-import { recordSkillCommandFileHost } from "./skill-command-provenance.js";
+import {
+  recordNamedBundleCommand,
+  recordSkillCommandFileHost,
+} from "./skill-command-provenance.js";
 import { isSkillPromptVisible, isSkillUserInvocable } from "./skill-index.js";
 
 const skillsLogger = createSubsystemLogger("skills");
@@ -273,6 +276,11 @@ function assembleWorkspaceSkillCommandSpecs(
       includeDisabled: true,
     });
     const normalizedPlugins = normalizePluginsConfig(opts?.config?.plugins);
+    const namedCommands: Array<{
+      command: ReturnType<typeof readBundleNamedCommands>[number];
+      rootDir: string;
+      bundleFormat: "claude" | "cursor";
+    }> = [];
     for (const record of registry.plugins) {
       if (
         record.format !== "bundle" ||
@@ -345,24 +353,39 @@ function assembleWorkspaceSkillCommandSpecs(
         }
       }
       for (const command of readBundleNamedCommands(record.rootDir, record.bundleFormat)) {
-        const filePath = path.resolve(record.rootDir, command.source);
-        if (
-          !fs.existsSync(filePath) ||
-          !isPathInsideWithRealpath(record.rootDir, filePath, { requireRealpath: true })
-        ) {
-          continue;
-        }
-        const listedPath = canonicalizePath(filePath);
-        const listed = specs.find(
-          (spec) =>
-            spec.skillName === command.name &&
-            spec.sourceFilePath &&
-            canonicalizePath(spec.sourceFilePath) === listedPath,
-        );
-        if (listed) {
-          listed.description = command.description ?? listed.description;
-          continue;
-        }
+        namedCommands.push({ command, rootDir: record.rootDir, bundleFormat: record.bundleFormat });
+      }
+    }
+    const parsedSources = new Map<string, { promptTemplate: string; description: string }>();
+    for (const spec of namedCommands.length > 0 ? specs : []) {
+      if (spec.sourceFilePath && spec.promptTemplate) {
+        parsedSources.set(canonicalizePath(spec.sourceFilePath), {
+          promptTemplate: spec.promptTemplate,
+          description: spec.description,
+        });
+      }
+    }
+    for (const { command, rootDir, bundleFormat } of namedCommands) {
+      const filePath = path.resolve(rootDir, command.source);
+      if (
+        !fs.existsSync(filePath) ||
+        !isPathInsideWithRealpath(rootDir, filePath, { requireRealpath: true })
+      ) {
+        continue;
+      }
+      const sourcePath = canonicalizePath(filePath);
+      const sameName = specs.find(
+        (spec) =>
+          spec.skillName === command.name &&
+          spec.sourceFilePath &&
+          canonicalizePath(spec.sourceFilePath) === sourcePath,
+      );
+      if (sameName) {
+        sameName.description = command.description ?? sameName.description;
+        continue;
+      }
+      let parsed = parsedSources.get(sourcePath);
+      if (!parsed) {
         let raw: string;
         try {
           raw = readRegularFileSync({
@@ -380,23 +403,29 @@ function assembleWorkspaceSkillCommandSpecs(
         if (!promptTemplate || !parseFrontmatterBool(frontmatter["user-invocable"], true)) {
           continue;
         }
-        const name = claimName(command.name, true);
-        if (skillFilter && !skillFilter.includes(command.name)) {
-          continue;
-        }
-        specs.push({
+        parsed = {
+          promptTemplate,
+          description:
+            normalizeOptionalString(frontmatter.description) ||
+            toDefaultDescription(promptTemplate),
+        };
+        parsedSources.set(sourcePath, parsed);
+      }
+      const name = claimName(command.name, true);
+      if (skillFilter && !skillFilter.includes(command.name)) {
+        continue;
+      }
+      specs.push(
+        recordNamedBundleCommand({
           name,
           skillName: command.name,
-          description:
-            command.description ??
-            (normalizeOptionalString(frontmatter.description) ||
-              toDefaultDescription(promptTemplate)),
+          description: command.description ?? parsed.description,
           modelVisible: false,
-          promptTemplate,
-          bundleFormat: record.bundleFormat,
+          promptTemplate: parsed.promptTemplate,
+          bundleFormat,
           sourceFilePath: filePath,
-        });
-      }
+        }),
+      );
     }
   }
   return specs;
