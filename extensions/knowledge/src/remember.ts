@@ -267,7 +267,6 @@ export function planRemember(
     attribution: string;
     excerpt?: string;
     resolved?: readonly (ClaimFields | undefined)[];
-    hints?: readonly (string | undefined)[];
   },
   withdrawn: Set<string>,
 ): PlannedItem[] {
@@ -277,7 +276,7 @@ export function planRemember(
   for (const [index, item] of input.items.entries()) {
     const resolution = resolveRememberSubject(data, item, withdrawn);
     const resolved = input.resolved?.[index];
-    const hint = resolved?.subject_hint ?? input.hints?.[index];
+    const hint = resolved?.subject_hint ?? (input.resolved && item.about?.trim());
     const entities = resolved
       ? (resolved.entities ?? [])
       : resolution.subjectId
@@ -297,7 +296,7 @@ export function planRemember(
         !matchesClaim(r, item.kind, text, entities) ||
         (hint !== undefined &&
           (r.metadata.subject_hint !== undefined ||
-            (input.hints !== undefined && item.about !== undefined)) &&
+            (input.resolved !== undefined && item.about !== undefined)) &&
           r.metadata.subject_hint !== hint) ||
         (resolved &&
           (!sameSet(r.metadata.dependencies ?? [], resolved.dependencies ?? []) ||

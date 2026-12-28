@@ -43,7 +43,6 @@ import { admissionFixture } from "../src/agents/harness/host-capability.shard.te
 import { createAgentHarnessPromptToolPolicy } from "../src/agents/harness/prompt-tool-policy.js";
 import { createPreparedAgentHarnessToolSurfaceRuntime } from "../src/agents/harness/tool-surface-runtime.js";
 import { IsolatedCompletionError } from "../src/agents/isolated-completion-error.js";
-import { createConversationScribeToolBindings } from "../src/agents/knowledge-conversation-scribe.js";
 import { MemoryScribeWork, wrapReadSourceCapture } from "../src/agents/knowledge-memory-scribe.js";
 import { memoryImportResult } from "../src/agents/knowledge-scribe-scope.js";
 import * as pluginTools from "../src/agents/openclaw-plugin-tools.js";
@@ -2062,12 +2061,11 @@ it("propagates a lost caller grant before examining correction evidence", async 
           throw interrupted;
         },
       },
-      () =>
-        createConversationScribeToolBindings(() => undefined).knowledge_finish_conversation(
-          "agent:main:source",
-          1003,
-          ["Delivery moved to May 22."],
-        ),
+      () => {
+        const allowed = resolveOpenClawPluginToolInputs({}).context.toolBindings
+          ?.knowledge_retirement_allowed;
+        return typeof allowed === "function" && allowed();
+      },
     ),
   ).rejects.toBe(interrupted);
 });
@@ -2078,7 +2076,7 @@ it("honors conversation and Gateway policy before publishing retirement", async 
     [
       "conversation",
       { deny: ["knowledge_correct", "knowledge_supersede"] },
-      /knowledge_supersede is not allowed.*Nothing was published.*without replaces/,
+      /knowledge_supersede permission.*Nothing was published.*without replaces/,
     ],
     [
       "gateway",
@@ -2092,7 +2090,7 @@ it("honors conversation and Gateway policy before publishing retirement", async 
           ],
         },
       },
-      /Gateway.*knowledge_supersede/,
+      /knowledge_supersede permission.*Nothing was published.*without replaces/,
     ],
   ] satisfies [string, NonNullable<OpenClawConfig["tools"]>, RegExp][]) {
     s.source.key = "agent:main:" + name;
@@ -2277,128 +2275,99 @@ it.each(["crossed confirmation", "standalone correction"])(
   },
 );
 
-it("retains a checkpointed proposal when the user confirms in a later window", async () => {
-  const s = await conversationHarness();
-  const proposal = "Shall we move delivery from May 15 to May 22?";
-  const earlier = "Keep delivery on May 15.";
-  s.messages.splice(
-    0,
-    s.messages.length,
-    { role: "user", timestamp: 999, content: earlier },
-    { role: "assistant", timestamp: 1001, content: proposal },
-  );
-  const pending = await s.open("pending-proposal");
-  await pending.plan();
-  await pending.history();
-  expect(await pending.finish([], 1001)).toMatchObject({ state: "published" });
-  s.messages.push({
-    role: "user",
-    timestamp: 1003,
-    content: "yes",
-    provenance: { kind: "external_user" },
-  });
-  s.source.updatedAt += 1;
-  const run = await s.open("short-confirmation");
-  await run.plan();
-  await run.history({ offset: 0, limit: 1 });
-  await run.history({ offset: 1, limit: 2 });
-  await expect(run.finish([{ ...s.lesson(), excerpt: earlier }])).rejects.toThrow();
-  await s.unchanged();
-  const receipt = (await run.finish([{ ...s.lesson(), excerpt: proposal + "\n\nyes" }])) as {
-    items: { key: string; id: string }[];
-  };
-  const successor = receipt.items.find((item) => item.key === "lesson0")!;
-  for (const copy of s.copies) {
-    expect(await s.detail(copy.id)).toMatchObject({
-      lifecycle: "superseded",
-      metadata: { superseded_by: successor.id },
+it.each(["checkpoint", "assistant-only", "ambiguous", "long"] as const)(
+  "retains only the confirmed proposal after source removal: %s",
+  async (scenario) => {
+    const s = await conversationHarness();
+    const proposal = "Shall we move delivery from May 15 to May 22?";
+    const earlier = "Keep delivery on May 15.";
+    const assistant = (timestamp: number, content: string) => ({
+      role: "assistant",
+      timestamp,
+      content,
     });
-  }
-  s.messages.splice(0);
-  const saved = await s.tool("knowledge_record", { id: successor.id, includeEvidence: true });
-  expect(saved.record.text).toBe("Delivery on May 22.");
-  expect(saved.evidence[0].excerpt).toContain(proposal);
-  expect(saved.evidence[0].excerpt).toContain("yes");
-
-  const reference = (await s.hits("May 22"))[0]!;
-  const replaces = [{ correctionRef: reference.correctionRef, quote: "Delivery on May 22." }];
-  const next = "Shall we move delivery to June 3?";
-  s.source.key = "agent:main:assistant-confirmation";
-  s.messages.push(
-    { role: "assistant", timestamp: 1001, content: next },
-    { role: "assistant", timestamp: 1003, content: "yes" },
-  );
-  const unconfirmed = await s.open("assistant-confirmation");
-  await unconfirmed.plan();
-  await unconfirmed.history();
-  await expect(
-    unconfirmed.finish([
-      { kind: "decision", text: "Delivery on June 3.", excerpt: next + "\n\nyes", replaces },
-    ]),
-  ).rejects.toThrow(/new user-written message/);
-  expect((await s.detail(successor.id)).lifecycle).toBe("active");
-
-  s.source.key = "agent:main:ambiguous-confirmation";
-  s.messages.splice(
-    0,
-    s.messages.length,
-    { role: "assistant", timestamp: 1000, content: "Shall we use June 1 instead?" },
-    { role: "user", timestamp: 1001, content: "yes" },
-    { role: "assistant", timestamp: 1002, content: next },
-    { role: "user", timestamp: 1003, content: "yes" },
-  );
-  const selected = await s.open("ambiguous-confirmation");
-  await selected.plan();
-  await selected.history();
-  const correction = { kind: "decision", text: "Delivery on June 3.", excerpt: "yes", replaces };
-  await expect(selected.finish([correction])).rejects.toThrow(/more than one reply/);
-  expect((await s.detail(successor.id)).lifecycle).toBe("active");
-  const completed = (await selected.finish([{ ...correction, excerpt: next + "\n\nyes" }])) as {
-    items: { key: string; id: string }[];
-  };
-  s.messages.splice(0);
-  const final = await s.tool("knowledge_record", {
-    id: completed.items.find((item) => item.key === "lesson0")!.id,
-    includeEvidence: true,
-  });
-  expect(final.record.text).toBe("Delivery on June 3.");
-  expect(final.evidence[0].excerpt).toBe(next + "\n\nyes");
-
-  const current = (await s.hits("June 3"))[0]!;
-  const question = "Shall we move delivery to July 8?";
-  s.source.key = "agent:main:long-confirmation";
-  s.messages.push(
-    { role: "assistant", timestamp: 1001, content: question + "\n" + "Details ".repeat(7000) },
-    { role: "user", timestamp: 1003, content: "yes" },
-  );
-  const long = await s.open("long-confirmation");
-  await long.plan();
-  await long.history({ offset: 0, limit: 1, maxChars: 64000 });
-  await long.history({ offset: 1, limit: 1, maxChars: 64000 });
-  const written = (await long.finish([
-    {
-      kind: "decision",
-      text: "Delivery on July 8.",
-      excerpt: question + "\n\nyes",
-      replaces: [{ correctionRef: current.correctionRef, quote: "Delivery on June 3." }],
-    },
-  ])) as { items: { key: string; id: string }[] };
-  const id = written.items.find((item) => item.key === "lesson0")!.id;
-  s.messages.splice(0);
-  const retained = await s.tool("knowledge_record", { id, includeEvidence: true });
-  expect(retained.evidence[0].excerpt).toBe(question + "\n\nyes");
-  const citation = (await s.detail(id)).metadata.evidence[0];
-  const source = { id, path: citation.path, sha256: citation.sha256 };
-  expect(
-    (await s.tool("knowledge_evidence_read", { ...source, startLine: 1, endLine: 1 })).text,
-  ).toContain(question);
-  expect(
-    (
-      await s.tool("knowledge_evidence_read", {
-        ...source,
-        startLine: citation.end_line,
-        endLine: citation.end_line,
-      })
-    ).text,
-  ).toBe("yes");
-});
+    const userMessage = (timestamp: number, content: string) => ({
+      role: "user",
+      timestamp,
+      content,
+    });
+    s.messages.splice(0);
+    if (scenario === "checkpoint") {
+      s.messages.push(userMessage(999, earlier), assistant(1001, proposal));
+      const pending = await s.open("pending-proposal");
+      await pending.plan();
+      await pending.history();
+      expect(await pending.finish([], 1001)).toMatchObject({ state: "published" });
+      s.source.updatedAt += 1;
+    } else if (scenario === "ambiguous") {
+      s.messages.push(assistant(1000, "Shall we use June 1 instead?"), userMessage(1001, "yes"));
+    }
+    if (scenario !== "checkpoint") {
+      s.messages.push(
+        assistant(1002, proposal + (scenario === "long" ? "\n" + "Details ".repeat(7000) : "")),
+      );
+    }
+    s.messages.push(
+      scenario === "assistant-only"
+        ? assistant(1003, "yes")
+        : {
+            ...userMessage(1003, "yes"),
+            ...(scenario === "checkpoint" ? { provenance: { kind: "external_user" } } : {}),
+          },
+    );
+    const run = await s.open(scenario);
+    await run.plan();
+    if (scenario === "checkpoint" || scenario === "long") {
+      await run.history({ offset: 0, limit: 1, maxChars: 64000 });
+      await run.history({ offset: 1, limit: s.messages.length - 1, maxChars: 64000 });
+    } else {
+      await run.history();
+    }
+    if (scenario === "checkpoint" || scenario === "ambiguous") {
+      const rejected = run.finish([
+        { ...s.lesson(), excerpt: scenario === "checkpoint" ? earlier : "yes" },
+      ]);
+      if (scenario === "ambiguous") {
+        await expect(rejected).rejects.toThrow(/more than one reply/);
+      } else {
+        await expect(rejected).rejects.toThrow();
+      }
+      await s.unchanged();
+    }
+    const excerpt = proposal + "\n\nyes";
+    const publication = run.finish([{ ...s.lesson(), excerpt }]);
+    if (scenario === "assistant-only") {
+      await expect(publication).rejects.toThrow(/new user-written message/);
+      await s.unchanged();
+      return;
+    }
+    const receipt = (await publication) as { items: { key: string; id: string }[] };
+    const id = receipt.items.find((item) => item.key === "lesson0")!.id;
+    for (const copy of s.copies) {
+      expect(await s.detail(copy.id)).toMatchObject({
+        lifecycle: "superseded",
+        metadata: { superseded_by: id },
+      });
+    }
+    s.messages.splice(0);
+    const saved = await s.tool("knowledge_record", { id, includeEvidence: true });
+    expect(saved.record.text).toBe("Delivery on May 22.");
+    expect(saved.evidence[0].excerpt).toBe(excerpt);
+    if (scenario === "long") {
+      const citation = (await s.detail(id)).metadata.evidence[0];
+      const source = { id, path: citation.path, sha256: citation.sha256 };
+      expect(
+        (await s.tool("knowledge_evidence_read", { ...source, startLine: 1, endLine: 1 })).text,
+      ).toContain(proposal);
+      expect(
+        (
+          await s.tool("knowledge_evidence_read", {
+            ...source,
+            startLine: citation.end_line,
+            endLine: citation.end_line,
+          })
+        ).text,
+      ).toBe("yes");
+    }
+  },
+);

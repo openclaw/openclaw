@@ -57,14 +57,10 @@ original title. If setup stopped before scheduling, choose **Turn on** next to
 - **Learn from chat history** saves decisions, preferences, commitments, and
   lessons. Defaults: this agent’s active chats from the last 30 days, daily at
   4 AM. See **Recent runs** for remaining chats. Later runs skip unchanged chats
-  and retry incomplete reads. Corrections confirmed in a user-written message,
-  including an imported message or a short reply to a proposal, move outdated
-  claims to history. A short confirmation keeps the proposal with its saved
-  citation, so you can still read what was accepted after the chat is gone.
-  Assistant statements alone do not retire saved claims.
-  If the agent cannot read existing claims or lacks
-  `knowledge_supersede` permission, it saves new lessons and reports that
-  corrections were skipped.
+  and retry incomplete reads. User-confirmed corrections move outdated claims
+  to history, including corrections in imported chats; assistant statements
+  alone do not. Confirmations retain their proposal as evidence. Without claim
+  access or `knowledge_supersede` permission, it saves lessons without retirement.
 - **Learn from Granola** turns each meeting into a meeting page and saves its
   decisions and commitments. It needs the [Granola plugin](#the-granola-plugin).
   Ongoing runs check on weekdays at 10 AM, 2 PM, and 6 PM. Defaults are meetings

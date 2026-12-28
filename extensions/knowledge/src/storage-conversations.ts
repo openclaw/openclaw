@@ -380,6 +380,15 @@ export class StorageConversations extends StorageIngestion {
       this.checkReplay(prior, intent);
       return this.resume(access, requestId);
     }
+    if (
+      !published &&
+      access.allowConversationRetirement === false &&
+      lessons.some((lesson) => lesson.replaces?.length)
+    ) {
+      throw new Error(
+        "Claim retirement requires knowledge_supersede permission. Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.",
+      );
+    }
     const partial = publicationRequestId(canonical(["conversation-partial", requestId, intent]));
     const previousSave = this.store.withDatabase((db) => this.row(db, scope, partial));
     if (previousSave && previousSave.state !== "published") {
@@ -470,7 +479,6 @@ export class StorageConversations extends StorageIngestion {
                 resolved: resolved.map(({ lesson, fields }) =>
                   lesson.replaces?.length ? fields : undefined,
                 ),
-                hints: resolved.map(({ fields }) => fields.subject_hint),
                 attribution,
               },
               withdrawn,

@@ -75,9 +75,8 @@ export function lifecycleRecord(
   return { ...previous, revision: metadata.revision, lifecycle, metadata, raw, hash: digest(raw) };
 }
 
-export function lifecycleImpact(records: LoadedRecord[], target: string | readonly string[]) {
-  const targets = new Set(typeof target === "string" ? [target] : target);
-  const affected = new Set(targets);
+export function lifecycleImpact(records: LoadedRecord[], target: string) {
+  const affected = new Set([target]);
   const redirects = mergeRedirects(records);
   const references = (r: LoadedRecord) =>
     referenceIds(r.metadata).map((id) => redirects.get(id) ?? id);
@@ -97,12 +96,12 @@ export function lifecycleImpact(records: LoadedRecord[], target: string | readon
     }
   }
   const items = records
-    .filter((r) => !targets.has(r.id) && affected.has(r.id))
+    .filter((r) => r.id !== target && affected.has(r.id))
     .map((r) => ({
       id: r.id,
       title: r.title,
       kind: r.kind,
-      direct: references(r).some((id) => targets.has(id)),
+      direct: references(r).includes(target),
     }));
   return {
     items,

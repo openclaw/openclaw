@@ -594,47 +594,6 @@ it("does not retire distinct saved subjects in one conversation lesson", async (
   expect(new Set(destinations).size).toBe(2);
 });
 
-it("corrects a meeting-sourced decision and reports dependent retrieval impact", async () => {
-  const s = await seeded({ body: "The team chose option B.", entities: [] });
-  const c = conversation(s);
-  const before = await s.detail(s.claim.id);
-  expect(before.metadata.entities ?? []).toEqual([]);
-  expect(before.metadata.source_page).toBe(s.meeting.id);
-  const dependent = await s.page("Retirement followup", "note", { dependencies: [s.claim.id] });
-  const child = await s.page("Retirement checklist", "note", { dependencies: [dependent.id] });
-  const visible = async () =>
-    (await s.tool("knowledge_grep", { query: "Retirement", kind: "page" })).hits;
-  expect(await visible()).toHaveLength(2);
-  const lessons = [
-    {
-      kind: "decision" as const,
-      text: "Garden Pilot chose option C.",
-      excerpt: "For Garden Pilot, we chose option C instead of option B.",
-      replaces: await c.refs([s.claim]),
-    },
-  ];
-  const receipt = await c.finish(lessons);
-  const replacement = await c.successor(s.claim);
-  expect((await s.detail(s.claim.id)).metadata.source_page).toBe(s.meeting.id);
-  expect(replacement.body).toBe("Garden Pilot chose option C.");
-  expect(replacement.metadata.entities).toEqual([s.project.id]);
-  expect(replacement.metadata.source_page).toBeUndefined();
-  expect(await visible()).toHaveLength(0);
-  expect(receipt.items.map((item: { key: string }) => item.key)).toEqual(["checkpoint", "lesson0"]);
-  expect(receipt.impact).toMatchObject({
-    total: 2,
-    items: expect.arrayContaining([
-      { id: dependent.id, title: "Retirement followup", kind: "page", direct: true },
-      { id: child.id, title: "Retirement checklist", kind: "page", direct: false },
-    ]),
-  });
-  expect((await c.finish(lessons)).impact).toEqual(receipt.impact);
-  expect(await c.plan()).toMatchObject({
-    pending: [],
-    covered: [{ sessionKey: c.sessionKey, through: 2000 }],
-  });
-});
-
 it("agent write receipts carry the new revision, full hash and ontology fingerprint only", async () => {
   const s = await seeded();
   expect(s.status).toEqual({
@@ -1048,63 +1007,35 @@ it("groups equivalent fields but keeps an additional subject hint distinct", asy
 
 it("keeps an ordinary subject separate from its neighboring correction", async () => {
   const s = await seeded({}, false);
+  const c = conversation(s);
   const fields = { entities: [s.project.id], dependencies: [s.project.id] };
-  for (const saved of ["new", "hinted", "unhinted"]) {
-    const c = conversation(s, "agent:main:ordinary-" + saved);
-    const text = "The team chose the " + saved + " plan.";
-    const original = await s.saveClaim({
-      ...fields,
-      title: "Entrance signs",
-      body: "The team chose option B.",
-      subject_hint: "Entrance signs",
-    });
-    const existing =
-      saved === "new"
-        ? undefined
-        : await s.saveClaim({
-            ...fields,
-            title: "Earlier outcome",
-            body: text,
-            ...(saved === "hinted" ? { subject_hint: "Exit signs" } : {}),
-          });
-    const receipt = await c.finish([
-      c.lesson(text, { about: "Exit signs" }),
-      c.lesson(text, { replaces: await c.refs([original]) }),
-    ]);
-    expect(receipt.items.filter((item: { key: string }) => item.key !== "checkpoint")).toHaveLength(
-      saved === "hinted" ? 1 : 2,
-    );
-    const { hits } = await s.tool("knowledge_grep", { query: text, kind: "claim" });
-    const current = await Promise.all(hits.map((hit: { id: string }) => s.detail(hit.id)));
-    expect(current).toHaveLength(saved === "unhinted" ? 3 : 2);
-    const assigned = current.filter((record) => saved !== "unhinted" || record.id !== existing!.id);
-    expect(
-      assigned
-        .map((record) => record.metadata.subject_hint)
-        .toSorted((a, b) => String(a).localeCompare(String(b))),
-    ).toEqual(["Entrance signs", "Exit signs"]);
-    expect(current.every((record) => record.lifecycle === "active" && record.body === text)).toBe(
-      true,
-    );
-    const corrected = await c.successor(original);
-    expect(corrected.id).toBe(
-      assigned.find((record) => record.metadata.subject_hint === "Entrance signs")!.id,
-    );
-    expect(corrected.metadata).toMatchObject(fields);
-    for (const record of assigned) {
-      expect(record.metadata.entities).toEqual(fields.entities);
-    }
-    if (existing) {
-      await c.unchanged(existing);
-      expect((await s.detail(existing.id)).metadata.subject_hint).toBe(
-        saved === "hinted" ? "Exit signs" : undefined,
-      );
-    }
-    expect(await c.plan()).toMatchObject({
-      pending: [],
-      covered: [{ sessionKey: c.sessionKey, through: 2000 }],
-    });
-  }
+  const original = await s.saveClaim({
+    ...fields,
+    title: "Entrance signs",
+    body: "The team chose option B.",
+    subject_hint: "Entrance signs",
+  });
+  const text = "The team chose the revised plan.";
+  const existing = await s.saveClaim({
+    ...fields,
+    title: "Exit signs",
+    body: text,
+    subject_hint: "Exit signs",
+  });
+  const receipt = await c.finish([
+    c.lesson(text, { about: "Exit signs" }),
+    c.lesson(text, { replaces: await c.refs([original]) }),
+  ]);
+  expect(receipt.items.map((item: { key: string }) => item.key)).toEqual(["checkpoint", "lesson1"]);
+  const current = await c.successor(original);
+  expect(current).toMatchObject({
+    body: text,
+    metadata: { ...fields, subject_hint: "Entrance signs" },
+  });
+  expect(current.id).not.toBe(existing.id);
+  await c.unchanged(existing);
+  expect((await s.detail(existing.id)).metadata.subject_hint).toBe("Exit signs");
+  expect((await s.tool("knowledge_grep", { query: text, kind: "claim" })).hits).toHaveLength(2);
 });
 
 it("saves independent lessons and retries rejected corrections atomically", async () => {

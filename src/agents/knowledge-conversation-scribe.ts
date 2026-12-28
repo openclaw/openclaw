@@ -1,15 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
-import { isGatewayToolAllowedWithoutAction } from "./gateway-tool-policy.js";
 import {
   conversationReadActivity,
   learningProgress,
   scribeStatusLine,
 } from "./knowledge-scribe-scope.js";
-import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { hasExactUserMessageExcerpt, isQuotableUserMessage } from "./tools/user-message-excerpt.js";
 
 type ConversationWindow = {
@@ -777,9 +774,7 @@ export class ConversationScribeWork {
 
 export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
-  config?: OpenClawConfig,
 ) {
-  const gatewayRetirementAllowed = isGatewayToolAllowedWithoutAction("knowledge_supersede", config);
   return {
     knowledge_conversation_recover_boundary: (key: string, offset: number) =>
       getWork()?.recoverBoundary(key, offset),
@@ -810,36 +805,7 @@ export function createConversationScribeToolBindings(
     },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) => {
-      const observed = getWork()?.publicationWindow(key, through, corrections);
-      if (corrections?.length && observed !== "covered") {
-        const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
-        if (!assertAllowed) {
-          throw new Error(
-            "Claim retirement requires the run's admitted tool permissions. Nothing was published.",
-          );
-        }
-        try {
-          assertAllowed("knowledge_supersede");
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            error.message !==
-              "knowledge_supersede is not allowed by this conversation's tool policy"
-          ) {
-            throw error;
-          }
-          throw new Error(
-            "knowledge_supersede is not allowed by this conversation's tool policy. " +
-              saveOnlyRetirement,
-            { cause: error },
-          );
-        }
-        if (!gatewayRetirementAllowed) {
-          throw new Error("Gateway tool policy denies knowledge_supersede. " + saveOnlyRetirement);
-        }
-      }
-      return observed;
-    },
+    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) =>
+      getWork()?.publicationWindow(key, through, corrections),
   };
 }
