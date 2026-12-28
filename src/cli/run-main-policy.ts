@@ -5,9 +5,13 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import { Command } from "commander";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
+import {
+  getCommandArgsWithRootOptions,
+  getCommandPositionalsWithRootOptions,
+} from "../infra/cli-root-options.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
@@ -30,6 +34,7 @@ import {
   consumeGatewayFastPathRootOptionToken,
   consumeGatewayRunOptionToken,
 } from "./gateway-run-argv.js";
+import { MODELS_PARENT_BOOLEAN_FLAGS, MODELS_PARENT_VALUE_FLAGS } from "./parent-command-path.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import type { BareRootLaunchTarget } from "./run-main.gateway-types.js";
@@ -182,6 +187,42 @@ export function shouldHandleBareRoot(argv: string[]): boolean {
       mode: "command-path",
     })?.length === 0
   );
+}
+
+export function resolveBlankModelsAuthListProvider(argv: string[]): { json: boolean } | null {
+  const rewritten = rewriteUpdateFlagArgv(argv);
+  const args = getCommandArgsWithRootOptions(rewritten, {
+    commandPath: ["models", "auth", "list"],
+    booleanFlags: MODELS_PARENT_BOOLEAN_FLAGS,
+    valueFlags: MODELS_PARENT_VALUE_FLAGS,
+    mode: "command-path",
+  });
+  if (!args) {
+    return null;
+  }
+  let parsed: { provider?: string; json?: boolean; statusJson?: boolean } | undefined;
+  const program = new Command();
+  program
+    .exitOverride()
+    .configureOutput({ writeOut: () => undefined, writeErr: () => undefined })
+    .option("--json", "Output JSON", false)
+    .option("--status-json", "Output JSON", false)
+    .option("--status-plain", "Plain output", false)
+    .option("--agent <id>", "Agent id")
+    .option("--provider <id>", "Filter by provider id")
+    .action((opts) => {
+      parsed = opts;
+    });
+  try {
+    program.parse(args, { from: "user" });
+  } catch {
+    // Genuine help or unknown options belong to the real CLI parser.
+    return null;
+  }
+  if (parsed?.provider !== undefined && !parsed.provider.trim()) {
+    return { json: Boolean(parsed.json || parsed.statusJson) };
+  }
+  return null;
 }
 
 export function shouldStartProxyForCli(argv: string[]): boolean {
