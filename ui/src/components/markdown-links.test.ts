@@ -623,6 +623,23 @@ describe("session navigation", () => {
     } as unknown as ApplicationContext;
   }
 
+  it("keeps the /status session key literal while titling ordinary references", async () => {
+    const key = "agent:main:dashboard:3c4d5e6f-3333-4444-8555-666677778888";
+    const status = `🧵 Session: ${key} • duration 2m • updated just now`;
+    for (const renderMessage of [render, renderStreaming]) {
+      const host = renderMessage(`${status}\n\nOpen ${key}`, { sessionLinks: true });
+      const titler = new SessionLinkTitler();
+      titler.context = makeContext([{ key, agentId: "main", displayName: "Research" }]);
+      for (const anchor of host.querySelectorAll<HTMLAnchorElement>("a[data-session-key]")) {
+        titler.register(anchor, document.createElement("span"));
+        await titler.decorate(anchor);
+      }
+      titler.refresh();
+      expect(host.querySelector("p")?.textContent).toBe(status);
+      expect(host.querySelector("a")?.textContent).toBe("Research");
+    }
+  });
+
   it.each(["", "?view=full#latest"])(
     "refreshes a cleaned session title with suffix %j",
     async (suffix) => {
