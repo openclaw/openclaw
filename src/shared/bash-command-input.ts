@@ -20,37 +20,42 @@ function skipCodeSpan(body: string, start: number): number {
   return open;
 }
 
-function isMarkdownImage(body: string): boolean {
+function markdownImageTail(body: string): string | undefined {
   if (!body.startsWith("![")) {
-    return false;
+    return undefined;
   }
   let depth = 0;
   for (let index = 1; index < body.length; index += 1) {
     const char = body[index];
-    if (char === "\\") {
+    if (char === "\\" && body[index + 1] !== "\r" && body[index + 1] !== "\n") {
       index += 1;
     } else if (char === "`") {
       index = skipCodeSpan(body, index) - 1;
     } else if (char === "\r" || char === "\n") {
-      return false;
+      return undefined;
     } else if (char === "[") {
       depth += 1;
     } else if (char === "]") {
       depth -= 1;
       if (depth === 0) {
-        const next = body[index + 1];
-        return next === "(" || next === "[";
+        const tail = body.slice(index + 1);
+        return /^[([]/.test(tail) ? tail : undefined;
       }
     }
   }
-  return false;
+  return undefined;
 }
 
 export function isBangCommandInput(text?: string): boolean {
   const body = text?.trimStart() ?? "";
-  return (
-    body.startsWith("!") &&
-    !/^![!?]+(?:\s|$)/.test(body) &&
-    (/^!\[\[?[ \t](?:[^\r\n]*[ \t])?\]\]?(?=[ \t;&|\r\n]|$)/.test(body) || !isMarkdownImage(body))
+  if (!body.startsWith("!") || /^![!?]+(?:\s|$)/.test(body)) {
+    return false;
+  }
+  const imageTail = markdownImageTail(body);
+  if (!/^!\[\[?\s/.test(body)) {
+    return imageTail === undefined;
+  }
+  return !/^(?:\((?:<[^>\r\n]*>|[^\s()]*)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^()\r\n]*\)))?\s*\)|\[[^[\]\r\n]*\])\s*$/.test(
+    imageTail ?? "",
   );
 }

@@ -649,6 +649,8 @@ describe("control command parsing", () => {
     "![ -f a.json ] && jq '.[0][1]' a.json",
     '![ -f x ] && printf "%s" "a[0](1)"',
     "![ -f 'notes](draft).txt' ]",
+    "![ -f 'notes](draft).txt' ]>/dev/null",
+    "![ -f \\\n'notes](draft).txt' ]",
   ])("requests authorization for bash input without granting mention bypass: %s", (body) => {
     expect(shouldComputeCommandAuthorized(body)).toBe(true);
     expect(hasControlCommand(body)).toBe(false);
@@ -659,6 +661,7 @@ describe("control command parsing", () => {
     "![nested [diagram]][figure]",
     "![The `[` key](keys.png)",
     "![ alt text](image.png)",
+    '![ diagram](image.png "Press ] to close")',
     "@bot ![diagram](https://example.com/diagram.png)",
   ])("keeps Markdown images out of command classification: %s", (body) => {
     expect(shouldComputeCommandAuthorized(body)).toBe(false);
