@@ -397,8 +397,8 @@ importers:
         specifier: 3.1.0
         version: 3.1.0
       minimatch:
-        specifier: 10.2.6
-        version: 10.2.6
+        specifier: 11.0.20
+        version: 11.0.20
       music-metadata:
         specifier: 12.8.5
         version: 12.8.5(supports-color@10.2.2)
@@ -1426,8 +1426,8 @@ importers:
         specifier: 0.29.1
         version: 0.29.1
       minimatch:
-        specifier: 10.2.6
-        version: 10.2.6
+        specifier: 11.0.20
+        version: 11.0.20
       typebox:
         specifier: 1.4.5
         version: 1.4.5
@@ -3126,8 +3126,8 @@ importers:
         specifier: workspace:*
         version: link:../retry
       minimatch:
-        specifier: 10.2.6
-        version: 10.2.6
+        specifier: 11.0.20
+        version: 11.0.20
       p-map:
         specifier: 7.1.1
         version: 7.1.1
@@ -9221,8 +9221,8 @@ packages:
     resolution: {integrity: sha512-vpLQEs+VLCr1nU0BXS07maYoFwlDAH0gngQuuttxIwutDFEMHq2blX+8vpgxDdK3J1PwjCJiep77OitTZ4Ll1A==}
     engines: {node: 18 || 20 || >=22}
 
-  minimatch@11.0.19:
-    resolution: {integrity: sha512-k74Kq8GIMPEh/ygepGxIYNv/AMT1lf98ckFRB9HnSAkGdEjyXih2Y+kb/jGLU8myZtadZa2ldDunKROH4rEn6Q==}
+  minimatch@11.0.20:
+    resolution: {integrity: sha512-X7fy4MvfXcAfczUoo+PJm3HGgJQW6AeDXTjrfTSj3CQe7kWrSP34FataWix0jI5+nyhWFoLtnP9nuyKWjpOqhw==}
     engines: {node: 20 || >=22}
 
   minimist@1.2.8:
@@ -14435,7 +14435,7 @@ snapshots:
   '@tufjs/models@5.0.3':
     dependencies:
       '@tufjs/canonical-json': 2.0.0
-      minimatch: 11.0.19
+      minimatch: 11.0.20
 
   '@twurple/api-call@8.2.0':
     dependencies:
@@ -16056,7 +16056,7 @@ snapshots:
 
   glob@14.0.9:
     dependencies:
-      minimatch: 11.0.19
+      minimatch: 11.0.20
       minipass: 7.1.3
       path-scurry: 3.0.3
 
@@ -17313,7 +17313,7 @@ snapshots:
     dependencies:
       brace-expansion: 5.0.12
 
-  minimatch@11.0.19:
+  minimatch@11.0.20:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.9
       brace-expansion: 5.0.12
