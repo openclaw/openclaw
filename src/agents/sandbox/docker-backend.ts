@@ -148,7 +148,24 @@ async function createContainerSandboxBackend(
         assertCommandCurrent?: () => void,
       ) => {
         if (boundEngine.id === "docker") {
-          await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          try {
+            await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
+          } catch (error) {
+            if (
+              error instanceof Error &&
+              Object.isExtensible(error) &&
+              error.name !== "AbortError" &&
+              !(
+                "code" in error &&
+                (error.code === "INVALID_CONFIG" ||
+                  error.code === "GATEWAY_STATE_OWNER_REQUIRED" ||
+                  error.code === "SANDBOX_RUNTIME_REMOVING")
+              )
+            ) {
+              Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
+            }
+            throw error;
+          }
         }
         assertCommandCurrent?.();
         return execContainerRaw(

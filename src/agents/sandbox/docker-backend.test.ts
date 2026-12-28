@@ -94,6 +94,19 @@ async function createDockerExecBackend() {
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
 
+it.each(["unavailable", "changed"])(
+  "preserves the original %s daemon refusal before guest execution",
+  async (reason) => {
+    const backend = await createDockerExecBackend();
+    const failure = new Error("Daemon " + reason + " /private/docker.sock");
+    mocks.validateSandboxContainerEngineTarget.mockRejectedValueOnce(failure);
+    const previous = mocks.execContainerRaw.mock.calls.length;
+    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(failure);
+    expect(failure).toMatchObject({ sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
+    expect(mocks.execContainerRaw).toHaveBeenCalledTimes(previous);
+  },
+);
+
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });
 const envFile = (spec: { argv: string[] }) => spec.argv[spec.argv.indexOf("--env-file") + 1]!;

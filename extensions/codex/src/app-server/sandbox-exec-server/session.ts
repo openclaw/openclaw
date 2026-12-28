@@ -139,6 +139,16 @@ function directoryFailure(message: string, filePath: string): Error {
 }
 
 function directoryCommandFailure(error: unknown, filePath: string): Error {
+  if (
+    error instanceof Error &&
+    "sandboxDaemonFailure" in error &&
+    error.sandboxDaemonFailure === "SANDBOX_DOCKER_DAEMON"
+  ) {
+    return new Error(
+      "Sandbox Docker daemon is unavailable or has changed. Ask the operator to restore the sandbox’s Docker daemon and retry.",
+      { cause: error },
+    );
+  }
   if (error instanceof Error && "code" in error) {
     if (
       error.code === "INVALID_CONFIG" &&

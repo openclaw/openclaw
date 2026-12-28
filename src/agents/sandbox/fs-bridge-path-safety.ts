@@ -429,6 +429,13 @@ export class SandboxFsPathGuard {
       signal?.throwIfAborted();
       if (
         error instanceof Error &&
+        "sandboxDaemonFailure" in error &&
+        error.sandboxDaemonFailure === "SANDBOX_DOCKER_DAEMON"
+      ) {
+        throw error;
+      }
+      if (
+        error instanceof Error &&
         "code" in error &&
         (error.code === "GATEWAY_STATE_OWNER_REQUIRED" ||
           error.code === "SANDBOX_RUNTIME_REMOVING" ||

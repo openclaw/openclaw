@@ -194,6 +194,7 @@ describe("sandbox effective filesystem mounts", () => {
         for (const fields of [
           { code: "GATEWAY_STATE_OWNER_REQUIRED" },
           { code: "SANDBOX_RUNTIME_REMOVING" },
+          { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" },
           { code: "INVALID_CONFIG", engineId: "docker" },
           { code: "INVALID_CONFIG", engineId: "podman" },
         ]) {

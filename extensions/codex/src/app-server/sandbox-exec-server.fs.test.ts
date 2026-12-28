@@ -316,6 +316,31 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       socket.close();
     },
   );
+  it.each(["admission", "enumeration", "unrestricted"])(
+    "redacts Docker daemon refusals during %s",
+    async (phase) => {
+      const fail = () => {
+        throw Object.assign(new Error("runtime-id /private/docker.sock"), {
+          sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON",
+        });
+      };
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () =>
+          phase === "admission" ? fail() : "/workspace/reports",
+        runShellCommand: async () => fail(),
+      });
+      const options =
+        phase === "unrestricted"
+          ? {}
+          : { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) };
+      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
+        code: -32603,
+        message:
+          "Sandbox Docker daemon is unavailable or has changed. Ask the operator to restore the sandbox’s Docker daemon and retry.",
+      });
+      socket.close();
+    },
+  );
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {
