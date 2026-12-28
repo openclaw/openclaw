@@ -1,3 +1,4 @@
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS node-runtime
 FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -11,8 +12,13 @@ RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/ap
     curl \
     git \
     jq \
+    libatomic1 \
+    libstdc++6 \
     python3 \
     ripgrep
+
+# The common image installs its chosen Node major through apt at this same path.
+COPY --from=node-runtime /usr/local/bin/node /usr/bin/node
 
 RUN useradd --create-home --shell /bin/bash sandbox
 USER sandbox

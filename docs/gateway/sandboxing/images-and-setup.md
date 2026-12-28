@@ -39,14 +39,16 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
     scripts/sandbox-setup.sh
     ```
 
-    The default image does **not** include Node. If a skill needs it, use the common image or
-    your own image, or install it with [`setupCommand`](/gateway/sandboxing/setup-command).
+    The default image includes Node 24 for standalone skill scripts. Rebuild the image and
+    [recreate existing sandboxes](/cli/sandbox#openclaw-sandbox-recreate) to pick it up.
+    Use the common image if a skill also needs npm or pnpm.
 
   </Step>
   <Step title="Optional: build the common image">
-    The common image adds `curl`, `jq`, Node 24, pnpm, `python3`, `git`, and the system
-    libraries that Chromium needs. Projects install their own browser. `INSTALL_NODE=0`
-    skips the browser libraries.
+    The common image installs npm, pnpm, build tools, and the system libraries that Chromium
+    needs. Its default Node major is 24. Set `NODE_MAJOR` when building to select another
+    major. With `INSTALL_NODE=0`, the build skips the Node installation and browser
+    libraries. Projects install their own browser.
 
     From a source checkout:
 
