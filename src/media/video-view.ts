@@ -12,6 +12,8 @@ const LOCAL_VIDEO = "-v error -protocol_whitelist file -format_whitelist mov,mat
 const PROBE =
   "-show_entries format=duration:stream=codec_type,width,height:stream_disposition=attached_pic -of json";
 
+const WAV_HEADER_BYTES = 44;
+
 class VideoViewError extends Error {}
 
 type VideoPart = {
@@ -73,10 +75,11 @@ async function decodePart(
       const [output, file] =
         show === "frames"
           ? [
-              `-map 0:V:0 -frames:v ${MAX_FRAMES} -vf fps=${fps}:start_time=0:round=up,scale=640:640:force_original_aspect_ratio=decrease`,
+              // Take the first real frame of each 1/fps step and name it by its time in ms.
+              `-map 0:V:0 -frames:v ${MAX_FRAMES} -vf select='isnan(prev_selected_t)+gt(floor(t*${fps}+0.001),floor(prev_selected_t*${fps}+0.001))',settb=1/1000,scale=640:640:force_original_aspect_ratio=decrease -vsync passthrough -enc_time_base 1:1000 -frame_pts 1`,
               "frame-%d.png",
             ]
-          : ["-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le", "sound.wav"];
+          : ["-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le -fflags +bitexact", "sound.wav"];
       if (end > start) {
         const seek = `${LOCAL_VIDEO} -nostdin -threads 1 -ss ${start} -t ${end - start} -i`;
         await run(
@@ -92,19 +95,22 @@ async function decodePart(
       }
       const frames: VideoPart["frames"] = [];
       const files = await fs.readdir(dir);
-      for (let index = 1; files.includes(`frame-${index}.png`); index += 1) {
-        const data = await fs.readFile(path.join(dir, `frame-${index}.png`), "base64");
-        frames.push({ time: start + (index - 1) / fps, data });
+      const times = files.flatMap((name) => /^frame-(\d+)\.png$/.exec(name)?.[1] ?? []).map(Number);
+      for (const ms of times.toSorted((a, b) => a - b)) {
+        const data = await fs.readFile(path.join(dir, `frame-${ms}.png`), "base64");
+        frames.push({ time: start + ms / 1000, data });
       }
       const sound = files.includes("sound.wav")
         ? await fs.readFile(path.join(dir, "sound.wav"))
         : undefined;
-      if (!frames.length && (sound?.length ?? 0) <= 1024) {
+      if (!frames.length && (sound?.length ?? 0) <= WAV_HEADER_BYTES) {
         throw new VideoViewError(`Nothing to show at ${start}s.`);
       }
       const length = duration ? `${duration.toFixed(1)}s` : "unknown length";
-      const full = sound || frames.length === MAX_FRAMES;
-      const more = full && end < stop ? ` For more, call again with start=${end}.` : "";
+      const more =
+        end < stop && (duration || sound || frames.length === MAX_FRAMES)
+          ? ` For more, call again with start=${end}.`
+          : "";
       return {
         summary: `${length} video ${hasSound ? "with" : "without"} sound. This is ${start}s to ${Number.isFinite(end) ? `${end}s` : "the end"}.${more}`,
         frames,

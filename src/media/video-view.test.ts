@@ -27,11 +27,28 @@ it.skipIf(!ffmpeg || !ffprobe)("reads frames and sound in parts", async () => {
   const sound = await readVideoPart(video, { show: "sound", start: 2, end: 4, fps: 1 }, signal);
   expect(sound.sound?.toString("ascii", 0, 4)).toBe("RIFF");
   expect(sound.sound!.length).toBeGreaterThan(60_000);
-  const short = { show: "frames" as const, start: 0.05, end: 0.5, fps: 1 };
-  expect((await readVideoPart(video, short, signal)).frames).toHaveLength(1);
+  const short = { start: 0.05, end: 0.5, fps: 1 };
+  const [frame, ...others] = (await readVideoPart(video, { show: "frames", ...short }, signal))
+    .frames;
+  expect(frame?.time).toBeCloseTo(0.25, 1);
+  expect(others).toEqual([]);
+  const blip = await readVideoPart(video, { show: "sound", start: 1, end: 1.02, fps: 1 }, signal);
+  expect(blip.sound!.length).toBeGreaterThan(44);
   await expect(readVideoPart(video, { show: "frames", start: 60, fps: 1 }, signal)).rejects.toThrow(
     "Nothing to show at 60s",
   );
+});
+
+it.skipIf(!ffmpeg || !ffprobe)("reports when the picture really starts", async () => {
+  const args =
+    "-v error -f lavfi -i sine=d=6 -itsoffset 3 -f lavfi -i color=red:s=96x64:d=3:r=4 " +
+    "-c:v ffv1 -c:a pcm_s16le -f matroska pipe:1";
+  const { stdout: video } = await promisify(execFile)(ffmpeg!, args.split(" "), {
+    encoding: "buffer",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const { frames } = await readVideoPart(video, { show: "frames", start: 0, fps: 1 }, signal);
+  expect(frames.map((frame) => frame.time)).toEqual([3, 4, 5]);
 });
 
 it("rejects an empty range before decoding", async () => {

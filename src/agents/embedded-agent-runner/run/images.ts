@@ -848,7 +848,9 @@ async function materializePromptMediaMessages(
                   true,
                 );
                 if (loaded?.kind !== "video" || loaded.buffer.length > MAX_VIDEO_BYTES) {
-                  throw new Error("Video attachment unavailable");
+                  throw new Error(
+                    "This video is no longer available or is over 16 MB. Ask for a new or shorter clip.",
+                  );
                 }
                 return loaded.buffer;
               }),
