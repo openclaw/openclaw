@@ -4,7 +4,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathExists, readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { MEMORY_WIKI_WALK_MAX_ENTRIES, walkMemoryWikiDirectory } from "./bounded-walk.js";
+import { countMemoryWikiDirectoryEntries, MEMORY_WIKI_WALK_MAX_ENTRIES } from "./bounded-walk.js";
 import { compileMemoryWikiVault } from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import { appendMemoryWikiLog } from "./log.js";
@@ -181,9 +181,9 @@ export type IngestMemoryWikiSourcesResult = {
 };
 
 async function countSourceEntriesWithIndex(vaultPath: string): Promise<number> {
-  const entries = await walkMemoryWikiDirectory(vaultPath, "sources");
+  const entries = await countMemoryWikiDirectoryEntries(vaultPath, "sources");
   const indexed = await pathExists(path.join(vaultPath, "sources", "index.md"));
-  return entries.length + (indexed ? 0 : 1);
+  return entries + (indexed ? 0 : 1);
 }
 
 export async function ingestMemoryWikiSources(params: {

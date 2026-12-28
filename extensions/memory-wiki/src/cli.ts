@@ -403,12 +403,20 @@ function parseWikiPositiveIntegerOption(value: string, flag: string): number {
   return parsed;
 }
 
-async function readWikiIngestBatchList(listPath: string): Promise<string> {
-  const bytes = await readIngestFile(listPath);
-  if (!isUtf8(bytes)) {
-    throw new Error(`Batch list must be valid UTF-8: ${listPath}. Save it as UTF-8 and retry.`);
+async function readWikiIngestBatch(listPath: string) {
+  try {
+    const bytes = await readIngestFile(listPath);
+    if (!isUtf8(bytes)) {
+      throw new Error(`Batch list must be valid UTF-8: ${listPath}. Save it as UTF-8 and retry.`);
+    }
+    const items = parseMemoryWikiIngestBatch(bytes.toString("utf8"));
+    if (items.length === 0) {
+      throw new Error(`--batch file ${listPath} lists no files.`);
+    }
+    return items;
+  } catch (error) {
+    throw invalidCliArgument(sanitizeTerminalText(formatErrorMessage(error)));
   }
-  return bytes.toString("utf8");
 }
 
 function describeIngestBatchFailure(
@@ -657,10 +665,7 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
         if (!opts.batch.trim()) {
           throw invalidCliArgument("--batch needs the path of a list file.");
         }
-        const items = parseMemoryWikiIngestBatch(await readWikiIngestBatchList(opts.batch));
-        if (items.length === 0) {
-          throw invalidCliArgument(`--batch file ${opts.batch} lists no files.`);
-        }
+        const items = await readWikiIngestBatch(opts.batch);
         const batch = await ingestMemoryWikiSources({ config, items });
         const report = {
           count: batch.results.length,
@@ -668,11 +673,13 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
           indexUpdatedFiles: batch.indexUpdatedFiles,
         };
         if (!batch.failed && batch.staleIndexError === undefined) {
-          printWikiResult(
-            report,
-            opts.json,
-            (value) =>
-              `Ingested ${value.count} source${value.count === 1 ? "" : "s"} with one compile. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
+          writeOutput(
+            formatGatewayJsonOrText(
+              report,
+              opts.json,
+              (value) =>
+                `Ingested ${value.count} source${value.count === 1 ? "" : "s"} with one compile. Refreshed ${value.indexUpdatedFiles.length} index file${value.indexUpdatedFiles.length === 1 ? "" : "s"}.`,
+            ),
           );
           return;
         }
@@ -689,10 +696,12 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
           throw new Error(message);
         }
         process.exitCode = 1;
-        printWikiResult(
-          { ok: false, error: { type: "cli_error", message }, ...report },
-          true,
-          () => message,
+        writeOutput(
+          formatGatewayJsonOrText(
+            { ok: false, error: { type: "cli_error", message }, ...report },
+            true,
+            () => message,
+          ),
         );
         return;
       }

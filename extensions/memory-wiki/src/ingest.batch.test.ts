@@ -3,6 +3,7 @@ import path from "node:path";
 import { Command } from "commander";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { countMemoryWikiDirectoryEntries, walkMemoryWikiDirectory } from "./bounded-walk.js";
 import { registerWikiCli } from "./cli.js";
 import * as compileModule from "./compile.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
@@ -251,6 +252,46 @@ describe("ingestMemoryWikiSources", () => {
     expect(again.results[0]?.created).toBe(false);
   });
 
+  it("counts directory entries the way the compile walk charges them", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-count-");
+    const sources = path.join(rootDir, "sources");
+    await fs.mkdir(path.join(sources, "nested"), { recursive: true });
+    await fs.mkdir(path.join(rootDir, "elsewhere"));
+    for (const file of ["sources/a.md", "sources/nested/b.md", "elsewhere/c.md"]) {
+      await fs.writeFile(path.join(rootDir, file), "x", "utf8");
+    }
+    await fs.symlink(path.join(rootDir, "elsewhere"), path.join(sources, "linked-dir"));
+    await fs.symlink(path.join(sources, "a.md"), path.join(sources, "linked.md"));
+
+    const count = await countMemoryWikiDirectoryEntries(rootDir, "sources");
+
+    await expect(
+      walkMemoryWikiDirectory(rootDir, "sources", { maxEntries: count }),
+    ).resolves.toBeDefined();
+    await expect(
+      walkMemoryWikiDirectory(rootDir, "sources", { maxEntries: count - 1 }),
+    ).rejects.toThrow(/budget exceeded/);
+  });
+
+  it("counts a symlink against the limit, as the compile walk does", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-link-");
+    const inputs = await writeInputs(rootDir, ["one", "two"]);
+    const { config } = await createVault({
+      rootDir: path.join(rootDir, "vault"),
+      initialize: true,
+    });
+    await fs.symlink(inputs[0] as string, path.join(config.vault.path, "sources", "link.md"));
+
+    const batch = await ingestMemoryWikiSources({
+      config,
+      items: inputs.map((inputPath) => ({ inputPath })),
+      maxSourceEntries: 3,
+    });
+
+    expect(batch.results.map((r) => r.pageId)).toEqual(["source.one"]);
+    expect(String(batch.failed?.error)).toContain("sources/ is full");
+  });
+
   it("parses batch lists, skipping blanks and comments", () => {
     expect(
       parseMemoryWikiIngestBatch(
@@ -355,6 +396,46 @@ describe("wiki ingest --batch", () => {
     );
     await expect(runWikiIngest(config, ["--batch", list])).rejects.toThrow(/must be valid UTF-8/);
     await expectNoPage(config, "good");
+  });
+
+  it("keeps terminal controls from the list's own name out of admission errors", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-admit-");
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    const hostile = path.join(rootDir, "list\u001b[31m\u202e.tsv");
+    const rejections: [string | Buffer | undefined, RegExp][] = [
+      [undefined, /ENOENT/],
+      [Buffer.from([0xff, 0x0a]), /must be valid UTF-8/],
+      ["# nothing\n", /lists no files/],
+    ];
+
+    for (const [content, reason] of rejections) {
+      if (content !== undefined) {
+        await fs.writeFile(hostile, content);
+      }
+      const error = await runWikiIngest(config, ["--batch", hostile]).catch(
+        (cause: Error) => cause,
+      );
+      expect((error as Error).message).toMatch(reason);
+      expect((error as Error).message).not.toContain("\u001b");
+      expect((error as Error).message).not.toContain("\u202e");
+    }
+  });
+
+  it("escapes display controls in --json output without changing the values", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-json-");
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    const source = path.join(rootDir, "note\u202e.txt");
+    await fs.writeFile(source, "body\n", "utf8");
+    const list = path.join(rootDir, "list.tsv");
+
+    for (const lines of [[`${source}\tTitle\u202e`], [`${source}\tTitle\u202e`, "missing.txt"]]) {
+      await fs.writeFile(list, lines.join("\n"), "utf8");
+      const stdout = await runWikiIngest(config, ["--batch", list, "--json"]);
+      expect(stdout).not.toContain("\u202e");
+      expect(JSON.parse(stdout).results).toMatchObject([
+        { sourcePath: source, title: "Title\u202e" },
+      ]);
+    }
   });
 
   it("keeps terminal controls from a listed path out of the failure text", async () => {
