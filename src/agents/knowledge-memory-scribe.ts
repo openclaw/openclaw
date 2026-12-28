@@ -352,12 +352,23 @@ export class MemoryScribeWork {
     return undefined;
   }
 
-  continueIncomplete(finalText: string): string | undefined {
+  continueIncomplete(finalText: string, restarted = false): string | undefined {
     const next = this.nextAction();
+    if (!next || next === this.lastContinuation) {
+      return undefined;
+    }
+    // A resumed turn may finish in prose after one checkpoint, without a Scribe status line.
+    const resumedProgress =
+      restarted &&
+      this.workspaceChecked &&
+      !this.statusLine(finalText) &&
+      [...this.files.values()].some(
+        (file) => file.state === "processed" || file.state === "reviewed",
+      );
     if (
-      !next ||
-      next === this.lastContinuation ||
-      (this.formatReport(finalText) === undefined && finalText.trim() !== this.report())
+      !resumedProgress &&
+      this.formatReport(finalText) === undefined &&
+      finalText.trim() !== this.report()
     ) {
       return undefined;
     }
@@ -365,8 +376,8 @@ export class MemoryScribeWork {
     return next;
   }
 
-  formatReport = (text: string): string | undefined => {
-    const status = text
+  private statusLine(text: string): string | undefined {
+    return text
       .split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i)
       .map((line) =>
         line
@@ -377,6 +388,10 @@ export class MemoryScribeWork {
       .findLast((line) =>
         /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
       );
+  }
+
+  formatReport = (text: string): string | undefined => {
+    const status = this.statusLine(text);
     if (this.savedMemories && this.savedMemories !== "complete") {
       const report = this.report();
       const failure = /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\s*[—–:-]?\s*(.+)$/i.exec(

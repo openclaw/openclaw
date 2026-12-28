@@ -619,3 +619,56 @@ it("returns the unread daily note to the same Memory scribe turn once", async ()
   expect(requests()).toBe(2);
   expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });
+
+it("continues a restarted Memory import after a premature plain-text final", async () => {
+  const files = [
+    "MEMORY.md",
+    ...["01", "02", "03", "04-payment-processor", "05", "06"].map(
+      (day) => `memory/2026-10-${day}.md`,
+    ),
+  ].map((path, i) => ({ path, sha256: String(i).repeat(64) }));
+  const expected = files.map(({ path }) => path);
+  const completed = expected.slice(0, 2);
+  const work = new MemoryScribeWork(["memory-md", "daily-notes"]);
+  await work.observe({ files, completed }, undefined, expected, async () => expected.slice(1));
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      trigger: "event",
+      inputProvenance: { kind: "internal_system", sourceTool: "restart" },
+      terminalReplyExpectation: "result-required",
+      completionCheck: { unfinishedPlan: false, memoryScribe: work },
+    },
+  });
+  const requests = mockTurns((model, context, request) => {
+    const file = files[request + 1]!;
+    if (request > 1) {
+      expect(JSON.stringify(context.messages.at(-1))).toContain(file.path);
+    }
+    completed.push(file.path);
+    void work.observe({ completed: [file.path] }, file);
+    return respond(model, "I finished copying the memories.");
+  });
+  await session.prompt("Resume the Memory import.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(completed).toEqual(expected);
+  expect(requests()).toBe(5);
+  expect(work.report()).toMatch(/^Scribe status: done/);
+});
+
+it("keeps explicit stops and limits plain restart corrections to one per pending action", async () => {
+  const work = new MemoryScribeWork(["daily-notes"]);
+  const files = ["01", "02"].map((day) => ({
+    path: `memory/2026-10-${day}.md`,
+    sha256: "a".repeat(64),
+  }));
+  await work.observe({ files, completed: [] });
+  expect(work.continueIncomplete("Stopped.", true)).toBeUndefined();
+  await work.observe({ completed: [files[0]!.path] }, files[0]);
+  expect(work.continueIncomplete("Scribe status: failed", true)).toBeUndefined();
+  expect(work.continueIncomplete("Scribe status: needs attention — stopped", true)).toBeUndefined();
+  expect(work.continueIncomplete("Finished.")).toBeUndefined();
+  expect(work.continueIncomplete("Finished.", true)).toContain(files[1]!.path);
+  expect(work.continueIncomplete("Finished.", true)).toBeUndefined();
+});

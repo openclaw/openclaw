@@ -71,7 +71,11 @@ export function prepareAttemptCompletionCheck(
     next(finalText: string): CompletionAction | undefined {
       const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
       const remaining = memory
-        ? memory.continueIncomplete(finalText)
+        ? memory.continueIncomplete(
+            finalText,
+            attempt.inputProvenance?.kind === "internal_system" &&
+              attempt.inputProvenance.sourceTool === "restart",
+          )
         : /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
           ? undefined
           : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
