@@ -31,8 +31,8 @@ import { resolveMergedModelProviderConfig } from "../../config/model-provider-co
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
-  OperatorRefusalError,
   refuseMissingCronPinnedAccount,
+  refuseUnavailableCronSubscription,
 } from "../../gateway/operator-refusal.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
@@ -443,13 +443,9 @@ export function resolveCronFallbackPolicy(
         return pin;
       }
       const cause = unavailable(recorded);
-      if (job.inferenceBinding?.source === "auto") {
-        throw new OperatorRefusalError("automation-subscription-unavailable", {
-          action: "run this automation",
-          cause,
-        });
-      }
-      throw refuseMissingCronPinnedAccount(cause);
+      throw job.inferenceBinding?.source === "auto"
+        ? refuseUnavailableCronSubscription(cause)
+        : refuseMissingCronPinnedAccount(cause);
     },
   };
 }

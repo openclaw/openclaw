@@ -315,6 +315,13 @@ export class GatewaySecretChangedRefusal extends OperatorRefusalError {
 
 export class CronPermissionRefusal extends OperatorRefusalError {}
 
+export function refuseUnavailableCronSubscription(cause: unknown): OperatorRefusalError {
+  return new OperatorRefusalError("automation-subscription-unavailable", {
+    action: "run this automation",
+    cause,
+  });
+}
+
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {
     action: "run this automation",
