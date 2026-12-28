@@ -81,12 +81,15 @@ async function decodePart(
             ]
           : ["-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le -fflags +bitexact", "sound.wav"];
       if (end > start) {
-        const seek = `${LOCAL_VIDEO} -nostdin -threads 1 -ss ${start} -t ${end - start} -i`;
+        const seek = `${LOCAL_VIDEO} -nostdin -threads 1 -ss ${start} -i`;
         await run(
           [
             resolveFfmpegBin(),
             ...seek.split(" "),
             input,
+            // An input-side limit would count from the first frame, not from the seek position.
+            "-t",
+            String(end - start),
             ...output.split(" "),
             path.join(dir, file),
           ],
@@ -104,10 +107,11 @@ async function decodePart(
         ? await fs.readFile(path.join(dir, "sound.wav"))
         : undefined;
       if (!frames.length && (sound?.length ?? 0) <= WAV_HEADER_BYTES) {
-        const hint = duration
-          ? ` This video is ${duration.toFixed(1)}s long. Use an earlier start.`
-          : "";
-        throw new VideoViewError(`Nothing to show at ${start}s.${hint}`);
+        const hint =
+          duration && start >= duration
+            ? `This video is ${duration.toFixed(1)}s long. Use an earlier start.`
+            : "Try a different or longer range.";
+        throw new VideoViewError(`Nothing to show at ${start}s. ${hint}`);
       }
       const length = duration ? `${duration.toFixed(1)}s` : "unknown length";
       const more =

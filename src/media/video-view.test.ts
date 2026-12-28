@@ -49,6 +49,8 @@ it.skipIf(!ffmpeg || !ffprobe)("reports when the picture really starts", async (
   });
   const { frames } = await readVideoPart(video, { show: "frames", start: 0, fps: 1 }, signal);
   expect(frames.map((frame) => frame.time)).toEqual([3, 4, 5]);
+  const early = { show: "frames" as const, start: 0, end: 2, fps: 1 };
+  await expect(readVideoPart(video, early, signal)).rejects.toThrow("different or longer range");
 });
 
 it("rejects an empty range before decoding", async () => {
