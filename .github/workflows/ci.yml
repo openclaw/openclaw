@@ -1756,6 +1756,18 @@ jobs:
         if: ${{ !cancelled() && steps.workflow_scope.outputs.changed == 'true' }}
         run: bash .ci-harness/scripts/ci-install-security-scanners.sh
 
+      - name: Audit changed GitHub workflows with zizmor
+        if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
+        env:
+          PREK_HOME: ${{ runner.temp }}/security-fast-prek
+        run: |
+          set -euo pipefail
+          mapfile -t workflow_files < "$RUNNER_TEMP/security-workflow-files"
+
+          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
+          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
+            prek run --config "$PRE_COMMIT_CONFIG_PATH" zizmor --files "${workflow_files[@]}"
+
       - name: Setup Node.js
         id: node_setup
         if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
@@ -1792,18 +1804,6 @@ jobs:
       - name: Detect committed private keys
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && steps.scanner_config.outcome == 'success' }}
         run: node "$PRIVATE_KEY_SCANNER_PATH"
-
-      - name: Audit changed GitHub workflows with zizmor
-        if: ${{ !cancelled() && steps.security_scanners.outcome == 'success' && steps.scanner_config.outcome == 'success' && steps.workflow_scope.outputs.changed == 'true' }}
-        env:
-          PREK_HOME: ${{ runner.temp }}/security-fast-prek
-        run: |
-          set -euo pipefail
-          mapfile -t workflow_files < "$RUNNER_TEMP/security-workflow-files"
-
-          printf 'Auditing workflow files:\n%s\n' "${workflow_files[@]}"
-          GIT_ALLOW_PROTOCOL=file GIT_CONFIG_COUNT=0 \
-            prek run --config "$PRE_COMMIT_CONFIG_PATH" zizmor --files "${workflow_files[@]}"
 
       - name: Audit production dependencies
         if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && github.event_name == 'workflow_dispatch' && (startsWith(inputs.dispatch_id, 'full-release-validation-') || startsWith(inputs.dispatch_id, 'release-native-android-')) }}

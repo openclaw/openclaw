@@ -369,35 +369,39 @@ it.each(["pull_request", "push", "schedule", "workflow_dispatch"] as const)(
 );
 
 it.each(["pull_request", "workflow_dispatch"])(
-  "runs the workflow-owned installer before candidate protocol code on %s",
+  "runs workflow-owned scanner setup and audit before candidate protocol code on %s",
   (eventName) => {
     const fixture = createFixture();
+    const prek = join(fixture.bin, "prek");
+    writeExecutable(prek, ["#!/bin/sh", 'echo "workflow scanner"']);
+    writeFileSync(join(fixture.runnerTemp, "security-workflow-files"), ".github/workflows/a.yml\n");
     const protocol = `import fs from "node:fs";
-fs.writeFileSync(${JSON.stringify(`.ci-harness/${installerPath}`)}, "echo replaced\\nexit 97\\n");
+fs.writeFileSync(${JSON.stringify(prek)}, "#!/bin/sh\\necho replaced\\nexit 97\\n");
 console.log("candidate protocol coverage");\n`;
     fixture.write({
       "scripts/check-protocol-event-coverage.mjs": protocol,
       "scripts/check-protocol-event-coverage.mts": protocol,
     });
     const installName = "Install security scanners";
+    const auditName = "Audit changed GitHub workflows with zizmor";
     const protocolName = "Check mobile protocol event coverage";
-    expect(securityStepIndex(installName)).toBeLessThan(
-      securityStepIndex("Setup protocol coverage compatibility dependencies"),
-    );
+    for (const name of [installName, auditName]) {
+      expect(securityStepIndex(name)).toBeLessThan(
+        securityStepIndex("Setup protocol coverage compatibility dependencies"),
+      );
+    }
     const results = securitySteps
-      .filter((step) => step.name === installName || step.name === protocolName)
+      .filter((step) => step.name === auditName || step.name === protocolName)
       .map((step) =>
         fixture.run(step, {
-          RUNNER_ARCH: "unsupported",
+          PRE_COMMIT_CONFIG_PATH: join(fixture.runnerTemp, "trusted-config.yaml"),
           GITHUB_EVENT_NAME: eventName,
           OPENCLAW_CI_CHECKOUT_REVISION: eventName === "pull_request" ? "workflow" : "candidate",
           OPENCLAW_CI_WORKFLOW_REVISION: "workflow",
         }),
       );
-    expect(results.map((result) => result.status)).toEqual([1, 0]);
-    expect(results[0].stderr).toContain(
-      "Unsupported security-fast runner architecture: unsupported",
-    );
+    expect(results.map((result) => result.status)).toEqual([0, 0]);
+    expect(results[0].stdout).toContain("workflow scanner\n");
     expect(results[1].stdout).toBe("candidate protocol coverage\n");
   },
 );
