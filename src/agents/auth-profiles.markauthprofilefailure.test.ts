@@ -360,11 +360,14 @@ describe("provider-driven rate-limit cooldowns", () => {
   });
 });
 
-const managedSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: [{ id: "local-gateway", providers: ["local"], managesOwnAvailability: true }],
-});
 const withManagedProvider = (run: () => Promise<void>) =>
-  withPluginMetadataSnapshotScope(managedSnapshot, run, { trustConfigIdentity: true });
+  withPluginMetadataSnapshotScope(
+    createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "local-gateway", providers: ["local"], managesOwnAvailability: true }],
+    }),
+    run,
+    { trustConfigIdentity: true },
+  );
 
 it.each([10_000, 120_000])(
   "keeps the local timeout when a provider takes over a %i ms limit",
