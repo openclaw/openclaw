@@ -537,6 +537,14 @@ async function dispatchSlackMessageWithSetup(
       if (agentRunOutcome === "completed") {
         failurePolicy.complete();
       }
+      if (
+        result.deferredToActiveRun === "steer" &&
+        prepared.ctxPayload.InboundEventKind !== "room_event" &&
+        !result.sendPolicyDenied &&
+        result.sourceReplyDeliveryMode !== "message_tool_only"
+      ) {
+        void setup.showJoinedReaction();
+      }
     }
   } catch (err) {
     dispatchError ??= err;

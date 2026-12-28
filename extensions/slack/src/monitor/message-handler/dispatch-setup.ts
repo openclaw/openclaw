@@ -103,6 +103,22 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     void statusReactions.setQueued();
   }
 
+  const showJoinedReaction = async () => {
+    if (
+      !reactionMessageTs ||
+      !prepared.ackReactionValue ||
+      (cfg.messages?.ackReactionScope ?? "group-mentions") !== "group-mentions" ||
+      (await prepared.ackReactionPromise)
+    ) {
+      return;
+    }
+    await updateReaction(reactSlackMessage, reactionMessageTs, "👍").catch((err: unknown) => {
+      logVerbose(
+        `slack: joined reaction failed for channel ${message.channel}: ${formatSlackError(err)}`,
+      );
+    });
+  };
+
   const hasRepliedRef = { value: false };
   const replyPlan = createSlackReplyDeliveryPlan({
     replyToMode: replyDeliveryMode,
@@ -245,6 +261,7 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     messageSentHookContext,
     statusReactionsEnabled,
     statusReactions,
+    showJoinedReaction,
     hasRepliedRef,
     threadStatusGate,
     replyPlan,
