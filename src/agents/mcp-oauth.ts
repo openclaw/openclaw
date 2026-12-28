@@ -1,6 +1,7 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { logWarn } from "../logger.js";
 import type { OpenClawStateLeaseWorkerAuthority } from "../state/openclaw-state-lease-worker-owner.js";
 import {
   type OpenClawStateAsyncLeaseContext,
@@ -43,14 +44,17 @@ import {
   deleteMcpOAuthPendingAuthorizationsByPrefix,
   listMcpOAuthStoreKeysByPrefix,
   countMcpOAuthStorePrincipals,
+  readMcpOAuthPendingEntry,
   readMcpOAuthStore,
   readMcpOAuthStoreReadOnly,
   readMcpOAuthStoreStatuses,
+  restoreMcpOAuthSession,
   mutateMcpOAuthStore,
   writeMcpOAuthPendingAuthorization,
   type McpOAuthStore,
 } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
+import type { McpOAuthSessionRestore } from "./mcp-oauth-store.types.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export type { McpOAuthPrincipalStatus } from "./mcp-oauth-status.js";
@@ -401,6 +405,7 @@ async function runMcpOAuthAuthorizationAttempt(
     suppressStoredTokens?: boolean;
     allowCallbackRelay?: boolean;
     login?: McpOAuthLoginLifecycle;
+    beforeSessionWrite?: (authorizationUrl?: string) => void;
   },
   lease: OpenClawStateAsyncLeaseContext,
   context: OpenClawStateWorkerContext,
@@ -423,6 +428,7 @@ async function runMcpOAuthAuthorizationAttempt(
     replaceAuthorization: Boolean(params.authorizationCode) || params.suppressStoredTokens,
     lease,
     login: params.login,
+    beforeSessionWrite: params.beforeSessionWrite,
     storeContext: context,
     refreshBoundary: boundary,
   });
@@ -454,13 +460,36 @@ async function runMcpOAuthAuthorizationAttempt(
   return result === "AUTHORIZED" ? "authorized" : "redirect";
 }
 
+async function restoreStoppedMcpOAuthSession(
+  identity: McpOAuthIdentity,
+  restore: McpOAuthSessionRestore,
+  context: OpenClawStateWorkerContext,
+): Promise<void> {
+  const { storeKey } = identity;
+  try {
+    await withMcpOAuthLease(
+      storeKey,
+      (lease) => restoreMcpOAuthSession({ storeKey, lease, context }, restore),
+      undefined,
+      context,
+    );
+  } catch (error) {
+    const { redactMcpDiagnosticError } = await import("./mcp-error.js");
+    logWarn(
+      `bundle-mcp: could not clean up a stopped sign-in for server "${identity.serverName}": ${redactMcpDiagnosticError(error)}`,
+    );
+  }
+}
+
 export async function startMcpOAuthAuthorization(
   identity: McpOAuthIdentity,
   config: ResolvedHttpMcpTransportConfig,
   opts: { redirectUrl?: string; allowCallbackRelay?: boolean; login?: McpOAuthLoginLifecycle },
 ): Promise<McpOAuthAuthorizationStartResult> {
   const storeKey = identity.storeKey;
-  return await withMcpOAuthLease(
+  const storeContext = captureOpenClawStateWorkerContext();
+  let restore: McpOAuthSessionRestore | undefined;
+  return await withMcpOAuthLease<McpOAuthAuthorizationStartResult>(
     storeKey,
     async (lease, context) => {
       opts.login?.assertCurrent();
@@ -493,6 +522,30 @@ export async function startMcpOAuthAuthorization(
         ...config.oauth,
         ...(redirectUrl ? { redirectUrl } : {}),
       };
+      let beforeSessionWrite: ((authorizationUrl?: string) => void) | undefined;
+      if (opts.login) {
+        const { codeVerifier, lastAuthorizationUrl, clientInformation } = store;
+        const earlierState = readMcpOAuthAuthorizationState(lastAuthorizationUrl);
+        const earlierPending = earlierState
+          ? await readMcpOAuthPendingEntry(earlierState, context)
+          : undefined;
+        opts.login.assertCurrent();
+        const session = lastAuthorizationUrl
+          ? {
+              codeVerifier,
+              lastAuthorizationUrl,
+              redirectUrl: store.redirectUrl,
+              clientInformation: hasMcpOAuthIssuer(clientInformation)
+                ? clientInformation
+                : undefined,
+            }
+          : undefined;
+        beforeSessionWrite = (authorizationUrl = lastAuthorizationUrl) => {
+          restore = authorizationUrl
+            ? { authorizationUrl, session, pending: earlierPending }
+            : undefined;
+        };
+      }
       const attempt = {
         identity,
         config: oauthConfig,
@@ -506,6 +559,7 @@ export async function startMcpOAuthAuthorization(
           pendingChallenge?.requiresAuthorization === true ||
           (store.tokens !== undefined && !store.tokens.refresh_token && !tokenUsable),
         login: opts.login,
+        beforeSessionWrite,
       };
       let result: "authorized" | "redirect";
       try {
@@ -555,7 +609,20 @@ export async function startMcpOAuthAuthorization(
       };
     },
     opts.login?.signal,
-  );
+    storeContext,
+  )
+    .then((started) => {
+      if (started.status === "redirect") {
+        opts.login?.assertCurrent();
+      }
+      return started;
+    })
+    .catch(async (error: unknown) => {
+      if (restore) {
+        await restoreStoppedMcpOAuthSession(identity, restore, storeContext);
+      }
+      throw error;
+    });
 }
 
 export async function completeMcpOAuthAuthorization(

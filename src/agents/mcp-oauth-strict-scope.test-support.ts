@@ -16,6 +16,7 @@ export async function startScopedMcpServer() {
   let origin = "";
   let issued = 0;
   let authorizedScope = "";
+  let authorizedClient: string | undefined;
   const accessScopes = new Map<string, string>();
   const refreshScopes = new Map<string, string>();
   const refreshRequests: string[] = [];
@@ -79,7 +80,8 @@ export async function startScopedMcpServer() {
       const metadata = JSON.parse(await readRequestText(request)) as Record<string, unknown>;
       registrations.push(metadata);
       await control.beforeSetup?.("registration");
-      return respondJson(response, { ...metadata, client_id: "fixture-client" }, 201);
+      const suffix = registrations.length > 1 ? `-${registrations.length}` : "";
+      return respondJson(response, { ...metadata, client_id: `fixture-client${suffix}` }, 201);
     }
     if (path === "/token") {
       const body = await readRequestText(request);
@@ -87,7 +89,9 @@ export async function startScopedMcpServer() {
       const refreshes = form.get("grant_type") === "refresh_token";
       const presented = form.get("refresh_token") ?? "";
       const originalScope = refreshes ? refreshScopes.get(presented) : authorizedScope;
-      if (originalScope === undefined) {
+      const wrongClient =
+        !refreshes && authorizedClient !== undefined && form.get("client_id") !== authorizedClient;
+      if (originalScope === undefined || wrongClient) {
         return respondJson(response, { error: "invalid_grant" }, 400);
       }
       const requestedScope = refreshes ? form.get("scope") : null;
@@ -193,8 +197,9 @@ export async function startScopedMcpServer() {
     refreshRequests,
     openRefusals,
     permissionsOf: (accessToken: string) => accessScopes.get(accessToken),
-    authorize: (scope: string) => {
+    authorize: (scope: string, client?: string) => {
       authorizedScope = scope;
+      authorizedClient = client;
     },
     allow: (accessToken: string, scope: string) => accessScopes.set(accessToken, scope),
     allowRefresh: (refreshToken: string, scope: string) => refreshScopes.set(refreshToken, scope),

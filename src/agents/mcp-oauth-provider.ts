@@ -100,6 +100,7 @@ export async function createMcpOAuthClientProvider(params: {
   replaceAuthorization?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
   login?: McpOAuthLoginLifecycle;
+  beforeSessionWrite?: (authorizationUrl?: string) => void;
   storeContext: OpenClawStateWorkerContext;
   refreshBoundary?: McpOAuthRefreshBoundary;
 }): Promise<OAuthClientProvider> {
@@ -256,6 +257,7 @@ export async function createMcpOAuthClientProvider(params: {
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
+      params.beforeSessionWrite?.();
       await updateStore({ kind: "clientInformation", clientInformation });
       selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       params.login?.assertCurrent();
@@ -318,6 +320,7 @@ export async function createMcpOAuthClientProvider(params: {
       if (params.login && (!state || !preparedVerifier)) {
         throw new Error("MCP OAuth authorization preparation is incomplete.");
       }
+      params.beforeSessionWrite?.(authorizationUrl.toString());
       await updateStore(
         {
           kind: "authorizationRedirect",

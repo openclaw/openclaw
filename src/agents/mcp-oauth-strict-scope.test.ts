@@ -5,6 +5,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -27,6 +28,7 @@ import {
 } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { confirmMcpOAuthGrantedScope, McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
+import * as oauthStore from "./mcp-oauth-store.js";
 import {
   readMcpOAuthPendingAuthorization,
   readMcpOAuthStoreReadOnly,
@@ -1099,6 +1101,159 @@ it.each(
     }),
   ).resolves.toBe("authorized");
   expect(await accessToken(oauth)).toBe("fixture-access-1");
+});
+
+type StoppedWrite = "client registration" | "redirect" | "pending sign-in";
+function stopAfter(write: StoppedWrite, stop: () => void) {
+  const { mutateMcpOAuthStore: mutate, writeMcpOAuthPendingAuthorization: insert } = oauthStore;
+  const kind = write === "redirect" ? "authorizationRedirect" : "clientInformation";
+  const inserted: string[] = [];
+  const spies = [
+    vi.spyOn(oauthStore, "mutateMcpOAuthStore").mockImplementation(async (...args) => {
+      const result = await mutate(...args);
+      if (write !== "pending sign-in" && args[1].kind === kind) {
+        stop();
+      }
+      return result;
+    }),
+    vi
+      .spyOn(oauthStore, "writeMcpOAuthPendingAuthorization")
+      .mockImplementation(async (...args) => {
+        await insert(...args);
+        inserted.push(args[1]);
+        stop();
+      }),
+  ];
+  return { inserted, restore: () => spies.forEach((spy) => spy.mockRestore()) };
+}
+const EARLIER_ORIGIN = "http://localhost:18789";
+async function startEarlierSignIn(oauth: ScopedMcpOAuthConfig) {
+  loseSignIn();
+  const identity = operator();
+  seedMcpOAuthStoreForTest(identity.storeKey, {
+    ...(await readStore()),
+    clientInformation: undefined,
+  });
+  const started = await startMcpOAuthAuthorization(identity, configFor(oauth), {
+    redirectUrl: `${EARLIER_ORIGIN}/oauth/mcp/callback`,
+  });
+  if (started.status !== "redirect") {
+    throw new Error("Expected an earlier sign-in");
+  }
+  return started;
+}
+const pendingEntry = (signInState: string) =>
+  oauthStore.readMcpOAuthPendingEntry(signInState, captureOpenClawStateWorkerContext());
+
+it.each(
+  [READ_ONLY, { scope: "docs.read" }].flatMap((oauth) =>
+    (["client registration", "redirect", "pending sign-in"] as const).map((write) => ({
+      write,
+      oauth,
+    })),
+  ),
+)(
+  "keeps the earlier link when a call is stopped after the $write write with $oauth",
+  async (entry) => {
+    const { write, oauth } = entry;
+    seedGrant("docs.read");
+    await using session = openSession(oauth);
+    const call = await session.ownerChat();
+    const earlier = await startEarlierSignIn(oauth);
+    const before = await readStore();
+    const pendingBefore = await pendingEntry(earlier.state);
+    expect(pendingBefore?.storeKey).toBe(operator().storeKey);
+
+    const controller = new AbortController();
+    const stopped = stopAfter(write, () => controller.abort());
+    try {
+      await expect(call("read_page", controller.signal)).rejects.toThrow(
+        "requires additional OAuth authorization",
+      );
+    } finally {
+      stopped.restore();
+    }
+    expect(controller.signal.aborted).toBe(true);
+    expect(fixture.registrations).toHaveLength(2);
+    expect(stopped.inserted).toHaveLength(write === "pending sign-in" ? 1 : 0);
+    for (const unseen of stopped.inserted) {
+      expect(await pendingEntry(unseen)).toBeUndefined();
+    }
+    expect(await readStore()).toEqual(before);
+    expect(await pendingEntry(earlier.state)).toEqual(pendingBefore);
+
+    fixture.authorize("docs.read", "fixture-client");
+    await expect(
+      completeOperatorMcpOAuthLink({
+        ...linkParams(oauth),
+        callbackUrl: `${earlier.redirectUrl}?code=fixture-code&state=${earlier.state}`,
+      }),
+    ).resolves.toBe("authorized");
+    await expect(call("read_page")).resolves.toMatchObject({ content: [{ text: "page text" }] });
+  },
+);
+
+it("leaves a newer sign-in alone when a stopped one is cleaned up", async () => {
+  seedGrant("docs.read");
+  await using session = openSession(READ_ONLY);
+  const call = await session.ownerChat();
+  await startEarlierSignIn(READ_ONLY);
+  const { storeKey } = operator();
+  const newer = {
+    ...(await readStore()),
+    codeVerifier: "newer-verifier",
+    lastAuthorizationUrl: `${fixture.origin}/authorize?state=newer-state`,
+    redirectUrl,
+  };
+  const controller = new AbortController();
+  const stopped = stopAfter("redirect", () => {
+    seedMcpOAuthStoreForTest(storeKey, newer, "newer-state");
+    controller.abort();
+  });
+  const cleanUp = vi.spyOn(oauthStore, "restoreMcpOAuthSession");
+  try {
+    await expect(call("read_page", controller.signal)).rejects.toThrow();
+    expect(cleanUp).toHaveBeenCalledOnce();
+  } finally {
+    cleanUp.mockRestore();
+    stopped.restore();
+  }
+  expect(await readStore()).toEqual(newer);
+  expect(await readMcpOAuthPendingAuthorization("newer-state")).toBe(storeKey);
+});
+
+it("reports a failed clean-up and keeps the reason for the stop", async () => {
+  seedGrant("docs.read");
+  loseSignIn();
+  const controller = new AbortController();
+  const reason = new Error("stopped by the owner");
+  const assertCurrent = () => controller.signal.throwIfAborted();
+  const stopped = stopAfter("redirect", () => controller.abort(reason));
+  const cleanUp = vi
+    .spyOn(oauthStore, "restoreMcpOAuthSession")
+    .mockRejectedValue(new Error(`no space at https://db.example/x?access_token=${PRIVATE_VALUE}`));
+  const warnings = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  try {
+    const failure = await startMcpOAuthAuthorization(operator(), configFor(READ_ONLY), {
+      redirectUrl,
+      login: {
+        signal: controller.signal,
+        assertCurrent,
+        onAuthorizationPublished() {},
+        beforeTokensSaved() {},
+        onTokensSaved() {},
+      },
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: "OPENCLAW_STATE_LEASE_ABORTED", cause: reason });
+    expect(warnings).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/could not clean up a stopped sign-in for server "docs": no space/),
+    );
+    expect(String(warnings.mock.calls)).not.toContain(PRIVATE_VALUE);
+  } finally {
+    warnings.mockRestore();
+    cleanUp.mockRestore();
+    stopped.restore();
+  }
 });
 
 it("names the refused scope next to the sign-in when a new chat cannot connect", async () => {

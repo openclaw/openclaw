@@ -24,7 +24,11 @@ import {
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
 import { McpOAuthStoreCorruptionError } from "./mcp-oauth-store-error.js";
-import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.js";
+import type {
+  McpOAuthPendingEntry,
+  McpOAuthScopeLimit,
+  McpOAuthStore,
+} from "./mcp-oauth-store.types.js";
 
 export type McpOAuthDatabase = Pick<
   OpenClawStateKyselyDatabase,
@@ -236,7 +240,7 @@ export type McpOAuthReadOnlyOperations = {
   "mcpOAuth.statuses": { input: readonly McpOAuthStatusQuery[]; output: McpOAuthPrincipalStatus[] };
   "mcpOAuth.readOnly": { input: string; output: McpOAuthStore };
   "mcpOAuth.keys": { input: string; output: string[] };
-  "mcpOAuth.pending": { input: string; output: string | undefined };
+  "mcpOAuth.pending": { input: string; output: McpOAuthPendingEntry | undefined };
   "mcpOAuth.countPrincipals": { input: McpOAuthPrincipalQuery; output: number };
 };
 
@@ -326,18 +330,19 @@ export function countMcpOAuthPrincipalsInDatabase(
 export function readMcpOAuthPendingInDatabase(
   database: EngineConnection,
   state: string,
-): string | undefined {
+): McpOAuthPendingEntry | undefined {
   if (!tableExists(database, "mcp_oauth_pending_authorizations")) {
     return undefined;
   }
-  return executeSqliteQueryTakeFirstSync(
+  const row = executeSqliteQueryTakeFirstSync(
     database,
     getNodeSqliteKysely<McpOAuthDatabase>(database)
       .selectFrom("mcp_oauth_pending_authorizations")
-      .select("store_key")
+      .select(["store_key", "create_time"])
       .where("state", "=", state)
       .where("create_time", ">", Date.now() - MCP_OAUTH_PENDING_STATE_TTL_MS),
-  )?.store_key;
+  );
+  return row && { state, storeKey: row.store_key, createTime: row.create_time };
 }
 
 export function replaceMcpOAuthStoreInDatabase(
