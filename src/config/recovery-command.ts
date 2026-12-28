@@ -14,9 +14,10 @@ type RecoveryTarget = {
 const snapshotTarget = new AsyncLocalStorage<RecoveryTarget>();
 
 function selectedProfile(env: NodeJS.ProcessEnv): string {
-  const profile = env.OPENCLAW_CONFIG_PATH?.trim()
-    ? callerValue(env, "OPENCLAW_PROFILE")
-    : env.OPENCLAW_PROFILE;
+  const profile =
+    env.OPENCLAW_CONFIG_PATH?.trim() || env.OPENCLAW_STATE_DIR?.trim()
+      ? callerValue(env, "OPENCLAW_PROFILE")
+      : env.OPENCLAW_PROFILE;
   return profile?.trim() ?? "";
 }
 

@@ -104,6 +104,34 @@ describe("config cli integration", () => {
     },
   );
 
+  it("keeps warning commands on the inherited state directory when a file sets a profile", async () => {
+    const config = {
+      env: { vars: { OPENCLAW_PROFILE: "work" } },
+      plugins: { deny: ["skill-workshop"] },
+      logging: { redactPatterns: ["["] },
+    };
+    await withConfig(JSON.stringify(config), async ({ tempDir, configPath }) => {
+      const state = path.join(tempDir, ".openclaw");
+      fs.mkdirSync(state);
+      fs.copyFileSync(configPath, path.join(state, "openclaw.json"));
+      vi.stubEnv("OPENCLAW_HOME", tempDir);
+      vi.stubEnv("OPENCLAW_STATE_DIR", state);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      vi.stubEnv("OPENCLAW_PROFILE", undefined);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      try {
+        await run("validate", "--json");
+        const result = JSON.parse(logs[0] ?? "");
+        expect(result.path).toBe(path.join(state, "openclaw.json"));
+        expect(logs[0]).toContain("openclaw --profile default doctor --fix");
+        expect(logs[0]).toContain("openclaw --profile default config validate");
+        expect(logs[0]).not.toContain("--profile work");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it("preserves the saved Gateway port for inherited dev repairs", async () => {
     vi.stubEnv("OPENCLAW_PROFILE", "dev");
     vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
