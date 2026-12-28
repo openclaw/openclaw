@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  wikiFoldedFilenames,
   wikiLiteralAliases,
   wikiPathKeys,
   normalizeWikiAlias,
@@ -53,6 +54,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsByTitleSlug = new Map<string, number[]>();
   const positionsByAlias = new Map<string, number[]>();
   const filenames = new Set(allPages.flatMap((page) => wikiPathKeys(page.relativePath)));
+  const foldedFilenames = wikiFoldedFilenames(allPages);
   const literalAliases = new Set(allPages.flatMap(wikiLiteralAliases));
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
@@ -66,6 +68,8 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       const keys = wikiLinkLookupKeys(
         target,
         candidate.markdownLinkStart !== undefined && i >= candidate.markdownLinkStart,
+        foldedFilenames,
+        literalAliases,
       );
       if (keys.path) {
         pushPosition(positionsByLinkTarget, keys.path, position);

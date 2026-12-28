@@ -135,7 +135,18 @@ export function wikiPathKeys(raw: string) {
   return keys;
 }
 
-export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
+export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
+  return new Set(
+    pages.map((page) => normalizeLowercaseStringOrEmpty(path.posix.basename(page.relativePath))),
+  );
+}
+
+export function wikiLinkLookupKeys(
+  raw: string,
+  resolvedMarkdown: boolean,
+  foldedFilenames: ReadonlySet<string>,
+  literalAliases: ReadonlySet<string>,
+) {
   if (resolvedMarkdown) {
     return { path: normalizeWikiFilename(raw), alias: "", slug: "" };
   }
@@ -145,11 +156,22 @@ export function wikiLinkLookupKeys(raw: string, resolvedMarkdown: boolean) {
   const hasQuery = target.includes("?");
   const qualified = (hasQuery ? pathPart : filename).includes("/");
   const extension = /\.md$/i.test(filename);
-  const alias = filename.includes("/") ? "" : normalizeWikiFilename(target);
+  let alias = filename.includes("/") ? "" : normalizeWikiFilename(target);
+  if (extension && alias && !hasQuery) {
+    const folded = normalizeLowercaseStringOrEmpty(alias);
+    // A differently cased file reference must not resolve through a title or slug.
+    if (foldedFilenames.has(folded)) {
+      return { path: filename, alias: "", slug: "" };
+    }
+    if (!literalAliases.has(folded)) {
+      alias = normalizeWikiAlias(alias);
+    }
+  }
   return {
     path: qualified || extension || !hasQuery ? filename : "",
     alias,
-    slug: alias && !extension && !alias.includes("/") ? slugifyWikiSegment(alias) : "",
+    slug:
+      alias && !(extension && hasQuery) && !alias.includes("/") ? slugifyWikiSegment(alias) : "",
   };
 }
 

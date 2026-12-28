@@ -276,6 +276,10 @@ describe("lintMemoryWikiVault", () => {
       { pageType: "source", id: "source.indexer", title: "Indexer" },
       "# Indexer\n\n[Draft](../entities/Plan%23draft.md)\n",
     );
+    const { pages } = await compiler.compileMemoryWikiVault(config);
+    const indexer = pages.find((item) => item.relativePath === "sources/indexer.md");
+    expect(indexer?.linkTargets).toContain("entities/Plan#draft.md");
+    expect(indexer).not.toHaveProperty("markdownLinkStart");
     const result = await lintMemoryWikiVault(config);
     expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");
     expect(await read("entities/Plan#draft.md")).toContain("Indexer");
@@ -314,7 +318,11 @@ describe("lintMemoryWikiVault", () => {
     ["Folder Release 1", "./folder/release-1", false],
     ["Roadmap V2 Next", "./Roadmap?V2/Next", false],
     ["Planning Notes#Archive", "planning-notes#Review", false],
-    ["Alpha Database", "Alpha-Database.md", false],
+    ["Alpha Database", "Alpha-Database.md", true],
+    ["Quarterly Plan", "Quarterly Plan.md", true],
+    ["Quarterly Plan", "folder/Quarterly Plan.md", false],
+    ["Plan!", "MILESTONE.md", false],
+    ["Milestone", "MILESTONE.md", false],
   ] as const)("agrees with lint on the title slug for %s", async (title, link, valid) => {
     const { config, page, read } = await createLintVault();
     await page("entities/milestone.md", { pageType: "entity", id: "entity.target", title });

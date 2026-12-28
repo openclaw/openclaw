@@ -409,6 +409,7 @@ export type RefreshMemoryWikiIndexesResult = {
 };
 
 type CompileMemoryWikiOptions = {
+  includeLinkOffsets?: boolean;
   sourcePageWrites?: "update" | "preserve";
   signal?: AbortSignal;
 };
@@ -975,7 +976,9 @@ async function compileMemoryWikiVaultUnlocked(
   return {
     vaultRoot: rootDir,
     pageCounts: counts,
-    pages,
+    pages: options?.includeLinkOffsets
+      ? pages
+      : pages.map(({ markdownLinkStart: _offset, ...page }) => page),
     frontmatterErrors: scan.frontmatterErrors,
     claimCount: pages.reduce((total, page) => total + page.claims.length, 0),
     updatedFiles,

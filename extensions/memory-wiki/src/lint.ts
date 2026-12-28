@@ -19,6 +19,7 @@ import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
   normalizeWikiFilename,
+  wikiFoldedFilenames,
   wikiLiteralAliases,
   wikiPathKeys,
   normalizeWikiAlias,
@@ -68,6 +69,7 @@ type LintMemoryWikiResult = {
 
 type WikiLinkTargetIndex = {
   pathTargets: Set<string>;
+  foldedFilenames: Set<string>;
   aliasTargets: Set<string>;
 };
 
@@ -102,6 +104,7 @@ function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefine
 function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex {
   const index: WikiLinkTargetIndex = {
     pathTargets: new Set(),
+    foldedFilenames: wikiFoldedFilenames(pages),
     aliasTargets: new Set(),
   };
   for (const page of pages) {
@@ -122,7 +125,12 @@ function hasValidWikiLinkTarget(
   rawTarget: string,
   resolvedMarkdown: boolean,
 ): boolean {
-  const keys = wikiLinkLookupKeys(rawTarget, resolvedMarkdown);
+  const keys = wikiLinkLookupKeys(
+    rawTarget,
+    resolvedMarkdown,
+    index.foldedFilenames,
+    index.aliasTargets,
+  );
   if (!keys.path && !keys.alias) {
     return true;
   }
@@ -396,10 +404,10 @@ export async function lintMemoryWikiVault(
   config: ResolvedMemoryWikiConfig,
   options: { signal?: AbortSignal } = {},
 ): Promise<LintMemoryWikiResult> {
-  const compileResult = await compileMemoryWikiVault(
-    config,
-    options.signal ? { signal: options.signal } : undefined,
-  );
+  const compileResult = await compileMemoryWikiVault(config, {
+    signal: options.signal,
+    includeLinkOffsets: true,
+  });
   options.signal?.throwIfAborted();
   const sourceSyncState = await readMemoryWikiSourceSyncState(config.vault.path);
   const managedImportedSourcePagePaths = new Set(
