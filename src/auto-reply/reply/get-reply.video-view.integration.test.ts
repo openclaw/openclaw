@@ -28,6 +28,7 @@ const ffprobe = resolveSystemBin("ffprobe", { trust: "standard" });
 /** Answers each request with the next scripted video_view call, then with text. */
 async function converse(options: {
   allow: boolean;
+  quoted?: boolean;
   input: ("text" | "image" | "audio")[];
   turns: { text: string; call?: Record<string, unknown> }[];
 }): Promise<string[]> {
@@ -116,6 +117,12 @@ async function converse(options: {
         let total = 0;
         for (const [index, turn] of options.turns.entries()) {
           call = turn.call;
+          const clip = {
+            path: file,
+            contentType: "video/mp4",
+            kind: "video" as const,
+            ...(options.quoted ? { source: "quote" as const } : {}),
+          };
           await getReplyFromConfig(
             {
               Body: turn.text,
@@ -132,7 +139,7 @@ async function converse(options: {
               CommandAuthorized: true,
               MessageSid: String(index),
               SessionKey: "agent:main:discord:123",
-              media: index === 0 ? [{ path: file, contentType: "video/mp4", kind: "video" }] : [],
+              media: index === 0 ? [clip] : [],
             },
             {},
             cfg,
@@ -209,6 +216,21 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(request).not.toContain("source_ref=");
     expect(request).not.toContain("video_view");
     expect(request).toContain("video omitted");
+  },
+  120_000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "keeps the notice for a quoted video on image-only models",
+  async () => {
+    const [request] = await converse({
+      allow: true,
+      quoted: true,
+      input: ["text", "image"],
+      turns: [{ text: "what happens?" }],
+    });
+    expect(request).not.toContain("source_ref=");
+    expect(request).toContain("provider does not support native video");
   },
   120_000,
 );

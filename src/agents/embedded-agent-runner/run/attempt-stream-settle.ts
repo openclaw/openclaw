@@ -625,7 +625,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : undefined,
         supportsNativeAudio,
         videoViewOwner: input.abortSignal,
-        supportsNativeVideo: providerInput?.includes("video"),
+        // Responses has no video input. Other APIs keep "unknown" when the input list is not known.
+        supportsNativeVideo:
+          providerInput?.includes("video") ??
+          (attempt.model.api === "openai-responses" ||
+          attempt.model.api === "openai-chatgpt-responses"
+            ? false
+            : undefined),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
