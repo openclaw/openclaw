@@ -38,7 +38,6 @@ import {
 import {
   type StreamEvent,
   type MockOpenAiRequestKind,
-  type FindMockToolPlan,
   type MockCompactionSummaryFaultMode,
   type QaMockProviderDispatchRequest,
   type QaMockProviderDispatchResult,
@@ -371,7 +370,8 @@ async function buildResponsesPayload(
     waitForTerminalRequesterSettled: (caseName: string, childSessionKey: string) => Promise<void>;
     requestKind: MockOpenAiRequestKind;
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
-    findPlan: FindMockToolPlan;
+    completion: ReturnType<typeof readScenarioToolCompletion>;
+    completedCompactionWrite: boolean;
   },
 ) {
   const model = typeof body.model === "string" ? body.model : "";
@@ -382,12 +382,6 @@ async function buildResponsesPayload(
   const currentPrompt = splitMockConversationContext(prompt).current;
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
-  const completion = readScenarioToolCompletion(
-    toolDeclarationBody,
-    input,
-    allInputText,
-    options.findPlan,
-  );
   const {
     hasCodeModeControlOutput,
     codeModeControlJson,
@@ -396,7 +390,7 @@ async function buildResponsesPayload(
     scenarioToolOutput,
     toolJson,
     hasCompletedStructuredWrite,
-  } = completion;
+  } = options.completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   if (options.requestKind === "compaction-summary") {
@@ -501,7 +495,7 @@ async function buildResponsesPayload(
     return pendingWait;
   }
   if (scenarioState.compactionRetryActive) {
-    if (isCanonicalCompactionRetryWriteResult(toolOutput, completion)) {
+    if (options.completedCompactionWrite) {
       scenarioState.compactionRetryActive = false;
       return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
     }
@@ -1878,16 +1872,24 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       servedFaultMarkers: servedCompactionSummaryFaultMarkers,
     });
     const compactionRequested = QA_COMPACTION_RETRY_PROMPT_RE.test(taskPrompt);
-    const toolOutput = extractToolOutput(input);
+    const completion = readScenarioToolCompletion(
+      toolDeclarationBody,
+      input,
+      allInputText,
+      findPlan,
+    );
+    const { rawToolOutput: toolOutput } = completion;
+    const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
+    const writeReceipt =
+      codeModeExecSurface === "guest" && completion.hasCodeModeControlOutput
+        ? toolOutput
+        : completion.toolOutput;
+    const completedCompactionWrite =
+      writeReceipt !== "" && isCanonicalCompactionRetryWriteResult(writeReceipt, completion);
     if (requestKind !== "compaction-summary") {
       scenarioState.compactionRetryActive =
         activeTask.prompt === undefined
-          ? scenarioState.compactionRetryActive ||
-            (toolOutput !== "" &&
-              isCanonicalCompactionRetryWriteResult(
-                toolOutput,
-                readScenarioToolCompletion(toolDeclarationBody, input, allInputText, findPlan),
-              ))
+          ? scenarioState.compactionRetryActive || completedCompactionWrite
           : compactionRequested ||
             taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
             taskPrompt.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
@@ -1906,7 +1908,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       toolOutput,
       model,
       providerVariant: resolveMockProviderVariant(model),
-      codeModeExecSurface: resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined,
+      codeModeExecSurface,
       imageInputCount: countImageInputs(input),
       requestKind,
       compactionSummaryFaultMode,
@@ -1979,7 +1981,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
           requestKind,
           compactionSummaryFaultMode,
-          findPlan,
+          completion,
+          completedCompactionWrite,
         });
       }
     } finally {

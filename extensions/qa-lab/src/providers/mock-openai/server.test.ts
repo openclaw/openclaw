@@ -1217,6 +1217,19 @@ describe("qa mock openai server", () => {
     expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
+  it("checks guest write replay safety when only the exec result returns", async () => {
+    const server = await startMockServer();
+    const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "guest-write" } };
+    const exec = findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
+    const id = callIdOf(exec, "exec");
+    const replyFor = (replaySafe: boolean) => {
+      const result = toolResult(id, JSON.stringify({ ...compactionWriteResult, replaySafe }));
+      return openAiReply(server, [result], options);
+    };
+    expect(await replyFor(true)).toBe("");
+    expect(await replyFor(false)).toBe("Protocol note: replay unsafe after write.");
+  });
+
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
     const server = await startMockServer();
     const input = userInputs(compactionPrompt, "Continue after compaction.");
