@@ -6,6 +6,7 @@ import {
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
+import { isAllowedHostReadEpub } from "./host-read-epub.js";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
@@ -190,6 +191,15 @@ export function assertHostReadMediaAllowed(params: {
     HOST_READ_ALLOWED_DOCUMENT_MIMES.has(sniffedMime)
   ) {
     return;
+  }
+  if (sniffedKind === "document" && sniffedMime === "application/epub+zip") {
+    if (isAllowedHostReadEpub(params.buffer)) {
+      return;
+    }
+    throw new HostReadMediaTypeError(
+      "Host-local EPUB attachments require a valid ZIP central directory with safe entry paths, " +
+        "a META-INF/container.xml entry, and bounded entry count and declared uncompressed size.",
+    );
   }
   if (
     sniffedMime === "application/x-cfb" &&

@@ -19,7 +19,7 @@ read_when:
 
     - The channel supports media and the target is allowed.
     - The file is within the [size limits](/nodes/images#limits-and-errors).
-    - The file type is supported: images, audio, video, PDF, Office documents, archives (gzip, ZIP, tar, 7z), and text files such as Markdown, TXT, JSON, and YAML.
+    - The file type is supported: images, audio, video, PDF, Office documents, archives (gzip, ZIP, tar, 7z), EPUB files with a bounded archive directory, and text files such as Markdown, TXT, JSON, and YAML.
     - The path is allowed. With `tools.fs.workspaceOnly=true`, only workspace, media, and sandbox files can be sent.
 
     By default (`tools.fs.workspaceOnly=false`), the agent can attach any supported file that it can read. OpenClaw does not scan files or archives for secrets. Keep sensitive files where the agent cannot read them, or set `tools.fs.workspaceOnly=true`.
