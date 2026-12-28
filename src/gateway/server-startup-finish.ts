@@ -526,13 +526,14 @@ export async function finishGatewayStartup(params: {
     initialCompareConfig: configSnapshot.sourceConfig,
     initialSnapshotRawHash: configSnapshot.exists ? hashConfigRaw(configSnapshot.raw) : null,
     initialAuthoredConfig: configSnapshot.parsed,
+    initialSshSource: configSnapshot.authoredConfig?.gateway?.nodes?.ssh,
     initialIncludedPaths: configSnapshot.includedPaths ?? [],
     initialSnapshotValid: configSnapshot.valid,
     initialSnapshotIssues: configSnapshot.issues,
     watchPath: configSnapshot.path,
     readSnapshot: readConfigFileSnapshotForRuntimeTransaction,
     promoteSnapshot: promoteConfigSnapshotToLastKnownGood,
-    subscribeToWrites: (listener) =>
+    subscribeToWrites: (listener, getAcceptedSource) =>
       registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
         preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
@@ -549,12 +550,17 @@ export async function finishGatewayStartup(params: {
             runtimeConfig,
             sourceConfig,
           });
-          const prepared = await activateRuntimeSecrets(candidate.runtimeConfig, {
-            reason: "reload",
-            activate: false,
-            env: candidate.runtimeEnv.env,
-            includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
-          });
+          const prepare = () =>
+            activateRuntimeSecrets(candidate.runtimeConfig, {
+              reason: "reload",
+              activate: false,
+              env: candidate.runtimeEnv.env,
+              includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
+              assertCurrent: runtimeRefresh?.assertPreflightCurrent,
+            });
+          const prepared = await (runtimeRefresh?.prepareSecrets
+            ? runtimeRefresh.prepareSecrets(candidate.runtimeConfig, prepare, getAcceptedSource?.())
+            : prepare());
           const previousConfig = getRuntimeConfig();
           const plan = buildGatewayReloadPlan(
             diffGatewayReloadPaths(

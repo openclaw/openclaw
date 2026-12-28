@@ -52,7 +52,7 @@ function preparedOwner(
   config: OpenClawConfig,
   modelIds: string[],
   agentId = "main",
-  metadataSnapshot = createPluginMetadataSnapshotFixture(),
+  manifestFixture?: Parameters<typeof createPluginMetadataSnapshotFixture>[0],
   provider = "fixture",
 ) {
   const configuredRuntimeModels = modelIds.map((modelId) => ({
@@ -85,7 +85,7 @@ function preparedOwner(
       configuredGeneratedCatalogPluginIds: [],
     },
     {
-      pluginMetadataSnapshot: metadataSnapshot,
+      pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(manifestFixture),
       inlineProviderModels: [],
       remoteCatalog: null,
       configuredCatalogEntries: entries,
@@ -431,7 +431,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     modelIds?: string[];
     agentId?: string;
     provider?: string;
-    metadata?: Parameters<typeof createPluginMetadataSnapshotFixture>[0];
+    manifestFixture?: Parameters<typeof createPluginMetadataSnapshotFixture>[0];
     alias: string;
     model?: string;
     excluded?: string[];
@@ -442,7 +442,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       return {
         name: `authored ${kind} alias`,
         provider,
-        metadata: {
+        manifestFixture: {
           plugins: [
             {
               id: "fixture",
@@ -526,18 +526,12 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       modelIds = ["current"],
       agentId = "main",
       provider = "fixture",
-      metadata,
+      manifestFixture,
       alias,
       model = "current",
       excluded = [],
     }) => {
-      const owner = preparedOwner(
-        config,
-        modelIds,
-        agentId,
-        createPluginMetadataSnapshotFixture(metadata),
-        provider,
-      );
+      const owner = preparedOwner(config, modelIds, agentId, manifestFixture, provider);
       const prompt = await buildPrompt({
         config,
         agentId,
