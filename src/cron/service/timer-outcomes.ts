@@ -9,6 +9,7 @@ import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
+import { hasLearningRetryOccurrence } from "../public-job.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
@@ -67,6 +68,7 @@ function learningLimitOutcome(
   result: CronJobRunResult,
   state: CronStoredJob["state"],
   pending: number,
+  hasRetry: boolean,
 ) {
   const { endedAt, rateLimitResetAt, throughputRetryAt } = result;
   if (state.lastErrorReason === "auth" || state.lastErrorReason === "auth_permanent") {
@@ -92,7 +94,7 @@ function learningLimitOutcome(
     result.localModelCooldown &&
     throughputRetryAt === undefined &&
     rateLimitResetAt !== undefined &&
-    pending > endedAt;
+    hasRetry;
   if (
     (!localCooldown && throughputRetryAt == null) ||
     result.deliveryError ||
@@ -178,6 +180,7 @@ export function applyJobResult(
       candidate,
       deferredNotifications: opts.deferredNotifications,
     });
+  const hasRetry = hasLearningRetryOccurrence(job.state);
   const previousScheduleState = {
     enabled: job.enabled,
     lastRunAtMs: job.state.lastRunAtMs,
@@ -283,7 +286,7 @@ export function applyJobResult(
     delete job.state.learningProviderRetryAtMs;
   }
   const learningLimit =
-    learning && runFailed ? learningLimitOutcome(result, job.state, pending) : undefined;
+    learning && runFailed ? learningLimitOutcome(result, job.state, pending, hasRetry) : undefined;
   if (learning && (result.status === "ok" || (runFailed && typeof learningLimit !== "number"))) {
     delete job.state.learningEmptyThrottles;
   }
@@ -292,7 +295,9 @@ export function applyJobResult(
     fromMs = Math.max(
       result.endedAt,
       retryFloorMs - 1,
-      learning && result.hadPotentialSideEffects && result.status !== "ok" ? pending - 1 : 0,
+      learning && (!hasRetry || result.hadPotentialSideEffects) && result.status !== "ok"
+        ? pending - 1
+        : 0,
     ),
   ) => {
     try {
@@ -540,7 +545,8 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (typeof learningLimit === "number" ||
-        (!runFailed &&
+        (hasRetry &&
+          !runFailed &&
           result.status !== "ok" &&
           !result.hadPotentialSideEffects &&
           pending > result.endedAt) ||
@@ -738,6 +744,14 @@ export function applyJobResult(
             sameOccurrence = true;
             if (opts.eventPlan && !job.pacing) {
               opts.eventPlan.nextOccurrenceAtMs = normalNext;
+            }
+            if (
+              learning &&
+              hasRetry &&
+              pending > result.endedAt &&
+              !result.hadPotentialSideEffects
+            ) {
+              job.state.pacedNextRunAtMs = retryNextRunAtMs;
             }
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(

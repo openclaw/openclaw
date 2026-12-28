@@ -303,8 +303,9 @@ Each batch bills your model without a daily cap. **Disable** pauses learning.
 
 For temporary OpenAI-style token or request limits, Knowledge shows the retry
 time. Cron honors the provider wait and backs off up to an hour until a save.
-Quota, sign-in, unclear refusals and unverified writes pause learning. An
-ordinary failure also pauses it if the error streak reaches three or more,
+Quota, sign-in and unclear refusals pause learning. A provider limit after
+an unverified write also pauses learning. An ordinary failure pauses
+it if the error streak reaches three or more,
 including temporary limits. Check **Recent runs** before choosing **Enable**.
 
 <a id="example-prompt" />

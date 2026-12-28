@@ -130,32 +130,64 @@ function observeResendFloor(apiKey: string, retryAfterMs: number) {
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
 
-  it.each(["earlier server error", "daily limit mentioning RPM"])(
-    "rejects conflicting learning retries: %s",
-    async (kind) => {
+  it.each([
+    { message: "Please try again in 600 seconds.", remaining: "1", wait: 600 },
+    { message: "Tokens per minute", remaining: "0", wait: 900 },
+    { message: "Tokens per minute", remaining: "1", wait: 60 },
+  ])(
+    "keeps the applicable $wait second learning wait across fallbacks",
+    async ({ message: primaryMessage, remaining, wait }) => {
       const progress: LearningProgress = {};
+      const start = Date.now();
       await learningProgress.run(progress, async () => {
-        beginLearningCandidate();
-        if (kind === "earlier server error") {
-          mockResponse(new Response(null, { status: 503 }));
+        const throttle = async (message: string, headers: Record<string, string>) => {
+          beginLearningCandidate();
+          mockResponse(
+            Response.json(
+              { error: { code: "rate_limit_exceeded", type: "tokens", message } },
+              { status: 429, headers },
+            ),
+          );
           await request();
-          expect(learningRetryEvidence(progress)).toBeUndefined();
-        }
-        const message =
-          kind === "earlier server error"
-            ? "Requests per minute"
-            : "Requests per day limit reached. See RPM limits.";
-        mockResponse(
-          Response.json(
-            { error: { code: "rate_limit_exceeded", type: "requests", message } },
-            { status: 429 },
-          ),
-        );
-        await request();
-        expect(learningRetryEvidence(progress)).toBeNull();
+        };
+        await throttle(primaryMessage, {
+          "x-ratelimit-remaining-tokens": remaining,
+          "x-ratelimit-reset-tokens": "15m",
+        });
+        await throttle("Tokens per minute", { "retry-after": "60" });
       });
+      expect(learningRetryEvidence(progress)).toBeGreaterThanOrEqual(start + wait * 1000);
+      expect(learningRetryEvidence(progress)).toBeLessThanOrEqual(Date.now() + wait * 1000);
     },
   );
+
+  it.each([
+    "earlier server error",
+    "Requests per day limit reached. See RPM limits.",
+    "100 requests/day",
+    "100 tokens/day",
+    "RPD limit reached",
+    "TPD limit reached",
+  ])("rejects conflicting learning retries: %s", async (kind) => {
+    const progress: LearningProgress = {};
+    await learningProgress.run(progress, async () => {
+      beginLearningCandidate();
+      if (kind === "earlier server error") {
+        mockResponse(new Response(null, { status: 503 }));
+        await request();
+        expect(learningRetryEvidence(progress)).toBeUndefined();
+      }
+      const message = kind === "earlier server error" ? "Requests per minute" : kind;
+      mockResponse(
+        Response.json(
+          { error: { code: "rate_limit_exceeded", type: "requests", message } },
+          { status: 429 },
+        ),
+      );
+      await request();
+      expect(learningRetryEvidence(progress)).toBeNull();
+    });
+  });
 
   it.each([
     { stderrTail: "", callerTimeoutMs: undefined, source: "retry.provider.timeoutMs" },

@@ -34,8 +34,9 @@ import {
 } from "../proxy-capture/env.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
-  mentionsLongWindowRateLimit,
   isRetryableProviderHttpStatus,
+  mentionsLongWindowRateLimit,
+  resolveRetryAfterMs,
 } from "./failover/retry-evidence.js";
 import { learningProgress } from "./knowledge-scribe-scope.js";
 import {
@@ -254,16 +255,21 @@ export async function observeLearningResponse(response: Response) {
     });
     const envelope = asOptionalRecord(JSON.parse(body));
     const error = asOptionalRecord(envelope?.error);
+    const message = typeof error?.message === "string" ? error.message : undefined;
     if (
       error?.code === "rate_limit_exceeded" &&
       (error.type === "tokens" || error.type === "requests") &&
       !(
-        typeof error.message === "string" &&
-        (mentionsLongWindowRateLimit(error.message) ||
-          /too large|exceeds (?:the )?(?:maximum|limit)|quota|billing/i.test(error.message))
+        message &&
+        (mentionsLongWindowRateLimit(message) ||
+          /\b(?:[rt]pd|(?:requests?|tokens?)\s*\/\s*day)\b/i.test(message) ||
+          /too large|exceeds (?:the )?(?:maximum|limit)|quota|billing/i.test(message))
       )
     ) {
-      progress.throughputRetryAt = Math.max(previous, now + Math.ceil((delay ?? 0) * 1000));
+      const waitMs = resolveRetryAfterMs(message, now, { status: response.status, headers }) ?? 0;
+      if (Number.isFinite(waitMs)) {
+        progress.throughputRetryAt = Math.max(previous, now + waitMs);
+      }
     }
   } catch {
     progress.throughputRetryAt = null;

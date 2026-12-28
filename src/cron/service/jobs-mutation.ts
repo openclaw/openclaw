@@ -170,7 +170,13 @@ export function finalizeUpdatedJob(params: {
     nextJob.state.startupCatchupAtMs = undefined;
     nextJob.state.pacedNextRunAtMs = undefined;
     delete nextJob.state.learningEmptyThrottles;
-    delete nextJob.state.learningProviderRetryAtMs;
+    if (
+      nextJob.state.learningProviderRetryAtMs !== undefined &&
+      (nextJob.schedule.kind !== "cron" ||
+        !cronSchedulingInputsEqual({ ...job, schedule: nextJob.schedule }, nextJob))
+    ) {
+      delete nextJob.state.learningProviderRetryAtMs;
+    }
     if (movesOneShot(job, nextJob)) {
       nextJob.state.consecutiveErrors = 0;
     }
@@ -183,7 +189,11 @@ export function finalizeUpdatedJob(params: {
         nextJob.state.forcePreservedNextRunAtMs = Math.max(now, retained);
       }
       nextJob.state.nextRunAtMs =
-        nextJob.state.forcePreservedNextRunAtMs ?? computeJobNextRunAtMs(nextJob, now);
+        nextJob.state.forcePreservedNextRunAtMs ??
+        computeJobNextRunAtMs(
+          nextJob,
+          Math.max(now, (nextJob.state.learningProviderRetryAtMs ?? now) - 1),
+        );
     } else {
       if (
         enablementOnly &&

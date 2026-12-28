@@ -1,6 +1,14 @@
 import { clearNoticeRefusal } from "./notice-refusal.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
+export function hasLearningRetryOccurrence(state: CronStoredJob["state"]) {
+  return (
+    state.learningProviderRetryAtMs !== undefined &&
+    state.nextRunAtMs !== undefined &&
+    (state.pacedNextRunAtMs === state.nextRunAtMs || state.startupCatchupAtMs === state.nextRunAtMs)
+  );
+}
+
 export function toPublicCronJob(job: CronStoredJob): CronJob {
   const {
     openClawIdSuspension: _openClawIdSuspension,
@@ -47,10 +55,12 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
       job.enabled &&
       state.runningAtMs === undefined &&
       state.nextRunAtMs !== undefined &&
-      (state.pacedNextRunAtMs === state.nextRunAtMs ||
-        job.state.startupCatchupAtMs === state.nextRunAtMs)
+      hasLearningRetryOccurrence(job.state)
     ) {
-      state.learningProviderRetryAtMs = state.nextRunAtMs;
+      state.learningProviderRetryAtMs = Math.max(
+        state.nextRunAtMs,
+        job.state.admissionDeferred?.retryAtMs ?? 0,
+      );
     } else {
       delete state.learningProviderRetryAtMs;
     }
