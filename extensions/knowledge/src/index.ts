@@ -126,12 +126,10 @@ const entry = definePluginEntry({
           const scribe = context.toolBindings?.knowledge_scribe;
           if (registered) {
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
-              if (
-                routineMemoryTools.has(tool.name) ||
-                isMemoryScribe(scribe) ||
-                scribe === "conversations"
-              ) {
+              if (isMemoryScribe(scribe) || scribe === "conversations") {
                 tool.catalogMode = "direct-only";
+              } else if (routineMemoryTools.has(tool.name)) {
+                tool.catalogMode = "direct-and-searchable";
               }
               if (
                 tool.name === "knowledge_memory_import_progress" &&

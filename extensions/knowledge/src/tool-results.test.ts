@@ -119,10 +119,10 @@ it("retains and cites the original workspace file on the first remember call", a
 
 it("keeps routine memory tools direct and adds Scribe tools only for Scribes", async () => {
   const t = await registered();
-  const direct = () =>
+  const direct = (mode = "direct-and-searchable") =>
     t
       .registeredTools()
-      .filter((tool) => tool.catalogMode === "direct-only")
+      .filter((tool) => tool.catalogMode === mode)
       .map((tool) => tool.name)
       .toSorted();
   const routine = [
@@ -139,7 +139,7 @@ it("keeps routine memory tools direct and adds Scribe tools only for Scribes", a
     ["conversations", "knowledge_finish_conversation"],
   ] as const) {
     t.context.toolBindings = { knowledge_scribe: scribe };
-    expect(direct()).toEqual(expect.arrayContaining(["knowledge_ontology", checkpoint]));
+    expect(direct("direct-only")).toEqual(expect.arrayContaining(["knowledge_status", checkpoint]));
   }
   t.context.toolBindings = {};
   expect(direct()).toEqual(routine);

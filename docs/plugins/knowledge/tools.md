@@ -17,8 +17,9 @@ these tools. Explicit tool denies and narrower policies still apply.
 
 With [Tool Search](/tools/tool-search), the model gets the full definitions for
 `knowledge_grep`, `knowledge_lookup`, `knowledge_record`, `knowledge_remember`,
-and `knowledge_status` up front when allowed. Call these tools directly, not
-through `dispatch_action`. Tool Search selectors still control other optional tools.
+and `knowledge_status` up front in new chats when allowed. These tools stay
+searchable and available to Code Mode. Existing chats keep their saved tool
+list and can still use `dispatch_action` for previously deferred tools.
 
 ## Agent response shapes
 

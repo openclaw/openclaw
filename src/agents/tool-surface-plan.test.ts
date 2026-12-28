@@ -707,6 +707,27 @@ describe("applyAgentToolSurfaceCatalog", () => {
     );
   });
 
+  it("keeps a direct schema searchable when a saved listing omits it", () => {
+    const config: OpenClawConfig = {
+      tools: { toolSearch: { exclude: [{ source: "openclaw", name: "unrelated" }] } },
+    };
+    const catalogRef = createToolSearchCatalogRef();
+    onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+    const tool = { ...createStubTool("routine"), catalogMode: "direct-and-searchable" as const };
+    const apply = () =>
+      applyAgentToolSurfaceCatalog({
+        config,
+        catalogRef,
+        ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
+        tools: [...createToolSearchTools({ config, catalogRef, executeTool }), tool],
+      }).tools;
+    expect(apply()).toContain(tool);
+    catalogRef.hasSessionToolListing = true;
+    catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
+    expect(apply()).not.toContain(tool);
+    expect(catalogRef.current?.entries.map((entry) => entry.name)).toContain(tool.name);
+  });
+
   it("keeps progress_card inside Code Mode so work cells can update the card", () => {
     const harness = createCodeModeHarness();
     const progressCard = createProgressCardTool();
