@@ -125,22 +125,23 @@ it("resumes a tied segment without telling the worker to skip its first message"
     { sessionKey: "agent:main:other", updatedAt: through - 1 },
     { sessionKey, updatedAt: through + 1 },
   ];
-  const finish = (text: string) =>
+  const finish = (text: string, timestamp = through) =>
     service.finish_conversation(
-      { sessionKey, through, lessons: [{ kind: "fact", text, excerpt: text }] },
+      { sessionKey, through: timestamp, lessons: [{ kind: "fact", text, excerpt: text }] },
       owner,
     );
-  let from: string | undefined;
+  let from: string | undefined, previous: number | undefined;
   owner.tool.toolBindings = {
     knowledge_adaptive_read: true,
     knowledge_conversation_inventory: () => ({ sources: [...sources], batchLimit: 1 }),
-    knowledge_conversation_forward: (_: unknown, key: string, anchor: string) => {
+    knowledge_conversation_forward: (_: unknown, key: string, anchor: string, cutoff: number) => {
       from = anchor;
+      previous = cutoff;
       return key === sessionKey;
     },
     knowledge_finish_conversation: () => ({
       listedAt: through + 1,
-      segment: from ? { from } : { next: "forward-A" },
+      segment: from ? { from, through: previous } : { next: "forward-A" },
     }),
   };
   const first = await finish("The roof is copper.");
@@ -149,10 +150,14 @@ it("resumes a tied segment without telling the worker to skip its first message"
   expect(plan.pending).toEqual([sessionKey]);
   expect(plan.previousCursors).toEqual([]);
   expect(from).toBe("forward-A");
-  const last = await finish("The walls are cedar.");
+  const last = await finish("The walls are cedar.", through - 1);
   expect(last.requestId).not.toBe(first.requestId);
   expect(last.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
   expect((await service.plan_conversations({ sources: [] }, owner)).coveredCount).toBe(1);
+  sources[1]!.updatedAt++;
+  expect((await service.plan_conversations({ sources: [] }, owner)).previousCursors).toMatchObject([
+    { sessionKey, through, recoverBoundary: true },
+  ]);
 });
 
 it("allows a verified full read to replace an unfinished segment with a later transcript position but earlier timestamp", async () => {

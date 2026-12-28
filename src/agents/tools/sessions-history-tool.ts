@@ -187,6 +187,17 @@ const SessionsHistoryOutputSchema = Type.Union([
   ),
 ]);
 
+const ScribeHistoryOutputSchema = Type.Union([
+  Type.Object(
+    {
+      ...SessionsHistoryOutputSchema.anyOf[0].properties,
+      finishThrough: Type.Optional(Type.Number()),
+    },
+    { additionalProperties: false },
+  ),
+  SessionsHistoryOutputSchema.anyOf[1],
+]);
+
 const SESSIONS_HISTORY_TEXT_MAX_CHARS = 4000;
 const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
@@ -556,7 +567,7 @@ export function createSessionsHistoryTool(opts?: {
     displaySummary: SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY,
     description: describeSessionsHistoryTool({ sessionLinkBase: opts?.sessionLinkBase }),
     parameters: SessionsHistoryToolSchema,
-    outputSchema: SessionsHistoryOutputSchema,
+    outputSchema: opts?.historyAfter ? ScribeHistoryOutputSchema : SessionsHistoryOutputSchema,
     execute: wrapGatewayPersonalToolExecution(async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
@@ -826,24 +837,32 @@ export function createSessionsHistoryTool(opts?: {
               const pos = Number(hint);
               let resumed = false;
               if (
-                saved &&
-                saved.sessionId === page.sessionId &&
+                saved?.direction === "newer" &&
                 Number.isSafeInteger(pos) &&
                 pos > 0 &&
-                pos < total
+                pos <= total
               ) {
                 const next = await currentSlice(total, pos - 1, size + 1);
-                const first = next.messages[0];
-                const source = decodeChatHistoryPageCursor(next.olderCursor ?? next.newerCursor);
+                if (next.totalMessages !== total || next.windowReset) {
+                  throw new Error("Current window moved; replan");
+                }
+                const boundary = decodeChatHistoryPageCursor(next.olderCursor ?? next.newerCursor);
+                const index = next.messages.findIndex(
+                  (message) => readChatHistoryMessageSeq(message) === pos,
+                );
+                if (index < 0 && (readChatHistoryMessageSeq(next.messages[0]) ?? 0) > pos) {
+                  if (size <= 1) {
+                    throw new Error("Cannot verify the saved history boundary");
+                  }
+                  pageLimit = Math.floor(size / 2);
+                  continue;
+                }
                 if (
-                  next.totalMessages === total &&
-                  !next.windowReset &&
-                  next.sessionId === saved.sessionId &&
-                  source?.source === saved.source &&
-                  readChatHistoryMessageId(first) === saved.messageId &&
-                  readChatHistoryMessageSeq(first) === pos
+                  boundary?.source === saved.source &&
+                  index >= 0 &&
+                  readChatHistoryMessageId(next.messages[index]) === saved.messageId
                 ) {
-                  page = { ...next, messages: next.messages.slice(1) };
+                  page = { ...next, messages: next.messages.slice(index + 1) };
                   resumed = true;
                 }
               }
@@ -887,6 +906,7 @@ export function createSessionsHistoryTool(opts?: {
               ) {
                 throw new Error("Missing coverage proof");
               }
+              segment.through = resumed ? segment.previous : undefined;
               segment.next = page.newerCursor ? `${seq}|${page.newerCursor}` : undefined;
               page = {
                 ...page,
@@ -956,6 +976,9 @@ export function createSessionsHistoryTool(opts?: {
               contentRedacted: false,
               bytes: 0,
               ...(windowReset ? { windowReset: true } : {}),
+              ...(segment?.through !== undefined && !segment.next && !visible.length
+                ? { finishThrough: segment.through }
+                : {}),
               ...(pending ? { pendingInputs: pending.pendingInputs } : {}),
               ...(opts?.sessionLinkBase
                 ? { sessionLinkRule: describeSessionLinkRule(opts.sessionLinkBase) }

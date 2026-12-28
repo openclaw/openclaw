@@ -121,7 +121,9 @@ export function createKnowledgeService(
     object,
     {
       scope: string;
-      plan: ConversationPlan & { segments?: { sessionKey: string; forward: string }[] };
+      plan: ConversationPlan & {
+        segments?: { sessionKey: string; forward: string; through: number }[];
+      };
     }
   >();
   const policy = parsePolicy(api.pluginConfig);
@@ -418,7 +420,7 @@ export function createKnowledgeService(
               }
               if (
                 typeof resume !== "function" ||
-                !resume(batch.sources, row.sessionKey, row.forward)
+                !resume(batch.sources, row.sessionKey, row.forward, row.through)
               ) {
                 throw new Error("The conversation plan changed. Start a new run before resuming.");
               }
@@ -455,7 +457,9 @@ export function createKnowledgeService(
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
         const observed: unknown =
-          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+          typeof window === "function"
+            ? window(input.sessionKey, input.through, input.lessons.length > 0)
+            : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {

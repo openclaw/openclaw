@@ -81,7 +81,10 @@ owner's time zone).
    completed checkpoint in `previousCursors`. Otherwise learn from every
    message returned, including messages that share a timestamp. A long chat
    can return one segment per run. Finish that segment with its latest message
-   timestamp; the reader resumes from the next unread message.
+   timestamp; the reader resumes from the next unread message. If an empty
+   segment returns `finishThrough`, the reader verified the end of a previously
+   published chat. Call `knowledge_finish_conversation` with that value as
+   `through` and `lessons: []`, then go to step 5.
    A checkpoint is a cursor, not a source list: ignore old entries that do not
    match a listed key, including entries for other agents. Leave those entries
    and existing claims unchanged for the owner to review.
@@ -111,16 +114,16 @@ owner's time zone).
    call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
    and `lessons: []`. This refreshes listing activity, not the lessons. Do not
    learn from that message again. Go directly to step 5. The cursor alone
-   is not enough: an empty history is still a skip.
+   is not enough: an empty history without `finishThrough` is still a skip.
    Make required corrections and subject-page updates only after the entire new
    window is readable. Never advance past a gap or unresolved write.
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
-   listed `sessionKey`, `through` (the last processed message timestamp in
+   listed `sessionKey`, `through` (the highest processed message timestamp in
    milliseconds, not the session activity time), and `lessons`. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
    array. Never call it for an unread or missing source. A source whose complete
-   history is empty (every page read through its continuation, zero messages) is
+   history is empty (zero messages and no `finishThrough`) is
    skipped for this run: never call it for that source either, never synthesize
    a timestamp from listing metadata, and leave its checkpoint unchanged. The
    operation publishes the new claims and this window's checkpoint in the same

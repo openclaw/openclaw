@@ -90,7 +90,7 @@ export const operations = {
     window: {
       input: In<Storage["finishConversation"]>;
       listedAt?: number;
-      segment?: { from?: string; next?: string };
+      segment?: { from?: string; next?: string; through?: number };
       recoverOnly: boolean;
     },
   ) =>

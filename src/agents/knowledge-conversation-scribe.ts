@@ -35,7 +35,8 @@ export class ConversationScribeWork {
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
-  private readonly forward = new Map<string, string>();
+  private readonly forward = new Map<string, { from: string; previous: number }>();
+  private advancedPartial = false;
   private partial = 0;
   private toolFailed = false;
   private refreshed = 0;
@@ -347,7 +348,15 @@ export class ConversationScribeWork {
       }
       window.hasMessages ||= data.messages.length > 0;
       if (window.complete && !window.hasMessages) {
-        window.state = "empty";
+        if (
+          read?.segment?.through !== undefined &&
+          !read.segment.next &&
+          data.finishThrough === read.segment.through
+        ) {
+          window.through = read.segment.through;
+        } else {
+          window.state = "empty";
+        }
       }
       for (const message of data.messages) {
         const stamp = asOptionalRecord(message)?.timestamp;
@@ -374,6 +383,9 @@ export class ConversationScribeWork {
         this.published++;
         if (window.segment?.next) {
           this.partial++;
+          this.advancedPartial ||= !data.alreadyPublished;
+        } else if (!data.alreadyPublished && !window.hasMessages) {
+          this.refreshed++;
         } else if (!data.alreadyPublished) {
           this.learned++;
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
@@ -383,11 +395,11 @@ export class ConversationScribeWork {
     }
   }
 
-  resumeSegment(sources: unknown, key: string, forward: string) {
+  resumeSegment(sources: unknown, key: string, forward: string, through: number) {
     if (!this.snapshot || this.snapshot.sources !== sources || !this.listed.has(key)) {
       return false;
     }
-    this.forward.set(key, forward);
+    this.forward.set(key, { from: forward, previous: through });
     return true;
   }
 
@@ -399,7 +411,7 @@ export class ConversationScribeWork {
         scan: this.inventoryScan,
         activity: validActivity(activity) ? activity : null,
         ...(window && outstanding(window) && !window.cursor
-          ? { segment: { from: this.forward.get(key) } }
+          ? { segment: { ...this.forward.get(key) } }
           : {}),
       });
     }
@@ -530,8 +542,11 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number) {
+  publicationWindow(key: string, through: number, hasLessons = false) {
     const window = this.windows.get(key);
+    if (hasLessons && window?.segment && !window.hasMessages) {
+      throw new Error("Finish the filtered tail with lessons: [].");
+    }
     if (
       (window?.state === "covered" || window?.state === "published") &&
       window.through === through
@@ -614,7 +629,7 @@ export class ConversationScribeWork {
     if (progress) {
       Object.assign(progress, {
         report,
-        advanced: this.learned + this.refreshed + this.partial > 0,
+        advanced: this.learned + this.refreshed > 0 || this.advancedPartial,
         remaining: this.uncertain ? undefined : remaining,
         incomplete,
       });
@@ -743,8 +758,12 @@ export function createConversationScribeToolBindings(
       return work.inventoryScan;
     },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
-    knowledge_conversation_forward: (sources: unknown, key: string, forward: string) =>
-      getWork()?.resumeSegment(sources, key, forward),
+    knowledge_conversation_forward: (
+      sources: unknown,
+      key: string,
+      forward: string,
+      through: number,
+    ) => getWork()?.resumeSegment(sources, key, forward, through),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
       if (!work?.batch) {
@@ -755,7 +774,7 @@ export function createConversationScribeToolBindings(
     },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number) =>
-      getWork()?.publicationWindow(key, through),
+    knowledge_finish_conversation: (key: string, through: number, hasLessons: boolean) =>
+      getWork()?.publicationWindow(key, through, hasLessons),
   };
 }

@@ -8,6 +8,7 @@ import { createReplyOperation, type ReplyOperation } from "../../../sessions/ses
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
 import { createAgentToolResultMiddlewareRunner } from "../../harness/tool-result-middleware.js";
 import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import { conversationReadActivity, learningProgress } from "../../knowledge-scribe-scope.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -476,6 +477,37 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   expect(history.mock.calls.map(([, args]) => args.sessionKey)).toEqual([missing, remaining]);
   expect(publish).toHaveBeenCalledOnce();
   expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
+});
+
+it("keeps a replayed segment pending without advancing the catch-up job", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: object) => work.observe(name, { details }, false);
+  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
+  work.resumeSegment(work.inventory().sources, key, "A", 1000);
+  observe("knowledge_plan_conversations", {
+    pending: [key],
+    covered: [],
+    remaining: 0,
+    coveredCount: 0,
+  });
+  const page = { sessionKey: key, offset: 0, hasMore: false, messages: [{ timestamp: 1000 }] };
+  work.historyAfter(key, page);
+  conversationReadActivity.get(page)!.segment!.next = "A";
+  observe("sessions_history", page);
+  observe("knowledge_finish_conversation", {
+    sessionKey: key,
+    through: 1000,
+    state: "published",
+    items: [{ key: "checkpoint" }],
+    alreadyPublished: true,
+  });
+  const progress = {};
+  learningProgress.run(progress, () => work.formatReport("Scribe status: on"));
+  expect(progress).toMatchObject({ advanced: false, remaining: 1 });
 });
 
 it("asks for the unread page on an early failure but preserves a real read error", () => {

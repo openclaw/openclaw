@@ -168,58 +168,70 @@ afterAll(async () => {
   }
 });
 
-it("reads the current window instead of following a retained cursor after a same-ID reset", async () => {
-  const cursor = (id: string) =>
-    "history-page:" +
-    Buffer.from(
-      JSON.stringify({ sessionId: "same", messageId: id, source: "db", direction: "newer" }),
-    ).toString("base64url");
-  const messages = ["reset", "replacement", "new"].map((id, i) => ({
-    role: "user",
-    content: id,
-    timestamp: i + 1,
-    __openclaw: { id, seq: i + 1 },
-  }));
-  const { tool } = historyFixture(
-    ({ method, params }) => {
-      if (method !== "chat.history") {
-        return { key: "agent:main:example" };
-      }
-      const { limit, cursor: requested } = params as { limit: number; cursor?: string };
-      expect(requested).toBeUndefined();
-      return {
-        sessionId: "same",
-        totalMessages: 3,
-        hasMore: limit < 3,
-        olderCursor: cursor("replacement"),
-        messages: messages.slice(-limit),
-      };
-    },
-    {
-      agentSessionKey: "agent:main:example",
-      adaptiveRead: true,
-      historyAfter: (_, data) => {
-        conversationReadActivity.set(data, {
-          scan: {},
-          activity: 4,
-          segment: { from: `2|${cursor("old")}` },
-        });
-        return undefined;
+it.each(["reset", "projected", "filtered"])(
+  "resumes only a verified current boundary: %s",
+  async (mode) => {
+    const cursor = (id: string) =>
+      "history-page:" +
+      Buffer.from(
+        JSON.stringify({ sessionId: "same", messageId: id, source: "db", direction: "newer" }),
+      ).toString("base64url");
+    const messages = ["oldest", "prior", "anchor", "new"].map((id, i) => ({
+      role: mode === "filtered" && id === "new" ? "toolResult" : "user",
+      content: id,
+      timestamp: i + 1,
+      __openclaw: { id, seq: i + 1 },
+    }));
+    const { tool } = historyFixture(
+      ({ method, params }) => {
+        if (method !== "chat.history") {
+          return { key: "agent:main:example" };
+        }
+        const {
+          limit,
+          offset,
+          cursor: requested,
+        } = params as { limit: number; offset: number; cursor?: string };
+        expect(requested).toBeUndefined();
+        return {
+          sessionId: "same",
+          totalMessages: 4,
+          hasMore: offset === 0,
+          ...(offset ? { newerCursor: cursor("anchor") } : { olderCursor: cursor("prior") }),
+          messages: offset ? messages.slice(0, 3) : messages.slice(limit === 1 ? -1 : -3),
+        };
       },
-    },
-  );
-  const page = await readHistory(tool, {
-    sessionKey: "agent:main:example",
-    conversationOnly: true,
-    offset: 0,
-    limit: 5,
-  });
-  expect(page.messages).toMatchObject([
-    { content: "reset" },
-    { content: "replacement" },
-    { content: "new" },
-  ]);
-});
+      {
+        agentSessionKey: "agent:main:example",
+        adaptiveRead: true,
+        historyAfter: (_, data) => {
+          conversationReadActivity.set(data, {
+            scan: {},
+            activity: 4,
+            segment: { from: `3|${cursor(mode === "reset" ? "replaced" : "anchor")}`, previous: 3 },
+          });
+          return undefined;
+        },
+      },
+    );
+    const page = await readHistory(tool, {
+      sessionKey: "agent:main:example",
+      conversationOnly: true,
+      offset: 0,
+      limit: 3,
+    });
+    if (mode === "filtered") {
+      expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
+      expect(Value.Check(tool.outputSchema!, page)).toBe(true);
+    } else {
+      expect(page.messages).toMatchObject(
+        mode === "reset"
+          ? [{ content: "oldest" }, { content: "prior" }, { content: "anchor" }]
+          : [{ content: "new" }],
+      );
+    }
+  },
+);
 
 it("declares complete success and closed error contracts", async () => {
   const tool = createHistoryToolWithMessage("hello");

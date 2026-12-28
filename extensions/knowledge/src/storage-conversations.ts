@@ -256,7 +256,7 @@ export class StorageConversations extends StorageIngestion {
         withdrawnIds(db, this.retrievalBinding(access)),
       );
       const parts = checkpointParts(data, withdrawn);
-      const segments: { sessionKey: string; forward: string }[] = [];
+      const segments: { sessionKey: string; forward: string; through: number }[] = [];
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -309,7 +309,7 @@ export class StorageConversations extends StorageIngestion {
                 throw new Error("No verified receipt for the unfinished segment.");
               }
               if (scheduled) {
-                segments.push({ sessionKey, forward: cursor.forward });
+                segments.push({ sessionKey, forward: cursor.forward, through });
               }
               continue;
             }
@@ -333,18 +333,18 @@ export class StorageConversations extends StorageIngestion {
     });
   }
   async finishConversation(
-    input: FinishConversationInput,
+    request: FinishConversationInput,
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
-    segment?: { from?: string; next?: string },
+    segment?: { from?: string; next?: string; through?: number },
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
-      !Check(FinishConversationInput, input) ||
+      !Check(FinishConversationInput, request) ||
       access.scope.visibility !== "private" ||
-      (input.sessionKey.startsWith("agent:") &&
-        !input.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
-      input.lessons.some(
+      (request.sessionKey.startsWith("agent:") &&
+        !request.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
+      request.lessons.some(
         (lesson) =>
           !lesson.text.trim() ||
           !lesson.excerpt.trim() ||
@@ -356,6 +356,10 @@ export class StorageConversations extends StorageIngestion {
       );
     }
     const scope = scopeKey(access.scope);
+    const input =
+      segment?.through !== undefined && segment.through > request.through
+        ? { ...request, through: segment.through }
+        : request;
     const source = canonical([
       "finishConversation",
       this.config.vaultId,
