@@ -19,6 +19,30 @@ import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 type NodeLifetimes = Map<string, Readonly<{ digest: string }>>;
 
+const recordedUses = new WeakSet<DeviceAuthToken>();
+
+export function hasRecordedTokenUse(token: DeviceAuthToken): boolean {
+  return recordedUses.has(token);
+}
+
+function copyPublishedDevice(
+  device: PairedDevice | null,
+  previous: PairedDevice | null | undefined,
+) {
+  const copy = structuredClone(device);
+  for (const [role, token] of Object.entries(copy?.tokens ?? {})) {
+    const prior = previous?.tokens?.[role];
+    if (
+      token.rotatedAtMs !== undefined &&
+      prior?.token === token.token &&
+      (prior.lastUsedAtMs !== token.lastUsedAtMs || recordedUses.has(prior))
+    ) {
+      recordedUses.add(token);
+    }
+  }
+  return copy;
+}
+
 type Publication = {
   identity: string;
   canonicalPath: string;
@@ -129,14 +153,14 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   publications.set(identity.key, publication);
   const captured = publication;
   const epoch = captured.epoch;
-  const install = (rows: readonly DevicePairingBindingFact[]) => {
+  const install = (rows: readonly DevicePairingBindingFact[], previous = captured.devices) => {
     for (const row of rows) {
       const held = captured.nodeLifetimes.get(row.deviceId);
       if (held && held.digest !== nodeLifetimeDigest(row.device, row.binding)) {
         captured.nodeLifetimes.delete(row.deviceId);
       }
       captured.rows.set(row.deviceId, row.binding ? { ...row.binding } : null);
-      captured.devices[row.deviceId] = structuredClone(row.device);
+      captured.devices[row.deviceId] = copyPublishedDevice(row.device, previous[row.deviceId]);
     }
   };
   return {
@@ -150,7 +174,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
       const device = captured.devices[deviceId];
       return device === undefined && !captured.complete
         ? undefined
-        : structuredClone(device ?? null);
+        : copyPublishedDevice(device ?? null, device);
     },
     isCurrent: () =>
       publications.get(path) === captured && captured.epoch === epoch && !captured.mutation,
@@ -203,12 +227,13 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
         captured.nodes = undefined;
         captured.complete = false;
       }
+      const previous = captured.devices;
       if (complete) {
         captured.rows.clear();
         captured.devices = Object.create(null);
       }
       captured.revision = revision;
-      install(rows);
+      install(rows, previous);
       if (complete) {
         for (const id of captured.nodeLifetimes.keys()) {
           if (!captured.rows.has(id)) {
@@ -230,7 +255,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             return;
           }
           captured.complete &&= receipt.beforeRevision === captured.revision;
-          if (receipt.revision !== captured.revision) {
+          if (receipt.revision !== captured.revision || receipt.changed.length > 0) {
             captured.nodes = undefined;
           }
           install(receipt.changed);
