@@ -781,6 +781,89 @@ struct ChatSessionRoutingRestoreTests {
         checkHome(canReply: true)
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `offline sidebar choice survives a profileless reconnect without granting access`(
+        hasHome: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let gatewayID = fixture.gatewayID
+        let app = fixture.model
+        let cold = NodeAppModel()
+        defer {
+            cold.chatPresentation.viewModel?.detachTransport()
+            cold.focusChatSession(nil)
+            cold.voiceWake.stop()
+            fixture.closeConnectionLocalRoster()
+        }
+        try #require(app.sidebarCredentialBinding == nil)
+        try await fixture.connectRoster { hasHome ? "bravo" : nil }
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.newChatAgents?.map(\.id) == (hasHome ? ["bravo"] : []))
+        let key = "agent:alpha:saved"
+        let cache = fixture.databases.store(gatewayID: gatewayID)
+        await cache.storeSessions([OpenClawChatSessionEntry(key: key, agentId: "alpha")], agentID: "alpha")
+        app.openChat(sessionKey: key)
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+
+        cold.prepareForGatewayConnect(stableID: gatewayID)
+        await cold.restoreChatSessionRoutingIdentityIfNeeded()
+        try #require(cold.hasVerifiedChatOfflineRoutingIdentity)
+        try #require(cold.chatSessionKey == (hasHome ? "agent:bravo:main" : "main"))
+        #expect(cold.awaitingHomeRoster == !hasHome)
+        let rows = await cache.loadSessions(agentID: "alpha")
+        let row = try #require(rows.first { $0.key == key })
+        cold.openChat(sessionKey: row.key, preview: row)
+        cold.chatPresentation.sync(appModel: cold)
+        let chat = try #require(cold.chatPresentation.viewModel)
+        await chat.bootstrapTask?.value
+        chat.input = "Unsent reply"
+        func checkChat(loaded: Bool) {
+            cold.chatPresentation.sync(appModel: cold)
+            #expect(cold.chatSessionKey == key)
+            #expect(cold.chatDeliveryAgentId == "alpha")
+            #expect(cold.chatPresentation.viewModel?.sessionKey == key)
+            #expect(cold.chatPresentation.viewModel?.activeAgentId == "alpha")
+            #expect(cold.chatPresentation.viewModel?.input == "Unsent reply")
+            #expect(cold.selectedAgentId == nil)
+            #expect(cold.newChatAgents?.map(\.id) == (loaded ? ["bravo"] : nil))
+            #expect(cold.canStartNewChat == loaded)
+            #expect(!cold.isSelectableChatDraft(sessionKey: "agent:alpha:ios-draft"))
+        }
+        checkChat(loaded: false)
+        let gate = RoutingRestoreGate()
+        try await fixture.connectRoster(model: cold, gate: gate, failFirstList: true)
+        cold.prepareForGatewayConnect(stableID: gatewayID, preservingFocusedChatSession: true)
+        cold.apply(.connected(.init()), to: .operator, route: nil)
+        let refresh = Task { await cold.refreshGatewayOverviewIfConnected() }
+        await gate.waitUntilRead()
+        checkChat(loaded: false)
+        gate.release()
+        await refresh.value
+        #expect(cold.showsGatewayAgentRosterRetry)
+        checkChat(loaded: false)
+        await cold.retryGatewayAgentRoster()
+        checkChat(loaded: true)
+        cold.apply(.dropped, to: .operator, route: nil)
+        await cold.operatorSession.disconnect()
+
+        DeviceAuthStore.storeToken(
+            deviceId: DeviceIdentityStore.loadOrCreate().deviceId, role: "operator",
+            token: UUID().uuidString, gatewayID: gatewayID)
+        cold.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+        cold.chatPresentation.sync(appModel: cold)
+        #expect(cold.chatSessionKey == "main")
+        let replacement = try #require(cold.chatPresentation.viewModel)
+        await replacement.pendingCachedSelection?.task.value
+        await replacement.composerDraftSync.load?.value
+        #expect(replacement.sessionKey == "main")
+        #expect(replacement.input.isEmpty)
+        #expect(!cold.allowsChatSubmission(in: chat))
+        #expect(!cold.canStartNewChat)
+        #expect(try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID).roster == .retired)
+    }
+
     @Test(arguments: [true, false], [true, false])
     @MainActor func `sidebar choice on reconnect waits for connection local roster validation`(
         tokenless: Bool,
@@ -1651,9 +1734,11 @@ private final class RoutingRestoreFixture {
         includeDefault: Bool = false,
         gate: RoutingRestoreGate? = nil,
         failList: Bool = false,
+        failFirstList: Bool = false,
         allowed: @escaping @Sendable () -> String? = { "bravo" }) async throws
     {
         self.seededGatewayIDs.insert(self.gatewayID)
+        let firstFailure = Mutex(failFirstList)
         let scopes = ["operator.sessions.read", "operator.sessions.write"]
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
@@ -1665,7 +1750,11 @@ private final class RoutingRestoreFixture {
             }
             if method == "agents.list" {
                 await gate?.didLoad()
-                if failList {
+                let shouldFail = firstFailure.withLock { pending in
+                    defer { pending = false }
+                    return pending || failList
+                }
+                if shouldFail {
                     let failure: [String: Any] = [
                         "type": "res", "id": id, "ok": false,
                         "error": ["code": "UNAVAILABLE", "message": "Fixture roster unavailable"],

@@ -610,7 +610,11 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
-    private var focusedChatSessionKey: String?
+    @ObservationIgnored private var explicitChatFocusOwnerID: String?
+    private var focusedChatSessionKey: String? {
+        didSet { self.explicitChatFocusOwnerID = nil }
+    }
+
     private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
@@ -1332,10 +1336,10 @@ final class NodeAppModel {
         let cachedProfile = cached?.gatewayOwner == self.chatViewModelOwnerID ? cached?.profileID : nil
         let profile = self.operatorConnected ? self.sidebarProfileID : self.sidebarProfileID ?? cachedProfile
         let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
+        let sameRoute = self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID) &&
+            state.identity?.contract == self.chatSessionRoutingContract
         func restoreHomeIfUnchanged() {
-            guard !changedProfile, owner.credentialBinding == currentBinding,
-                  self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID),
-                  state.identity?.contract == self.chatSessionRoutingContract,
+            guard !changedProfile, owner.credentialBinding == currentBinding, sameRoute,
                   case let .connectionLocal(_, _, home) = roster else { return }
             self.offlineAgentAccess = .existingHome(agentID: home, binding: currentBinding)
         }
@@ -1401,7 +1405,9 @@ final class NodeAppModel {
             return
         }
         guard case let .confirmed(_, _, ids) = roster else {
-            self.discardAgentRoster(preservingRoute: currentBinding != nil)
+            let keepFocus = sameRoute && owner.profileID == nil && profile == nil &&
+                self.explicitChatFocusOwnerID == self.chatViewModelOwnerID && !self.isHomeChat
+            self.discardAgentRoster(preservingRoute: currentBinding != nil, preservingFocus: keepFocus)
             restoreHomeIfUnchanged()
             return
         }
@@ -1413,12 +1419,12 @@ final class NodeAppModel {
         }
     }
 
-    private func discardAgentRoster(preservingRoute: Bool = false) {
+    private func discardAgentRoster(preservingRoute: Bool = false, preservingFocus: Bool = false) {
         self.offlineAgentAccess = .needsRoster
         self.clearLiveRoster(keepingRoute: false)
         if !preservingRoute {
             self.selectedAgentId = nil
-            self.focusedChatSessionKey = nil
+            if !preservingFocus { self.focusedChatSessionKey = nil }
         }
         self.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(ownerID: self.chatViewModelOwnerID, agents: [])
         self.agentIdentities.removeAll()
@@ -4566,6 +4572,7 @@ extension NodeAppModel {
             self.voiceWake.discardCaptureForRouteChange()
         }
         self.focusedChatSessionKey = nextSessionKey
+        if nextSessionKey != nil { self.explicitChatFocusOwnerID = self.chatViewModelOwnerID }
         if let stableID = self.connectedGatewayID {
             GatewaySettingsStore.saveGatewayFocusedChatSessionKey(
                 stableID: stableID, sessionKey: self.focusedChatSessionKey)
