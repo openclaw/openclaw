@@ -346,8 +346,6 @@ async function forgetWorkspaceMemory(
     };
   });
 
-  // Generated sessions may quote the selected ones. Rows of other unindexable sessions
-  // (cron, heartbeat, system-only) are the indexer's to drop, not this purge's.
   const excludedSessionIds = new Set<string>();
   for (const entry of sessionCorpusEntries) {
     const selectedSession = sessionIds.has(entry.sessionId);

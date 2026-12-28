@@ -40,31 +40,19 @@ export async function readMemoryForgetIndexInWorker(
   const result = withFreshOpenClawAgentDatabaseReadOnly(({ db }) => {
     const postgres = isPostgresSqlConnection(db);
     const kysely = getNodeSqliteKysely<ForgetDatabase>(db);
-    const indexedChunksBase = kysely
+    type IndexedChunk = ForgetIndexPlan["chunks"][number];
+    const indexedChunksQuery = kysely
       .selectFrom("memory_index_chunks as chunk")
       .select(["chunk.id", "chunk.path", "chunk.source"])
-      .$if(tableExists(db, "memory_index_chunk_provenance"), (query) =>
-        query
-          .leftJoin(
-            "memory_index_chunk_provenance as provenance",
-            "provenance.chunk_id",
-            "chunk.id",
-          )
-          .select([
-            "provenance.origin_class as originClass",
-            "provenance.session_kind as sessionKind",
-          ]),
+      .select((eb) =>
+        eb
+          .case("chunk.source")
+          .when("sessions")
+          .then("")
+          .else(eb.ref("chunk.text"))
+          .end()
+          .as("text"),
       );
-    type IndexedChunk = {
-      id: string;
-      path: string;
-      source: string;
-      originClass?: ForgetDatabase["memory_index_chunk_provenance"]["origin_class"] | null;
-      sessionKind?: ForgetDatabase["memory_index_chunk_provenance"]["session_kind"] | null;
-    };
-    const indexedChunksQuery = indexedChunksBase.select((eb) =>
-      eb.case("chunk.source").when("sessions").then("").else(eb.ref("chunk.text")).end().as("text"),
-    );
     const changedPaths = new Set(request.changedPaths);
     const matchesChunk = (chunk: IndexedChunk) =>
       changedPaths.has(chunk.path) ||
@@ -95,8 +83,6 @@ export async function readMemoryForgetIndexInWorker(
         id: chunk.id,
         path: chunk.path,
         source: chunk.source,
-        originClass: chunk.originClass,
-        sessionKind: chunk.sessionKind,
       };
       pathChunks.push(metadata);
       if (
@@ -180,7 +166,7 @@ export async function readMemoryForgetIndexInWorker(
       ).rows[0]!.count;
     }
     return {
-      chunks: chunks.map(({ id, path, source }) => ({ id, path, source })),
+      chunks,
       sources,
       ftsRows,
       embeddingCacheRows,
