@@ -72,6 +72,27 @@ import {
 import { collectStateDatabasePaths } from "./update-candidate-state.js";
 import { assertNotUpdateCapturePath } from "./update-capture-paths.js";
 
+/**
+ * Raw trajectory directory beside a managed agent database. Capture embeds its
+ * supported logs in the snapshot, so the archive omits the directory itself.
+ */
+export function resolveBackupAgentTrajectoryDirectory(databasePath: string): string {
+  return path.resolve(databasePath + ".trajectories");
+}
+
+/**
+ * Agent database paths capture snapshots without reading the global registry:
+ * configured agent roots and the default per-agent layout.
+ */
+export async function listBackupAgentDatabasePaths(
+  resources: Pick<BackupResourcePlan, "stateDir" | "agentRoots">,
+): Promise<string[]> {
+  return [
+    ...resources.agentRoots.map(({ databasePath }) => databasePath),
+    ...(await listDefaultAgentDatabasePaths(resources.stateDir)).map((entry) => entry.path),
+  ];
+}
+
 type SqliteBackupAsset = {
   sourcePath: string;
   archiveSourcePath: string;
@@ -427,7 +448,7 @@ export async function createBackupSqliteSnapshotPlan(params: {
             path.resolve(pathname),
           );
           if (canonicalSource?.role === "agent" && engine.engine === "sqlite") {
-            paths.push(path.resolve(databasePath + ".trajectories"));
+            paths.push(resolveBackupAgentTrajectoryDirectory(databasePath));
           }
           return paths;
         }),

@@ -2,6 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { verifyBackupArchive } from "../commands/backup-verify.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createBackupArchive } from "./backup-create.js";
 import { withIsolatedBackupState } from "./backup-create.test-support.js";
@@ -173,3 +178,48 @@ it.skipIf(process.platform === "win32")(
     });
   },
 );
+
+it("ignores collisions inside managed agent trajectory directories the archive omits", async ({
+  skip,
+}) => {
+  await withWorkspaceState(async (state, outputDir) => {
+    const mainPath = path.join(state.agentDir(), "openclaw-agent.sqlite");
+    const registeredPath = state.statePath("registered", "openclaw-agent.sqlite");
+    openOpenClawAgentDatabase({ agentId: "main", path: mainPath, env: state.env });
+    openOpenClawAgentDatabase({ agentId: "registered", path: registeredPath, env: state.env });
+    closeOpenClawAgentDatabasesForTest();
+    closeOpenClawStateDatabase();
+    for (const databasePath of [mainPath, registeredPath]) {
+      await writeCaseOnlyPair(`${databasePath}.trajectories`, skip, [
+        "Example.json",
+        "example.json",
+      ]);
+    }
+
+    const result = await createBackupArchive({ output: outputDir, includeWorkspace: true, nowMs });
+
+    await expect(verifyBackupArchive(result.archivePath)).resolves.toMatchObject({ ok: true });
+  });
+});
+
+it("still rejects collisions in trajectory directories without a managed database", async ({
+  skip,
+}) => {
+  await withWorkspaceState(async (state, outputDir) => {
+    const { upper, lower } = await writeCaseOnlyPair(
+      state.statePath("foreign", "openclaw-agent.sqlite.trajectories"),
+      skip,
+      ["Example.json", "example.json"],
+    );
+
+    const error = await createBackupArchive({
+      output: outputDir,
+      includeWorkspace: true,
+      nowMs,
+    }).catch((caught: unknown) => caught);
+
+    expect((error as Error).message).toContain(upper);
+    expect((error as Error).message).toContain(lower);
+    expect(await fs.readdir(outputDir)).toEqual([]);
+  });
+});

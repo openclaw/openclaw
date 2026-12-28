@@ -8,6 +8,7 @@ import {
 } from "../commands/backup-resource-inventory.js";
 import type { BackupAsset } from "../commands/backup-shared.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
+import { inspectOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import {
   buildBackupArchivePath,
   resolvePortableArchivePathKey,
@@ -15,6 +16,10 @@ import {
 import { isLegacyAuditMigrationBackupPath } from "./backup-audit-paths.js";
 import { isExcludedBackupSqliteSourceName } from "./backup-sqlite-classified-path.js";
 import { classifyBackupSqliteSource } from "./backup-sqlite-discovery.js";
+import {
+  listBackupAgentDatabasePaths,
+  resolveBackupAgentTrajectoryDirectory,
+} from "./backup-sqlite-snapshot.js";
 import { ignoreMissingPath } from "./errno.js";
 import { isUpdateCapturePath } from "./update-capture-paths.js";
 
@@ -108,6 +113,34 @@ async function findBackupSourcePortablePathCollision(params: {
   return undefined;
 }
 
+// Capture skips the raw trajectory directory of each agent database it snapshots,
+// under both the database path and its resolved source. Skipping a directory the
+// archive would still hold (a PostgreSQL-anchored agent) only defers its check to
+// verification, so no backup the archive accepts is refused here.
+async function resolveOmittedAgentTrajectoryDirectories(
+  resources: BackupResourcePlan,
+): Promise<Set<string>> {
+  // Capture reads registered agents from its global snapshot; an unreadable
+  // registry fails there with a better message than preflight could give.
+  const registered = await inspectOpenClawRegisteredAgentDatabases({
+    env: { ...process.env, OPENCLAW_STATE_DIR: resources.stateDir },
+    includeIncompatibleSchemaVersions: true,
+  }).catch(() => []);
+  const directories = new Set<string>();
+  for (const sourcePath of [
+    ...registered.map((entry) => entry.path),
+    ...(await listBackupAgentDatabasePaths(resources)),
+  ]) {
+    const stat = await fs.stat(sourcePath).catch(ignoreMissingPath);
+    if (!stat?.isFile()) {
+      continue;
+    }
+    directories.add(resolveBackupAgentTrajectoryDirectory(sourcePath));
+    directories.add(resolveBackupAgentTrajectoryDirectory(await fs.realpath(sourcePath)));
+  }
+  return directories;
+}
+
 // Verification rejects case- or normalization-only path collisions; find them
 // before database capture and compression rather than after a full archive write.
 export async function assertNoPortableSourcePathCollision(
@@ -129,11 +162,16 @@ export async function assertNoPortableSourcePathCollision(
     resolved.endsWith(".sqlite") &&
     // Trusted .sqlite names never consult the header lookup.
     classifyBackupSqliteSource(resolved, ownerlessInventory, () => false) === "opaque-skip";
+  const omittedTrajectoryDirectories = await resolveOmittedAgentTrajectoryDirectories(
+    plan.resources,
+  );
   const collision = await findBackupSourcePortablePathCollision({
     archiveRoot,
     sourcePaths: [...new Set(assets.map((asset) => asset.sourcePath))],
     signal,
-    skip: (sourcePath, root) => !root && plan.resources.isVolatile(sourcePath),
+    skip: (sourcePath, root) =>
+      (!root && plan.resources.isVolatile(sourcePath)) ||
+      omittedTrajectoryDirectories.has(path.resolve(sourcePath)),
     include: (sourcePath, kind) => {
       const resolved = path.resolve(sourcePath);
       return (
