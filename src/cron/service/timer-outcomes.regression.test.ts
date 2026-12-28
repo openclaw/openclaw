@@ -1084,7 +1084,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
   expect(enqueueSessionEvent).not.toHaveBeenCalled();
 });
 
-it.each(["missing", "expired"])(
+it.each(["missing", "expired", "model-incompatible"])(
   "reports a %s saved subscription without starting a model turn",
   async (kind) => {
     const enqueueSessionEvent = vi.fn();
@@ -1093,6 +1093,9 @@ it.each(["missing", "expired"])(
       {
         agentId: "main",
         delivery: { mode: "none" },
+        ...(kind === "model-incompatible"
+          ? { owner: { sessionKey: "agent:main:dashboard:owner" } }
+          : {}),
         inferenceBinding: {
           source: "auto",
           provider: "openai",
@@ -1106,11 +1109,21 @@ it.each(["missing", "expired"])(
       status: "error",
       ...(kind === "missing"
         ? { error: normalizeCronRunErrorText(refuseMissingCronPinnedAccount(new Error())) }
-        : {
-            error: "Refresh token expired",
-            errorClassification: { kind: "reason" as const, reason: "auth_permanent" as const },
-          }),
+        : kind === "model-incompatible"
+          ? {
+              error:
+                "This model is unavailable with your saved accounts. Choose another model or account.",
+              errorClassification: {
+                kind: "reason" as const,
+                reason: "route_unavailable" as const,
+              },
+            }
+          : {
+              error: "Refresh token expired",
+              errorClassification: { kind: "reason" as const, reason: "auth_permanent" as const },
+            }),
     });
+    expect(deferredNotifications).toMatchObject([{ plainSessionNotice: true }]);
     await runPostPersistCronNotifications(state, deferredNotifications);
     expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(

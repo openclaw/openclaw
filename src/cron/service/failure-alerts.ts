@@ -10,6 +10,7 @@ import { classifyOAuthRefreshFailure } from "../../agents/auth-profiles/oauth-re
 import { resolveUserTimezone } from "../../agents/date-time.js";
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
+import { SAVED_ACCOUNT_ROUTE_UNAVAILABLE } from "../../agents/model-fallback.types.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
@@ -1002,6 +1003,8 @@ function maybeEmitFailureAlert(
     savedSubscription &&
     (signInFailure ||
       missingSubscription ||
+      (params.errorReason === "route_unavailable" &&
+        params.error?.includes(SAVED_ACCOUNT_ROUTE_UNAVAILABLE)) ||
       Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
   const sessionNotice = plainSessionNotice ? { plainSessionNotice: true as const } : {};
   if (!alertConfig) {

@@ -699,7 +699,8 @@ export function throwFallbackFailureSummary(params: {
     ...attempt,
     reason: attempt.reason ?? "unknown",
   }));
-  const lastAttempt = attempts.at(-1);
+  const lastAttempt =
+    attempts.findLast((attempt) => attempt.authProfileReason !== "incompatible") ?? attempts.at(-1);
   const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
   const lastPublicError =
     params.lastError instanceof FailoverError &&

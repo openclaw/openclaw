@@ -509,6 +509,8 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["already refused", [backupId], "ok"],
     ["backup timeout", [backupId, "openai:third"], "ok"],
     ["expired grant", [backupId], "ok"],
+    ["promoted expired", [backupId], "ok"],
+    ["promoted refused", [backupId], "ok"],
     ["both refused", [subscriptionId, backupId], "error"],
     ["pinned", [subscriptionId], "error"],
     ["offline primary", [subscriptionId, backupId], "ok"],
@@ -526,20 +528,29 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       primary: "openai/gpt-4.1",
       fallbacks: [`openai/gpt-4o@${platformId}`],
     };
-    if (kind === "offline primary") {
+    const promoted = kind === "promoted expired" || kind === "promoted refused";
+    if (kind === "offline primary" || promoted) {
       h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
       h.preflightCronModelProviderMock.mockResolvedValueOnce({
         status: "unavailable",
         reason: "offline",
       });
-      cfg.agents!.defaults!.model = { primary: "ollama/local", fallbacks: ["openai/gpt-4.1"] };
+      cfg.agents!.defaults!.model = {
+        primary: "ollama/local",
+        fallbacks: promoted
+          ? [`openai/gpt-4o@${platformId}`, "openai/gpt-4.1"]
+          : ["openai/gpt-4.1"],
+      };
     }
     await saveProfiles({
       [platformId]: apiKey(),
       [subscriptionId]:
-        kind === "already refused" || kind === "backup busy" || kind === "backup timeout"
+        kind === "already refused" ||
+        kind === "promoted refused" ||
+        kind === "backup busy" ||
+        kind === "backup timeout"
           ? failedRenewal(subscriptionId)
-          : kind === "expired grant"
+          : kind === "expired grant" || kind === "promoted expired"
             ? { ...oauth(), expires: 1, refreshExpiresAt: 1 }
             : oauth(),
       [backupId]: { ...oauth(), accountId: "second" },
@@ -738,6 +749,39 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
 
+  it("stops backup renewal recovery before a later paid model", async () => {
+    const work = "anthropic:work";
+    const cfg = config();
+    cfg.auth!.order!.anthropic = [claudeProfile, work];
+    cfg.agents!.defaults!.model = {
+      primary: "openai/gpt-4.1",
+      fallbacks: [claudeRef, `openai/gpt-4o@${platformId}`],
+    };
+    await saveProfiles({
+      [subscriptionId]: oauth(),
+      [platformId]: apiKey(),
+      [claudeProfile]: oauth("anthropic"),
+      [work]: { ...oauth("anthropic"), accountId: "work" },
+    });
+    h.runEmbeddedAgentMock
+      .mockRejectedValueOnce(new FailoverError("Busy", { reason: "overloaded" }))
+      .mockRejectedValueOnce(
+        new FailoverError("Failed renewal", {
+          reason: "auth_permanent",
+          profileId: claudeProfile,
+          rawError: "OAuth token refresh failed for anthropic: invalid_grant",
+        }),
+      )
+      .mockRejectedValueOnce(new FailoverError("Busy", { reason: "overloaded", profileId: work }));
+    const result = await runSubscriptionJob(cfg);
+    expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => r.authProfileId)).toEqual([
+      subscriptionId,
+      claudeProfile,
+      work,
+    ]);
+  });
+
   it("keeps the overload error after skipping a paid backup", async () => {
     const cfg = config();
     cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [claudeRef] };
@@ -750,6 +794,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     );
     const result = await runSubscriptionJob(cfg);
     expect(result.error).toContain("Busy");
+    expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 

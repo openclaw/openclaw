@@ -4,6 +4,8 @@ import type { RateLimitAccountResets } from "./auth-profiles/usage-state.js";
 import type { FailoverError } from "./failover/error.js";
 import type { FailoverReason } from "./failover/signal.js";
 
+export const SAVED_ACCOUNT_ROUTE_UNAVAILABLE =
+  "This model is unavailable with your saved accounts. Choose another model or account.";
 export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
 export const PROVIDER_REFUSAL_FAILOVER_CODE = "PROVIDER_REFUSAL";
 export const OPENAI_CYBER_REFUSAL_FAILOVER_CODE = "OPENAI_CYBER_POLICY_REFUSAL";
@@ -54,7 +56,7 @@ export type FallbackAttempt = ModelCandidate & {
   rateLimitAccounts?: RateLimitAccountResets;
   reason?: FailoverReason;
   authMode?: string;
-  authProfileReason?: "expired";
+  authProfileReason?: "expired" | "incompatible";
   status?: number;
   code?: string;
 };

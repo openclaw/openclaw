@@ -260,11 +260,12 @@ export function resolveCronFallbackPolicy(
         }
         return "stop";
       }
-      if (recovering && saved) {
+      const recoveryProfile = saved ?? (refused.size > 0 ? pin : undefined);
+      if (recovering && recoveryProfile) {
         const unavailable = createSelectedAuthProfileUnavailableError({
           provider: attempt.provider,
           modelId: attempt.model,
-          profileId: saved,
+          profileId: recoveryProfile,
         });
         unavailable.message += ` ${attempt.error}`;
         unavailable.cause = error;
@@ -280,11 +281,12 @@ export function resolveCronFallbackPolicy(
     resolveCandidatePin(candidate, auth, nextCandidate) {
       const saved = resolveCronSubscriptionPin(job, candidate.provider);
       const resumed = candidate.routeOrigin === "requested" ? current.resumedProfileId : undefined;
+      const fallback = resumed ?? candidate.configuredFallbackProfileId;
       const pin = resolveCronFallbackAuth(
         job,
         current,
         candidate.provider,
-        resumed ?? candidate.configuredFallbackProfileId,
+        fallback,
       )?.authProfileId;
       const selected =
         pin ?? (candidate.provider === current.provider ? current.authProfileId : undefined);
@@ -292,9 +294,8 @@ export function resolveCronFallbackPolicy(
       nextSubscription = undefined;
       const automatic =
         job.inferenceBinding?.source === "auto" &&
-        !candidate.configuredFallbackProfileId &&
-        !(candidate.routeOrigin === "requested" && current.configuredProfileId) &&
-        !resumed;
+        !fallback &&
+        !(candidate.routeOrigin === "requested" && current.configuredProfileId);
       const failed = credential?.type === "oauth" && isFailedOAuthRefreshFence(credential);
       recovering = failed || refused.size > 0;
       const unavailable = (profileId: string) =>
@@ -308,12 +309,8 @@ export function resolveCronFallbackPolicy(
       }
       const original = auth.store.profiles[recorded];
       const usingRecorded = current.authProfileId === recorded && !current.configuredProfileId;
-      if (
-        candidate.routeOrigin !== "requested" &&
-        usingRecorded &&
-        original?.type === "oauth" &&
-        isFailedOAuthRefreshFence(original)
-      ) {
+      const recordedRefusal = original?.type === "oauth" && isFailedOAuthRefreshFence(original);
+      if (candidate.routeOrigin !== "requested" && usingRecorded && recordedRefusal) {
         return null;
       }
       if (selected && failed && (!automatic || selected !== saved)) {
@@ -332,8 +329,9 @@ export function resolveCronFallbackPolicy(
           usingRecorded &&
           (!original || original.type === "api_key" || expired));
       const blockedKey =
-        credential?.type === "api_key" && (selected === recorded || expired || retryableRefresh);
-      if (replacing && candidate.configuredFallbackProfileId && (!credential || blockedKey)) {
+        credential?.type === "api_key" &&
+        (selected === recorded || expired || recordedRefusal || retryableRefresh);
+      if (fallback && (blockedKey || (replacing && !credential))) {
         if (!nextCandidate) {
           throw retryableRefresh ?? unavailable(recorded);
         }

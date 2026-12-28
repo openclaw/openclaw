@@ -65,6 +65,7 @@ import { TranscriptContinuationUnsupportedError } from "./model-fallback-transcr
 import {
   isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
+  SAVED_ACCOUNT_ROUTE_UNAVAILABLE,
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
@@ -323,9 +324,8 @@ async function runWithModelFallbackInternal<T>(
     if (authRuntime && authStore) {
       const profiles = plan.profilesFor(candidate, authStore, nextCandidate, authRuntime);
       if (profiles === null) {
-        const error =
-          "This model is unavailable with your saved accounts. Choose another model or account.";
-        pushSkippedAttempt("route_unavailable", { error });
+        const error = SAVED_ACCOUNT_ROUTE_UNAVAILABLE;
+        pushSkippedAttempt("route_unavailable", { error, authProfileReason: "incompatible" });
         await observeCandidateDecision("skip_candidate", { reason: "route_unavailable", error });
         continue;
       }
