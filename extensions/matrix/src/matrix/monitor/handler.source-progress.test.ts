@@ -1,3 +1,6 @@
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { runChannelInboundEvent } from "openclaw/plugin-sdk/channel-inbound";
 import {
   addTestHook,
@@ -29,14 +32,23 @@ import {
   createMatrixTextMessageEvent,
 } from "./handler.test-helpers.js";
 
-const runtimePluginsMock = vi.hoisted(() => ({ registry: undefined as unknown }));
-vi.mock("../../../../../src/agents/runtime-plugins.js", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    loadAgentRuntimePluginRegistryHandle: () => runtimePluginsMock.registry,
-  };
-});
+function writeCodexHarnessFixturePlugin() {
+  const dir = mkdtempSync(path.join(tmpdir(), "matrix-codex-harness-"));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    path.join(dir, "openclaw.plugin.json"),
+    JSON.stringify({
+      id: "fixture-codex",
+      activation: { onAgentHarnesses: ["codex"] },
+      configSchema: { type: "object", properties: {} },
+    }),
+  );
+  writeFileSync(
+    path.join(dir, "index.js"),
+    'module.exports = {\n  id: "fixture-codex",\n  register(api) {\n    api.registerAgentHarness({\n      id: "codex",\n      label: "Codex",\n      deliveryDefaults: { visibleReplies: "message_tool", groupedToolProgress: true },\n      supports: () => ({ supported: true, priority: 100 }),\n      runAttempt: async () => { throw new Error("not used"); },\n    });\n  },\n};',
+  );
+  return dir;
+}
 
 let cleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -59,6 +71,7 @@ it.each([
     const grouped = dm && !hook;
     const state = await createOpenClawTestState({ label: "matrix-source-progress" });
     cleanup = () => state.cleanup();
+    const harnessFixtureDir = writeCodexHarnessFixturePlugin();
     const cfg: OpenClawConfig = {
       session: { store: state.path("sessions.json") },
       agents: {
@@ -77,26 +90,17 @@ it.each([
           dm: { policy: "open", allowFrom: ["*"] },
         },
       },
-      plugins: { enabled: true, allow: ["matrix"], entries: { matrix: { enabled: true } } },
+      plugins: {
+        enabled: true,
+        allow: ["matrix", "fixture-codex"],
+        load: { paths: [harnessFixtureDir] },
+        entries: { matrix: { enabled: true }, "fixture-codex": { enabled: true } },
+      },
     };
     installMatrixMonitorTestRuntime({ cfg, stateDir: state.stateDir });
     const registry = createTestRegistry([
       { pluginId: "matrix", plugin: matrixPlugin, source: "test", origin: "bundled" },
     ]);
-    registry.agentHarnesses.push({
-      pluginId: "codex",
-      source: "runtime",
-      harness: {
-        id: "codex",
-        label: "Codex",
-        deliveryDefaults: { visibleReplies: "message_tool", groupedToolProgress: true },
-        supports: () => ({ supported: true, priority: 100 }),
-        runAttempt: async () => {
-          throw new Error("not used");
-        },
-      },
-    });
-    runtimePluginsMock.registry = registry;
     if (hook) {
       addTestHook({
         registry,
