@@ -431,7 +431,7 @@ export function stringifyFunctionCallOutput(output: unknown): string {
   return "";
 }
 
-function readToolOutputCallId(item: ResponsesInputItem | undefined) {
+export function readToolOutputCallId(item: ResponsesInputItem | undefined) {
   return (
     [item?.call_id, item?.tool_call_id, item?.tool_use_id].find(
       (value): value is string => typeof value === "string" && value.trim().length > 0,
@@ -447,7 +447,7 @@ export function isResponsesToolCallOutput(item: ResponsesInputItem) {
   return isToolOutputItem(item) && readToolOutputCallId(item) !== "";
 }
 
-function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | undefined {
+export function findCurrentToolOutput(input: ResponsesInputItem[]): ResponsesInputItem | undefined {
   let hasLaterContinuation = false;
   for (const item of input.toReversed()) {
     const userTurn = isUserTurn(item);

@@ -29,11 +29,13 @@ import {
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
+  findCurrentToolOutput,
   hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
   parseCodeModeOutput,
   parseToolOutputJson,
+  readToolOutputCallId,
 } from "./mock-openai-input.js";
 import { missingReadError } from "./mock-openai-scenario-task.js";
 import {
@@ -366,15 +368,28 @@ function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
 ) {
-  const waits = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
+  const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
+  calls.set(plan.plannedToolCallId, plan);
+  const current = plan.matchedWait && findCurrentToolOutput(input);
   return input.some((call) => {
+    // A partial replay can omit any call. Every supplied earlier receipt for
+    // this poll must still point at its recorded run, even without a chain.
+    if (current && call !== current && isResponsesToolCallOutput(call)) {
+      const id = readToolOutputCallId(call);
+      const prior = calls.get(id) ?? calls.get(id.split("|", 1)[0]);
+      return Boolean(
+        prior &&
+        (!matchesMockCall(id, prior.plannedToolCallId, prior.plannedToolItemId) ||
+          !isDeepStrictEqual(readPendingTarget(call), plan.matchedWait?.plannedToolArgs)),
+      );
+    }
     if (
       (call.type !== "function_call" && call.type !== "custom_tool_call") ||
       typeof call.call_id !== "string"
     ) {
       return false;
     }
-    const expected = call.call_id === plan.plannedToolCallId ? plan : waits.get(call.call_id);
+    const expected = calls.get(call.call_id);
     if (!expected) {
       return false;
     }

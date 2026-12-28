@@ -1359,6 +1359,18 @@ describe("qa mock openai server", () => {
           ? [textBlock("Script running with cell ID other\nLive output:\n")]
           : JSON.stringify({ status: "waiting", runId: "other" }),
       );
+      const changedRoot = { ...pending, output: redirected.output };
+      for (const replay of [
+        [exec, changedRoot, wait, resumed],
+        [{ ...changedRoot, call_id: `${call_id}|${String(exec.id)}` }, resumed],
+        [{ ...pending, isError: true }, resumed],
+      ]) {
+        expect(await openAiReply(server, replay, options("waiting"))).toBe("");
+      }
+      const unrelated = { ...changedRoot, call_id: "unrelated" };
+      expect(await openAiReply(server, [unrelated, pending, resumed], options("waiting"))).toBe(
+        marker,
+      );
       const rejected = await respondOpenAi(server, [redirected], options("waiting"));
       expectNoTool(rejected);
       expect(outputText(rejected)).toBe("");
@@ -1370,6 +1382,7 @@ describe("qa mock openai server", () => {
         expect(await openAiReply(server, replay, options("waiting"))).toBe("");
         expect(await openAiReply(server, [invalid, done], options("waiting"))).toBe("");
       }
+      expect(await openAiReply(server, [redirected, done], options("waiting"))).toBe("");
       const restored = options("restored-chain");
       for (const earlier of [
         [wrongTarget, stillPending],
