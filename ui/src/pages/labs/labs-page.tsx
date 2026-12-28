@@ -279,20 +279,18 @@ export function LabsPage() {
       if (!scope || props.mode !== "enabled") {
         return undefined;
       }
-      const rememberApplied = () => {
-        const { configNeedsApply, configSnapshot } = config.read().state;
-        const revision = configSnapshot?.appliedConfigHash;
+      const rememberEnabled = () => {
+        const revision = config.read().state.configSnapshot?.appliedConfigHash;
         if (
           revision &&
-          !configNeedsApply &&
           page.isCurrent(scope) &&
           resolveLabFeatureState(editableConfig(), props.feature).enabled
         ) {
           enabledEmbeddingRevision.set(scope.client, revision);
         }
       };
-      rememberApplied();
-      return config.subscribe(rememberApplied);
+      rememberEnabled();
+      return config.subscribe(rememberEnabled);
     });
     let pending = false;
     async function refresh() {

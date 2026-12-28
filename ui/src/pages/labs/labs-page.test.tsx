@@ -264,6 +264,30 @@ describe("LabsPage", () => {
     },
   );
 
+  it("rechecks a remote stop after the first status read times out with an edit pending", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(statusTimeout())
+      .mockResolvedValue({ state: "ready" });
+    const { page, runtimeConfig } = await mountPage(
+      { agents: { defaults: { experimental: { localEmbeddings: true } } } },
+      request,
+    );
+    runtimeConfig.state.configNeedsApply = true;
+    runtimeConfig.state.configSnapshot!.appliedConfigHash = "running";
+    runtimeConfig.notify();
+    flush();
+    expect(request).toHaveBeenCalledOnce();
+    runtimeConfig.state.configSnapshot = {
+      hash: "off",
+      appliedConfigHash: "running",
+      sourceConfig: {},
+    };
+    runtimeConfig.notify();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+    expect(labRow(page, "Local embeddings").textContent).toContain("to turn off Local embeddings");
+  });
+
   it.each(["Labs", "another session"])("keeps Apply after a stop from %s", async (source) => {
     const request = vi
       .fn()

@@ -28,8 +28,7 @@ const CONFIG_PAGE_BY_SECTION = new Map<string, ConfigPageId | "plugin-settings">
   ["plugins", "plugin-settings"],
 ]);
 
-const SCOPED_CONFIG_SECTION_KEYS = new Set(CONFIG_PAGE_BY_SECTION.keys());
-export const ADVANCED_EXCLUDED_SECTIONS: readonly string[] = [...SCOPED_CONFIG_SECTION_KEYS];
+export const ADVANCED_EXCLUDED_SECTIONS: readonly string[] = [...CONFIG_PAGE_BY_SECTION.keys()];
 
 export function configSectionKeysForPage(pageId: ConfigPageId): readonly string[] | undefined {
   return CONFIG_SECTION_KEYS_BY_PAGE[pageId];
@@ -55,7 +54,7 @@ export function normalizeConfigSelection(
   activeSubsection: string | null,
 ): ConfigSelection {
   const sections = configSectionKeysForPage(pageId) ?? null;
-  if (pageId === "advanced" && activeSection && SCOPED_CONFIG_SECTION_KEYS.has(activeSection)) {
+  if (pageId === "advanced" && activeSection && CONFIG_PAGE_BY_SECTION.has(activeSection)) {
     return { activeSection: null, activeSubsection: null };
   }
   if (sections && (!activeSection || !sections.includes(activeSection))) {
@@ -76,6 +75,7 @@ const FORM_OMITTED_PATHS: readonly string[] = [
   "ui.prefs.locale",
   "session.maintenance.coldStorage.enabled",
   "session.maintenance.coldStorage.afterDays",
+  "agents.defaults.experimental.localEmbeddings",
   "agents.entries.*.subagents.delegateToolsWithoutOwnAllowlist",
   "agents.entries.*.tools.exec.allowMachines",
 ];
@@ -112,14 +112,10 @@ export function omitCuratedOwnedConfigLeaves(
   const paths = openclawIdEnabled
     ? FORM_OMITTED_PATHS
     : [...FORM_OMITTED_PATHS, "gateway.openclawId"];
+  const root = prefix ? `${prefix}.` : "";
   for (const path of paths) {
-    const relative = prefix
-      ? path.startsWith(`${prefix}.`)
-        ? path.slice(prefix.length + 1)
-        : null
-      : path;
-    if (relative) {
-      next = omitLeafPath(next, relative.split("."));
+    if (path.startsWith(root)) {
+      next = omitLeafPath(next, path.slice(root.length).split("."));
     }
   }
   return next;
