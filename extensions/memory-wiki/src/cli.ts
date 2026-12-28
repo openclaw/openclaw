@@ -670,7 +670,9 @@ export function registerWikiCli(program: Command, registration: MemoryWikiCliReg
           throw invalidCliArgument("--batch needs the path of a list file.");
         }
         const items = await readWikiIngestBatch(opts.batch);
-        const batch = await ingestMemoryWikiSources({ config, items });
+        const batch = await ingestMemoryWikiSources({ config, items }).catch((error: unknown) => {
+          throw new Error(sanitizeTerminalText(formatErrorMessage(error)));
+        });
         const report = {
           count: batch.results.length,
           results: batch.results,

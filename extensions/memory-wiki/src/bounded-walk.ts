@@ -45,13 +45,13 @@ export async function walkMemoryWikiDirectory(
 export async function countMemoryWikiDirectoryEntries(
   rootDir: string,
   relativeDir: string,
-  maxEntries = MEMORY_WIKI_WALK_MAX_ENTRIES,
+  limits: Pick<MemoryWikiWalkLimits, "maxDepth" | "maxEntries"> = {},
 ): Promise<number> {
   const entries: { relativePath: string }[] = [];
   try {
     for await (const entry of walkRootDirectory(rootDir, relativeDir, {
-      maxDepth: MEMORY_WIKI_WALK_MAX_DEPTH,
-      maxEntries,
+      maxDepth: limits.maxDepth ?? MEMORY_WIKI_WALK_MAX_DEPTH,
+      maxEntries: limits.maxEntries ?? MEMORY_WIKI_WALK_MAX_ENTRIES,
       symlinkPolicy: "include",
       limitBehavior: "throw",
     })) {
@@ -63,7 +63,8 @@ export async function countMemoryWikiDirectoryEntries(
       return 0;
     }
     if (code === "too-large") {
-      return Number.POSITIVE_INFINITY;
+      const limit = error as Error;
+      limit.message = `${relativeDir}/ is larger or deeper than \`wiki compile\` can walk (${limit.message}). Move entries out of it or flatten its folders, then retry.`;
     }
     throw error;
   }

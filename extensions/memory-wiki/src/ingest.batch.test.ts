@@ -3,9 +3,10 @@ import path from "node:path";
 import { Command } from "commander";
 import { withFileLock } from "openclaw/plugin-sdk/file-lock";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { countMemoryWikiDirectoryEntries, walkMemoryWikiDirectory } from "./bounded-walk.js";
+import * as boundedWalkModule from "./bounded-walk.js";
 import { registerWikiCli } from "./cli.js";
 import * as compileModule from "./compile.js";
+import { deactivateMemoryWikiCompiledCacheOwnersExcept } from "./compiled-cache.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
 import {
   ingestMemoryWikiSource,
@@ -263,13 +264,13 @@ describe("ingestMemoryWikiSources", () => {
     await fs.symlink(path.join(rootDir, "elsewhere"), path.join(sources, "linked-dir"));
     await fs.symlink(path.join(sources, "a.md"), path.join(sources, "linked.md"));
 
-    const count = await countMemoryWikiDirectoryEntries(rootDir, "sources");
+    const count = await boundedWalkModule.countMemoryWikiDirectoryEntries(rootDir, "sources");
 
     await expect(
-      walkMemoryWikiDirectory(rootDir, "sources", { maxEntries: count }),
+      boundedWalkModule.walkMemoryWikiDirectory(rootDir, "sources", { maxEntries: count }),
     ).resolves.toBeDefined();
     await expect(
-      walkMemoryWikiDirectory(rootDir, "sources", { maxEntries: count - 1 }),
+      boundedWalkModule.walkMemoryWikiDirectory(rootDir, "sources", { maxEntries: count - 1 }),
     ).rejects.toThrow(/budget exceeded/);
   });
 
@@ -325,18 +326,43 @@ describe("ingestMemoryWikiSources", () => {
     await fs.mkdir(path.join(rootDir, "outside"));
     await fs.symlink(path.join(rootDir, "outside"), path.join(vault, "sources"));
 
-    await expect(walkMemoryWikiDirectory(vault, "sources")).rejects.toThrow();
-    await expect(countMemoryWikiDirectoryEntries(vault, "sources")).rejects.toThrow();
+    await expect(boundedWalkModule.walkMemoryWikiDirectory(vault, "sources")).rejects.toThrow();
+    await expect(
+      boundedWalkModule.countMemoryWikiDirectoryEntries(vault, "sources"),
+    ).rejects.toThrow();
   });
 
-  it("counts a missing folder as empty and one past the walk budget as over any limit", async () => {
+  it("counts a missing folder as empty, and tells a walk past its limits from a full folder", async () => {
     const rootDir = await createTempDir("memory-wiki-ingest-batch-budget-");
     await writeInputs(rootDir, ["one", "two"]);
+    await fs.mkdir(path.join(rootDir, "deep", "a", "b"), { recursive: true });
 
-    await expect(countMemoryWikiDirectoryEntries(rootDir, "missing")).resolves.toBe(0);
-    await expect(countMemoryWikiDirectoryEntries(rootDir, ".", 1)).resolves.toBe(
-      Number.POSITIVE_INFINITY,
-    );
+    await expect(
+      boundedWalkModule.countMemoryWikiDirectoryEntries(rootDir, "missing"),
+    ).resolves.toBe(0);
+    await expect(
+      boundedWalkModule.countMemoryWikiDirectoryEntries(rootDir, ".", { maxEntries: 1 }),
+    ).rejects.toThrow(/budget exceeded.*flatten its folders/);
+    await expect(
+      boundedWalkModule.countMemoryWikiDirectoryEntries(rootDir, "deep", { maxDepth: 1 }),
+    ).rejects.toThrow(/deep\/a\/b.*flatten its folders/);
+  });
+
+  it("names the remedy when sources/ is nested too deeply, before initialisation hits the limit", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-deep-");
+    const inputs = await writeInputs(rootDir, ["one"]);
+    const { config } = await createVault({
+      rootDir: path.join(rootDir, "vault"),
+      initialize: true,
+    });
+    await compileModule.compileMemoryWikiVault(config);
+    deactivateMemoryWikiCompiledCacheOwnersExcept(new Set());
+    const deep = Array.from({ length: 130 }, () => "d");
+    await fs.mkdir(path.join(config.vault.path, "sources", ...deep), { recursive: true });
+
+    await expect(
+      ingestMemoryWikiSources({ config, items: [{ inputPath: inputs[0] as string }] }),
+    ).rejects.toThrow(/sources\/ is larger or deeper.*flatten its folders/);
   });
 
   it("parses batch lists, skipping blanks and comments", () => {
@@ -498,6 +524,20 @@ describe("wiki ingest --batch", () => {
     expect((error as Error).message).toContain("evil");
     expect((error as Error).message).not.toContain("\u001b");
     expect((error as Error).message).not.toContain("\u202e");
+  });
+
+  it("keeps the reason and drops terminal controls when the first vault scan fails", async () => {
+    const { config, list } = await setUp(["good"]);
+    vi.spyOn(boundedWalkModule, "countMemoryWikiDirectoryEntries").mockRejectedValue(
+      new Error("EACCES: permission denied, scandir 'sources/locked\u001b[31m\u202e'"),
+    );
+
+    const error = await runWikiIngest(config, ["--batch", list]).catch((cause: Error) => cause);
+
+    expect((error as Error).message).toContain("permission denied");
+    expect((error as Error).message).not.toContain("\u001b");
+    expect((error as Error).message).not.toContain("\u202e");
+    await expectNoPage(config, "good");
   });
 
   it("names the agent's vault in the recovery command when the vault is per agent", async () => {

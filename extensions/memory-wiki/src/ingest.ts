@@ -204,11 +204,11 @@ export async function ingestMemoryWikiSources(params: {
   const writeUnderLease = async (): Promise<IngestMemoryWikiSourcesResult | undefined> => {
     const leasedAt = Date.now();
     let failed: IngestMemoryWikiSourcesResult["failed"];
+    let sourceEntries = await countSourceEntriesWithIndex(config.vault.path);
     await initializeMemoryWikiVault(config, {
       ...(nowMs !== undefined ? { nowMs } : {}),
       ...(signal ? { signal } : {}),
     });
-    let sourceEntries = await countSourceEntriesWithIndex(config.vault.path);
     const assertSourcesFit = (added: number) => {
       if (sourceEntries + added > maxSourceEntries) {
         throw new Error(
