@@ -3,10 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
-import {
-  buildConversationRef,
-  normalizeConversationPeerId,
-} from "../../routing/conversation-ref.js";
+import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
 import {
   isSubagentSessionKey,
   parseThreadSessionSuffix,
@@ -671,16 +668,12 @@ export async function resolveObservedSessionConversation(
     currentSession: { sessionKey: scope.sessionKey, sessionId: scope.sessionId },
   });
   const inThread = Boolean(parseThreadSessionSuffix(scope.sessionKey).threadId);
-  const chatOf = (record: ConversationRecord): ConversationRecord =>
-    record.kind === "direct" && !inThread
-      ? { ...record, parentConversationRef: undefined, threadId: undefined }
-      : record;
-  const [observed, ...others] = conversations.filter(
-    (record) => record.routeContext?.targetObserved,
-  );
-  const chat = observed && chatOf(observed);
-  return chat &&
-    others.every((other) => buildConversationRef(chatOf(other)) === buildConversationRef(chat))
-    ? chat
+  const threadOf = (record: ConversationRecord) =>
+    record.kind === "direct" && !inThread ? undefined : record.threadId;
+  const addressOf = (record: ConversationRecord) =>
+    JSON.stringify([record.channel, record.accountId, record.target, threadOf(record)]);
+  const [chat, ...others] = conversations.filter((record) => record.routeContext?.targetObserved);
+  return chat && others.every((other) => addressOf(other) === addressOf(chat))
+    ? { ...chat, threadId: threadOf(chat) }
     : undefined;
 }

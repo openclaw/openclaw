@@ -115,6 +115,7 @@ function createChatHistory(storePath: string) {
         chatType?: "group";
         nativeChannelId?: string;
         pinnedToOwner?: boolean;
+        routePeer?: string;
         threadId?: string;
       } = {},
     ) =>
@@ -133,7 +134,7 @@ function createChatHistory(storePath: string) {
           NativeChannelId: options.nativeChannelId,
           AccountId: "work",
           TransportThreadId: options.threadId,
-          ConversationRoutePeerId: peer,
+          ConversationRoutePeerId: options.routePeer ?? peer,
           ConversationRouteContextObserved: true,
           InboundAccessAuthorized: true,
           CommandAuthorized: true,
@@ -274,6 +275,14 @@ it.each<{
     arrange: async (chat) => {
       await chat.inbound("-1001", { chatType: "group" });
       await chat.report("-1002", "group");
+    },
+    source: "telegram:-1001",
+  },
+  {
+    name: "uses a new thread whose first message was routed as its parent channel",
+    arrange: async (chat) => {
+      await chat.inbound("-1001", { chatType: "group", routePeer: "-1000" });
+      await chat.inbound("-1001", { chatType: "group" });
     },
     source: "telegram:-1001",
   },
