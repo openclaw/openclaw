@@ -328,79 +328,42 @@ describe("session-entry compaction budgeting", () => {
     }
   });
 
-  it.each([
-    [100, "entry-2"],
-    [4_000, "entry-6"],
-  ] as const)(
-    "counts a placed background result of %i characters before keeping a tool group",
-    (length, expected) => {
-      const result = Object.assign(
-        assistant("x".repeat(length), { provider: "openclaw", model: "automation-result" }),
-        {
-          excludeFromContext: true,
-          openclawModelPlacement: "pending" as const,
-        },
-      );
-      const entries: SessionTreeEntry[] = [
-        userEntry("Read the report.", 0),
-        createMessageEntry(result, 1),
-        {
-          type: "custom",
-          id: "entry-2",
-          parentId: "entry-1",
-          timestamp: new Date(3).toISOString(),
-          customType: "openclaw.background-result-placement",
-          data: { afterEntryId: "entry-0", resultEntryIds: ["entry-1"] },
-        },
-        {
-          type: "model_change",
-          id: "entry-3",
-          parentId: "entry-2",
-          timestamp: new Date(4).toISOString(),
-          provider: "test",
-          modelId: "current",
-        },
-        createMessageEntry(assistant([toolCall("read")], { stopReason: "toolUse" }), 4),
-        createMessageEntry(toolResult("r".repeat(2_000), { toolCallId: "read" }), 5),
-        assistantEntry("Done.", 6),
-      ];
-      const cut = findCutPoint(entries, 0, entries.length, 100, {
-        budget: { maxTokens: 1_000, reserveTokens: 50, estimateTokens },
-      });
-      expect(entries[cut.firstKeptEntryIndex]?.id).toBe(expected);
-      if (length === 100) {
-        const entryBytes = new Map(
-          entries.map((entry) => [entry.id, Buffer.byteLength(JSON.stringify(entry)) + 1]),
-        );
-        const bytes = entries
-          .slice(1)
-          .reduce((sum, entry) => sum + (entryBytes.get(entry.id) ?? 0), 0);
-        const retained = (maxBytes: number, maxEvents: number) =>
-          findCutPoint(entries, 0, entries.length, 100, {
-            budget: { maxTokens: 1_000, reserveTokens: 50, estimateTokens },
-            storedHistory: { maxBytes, maxEvents, entryBytes, emptyTailEntryId: "checkpoint" },
-          }).firstKeptEntryIndex;
-        expect(retained(bytes, 6)).toBe(2);
-        expect.soft(retained(bytes - 1, 6)).toBe(6);
-        expect.soft(retained(bytes, 5)).toBe(6);
-        const metadata: SessionTreeEntry = {
-          type: "thinking_level_change",
-          id: "optional",
-          parentId: "entry-1",
-          timestamp: new Date(2).toISOString(),
-          thinkingLevel: "low",
-        };
-        entries.splice(2, 0, metadata);
-        const marker = entries[3];
-        assert(marker?.type === "custom");
-        marker.parentId = metadata.id;
-        marker.data = { afterEntryId: metadata.id, resultEntryIds: ["entry-1"] };
-        entryBytes.set(metadata.id, Buffer.byteLength(JSON.stringify(metadata)) + 1);
-        entryBytes.set(marker.id, Buffer.byteLength(JSON.stringify(marker)) + 1);
-        expect(retained(Number.MAX_SAFE_INTEGER, 6)).toBe(3);
-      }
-    },
-  );
+  it("keeps the existing cutoff when a background result precedes the tool group", () => {
+    const result = Object.assign(
+      assistant("Report ready.", { provider: "openclaw", model: "automation-result" }),
+      {
+        excludeFromContext: true,
+        openclawModelPlacement: "pending" as const,
+      },
+    );
+    const entries: SessionTreeEntry[] = [
+      userEntry("Read the report.", 0),
+      createMessageEntry(result, 1),
+      {
+        type: "custom",
+        id: "entry-2",
+        parentId: "entry-1",
+        timestamp: new Date(3).toISOString(),
+        customType: "openclaw.background-result-placement",
+        data: { afterEntryId: "entry-0", resultEntryIds: ["entry-1"] },
+      },
+      {
+        type: "model_change",
+        id: "entry-3",
+        parentId: "entry-2",
+        timestamp: new Date(4).toISOString(),
+        provider: "test",
+        modelId: "current",
+      },
+      createMessageEntry(assistant([toolCall("read")], { stopReason: "toolUse" }), 4),
+      createMessageEntry(toolResult("r".repeat(2_000), { toolCallId: "read" }), 5),
+      assistantEntry("Done.", 6),
+    ];
+    const cut = findCutPoint(entries, 0, entries.length, 100, {
+      budget: { maxTokens: 1_000, reserveTokens: 50, estimateTokens },
+    });
+    expect(entries[cut.firstKeptEntryIndex]?.id).toBe("entry-6");
+  });
 
   it("can summarize a retained tool exchange when only metadata precedes it", () => {
     const entries = [
