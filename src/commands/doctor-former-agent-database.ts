@@ -579,6 +579,7 @@ const UNSETTLED_IMPORT_ISSUES = new Set([
   "sqlite_import_failed",
   "legacy_import_deferred",
   "retained_plugin_source_conflict",
+  "plugin_migration_source_retained",
 ]);
 
 async function importSiblingSessionList(
@@ -597,10 +598,20 @@ async function importSiblingSessionList(
     cfg,
     env,
     mode: "import",
-    ownedTarget: { agentId: candidate.agentId, storePath, sqlitePath: candidate.path },
+    ownedTarget: {
+      agentId: candidate.agentId,
+      storePath,
+      sqlitePath: candidate.path,
+      filterRecords: true,
+    },
   });
   const issues = report.targets.flatMap((target) => target.issues);
-  const failed = issues.find((issue) => UNSETTLED_IMPORT_ISSUES.has(issue.code));
+  const sourcesLeft = listNames(path.dirname(storePath)).some((name) => name.endsWith(".jsonl"));
+  const failed = issues.find(
+    (issue) =>
+      UNSETTLED_IMPORT_ISSUES.has(issue.code) ||
+      (sourcesLeft && issue.code === "historical_transcript_deferred"),
+  );
   if (failed) {
     throw new Error(
       `Could not import ${path.dirname(storePath)}: ${failed.message}. The folder was left in place; fix the cause and run openclaw doctor --fix again.`,

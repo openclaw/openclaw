@@ -199,6 +199,7 @@ it.each([
   ["fails to start", "import_failed"],
   ["is deferred", "legacy_import_deferred"],
   ["finds a conflicting retained source", "retained_plugin_source_conflict"],
+  ["still owes a plugin migration", "plugin_migration_source_retained"],
 ])("keeps the folder when the import %s, and finishes on the next run", async (_name, code) => {
   await withFormerStore(async ({ stateDir, former }) => {
     const sessions = path.join(stateDir, "agents", "former", "sessions");
@@ -263,6 +264,41 @@ it("keeps the original of a readable transcript that no agent can claim", async 
     const names = fs.readdirSync(kept);
     expect(names).toEqual([expect.stringContaining("lone.jsonl.imported-")]);
     expect(fs.readFileSync(path.join(kept, names[0]!), "utf8")).toBe(transcript);
+  });
+});
+
+it("does not import another agent's chats from the list", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const chat = (sessionId: string) => ({ sessionId, updatedAt: Date.now() });
+    fs.writeFileSync(
+      path.join(sessions, "sessions.json"),
+      JSON.stringify({ "agent:scribe:listed": chat("listed"), "agent:former:legacy": chat("old") }),
+    );
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("agent:former:legacy belongs to another agent");
+    const keys = sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite"));
+    expect(keys).toContainEqual({ session_key: "agent:scribe:listed" });
+    expect(keys).not.toContainEqual({ session_key: "agent:former:legacy" });
+    const imported = path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive");
+    const list = fs.readdirSync(imported).find((name) => name.includes("sessions.json"));
+    expect(fs.readFileSync(path.join(imported, list!), "utf8")).toContain("agent:former:legacy");
+  });
+});
+
+it("keeps the folder while a deferred transcript is still beside the database", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, "owed.jsonl"), "{}\n");
+    const sqlite = await import("./doctor-session-sqlite.js");
+    vi.spyOn(sqlite, "runDoctorSessionSqlite").mockResolvedValueOnce({
+      targets: [{ issues: [{ code: "historical_transcript_deferred", message: "restore it" }] }],
+    } as unknown as Awaited<ReturnType<typeof sqlite.runDoctorSessionSqlite>>);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("restore it");
+    expect(fs.existsSync(former)).toBe(true);
   });
 });
 
