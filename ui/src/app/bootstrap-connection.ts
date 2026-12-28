@@ -103,7 +103,7 @@ export function prepareApplicationStartup() {
   if (!sameRouteLocation(startup.location, startupLocation)) {
     history.replace(startup.location);
   }
-  if (startup.changed && !documentMode) {
+  if (startup.changed && !documentMode && !startup.deferSettingsPersistence) {
     saveSettings(settings);
   }
   const applicationLocation = normalizeLegacyTerminalViewLocation(startup.location, basePath);
@@ -165,5 +165,6 @@ export function prepareApplicationStartup() {
     startsApplicationRouter,
     ownsWarmBoot,
     hasPendingGateway,
+    deferConnectionSettingsPersistence: startup.deferSettingsPersistence,
   };
 }

@@ -1,4 +1,4 @@
-import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import {
   normalizeGatewayClientId,
   normalizeGatewayClientMode,
@@ -74,6 +74,7 @@ export function resolveApplicationStartupSettings(
     ? { ...resolvePageGatewaySettings(initialSettings), token: "" }
     : initialSettings;
   let changed = remoteIngress;
+  let deferSettingsPersistence = false;
   let password: string | null = null;
   let pendingGatewayUrl: string | null = null;
   let pendingGatewayToken: string | null = null;
@@ -107,17 +108,23 @@ export function resolveApplicationStartupSettings(
       : window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
   const requestedNativeGateway =
     !remoteIngress && new URLSearchParams(location.hash.replace(/^#/, "")).get("nativeControlAuth");
+  const pageGatewayUrl =
+    requestedNativeGateway && !injectedNativeAuth
+      ? resolvePageGatewaySettings(initialSettings).gatewayUrl
+      : null;
   const nativePortGateway =
     requestedNativeGateway &&
-    gatewayOriginScope(requestedNativeGateway) ===
-      gatewayOriginScope(resolvePageGatewaySettings(initialSettings).gatewayUrl)
-      ? requestedNativeGateway
+    pageGatewayUrl &&
+    gatewayCredentialScope(requestedNativeGateway) === gatewayCredentialScope(pageGatewayUrl)
+      ? pageGatewayUrl
       : null;
+  const fragmentNativeAuth = !injectedNativeAuth && Boolean(nativePortGateway);
   const nativeAuth =
     injectedNativeAuth ??
     (nativePortGateway ? { gatewayUrl: nativePortGateway, nativeConnectAuth: true } : undefined);
   setNativeControlHost(Boolean(nativeAuth));
   if (nativeAuth) {
+    deferSettingsPersistence = fragmentNativeAuth;
     try {
       delete window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
     } catch {
@@ -183,6 +190,7 @@ export function resolveApplicationStartupSettings(
       nativeClient,
       location,
       changed,
+      deferSettingsPersistence,
     };
   }
 
@@ -282,5 +290,6 @@ export function resolveApplicationStartupSettings(
         }
       : location,
     changed,
+    deferSettingsPersistence,
   };
 }

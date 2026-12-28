@@ -14,6 +14,7 @@ import { MockWebSocket, wsInstances } from "../api/gateway-socket.test-support.t
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { storeDeviceAuthToken } from "../lib/nodes/index.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { fetchControlUiResource } from "./browser-http.ts";
 import {
@@ -22,7 +23,13 @@ import {
   GATEWAY_STORE_TEST_HELLO,
 } from "./gateway-store.test-support.ts";
 import * as gatewayStore from "./gateway-store.ts";
-import { loadSettings, loadUiPreferences, patchSettings, persistSessionToken } from "./settings.ts";
+import {
+  loadSettings,
+  loadUiPreferences,
+  patchSettings,
+  persistSessionToken,
+  saveSettings,
+} from "./settings.ts";
 import * as staleChunkReload from "./stale-chunk-reload.ts";
 
 const NATIVE_AUTH_KEY = "__OPENCLAW_NATIVE_CONTROL_AUTH__";
@@ -520,6 +527,25 @@ describe("pending Gateway credentials", () => {
       expect(store.clients).toHaveLength(1);
     },
   );
+
+  it("keeps the saved browser Gateway selection until native fragment admission", () => {
+    const savedGatewayUrl = "wss://saved.example";
+    const pageGatewayUrl = "wss://gateway.example";
+    saveSettings({ ...loadSettings(), gatewayUrl: savedGatewayUrl });
+    persistSessionToken(savedGatewayUrl, "saved-token");
+    window.history.replaceState(
+      {},
+      "",
+      `/#nativeControlAuth=${encodeURIComponent(pageGatewayUrl)}`,
+    );
+
+    const initial = prepareApplicationStartup();
+
+    expect(initial.deferConnectionSettingsPersistence).toBe(true);
+    expect(initial.startup.deferSettingsPersistence).toBe(true);
+    expect(initial.settings.gatewayUrl).toBe(pageGatewayUrl);
+    expect(loadSettings()).toMatchObject({ gatewayUrl: savedGatewayUrl, token: "saved-token" });
+  });
 
   it("re-scopes credentials before confirming a changed Gateway URL", () => {
     const currentGatewayUrl = "wss://gateway.example/openclaw";

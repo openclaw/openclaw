@@ -119,6 +119,7 @@ export function bootstrapApplication(
     startsApplicationRouter,
     ownsWarmBoot,
     hasPendingGateway,
+    deferConnectionSettingsPersistence,
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
@@ -130,7 +131,8 @@ export function bootstrapApplication(
     {
       earlyGateway,
       connectionBootstrap,
-      persistDefaultConnectionSettings: documentMode === null,
+      persistDefaultConnectionSettings:
+        documentMode === null && !deferConnectionSettingsPersistence,
       ownsWarmBoot,
       resourceBasePath,
       get chatTimeouts() {

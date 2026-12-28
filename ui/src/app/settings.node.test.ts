@@ -86,18 +86,34 @@ describe("resolveApplicationStartupSettings", () => {
 
   it("accepts a nativeControlAuth fragment for the page Gateway", () => {
     vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
-    const gatewayUrl = "wss://gateway.example";
+    const pageGatewayUrl = "wss://gateway.example";
     const startup = resolveApplicationStartupSettings(
-      makeUiSettings(gatewayUrl, { token: "saved-token" }),
+      makeUiSettings("wss://saved.example", { token: "saved-token" }),
       {
         pathname: "/chat",
         search: "",
-        hash: `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`,
+        hash: `#nativeControlAuth=${encodeURIComponent(`${pageGatewayUrl}/`)}`,
       },
     );
-    expect(startup.settings).toMatchObject({ gatewayUrl, token: "" });
+    expect(startup.settings.gatewayUrl).toBe(pageGatewayUrl);
+    expect(startup.settings.token).toBe("");
+    expect(startup.changed).toBe(true);
+    expect(startup.deferSettingsPersistence).toBe(true);
     expect(startup.nativeClient?.nativeConnectAuth).toBeTypeOf("function");
     expect(isNativeMobileHost()).toBe(true);
+  });
+
+  it("rejects a nativeControlAuth fragment with a different credential scope", () => {
+    const gatewayUrl = "wss://gateway.example";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+      pathname: "/chat",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent(`${gatewayUrl}/?tenant=other`)}`,
+    });
+    expect(startup.settings.gatewayUrl).toBe(gatewayUrl);
+    expect(startup.changed).toBe(false);
+    expect(startup.deferSettingsPersistence).toBe(false);
+    expect(startup.nativeClient).toBeNull();
   });
 
   it("clears a cached shared token when the native dashboard selects browser identity", () => {
