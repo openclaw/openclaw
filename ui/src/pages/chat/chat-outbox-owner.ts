@@ -63,6 +63,7 @@ import {
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
 
+export type PromptReceipt = { item: ChatQueueItem; current?(): boolean; removed?(): boolean };
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
@@ -122,7 +123,7 @@ function samePayloadInput(
 
 class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
-  readonly savedInputs = new Map<string, { item: ChatQueueItem; current?: () => boolean }>();
+  readonly savedInputs = new Map<string, PromptReceipt>();
   attentionRevision = 0;
   private readonly hosts = new Map<Host, HostProjection>();
   private readonly panes = new Set<Host>();
@@ -316,6 +317,9 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
+    try {
+      this.savedInputs.forEach((saved, id) => saved.removed?.() && this.savedInputs.delete(id));
+    } catch {}
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
@@ -789,6 +793,8 @@ class ChatOutboxGatewayOwner {
         [{ expected: located.item, next: null }],
         located.scope.agentId,
         options?.discard ? true : undefined,
+        undefined,
+        this.savedInputs.get(id),
       );
       // The row can disappear before failed verification; retirement needs the recorded outcome.
       options?.onPersistence?.(outcome);

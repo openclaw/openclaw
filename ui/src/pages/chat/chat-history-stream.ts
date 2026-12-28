@@ -7,6 +7,7 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import type { PromptReceipt } from "./chat-outbox-owner.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
@@ -82,7 +83,6 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
   ).runs;
 }
 
-type PromptReceipt = { item: ChatState["chatQueue"][number]; current?: () => boolean };
 export const receivedTails = new WeakMap<object, unknown>();
 export const projectedPrompts = new WeakMap<object, PromptReceipt>();
 export const submittedChatLeaves = new WeakMap<object, (leaf?: string | null) => boolean>();

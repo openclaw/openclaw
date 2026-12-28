@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { GatewayProtocolRequestTimeoutError as RpcTimeout } from "@openclaw/gateway-client/browser";
+import { GatewayProtocolRequestTimeoutError as Timeout } from "@openclaw/gateway-client/browser";
 import { expect, it, vi } from "vitest";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -14,7 +14,7 @@ import {
 } from "./chat-pending-inputs.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
-import { chatQueueCleanupError } from "./chat-send-support.ts";
+import { chatQueueCleanupError as cleanupError } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { setChatHistoryCursor } from "./session-message-cache.ts";
@@ -95,32 +95,29 @@ async function live(selectedKey = sessionKey, branch?: { activeLeafEntryId: stri
 
 it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", async (phase) => {
   const storage = (phase === "cleanup" || phase === "read") && sessionStorage;
-  const chat = await live(sessionKey, { activeLeafEntryId: "prior" });
-  Object.assign(chat.host, { chatRunId: null, chatStream: null });
+  const { host: ui, ...chat } = await live(sessionKey, { activeLeafEntryId: "prior" });
+  Object.assign(ui, { chatRunId: null, chatStream: null });
   vi.stubGlobal("crypto", { randomUUID: vi.fn(() => "next").mockReturnValueOnce(runId) });
   useFakeClock();
-  chat.host.request.mockImplementationOnce(async () => {
+  ui.request.mockImplementationOnce(() => {
     chat.deliver();
-    if (storage) {
-      vi.stubGlobal("sessionStorage", phase === "read" ? undefined : storage);
-      throw new RpcTimeout({ method: "chat.send", timeoutMs: 30_000, requestSent: true });
-    }
-    return { runId, status: "started" };
+    vi.stubGlobal("sessionStorage", phase === "read" ? undefined : sessionStorage);
+    return storage
+      ? Promise.reject(new Timeout({ method: "chat.send", timeoutMs: 30_000, requestSent: true }))
+      : { runId, status: "started" };
   });
-  await handleSendChat(chat.host, user.content);
-  expect(chat.host.chatDisplayedLeafEntryId).toBe("input");
+  await handleSendChat(ui, user.content);
+  expect(ui.chatDisplayedLeafEntryId).toBe("input");
   if (storage) {
     vi.stubGlobal("sessionStorage", storage);
     if (phase === "cleanup") {
       vi.spyOn(storage, "removeItem").mockThrowOnce(new Error("Storage blocked"));
       await vi.advanceTimersByTimeAsync(500);
-      expect(chat.host.chatError).toBe(chatQueueCleanupError());
-      expect(chat.host.chatQueue[0]?.sendRunId).toBe(runId);
+      expect([ui.chatError, ui.chatQueue[0]?.sendRunId]).toEqual([cleanupError(), runId]);
     }
     chat.change("mailbox");
     await vi.dynamicImportSettled();
-    expect(requestCalls(chat.host.request, "chat.send")).toHaveLength(1);
-    return expect(chat.host.chatQueue).toEqual([]);
+    return expect([requestCalls(ui.request, "chat.send").length, ui.chatQueue]).toEqual([1, []]);
   }
   chat.change("agent.run.started");
   const message = { role: "assistant", content: "In ten minutes." };
@@ -128,36 +125,31 @@ it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", a
   chat.deliver(answer, { runId, messageId: "answer", messageSeq: 3 });
   expect.soft(chat.reads()).toHaveLength(0);
   const session = { status: "done", hasActiveRun: false, activeRunIds: [], lastRunId: runId };
-  const sessionInfo = { key: sessionKey, sessionId, activeLeafEntryId: "reply-anchor", ...session };
-  const saved = { sessionId, sessionInfo, messages: [seed, user, answer], deltaCursor: "saved" };
-  const held = Promise.withResolvers<typeof saved>();
-  chat.host.request.mockClear().mockReturnValue(held.promise);
+  const sessionInfo = { key: sessionKey, sessionId, activeLeafEntryId: "tip", ...session };
+  const row = { sessionId, sessionInfo, messages: [seed, user, answer], deltaCursor: "saved" };
+  const io = Promise.withResolvers<typeof row>();
+  ui.request.mockClear().mockReturnValue(io.promise);
   const payload = { sessionKey, runId, state: "final", message };
-  handlePageGatewayEvent(chat.host, { type: "event", event: "chat", payload });
+  handlePageGatewayEvent(ui, { type: "event", event: "chat", payload });
   chat.change("agent.input.settled", { ...session, session, clientRunId: runId });
   const change = phase === "idless" ? "agent.input.settled" : "agent.input.queued";
   chat.change(phase === "idle" ? "mailbox" : change, { ...session, session });
-  await vi.advanceTimersByTimeAsync(phase === "committed" ? 64 : 60_064);
-  held.resolve(saved);
+  await vi.advanceTimersByTimeAsync(phase === "committed" ? 64 : 60064).then(() => io.resolve(row));
   await chat.settle();
-  expect.soft(chat.reads()).toHaveLength(1);
   const want = ["add", "idless"].includes(phase) ? { phase: "failed", retryable: true } : { phase };
-  expect(getChatHistoryLoadState(chat.host)).toMatchObject(want);
+  expect([chat.reads().length, getChatHistoryLoadState(ui)]).toMatchObject([1, want]);
   if (phase !== "committed") {
-    return expect(chat.host.chatMessages.at(-1)).toMatchObject(message);
+    return expect(ui.chatMessages.at(-1)).toMatchObject(message);
   }
-  expect(chat.host.chatMessages).toEqual([seed, user, answer]);
-  expect(chat.host.chatDisplayedLeafEntryId).toBe("reply-anchor");
+  expect([ui.chatDisplayedLeafEntryId, ui.chatMessages]).toEqual(["tip", [seed, user, answer]]);
   const correction = { ...answer, content: "In five minutes." };
-  chat.host.request.mockClear().mockResolvedValue({ ...saved, messages: [seed, user, correction] });
+  ui.request.mockReset().mockResolvedValueOnce({ ...row, messages: [seed, user, correction] });
   chat.deliver(correction, { runId, messageId: "answer", messageSeq: 3, session });
   await chat.settle();
-  expect(chat.reads()).toHaveLength(1);
-  expect(chat.host.chatMessages.at(-1)).toEqual(correction);
-  chat.host.request.mockResolvedValue({ status: "started", runId: "next" });
-  await handleSendChat(chat.host, "From which platform?");
-  const sends = requestCalls(chat.host.request, "chat.send").map(([, params]) => params);
-  expect(sends).toMatchObject([{ sessionId, expectedLeafEntryId: "reply-anchor" }]);
+  expect([chat.reads().length, ui.chatMessages.at(-1)]).toEqual([1, correction]);
+  await handleSendChat(ui, "From which platform?");
+  const sends = requestCalls(ui.request, "chat.send").map(([, params]) => params);
+  expect(sends).toMatchObject([{ sessionId, expectedLeafEntryId: "tip" }]);
 });
 it("folds only the selected Matrix thread's echo when stored keys coincide", async () => {
   const selected = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
