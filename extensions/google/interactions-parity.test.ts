@@ -58,6 +58,21 @@ describe("Google Interactions provider parity", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it("does not retry a temporary failure inside an attempt with a configured budget", async () => {
+    const request = vi.fn(async () =>
+      Response.json(
+        { error: { code: 503, status: "UNAVAILABLE", message: "Service unavailable" } },
+        { status: 503 },
+      ),
+    );
+    vi.stubGlobal("fetch", request);
+    const selected = select(model);
+    assert(selected);
+    const options = { apiKey: "fixture-key", openclawProviderRetryManaged: true };
+    expect((await (await selected(model, context, options)).result()).stopReason).toBe("error");
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("keeps runtime context append-only through a tool loop", async () => {
     const id = "gemini-4-neon";
     const requestModel = { ...model, id };
