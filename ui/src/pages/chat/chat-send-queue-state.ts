@@ -381,6 +381,13 @@ export async function settleDeliverySettings(
 ): Promise<QueuedChatSendResult> {
   const routingSessionKey = item.routingSessionKey;
   const route = routingSessionKey ?? queueSessionKey;
+  const readPending =
+    routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
+  let pendingSettings =
+    repair ?? options?.pendingSettings ?? readPending(host, route, item.agentId);
+  if (!pendingSettings && !options?.verifyBackgroundRetry) {
+    return deliver(item);
+  }
   const setState = deliveryStateWriter(host, storageMode, item.id);
   const routeVisible = (agentId = item.agentId) =>
     visibleDeliverySessionMatches(
@@ -401,10 +408,6 @@ export async function settleDeliverySettings(
       },
     );
   const consumed = new Set<Promise<boolean>>();
-  const readPending =
-    routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
-  let pendingSettings =
-    repair ?? options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
   const unconfirmedRetry = item.retryLifecycleRevision !== undefined && Boolean(item.sendAttempts);
   let barrierWriteFailed = false;

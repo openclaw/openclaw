@@ -17,13 +17,24 @@ export type ChatOutboxReloadBinding = {
   retainedAttachmentIds: (attachments: readonly ChatAttachment[]) => ReadonlySet<string>;
 };
 export type CapturedChatOutboxInput<T> = { entry: T; item: ChatQueueItem };
+type CollectAttachments = (
+  ids: Set<string>,
+  hosts: ReadonlyMap<
+    { chatQueue: ChatQueueItem[] },
+    { byScope: ReadonlyMap<string, { queue: ChatQueueItem[] }> }
+  >,
+  live: ReadonlyMap<string, ReadonlyMap<string, { item: ChatQueueItem }>>,
+  volatile: ReadonlyMap<string, { item: ChatQueueItem }>,
+) => void;
+
+export type RetainedOutboxAttachments = (collect: CollectAttachments) => ReadonlySet<string>;
 
 export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(options: {
   ownerKey: () => string;
   inputs: ReadonlyMap<string, T>;
   hasWaitingInput?: () => boolean;
   discard: (captured: CapturedChatOutboxInput<T>) => ChatQueueItem | null;
-  retainedAttachmentIds: () => ReadonlySet<string>;
+  retainedAttachmentIds: RetainedOutboxAttachments;
 }) {
   let binding: ChatOutboxReloadBinding | undefined;
   let active: { controller: AbortController; current: () => boolean } | undefined;

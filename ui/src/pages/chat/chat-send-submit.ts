@@ -615,8 +615,6 @@ async function submitChat(
   const submissionIsCurrent = () =>
     scopeIsCurrent() && (!connectionBound || submittedConnectionIsCurrent());
   const submitMessage = async (guard: ChatSubmitGuard) => {
-    const owner = chatOutboxOwner(host);
-    const { reservation } = guard;
     if (host.chatLoading && connectionBound) {
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
@@ -674,6 +672,8 @@ async function submitChat(
     if (!queuedText.text && !attachments) {
       return false;
     }
+    const owner = chatOutboxOwner(host);
+    const { reservation } = guard;
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
     const offlineTarget =
@@ -976,6 +976,7 @@ async function submitChat(
         const custody = inlineEdit ? host.captureComposerRecoveryOwner?.() : original;
         if (inlineEdit) {
           inlineEdit.replacementId = queued.id;
+          owner.syncHost(host);
         }
         claim.verify = () => {
           const target = custody?.resolveOwner() ?? host;
@@ -1032,6 +1033,12 @@ async function submitChat(
           }
           return result;
         };
+        const verify = claim.verify;
+        void pendingSettings?.then(() => {
+          if (claim.verify === verify && foreground()) {
+            verify();
+          }
+        });
       }
       if (foreground()) {
         setChatError(host, error);

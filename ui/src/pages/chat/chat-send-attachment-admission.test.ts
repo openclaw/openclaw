@@ -1251,6 +1251,7 @@ it.for(["Discard", "Edit", "unverified Edit", "missing Edit", "revised Edit"] as
         expect(await submit()).toBe(false);
         expect(activeQueuedMessageEdit(host)).toBe(edit);
         expect(edit.draftText).toBe("Corrected file");
+        expect(host.chatQueue.some((row) => row.text === "Corrected file")).toBe(false);
         expect(owner.failedDraft(failed.id)?.draftText).toBe("Second file");
         const writes = vi.mocked(outboxPayloadStore.writeOutboxPayload).mock.calls.length;
         expect(await submit()).toBe(false);
@@ -1739,6 +1740,7 @@ it("verifies a failed text edit on repeat Send without admitting another correct
   expect(await submit()).toBe(false);
   expect(activeQueuedMessageEdit(host)?.draftText).toBe(correction);
   expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
+  expect(host.chatQueue.some((row) => row.text === correction)).toBe(false);
   expect(await submit()).toBe(false);
   expect(cancelQueuedMessageEdit(host)).toBe(false);
   await retryQueuedChatMessage(host, failed.id, { source: "user" });
@@ -2987,8 +2989,10 @@ it.for(["Resume", "Clear paused", "failed write"] as const)(
 it.for([
   ["confirm", "before"],
   ["confirm", "after"],
+  ["confirm", "in-place"],
   ["reject", "before"],
   ["reject", "after"],
+  ["reject", "in-place"],
   ["new draft", "after"],
   ["missing", "before"],
 ] as const)(
@@ -3033,10 +3037,12 @@ it.for([
     const recover = interruptQueueReadback(host, caption, outcome === "missing");
     gate.release.resolve();
     expect(await withinTest(sending, signal)).toBe(false);
-    resumeChatQueue(host);
-    expect([...(parkedChatQueueRows(host) ?? [])]).toEqual(parked);
-    expect(host.chatMessage).toBe(caption);
-    expect(await handleSendChat(host)).toBe(false);
+    if (timing !== "in-place") {
+      resumeChatQueue(host);
+      expect([...(parkedChatQueueRows(host) ?? [])]).toEqual(parked);
+      expect(host.chatMessage).toBe(caption);
+      expect(await handleSendChat(host)).toBe(false);
+    }
     const settlePicker = async () => {
       const confirmed = outcome === "confirm" || outcome === "missing";
       picker.resolve(confirmed);
@@ -3048,11 +3054,23 @@ it.for([
     recover();
     const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
     const [original] = stored();
-    host.sessionKey = "agent:main:other";
-    owner.syncHost(host);
-    expect(host.chatMessage).toBe(caption);
-    host.sessionKey = sessionKey;
-    owner.syncHost(host);
+    if (timing === "in-place") {
+      expect(host.chatMessage).toBe(caption);
+      await settlePicker();
+      await vi.waitFor(() => {
+        if (outcome === "confirm") {
+          expect(displayedPausedIds(host)).toEqual(parked);
+        } else {
+          expect(host.chatError).toBe(INTERRUPTED_SETTINGS_WAIT_ERROR);
+        }
+      });
+    } else {
+      host.sessionKey = "agent:main:other";
+      owner.syncHost(host);
+      expect(host.chatMessage).toBe(caption);
+      host.sessionKey = sessionKey;
+      owner.syncHost(host);
+    }
     expect(send).not.toHaveBeenCalled();
     expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledOnce();
     if (outcome === "missing") {
@@ -3070,7 +3088,9 @@ it.for([
       sendAttempts: 0,
       sendRunId: expect.any(String),
     });
-    expect(host.chatMessage).toBe("");
+    if (timing !== "in-place" || outcome === "confirm") {
+      expect(host.chatMessage).toBe("");
+    }
     if (timing === "after") {
       if (outcome === "new draft") {
         handleChatDraftChange(host, "Newer draft");
@@ -3107,8 +3127,9 @@ it.for([
       expect(host.chatError).toBe(INTERRUPTED_SETTINGS_WAIT_ERROR);
       expect(send).not.toHaveBeenCalled();
     } else {
-      if (timing === "before") {
+      if (timing !== "after") {
         await vi.waitFor(() => expect(displayedPausedIds(host)).toEqual(parked));
+        expect(host.chatAttachments).toEqual([]);
         expect(send).not.toHaveBeenCalled();
         resumeChatQueue(host);
       }

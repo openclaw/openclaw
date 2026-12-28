@@ -8,7 +8,10 @@ import {
   releaseChatAttachmentPayloads,
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
+import type {
+  ChatOutboxReloadBinding,
+  RetainedOutboxAttachments,
+} from "./chat-outbox-reload-recovery.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
@@ -58,13 +61,40 @@ export async function recoverPrivateDraft(
   await retryReload?.();
 }
 
+const collectRetainedOutboxAttachments: Parameters<RetainedOutboxAttachments>[0] = (
+  ids,
+  hosts,
+  live,
+  volatile,
+) => {
+  const include = (item: ChatQueueItem) => {
+    for (const attachment of item.attachments ?? []) {
+      ids.add(attachment.id);
+    }
+  };
+  for (const [host, state] of hosts) {
+    host.chatQueue.forEach(include);
+    for (const { queue } of state.byScope.values()) {
+      queue.forEach(include);
+    }
+  }
+  for (const entries of live.values()) {
+    for (const { item } of entries.values()) {
+      include(item);
+    }
+  }
+  for (const { item } of volatile.values()) {
+    include(item);
+  }
+};
+
 export async function reviewOutboxDraft(
   binding: ChatOutboxReloadBinding,
   item: ChatQueueItem,
   isCurrent: () => boolean,
   signal: AbortSignal,
   discard: () => ChatQueueItem | null,
-  retainedIds: () => ReadonlySet<string>,
+  retainedIds: RetainedOutboxAttachments,
 ) {
   const reload = createGatewayControlUiReloadOptions(binding.gateway);
   const confirmed = await reviewPrivateComposerDraft({
@@ -90,7 +120,10 @@ export async function reviewOutboxDraft(
     return;
   }
   const attachments = removed.attachments ?? [];
-  const retained = new Set([...retainedIds(), ...binding.retainedAttachmentIds(attachments)]);
+  const retained = new Set([
+    ...retainedIds(collectRetainedOutboxAttachments),
+    ...binding.retainedAttachmentIds(attachments),
+  ]);
   releaseChatAttachmentPayloads(attachments.filter((attachment) => !retained.has(attachment.id)));
   await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reload });
 }

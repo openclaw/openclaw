@@ -43,7 +43,6 @@ import {
   hasActiveChatOutboxProjection,
   hasWaitingModelProjection,
   reconcileChatOutboxProjection,
-  retainedOutboxAttachmentIds,
   locateLocalOutboxItem,
   positionChatOutboxItem,
   type ChatOutboxLiveProjection,
@@ -149,12 +148,10 @@ class ChatOutboxGatewayOwner {
     hasWaitingInput: () => this.admissions.hasWaitingInput,
     discard: (captured) =>
       this.remove(captured.entry.owner, captured.item.id, { discard: true, captured }),
-    retainedAttachmentIds: () => {
+    retainedAttachmentIds: (collect) => {
       const ids = new Set<string>();
       for (const owner of owners.values()) {
-        for (const id of retainedOutboxAttachmentIds(owner.hosts, owner.live, owner.volatile)) {
-          ids.add(id);
-        }
+        collect(ids, owner.hosts, owner.live, owner.volatile);
       }
       return ids;
     },
@@ -332,8 +329,10 @@ class ChatOutboxGatewayOwner {
     this.syncSending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
-    const queue = this.snapshot(host, scope).filter((item) =>
-      chatOutboxItemMatchesPane(host, scope, item),
+    const queue = this.snapshot(host, scope).filter(
+      (item) =>
+        item.id !== host.chatQueuedEdit?.replacementId &&
+        chatOutboxItemMatchesPane(host, scope, item),
     );
     if (queue.length || previousQueue.length) {
       replaceChatOutboxQueue(host, queue, options.notify);

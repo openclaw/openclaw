@@ -12,14 +12,13 @@ import {
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
-import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 
 export type ChatOutboxHost = ChatComposerScope & {
   chatQueue: ChatQueueItem[];
   sessionKey: string;
   chatSending?: boolean;
   chatSendingScopeKey?: string | null;
-  chatQueuedEdit?: Pick<QueuedMessageEdit, "id" | "verify"> | null;
+  chatQueuedEdit?: { id: string; replacementId?: string; verify?: () => void } | null;
   outboxRecovery?: ChatOutboxReloadBinding;
 };
 
@@ -80,34 +79,6 @@ export function hasWaitingModelProjection(
       .get(key)
       ?.queue.some((item) => item.id === id && item.sendState === "waiting-model"),
   );
-}
-
-export function retainedOutboxAttachmentIds<Host extends { chatQueue: ChatQueueItem[] }>(
-  hosts: ReadonlyMap<Host, ChatOutboxHostProjection>,
-  live: ReadonlyMap<string, ReadonlyMap<string, { item: ChatQueueItem }>>,
-  volatile: ReadonlyMap<string, { item: ChatQueueItem }>,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
-  const include = (item: ChatQueueItem) => {
-    for (const attachment of item.attachments ?? []) {
-      ids.add(attachment.id);
-    }
-  };
-  for (const [host, state] of hosts) {
-    host.chatQueue.forEach(include);
-    for (const { queue } of state.byScope.values()) {
-      queue.forEach(include);
-    }
-  }
-  for (const entries of live.values()) {
-    for (const { item } of entries.values()) {
-      include(item);
-    }
-  }
-  for (const { item } of volatile.values()) {
-    include(item);
-  }
-  return ids;
 }
 
 export function reconcileChatOutboxProjection(
