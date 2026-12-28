@@ -443,6 +443,94 @@ it("blocks fixed signals only in the final signal slot of a known operation", as
   expect(warnings.toSorted()).toEqual(expected(false));
 });
 
+it("blocks only reachable fixed signals in effective options alternatives and overloads", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const child = 'import {spawn,execFile,execFileSync} from "node:child_process";';
+  const cases: [string, string, number[], number[]][] = [
+    ["branch", "fetch(url, fast ? {signal:A} : {signal:B})", [1000, 5000], []],
+    ["dead", "fetch(url, true ? {body:A} : {signal:B})", [], [1000, 5000]],
+    ["aliased-logical", "const opts=flag && {signal:A,body:B}; fetch(url,opts)", [1000], [5000]],
+    [
+      "spread-order",
+      "const fallback={signal:A}, pick=flag ? {signal:B} : {}; fetch(url,{...fallback,...pick})",
+      [1000, 5000],
+      [],
+    ],
+    [
+      "last-wins",
+      "fetch(url,{...(flag ? {signal:A} : {signal:B}),signal:caller})",
+      [],
+      [1000, 5000],
+    ],
+    [
+      "opaque-last",
+      "fetch(url,{...(flag ? {signal:A} : {signal:B}),...unknown})",
+      [],
+      [1000, 5000],
+    ],
+    ["opaque-arm", "fetch(url,flag ? unknown : {signal:A,...{body:B}})", [1000], [5000]],
+    [
+      "escaped-alternative",
+      "const bag=flag ? {signal:A} : {signal:B}; mutate(bag); fetch(url,bag)",
+      [],
+      [1000, 5000],
+    ],
+    ["copied", "fetch(url,structuredClone(flag ? {signal:A} : {signal:B}))", [], [1000, 5000]],
+    [
+      "request-and-init",
+      "const req=new Request(url,{signal:A}), init=flag ? {signal:B} : {}; fetch(req,init)",
+      [1000, 5000],
+      [],
+    ],
+    [
+      "request-null",
+      "fetch(new Request(url,{signal:A}),flag ? {signal:null} : {signal:B})",
+      [5000],
+      [1000],
+    ],
+    [
+      "request-undefined",
+      "fetch(new Request(url,{signal:A}),{signal:flag ? undefined : B})",
+      [1000, 5000],
+      [],
+    ],
+    ["request-options", "fetch(new Request(url,flag ? {signal:A} : {signal:B}))", [1000, 5000], []],
+    ["mapped", child + "spawn(cmd,paths.map(String),{signal:A,env:{signal:B}})", [1000], [5000]],
+    ["parameter", child + "function run(argv){execFile(cmd,argv,{signal:A},done)}", [1000], []],
+    [
+      "nullish",
+      child + "spawn(cmd,null,{signal:A}); execFile(cmd,undefined,{signal:B})",
+      [1000, 5000],
+      [],
+    ],
+    ["direct-options", child + "const bag={signal:A}; spawn(cmd,bag,{signal:B})", [1000], [5000]],
+    ["callback", child + "execFile(cmd,{signal:A},()=>record({signal:B}))", [1000], [5000]],
+    ["callback-only", child + "const cb=()=>{}; execFile(cmd,cb,{signal:A})", [], [1000]],
+    ["sync", child + "execFileSync(cmd,paths.map(String),{signal:A})", [], [1000]],
+  ];
+  const findings: string[] = [],
+    warnings: string[] = [];
+  for (const [name, code, blocked, advisory] of cases) {
+    const path = `src/${name}.ts`;
+    write(
+      path,
+      code
+        .replace(/\bA\b/gu, "AbortSignal.timeout(1000)")
+        .replace(/\bB\b/gu, "AbortSignal.timeout(5000)"),
+    );
+    const message = (amount: number) => `${path}:1 fixed AbortSignal.timeout: ${amount}`;
+    findings.push(...blocked.map(message));
+    warnings.push(...advisory.map(message));
+  }
+  const advisories: string[] = [];
+  const blocked = await findNewFixedTimeouts(root, ["--base", "HEAD"], (msg) =>
+    advisories.push(msg),
+  );
+  expect.soft(blocked.toSorted()).toEqual(findings.toSorted());
+  expect(advisories.toSorted()).toEqual(warnings.toSorted());
+});
+
 it("compares staged and working signal debt by severity, amount and occurrence", async () => {
   const { root, write, git } = timeoutFixture();
   const file = "src/probe.ts";

@@ -1126,17 +1126,33 @@ function dataTransform(callee: ts.Expression, checker: Checker) {
 
 type OptionsForm = "options" | "overload" | "spread" | "entries" | "json";
 
+function optionAlternative(node: ts.Expression) {
+  return (
+    ts.isConditionalExpression(node) ||
+    (ts.isBinaryExpression(node) &&
+      (ts.isLogicalOperator(node.operatorToken.kind) ||
+        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken))
+  );
+}
+
 function isObjectForm(form: OptionsForm) {
   return form === "options" || form === "overload" || form === "spread";
 }
 
-type SpreadResult = ts.Expression | boolean | null;
+type SpreadResult = ts.Expression | boolean | null | undefined;
 type OptionClaim = {
   value?: ts.Expression;
+  signalValues?: ReadonlySet<ts.Expression>;
   optional: boolean;
   configurable: boolean;
   noPositiveLiteral?: boolean;
 };
+function signalValues(claim?: OptionClaim) {
+  return claim?.signalValues ?? (claim?.value ? [claim.value] : []);
+}
+function mergedSignalValues(key: string, a?: OptionClaim, b?: OptionClaim) {
+  return key === "signal" ? new Set([...signalValues(a), ...signalValues(b)]) : undefined;
+}
 type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
 type EntryLiteral = string | number | boolean | null | undefined;
 const unknownEntry = Symbol("unknown entry");
@@ -1740,11 +1756,21 @@ function fixedTimeouts(
       return;
     }
     const field = key ?? "signal";
-    const fields = writes.get(object) ?? new Map<string, FieldWrite[]>();
-    const assignments = fields.get(field) ?? [];
-    assignments.push({ node, value: key ? value : undefined });
-    fields.set(field, assignments);
-    writes.set(object, fields);
+    const targets = new Set([object]);
+    if (field === "signal" && optionAlternative(object)) {
+      for (const part of spreadResults(object)) {
+        if (part && typeof part === "object") {
+          targets.add(boundValue(part));
+        }
+      }
+    }
+    for (const writeTarget of targets) {
+      const fields = writes.get(writeTarget) ?? new Map<string, FieldWrite[]>();
+      const assignments = fields.get(field) ?? [];
+      assignments.push({ node, value: key && writeTarget === object ? value : undefined });
+      fields.set(field, assignments);
+      writes.set(writeTarget, fields);
+    }
   }
   function entryLiteral(
     value?: ts.Expression,
@@ -1803,7 +1829,7 @@ function fixedTimeouts(
         const left = spreadResults(node.left);
         const returned = left.filter((result) =>
           operator === ts.SyntaxKind.QuestionQuestionToken
-            ? result !== null
+            ? result != null
             : Boolean(result) === (operator === ts.SyntaxKind.BarBarToken),
         );
         return returned.length === left.length ? returned : returned.concat(expand(node.right));
@@ -1849,7 +1875,7 @@ function fixedTimeouts(
     }
     const literal = entryLiteral(node);
     if (literal !== unknownEntry) {
-      return [literal == null ? null : Boolean(literal)];
+      return [literal == null ? literal : Boolean(literal)];
     }
     if (ts.isArrayLiteralExpression(node) || ts.isTypeOfExpression(node)) {
       return [true];
@@ -1881,6 +1907,7 @@ function fixedTimeouts(
     },
     include?: EntryFilter,
     form: OptionsForm = "options",
+    readAt = value,
   ): boolean {
     const node = unwrapExpression(value);
     function supply(key: string, next: OptionClaim) {
@@ -1890,6 +1917,7 @@ function fixedTimeouts(
       } else if (later.optional) {
         keys.set(key, {
           value: later.value === next.value ? later.value : undefined,
+          signalValues: mergedSignalValues(key, later, next),
           configurable: later.configurable || next.configurable,
           noPositiveLiteral: later.noPositiveLiteral && next.noPositiveLiteral,
           optional: next.optional,
@@ -1911,9 +1939,10 @@ function fixedTimeouts(
       const literal = deadlineKeys.possible.includes(key) ? entryLiteral(propertyValue) : undefined;
       supply(key, {
         value: retained && !(key === "signal" && deadlineKeys.dataOnly) ? propertyValue : undefined,
+        signalValues: retained && !deadlineKeys.dataOnly ? materialized?.signalValues : undefined,
         configurable: materialized?.configurable ?? literal === unknownEntry,
         noPositiveLiteral: materialized?.noPositiveLiteral ?? noPositiveLiteral(literal),
-        optional: retained !== true || Boolean(materialized?.optional),
+        optional: retained === true ? Boolean(materialized?.optional) : key !== "signal",
       });
       return (
         (!later || later.noPositiveLiteral === true) &&
@@ -1933,7 +1962,7 @@ function fixedTimeouts(
     function uncertain(filter = include) {
       for (const key of deadlineKeys.possible) {
         if (filter?.(key) !== false) {
-          supply(key, { configurable: true, optional: true });
+          supply(key, { configurable: true, optional: key !== "signal" });
         }
       }
     }
@@ -1941,14 +1970,14 @@ function fixedTimeouts(
       return false;
     }
     seen.add(node);
+    const signalBag = isObjectForm(form) && deadlineKeys.possible.includes("signal");
     const results =
-      form === "spread"
+      ((signalBag || form === "overload") && branchResults(node, (branch) => [branch])) ||
+      (form === "spread" && !(signalBag && (ts.isIdentifier(node) || ts.isCallExpression(node)))
         ? spreadResults(node)
-        : form === "overload"
-          ? branchResults(node, (branch) => [branch])
-          : ts.isConditionalExpression(node)
-            ? [node.whenTrue, node.whenFalse]
-            : undefined;
+        : ts.isConditionalExpression(node)
+          ? [node.whenTrue, node.whenFalse]
+          : undefined);
     if (results && !results.includes(node)) {
       const branches = [
         ...new Set(results.map((result) => (typeof result === "object" ? result : null))),
@@ -1956,7 +1985,10 @@ function fixedTimeouts(
       let allObjects = true;
       const states = branches.map((branch, i) => {
         const state = i === branches.length - 1 ? keys : new Map(keys);
-        if (!branch || !collectOptions(branch, state, new Set(seen), deadlineKeys, include, form)) {
+        if (
+          !branch ||
+          !collectOptions(branch, state, new Set(seen), deadlineKeys, include, form, readAt)
+        ) {
           allObjects = false;
         }
         return state;
@@ -1967,6 +1999,7 @@ function fixedTimeouts(
           const right = keys.get(key);
           keys.set(key, {
             value: left?.value === right?.value ? left?.value : undefined,
+            signalValues: mergedSignalValues(key, left, right),
             configurable: Boolean(left?.configurable || right?.configurable),
             noPositiveLiteral:
               (!left || left.noPositiveLiteral) && (!right || right.noPositiveLiteral),
@@ -1983,16 +2016,17 @@ function fixedTimeouts(
           if (!isObjectForm(form) || include?.(key) === false) {
             continue;
           }
-          const block = blockOf(node);
+          const use = key === "signal" ? readAt : node;
+          const block = blockOf(use);
           const possible = history.filter(
-            (write) => write.node.end < node.pos || write.node.parent.parent !== block,
+            (write) => write.node.end < use.pos || write.node.parent.parent !== block,
           );
           const last = possible.at(-1);
           if (!last) {
             continue;
           }
           const later = keys.get(key);
-          const direct = last.node.parent.parent === block && last.node.end < node.pos;
+          const direct = last.node.parent.parent === block && last.node.end < use.pos;
           if (key === "signal") {
             claim(key, direct ? last.value : undefined);
             continue;
@@ -2021,7 +2055,7 @@ function fixedTimeouts(
         if (initializer === node) {
           uncertain();
         } else {
-          return collectOptions(initializer, keys, seen, deadlineKeys, include, form);
+          return collectOptions(initializer, keys, seen, deadlineKeys, include, form, readAt);
         }
       } else if (!isNullish(node, checker)) {
         uncertain();
@@ -2098,7 +2132,7 @@ function fixedTimeouts(
         uncertain();
       }
     } else if (ts.isSatisfiesExpression(node)) {
-      return collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
+      return collectOptions(node.expression, keys, seen, deadlineKeys, include, form, readAt);
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
@@ -2573,6 +2607,10 @@ function fixedTimeouts(
         : "delay";
     }
     return undefined;
+  }
+  function callbackArgument(argument: ts.Expression | undefined) {
+    const handler = callbackIdentity(argument);
+    return handler && typeof handler !== "string" && ts.isFunctionLikeDeclaration(handler);
   }
   function callbackIdentity(callback: ts.Expression | undefined) {
     if (!callback) {
@@ -3191,10 +3229,7 @@ function fixedTimeouts(
         (ts.isNewExpression(input) &&
           ts.isIdentifier(input.expression) &&
           input.expression.text === "URL");
-      const handler = callbackIdentity(second);
-      const callback =
-        handler && typeof handler !== "string" && ts.isFunctionLikeDeclaration(handler);
-      if (!second || callback) {
+      if (!second || callbackArgument(second)) {
         return url ? [] : [0];
       }
       return node.arguments?.length === 2 ? "overload" : [1];
@@ -3264,7 +3299,8 @@ function fixedTimeouts(
   }
   const consumedSignals = new Set<ts.CallExpression>();
   function consumeSignal(expression: ts.Expression, seen = new Set<ts.Expression>()) {
-    for (const value of spreadResults(expression)) {
+    const alternatives = spreadResults(expression);
+    for (const value of alternatives) {
       if (!value || typeof value !== "object" || !ts.isCallExpression(value) || seen.has(value)) {
         continue;
       }
@@ -3281,6 +3317,46 @@ function fixedTimeouts(
           }
         }
       }
+    }
+    return alternatives.includes(undefined);
+  }
+  function consumeSignalClaim(claim?: OptionClaim) {
+    let inherits = !claim || claim.optional;
+    for (const value of signalValues(claim)) {
+      if (consumeSignal(value)) {
+        inherits = true;
+      }
+    }
+    return inherits;
+  }
+  type ChildArgument = { argument: ts.Expression; object: boolean; signal?: OptionClaim };
+  function consumeChildOptions(api: "spawn" | "execFile", [second, third]: ChildArgument[]) {
+    if (!second || callbackArgument(second.argument)) {
+      return;
+    }
+    const value = boundValue(second.argument);
+    const literal = entryLiteral(value);
+    if (literal !== unknownEntry && literal != null) {
+      return;
+    }
+    const next = third && boundValue(third.argument);
+    const array = next && ts.isArrayLiteralExpression(next);
+    const nextLiteral = entryLiteral(next);
+    const notCallback =
+      third?.object || array || (nextLiteral !== unknownEntry && nextLiteral != null);
+    const directOptions =
+      api === "execFile"
+        ? !notCallback
+        : !third?.object ||
+          second.object ||
+          spreadResults(value).some(
+            (part) => part && typeof part === "object" && ts.isObjectLiteralExpression(part),
+          );
+    if (directOptions && !ts.isArrayLiteralExpression(value)) {
+      consumeSignalClaim(second.signal);
+    }
+    if (third && !second.object && !array && !callbackArgument(third.argument)) {
+      consumeSignalClaim(third.signal);
     }
   }
   function nativeFetch(expression: ts.Expression) {
@@ -3342,8 +3418,8 @@ function fixedTimeouts(
     if (/^axios\.(?:default|request)$/u.test(api)) {
       return args[0] && ts.isStringLiteral(boundValue(args[0])) ? 1 : 0;
     }
-    if (/^child_process\.(?:spawn|execFile)$/u.test(api)) {
-      return args[1] && ts.isArrayLiteralExpression(boundValue(args[1])) ? 2 : 1;
+    if (api === "child_process.spawn" || api === "child_process.execFile") {
+      return api === "child_process.spawn" ? "spawn" : "execFile";
     }
     return undefined;
   }
@@ -3399,7 +3475,7 @@ function fixedTimeouts(
       } else {
         const bags = node.arguments.filter((arg) => {
           const init = ts.isIdentifier(arg) && resolveObjectInitializer(arg);
-          return init && ts.isObjectLiteralExpression(init);
+          return init && (ts.isObjectLiteralExpression(init) || optionAlternative(init));
         });
         if (
           bags.length &&
@@ -3423,6 +3499,8 @@ function fixedTimeouts(
       let slots = optionSlots(node, api);
       const request = isNodeRequest(node, api);
       const signalSlot = signalOptionSlot(node, api);
+      const subprocess = signalSlot === "spawn" || signalSlot === "execFile";
+      const childArgs: ChildArgument[] = [];
       let inheritsSignal = signalSlot === "fetch";
       const keys =
         api === "src/gateway/call.js.callGateway"
@@ -3432,8 +3510,9 @@ function fixedTimeouts(
             : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
         const fields = slots === "overload" || slots.includes(position) ? keys : [];
-        const usesSignal =
-          signalSlot === "request"
+        const usesSignal = subprocess
+          ? position === 1 || position === 2
+          : signalSlot === "request"
             ? fields.length > 0
             : position === (signalSlot === "fetch" ? 1 : signalSlot);
         const claimed = new Map<string, OptionClaim>();
@@ -3457,20 +3536,17 @@ function fixedTimeouts(
           slots = [];
         }
         const signal = usesSignal ? claimed.get("signal") : undefined;
-        if (usesSignal && signal) {
-          inheritsSignal &&=
-            !signal.optional &&
-            signal.value !== undefined &&
-            entryLiteral(reference(signal.value).value) === undefined;
+        if (subprocess && usesSignal) {
+          childArgs.push({ argument, object, signal });
+        } else if (signal) {
+          const inherits = consumeSignalClaim(signal);
+          inheritsSignal &&= inherits;
         }
-        if (signal?.value && !signal.optional) {
-          consumeSignal(signal.value);
-          if (request) {
-            const part = memberOrigin(signal.value);
-            const controller = part?.name === "signal" && abortController(part.owner);
-            if (controller && !changedMember(controller, "signal")) {
-              requestControllers.set(node, controller);
-            }
+        if (request && signal?.value && !signal.optional) {
+          const part = memberOrigin(signal.value);
+          const controller = part?.name === "signal" && abortController(part.owner);
+          if (controller && !changedMember(controller, "signal")) {
+            requestControllers.set(node, controller);
           }
         }
         for (const [candidate, key] of candidates) {
@@ -3483,25 +3559,29 @@ function fixedTimeouts(
           }
         }
       }
+      if (subprocess) {
+        consumeChildOptions(signalSlot, childArgs);
+      }
       const input =
         inheritsSignal && node.arguments?.[0] && reference(node.arguments[0], true, true).value;
-      if (
-        input &&
-        ts.isNewExpression(input) &&
-        globalBuiltin(input.expression, "Request") &&
-        input.arguments?.[1] &&
-        !input.arguments.some(ts.isSpreadElement)
-      ) {
+      for (const part of input && !ts.isIdentifier(input) ? spreadResults(input) : []) {
+        if (
+          !part ||
+          typeof part !== "object" ||
+          !ts.isNewExpression(part) ||
+          !globalBuiltin(part.expression, "Request") ||
+          !part.arguments?.[1] ||
+          part.arguments.some(ts.isSpreadElement)
+        ) {
+          continue;
+        }
         const claimed = new Map<string, OptionClaim>();
-        collectOptions(input.arguments[1], claimed, new Set(), {
+        collectOptions(part.arguments[1], claimed, new Set(), {
           possible: ["signal"],
           blocking: () => false,
           candidates: new Map(),
         });
-        const signal = claimed.get("signal");
-        if (signal?.value && !signal.optional) {
-          consumeSignal(signal.value);
-        }
+        consumeSignalClaim(claimed.get("signal"));
       }
     }
     node.forEachChild(collectRequestObjects);
