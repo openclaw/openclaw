@@ -45,9 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -55,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -413,6 +418,9 @@ class LegacyChatReaderActivityTest {
   @Test
   fun scrollingAfterAPageFailureMakesTheNextLoadManual() = checkPreviousMessage(exact = true, manual = true, pageAttempts = 2)
 
+  @Test
+  fun aShortReaderKeepsBothRetryAndTheTranscriptReachable() = checkPreviousMessage(exact = true, pageAttempts = 2, compact = true)
+
   private fun checkPreviousMessage(
     imageGap: Boolean = false,
     exact: Boolean = false,
@@ -420,6 +428,7 @@ class LegacyChatReaderActivityTest {
     manual: Boolean = false,
     disjoint: Boolean = false,
     pageAttempts: Int = 0,
+    compact: Boolean = false,
   ) {
     val previous = previousMessage(listOf(10, 23))
     var messages by mutableStateOf(emptyList<ChatMessage>())
@@ -456,7 +465,7 @@ class LegacyChatReaderActivityTest {
               manualLoads++
               loads++
             },
-            modifier = Modifier.height(300.dp),
+            modifier = Modifier.height(if (compact) 48.dp else 300.dp),
           ) {
             items(timeline.items, key = ::chatTimelineItemKey) { item ->
               BasicText(chatTimelineItemKey(item), modifier = Modifier.height(60.dp))
@@ -511,7 +520,7 @@ class LegacyChatReaderActivityTest {
         assertEquals(1, loads)
         assertEquals(15, list.firstVisibleItemIndex)
         assertEquals(23, list.firstVisibleItemScrollOffset)
-        val retry = composeRule.onNodeWithText("Load older messages")
+        val retry = composeRule.onNode(hasClickAction() and (hasText("Load older messages") or hasContentDescription("Load older messages")))
         if (manual) {
           retry.assertIsDisplayed().assertIsEnabled()
           val transcript = composeRule.onNode(hasScrollAction())
@@ -525,7 +534,15 @@ class LegacyChatReaderActivityTest {
         val priorRows = list.layoutInfo.visibleItemsInfo
         val position = priorRows.first().key
         val offset = list.firstVisibleItemScrollOffset
-        composeRule.retryOlderMessages()
+        if (compact) {
+          val area = composeRule.onNode(hasScrollAction()).getUnclippedBoundsInRoot()
+          val target = retry.getUnclippedBoundsInRoot()
+          assertTrue("The transcript needs a swipe target: $area", area.bottom - area.top >= 48.dp && area.right - area.left >= 48.dp)
+          assertTrue("The retry needs a touch target: $target", target.bottom - target.top >= 48.dp && target.right - target.left >= 48.dp)
+          retry.assertIsDisplayed().assertIsEnabled().performClick()
+        } else {
+          composeRule.retryOlderMessages()
+        }
         advanceFrames()
         assertEquals(if (manual) 1 else 0, manualLoads)
         assertEquals(2, loads)

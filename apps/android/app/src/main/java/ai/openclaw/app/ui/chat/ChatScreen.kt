@@ -2152,25 +2152,39 @@ internal fun ChatHistoryList(
     onLoadPage(older)
   }
 
-  Column(modifier) {
-    if (retry != null) HistoryPageControl(paging, older = true, enabled = enabled, onClick = retry)
-    LazyColumn(
-      modifier = Modifier.fillMaxSize().nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
-      state = reader.listState,
-      reverseLayout = true,
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-      contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
-    ) {
-      if (paging.hasNewer) {
-        item(key = "history-newer") {
-          HistoryPageControl(paging, older = false, enabled = enabled) { loadPage(false) }
+  BoxWithConstraints(modifier) {
+    val target = ClawTheme.spacing.touchTarget
+    val compact = retry != null && maxHeight < target * 3 * maxOf(1f, LocalDensity.current.fontScale)
+    Column(Modifier.padding(end = if (compact) target else 0.dp)) {
+      if (retry != null && !compact) HistoryPageControl(paging, older = true, enabled = enabled, onClick = retry)
+      LazyColumn(
+        modifier = Modifier.fillMaxSize().nestedScroll(reader.nestedScrollConnection).onGloballyPositioned(reader.navigation.anchors::viewportPlaced),
+        state = reader.listState,
+        reverseLayout = true,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 3.dp),
+      ) {
+        if (paging.hasNewer) {
+          item(key = "history-newer") {
+            HistoryPageControl(paging, older = false, enabled = enabled) { loadPage(false) }
+          }
+        }
+        messages()
+        item(key = "history-older") {
+          if (retry == null) {
+            ChatHistoryOlderBoundary(paging, enabled = enabled, showBoundary = showBoundary) { loadPage(true) }
+          }
         }
       }
-      messages()
-      item(key = "history-older") {
-        if (retry == null) {
-          ChatHistoryOlderBoundary(paging, enabled = enabled, showBoundary = showBoundary) { loadPage(true) }
-        }
+    }
+    if (retry != null && compact) {
+      val failure = nativeString("Could not load messages. Try again.")
+      IconButton(
+        onClick = retry,
+        modifier = Modifier.align(Alignment.CenterEnd).size(target).semantics { stateDescription = failure },
+        enabled = enabled && !paging.loading,
+      ) {
+        Icon(Icons.Default.Refresh, contentDescription = nativeString("Load older messages"), tint = ClawTheme.colors.warning)
       }
     }
   }
