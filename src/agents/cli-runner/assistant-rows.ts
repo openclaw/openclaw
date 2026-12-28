@@ -49,6 +49,10 @@ function includeStreamedNarration(
     : replies;
 }
 
+function renderedText(text: string): string {
+  return markdownToIR(text, { tableMode: "block" }).text.trim();
+}
+
 function isStandaloneVisibleText(text: string): boolean {
   const prepared = prepareAgentRunTerminalReply({ rawText: text });
   if (
@@ -86,7 +90,7 @@ function mergeInterimAnswers(
       reply: CliNativeReply;
       start: number;
       end: number;
-      linked: boolean;
+      visible: string;
     }[] = [];
     const links =
       text.includes("](") && idsByPart[index]?.length
@@ -106,18 +110,21 @@ function mergeInterimAnswers(
         interimIndex = extraIndex++;
       }
     };
+    let afterPart = next;
     for (const id of idsByPart[index] ?? []) {
       const position = positions.get(id);
       if (position === undefined || position < next) {
         continue;
       }
+      afterPart = Math.max(afterPart, position + 1);
       const reply = replies[position];
       const fragment = reply?.text.trim();
-      if (!reply || !fragment || reply.phase === "commentary") {
+      if (!reply || !fragment) {
         continue;
       }
       const rawStart = text.indexOf(fragment, offset);
-      const link = links.find((span) => span.start >= offset && span.text === fragment);
+      const visible = renderedText(fragment);
+      const link = links.find((span) => span.start >= offset && span.text === visible);
       const useLink =
         link !== undefined &&
         (rawStart < 0 ||
@@ -128,7 +135,13 @@ function mergeInterimAnswers(
         continue;
       }
       offset = useLink ? link.end : start + fragment.length;
-      matches.push({ position, reply, start, end: offset, linked: useLink });
+      matches.push({
+        position,
+        reply: useLink ? { ...reply, text: text.slice(start, offset) } : reply,
+        start,
+        end: offset,
+        visible,
+      });
     }
     const last = matches.at(-1);
     const split = last && (matches.length > 1 || last.start > 0 || last.end < text.length);
@@ -144,6 +157,7 @@ function mergeInterimAnswers(
       preserveNativeWrites ||
       matches.some(
         ({ reply, position }, i) =>
+          reply.phase === "commentary" ||
           reply.requiresSeparateWrite ||
           (i > 0 && matches[i - 1]?.position !== position - 1) ||
           (matches.length > 1 && !reply.messageId) ||
@@ -192,13 +206,12 @@ function mergeInterimAnswers(
         offset = text.length;
         continue;
       }
-      const fragment = match.reply.text.trim();
-      addUncovered(match.start, fragment);
-      rows.push(
-        match.linked ? { ...match.reply, text: text.slice(match.start, match.end) } : match.reply,
-      );
+      addUncovered(match.start, match.visible);
+      rows.push(match.reply);
       offset = match.end;
     }
+    rows.push(...replies.slice(next, afterPart));
+    next = afterPart;
     addUncovered(text.length);
   }
   return { rows, remaining: replies.slice(next) };
@@ -218,14 +231,14 @@ function confirmedTaskEchoIds(
     if (!mirrored.has(text)) {
       continue;
     }
-    let remaining = text;
+    let remaining = renderedText(text);
     const matched: string[] = [];
     for (const id of nativeIds.toReversed()) {
       const reply = byId.get(id);
       if (!reply || reply.phase === "commentary") {
         continue;
       }
-      const part = prepareAgentRunTerminalReply({ rawText: reply.text }).text.trim();
+      const part = renderedText(prepareAgentRunTerminalReply({ rawText: reply.text }).text);
       if (!part) {
         continue;
       }
@@ -270,11 +283,13 @@ export function resolveCliAssistantRows(params: {
 } {
   const { output } = params;
   let replies = output.yielded ? [] : [...params.nativeReplies];
+  const finalId =
+    output.finalNativeId === undefined ? output.resumeCheckpointId : output.finalNativeId;
   if (replies.length && output.messagingToolSourceReplyPayloads?.length) {
     const mirrored = new Set(output.messagingToolSourceReplyPayloads.map((p) => p.text?.trim()));
     const independent = new Set(Object.values(output.answerNativeIds ?? {}).flat());
-    if (params.finalMessageText && !params.sourceReplyWasDelivered && output.resumeCheckpointId) {
-      independent.add(output.resumeCheckpointId);
+    if (params.finalMessageText && !params.sourceReplyWasDelivered && finalId) {
+      independent.add(finalId);
     }
     const echoes = confirmedTaskEchoIds(replies, output.taskEchoes, mirrored);
     replies = replies.flatMap((reply) => {
@@ -319,7 +334,16 @@ export function resolveCliAssistantRows(params: {
     }
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
-  const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
+  if (
+    params.finalMessageText &&
+    !params.sourceReplyWasDelivered &&
+    output.finalNativeId === null &&
+    !output.terminalInterruption &&
+    !output.yielded
+  ) {
+    return { text: params.finalMessageText, nativeReplies: [...prefix, ...replies] };
+  }
+  const checkpointId = receipt?.resultId ?? finalId;
   const terminal =
     !output.yielded &&
     !output.terminalInterruption &&

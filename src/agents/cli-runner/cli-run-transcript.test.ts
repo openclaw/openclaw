@@ -94,6 +94,13 @@ const titledLink = '[Details](https://example.com "Release notes")';
 it.each([
   { link: "[Details](https://example.com)", tail: [] },
   { link: "[**Details**](https://example.com)", tail: [] },
+  { link: "[**Details**](https://example.com)", tail: [], label: "**Details**" },
+  {
+    link: "[**Details**](https://example.com)",
+    tail: ["[Follow-up](https://example.org)"],
+    label: "*Details*",
+    second: true,
+  },
   { link: "[De**tai**ls](https://example.com)", tail: [] },
   {
     link: '[*Details*](https://example.com "Release notes")',
@@ -108,7 +115,7 @@ it.each([
   },
 ])(
   "keeps links on separate records through a transcript hook %j",
-  async ({ link, tail, second }) => {
+  async ({ link, tail, second, label = "Details" }) => {
     const { persist, target } = await transcriptFixture("native-link");
     const registry = createEmptyPluginRegistry();
     const seen: string[] = [];
@@ -124,7 +131,7 @@ it.each([
       },
     });
     initializeGlobalHookRunner(registry);
-    const native = { cliSessionId: "session", timestamp: 10, externalId: "label", text: "Details" };
+    const native = { cliSessionId: "session", timestamp: 10, externalId: "label", text: label };
     const labels = [native];
     if (second) {
       labels.push({ ...native, externalId: "next", text: "Follow-up" });

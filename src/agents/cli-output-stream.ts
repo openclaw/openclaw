@@ -540,6 +540,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const settled: CliOutput = {
         ...result,
         ...(taskEchoes && { taskEchoes }),
+        ...(!interim &&
+          output?.answerNativeIds && {
+            finalNativeId: [...resultNativeIds].at(-1) ?? null,
+          }),
         ...(output?.taskNotificationParts && {
           taskNotificationParts: output.taskNotificationParts,
         }),

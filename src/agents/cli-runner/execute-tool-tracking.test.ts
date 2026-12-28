@@ -523,6 +523,18 @@ describe("CLI message send evidence", () => {
   it.each([
     { sent: "Done.", echo: "NO_REPLY\nDone.", native: ["NO_REPLY\nDone."], saved: ["NO_REPLY"] },
     {
+      sent: "**Build passed.**\nTests passed.",
+      echo: "**Build passed.**\nTests passed.",
+      native: ["Build passed.", "Tests passed."],
+      saved: ["NO_REPLY", "NO_REPLY"],
+    },
+    {
+      sent: "Build passed.\nTests passed.",
+      echo: "Build passed.\nTests passed.",
+      native: ["**Build passed.**", "Tests passed."],
+      saved: ["NO_REPLY", "NO_REPLY"],
+    },
+    {
       sent: "Build passed.\nTests passed.",
       echo: "Build passed.\nTests passed.",
       native: ["Build passed.", "Tests passed."],
@@ -1060,25 +1072,76 @@ describe("CLI message send evidence", () => {
     expect(rows.nativeIdentity?.externalId).toBe("closing");
   });
 
-  it("does not reuse the interim checkpoint for a result-only visible close", () => {
-    const earlier = { text: "First.", cliSessionId: "session", externalId: "first", timestamp: 1 };
-    const rows = resolveCliAssistantRows({
-      output: {
-        pendingUserReply: true,
-        text: "First.\nLast.",
-        answerNativeIds: { 0: ["first"] },
-        resumeCheckpointId: "first",
-      },
-      cliSessionId: "session",
-      nativeReplies: [earlier],
-      nativeFallbackParts: ["First.", ""],
-      finalMessageText: "Last.",
-      sourceReplyWasDelivered: false,
-    });
-    expect(rows.nativeReplies).toEqual([earlier]);
-    expect(rows.text).toBe("Last.");
-    expect(rows.nativeIdentity).toBeUndefined();
-  });
+  it.each(["First.", "Unmatched."])(
+    "keeps the interim checkpoint for %s off a result-only close",
+    (text) => {
+      const replies: CliNativeReply[] = [];
+      const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+      const result = { type: "result", subtype: "success", session_id: "session" };
+      parser.push(
+        joinJsonlFrames(
+          { type: "system", subtype: "init", session_id: "session" },
+          {
+            type: "assistant",
+            uuid: "first",
+            session_id: "session",
+            message: { role: "assistant", content: [{ type: "text", text }] },
+          },
+          { ...result, result: "First.", openclaw_interim_result: true },
+          { ...result, result: "Last." },
+          "",
+        ),
+      );
+      parser.finish();
+      const output = parser.getOutput()!;
+      expect(output.resumeCheckpointId).toBe("first");
+      const rows = resolveCliAssistantRows({
+        output: { ...output, pendingUserReply: true },
+        cliSessionId: "session",
+        nativeReplies: replies,
+        nativeFallbackParts: ["First.", ""],
+        finalMessageText: "Last.",
+        sourceReplyWasDelivered: false,
+      });
+      expect(rows.nativeReplies).toContainEqual(
+        expect.objectContaining({ externalId: "first", text }),
+      );
+      expect(rows.nativeReplies.map((row) => row.text)).toEqual(
+        text === "First." ? ["First."] : ["Unmatched.", "First."],
+      );
+      expect(rows.text).toBe("Last.");
+      expect(rows.nativeIdentity).toBeUndefined();
+    },
+  );
+
+  it.each(["Checking.\n\nOriginal answer.", "Checking. Original answer."])(
+    "keeps native commentary once in %s",
+    (text) => {
+      const progress = {
+        cliSessionId: "session",
+        messageId: "turn",
+        externalId: "note",
+        timestamp: 1,
+        text: "Checking.",
+        phase: "commentary" as const,
+      };
+      const answer = {
+        cliSessionId: "session",
+        messageId: "turn",
+        externalId: "answer",
+        timestamp: 2,
+        text: "Original answer.",
+      };
+      const closing = { ...answer, externalId: "closing", text: "NO_REPLY" };
+      const rows = resolveCliAssistantRows({
+        output: { text: "NO_REPLY", answerNativeIds: { 0: ["note", "answer"] } },
+        nativeReplies: [progress, answer, closing],
+        nativeFallbackParts: [text, ""],
+        sourceReplyWasDelivered: false,
+      });
+      expect(rows.nativeReplies).toEqual([progress, answer, closing]);
+    },
+  );
 
   it("does not borrow a later native record for the same words before a textless checkpoint", () => {
     const textParts = ["First. Details.", "Details.", "NO_REPLY"];
