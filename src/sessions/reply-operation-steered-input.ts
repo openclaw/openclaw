@@ -11,6 +11,7 @@ type SteeredInputState = {
   steers: number;
   steeredAtSourceReplies?: number;
   gatedSteers?: number;
+  unconfirmedNotices?: Map<string, object>;
 };
 
 const steeredInputByOperation = resolveGlobalSingleton(
@@ -130,4 +131,22 @@ export function claimSteeredUserInputAcknowledgmentGate(
   }
   state.gatedSteers = state.steers;
   return "required";
+}
+
+export function createUnconfirmedInputNoticeClaim(operation: object, chat: string) {
+  const notices = (readState(operation).unconfirmedNotices ??= new Map());
+  const notice = {};
+  return {
+    acquire: () => {
+      if (!notices.has(chat)) {
+        notices.set(chat, notice);
+      }
+      return notices.get(chat) === notice;
+    },
+    release: () => {
+      if (notices.get(chat) === notice) {
+        notices.delete(chat);
+      }
+    },
+  };
 }

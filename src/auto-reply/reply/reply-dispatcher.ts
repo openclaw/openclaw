@@ -399,6 +399,9 @@ export function createReplyDispatcher(
           await settleCustody("suppressed", ["prepared"]);
         }
       }
+      if (deliveryInput && metadata?.deliveryClaim?.acquire() === false) {
+        deliveryInput = null;
+      }
       if (deliveryInput && settleCustody && options.pendingFinalDeliveryAdmission !== "deliver") {
         const claim = await settleCustody("queued", ["prepared"]);
         if (claim?.state !== "queued") {

@@ -489,6 +489,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         kind: "final",
         ...(hasTranscriptOwner || isCommandReply ? { mirror: false } : {}),
       });
+    if (shouldRouteToOriginating && payloadMetadata?.deliveryClaim?.acquire() === false) {
+      return { queuedFinal: false, routedFinalCount: 0 };
+    }
     let result = await routeFinalPayload(normalizedPayload);
     if (result) {
       let routedOutcome = resolveRoutedReplyDeliveryOutcome(result);

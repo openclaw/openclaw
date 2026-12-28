@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createIdleReplyDispatcher } from "../../plugins/reply-dispatch.test-support.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -119,4 +120,21 @@ it("keeps a replaced final notice pending when transport is ambiguous", async ()
   ledger.sendQueued("final", { text: "Preparing the reply.", isStatusNotice: true });
   await ledger.settleQueued();
   expect(ledger.resolveTerminalDelivery()).toBe("pending");
+});
+
+it("releases a delivery claim when a hook empties the reply", async () => {
+  const release = vi.fn();
+  const { ledger } = trackedLedger({
+    deliver: async () => {},
+    beforeDeliver: (payload) => ({ ...payload, text: "" }),
+  });
+  ledger.sendQueued(
+    "final",
+    setReplyPayloadMetadata(
+      { text: "Check the conversation." },
+      { deliveryClaim: { acquire: () => true, release } },
+    ),
+  );
+  await ledger.settleQueued();
+  expect(release).toHaveBeenCalledOnce();
 });

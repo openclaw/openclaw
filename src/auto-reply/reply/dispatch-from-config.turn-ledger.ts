@@ -86,7 +86,9 @@ export function createReplyTurnLedger(
     partial = false,
   ) => {
     pendingDelivery ||= pending;
+    const metadata = getReplyPayloadMetadata(payload);
     if (!hasOutboundReplyContent(payload, { trimText: true })) {
+      metadata?.deliveryClaim?.release();
       return;
     }
     outcomes.add(outcome);
@@ -96,7 +98,6 @@ export function createReplyTurnLedger(
     if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
       return;
     }
-    const metadata = getReplyPayloadMetadata(payload);
     finalFailed ||=
       needsFailureNotice &&
       !payload.isError &&
@@ -122,6 +123,8 @@ export function createReplyTurnLedger(
       ) {
         options?.onTerminalDelivered?.();
       }
+    } else {
+      metadata?.deliveryClaim?.release();
     }
   };
   const sendOperation = (

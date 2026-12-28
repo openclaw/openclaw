@@ -286,6 +286,7 @@ export type ReplyPayloadMetadata = {
   contextFreeCommand?: true;
   queuedInput?: { adopt: () => void | Promise<void>; lane: ReplyInputLane };
   onFinalDeliverySuccess?: () => void;
+  deliveryClaim?: { acquire: () => boolean; release: () => void };
   assistantTranscriptIdempotencyKey?: string;
   sessionWriterDeliveryAuthority?: SessionWriterDeliveryAuthority;
   finalDeliveryCapture?: object;
