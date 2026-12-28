@@ -198,6 +198,7 @@ it.each([
   ["cannot write", "sqlite_import_failed"],
   ["fails to start", "import_failed"],
   ["is deferred", "legacy_import_deferred"],
+  ["finds a conflicting retained source", "retained_plugin_source_conflict"],
 ])("keeps the folder when the import %s, and finishes on the next run", async (_name, code) => {
   await withFormerStore(async ({ stateDir, former }) => {
     const sessions = path.join(stateDir, "agents", "former", "sessions");
@@ -235,6 +236,33 @@ it("hands transcripts without a session list to the importer before archiving", 
     expect(
       fs.readdirSync(path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive")),
     ).toEqual([expect.stringContaining("lone.jsonl.imported-")]);
+  });
+});
+
+it("keeps the original of a readable transcript that no agent can claim", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const timestamp = new Date().toISOString();
+    const transcript = [
+      { type: "session", version: 3, id: "lone", timestamp, cwd: stateDir },
+      {
+        type: "message",
+        id: "m1",
+        parentId: null,
+        timestamp,
+        message: { role: "user", content: "hi", timestamp: Date.now() },
+      },
+    ]
+      .map((line) => `${JSON.stringify(line)}\n`)
+      .join("");
+    fs.writeFileSync(path.join(sessions, "lone.jsonl"), transcript);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("No unambiguous agent owner");
+    const kept = path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive");
+    const names = fs.readdirSync(kept);
+    expect(names).toEqual([expect.stringContaining("lone.jsonl.imported-")]);
+    expect(fs.readFileSync(path.join(kept, names[0]!), "utf8")).toBe(transcript);
   });
 });
 

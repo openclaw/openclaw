@@ -578,6 +578,7 @@ const UNSETTLED_IMPORT_ISSUES = new Set([
   "import_failed",
   "sqlite_import_failed",
   "legacy_import_deferred",
+  "retained_plugin_source_conflict",
 ]);
 
 async function importSiblingSessionList(
