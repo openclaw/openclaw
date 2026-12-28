@@ -2195,6 +2195,7 @@ it("uses the primary listing for equal-root publication through the production m
   const workspaceDir = await createWorkspace();
   const agentWorkspaceDir = await createWorkspace("agent-equal");
   await fs.mkdir(path.join(workspaceDir, "reports/notes"), { recursive: true });
+  await writeFiles(workspaceDir, { "hooks/notes.txt": "primary notes" });
   await writeFiles(agentWorkspaceDir, { "reports/notes": "agent file" });
   const backend = await createBackend("agent:equal-listing", workspaceDir, {
     agentWorkspaceDir,
@@ -2231,6 +2232,20 @@ it("uses the primary listing for equal-root publication through the production m
     bridge.statCopySource?.({ filePath: "/sandbox/reports/notes" }),
   ).resolves.toMatchObject({ type: "directory" });
   await expect(list("/sandbox/reports/notes")).resolves.toEqual([]);
+  await expect(list("/sandbox")).resolves.toContainEqual({
+    name: "hooks",
+    isDirectory: true,
+    isFile: false,
+  });
+  await expect(list("/sandbox/hooks")).resolves.toEqual([
+    { name: "notes.txt", isFile: true, isDirectory: false },
+  ]);
+  const filePath = "/sandbox/hooks/notes.txt";
+  const paths = await admission.resolvePolicyPaths({ filePath });
+  await expect(bridge.statCopySource?.({ filePath })).resolves.toMatchObject({ type: "file" });
+  await expect(
+    bridge.readFile({ filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths }),
+  ).resolves.toEqual(Buffer.from("primary notes"));
   expect(sdkMocks.runSshSandboxCommand).not.toHaveBeenCalled();
 });
 

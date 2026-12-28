@@ -628,7 +628,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           normalizeMirrorContainerPath(root.remote) ===
             normalizeMirrorContainerPath(primary.remote),
       );
-    return { plan, primaryOnly };
+    return {
+      plan,
+      primaryOnly,
+      tiedRoot: primaryOnly ? normalizeMirrorContainerPath(primary.remote) : undefined,
+    };
   }
 
   private mirrorPublishRoots(): MirrorPublicationRoot[] {
@@ -756,7 +760,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   usesPublishedDirectory(filePath: string): boolean {
     const { containerPath } = this.resolveTarget({ filePath });
     const root = this.mirrorPublishedRootFor(containerPath);
-    if (root?.owner === "workspace" && this.mirrorCopyPlan().primaryOnly) {
+    if (root && root.remote === this.mirrorCopyPlan().tiedRoot) {
       return false;
     }
     return Boolean(root || this.mirrorClearOnlyPublicationRootFor(containerPath));
@@ -876,7 +880,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const containerMounts = this.containerMounts();
     const currentRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
     const publishedRoot = this.mirrorPublishedRootFor(target.containerPath);
-    const applyPublicationExclusions = Boolean(publishedRoot);
+    const applyPublicationExclusions = Boolean(
+      publishedRoot && publishedRoot.remote !== this.mirrorCopyPlan().tiedRoot,
+    );
     let listingRemote: string;
     let listingHostRoot: string;
     if (publishedRoot) {
@@ -898,8 +904,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         : listingHostRoot;
     try {
       const hasNestedPublishedRoot =
-        applyPublicationExclusions && this.hasNestedPublishedRoot(target.containerPath);
-      const shadowPaths = applyPublicationExclusions
+        Boolean(publishedRoot) && this.hasNestedPublishedRoot(target.containerPath);
+      const shadowPaths = publishedRoot
         ? this.mirrorShadowPathsForRoot(listingHostRoot)
         : undefined;
       const hostDirectoryExists = await this.mirrorHostDirectoryExists(
@@ -908,10 +914,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       );
       let hostDirectoryVisible = false;
       if (hostDirectoryExists) {
-        hostDirectoryVisible = applyPublicationExclusions
+        hostDirectoryVisible = publishedRoot
           ? await isMirrorPublishedPath({
               hostRoot: listingHostRoot,
               hostPath: directoryPath,
+              applyPublicationExclusions,
               shadowPaths,
             })
           : true;
@@ -928,9 +935,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         rootDirectory,
         directoryPath,
         directoryRemotePath: target.containerPath,
-        publishedRoots: applyPublicationExclusions
-          ? this.mirrorPublishRoots().map((mount) => mount.remote)
-          : [],
+        publishedRoots: publishedRoot ? this.mirrorPublishRoots().map((mount) => mount.remote) : [],
         shadowPaths,
         hostDirectoryMissing: !hostDirectoryVisible,
         applyPublicationExclusions,
@@ -1001,6 +1006,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         !(await isMirrorPublishedPath({
           hostRoot: readTarget.mountHostRoot,
           hostPath: readTarget.hostPath,
+          applyPublicationExclusions: this.usesPublishedDirectory(readTarget.containerPath),
           shadowPaths: this.mirrorShadowPathsForRoot(readTarget.mountHostRoot),
         }))
       ) {
@@ -1189,6 +1195,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         published = await isMirrorPublishedPath({
           hostRoot: target.mountHostRoot,
           hostPath: target.hostPath,
+          applyPublicationExclusions: this.usesPublishedDirectory(target.containerPath),
           shadowPaths: this.mirrorShadowPathsForRoot(target.mountHostRoot),
         });
       } catch (error) {

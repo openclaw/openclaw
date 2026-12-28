@@ -456,6 +456,30 @@ it.runIf(process.platform !== "win32")(
   },
 );
 
+it("keeps guest membership for separately published skills under equal workspace roots", async () => {
+  backend.remoteAgentWorkspaceDir = "/sandbox";
+  const skillsWorkspaceDir = local("materialized");
+  await seedLocal("materialized/demo/SKILL.md", "visible");
+  await seedLocal("materialized/demo/extra.txt", "host only");
+  bridge = createBridge({
+    agentWorkspaceDir: agentDir(),
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+  });
+  const filePath = "/sandbox/.openclaw/sandbox-skills/demo";
+  expect(bridge.usesPublishedDirectory("/sandbox")).toBe(false);
+  expect(bridge.usesPublishedDirectory(filePath)).toBe(true);
+  const paths = await bridge.copySourceAdmission.resolvePolicyPaths({ filePath, recursive: true });
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath,
+      expectedPolicyPath: paths[0],
+      expectedPolicyPaths: paths,
+      publishedNames: new Set(["SKILL.md"]),
+    }),
+  ).resolves.toEqual([{ name: "SKILL.md", isFile: true, isDirectory: false }]);
+});
+
 it("uses the primary host owner for equal-root mirror copies", async () => {
   backend.remoteAgentWorkspaceDir = "/sandbox";
   bridge = createBridge({

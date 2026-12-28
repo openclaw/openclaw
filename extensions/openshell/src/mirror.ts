@@ -315,6 +315,7 @@ export async function statMirrorWorkspaceRoot(root: string): Promise<Stats | und
 }
 
 export async function isMirrorPublishedPath(params: {
+  applyPublicationExclusions?: boolean;
   hostRoot: string;
   hostPath: string;
   shadowPaths?: readonly string[];
@@ -344,7 +345,11 @@ export async function isMirrorPublishedPath(params: {
     const parentRelative = actualParts.join("/");
     const excludeDirs =
       index === 0 ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS : NESTED_GIT_EXCLUDE_DIRS;
-    const isExcluded = createExcludeMatcher(params.hostRoot, parentRelative, excludeDirs);
+    const isExcluded = createExcludeMatcher(
+      params.hostRoot,
+      parentRelative,
+      params.applyPublicationExclusions === false ? [] : excludeDirs,
+    );
     if (await isExcluded(entry.name)) {
       return false;
     }
@@ -408,10 +413,9 @@ export async function listMirrorAdmittedDirectory(params: {
     const isExcluded = applyPublicationExclusions
       ? mirrorPublicationExcludes(params.hostRoot, relativeDirPosix)
       : createExcludeMatcher(params.hostRoot, relativeDirPosix, []);
-    const removedShadowPrefixes =
-      applyPublicationExclusions && params.shadowPaths
-        ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
-        : [];
+    const removedShadowPrefixes = params.shadowPaths
+      ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
+      : [];
     for (const name of (
       await mirrorReadDirectoryNamesStrict(
         params.directoryPath,

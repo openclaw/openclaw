@@ -229,6 +229,26 @@ describe("sandbox fs bridge anchored ops", () => {
     statSpy.mockRestore();
   });
 
+  it("keeps an authorized final file link on the bounded read path", async () => {
+    await fs.writeFile(path.join(workspaceDir, "from.txt"), "allowed bytes");
+    mockContainerCanonicalPaths({ "/workspace/alias-leaf.txt": "/workspace/from.txt" });
+    const filePath = "alias-leaf.txt";
+    const expectedPolicyPath = await bridge.resolveReadPolicyPath!({ filePath });
+    const stat = vi
+      .spyOn(bridge, "stat")
+      .mockResolvedValueOnce({ type: "other", size: 1, mtimeMs: 1 });
+    try {
+      await expect(bridge.statCopySource!({ filePath, expectedPolicyPath })).resolves.toMatchObject(
+        { type: "other", size: 13 },
+      );
+      await expect(
+        bridge.readFile({ filePath, expectedPolicyPath, maxBytes: 13 }),
+      ).resolves.toEqual(Buffer.from("allowed bytes"));
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
   it("rejects an unsupported mounted entry at copy-source classification before buffered reads", async () => {
     const stat = vi.spyOn(bridge, "stat").mockResolvedValue({ type: "other", size: 1, mtimeMs: 1 });
     try {

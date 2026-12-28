@@ -652,7 +652,11 @@ export class CodexSandboxExecSession {
     const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;
     const sourceStat =
       expectedPolicyPath !== undefined && fsBridge.statCopySource
-        ? await fsBridge.statCopySource({ filePath: params.sourcePath, signal: params.signal })
+        ? await fsBridge.statCopySource({
+            filePath: params.sourcePath,
+            signal: params.signal,
+            ...(!params.recursive ? { expectedPolicyPath } : {}),
+          })
         : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
       throw new JsonRpcProtocolError(JSON_RPC_NOT_FOUND, "file not found");
