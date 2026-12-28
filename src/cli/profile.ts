@@ -8,8 +8,11 @@ import {
   resolveGatewaySystemdServiceName,
   resolveGatewayWindowsTaskName,
 } from "../daemon/constants.js";
-import { getCommandPositionalsWithRootOptions } from "../infra/cli-root-options.js";
-import { scanCliRootOptions, takeCliRootOptionValue } from "../infra/cli-root-options.js";
+import {
+  getCommandPositionalsWithRootOptions,
+  scanCliRootOptions,
+  takeCliRootOptionValue,
+} from "../infra/cli-root-options.js";
 import { resolveHomeRelativePath } from "../infra/home-dir.js";
 import { splitBrowserPairCodeProfile } from "../shared/browser-pair.js";
 import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
