@@ -209,6 +209,19 @@ function declaredWaitTarget(receipt: Record<string, unknown>) {
   return asWaitArguments(receipt.cellId, receipt.runId);
 }
 
+// Error flags settle a poll only after its run or cell identity matches.
+// A conflicting sibling receipt must not close a poll in this session.
+function conflictsWithWaitTarget(
+  receipt: Record<string, unknown> | null,
+  expected: Record<string, unknown> | undefined,
+) {
+  return (
+    expected !== undefined &&
+    receipt?.status === "waiting" &&
+    !isDeepStrictEqual(declaredWaitTarget(receipt), expected)
+  );
+}
+
 function pendingWaitTarget(receipt: Record<string, unknown> | null) {
   return receipt?.status === "waiting" && !hasReceiptError(receipt)
     ? declaredWaitTarget(receipt)
@@ -407,17 +420,6 @@ function conflictsWithToolPlan(
         );
       }
       receipts.set(key, call);
-      if (plan.plannedToolName === "sessions_yield" && plan.plannedWireToolName === "exec") {
-        // Only a receipt that authorizes a wait keeps that call open.
-        // A waiting payload with an error still settles its own ID.
-        const pending = readPendingTarget(call);
-        if (prior.completed && pending) {
-          return true;
-        }
-        if (!pending) {
-          completedYields.add(key);
-        }
-      }
       let poll: MockToolPlan | undefined = prior;
       while (poll?.plannedToolName === "wait" && poll.toolOutputCallId) {
         const parent = baseCallId(poll.toolOutputCallId);
@@ -483,14 +485,28 @@ function conflictsWithToolPlan(
     );
   });
   const expected = plan.matchedWait?.plannedToolArgs ?? plan.waits?.[0]?.plannedToolArgs;
-  if (conflict || !expected) {
+  const guestYield =
+    plan.plannedToolName === "sessions_yield" && plan.plannedWireToolName === "exec";
+  if (conflict || (!expected && !guestYield)) {
     return conflict;
   }
   for (const [id, receipt] of receipts) {
-    const target = readPendingTarget(receipt);
-    const mustWait = parents.has(id) || (parents.size > 0 && id === plan.plannedToolCallId);
-    if ((mustWait || target) && !isDeepStrictEqual(target, expected)) {
+    const control = readControlReceipt(receipt);
+    if (conflictsWithWaitTarget(control, expected)) {
       return true;
+    }
+    const pending = !hasReceiptError(receipt) && pendingWaitTarget(control);
+    const mustWait = parents.has(id) || (parents.size > 0 && id === plan.plannedToolCallId);
+    if (mustWait && !pending) {
+      return true;
+    }
+    if (guestYield) {
+      if (pending && calls.get(id)?.completed) {
+        return true;
+      }
+      if (!pending) {
+        completedYields.add(id);
+      }
     }
   }
   return false;
@@ -661,16 +677,6 @@ export function readScenarioToolCompletion(
       plannedToolArgs: completedTool?.args ?? undefined,
       ...recovered,
     });
-  // A result-only poll has no call in this request. Its recorded target
-  // still owns every subsequent wait, including after a partial replay.
-  const expectedTarget =
-    plan?.matchedWait?.plannedToolArgs ?? chain?.args ?? plan?.waits?.[0]?.plannedToolArgs;
-  const changedTarget =
-    expectedTarget &&
-    codeModeControlJson?.status === "waiting" &&
-    // Verify the reported identity even on errors. A failed waiting receipt
-    // has no pending target but still belongs to the poll it answered.
-    !isDeepStrictEqual(declaredWaitTarget(codeModeControlJson), expectedTarget);
   const completedYields = new Set<string>();
   return {
     rawToolOutput,
@@ -683,7 +689,7 @@ export function readScenarioToolCompletion(
     echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
-      changedTarget ||
+      conflictsWithWaitTarget(codeModeControlJson, chain?.args) ||
       recovered === null ||
       (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
       (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),

@@ -1807,6 +1807,31 @@ describe("qa mock openai server", () => {
     );
   });
   const waitingYield = { status: "waiting", runId: "yield" };
+  it.each(["isError", "is_error"])(
+    "rejects a different run on an earlier %s yield poll without settling it",
+    async (flag) => {
+      const server = await startMockServer();
+      const prompt = "Subagent self yield QA worker.";
+      const session = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "sibling-yields" } };
+      const exec = findToolCall(await respondOpenAi(server, prompt, session), "exec");
+      const pending = toolResult(callIdOf(exec, "exec"), JSON.stringify(waitingYield));
+      const poll = async () => {
+        const wait = findToolCall(await respondOpenAi(server, [pending], session), "wait");
+        return { ...pending, call_id: callIdOf(wait, "wait") };
+      };
+      const first = await poll();
+      const second = await poll();
+      const wrong = { ...waitingYield, runId: "other" };
+      for (const receipt of [
+        { ...first, [flag]: true, output: JSON.stringify(wrong) },
+        { ...first, output: JSON.stringify({ ...wrong, [flag]: true }) },
+      ]) {
+        expectNoTool(await respondOpenAi(server, [receipt, second], session));
+      }
+      findToolCall(await respondOpenAi(server, [first], session), "wait");
+    },
+  );
+
   it.each([
     {
       name: "wrapped",
