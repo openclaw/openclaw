@@ -63,6 +63,9 @@ async function fetchDocsSearch(query: string, signal?: AbortSignal): Promise<Doc
           typeof entry.snippet === "string" && entry.snippet.trim() ? entry.snippet : undefined,
       });
     }
+    if (raw.length > 0 && results.length === 0) {
+      throw new Error("Docs search response is malformed: no result has both a title and a link");
+    }
     return results;
   } finally {
     clearTimeout(timeout);

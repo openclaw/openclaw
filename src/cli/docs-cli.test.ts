@@ -97,6 +97,12 @@ it("limits normalized search results before rendering", async () => {
   });
 });
 
+it("reports an empty results array as a successful search", async () => {
+  respond([]);
+  await search(["gateway"], { json: true });
+  expect(loggedJson()).toEqual({ query: "gateway", results: [] });
+});
+
 it("emits one JSON object for the docs homepage", async () => {
   await search([], { json: true });
 
@@ -114,6 +120,11 @@ it.each([
     "non-array results",
     JSON.stringify({ results: "unavailable" }),
     "malformed: expected results array",
+  ],
+  [
+    "results without a valid entry",
+    JSON.stringify({ results: [{ title: "Gateway", url: "/gateway" }] }),
+    "malformed: no result has both a title and a link",
   ],
   [
     "invalid UTF-8",
