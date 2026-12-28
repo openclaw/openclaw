@@ -65,17 +65,30 @@ it.each(["model-picker-preferences.json", "thread-bindings.json"])(
 
 it.each([
   ["a relative symlink", "link"],
+  ["a directory at the file path", "directory"],
   ["a kept folder path taken by a file", "blocked"],
+  ["a kept folder that links elsewhere", "linked-folder"],
 ] as const)("leaves the file in place without stopping for %s", async (_case, setup) => {
   const discordDir = path.join(input.stateDir, "discord");
   const sourcePath = path.join(discordDir, "thread-bindings.json");
+  const keptDirectory = path.join(discordDir, "retired-before-july-2026");
+  let savedPath = sourcePath;
   await fs.mkdir(discordDir, { recursive: true });
   if (setup === "link") {
     await fs.writeFile(path.join(discordDir, "saved-thread-bindings.json"), "saved");
     await fs.symlink("saved-thread-bindings.json", sourcePath);
+  } else if (setup === "directory") {
+    savedPath = path.join(sourcePath, "inside.json");
+    await fs.mkdir(sourcePath);
+    await fs.writeFile(savedPath, "saved");
   } else {
     await fs.writeFile(sourcePath, "saved");
-    await fs.writeFile(path.join(discordDir, "retired-before-july-2026"), "not a folder");
+    if (setup === "blocked") {
+      await fs.writeFile(keptDirectory, "not a folder");
+    } else {
+      await fs.mkdir(path.join(input.stateDir, "elsewhere"));
+      await fs.symlink(path.join(input.stateDir, "elsewhere"), keptDirectory);
+    }
   }
 
   const result = await migration.migrateLegacyState(input);
@@ -85,7 +98,7 @@ it.each([
     warnings: [expect.stringContaining(sourcePath)],
     warningDisposition: "recoverable",
   });
-  expect(await fs.readFile(sourcePath, "utf8")).toBe("saved");
+  expect(await fs.readFile(savedPath, "utf8")).toBe("saved");
 });
 
 it("keeps an earlier kept copy when the same file is moved again", async () => {

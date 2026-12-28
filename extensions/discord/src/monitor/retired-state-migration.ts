@@ -68,11 +68,15 @@ export const discordRetiredStateMigration: PluginDoctorStateMigration = {
     const left: string[] = [];
     for (const filePath of files) {
       try {
-        if ((await fs.lstat(filePath)).isSymbolicLink()) {
+        if (!(await fs.lstat(filePath)).isFile()) {
           left.push(filePath);
           continue;
         }
         await fs.mkdir(keptDirectory, { recursive: true, mode: 0o700 });
+        if (!(await fs.lstat(keptDirectory)).isDirectory()) {
+          left.push(filePath);
+          continue;
+        }
         const keptPath = await resolveFreeKeptPath(keptDirectory, path.basename(filePath));
         await fs.rename(filePath, keptPath);
         moved.push(path.basename(keptPath));
