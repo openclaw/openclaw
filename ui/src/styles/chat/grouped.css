@@ -543,7 +543,7 @@
   > .chat-group-messages > .chat-bubble:last-child:hover,
   > .chat-group-messages > .chat-bubble:hover + .chat-context-attachment:last-child,
   > .chat-group-messages > .chat-context-attachment:last-child:hover,
-  > .chat-group-messages > .chat-message--reply:last-child > .chat-bubble:hover,
+  > .chat-group-messages > .chat-message--reply:last-child:hover,
   > .chat-group-messages > .chat-agent-run-body:hover
 ),
 .chat-group:not(.chat-group--peer).chat-group--meta-revealed,
