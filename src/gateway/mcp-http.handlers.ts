@@ -12,13 +12,16 @@ import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.j
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
-import { presentToolError } from "../agents/tool-error-text.js";
+import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
   resolveToolExecutionErrorKind,
 } from "../agents/tool-execution-error.js";
-import { resolveToolResultFailureKind } from "../agents/tool-result-error.js";
+import {
+  readToolResultDetails,
+  resolveToolResultFailureKind,
+} from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { McpLoopbackToolCallOutcome } from "./mcp-http.loopback-runtime.js";
 import {
@@ -126,6 +129,7 @@ export async function handleMcpJsonRpc(params: {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
       const toolCallId = `mcp-${crypto.randomUUID()}`;
+      const errorSource = { toolName, toolCallId, sessionKey: params.hookContext?.sessionKey };
       const execution = await executeMcpLoopbackToolCall({
         tool,
         toolName,
@@ -139,11 +143,20 @@ export async function handleMcpJsonRpc(params: {
         present: (result, isError) =>
           copyInternalToolResultState(
             result,
-            jsonRpcResult(id, { content: normalizeToolCallContent(result), isError }),
+            jsonRpcResult(id, {
+              content: presentToolErrorResult(
+                {
+                  content: normalizeToolCallContent(result),
+                  details: readToolResultDetails(result),
+                },
+                errorSource,
+              ).content,
+              isError,
+            }),
           ),
       });
       return "message" in execution
-        ? toolError(presentToolError({ toolName, toolCallId, text: execution.message }))
+        ? toolError(presentToolError({ ...errorSource, text: execution.message }))
         : execution.value;
     }
     default:

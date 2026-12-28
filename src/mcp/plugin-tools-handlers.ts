@@ -9,8 +9,8 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agents/agent-tools.before-tool-call.js";
 import { getBeforeToolCallHookContext } from "../agents/before-tool-call-metadata.js";
-import { presentToolError } from "../agents/tool-error-text.js";
-import { isToolResultError } from "../agents/tool-result-error.js";
+import { presentToolError, presentToolErrorResult } from "../agents/tool-error-text.js";
+import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -65,9 +65,13 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
     }
     return wrapToolWithBeforeToolCallHook(tool, undefined, { approvalMode: "report" });
   });
-  const toolMap = new Map<string, { tool: AnyAgentTool; runId: string | undefined }>();
+  const toolMap = new Map<
+    string,
+    { tool: AnyAgentTool; runId: string | undefined; sessionKey: string | undefined }
+  >();
   for (const tool of wrappedTools) {
-    toolMap.set(tool.name, { tool, runId: getBeforeToolCallHookContext(tool)?.runId });
+    const context = getBeforeToolCallHookContext(tool);
+    toolMap.set(tool.name, { tool, runId: context?.runId, sessionKey: context?.sessionKey });
   }
   const automationsName = wrappedTools.find((tool) => isAutomationsToolName(tool.name))?.name;
   const automationsEntry = automationsName ? toolMap.get(automationsName) : undefined;
@@ -96,6 +100,7 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
         };
       }
       const toolCallId = `mcp-${randomUUID()}`;
+      const errorSource = { toolName: params.name, toolCallId, sessionKey: entry.sessionKey };
       try {
         const result = await entry.tool.execute(toolCallId, params.arguments ?? {}, signal);
         const isError = isToolResultError(result);
@@ -103,10 +108,14 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
           result && typeof result === "object" && "content" in result
             ? (result as { content?: unknown }).content
             : result;
+        const content: CallToolResult["content"] = Array.isArray(rawContent)
+          ? rawContent.map(toMcpContentBlock)
+          : [{ type: "text", text: coerceChatContentText(rawContent) }];
         return {
-          content: Array.isArray(rawContent)
-            ? rawContent.map(toMcpContentBlock)
-            : [{ type: "text", text: coerceChatContentText(rawContent) }],
+          content: presentToolErrorResult(
+            { content, details: readToolResultDetails(result) },
+            errorSource,
+          ).content,
           ...(isError ? { isError: true } : {}),
         };
       } catch (err) {
@@ -115,8 +124,7 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
             {
               type: "text",
               text: presentToolError({
-                toolName: params.name,
-                toolCallId,
+                ...errorSource,
                 text: `Tool error: ${formatErrorMessage(err)}`,
                 error: err,
               }),

@@ -1,6 +1,5 @@
 import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
-import { presentToolErrorPayload } from "../tool-error-text.js";
 
 const encodedToolResultText = new WeakMap<object, string>();
 
@@ -16,14 +15,7 @@ export function textResult<TDetails>(text: string, details: TDetails): AgentTool
 }
 
 export function jsonResult<TDetails>(payload: TDetails): AgentToolResult<TDetails> {
-  return jsonResultWithModelPayload(payload, presentToolErrorPayload(payload));
-}
-
-export function jsonResultWithModelPayload<TDetails>(
-  payload: TDetails,
-  modelPayload: unknown,
-): AgentToolResult<TDetails> {
-  const text = JSON.stringify(modelPayload);
+  const text = JSON.stringify(payload);
   const result = textResult(text, payload);
   if (text?.length >= 65_536) {
     encodedToolResultText.set(result, text);

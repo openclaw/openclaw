@@ -348,37 +348,41 @@ it.each([false, true])(
   },
 );
 
-it.each([32_000, 1_000_000])("bounds model error text in a %s-token window", async (window) => {
-  logError.mockClear();
-  const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
-  const failure = await runAgentHarnessToolInvocation({
-    tool: {
-      name: "exec",
-      label: "exec",
-      description: "Execute a tool.",
-      parameters: Type.Object({}, { additionalProperties: true }),
-      execute: async () => {
-        throw new Error(message);
+it.each([4_000, 32_000, 1_000_000])(
+  "bounds model error text in a %s-token window",
+  async (window) => {
+    logError.mockClear();
+    const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
+    const failure = await runAgentHarnessToolInvocation({
+      tool: {
+        name: "exec",
+        label: "exec",
+        description: "Execute a tool.",
+        parameters: Type.Object({}, { additionalProperties: true }),
+        execute: async () => {
+          throw new Error(message);
+        },
       },
-    },
-    call: { ...call, arguments: {} },
-    signal: new AbortController().signal,
-    boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
-    applyMiddleware: async (event) => event.result,
-    resultBound: { contextWindowTokens: window, spill: false },
-    onResult: () => {
-      throw new Error("expected the tool to fail");
-    },
-    onError: (bounded) => bounded,
-  });
+      call: { ...call, arguments: {} },
+      sessionKey: "agent:main:main",
+      signal: new AbortController().signal,
+      boundaries: createAgentHarnessToolExecutionBoundaryRegistry(),
+      applyMiddleware: async (event) => event.result,
+      resultBound: { contextWindowTokens: window, spill: false },
+      onResult: () => {
+        throw new Error("expected the tool to fail");
+      },
+      onError: (bounded) => bounded,
+    });
 
-  expect(failure.message.length).toBeLessThanOrEqual(2_000);
-  expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
-  expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
-  expect(failure.message).toContain("FIRST-LINE");
-  expect(failure.message).toContain("LAST-LINE");
-  expect(failure.message).toContain("[tools] exec failed (call call-1)");
-});
+    expect(failure.message.length).toBeLessThanOrEqual(2_000);
+    expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
+    expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(window))).toBe(true);
+    expect(failure.message).toContain("FIRST-LINE");
+    expect(failure.message).toContain("LAST-LINE");
+    expect(failure.message).toContain("[tools] exec failed (call call-1)");
+  },
+);
 
 function invokeTool(
   result: AgentToolResult<unknown>,

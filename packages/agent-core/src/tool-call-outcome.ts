@@ -17,7 +17,6 @@ import {
   type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
-import { isOversizedToolErrorText, shortenToolErrorText } from "./tool-error-text.js";
 import { appendToolRepeatNote, type ToolRepeatVerdict } from "./tool-repeat-guard.js";
 import type {
   AgentContext,
@@ -33,12 +32,9 @@ type ToolOutcomeContext = {
   currentContext: AgentContext;
   config: Pick<AgentLoopConfig, "afterToolCall" | "afterToolOutcome">;
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"];
-  logToolError?: AgentCoreStreamRuntimeDeps["logToolError"];
   signal: AbortSignal | undefined;
   repeatNotes?: readonly ToolRepeatVerdict[];
 };
-
-const oversizedCoreErrors = new WeakMap<AgentToolResult<unknown>["content"], string>();
 
 export type ResolvedToolCallOutcome =
   | { kind: "resolved"; tool?: AgentTool }
@@ -159,10 +155,6 @@ export async function finalizeToolCallOutcome(
   finalized: FinalizedToolCallOutcome,
   args: unknown,
 ): Promise<FinalizedToolCallOutcome> {
-  finalized = {
-    ...finalized,
-    result: presentCoreToolError(batch, finalized.toolCall, finalized.result),
-  };
   let outcome = finalized;
   if (batch.config.afterToolOutcome) {
     try {
@@ -190,11 +182,7 @@ export async function finalizeToolCallOutcome(
       if (batch.isLocalError?.(error)) {
         throw error;
       }
-      const errorResult = presentCoreToolError(
-        batch,
-        finalized.toolCall,
-        createErrorToolResult(coerceErrorMessage(error)),
-      );
+      const errorResult = createErrorToolResult(coerceErrorMessage(error));
       outcome = {
         ...finalized,
         result: {
@@ -260,31 +248,10 @@ export function createErrorToolResult(
   message: string,
   details: unknown = {},
 ): AgentToolResult<unknown> {
-  const result: AgentToolResult<unknown> = {
+  return {
     content: [{ type: "text", text: message }],
     details,
   };
-  if (isOversizedToolErrorText(message)) {
-    oversizedCoreErrors.set(result.content, message);
-  }
-  return result;
-}
-
-function presentCoreToolError(
-  batch: Pick<ToolOutcomeContext, "logToolError">,
-  toolCall: AgentToolCall,
-  result: AgentToolResult<unknown>,
-): AgentToolResult<unknown> {
-  const message = oversizedCoreErrors.get(result.content);
-  if (message === undefined) {
-    return result;
-  }
-  const label = `[tools] ${toolCall.name} failed (call ${toolCall.id})`;
-  batch.logToolError?.(`${label}: ${message}`);
-  const note = batch.logToolError ? `Full error is in the OpenClaw log: "${label}".` : "";
-  return applyToolResultUpdate(result, {
-    content: [{ type: "text", text: shortenToolErrorText(message, note) }],
-  });
 }
 
 const STEERING_TOOL_SKIP_MESSAGE = "Skipped to process an incoming message.";

@@ -41,6 +41,7 @@ async function callLoopbackTool(tool: AnyAgentTool, options: LoopbackOptions = {
     },
     tools: [tool],
     toolSchema: buildMcpToolSchema([tool]),
+    hookContext: { sessionKey: "agent:main:main" },
     ...options,
   });
   return response as {
@@ -94,10 +95,14 @@ describe("Gateway MCP network execution error boundary", () => {
         ? projectMcpCallToolResult({ content, isError }, { mcpServer: "docs" })
         : { content, details: { status: "failed", exitCode: 1 } },
     );
-    const response = await callLoopbackTool(tool);
+    const onToolCallResult = vi.fn();
+    const response = await callLoopbackTool(tool, { onToolCallResult });
     const visible = response.result.content[0]?.text ?? "";
 
     expect(response.result.isError).toBe(isError);
+    expect(onToolCallResult).toHaveBeenCalledWith(
+      expect.objectContaining({ result: expect.objectContaining({ content }) }),
+    );
     if (!bounded) {
       expect(visible).toBe(text);
       expect(logError).not.toHaveBeenCalled();
@@ -105,7 +110,7 @@ describe("Gateway MCP network execution error boundary", () => {
     }
     expect(visible.length).toBeLessThanOrEqual(2_000);
     expect(visible).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
-    expect(logError).toHaveBeenCalledExactlyOnceWith(`[tools] docs failed: ${text}`);
+    expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`): ${text}`));
   });
 
   it("leaves trusted network preparation failures outside the external envelope", async () => {

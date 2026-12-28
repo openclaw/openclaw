@@ -20,6 +20,7 @@ import {
   type ToolGrantOptions,
   boundAgentHarnessToolResult,
   presentAgentHarnessToolError,
+  presentAgentHarnessToolErrorResult,
   getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
   readToolExecutionRefusal,
@@ -434,6 +435,7 @@ function convertOpenClawToolToSdkTool(
       presentAgentHarnessToolError({
         toolName: sourceTool.name,
         toolCallId: invocation.toolCallId,
+        sessionKey: input.attemptParams.sessionKey,
         text: message,
         error,
       }),
@@ -502,7 +504,11 @@ function convertOpenClawToolToSdkTool(
     }
 
     const result = await boundAgentHarnessToolResult(
-      rawResult,
+      presentAgentHarnessToolErrorResult(rawResult, {
+        toolName: sourceTool.name,
+        toolCallId: invocation.toolCallId,
+        sessionKey: input.attemptParams.sessionKey,
+      }),
       input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
       resolveCopilotSpill(input),
     );

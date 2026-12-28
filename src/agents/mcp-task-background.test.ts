@@ -182,6 +182,33 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
   },
 );
 
+it("shortens the error of a background job", async () => {
+  await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
+    const sessionKey = "agent:main:mcp-job";
+    const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
+    await followMcpTask(
+      { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
+      { cancel: vi.fn(), settle: () => result.promise },
+      {
+        serverName: "research",
+        toolName: "report",
+        label: "report",
+        waits: false,
+        acquireLease: () => () => {},
+      },
+    );
+    const job = expectDefined(listRunningSessions()[0], "background job");
+    result.resolve({
+      isError: true,
+      content: [{ type: "text", text: `FIRST ${"detail ".repeat(8_000)}LAST` }],
+    });
+    await waitForExecSession(job);
+
+    expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(2_100);
+    expect(getFinishedSession(job.id)?.aggregated).toMatch(/FIRST[\s\S]*LAST\n\[Shortened/u);
+  });
+});
+
 it("tells a child chat whose parent awaits its report to yield", async () => {
   await withOpenClawTestState({ label: "mcp-task-child" }, async () => {
     const sessionKey = "agent:main:dashboard:mcp-child";

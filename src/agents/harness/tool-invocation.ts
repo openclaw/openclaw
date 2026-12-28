@@ -15,7 +15,7 @@ import {
   consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
   readToolExecutionRefusal,
 } from "../tool-effect-receipt.js";
-import { presentToolError } from "../tool-error-text.js";
+import { presentToolError, presentToolErrorResult } from "../tool-error-text.js";
 import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
 import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
@@ -26,6 +26,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   unavailableToolMessage?: string;
   call: AgentHarnessToolCall;
   runId?: string;
+  sessionKey?: string;
   startedAt?: number;
   signal: AbortSignal;
   boundaries: ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>;
@@ -58,6 +59,11 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     arguments: initialArguments,
     retainAfterCompletion: params.retainExecutionSnapshot,
   });
+  const errorSource = {
+    toolName: params.call.toolName,
+    toolCallId: params.call.toolCallId,
+    sessionKey: params.sessionKey,
+  };
   let rawResult: AgentToolResult<unknown> | undefined;
   try {
     const tool = params.tool;
@@ -136,7 +142,7 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       result: rawResult,
     });
     const result = await boundToolResult(
-      middlewareResult,
+      presentToolErrorResult(middlewareResult, errorSource),
       params.resultBound?.contextWindowTokens,
       params.resultBound?.spill,
       params.resultBound?.reservedChars?.(middlewareResult.content),
@@ -156,14 +162,19 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     return isPromiseLike(response) ? await response : response;
   } catch (error) {
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
+    const text = presentToolError({
+      ...errorSource,
+      text: formatToolExecutionErrorMessage(error, "Tool execution failed."),
+      error,
+    });
+    const failureText = await boundToolResult(
+      { content: [{ type: "text", text }] },
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+    );
     const response = params.onError({
       error,
-      message: presentToolError({
-        toolName: params.call.toolName,
-        toolCallId: params.call.toolCallId,
-        text: formatToolExecutionErrorMessage(error, "Tool execution failed."),
-        error,
-      }),
+      message: failureText.content.map((block) => block.text).join("\n"),
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,

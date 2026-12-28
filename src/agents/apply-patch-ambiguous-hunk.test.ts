@@ -62,7 +62,8 @@ describe("apply_patch ambiguous hunk matching", () => {
 
   it("only suggests lines the hunk could still match", async () => {
     const source = "value = compute(a,b)\nsection B\nvalue = compute(a, b)\n";
-    const error = await applyTo(source, "@@ section B\n-value = compute(a,b)\n+value = 1").catch(
+    const error = await applyTo(source, "@@ section B\n-value = compute(a,b)\n+value = 1").then(
+      () => "applied",
       (err: unknown) => String(err),
     );
 

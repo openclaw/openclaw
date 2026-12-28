@@ -37,6 +37,7 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { setSessionToolResultPreparer } from "./sessions/session-tool-result-preparation.js";
+import { presentToolErrorResult } from "./tool-error-text.js";
 import { sanitizeTranscriptMessage } from "./transcript-sanitize.js";
 
 type GuardedSessionManager = SessionManager &
@@ -397,7 +398,16 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: (result, spill) => boundToolResult(result, contextWindowTokens, spill),
+    bound: (result, spill) =>
+      boundToolResult(
+        presentToolErrorResult(result, {
+          toolName: result.toolName ?? "tool",
+          toolCallId: result.toolCallId,
+          sessionKey,
+        }),
+        contextWindowTokens,
+        spill,
+      ),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

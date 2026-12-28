@@ -289,7 +289,6 @@ async function runLoop(
             scheduling,
             scheduling.hasUnobservedAsyncToolResults,
             runtime?.isLocalError,
-            runtime?.logToolError,
           ),
         turnTaint.markAssistant,
         streamFn,
@@ -320,7 +319,6 @@ async function runLoop(
               undefined,
               streamed.executedIds.size > 0,
               runtime?.isLocalError,
-              runtime?.logToolError,
             )
           : undefined;
       const batches = [...streamed.batches, ...(terminalToolBatch ? [terminalToolBatch] : [])];
@@ -468,7 +466,6 @@ async function executeToolCalls(
   scheduling?: AsyncToolBatchScheduling,
   hasUnobservedAsyncToolResults = false,
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"],
-  logToolError?: AgentCoreStreamRuntimeDeps["logToolError"],
 ): Promise<ExecutedToolCallBatch> {
   if (config.completesToolTurn) {
     const inputScope = getInternalToolTurnInputScope(config.completesToolTurn);
@@ -487,7 +484,6 @@ async function executeToolCalls(
     onTerminalLoop: scheduling?.onTerminalLoop,
     hasUnobservedAsyncToolResults,
     isLocalError,
-    logToolError,
     toolPlan,
     waitForPrevious: scheduling?.waitForPrevious,
   };
@@ -540,7 +536,6 @@ export type ToolBatchContext = {
   toolPlan: ToolPlanState;
   waitForPrevious?: () => Promise<void>;
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"];
-  logToolError?: AgentCoreStreamRuntimeDeps["logToolError"];
 };
 
 async function executeToolCallGroups(

@@ -8,7 +8,6 @@ import type { AgentCoreRuntimeDeps } from "../../packages/agent-core/src/runtime
 import type { CompleteSimpleFn, StreamFn } from "../../packages/llm-core/src/index.js";
 import { isSqliteTranscriptMutationConflict } from "../config/sessions/session-mutation-conflict-error.js";
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
-import { logError } from "../logger.js";
 import { runPluginStreamConsumer } from "../plugins/plugin-instance-scope.js";
 import { PluginCapabilityRemovedError } from "../plugins/removed-capability-error.js";
 import { completeSimple, streamSimple } from "./llm.js";
@@ -24,7 +23,6 @@ export const openClawAgentCoreRuntime = {
       return false;
     }
   },
-  logToolError: (message: string) => logError(message),
   runStream: runPluginStreamConsumer,
   completeSimple: ((model, context, options) =>
     completeSimple(model, context, options)) satisfies CompleteSimpleFn,

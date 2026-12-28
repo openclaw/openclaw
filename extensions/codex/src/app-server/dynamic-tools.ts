@@ -369,6 +369,7 @@ export function createCodexDynamicToolBridge(params: {
           turnId: call.turnId,
         },
         runId: toolResultHookContext.runId,
+        sessionKey: toolResultHookContext.sessionKey,
         startedAt: invocationStartedAt,
         signal,
         assertCurrent: params.assertCurrent,

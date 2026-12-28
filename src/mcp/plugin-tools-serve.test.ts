@@ -260,9 +260,7 @@ describe("plugin tools MCP server", () => {
     const text = block?.type === "text" ? block.text : "";
 
     expect(text.length).toBeLessThanOrEqual(2_000);
-    expect(text).toMatch(
-      /^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\. Full error/u,
-    );
+    expect(text).toMatch(/^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
   });
 
   it.each([false, true])(

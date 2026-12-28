@@ -41,6 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
+import { presentToolError } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -198,7 +199,14 @@ export async function followMcpTask(
     defaults.sessionKey,
   );
   const complete = async (result: McpTaskResult) => {
-    const text = session.backgrounded ? await renderResult(result, session) : "";
+    const rendered = session.backgrounded ? await renderResult(result, session) : "";
+    const text = result.isError
+      ? presentToolError({
+          toolName: `${call.serverName}/${call.toolName}`,
+          sessionKey: notifySessionKey,
+          text: rendered,
+        })
+      : rendered;
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
     if (result.isError) {
       await finish(failure(text));

@@ -43,13 +43,13 @@ import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isExecLikeToolName } from "./tool-error-summary.js";
-import { shortenLoggedToolError } from "./tool-error-text.js";
+import { shortenToolError } from "./tool-error-text.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
-import { jsonResult, jsonResultWithModelPayload, payloadTextResult } from "./tools/tool-results.js";
+import { jsonResult, payloadTextResult, textResult } from "./tools/tool-results.js";
 
 type ToolExecuteArgs = Parameters<ToolDefinition["execute"]>;
 const toolDefinitionSources = new WeakMap<ToolDefinition, AnyAgentTool>();
@@ -74,6 +74,7 @@ function buildToolExecutionErrorResult(params: {
   toolName: string;
   message: string;
   cause?: unknown;
+  logLabel?: string;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
   const execDenied =
@@ -89,10 +90,10 @@ function buildToolExecutionErrorResult(params: {
       : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   };
-  return jsonResultWithModelPayload(payload, {
-    ...payload,
-    error: shortenLoggedToolError({ toolName: params.toolName, text: error, error: params.cause }),
-  });
+  const shown = shortenToolError(error, params.cause, params.logLabel);
+  return shown === error
+    ? jsonResult(payload)
+    : textResult(JSON.stringify({ ...payload, error: shown }), payload);
 }
 
 async function executeAdaptedToolOperation(params: {
@@ -122,13 +123,13 @@ async function executeAdaptedToolOperation(params: {
     const operatorHint = described.operatorHint ? ` ${described.operatorHint}` : "";
     const name = readErrorName(err);
     const diagnostic = formatErrorMessage(err, { includeCode: true });
-    logError(
-      `[tools] ${params.normalizedToolName} failed: ${name ? `${name}: ` : ""}${diagnostic}${operatorHint}`,
-    );
+    const logLabel = `[tools] ${params.normalizedToolName} failed`;
+    logError(`${logLabel}: ${name ? `${name}: ` : ""}${diagnostic}${operatorHint}`);
     const result = buildToolExecutionErrorResult({
       toolName: params.normalizedToolName,
       message: described.message,
       cause: err,
+      logLabel,
     });
     return typeof err === "object" && err !== null
       ? copyInternalToolResultState(err, result)
