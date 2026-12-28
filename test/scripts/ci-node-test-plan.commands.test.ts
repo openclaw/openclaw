@@ -52,7 +52,7 @@ it("uses an intermediate capacity scale before stretching hosted jobs to the max
       const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
       const mergeBuildModes = vi.spyOn(prerequisites, "mergeVitestPretestBuildModes");
       const jobs = create({ ...planOptions, runnerBackend: "github", compactNodeJobCap: 5 });
-      expect(mergeBuildModes.mock.calls.length).toBeLessThan(400);
+      expect(mergeBuildModes.mock.calls.length).toBeLessThan(300);
       expect(jobs.length).toBeLessThanOrEqual(5);
       expect(includedFiles(jobs.flatMap((job) => job.groups))).toEqual(files.toSorted());
       expect(jobs.reduce((total, job) => total + job.predictedSeconds!, 0)).toBeGreaterThanOrEqual(

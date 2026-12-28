@@ -194,6 +194,7 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       if (!jobId) {
         throw new Error("DeepInfra video generation response missing job id");
       }
+      deadline.label = `DeepInfra video generation job ${jobId}`;
       const completed = isDeepInfraVideoJobComplete(submitted)
         ? submitted
         : await pollProviderOperationJson<DeepInfraVideoJob>({

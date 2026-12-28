@@ -2,7 +2,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import {
@@ -12,6 +11,8 @@ import {
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createGatewayHarness } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
@@ -963,11 +964,7 @@ describe("subagent roster pages and selected membership", () => {
           return page([parent, sibling]);
         }
         if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Child window unavailable",
-            retryable: true,
-          });
+          throw gatewayRequestError("UNAVAILABLE", "Child window unavailable", { retryable: true });
         }
         return page([reviewer]);
       },
@@ -1245,11 +1242,7 @@ describe("subagent roster pages and selected membership", () => {
       ({ subagentView, offset, limit }) => {
         const working = subagentView === "working";
         if (working && offset && ++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Working timed out",
-            retryable: true,
-          });
+          throw gatewayRequestError("UNAVAILABLE", "Working timed out", { retryable: true });
         }
         if (!working && offset) {
           return finished.promise;
@@ -1529,10 +1522,8 @@ describe("subagent roster pages and selected membership", () => {
     };
     let primaryReads = 0;
     const deliver = (changed: boolean) =>
-      f.deliverPanelEvent({
-        type: "event",
-        event: "sessions.changed",
-        payload: {
+      f.deliverPanelEvent(
+        gatewayEventFrame("sessions.changed", {
           session: {
             ...listed,
             get updatedAt() {
@@ -1542,8 +1533,8 @@ describe("subagent roster pages and selected membership", () => {
           },
           ancestorSessions: changed ? [selected] : [],
           ancestorSessionRefs: changed ? [] : [reference],
-        },
-      });
+        }),
+      );
     deliver(false);
     expect(reads).toBe(0);
     expect(primaryReads).toBe(1);
@@ -1568,10 +1559,7 @@ describe("subagent roster pages and selected membership", () => {
       () => history(selected),
       ({ key }) => {
         if (key === selected.key) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Session request rejected",
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "Session request rejected");
         }
         return { session: null };
       },
@@ -1881,9 +1869,7 @@ describe("subagent roster pages and selected membership", () => {
         const limit = Number(params.limit);
         reads.push([offset, limit]);
         if (offset && fail) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Working page timed out",
+          throw gatewayRequestError("UNAVAILABLE", "Working page timed out", {
             retryable: true,
             details: { method: "sessions.list" },
           });
@@ -1951,9 +1937,7 @@ describe("subagent roster pages and selected membership", () => {
     await received.promise;
     expect(f.data.hasCompleteRoster).toBe(false);
     verification.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Verification temporarily unavailable",
+      gatewayRequestError("UNAVAILABLE", "Verification temporarily unavailable", {
         retryable: true,
       }),
     );

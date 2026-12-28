@@ -10,13 +10,10 @@ import { useHermesFixture } from "./test/migration-fixture.js";
 const fixture = useHermesFixture();
 const makeCase = () => hermesCase(fixture.paths.root);
 
-async function planModel(
-  yaml: string,
-  overrides: Parameters<ReturnType<typeof makeCase>["plan"]>[0] = {},
-) {
+async function planModel(yaml: string) {
   const h = makeCase();
   await h.write("config.yaml", yaml);
-  return h.plan(overrides);
+  return h.plan();
 }
 
 describe("Hermes migration model apply", () => {

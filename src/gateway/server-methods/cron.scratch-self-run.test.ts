@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { CronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { createCronStoreHarness } from "../../cron/service.test-harness.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
+import { expectRpcSuccess } from "../rpc-frame.test-support.js";
 import { createHistoryJob, createReadService } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
 import {
@@ -69,10 +70,7 @@ it.each([
   try {
     const client = runClient();
     const read = await invokeCron("cron.scratch.get", { id: job.id }, { context, client });
-    expect(reply(read.respond)).toMatchObject({
-      ok: true,
-      payload: { currentRevision: 1, scratch: { content: "notes r1" } },
-    });
+    expectRpcSuccess(reply(read.respond), { currentRevision: 1, scratch: { content: "notes r1" } });
     const write = await invokeCron(
       "cron.scratch.set",
       { id: job.id, content: "notes r2", expectedRevision: 1 },

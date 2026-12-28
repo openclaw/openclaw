@@ -1040,7 +1040,7 @@ describe("scripts/profile-extension-memory", () => {
           throw new Error("missing cleanup failure");
         }
         expect(hasUnjoinedWork(failure)).toBe(true);
-        expect(failure.message).toMatch(outcome.signal ? /SIGTERM/u : /\b23\b/u);
+        expect(failure.message).toMatch(/SIGTERM/u);
         expect(failure.message).toContain("primary import diagnostic");
         expect(failure.message).toMatch(/cleanup/i);
         expect(failure.message.length).toBeLessThan(10_000);

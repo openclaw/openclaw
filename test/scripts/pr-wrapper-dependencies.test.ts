@@ -41,6 +41,7 @@ import {
   delegatingGitFixture,
   linkPrWrapperDependencies,
 } from "./pr-wrapper.test-support.js";
+import { mockDependencyInstallCapacity } from "./tooling-dependencies.test-support.mts";
 
 const {
   runCommand,
@@ -59,6 +60,27 @@ const {
 const itPosix = process.platform === "win32" ? it.skip : it;
 
 describe("scripts/pr wrappers", () => {
+  itPosix("retires an unsupervised wrapper after a cache device change", () => {
+    const f = makeMismatchedWrapperRepo({ toolingOnly: true });
+    parkCanonicalOffAnchor(f);
+    const cache = join(realpathSync(f.env.HOME), ".cache/openclaw/pr-dependencies/v3");
+    withDependencyCacheLock(cache, () => {});
+    const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+    db.exec("UPDATE owner SET cache_dev = cache_dev + 1, db_dev = db_dev + 1");
+    db.close();
+    const result = runWrapper(f, ["ls"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toContain("running wrapper code materialized from");
+    expect(result.stderr).toContain("scripts/pr dependency-cache-recover");
+    expect(matchingEntries(f.root, ANCHOR_PREFIX), result.stderr).toEqual([]);
+
+    const lock = join(cache, ".metadata-lock");
+    mkdirSync(lock, { mode: 0o700 });
+    const busy = runWrapper(f, ["ls"]);
+    expect(busy.status).not.toBe(0);
+    expect(busy.stderr).toContain("metadata is busy");
+  });
+
   itPosix("authenticates dependency-cache recovery without packages or developer authority", () => {
     const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
     rmSync(join(fixture.canonical, "node_modules"), { recursive: true });
@@ -233,6 +255,10 @@ process.kill(process.pid, "SIGKILL");
     expect(readFileSync(database)).toEqual(databaseBytes);
     expect(readFileSync(journal)).toEqual(journalBytes);
     expect(existsSync(join(cache, ".metadata-lock"))).toBe(false);
+    const ordinary = runWrapper(fixture, ["ls"]);
+    expect(ordinary.status, ordinary.stderr).toBe(0);
+    expect(existsSync(journal)).toBe(false);
+    expect(readFileSync(database)).toEqual(readFileSync(probe));
   });
 
   function makeToolingRootFixture({ dispatchBody }: { dispatchBody?: string } = {}) {
@@ -543,7 +569,10 @@ process.kill(process.pid, "SIGKILL");
     oldHelper = false,
     dispatchBody,
   }: { oldHelper?: boolean; dispatchBody?: string } = {}) {
-    const fixture = makeToolingRootFixture({ dispatchBody });
+    const base = makeToolingRootFixture({ dispatchBody });
+    const env: typeof base.env & { NODE_OPTIONS?: string } = base.env;
+    env.NODE_OPTIONS = mockDependencyInstallCapacity(base.root);
+    const fixture = { ...base, env };
     fixture.git(fixture.canonical, ["checkout", "main"]);
     const helper = "scripts/pr-lib/materialize-dependencies.mjs";
     const materializerCalls = join(fixture.root, "materializer-calls");
@@ -689,7 +718,10 @@ DatabaseSync.prototype.exec = function(sql) {
 `,
         );
         const killed = runWrapper(fixture, ["unknown-command"], "canonical", {
-          env: { ...fixture.env, NODE_OPTIONS: `--require ${JSON.stringify(preload)}` },
+          env: {
+            ...fixture.env,
+            NODE_OPTIONS: `${fixture.env.NODE_OPTIONS} --require ${JSON.stringify(preload)}`,
+          },
         });
         expect(killed.signal, killed.stdout + killed.stderr).toBe("SIGKILL");
         expect(existsSync(anchor)).toBe(false);
@@ -924,19 +956,77 @@ closeSync(fd);
   );
 
   itPosix(
-    "materializes and reuses an older anchor without changing the installed tooling root",
+    "reuses an older frozen install through collection and supervised dispatch at low capacity",
     () => {
-      const fixture = makeFrozenDependencyFixture();
+      const fixture = makeFrozenDependencyFixture({
+        dispatchBody: 'printf "frozen reuse dispatch\\n";',
+      });
       const { calls } = fixture;
       const before = fixture.gitText(["rev-parse", "HEAD"], fixture.tooling);
+      const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
+      let entry = "";
+      let requested: ReturnType<typeof identity> | undefined;
+      const newer: string[] = [];
+      const retired: string[] = [];
       for (let run = 0; run < 2; run++) {
-        const result = fixture.run(run === 0 ? { OPENCLAW_PR_TOOLING_ROOT: fixture.tooling } : {});
-        expect(result.status, result.stdout + result.stderr).toBe(2);
+        const result =
+          run === 0
+            ? fixture.run({ OPENCLAW_PR_TOOLING_ROOT: fixture.tooling })
+            : runWrapper(fixture, ["ci-dispatch", "123"], "linked", {
+                env: {
+                  ...fixture.env,
+                  NODE_OPTIONS: mockDependencyInstallCapacity(fixture.root, 0),
+                },
+              });
+        expect(result.status, result.stdout + result.stderr).toBe(run === 0 ? 2 : 0);
         expect(result.stderr).toContain("running wrapper code materialized from");
+        const installMessages = result.stderr
+          .split("\n")
+          .filter((line) => line.startsWith("Installing frozen scripts/pr dependencies for "));
+        expect(installMessages).toHaveLength(run === 0 ? 1 : 0);
+        if (run === 0) {
+          expect(installMessages[0]).toMatch(
+            /key scope: full-tree, (?:runtime-mismatch|audit-inputs-changed)\)\.$/,
+          );
+        }
+        expect(result.stdout).not.toContain("key scope:");
+        if (run === 0) {
+          entry = prCacheEntries(cache)[0]!;
+          requested = identity(join(cache, entry));
+          for (let index = 1; index <= 4; index++) {
+            newer.push(createSettledPrCacheEntry(cache, index.toString(16).padStart(64, "0")));
+          }
+          withDependencyCacheLock(cache, () => {
+            const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+            try {
+              for (let index = 0; index < 4; index++) {
+                const path = join(cache, `retired-${index}`);
+                mkdirSync(path, { mode: 0o700 });
+                retired.push(path);
+                const stat = identity(path);
+                db.prepare(
+                  "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+                ).run(
+                  path,
+                  (100 + index).toString(16).padStart(64, "0"),
+                  stat.dev!,
+                  stat.ino!,
+                  stat.uid!,
+                  stat.mode!,
+                );
+              }
+            } finally {
+              db.close();
+            }
+          });
+        } else {
+          expect(result.stdout).toContain("frozen reuse dispatch");
+          expect(newer.every(existsSync)).toBe(true);
+          expect(retired.some(existsSync)).toBe(false);
+        }
       }
       expect(jsonLines(calls)).toHaveLength(1);
-      const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
-      const entry = prCacheEntries(cache)[0]!;
+      expect(identity(join(cache, entry))).toEqual(requested);
       expect(realpathSync(join(cache, entry, "node_modules/tsx"))).toBe(fixture.expected);
       expect(existsSync(join(cache, entry, "packages/markdown-core/package.json"))).toBe(true);
       expect(
@@ -1004,7 +1094,7 @@ closeSync(fd);
         });
       };
 
-      const materialize = (revision: string) => {
+      const materialize = (revision: string, install: boolean) => {
         const anchor = realpathSync(
           mkdtempSync(join(fixture.root, `openclaw-pr-anchor-v3.${process.pid}.`)),
         );
@@ -1043,10 +1133,22 @@ closeSync(fd);
         );
         expect(result.status, result.stdout + result.stderr).toBe(0);
         expect(result.stderr).toContain("Using frozen scripts/pr dependency installation:");
+        expect(
+          result.stderr
+            .split("\n")
+            .filter((line) => line.startsWith("Installing frozen scripts/pr dependencies for ")),
+        ).toEqual(
+          install
+            ? [
+                `Installing frozen scripts/pr dependencies for ${revision} (key scope: audited-inputs).`,
+              ]
+            : [],
+        );
+        expect(result.stdout).not.toContain("key scope:");
         return anchor;
       };
       const firstRevision = fixture.gitText(["rev-parse", "HEAD"]);
-      const first = materialize(firstRevision);
+      const first = materialize(firstRevision, true);
       const cache = join(fixture.env.HOME!, ".cache/openclaw/pr-dependencies/v3");
       const entries = prCacheEntries(cache);
       expect(entries).toHaveLength(1);
@@ -1064,7 +1166,7 @@ closeSync(fd);
           fixture.gitText(["rev-parse", `${firstRevision}:${name}`]),
         );
       }
-      const second = materialize(secondRevision);
+      const second = materialize(secondRevision, false);
       expect(prCacheEntries(cache)).toEqual(entries);
       expect(jsonLines(fixture.calls)).toHaveLength(1);
       expect(readScript(guard.calls)).toContain("install-child --version\n");
@@ -1435,7 +1537,6 @@ exec "$OPENCLAW_TEST_NODE" "$@"
       OPENCLAW_TEST_NODE: requireNodeTool("node"),
     });
     expect(result.status, result.stdout + result.stderr).toBe(1);
-    expect(result.stderr).toContain("Dependency materialization failed");
     expect(result.stderr).toMatch(
       /Dependency materialization failed in [^\r\n]+\/node_modules: PR dependency projection is not an owned physical directory/u,
     );

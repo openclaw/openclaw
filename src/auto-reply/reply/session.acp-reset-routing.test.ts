@@ -27,14 +27,12 @@ describe("bound ACP reset routing", () => {
     {
       name: "defers /new lifecycle rotation to the bound ACP reset handler",
       body: "/new",
-      to: "1478836151241412759",
       includeBinding: true,
       expectedRotation: false,
     },
     {
       name: "keeps custom reset triggers working on bound ACP sessions",
       body: "/fresh",
-      to: "1478836151241412759",
       includeBinding: true,
       resetTriggers: ["/fresh"],
       expectedRotation: true,
@@ -42,7 +40,6 @@ describe("bound ACP reset routing", () => {
     {
       name: "keeps normal /new behavior for unbound ACP-shaped session keys",
       body: "/new",
-      to: "1478836151241412759",
       includeBinding: false,
       expectedRotation: true,
     },
@@ -75,7 +72,7 @@ describe("bound ACP reset routing", () => {
         Surface: "discord",
         SenderId: "12345",
         From: "discord:12345",
-        To: scenario.to,
+        To: "1478836151241412759",
         SessionKey: sessionKey,
       },
       cfg: {

@@ -32,7 +32,6 @@ function fixture(shadow = false) {
 function keydown(target: EventTarget, key: string, cancelable = true) {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable });
   target.dispatchEvent(event);
-  return event;
 }
 
 it("allocates presentation observation only once a hovercard has an active trigger", async () => {
@@ -217,4 +216,19 @@ it("tracks a moved trigger and releases observation on reset or replacement", as
   nextTrigger.remove();
   await Promise.resolve();
   expect(first.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it("moves the same open card to a sibling and retires the old trigger", () => {
+  const { controller, trigger, pane, mount } = fixture();
+  const next = pane.appendChild(document.createElement("a"));
+  const card = mount();
+  controller.moveToTrigger(next);
+  expect(controller.card).toBe(card);
+  expect(card.isConnected).toBe(true);
+  expect(trigger.hasAttribute("aria-controls")).toBe(false);
+  expect(trigger.hasAttribute("aria-expanded")).toBe(false);
+  expect(next.getAttribute("aria-controls")).toBe(card.id);
+  expect(next.getAttribute("aria-expanded")).toBe("true");
+  controller.reset();
+  expect(next.hasAttribute("aria-controls")).toBe(false);
 });

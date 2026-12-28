@@ -1,8 +1,8 @@
-import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { DEFAULT_HUB_PERCENTILE } from "./page-budget.js";
 import { parseRecallGate, RecallGateConfig, type RecallGatePolicy } from "./recall-gate.js";
+import { storesRevision, type ConversationGrants } from "./store-revisions.js";
 import { AGENT_ID, STORE_KEY, type GrantAccess } from "./stores-contract.js";
 export const agentIdPattern = new RegExp(AGENT_ID);
 
@@ -23,6 +23,7 @@ export const PluginConfig = Type.Object(
   {
     operatorRead: Type.Optional(Type.Boolean({ default: true })),
     writesEnabled: Type.Optional(Type.Boolean({ default: true })),
+    memoryImportId: Type.Optional(Type.String({ pattern: "^[a-f0-9-]{36}$" })),
     stores: Type.Optional(StoresSection),
     pageBudgets: Type.Optional(
       Type.Object(
@@ -120,19 +121,6 @@ export function readStoresSection(hostConfig: unknown): unknown {
   return node ?? {};
 }
 
-export const canonicalJson = (value: unknown): string =>
-  JSON.stringify(value, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
-      : v,
-  );
-
-export function storesRevision(section: unknown): string {
-  return createHash("sha256")
-    .update(canonicalJson(section ?? {}))
-    .digest("hex");
-}
-
 export type Membership = {
   section: StoresSection;
   revision: string;
@@ -197,9 +185,6 @@ export function effectiveBinding(membership: Membership, agentId: string): Bindi
   const key = membership.assigned.get(agentId);
   return key === undefined ? `agent:${agentId}` : `named:${key}`;
 }
-
-export type ConversationGrants = Record<string, GrantAccess>;
-export const grantsRevision = (grants: ConversationGrants) => storesRevision(grants);
 
 export function coveringGrant(
   grants: ConversationGrants,

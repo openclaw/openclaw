@@ -28,7 +28,10 @@ function derivePolicyArrays(policy) {
     ]),
     blockedInheritedPrefixes: sortUniqueUppercase(blockedInheritedPrefixes),
     blockedKeys: sortUniqueUppercase(blockedEverywhereKeys),
-    blockedOverrideKeys: sortUniqueUppercase(blockedOverrideOnlyKeys),
+    blockedOverrideKeys: sortUniqueUppercase([
+      ...blockedOverrideOnlyKeys,
+      ...(policy.blockedRequestOnlyKeys ?? []),
+    ]),
     blockedPrefixes: sortUniqueUppercase(blockedPrefixes),
     blockedOverridePrefixes: sortUniqueUppercase(blockedOverridePrefixes),
   };
@@ -39,6 +42,7 @@ export function loadHostEnvSecurityPolicy(rawPolicy = HOST_ENV_SECURITY_POLICY_J
   return Object.freeze({
     blockedEverywhereKeys: Object.freeze(rawPolicy.blockedEverywhereKeys ?? []),
     blockedOverrideOnlyKeys: Object.freeze(rawPolicy.blockedOverrideOnlyKeys ?? []),
+    blockedRequestOnlyKeys: sortUniqueUppercase(rawPolicy.blockedRequestOnlyKeys ?? []),
     allowedInheritedOverrideOnlyKeys: Object.freeze(
       rawPolicy.allowedInheritedOverrideOnlyKeys ?? [],
     ),

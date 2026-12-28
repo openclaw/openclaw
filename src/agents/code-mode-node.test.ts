@@ -2,16 +2,13 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
+import { symlink } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as runtimeProcess from "../infra/runtime-process-url.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
@@ -26,6 +23,7 @@ import type {
   CodeModeWorkerResult,
 } from "./code-mode-executor-types.js";
 import { nodeCodeModeExecutor } from "./code-mode-node.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const config = {
   timeoutMs: 5_000,
@@ -120,8 +118,24 @@ async function runNodeProbe(
 ): Promise<unknown> {
   return withTempDir("code-mode-probe-", async (directory) => {
     const trace = path.join(directory, "threads");
-    const fixture = new URL(workerUrl);
+    let fixture = new URL(workerUrl);
     if (traceThreads) {
+      // Keep TypeScript loader work under strace out of the first cell's execution budget.
+      const { build } = await import("esbuild");
+      const outfile = path.join(directory, "watchdog.mjs");
+      await symlink(
+        fileURLToPath(new URL("../../node_modules", import.meta.url)),
+        path.join(directory, "node_modules"),
+      );
+      await build({
+        entryPoints: [fileURLToPath(workerUrl)],
+        outfile,
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        packages: "external",
+      });
+      fixture = pathToFileURL(outfile);
       fixture.searchParams.set("threadTrace", trace);
     }
     const bootstrap = await writeSealedRuntimeProcessFixture(directory, "worker", {
@@ -510,12 +524,10 @@ it("preserves published output when interrupting inherited JSON hooks", async ({
         },
       },
     );
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([published.promise, consumed.promise]),
-        operation,
-        "Execution ended before output publication",
-      ),
+    await waitForGate(
+      Promise.all([published.promise, consumed.promise]),
+      operation,
+      "Execution ended before output publication",
       signal,
     );
     await vi.advanceTimersByTimeAsync(30);

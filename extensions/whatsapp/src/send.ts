@@ -21,7 +21,6 @@ import {
   type ResolvedWhatsAppAccount,
 } from "./accounts.js";
 import { getWhatsAppConnectionController } from "./connection-controller-runtime-context.js";
-import { resolveWhatsAppDocumentFileName } from "./document-filename.js";
 import {
   mergeWhatsAppAcceptedSendError,
   requireWhatsAppAcceptedSendResult,
@@ -63,13 +62,19 @@ async function requireOutboundActiveWebListener(params: {
       const cause = new Error(
         `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
       );
-      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
     }
     if (Date.now() >= deadline) {
       const cause = new Error(
-        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s; retry the send.`,
+        `No active WhatsApp Web listener (account: ${resolvedAccountId}). The connection is reconnecting and did not become ready within ${OUTBOUND_LISTENER_WAIT_MS / 1000}s.`,
       );
-      throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+      throw new PlatformMessageNotDispatchedError(cause.message, {
+        cause,
+        retryable: "when_connected",
+      });
     }
     await new Promise<void>((resolve) => {
       setTimeout(resolve, OUTBOUND_LISTENER_POLL_MS);
@@ -184,7 +189,9 @@ export async function sendMessageWhatsApp(
       let forceDocumentDelivery = false;
       let media: PreparedWhatsAppOutboundMedia | undefined;
       if (mediaPayload) {
-        media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl);
+        media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl, {
+          forceDocument: options.forceDocument,
+        });
       } else if (primaryMediaUrl) {
         const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
           maxBytes: resolveWhatsAppMediaMaxBytes(account),
@@ -201,25 +208,18 @@ export async function sendMessageWhatsApp(
             ? { ...mediaWithRequestedType, fileName: options.fileName }
             : mediaWithRequestedType,
           primaryMediaUrl,
+          { forceDocument: options.forceDocument },
         );
       }
       if (media) {
         mediaBuffer = media.buffer;
         mediaType = media.mimetype;
         forceDocumentDelivery =
-          Boolean(options.forceDocument && (media.kind === "image" || media.kind === "video")) ||
-          (media.kind === "document" &&
-            (media.mimetype.startsWith("image/") || media.mimetype.startsWith("video/")));
+          media.kind === "document" && /^(?:audio|image|video)\//u.test(media.mimetype);
         documentFileName = media.kind === "document" ? media.fileName : undefined;
         if (media.kind === "audio" && text) {
           visibleTextAfterVoice = text;
           text = "";
-        }
-        if (forceDocumentDelivery) {
-          documentFileName ??= resolveWhatsAppDocumentFileName({
-            fileName: media.fileName,
-            mimetype: media.mimetype,
-          });
         }
       }
       if (!isWhatsAppNewsletterJid(jid)) {

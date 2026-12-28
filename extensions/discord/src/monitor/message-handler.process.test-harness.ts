@@ -17,7 +17,13 @@ type SessionRecord = Parameters<
 >[0];
 type DispatchResult = Pick<
   Awaited<ReturnType<DispatchReplyWithBufferedBlockDispatcher>>,
-  "queuedFinal" | "counts" | "failedCounts" | "settledReceipt"
+  | "queuedFinal"
+  | "counts"
+  | "failedCounts"
+  | "settledReceipt"
+  | "deferredToActiveRun"
+  | "sendPolicyDenied"
+  | "sourceReplyDeliveryMode"
 >;
 
 const runtimeEnvMocks = vi.hoisted(() => ({

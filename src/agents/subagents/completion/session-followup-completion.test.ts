@@ -20,6 +20,12 @@ import {
   promoteFollowupYield,
 } from "./session-followup-completion.js";
 
+const logInfo = vi.hoisted(() => vi.fn());
+vi.mock("../../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../logger.js")>()),
+  logInfo,
+}));
+
 let owner: SessionFollowupCompletion;
 let controller: AbortController;
 const release = vi.fn();
@@ -90,6 +96,38 @@ it("releases a cancelled self-followup's turn context while its command is runni
     expect(getSession(command.id)?.exited).toBe(false);
   } finally {
     markExited(command, 0, null, "completed");
+    deleteSession(command.id);
+  }
+});
+
+it("logs the run id and reason when a yielded self-followup's command ends without resuming it", async () => {
+  owner.close();
+  controller = new AbortController();
+  owner = SessionFollowupCompletion.bind({
+    ...owner.request,
+    targetSessionKey: owner.request.requesterSessionKey,
+    custody: { ...owner.request.custody, signal: controller.signal, release: noop },
+  });
+  owner.markAccepted(owner.runId);
+  const command = createProcessSessionFixture({ id: "trail-command", backgrounded: true });
+  command.notifySessionTarget = {
+    sessionId: owner.request.requesterSessionId,
+    generation: "origin",
+    sessionKey: owner.request.targetSessionKey,
+  };
+  addSession(command);
+  logInfo.mockClear();
+  try {
+    await markProcessAwaitedByYield(command, owner.runId);
+    expect(await owner.settle(owner.runId, yielded)).toEqual({ kind: "yielded" });
+    owner.finishExecution(owner.runId);
+    markExited(command, 0, null, "completed");
+    await vi.waitFor(() =>
+      expect(logInfo).toHaveBeenCalledWith(
+        `followup: yielded run ${owner.runId} resolved (commands ended without resuming).`,
+      ),
+    );
+  } finally {
     deleteSession(command.id);
   }
 });

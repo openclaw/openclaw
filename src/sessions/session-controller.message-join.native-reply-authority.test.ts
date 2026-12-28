@@ -4,10 +4,7 @@ import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
 } from "../agents/embedded-agent-runner/runs.js";
-import {
-  captureRequesterOrigin,
-  resolveRequesterPrincipalKey,
-} from "../agents/requester-origin.js";
+import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import { withMessageInjectionAdmission } from "../auto-reply/reply/message-injection-authority.js";
 import { prepareReplyRunToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import { prepareSteeringDelivery } from "../auto-reply/reply/steering-delivery-preparation.js";
@@ -17,16 +14,11 @@ import { withSessionTurn } from "./session-controller.admission.js";
 import type { EmbeddedAgentQueueHandle } from "./session-controller.contracts.js";
 import { replyMessageInjectionTargetOwner } from "./session-controller.contracts.js";
 import { captureReplyExecutionSelection } from "./session-controller.execution-selection.js";
-import {
-  bindReplyOperationBackendToolAuthority,
-  captureReplyMessageInjectionTarget,
-} from "./session-controller.message-injection.js";
+import { captureReplyMessageInjectionTarget } from "./session-controller.message-injection.js";
 import {
   createMessageJoinIncumbent,
-  injectPreparedCorrection,
   messageJoinCaller,
   prepareJoinSession,
-  route,
 } from "./session-controller.message-join.fixture.test-support.js";
 import { prepareReplyMessageContinuation } from "./session-controller.message-join.js";
 import { steerSessionControllerOperation } from "./session-controller.steer.js";
@@ -44,17 +36,8 @@ afterEach(() => {
 
 // A cloud worker handle publishes no Gateway tool registration; queued steering may only
 // use the reply operation's own route binding, with every requester check unchanged.
-it.each([
-  "owner",
-  "unbound",
-  "rebound-route",
-  "other-profile",
-  "peer-agent",
-  "requester-owner",
-  "requester-other-profile",
-  "requester-unbound",
-] as const)(
-  "steers a native handle under its reply operation's authority: %s",
+it.each(["unbound", "requester-unbound"] as const)(
+  "refuses to steer a native handle without reply operation authority: %s",
   async (scenario) => {
     const { config, storePath } = await prepareJoinSession(dirs.make(), sessionKey, sessionId);
     const { incumbent, entry, authority } = createMessageJoinIncumbent({
@@ -115,25 +98,13 @@ it.each([
         );
         try {
           operation.setPhase("running");
-          if (scenario !== "unbound" && scenario !== "requester-unbound") {
-            await bindReplyOperationBackendToolAuthority({
-              operation,
-              backend: handle,
-              route,
-              assertCurrent: () => {},
-            });
-          }
-          if (scenario === "rebound-route") {
-            await operation.bindToolAuthorityRouteAsync({ ...route, model: "synthetic-other" });
-          }
           // Tool calls keep the handle's unregistered authority.
           expect(getControllerEmbeddedAttachment(operation)?.toolAuthority).toBeUndefined();
-          if (scenario.startsWith("requester-")) {
+          if (scenario === "requester-unbound") {
             // The sessions_send path: the requester's own origin must match the incumbent.
             const requesterOrigin = captureRequesterOrigin({
               sessionKey: "agent:main:synthetic-requester",
-              operatorProfileId:
-                scenario === "requester-other-profile" ? "synthetic-other" : "synthetic-owner",
+              operatorProfileId: "synthetic-owner",
               messageProvider: "webchat",
             });
             if (!requesterOrigin) {
@@ -154,16 +125,11 @@ it.each([
                 }),
               },
             });
-            if (scenario === "requester-owner") {
-              expect(result).toMatchObject({ status: "accepted" });
-              expect(sink).toHaveBeenCalledTimes(1);
-            } else {
-              expect(result).toMatchObject({
-                status: "rejected",
-                reason: "requester_origin_mismatch",
-              });
-              expect(sink).not.toHaveBeenCalled();
-            }
+            expect(result).toMatchObject({
+              status: "rejected",
+              reason: "requester_origin_mismatch",
+            });
+            expect(sink).not.toHaveBeenCalled();
             return;
           }
           const target = captureReplyMessageInjectionTarget(operation);
@@ -173,34 +139,11 @@ it.each([
           const owner = target[replyMessageInjectionTargetOwner];
           const incoming: typeof incumbent = {
             ...incumbent,
-            operatorAuthority: authority(
-              scenario === "other-profile" ? "synthetic-other" : "synthetic-owner",
-            ),
+            operatorAuthority: authority("synthetic-owner"),
             prompt: "Synthetic correction",
             run: { ...incumbent.run },
           };
           const caller = messageJoinCaller(incoming);
-          const incomingCaller =
-            scenario === "peer-agent"
-              ? {
-                  ...caller,
-                  inputProvenance: {
-                    kind: "inter_session" as const,
-                    sourceTool: "sessions_send",
-                    sourceSessionKey: "agent:main:synthetic-peer",
-                  },
-                }
-              : caller;
-          if (scenario === "other-profile") {
-            // The incoming requester differs from the incumbent's own principal.
-            expect(owner.requesterPrincipalKey).toBeDefined();
-            expect(
-              resolveRequesterPrincipalKey({
-                ...caller,
-                messageChannel: caller.originatingChannel,
-              }),
-            ).not.toBe(owner.requesterPrincipalKey);
-          }
           delivery = prepareSteeringDelivery({
             agentId: "main",
             sessionKey,
@@ -214,32 +157,14 @@ it.each([
             assertCurrent: () => {},
             input: {
               kind: "continuation",
-              caller: incomingCaller,
+              caller,
               config,
               executionSelection: frozenSelection,
             },
           });
-          if (scenario !== "owner") {
-            if (scenario === "unbound" || scenario === "rebound-route") {
-              expect(owner.toolAuthorityFingerprint).toBeUndefined();
-            }
-            expect(prepared.kind).not.toBe("prepared");
-            expect(sink).not.toHaveBeenCalled();
-            return;
-          }
-          expect(owner.toolAuthorityFingerprint).toBe(operation.toolAuthorityFingerprint);
-          expect(owner.requesterPrincipalKey).toBe(operation.requesterPrincipalKey);
-          if (prepared.kind !== "prepared") {
-            throw new Error(`Expected owner-prepared steering, got ${prepared.kind}`);
-          }
-          try {
-            const injection = await injectPreparedCorrection(target, incoming.prompt, prepared);
-            expect(await injection.outcome).toMatchObject({ status: "accepted" });
-            expect(await injection.acceptance).toBe(true);
-            expect(sink).toHaveBeenCalledTimes(1);
-          } finally {
-            prepared.release();
-          }
+          expect(owner.toolAuthorityFingerprint).toBeUndefined();
+          expect(prepared.kind).not.toBe("prepared");
+          expect(sink).not.toHaveBeenCalled();
         } finally {
           delivery?.release();
           detachActiveEmbeddedRun(

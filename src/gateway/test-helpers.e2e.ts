@@ -41,6 +41,7 @@ import {
 import type { GatewayClient, GatewayClientOptions } from "./client.js";
 import { GatewayStartupCleanupError } from "./server-shutdown.js";
 import { startGatewayServer, type GatewayServer, type GatewayServerOptions } from "./server.js";
+import { withDefaultCatalogRefreshDisabled } from "./test-helpers.catalog-refresh.js";
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
 import { reserveGatewayTestListener, startClaimedGateway } from "./test-helpers.listener.js";
 
@@ -328,7 +329,7 @@ export async function startGatewayWithClient(
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
     connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
-    dangerouslyAllowSessionsAsUser?: GatewayServerOptions["dangerouslyAllowSessionsAsUser"];
+    dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
     tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
@@ -341,7 +342,8 @@ export async function startGatewayWithClient(
   let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
   let listener: Awaited<ReturnType<typeof reserveGatewayTestListener>> | undefined;
   try {
-    await writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
+    const config = withDefaultCatalogRefreshDisabled(params.cfg);
+    await writeFile(params.configPath, `${JSON.stringify(config, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
     clearSessionStoreCacheForTest();
@@ -360,7 +362,7 @@ export async function startGatewayWithClient(
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
         sidecarStartup: params.sidecarStartup,
-        dangerouslyAllowSessionsAsUser: params.dangerouslyAllowSessionsAsUser,
+        dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
         hotReloadRecovery: params.hotReloadRecovery,
         channelAutostartSuppression: params.channelAutostartSuppression,
         tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,

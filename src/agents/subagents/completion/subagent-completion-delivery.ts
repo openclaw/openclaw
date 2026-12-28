@@ -174,7 +174,15 @@ export async function settleCorrelatedSubagentDelivery(
     return latest;
   };
   if (outcome !== "recovered") {
-    await settleSubagentCompletionInHistory({ context: queueContext, subagent: current });
+    if (
+      (await settleSubagentCompletionInHistory({ context: queueContext, subagent: current })) ===
+      "requesterBusy"
+    ) {
+      // The queue keeps the entry and retries this settlement on its next pass.
+      throw new SessionDeliveryDeferredError(
+        "subagent completion waits for the requester run to end",
+      );
+    }
     return;
   }
   await settleSubagentCompletionDelivery({

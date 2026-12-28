@@ -60,8 +60,8 @@ import type { ValidatedCanonicalSessionValidationBatch } from "./session-canonic
 import type { SessionColdWorkerData } from "./session-cold-storage-worker.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-async function settleReclamationDatabase(pathname: string) {
-  const { errors, ...status } = await settleOpenClawAgentDatabaseWorkerClose(pathname);
+async function settleReclamationDatabase(pathname: string, options?: { skipCheckpoint?: boolean }) {
+  const { errors, ...status } = await settleOpenClawAgentDatabaseWorkerClose(pathname, options);
   return { ...status, cleanupWarnings: errors.map((error) => error.message) };
 }
 
@@ -105,7 +105,11 @@ export async function runColdMutationWorkerPort(
         },
         operationId,
       );
-      closeOpenClawStateDatabaseByPath(request.coordination.databasePath);
+      // A cold batch releases its own lease while other workers still use shared state.
+      // Leave WAL truncation to the shared database owner so writers can keep running.
+      closeOpenClawStateDatabaseByPath(request.coordination.databasePath, {
+        checkpointMode: "PASSIVE",
+      });
       return result;
     },
   );
@@ -191,6 +195,7 @@ async function runColdMutationWorker(
       assertSourceCurrent,
       data.plan.kind === "cold-restore",
     );
+  const closeOptions = data.plan.kind === "cold-restore" ? undefined : { skipCheckpoint: true };
   try {
     try {
       if (data.plan.kind === "cold-restore") {
@@ -254,10 +259,10 @@ async function runColdMutationWorker(
       }
     }
   } catch (error) {
-    const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+    const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path, closeOptions);
     throwReclamationFailure(error, cleanup, commitGate);
   }
-  const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path);
+  const cleanup = await settleReclamationDatabase(data.plan.databaseOptions.path, closeOptions);
   if (!cleanup.settled) {
     throw new Error(
       `Cold transcript worker cleanup is incomplete (${cleanup.pending}); restart OpenClaw before another maintenance operation`,
@@ -287,10 +292,9 @@ export async function runReclamationWorkerPort(
   let lease: OpenClawAgentDatabaseWorkerLeaseReceipt | undefined;
   let operationId = pooledTask?.operationId ?? 0;
   let failureCleanup: Awaited<ReturnType<typeof settleReclamationDatabase>> | undefined;
-  let checkpointResultOwnedByRequest = false;
   const checkpointPath = sqliteReaderDatabasePathKey(databaseOptions.path);
   const stopCheckpointRelay = onSqliteWalCheckpoint(({ databasePath, ...snapshot }) => {
-    if (!checkpointResultOwnedByRequest && databasePath === checkpointPath && claim?.isCurrent()) {
+    if (databasePath === checkpointPath && claim?.isCurrent()) {
       port.postMessage({
         type: "checkpoint",
         operationId,
@@ -299,7 +303,6 @@ export async function runReclamationWorkerPort(
     }
   });
   const closeDatabase = async () => {
-    checkpointResultOwnedByRequest = false;
     const cleanup = await settleReclamationDatabase(databaseOptions.path);
     claim?.release();
     claim = undefined;
@@ -425,8 +428,6 @@ export async function runReclamationWorkerPort(
                     validation: getOpenClawAgentDatabaseValidation(database),
                   } satisfies SqliteReclamationPreparation;
                 }
-                checkpointResultOwnedByRequest =
-                  request.type === "reclaim" && request.plan.kind === "maintenance-pages";
                 const conversationPublication: ConversationPublication[] = [];
                 const reclaimed =
                   request.type === "canonical-validation"
@@ -486,7 +487,6 @@ export async function runReclamationWorkerPort(
                   ? { ...reclaimed, conversationPublication }
                   : reclaimed;
               } finally {
-                checkpointResultOwnedByRequest = false;
                 clearNodeSqliteKyselyCacheForDatabase(sqlPublicationAnchor(database.db));
               }
             },

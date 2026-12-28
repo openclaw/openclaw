@@ -28,14 +28,14 @@
 
 - Red `main` = emergency within main-repair scope, not a prerequisite to an unrelated authorized landing. For that repair: fresh worktree; exact failing check + focused tests locally (Testbox only for uncovered environment need, immediate grant). Push proven fix directly to `main`, no PR/auto-merge wait; deterministic breaks and flakes alike. Ruleset refuses direct push → PR + report refusal. Rerun alone ≠ repair. Affected merge refs need fresh push after fix.
 - Main pushes run only `security-fast`; full main CI hourly.
-- Apply [focused proof and capacity rules](../../openclaw-testing/SKILL.md#proof-policy), including `pnpm test <file> --maxWorkers=1`. Leave broad suites to PR CI.
+- Apply [focused proof and capacity rules](../../openclaw-testing/SKILL.md#proof-policy).
 - Never dispatch/rerun/re-push/update branches merely for green. Fix PR-caused failures; route unrelated/pre-existing failures through the authorized exception below, without making their repair a landing dependency. Read failure classification before attribution.
 - PR CI runs every planned job to completion. `pr-failure-report` + `openclaw/ci-gate` summary classify failed jobs against newest scheduled main run:
   - **pre-existing, matching failure signatures:** no further attribution. Native admin route may cite table run id + rows as evidence.
   - **pre-existing, job name only:** signatures not compared; inspect failing tests against main run before attribution.
   - **unknown** (scope differs/no comparable main job) or **new:** treat as PR-caused until shown otherwise.
 - Name inherited failures in the PR. Apply the [authorized pre-existing-failure route](#authorized-pre-existing-failures) only when all remaining failures qualify. A promise to fix later never covers PR-caused lint, type or stale expectations.
-- For PR-caused failures follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures): `pnpm test:ci-failed <pr>`, repair, `pnpm test:ci-failed <pr> --run` until passing, then push once. Never use `gh run rerun` to chase green or run the full suite locally for CI repair.
+- For PR-caused failures, follow [CI repair](../../openclaw-testing/SKILL.md#ci-failures) on a permitted host.
 
 ### Delegated CodeQL dismissal requests
 

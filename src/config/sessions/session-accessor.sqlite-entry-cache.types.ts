@@ -63,6 +63,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
+    inheritedToolPolicyScope: entry.inheritedToolPolicyScope,
     delegatedOperatorSource: entry.delegatedOperatorSource,
     inheritedToolAllow: entry.inheritedToolAllow,
     inheritedToolDeny: entry.inheritedToolDeny,
@@ -311,17 +312,25 @@ export type SessionEntryCreationTarget = {
   databaseIdentity?: string;
 };
 
+function sessionCreationDatabaseIdentity(creation: CreationRecord) {
+  return creation.source.kind === "native"
+    ? findOpenClawAgentDatabaseIdentity(creation.source.database)?.identity
+    : creation.source.databaseIdentity;
+}
+
+export function currentSessionCreationDatabaseIdentity(creation: CreationRecord) {
+  assertSessionEntryCreationCurrent(creation);
+  return sessionCreationDatabaseIdentity(creation);
+}
+
 export function assertSessionEntryCreationTarget(
   creation: CreationRecord | undefined,
   target: SessionEntryCreationTarget,
 ): void {
   assertSessionEntryCreationCurrent(creation);
+  const sourceIdentity = sessionCreationDatabaseIdentity(creation);
   const sourcePath =
     creation.source.kind === "native" ? creation.source.database.path : creation.source.path;
-  const sourceIdentity =
-    creation.source.kind === "native"
-      ? findOpenClawAgentDatabaseIdentity(creation.source.database)?.identity
-      : creation.source.databaseIdentity;
   const matchesDatabaseIdentity =
     typeof sourceIdentity === "string" &&
     target.databaseIdentity ===

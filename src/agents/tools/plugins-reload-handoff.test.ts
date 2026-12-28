@@ -62,6 +62,7 @@ import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js"
 import { mutateSubagentRuns } from "../subagents/registry/subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "../subagents/registry/subagent-registry-run-pause.js";
 import { resetSubagentRegistryForTests } from "../subagents/registry/subagent-registry.test-helpers.js";
+import { createPluginOnlyToolConstructionPlan } from "../test-helpers/tool-construction-plan.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -516,13 +517,7 @@ it.for([
               workspaceDir: state.workspaceDir,
               cwd: state.workspaceDir,
               memoryAudience: audience.audience,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: false,
-                includePluginTools: true,
-              },
+              toolConstructionPlan: createPluginOnlyToolConstructionPlan(),
             });
             const probe = tools.find((tool) => tool.name === "owner_probe");
             if (!isOwner) {

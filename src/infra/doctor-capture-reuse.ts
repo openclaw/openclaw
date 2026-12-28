@@ -310,10 +310,6 @@ async function compareCurrentSources(
   for (const resource of plugins.resources) {
     declare(resource.path, resource.kind);
   }
-  if (!isDeepStrictEqual([...resources.keys()].toSorted(), manifest.protectedPaths)) {
-    throw changed();
-  }
-
   const databaseSourceStats = new Map<string, BigIntStats | undefined>();
   for (const entry of manifest.entries) {
     if (entry.kind === "file" && entry.sqlite) {
@@ -347,6 +343,14 @@ async function compareCurrentSources(
     }),
   );
   check();
+  for (const owner of sqliteImages.databaseOwners ?? []) {
+    if (owner.role === "agent") {
+      declare(owner.path + ".trajectories", "directory");
+    }
+  }
+  if (!isDeepStrictEqual([...resources.keys()].toSorted(), manifest.protectedPaths)) {
+    throw changed();
+  }
   const roots = new Set(resources.keys());
   const databasePaths = new Set([
     ...sqliteImages.sourcePaths.map(canonicalEntryPath),

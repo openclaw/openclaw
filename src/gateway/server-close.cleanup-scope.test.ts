@@ -2,6 +2,7 @@ import "./server-worker-free.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { createOwnedInstance } from "../plugins/plugin-instance.test-support.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
@@ -213,12 +214,8 @@ it("finalizes capture after media drains even when stopping media cleanup fails"
   const drainEntered = createDeferredCore();
   mediaCleanup.registerMediaCleanupDrain(releaseMedia.promise);
   await observeMediaDrain(drainEntered);
-  const captureEntered = createDeferredCore();
-  const releaseCapture = createDeferredCore();
-  const finalizeCapture = vi.fn(async () => {
-    captureEntered.resolve();
-    await releaseCapture.promise;
-  });
+  const captureEnteredGate = createEnteredGate();
+  const finalizeCapture = vi.fn(captureEnteredGate.wait);
   const unregisterCapture = registerActiveDebugProxyCapture(finalizeCapture);
   const registry = createEmptyPluginRegistry();
   setActivePluginRegistry(registry);
@@ -236,20 +233,20 @@ it("finalizes capture after media drains even when stopping media cleanup fails"
     return result;
   });
   try {
-    await Promise.race([drainEntered.promise, captureEntered.promise, closing]);
+    await Promise.race([drainEntered.promise, captureEnteredGate.entered, closing]);
     expect(finalizeCapture).not.toHaveBeenCalled();
     expect(closed).toBe(false);
     expect(sharedStateLifecycle.has("open")).toBe(true);
     releaseMedia.resolve();
-    await Promise.race([captureEntered.promise, closing]);
+    await Promise.race([captureEnteredGate.entered, closing]);
     expect(finalizeCapture).toHaveBeenCalledOnce();
     expect(closed).toBe(false);
-    releaseCapture.resolve();
+    captureEnteredGate.release();
     await expect(closing).resolves.toMatchObject({ warnings: ["media-cleanup"] });
     expect(sharedStateLifecycle.size).toBe(0);
   } finally {
     releaseMedia.resolve();
-    releaseCapture.resolve();
+    captureEnteredGate.release();
     await closing.catch(() => {});
     unregisterCapture();
   }

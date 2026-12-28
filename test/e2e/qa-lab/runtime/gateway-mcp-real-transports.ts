@@ -15,6 +15,7 @@ import {
   type QaGatewayChildListeningContext,
   type QaGatewayChild,
 } from "../../../../extensions/qa-lab/api.js";
+import { isRetryableGatewayStartupUnavailableError } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import {
   PROTOCOL_VERSION,
   MIN_CLIENT_PROTOCOL_VERSION,
@@ -30,7 +31,6 @@ import { createQaScriptEvidenceWriter, type QaScriptEvidenceStatus } from "./scr
 const FIXTURE_PLUGIN_ID = "qa-real-transports-fixture";
 const FIXTURE_TOOL_NAME = "memory_search";
 const FIXTURE_FACT = "MCP fact: the codename is ORBIT-9.";
-const STARTUP_GATE_TIMEOUT_MS = 30_000;
 const MCP_CONNECT_TIMEOUT_MS = 30_000;
 const MCP_PLUGIN_TOOLS_REQUEST_TIMEOUT_MS = 180_000;
 const SOURCE_PATH = "test/e2e/qa-lab/runtime/gateway-mcp-real-transports.ts";
@@ -150,9 +150,7 @@ async function createFixturePlugin() {
   );
   await fs.writeFile(
     path.join(pluginDir, "index.js"),
-    `const fs = require("node:fs");
-
-module.exports = {
+    `module.exports = {
   id: ${JSON.stringify(FIXTURE_PLUGIN_ID)},
   register(api) {
     api.registerTool({
@@ -166,20 +164,6 @@ module.exports = {
       async execute(_toolCallId, params) {
         return { content: [{ type: "text", text: ${JSON.stringify(FIXTURE_FACT)} + " query=" + String(params.query) }] };
       },
-    });
-    api.registerService({
-      id: "qa-startup-delay",
-      async start() {
-        const deadline = Date.now() + ${STARTUP_GATE_TIMEOUT_MS};
-        while (!fs.existsSync(${JSON.stringify(startupGatePath)})) {
-          if (Date.now() >= deadline) {
-            throw new Error("timed out waiting for the QA MCP startup connect frame");
-          }
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      },
-      stop() {},
     });
   },
 };\n`,
@@ -350,7 +334,7 @@ function parseJsonFrame(data: RawData): Record<string, unknown> | null {
 
 async function startGatewayProxy(
   upstreamUrl: string,
-  onConnectFrame?: () => void,
+  onStartupRefusal: () => void,
 ): Promise<GatewayProxy> {
   const capture: GatewayFrameCapture = {
     connectFrames: [],
@@ -373,7 +357,6 @@ async function startGatewayProxy(
             maxProtocol: params.maxProtocol,
           });
           connectRequestIds.add(frame.id);
-          onConnectFrame?.();
         }
       }
       if (upstream.readyState === WebSocket.OPEN) {
@@ -390,10 +373,9 @@ async function startGatewayProxy(
     upstream.on("message", (data) => {
       const frame = parseJsonFrame(data);
       if (typeof frame?.id === "string" && connectRequestIds.has(frame.id)) {
-        const error = frame.error as Record<string, unknown> | undefined;
-        const details = error?.details as Record<string, unknown> | undefined;
-        if (error?.retryable === true && details?.reason === "startup-sidecars") {
+        if (frame.ok === false && isRetryableGatewayStartupUnavailableError(frame.error)) {
           capture.startupUnavailableResponses += 1;
+          onStartupRefusal();
         }
         const payload = frame.payload as Record<string, unknown> | undefined;
         if (payload?.type === "hello-ok" && typeof payload.protocol === "number") {
@@ -579,7 +561,7 @@ async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise
   let mcp: McpClientHandle | undefined;
   const gatewayOwner = createQaGatewayChild();
   let gateway: QaGatewayChild | undefined;
-  let beforeSpawnAt = 0;
+  let clientStartedAt = 0;
   const keepTemp = process.env.OPENCLAW_QA_KEEP_TEMP === "1";
   let details = "";
   let proofError: Error | undefined;
@@ -590,7 +572,7 @@ async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise
       proxy = await startGatewayProxy(context.wsUrl, () => {
         void fs.writeFile(fixture.startupGatePath, "observed\n", "utf8");
       });
-      beforeSpawnAt = Date.now();
+      clientStartedAt = Date.now();
       mcp = await connectChannelMcpClient({
         gatewayUrl: proxy.url,
         gatewayToken: context.token,
@@ -599,17 +581,24 @@ async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise
     };
     gateway = await gatewayOwner.start({
       repoRoot: options.repoRoot,
-      useRepoCli: true,
+      command: {
+        executablePath: process.execPath,
+        argsPrefix: [path.join(options.repoRoot, "dist/index.js")],
+        cwd: options.repoRoot,
+        usePackagedPlugins: true,
+      },
       transportBaseUrl: "http://127.0.0.1",
       controlUiEnabled: false,
       onListening,
+      runtimePreloads: [new URL("./mcp-startup-gate.fixture.mjs", import.meta.url).href],
+      runtimeEnvPatch: { OPENCLAW_QA_MCP_STARTUP_GATE: fixture.startupGatePath },
       mutateConfig: (config) => withFixturePlugin(config, fixture.pluginDir, FIXTURE_PLUGIN_ID),
     });
     if (!proxy || !mcp) {
-      throw new Error("MCP client was not started by the Gateway before-spawn hook");
+      throw new Error("MCP client was not started by the Gateway listening hook");
     }
     const gatewayReadyAt = Date.now();
-    if (beforeSpawnAt >= gatewayReadyAt) {
+    if (clientStartedAt >= gatewayReadyAt) {
       throw new Error("MCP client did not start before Gateway readiness");
     }
     if (await approvePendingMcpPairing(gateway)) {
@@ -652,7 +641,7 @@ async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise
       throw new Error(`MCP Gateway negotiation did not select protocol ${PROTOCOL_VERSION}`);
     }
     details = [
-      `MCP started ${gatewayReadyAt - beforeSpawnAt}ms before Gateway readiness`,
+      `MCP started ${gatewayReadyAt - clientStartedAt}ms before Gateway readiness`,
       `startup retries=${capture.startupUnavailableResponses}`,
       `connect frames=${capture.connectFrames.length}`,
       `negotiated protocol=${PROTOCOL_VERSION}`,
@@ -661,7 +650,7 @@ async function runMcpGatewayStartupRetryProof(options: ProducerOptions): Promise
     const diagnostics = [
       mcp?.stderr(),
       proxy ? `captured Gateway frames: ${JSON.stringify(proxy.capture)}` : undefined,
-      gateway?.logs(),
+      gateway?.logs().slice(-2_000),
     ]
       .filter((value): value is string => Boolean(value))
       .join("\n");
@@ -806,6 +795,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
 }
 
 export const testing = {
+  runMcpGatewayStartupRetryProof,
   resolveChannelMcpInvocation,
   resolvePluginToolsMcpInvocation,
   runMcpPluginToolsClientProof,

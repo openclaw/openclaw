@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  user,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { typeCheckSources } from "../../../test/helpers/typescript.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
@@ -203,6 +208,34 @@ describe("agents_wait", () => {
     registryEvents.read
       .mockReset()
       .mockImplementation(async (runIds) => preparedRuns(() => selectRuns(records, runIds)));
+  });
+
+  it("lets a chat correction end agents_wait while the child keeps running", async () => {
+    const child = addRun("working");
+    const tool = createMainSessionWaitTool();
+    const call = {
+      ...makeCall(tool.name),
+      arguments: { ids: [child.runId], awaitResults: true, timeoutSeconds: 3 },
+    };
+    const { agent, requests } = captureAgent([tool], {}, [
+      [call],
+      [{ type: "text", text: "done" }],
+    ]);
+    const run = agent.prompt("Collect the child result");
+    await vi.waitFor(() => expect(registryEvents.listeners.size).toBe(1));
+    const correction = user("Stop waiting");
+    agent.admitSteeringMessage(correction, "after-tool")();
+    await run;
+    expect(requests[1]?.slice(-2)).toMatchObject([
+      { role: "toolResult", details: { reason: "user_steer" } },
+      correction,
+    ]);
+    expect(registryEvents.listeners.size).toBe(0);
+    expect(child.execution.status).toBe("running");
+    addRun(child.runId, { status: "done" });
+    expect((await tool.execute("collect", { ids: [child.runId] })).details).toMatchObject({
+      completed: [{ runId: child.runId, result: "result-working" }],
+    });
   });
 
   it("composes real collector outputs through discovery, describe, and generated declarations", async () => {

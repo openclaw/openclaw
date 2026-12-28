@@ -239,6 +239,9 @@ export function selectMatchingSessionRows<T extends SessionRowScopeTarget>(
   if (!candidates) {
     return [];
   }
+  if (candidates === rows) {
+    return Array.from(rows.values());
+  }
   const selected: T[] = [];
   for (const id of candidates.keys()) {
     const row = rows.get(id);
@@ -387,6 +390,9 @@ export function prepareSessionRowScopes(
   };
   return {
     select,
+    selectedStore(locator: string, agentId: string) {
+      return preparedPaths.get(locator)?.byAgent.get(agentId)?.[0];
+    },
     singleAgentStore(agentId: string) {
       const store = sharingStores.get(agentId);
       const scope = agents.get(agentId);
@@ -441,7 +447,11 @@ export function createSessionRowEntrySelector(owner: {
     });
   }
   function selectEntries(query: records.Query = {}, metadataPrepared = false) {
-    if (!owner.isActive() || query.candidateSessionIdsOrKeys?.size === 0) {
+    if (
+      !owner.isActive() ||
+      query.candidateSessionIdsOrKeys?.size === 0 ||
+      query.usageOwnerCandidates?.idsOrKeys.size === 0
+    ) {
       return [];
     }
     const task = getMainThreadTaskName();
@@ -451,7 +461,7 @@ export function createSessionRowEntrySelector(owner: {
     recordSessionRowSelection(
       query.candidateSessionIdsOrKeys
         ? "running-candidate"
-        : query.sessionIdOrKey
+        : query.sessionIdOrKey || query.usageOwnerCandidates
           ? "session-id"
           : query.parentSessionKey
             ? "parent"
@@ -549,7 +559,9 @@ function selectSessionRowEntries(
     }
   }
   const identities =
-    query.candidateSessionIdsOrKeys ?? (query.sessionIdOrKey ? [query.sessionIdOrKey] : undefined);
+    query.usageOwnerCandidates?.idsOrKeys ??
+    query.candidateSessionIdsOrKeys ??
+    (query.sessionIdOrKey ? [query.sessionIdOrKey] : undefined);
   if (identities) {
     for (const id of dirty) {
       const row = rows.get(id);
@@ -566,6 +578,11 @@ function selectSessionRowEntries(
       const indexed = { ...query, key: identity };
       for (const row of [...matching(indexed, "id"), ...matching(indexed)]) {
         keys.add(row.key);
+      }
+      if (query.usageOwnerCandidates?.includeHistory) {
+        for (const row of matching(indexed, "usage-history")) {
+          keys.add(row.key);
+        }
       }
     }
   }

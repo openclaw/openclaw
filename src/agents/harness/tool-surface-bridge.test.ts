@@ -24,6 +24,7 @@ import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
 import * as builtInModelProfiles from "../model-profiles/built-in.js";
 import { createParticipationTestAuthority } from "../participation-ceiling.test-support.js";
 import { projectAgentToolDefinition } from "../prepared-tool-definition.js";
+import { buildAgentSystemPromptParts } from "../system-prompt.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { attachToolAllowlistIntersection } from "../tool-policy.js";
 import { TOOL_CALL_RAW_TOOL_NAME, createToolSearchTools } from "../tool-search.js";
@@ -576,13 +577,26 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
   });
 
   it.each([
+    ["named base", undefined, true, true, ["exec", "wait", "fixture_direct"]],
     ["automatic Code Mode", "auto", true, false, ["exec", "wait", "fixture_direct"]],
+    ["capable model", "auto", false, true, [...searchControlNames, "fixture_direct"]],
+    [
+      "explicit off on a preferred model",
+      false,
+      true,
+      true,
+      [...searchControlNames, "fixture_direct"],
+    ],
     ["direct tools", false, false, false, ["fixture_read", "fixture_direct"]],
     ["Tool Search", false, false, true, [...searchControlNames, "fixture_direct"]],
   ] as const)(
     "preserves the local %s projection after transporting prepared facts",
     async (_mode, codeMode, preferred, search, expected) => {
-      const config: OpenClawConfig = { tools: { codeMode, toolSearch: search } };
+      const config: OpenClawConfig = {
+        tools: { codeMode, toolSearch: search },
+        agents:
+          codeMode === undefined ? { defaults: { modelProfile: "openclaw/base" } } : undefined,
+      };
       const model = { compat: { codeMode: preferred ? "preferred" : "capable" } };
       const params = { config, model, modelProvider: "test", modelId: "model" };
       const presentation = preparePresentation(params);
@@ -609,17 +623,47 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       expect(workerSurface.tools.map(projectAgentToolDefinition)).toEqual(
         localSurface.tools.map(projectAgentToolDefinition),
       );
+      const capture = (surface: typeof localSurface, codeModeActive: boolean) => {
+        const policy = surface.promptToolPolicy.apply();
+        return {
+          schemas: JSON.stringify(surface.tools.map(projectAgentToolDefinition)),
+          prompt: buildAgentSystemPromptParts({
+            workspaceDir: "/workspace",
+            toolNames: toolNames(surface.tools),
+            capabilityToolNames: [...policy.callableToolNames],
+            codeModeActive,
+            toolSchemaDirectoryPrompt: policy.toolSchemaDirectoryPrompt,
+          }).systemPrompt,
+        };
+      };
+      const before = capture(workerSurface, worker.codeModeControlsEnabled);
+      expect(before).toEqual(capture(localSurface, local.codeModeControlsEnabled));
+      expect(presentation.toolSearch.enabled).toBe(search && !presentation.codeMode.enabled);
       if (presentation.codeMode.enabled || search) {
         expect(worker.toolSearchCatalogRef?.current?.entries.map((entry) => entry.id)).toEqual([
           "openclaw:fixture:fixture_read",
         ]);
         expect(workerSurface.promptToolPolicy.apply().callableToolNames).toContain("fixture_read");
       }
-      if (search) {
+      if (presentation.codeMode.enabled) {
+        expect(before.prompt).toContain("Run JavaScript Code Mode");
+        expect(before.prompt).not.toContain("Run shell; pty");
+        const result = await runUntilCompleted({
+          execTool: getTool(workerSurface.tools, "exec"),
+          waitTool: getTool(workerSurface.tools, "wait"),
+          code: 'const [tool] = await catalog.search("fixture_read"); return await tool({});',
+        });
+        expect(result).toMatchObject({
+          status: "completed",
+          value: { marker: "prepared catalog result" },
+        });
+      } else if (search) {
+        expect(before.prompt).not.toContain("Run JavaScript Code Mode");
         const call = getTool(workerSurface.tools, "dispatch_action");
         const result = await call.execute("prepared-call", { id: "fixture_read", args: {} });
         expect(JSON.stringify(result)).toContain("prepared catalog result");
       }
+      expect(capture(workerSurface, worker.codeModeControlsEnabled)).toEqual(before);
     },
   );
 

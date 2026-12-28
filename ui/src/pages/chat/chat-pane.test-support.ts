@@ -146,6 +146,7 @@ export type TestChatPane = HTMLElement &
     historyReaderIntent: boolean;
     transcriptScrollTop: number | null;
     evaluateHistoryEdge: (beforeInitialReveal?: boolean) => boolean | void;
+    reconcileHistoryAfterRender: () => void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;

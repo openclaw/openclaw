@@ -19,6 +19,24 @@ import { prepareDoctorDatabasePreflight } from "./doctor-database-preflight.js";
 
 const oldVersion = OPENCLAW_AGENT_SCHEMA_VERSION - 1;
 
+it.each([undefined, "portable", "server"] as const)(
+  "captures retention only for explicitly selected server copies: %s",
+  async (recoveryCaptures) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await state.writeConfig({
+        plugins: { enabled: false },
+        database: {
+          postgres: { recoveryCaptures, recoveryCaptureRetention: { maxEntries: 2 } },
+        },
+      });
+      const preflight = await prepareDoctorDatabasePreflight();
+      expect(preflight.recoveryCaptureRetention).toEqual(
+        recoveryCaptures === "server" ? { maxEntries: 2 } : undefined,
+      );
+    });
+  },
+);
+
 it.skipIf(process.platform === "win32")(
   "reports a real sync child's SIGTERM as interrupted and refuses Doctor repair",
   async () => {
@@ -57,6 +75,41 @@ fs.readSync = (fd, ...args) => {
       expect(String(failure)).toContain("state database inspection was interrupted");
       expect(String(failure)).toContain("rerun the command");
       expect(String(failure)).not.toContain("restore this file");
+      expect(fs.readFileSync(source)).toEqual(original);
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["shared", "separate"] as const)(
+  "names an unsafe update temp directory and its chmod fix instead of asking for a rerun (%s state root)",
+  async (layout) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      await state.writeConfig({ plugins: { enabled: false } });
+      const source = openOpenClawStateDatabase({ env: state.env }).path;
+      await closeStateDatabaseForTest();
+      const original = fs.readFileSync(source);
+      const unsafe = layout === "shared" ? state.root : path.join(state.root, "shared-tmp");
+      const updateTmp = path.join(unsafe, "update-tmp");
+      fs.mkdirSync(updateTmp, { recursive: true, mode: 0o700 });
+      fs.chmodSync(unsafe, 0o775);
+      if (layout === "separate") {
+        fs.rmSync(path.join(state.stateDir, "tmp"), { recursive: true, force: true });
+        fs.writeFileSync(path.join(state.stateDir, "tmp"), "");
+      }
+      vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
+      vi.stubEnv("TMPDIR", updateTmp);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+
+      const failure = await prepareDoctorDatabasePreflight({ scope: "state" }).catch(
+        (cause: unknown) => cause,
+      );
+
+      expect(failure).toMatchObject({ name: "DoctorUnreadableStateDatabaseError" });
+      expect(String(failure)).toContain("found no safe temp directory");
+      expect(String(failure)).toContain(`chmod go-w '${fs.realpathSync(unsafe)}'`);
+      expect(String(failure)).not.toContain("rerun the command; if it repeats");
       expect(fs.readFileSync(source)).toEqual(original);
     });
   },

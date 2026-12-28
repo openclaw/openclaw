@@ -17,7 +17,7 @@ scenario:
   docsRefs:
     - contributing/help/testing.md
     - docs/web/dashboard.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/report.ts
     - extensions/qa-lab/src/self-check.ts
