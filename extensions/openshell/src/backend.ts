@@ -318,6 +318,7 @@ class OpenShellSandboxBackendImpl {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
+      recoverSkillsWorkspacePublication: () => this.syncSkillsWorkspaceToRemote(),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
@@ -1005,13 +1006,11 @@ class OpenShellSandboxBackendImpl {
         run({
           publish: async () => {
             await clear();
-            this.setSkillsWorkspacePublication("empty");
+            this.setSkillsWorkspacePublication("incomplete");
             await plan.publish();
             this.setSkillsWorkspacePublication("uploaded");
           },
         }),
-      [],
-      () => this.setSkillsWorkspacePublication("incomplete"),
     );
   }
 
@@ -1058,7 +1057,6 @@ class OpenShellSandboxBackendImpl {
     baseline: MirrorBaselineCapture | undefined,
     run: (plan: StagedWorkspaceUpload) => Promise<void>,
     shadows: readonly string[] = [],
-    onEntryPublished?: () => void,
   ): Promise<void> {
     await withTempWorkspace(
       { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
@@ -1084,7 +1082,6 @@ class OpenShellSandboxBackendImpl {
                 path.join(stagedRoot, entry),
                 `${normalizeRemotePath(remotePath)}/`,
               );
-              onEntryPublished?.();
             }
           },
         });

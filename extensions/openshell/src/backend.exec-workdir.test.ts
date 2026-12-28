@@ -783,12 +783,12 @@ it("keeps the last settled skills publication through failed staging and upload"
   });
   try {
     await expect(prepare(backend)).rejects.toThrow("skills upload failed");
-    await expect(statCopySource({ filePath: rootPath })).resolves.toMatchObject({
-      type: "directory",
-    });
+    await expect(statCopySource({ filePath: rootPath })).rejects.toThrow(
+      "publication is incomplete",
+    );
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).resolves.toEqual([]);
+    ).rejects.toThrow("publication is incomplete");
     failSkillsUpload = false;
     await withExec(backend);
     await expect(
@@ -856,9 +856,11 @@ it("keeps the last settled skills publication through failed staging and upload"
       otherRuntimeBridge.copySourceAdmission,
       "other runtime copy source admission",
     );
+    const uploadsBeforeOtherRuntime = seedUploadCalls().length;
     await expect(
       otherRuntimeAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+    expect(seedUploadCalls().length).toBeGreaterThan(uploadsBeforeOtherRuntime);
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),

@@ -208,6 +208,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async resolveCopySourcePolicyPaths(
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
+    await this.ensureMirrorSkillsWorkspacePublication();
     const target = this.resolveCopySourceTarget(params);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
@@ -409,6 +410,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (published !== undefined) {
       return published;
     }
+    if (this.backend.recoverSkillsWorkspacePublication) {
+      return "incomplete";
+    }
     if (!this.sandbox.skillsWorkspaceDir) {
       return "absent";
     }
@@ -418,6 +422,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     } catch {
       return "empty";
     }
+  }
+
+  private async ensureMirrorSkillsWorkspacePublication(): Promise<void> {
+    if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
+      return;
+    }
+    if (this.backend.skillsWorkspacePublication?.() !== undefined) {
+      return;
+    }
+    await this.backend.recoverSkillsWorkspacePublication?.();
   }
 
   private mirrorMaterializedSkillsRemotePath(): string {
@@ -894,6 +908,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async statCopySource(
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
+    await this.ensureMirrorSkillsWorkspacePublication();
     const target = this.resolveCopySourceTarget(params);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);

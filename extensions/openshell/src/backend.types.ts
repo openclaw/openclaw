@@ -22,6 +22,11 @@ export type OpenShellMirrorBackend = {
    * settled since.
    */
   skillsWorkspacePublication?: () => OpenShellSkillsWorkspacePublication | undefined;
+  /**
+   * Re-publish the configured materialized skills view so a mirror attached
+   * after restart can establish settled guest state before serving copies.
+   */
+  recoverSkillsWorkspacePublication?: () => Promise<void>;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,
