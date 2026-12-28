@@ -106,10 +106,15 @@ export function createTelegramInboundBuffers({
       : 1500;
   const isNearLimit = (entry: TelegramDebounceEntry) => (entry.msg.text?.length ?? 0) >= 4000;
   const textStartedAt = new WeakMap<TelegramDebounceEntry, number>();
+  const textDeadlineMs = () => Math.max(fragmentGapMs * 5, resolveDebounceMs());
   const resolveTelegramDebounceEntryMs = (
     entry: TelegramDebounceEntry,
     pending?: readonly TelegramDebounceEntry[],
   ): number => {
+    const collecting = !pending && joinedBatches.get(entry.debounceKey ?? "");
+    if (collecting) {
+      collecting.superseded = true;
+    }
     if (entry.debounceLane === "forward") {
       return FORWARD_BURST_QUIET_MS;
     }
@@ -131,7 +136,7 @@ export function createTelegramInboundBuffers({
     if (quietMs <= 0) {
       return quietMs;
     }
-    const textDeadlineAt = startedAt + Math.max(fragmentGapMs * 5, debounceMs);
+    const textDeadlineAt = startedAt + textDeadlineMs();
     return Math.max(1, Math.min(quietMs, textDeadlineAt - performance.now()));
   };
   const sentWithinTextWindow = (text: Message, forwardDate: number) =>
@@ -172,7 +177,12 @@ export function createTelegramInboundBuffers({
     return hydrated;
   };
   const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
-  type JoinedBatch = { live: Set<TelegramDebounceEntry>; done: Promise<void>; release: () => void };
+  type JoinedBatch = {
+    live: Set<TelegramDebounceEntry>;
+    superseded: boolean;
+    done: Promise<void>;
+    release: () => void;
+  };
   const joinedBatchOf = new WeakMap<TelegramDebounceEntry, JoinedBatch>();
   const joinedBatches = new Map<string, JoinedBatch>();
   const findJoinedBatch = (entries: readonly TelegramDebounceEntry[]) =>
@@ -184,6 +194,7 @@ export function createTelegramInboundBuffers({
     });
     const batch: JoinedBatch = {
       live: new Set(),
+      superseded: false,
       done,
       release: () => {
         if (joinedBatches.get(key) === batch) {
@@ -251,20 +262,27 @@ export function createTelegramInboundBuffers({
     canAppend: (entry, pending) => {
       const previous = pending.at(-1);
       const followsForward = previous?.debounceLane === "forward";
-      if (entry.debounceLane === "forward") {
-        return (
-          followsForward ||
-          (!pending.some(isNearLimit) &&
-            previous !== undefined &&
-            sentWithinTextWindow(previous.msg, entry.msg.date))
-        );
-      }
-      return (
-        !followsForward &&
+      const withinLimits = () =>
         pending.length < 12 &&
         pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
           getTelegramTextParts(entry.msg).text.length <=
-          50_000
+          50_000;
+      if (entry.debounceLane === "forward") {
+        if (followsForward) {
+          return !pending.some((item) => item.debounceLane === "default") || withinLimits();
+        }
+        return (
+          !pending.some(isNearLimit) &&
+          previous !== undefined &&
+          sentWithinTextWindow(previous.msg, entry.msg.date) &&
+          withinLimits()
+        );
+      }
+      const startedAt = pending[0] && textStartedAt.get(pending[0]);
+      return (
+        !followsForward &&
+        (startedAt === undefined || performance.now() - startedAt < textDeadlineMs()) &&
+        withinLimits()
       );
     },
     onFlush: (bufferedEntries, createFlush) => {
@@ -465,7 +483,7 @@ export function createTelegramInboundBuffers({
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
     const joined = joinedBatches.get(key);
-    if (joined) {
+    if (joined && !joined.superseded) {
       void inboundDebouncer.flushKey(key);
     }
     return joined?.done;

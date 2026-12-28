@@ -1767,6 +1767,7 @@ describe("createTelegramBot", () => {
         { afterMs: 0, text: "what is this?" },
         { afterMs: 7_600, text: "first post", forwarded: true },
         { afterMs: 600, text: "second post", forwarded: true },
+        { afterMs: 900, text: "third post", forwarded: true },
       ].entries()) {
         await vi.advanceTimersByTimeAsync(afterMs);
         const replay = await dispatchSpooledPrivateText(messageHandler, {
@@ -1789,7 +1790,7 @@ describe("createTelegramBot", () => {
       await Promise.all(work);
 
       expect(replySpy.mock.calls.map((call) => call[0].BodyForAgent)).toEqual([
-        expect.stringMatching(/what is this\?[\s\S]*first post[\s\S]*second post/),
+        expect.stringMatching(/what is this\?[\s\S]*first post[\s\S]*second post[\s\S]*third post/),
       ]);
     } finally {
       vi.useRealTimers();
@@ -1852,11 +1853,13 @@ describe("createTelegramBot", () => {
     };
     try {
       await send(8751, "stopped");
-      await vi.advanceTimersByTimeAsync(7_600);
+      await vi.advanceTimersByTimeAsync(7_000);
       await send(8753, "kept");
       await dispatchPrivateText(messageHandler, { updateId: 8752, messageId: 8752, text: "/stop" });
-      await vi.advanceTimersByTimeAsync(2_400);
-      await send(8754, "later");
+      await vi.advanceTimersByTimeAsync(500);
+      await send(8754, "after stop");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await send(8755, "later");
 
       await vi.advanceTimersByTimeAsync(8_000);
       vi.useRealTimers();
@@ -1864,9 +1867,45 @@ describe("createTelegramBot", () => {
 
       expect(replySpy.mock.calls.map((call) => call[0].RawBody)).toEqual([
         "/stop",
-        "kept",
+        "kept\nafter stop",
         "later",
       ]);
+    } finally {
+      vi.useRealTimers();
+      await Promise.allSettled(work);
+    }
+  });
+
+  it("keeps a forward out of a text batch that is already full", async () => {
+    configureOpenDm({ debounceMs: 3_000, userTimezone: "UTC" });
+    const work: Promise<unknown>[] = [];
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+    const messageHandler = getMessageHandler();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      for (let index = 0; index <= 12; index += 1) {
+        const forwarded = index === 12;
+        const replay = await dispatchSpooledPrivateText(messageHandler, {
+          updateId: 8761 + index,
+          messageId: 8761 + index,
+          text: forwarded ? "forwarded post" : `typed ${index}`,
+          date: 1736380800,
+          replayUpdate: "full",
+          message: forwarded
+            ? {
+                forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+              }
+            : {},
+        });
+        work.push(requireValue(replay.deferredWork, "buffered participant").task);
+      }
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      vi.useRealTimers();
+      await Promise.all(work);
+
+      expect(replySpy).toHaveBeenCalledTimes(2);
+      expect(replySpy.mock.calls[1]?.[0].BodyForAgent).toContain("forwarded post");
     } finally {
       vi.useRealTimers();
       await Promise.allSettled(work);
