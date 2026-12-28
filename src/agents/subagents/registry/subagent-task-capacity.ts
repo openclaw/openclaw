@@ -34,7 +34,7 @@ type Member = {
 type Launch = { member: Member; sessionId?: string };
 type TaskCaller = { sessionKey: string; operationalRunInstance?: OperationalRunInstanceRef };
 
-const { turns, members, launching, waiting, waitChanges, execRoots } = resolveGlobalSingleton(
+const { turns, members, launching, waiting, waitChanges, execTurns } = resolveGlobalSingleton(
   Symbol.for("openclaw.subagentTaskCapacity"),
   () => ({
     turns: new WeakMap<OperationalRunInstanceRef, Member>(),
@@ -45,7 +45,7 @@ const { turns, members, launching, waiting, waitChanges, execRoots } = resolveGl
       { capacity: SubagentTaskCapacity | undefined; ticket: Readonly<CommandQueueWait> }
     >(),
     waitChanges: new WeakMap<SessionControllerMailbox, ReturnType<typeof createChangeListeners>>(),
-    execRoots: new WeakMap<ExecRequestOwner, Map<string, OperationalRunInstanceRef>>(),
+    execTurns: new WeakMap<ExecRequestOwner, Map<string, OperationalRunInstanceRef>>(),
   }),
 );
 
@@ -131,7 +131,7 @@ export function bindSubagentTaskExecYield(
   owners: readonly ExecRequestOwner[] | undefined,
 ) {
   const instance = caller?.operationalRunInstance;
-  if (!instance || instance.runId !== runId || !caller.sessionKey || turns.get(instance)?.parent) {
+  if (!instance || instance.runId !== runId || !caller.sessionKey) {
     return;
   }
   for (const owner of owners ?? []) {
@@ -141,9 +141,9 @@ export function bindSubagentTaskExecYield(
     ) {
       continue;
     }
-    const roots = execRoots.get(owner) ?? new Map<string, OperationalRunInstanceRef>();
+    const roots = execTurns.get(owner) ?? new Map<string, OperationalRunInstanceRef>();
     roots.set(runId, instance);
-    execRoots.set(owner, roots);
+    execTurns.set(owner, roots);
   }
 }
 
@@ -159,7 +159,7 @@ export function inheritSubagentTaskExecWake(
   }
   let source: OperationalRunInstanceRef | undefined;
   for (const owner of owners ?? []) {
-    const candidate = execRoots.get(owner)?.get(resumesRunId);
+    const candidate = execTurns.get(owner)?.get(resumesRunId);
     if (
       !candidate ||
       owner.signal.aborted ||
@@ -173,9 +173,9 @@ export function inheritSubagentTaskExecWake(
     source = candidate;
   }
   if (source) {
-    const root = taskForTurn(source, target.sessionKey, maxConcurrent);
-    if (!root.parent && root.sessionKey === target.sessionKey) {
-      turns.set(instance, root);
+    const member = taskForTurn(source, target.sessionKey, maxConcurrent);
+    if (member.sessionKey === target.sessionKey) {
+      turns.set(instance, member);
     }
   }
 }

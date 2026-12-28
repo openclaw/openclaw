@@ -105,7 +105,7 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
-  it.each([true, false])("keeps the root task for exec wakes (spawned: %s)", async (spawned) => {
+  it.each(["before", "after", "pinned"])("keeps the task for exec wakes (%s)", async (mode) => {
     const key = "agent:main:dashboard:root";
     const sessionId = "origin";
     const agentId = "main";
@@ -165,13 +165,34 @@ describe("ordinary session event execution", () => {
       return admission;
     };
     try {
-      const before = spawned ? childBudget(root) : undefined;
+      let before: ReturnType<typeof childBudget>;
+      if (mode === "pinned") {
+        const controller = {
+          sessionKey: "agent:main:dashboard:controller",
+          operationalRunInstance: createOperationalRunInstanceRef("controller"),
+        };
+        using launch = prepareSubagentTaskLaunch(1, controller.sessionKey, controller);
+        launch?.bind(root.operationalRunInstance.runId, key, sessionId);
+        before = resolveSubagentTaskExecution(
+          root.operationalRunInstance,
+          key,
+          sessionId,
+        )?.capacity;
+        expect(before).toBeDefined();
+      } else if (mode === "before") {
+        before = childBudget(root);
+      }
       await arm(root);
       const wake = await resume("first-wake", "source");
       const initial = childBudget(wake);
       expect(initial).toBeDefined();
-      if (spawned) {
+      if (mode !== "after") {
         expect(initial).toBe(before);
+      }
+      if (mode === "pinned") {
+        expect(
+          resolveSubagentTaskExecution(wake.operationalRunInstance, key, sessionId)?.capacity,
+        ).toBe(before);
       }
       expect(childBudget(await resume("other-exit", "source"))).toBe(initial);
       await withExecRequestTurn(
