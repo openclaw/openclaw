@@ -130,7 +130,16 @@ export const telegramSetupWizard: ChannelSetupWizard = {
           resolveTelegramAccountConfig(cfg, accountId) &&
           !Object.hasOwn(accounts, accountId) &&
           Object.hasOwn(next.channels?.telegram?.accounts ?? {}, accountId);
-        return replacesSavedAccount
+        const telegram = cfg.channels?.telegram;
+        const sharedCfg =
+          typeof telegram?.botToken === "object"
+            ? {
+                ...cfg,
+                channels: { ...cfg.channels, telegram: { ...telegram, botToken: "shared" } },
+              }
+            : cfg;
+        return replacesSavedAccount ||
+          !inspectTelegramAccount({ cfg: sharedCfg, accountId }).configured
           ? { ...account, configured: false, token: "", tokenStatus: "missing" as const }
           : account;
       },

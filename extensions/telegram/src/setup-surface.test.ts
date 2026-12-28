@@ -369,9 +369,9 @@ describe("Telegram setup", () => {
     }
     expect(confirm).not.toHaveBeenCalled();
   });
-  it("offers an existing named account the shared token it already uses", async () => {
+  it("asks an existing account for its own token when the main bot uses the shared one", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
-    const { prompter } = createQueuedWizardPrompter();
+    const { prompter } = createQueuedWizardPrompter({ textValues: ["work-token"] });
     const confirm = vi.fn(async () => true);
     const { cfg } = await runSetupWizardConfigure({
       configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
@@ -379,7 +379,7 @@ describe("Telegram setup", () => {
         channels: {
           telegram: {
             botToken: "shared-token",
-            accounts: { default: { enabled: false }, work: {} },
+            accounts: { default: {}, work: {} },
           },
         },
       },
@@ -387,8 +387,9 @@ describe("Telegram setup", () => {
       accountOverrides: { telegram: "work" },
       options: { secretInputMode: "plaintext" as const },
     });
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: true }));
-    expect(resolveTelegramToken(cfg, { accountId: "work" }).token).toBe("shared-token");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(resolveTelegramToken(cfg, { accountId: "work" }).token).toBe("work-token");
+    expect(resolveTelegramToken(cfg, { accountId: "default" }).token).toBe("shared-token");
   });
   it.each([
     {
