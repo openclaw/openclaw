@@ -39,7 +39,14 @@ set -eu
 [[ "$PPID" == "$OWNER_PID" ]]
 if IFS= read -r -n 1 _; then echo "Git received setup input" >&2; exit 1; fi
 export PATH="$FIXTURE_PATH"
-exec "$FIXTURE_GIT" "$@"
+if [[ "${!#}" == cancel-during-drain ]]; then
+  # The deadline sends the first TERM to this group. Keep its leader alive until
+  # escalation so the parent receives cancellation while it still owns cleanup.
+  trap 'printf "%s\n" "$$" > "$ROOT/draining-pid"; kill -TERM "$OWNER_PID"; exec sleep 12' TERM
+  "$FIXTURE_GIT" "$@"
+else
+  exec "$FIXTURE_GIT" "$@"
+fi
 GIT
 cat > "$root/bin/git-fixture" <<'HELPER'
 #!/bin/bash
@@ -47,7 +54,7 @@ set -eu
 case "$1" in
   probe) exec "$FIXTURE_NODE" "$ROOT/probe.cjs" ;;
   error) exit 42 ;;
-  timeout|signal)
+  timeout|signal|cancel-during-drain)
     printf '%s\n' "$$" > "$ROOT/pid"
     if [[ "$1" == signal ]]; then kill -TERM "$OWNER_PID"; fi
     exec sleep 12 ;;
@@ -91,20 +98,27 @@ OPENCLAW_PR_LIFETIME_ANCESTORS="$("$FIXTURE_NODE" -e '
 exec 7<"$root/primary" 63<"$root/ancestor"
 export OPENCLAW_PR_LIFETIME_FILE="$root/primary"
 
+assert_settled() {
+  local pid
+  IFS= read -r pid < "$1"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+  # Include our own shell so ps succeeds even if the fixture process is gone.
+  ps -p "$$,$pid" -o pid=,stat= | awk -v pid="$pid" '$1 == pid && $2 !~ /^Z/ { exit 1 }'
+}
+
 run_case() {
-  local expected="$1" seconds="$2" operation="$3" status=0 state
-  rm -f "$root/pid"
+  local expected="$1" seconds="$2" operation="$3" status=0
+  rm -f "$root/pid" "$root/draining-pid"
   /bin/bash -c 'export OWNER_PID=$$; exec "$FIXTURE_NODE" "$ENTRY" --git "$@"' fixture \
     "$seconds" -c 'alias.fixture=!exec "$ROOT/bin/git-fixture"' fixture "$operation" \
     <<< "stdin must not reach Git" || status=$?
+  case "$operation" in
+    timeout|signal|linger|cancel-during-drain) assert_settled "$root/pid" ;;
+  esac
+  if [[ "$operation" == cancel-during-drain ]]; then assert_settled "$root/draining-pid"; fi
   if [[ "$status" != "$expected" ]]; then
     echo "$operation returned $status, expected $expected" >&2
     return 1
-  fi
-  if [[ "$operation" == timeout || "$operation" == signal || "$operation" == linger ]]; then
-    [[ -s "$root/pid" ]]
-    state="$(ps -p "$(cat "$root/pid")" -o stat=)" || state=""
-    [[ -z "$state" || "$state" == *Z* ]]
   fi
   printf '%s: %s\n' "$operation" "$status"
 }
@@ -115,3 +129,4 @@ run_case 42 0 error
 run_case 124 2 timeout
 run_case 143 0 signal
 run_case 125 0 linger
+run_case 143 2 cancel-during-drain
