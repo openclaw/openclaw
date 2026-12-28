@@ -89,6 +89,8 @@ export async function stopExactClientRun(params: {
       if (!(await active.adapter.stopQueuedInput(() => assertCurrent(true)))) {
         return result;
       }
+      assertCurrent();
+      markAborted();
     }
     await stopSession({
       source: accessLoss ? "access-loss" : "client-run",
