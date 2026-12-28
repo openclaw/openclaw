@@ -120,8 +120,6 @@ describeLive("session event wake through a live Gateway", () => {
       const sessionKey = `agent:main:dashboard:${randomUUID()}`;
       const siblingSessionKey = `agent:main:dashboard:${randomUUID()}`;
       const mainSessionKey = "agent:main:main";
-      // Long unbroken hex strings can lose a digit during a verbatim reply.
-      // Keep all 64 random bits and the exact comparison for every turn.
       const nonce = Array.from({ length: 4 }, () => randomBytes(2).toString("hex"))
         .join("-")
         .toUpperCase();
@@ -130,7 +128,7 @@ describeLive("session event wake through a live Gateway", () => {
       const followupReply = busySibling ? `${completionReply} | code ${exitCode}` : completionReply;
       const siblingReply = `SIBLING-FINISHED-${nonce}`;
       const monitorReply = `MAIN-MONITOR-${nonce}`;
-      const monitorPrompt = `Do no other work. Copy the last line verbatim as your only reply, preserving every character and case.\n${monitorReply}`;
+      const monitorPrompt = `Do no other work. Copy the next line verbatim as your only reply, preserving every character and case.\n${monitorReply}`;
       const workspace = instance.state.workspaceDir;
       const gatePath = path.join(workspace, "release-completion");
       const siblingGatePath = path.join(workspace, "release-sibling");
@@ -211,7 +209,7 @@ describeLive("session event wake through a live Gateway", () => {
             busySibling
               ? "When its later completion arrives, copy the entire output marker verbatim, preserving every character and its case. Append ' | code ' and the reported numeric exit code. Return only that single line; do not shorten the marker, add explanations, or call any tools for that completion."
               : "When its later completion arrives, copy the entire output marker verbatim as your only reply, preserving every character and case. Do not call any tools for that completion.",
-            `For this first turn, once exec returns its running session, end the turn by copying only the marker on the last line. Preserve every character and case. Do not add punctuation or formatting.\n${startedReply}`,
+            `For this first turn, once exec returns its running session, end the turn by copying only the marker on the next line. Preserve every character and case. Do not add punctuation or formatting.\n${startedReply}`,
           ].join("\n"),
         );
         expect(response.status).toBe("ok");
