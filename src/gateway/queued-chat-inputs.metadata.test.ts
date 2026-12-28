@@ -5,6 +5,10 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
+import { createQueueSettings, createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
+import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -26,6 +30,7 @@ import {
 import { interceptPendingInputWorker } from "../config/sessions/session-pending-input.test-support.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
+import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import {
   getAgentEventLifecycleGeneration,
   rotateAgentEventLifecycleGeneration,
@@ -43,13 +48,19 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { createReplyOperation } from "../sessions/session-controller.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { bindSessionControllerSource } from "../sessions/session-controller.mailbox.js";
+import { isRpcSourceWaitingForTurn } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
+import * as cronTarget from "./cron-job-turn-target.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -1029,8 +1040,9 @@ it.for([
   { when: "before", deferred: true, workerExit: false },
   { when: "after", deferred: true, workerExit: false },
   { when: "after", deferred: false, workerExit: true },
+  { when: "after", deferred: false, workerExit: true, clear: true },
 ] as const)(
-  "resumes later work when Stop fails $when adoption (initial deferral: $deferred, worker exit: $workerExit)",
+  "resumes later work when Stop fails $when adoption (initial deferral: $deferred, worker exit: $workerExit, clear: $clear)",
   async (scenario, { signal }) => {
     const { when, deferred, workerExit } = scenario;
     const created = await createFixture();
@@ -1144,7 +1156,18 @@ it.for([
           },
         });
         const respond = vi.fn<RespondFn>();
-        const request = stopRecoveringInput(fixture, respond, "idle-stop");
+        const params = { sessionKey: fixture.scope.sessionKey };
+        const request =
+          "clear" in scenario
+            ? handleChatAbortRequest({
+                params,
+                req: { type: "req", id: "clear-queue", method: "chat.abort", params },
+                client: fixture.client,
+                context: fixture.context,
+                respond,
+                isWebchatConnect: () => true,
+              })
+            : stopRecoveringInput(fixture, respond, "idle-stop");
         if (terminate) {
           await expect(request).rejects.toThrow();
           await expectDefined(stopped, "Stop did not reach the worker commit");
@@ -1183,38 +1206,180 @@ it.for([
   },
 );
 
-it.for(["queued", "committed"] as const)(
-  "checks a %s receipt after an uncertain Stop before letting later work through",
-  async (outcome, { signal }) => {
+it.for([
+  { outcome: "queued", stage: "first" },
+  { outcome: "committed", stage: "first" },
+  { outcome: "queued", stage: "restore" },
+  { outcome: "committed", stage: "restore" },
+  { outcome: "queued", stage: "prepared" },
+  { outcome: "committed", stage: "prepared" },
+  { outcome: "queued", stage: "script" },
+  { outcome: "committed", stage: "script" },
+] as const)(
+  "checks a $outcome receipt after an uncertain Stop before letting later work through ($stage)",
+  async ({ outcome, stage }, { signal }) => {
+    const started = stage !== "first";
+    const script = stage === "script";
+    const preparingLater = stage === "prepared" || script;
     const created = await createFixture();
     await using fixture = created.fixture;
     const runId = fixture.params.idempotencyKey;
     const later = "younger-pending-input";
     expectStarted(await fixture.send());
-    expectStarted(
-      await fixture.send(
-        undefined,
-        {},
-        { ...fixture.params, idempotencyKey: later, message: "Please do this afterward" },
-      ),
-    );
+    const wake = script
+      ? expectDefined(
+          await pendingInputs.stageSessionPendingInput(fixture.scope, {
+            runId: later,
+            scriptWakeOrigin: {
+              kind: "script-wake",
+              jobId: later,
+              jobRevision: "one",
+              policy: "{}",
+            },
+            message: buildPersistedUserTurnMessage({
+              text: "Scheduled follow-up",
+              idempotencyKey: later,
+              provenance: { kind: "internal_system", sourceTool: "cron" },
+            }),
+            assertCurrent() {},
+            trackCompletion: false,
+          }),
+          "Missing script receipt",
+        )
+      : undefined;
+    if (!wake) {
+      expectStarted(
+        await fixture.send(
+          undefined,
+          {},
+          { ...fixture.params, idempotencyKey: later, message: "Please do this afterward" },
+        ),
+      );
+    }
     const retained = await retireOriginalInputs(fixture);
+    wake?.finish("interrupted", "failed");
+    await wake?.settled?.();
     const id = expectDefined(retained.queuedInputIds[0], "Missing stopped input");
     const entered = createTestCheckpoint();
     const release = createDeferred();
-    const after = dashboardAuthority.createChatSendDashboardAuthority;
-    using prep = vi
-      .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
-      .mockImplementationOnce(async (params) => {
-        entered.resolve();
-        await release.promise;
-        return after(params);
+    const { scope } = fixture;
+    const active = started
+      ? createReplyOperation({
+          ...scope,
+          target: captureSessionTarget({
+            storeScope: scope.storePath,
+            sessionKey: scope.sessionKey,
+            incarnation: scope.sessionId,
+            agentId: scope.agentId,
+          }),
+          resetTriggered: false,
+        })
+      : undefined;
+    active?.attachBackend({
+      kind: "embedded",
+      supportsTranscriptCommitWait: true,
+      runId: "holding-replay",
+      cancel: vi.fn(),
+      messageInjection: { isAvailable: () => false, queueMessage: vi.fn() },
+    });
+    const hold = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const delivered: string[] = [];
+    const readJob = vi.fn(async () => {
+      await hold();
+      return makeCronJob({
+        id: later,
+        payload: { kind: "script", script: "return { notify: 'Scheduled follow-up' }" },
       });
+    });
+    const replayContext = script
+      ? { ...fixture.context, cron: { ...fixture.context.cron, readJob } }
+      : fixture.context;
+    using target = script
+      ? vi.spyOn(cronTarget, "captureCronJobTurnTarget").mockResolvedValue({
+          ...retained.target,
+          generation: getAgentEventLifecycleGeneration(),
+          retainedScriptWake: { jobId: later, jobRevision: "one" },
+          deliveryContext: { channel: "webchat" },
+        })
+      : undefined;
+    using handoff = script
+      ? vi
+          .spyOn(sessionEvents, "enqueueSessionEventForHost")
+          .mockImplementation((_text, options) => {
+            delivered.push(
+              expectDefined(options.recoverScriptWake, "Missing recovered wake").row.run_id,
+            );
+            return {
+              id: later,
+              cancel: () => false,
+              accepted: Promise.resolve({ ok: true }),
+              settled: Promise.resolve({
+                status: "cancelled",
+                executionStarted: false,
+                delivered: false,
+              }),
+            };
+          })
+      : undefined;
+    const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
+    const after = dashboardAuthority.createChatSendDashboardAuthority;
+    using prep =
+      stage === "restore"
+        ? vi
+            .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+            .mockImplementationOnce(recover)
+            .mockImplementationOnce(async (params) => {
+              await hold();
+              return recover(params);
+            })
+        : vi
+            .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
+            .mockImplementation(async (params) => {
+              if (
+                params.admission.sourceRef.input ===
+                rpcSourceTesting.get(preparingLater ? later : runId)?.input
+              ) {
+                await hold();
+              }
+              return after(params);
+            });
     using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
     const sent = () =>
       dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined));
+    const queued = createTestCheckpoint();
     dispatchInboundMessageMock.mockImplementation(async (input) => {
-      await input.replyOptions?.userTurnTranscriptRecorder?.persistApproved();
+      const options = input.replyOptions;
+      if (preparingLater && options?.runId === runId) {
+        const source = expectDefined(rpcSourceTesting.get(runId), "Missing first source");
+        const run = createQueueTestRun(
+          { prompt: fixture.params.message },
+          { sessionId: scope.sessionId, agentId: scope.agentId, sessionKey: scope.sessionKey },
+        );
+        run.abortSignal = source.input.abortSignal;
+        run.turnAdoptionLifecycle = options.turnAdoptionLifecycle;
+        bindSessionControllerSource(source.input, run);
+        expect(
+          enqueueFollowupRun(
+            scope.sessionKey,
+            run,
+            createQueueSettings({ mode: "followup" }),
+            "none",
+            async () => {},
+            false,
+          ),
+        ).toBe(true);
+        queued.resolve();
+        return {
+          deferredToActiveRun: "followup",
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+        };
+      }
+      delivered.push(expectDefined(options?.runId, "Missing dispatched input"));
+      await options?.userTurnTranscriptRecorder?.persistApproved();
       return {};
     });
     let finishes = 0;
@@ -1251,10 +1416,17 @@ it.for(["queued", "committed"] as const)(
         },
       };
     });
-    const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    const replay = continueSessionQueuedInputs(replayContext, retained.target, retained);
     try {
       await entered.waitBefore(replay, "Never reached recovery", signal);
-      expect(prep).toHaveBeenCalledOnce();
+      if (preparingLater) {
+        await queued.waitBefore(replay, "Earlier input never enqueued", signal);
+      }
+      expect(prep).toHaveBeenCalledTimes(started && !script ? 2 : 1);
+      if (started) {
+        const source = expectDefined(rpcSourceTesting.get(runId), "Missing queued source");
+        expect(isRpcSourceWaitingForTurn(source)).toBe(true);
+      }
       const respond = vi.fn<RespondFn>();
       await expect(stopRecoveringInput(fixture, respond, "uncertain")).rejects.toSatisfy(
         hasSqliteWorkerOutcomeUnknown,
@@ -1262,8 +1434,15 @@ it.for(["queued", "committed"] as const)(
       expect(respond).not.toHaveBeenCalled();
       release.resolve();
       const blocked = expectDefined(await replay, "Expected a deferred cancellation");
+      active?.complete();
       await fixture.finishDispatch();
-      expect(sent()).toEqual([runId]);
+      if (script) {
+        expect(target).toHaveBeenCalledOnce();
+        expect(handoff).not.toHaveBeenCalled();
+      }
+      expect(delivered).toEqual([]);
+      const attempted = stage === "prepared" ? [runId, later] : [runId];
+      expect(sent()).toEqual(attempted);
       const first = (await listSessionPendingInputs(fixture.scope)).items.find(
         (row) => row.runId === runId,
       );
@@ -1281,11 +1460,18 @@ it.for(["queued", "committed"] as const)(
       const result = await Promise.allSettled([blocked.resume()]);
       await fixture.finishDispatch();
       expect(finishes).toBe(1);
-      expect(sent()).toEqual(outcome === "committed" ? [runId, later] : [runId]);
+      expect(sent()).toEqual(
+        outcome === "committed" && !script ? [...attempted, later] : attempted,
+      );
+      expect(delivered).toEqual(outcome === "committed" ? [later] : []);
       expect(result[0]?.status).toBe(outcome === "committed" ? "fulfilled" : "rejected");
       expect(blocked.retryInBackground).toBe(outcome !== "committed");
     } finally {
       release.resolve();
+      active?.complete();
+      if (preparingLater) {
+        clearFollowupQueue(scope.sessionKey, "reset");
+      }
       restore?.();
       hook.mockRestore();
       await Promise.allSettled([replay]);

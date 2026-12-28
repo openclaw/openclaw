@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../../agents/prepared-model-runtime-generation-scope.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { withoutGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
@@ -20,6 +21,7 @@ import {
   emitDiagnosticsTimelineEvent,
   withDiagnosticsTimelineObserver,
 } from "../../infra/diagnostics-timeline.js";
+import { GatewayDispatchUnavailableError } from "../../infra/restart-recovery-errors.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
@@ -144,7 +146,7 @@ export async function handleChatSendWithStorage(
     replaceQuestion,
   } = admission;
   const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
-  queuedInputAdmission?.onAdmitted?.(() => admission.sourceRef.adapter.pendingInputCancellation);
+  queuedInputAdmission?.onAdmitted?.();
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
@@ -335,7 +337,7 @@ export async function handleChatSendWithStorage(
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
     const { adapter } = admission.sourceRef;
     const signal = activeRunAbort.controller.signal;
-    const finishInput = async () => {
+    const finishInput = async (recoveryStop?: "user-stop") => {
       const pending =
         userTurnRecorder.getPendingInputMessage?.() && !userTurnRecorder.isPendingInputConsumed?.();
       const reason = signal.aborted ? resolveChatAbortDiagnosticReason(signal, adapter) : undefined;
@@ -349,7 +351,7 @@ export async function handleChatSendWithStorage(
         reason === "delete",
         "cancelled",
         inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
-        chatAbortPendingInputEndCause(abortMarker, session),
+        recoveryStop ?? chatAbortPendingInputEndCause(abortMarker, session),
       );
       if (pending && reason) {
         context.logGateway.info(`chat pending input aborted: ${reason} (cancelled)`, {
@@ -362,7 +364,12 @@ export async function handleChatSendWithStorage(
         });
       }
     };
-    const cancelQueuedInput = () => cancelUnclaimedChatInput(admission.sourceRef, finishInput);
+    const cancelQueuedInput = () =>
+      cancelUnclaimedChatInput(admission.sourceRef, () => {
+        const settlement = finishInput(queuedInputAdmission ? "user-stop" : undefined);
+        queuedInputAdmission?.onCancellation?.(settlement);
+        return settlement;
+      });
     admission.setPendingInputCleanup(async () => {
       signal.removeEventListener("abort", cancelQueuedInput);
       try {
@@ -626,6 +633,30 @@ export async function handleChatSendWithStorage(
         respond,
       });
       return;
+    }
+    let pendingStop = queuedInputAdmission?.pendingStop?.();
+    while (pendingStop) {
+      const settled = await pendingStop;
+      if (settleInterruptedPreparation()) {
+        releaseBeforeDispatch?.();
+        return;
+      }
+      if (!settled) {
+        setupFailure = new GatewayDispatchUnavailableError("chat.send", true);
+        releaseBeforeDispatch?.();
+        clearAgentRunContext(clientRunId, lifecycleGeneration);
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "Waiting for the earlier message cancellation to settle.",
+            { retryable: true },
+          ),
+        );
+        return;
+      }
+      pendingStop = queuedInputAdmission?.pendingStop?.();
     }
     context.addChatRun(clientRunId, {
       chatSend: true,
