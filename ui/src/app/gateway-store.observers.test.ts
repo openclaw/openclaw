@@ -331,8 +331,8 @@ describe("createApplicationGateway connection ownership", () => {
       first.testOptions.onHello?.(HELLO);
       expect(gateway.snapshot.phase).toBe("connected");
       expect(other.gateway.snapshot.phase).toBe("connecting");
-      other.gateway.connect();
-      gateway.connect();
+      other.gateway.connect({ sessionKey: "main" });
+      gateway.connect({ sessionKey: "main" });
       expect(clients).toHaveLength(2);
       expect(other.clients).toHaveLength(2);
       expect(first.stopped).toBe(1);
@@ -354,7 +354,7 @@ describe("createApplicationGateway connection ownership", () => {
     previous.testOptions.onClose?.({ code: 1006, reason: "lost transport", willRetry: true });
     previous.testOptions.onConnecting?.();
     expect(isGatewayConnectionAttemptPending(gateway.snapshot)).toBe(true);
-    gateway.connect();
+    gateway.connect({ sessionKey: "main" });
     const replacement = current();
     replacement.testOptions.onConnecting?.();
     previous.testOptions.onReconnectScheduled?.(800);
@@ -615,9 +615,12 @@ describe("createApplicationGateway connection ownership", () => {
       observedUrl: "https://canvas.test/__openclaw__/cap/first",
     });
 
+    first.request.mockReturnValue(new Promise(() => {}));
     gateway.connect();
-    current().testOptions.onHello?.({
+    expect(current()).toBe(first);
+    first.testOptions.onHello?.({
       ...HELLO,
+      auth: { role: "operator", scopes: ["operator.read"] },
       pluginSurfaceUrls: { canvas: "https://canvas.test/__openclaw__/cap/current" },
     });
     firstRefresh.resolve({
@@ -759,7 +762,7 @@ describe("createApplicationGateway connection ownership", () => {
       if (observer) {
         gateway.subscribe((snapshot) => {
           if (snapshot.lastError?.startsWith("event gap detected")) {
-            gateway.connect();
+            gateway.connect({ sessionKey: "main" });
           }
         });
       }
@@ -940,11 +943,11 @@ describe("createApplicationGateway connection ownership", () => {
       const logged = vi.fn();
       const delivered = vi.fn();
       if (stage === "event log") {
-        gateway.subscribeEventLog(() => gateway.connect());
+        gateway.subscribeEventLog(() => gateway.connect({ sessionKey: "main" }));
       } else {
         gateway.subscribe((snapshot) => {
           if (snapshot.usagePublications?.main?.usageUpdatedAt === 1) {
-            gateway.connect();
+            gateway.connect({ sessionKey: "main" });
           }
         });
       }

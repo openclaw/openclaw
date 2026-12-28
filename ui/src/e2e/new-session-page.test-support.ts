@@ -324,7 +324,9 @@ export async function waitForGatewayRecoveryScope(page: Page, ready = true) {
 }
 
 export async function replaceGatewayClient(page: Page) {
-  await evaluateControlUiContext(page, (context) => context.gateway.connect());
+  await evaluateControlUiContext(page, ({ gateway }) =>
+    gateway.connect({ sessionKey: gateway.snapshot.sessionKey }),
+  );
 }
 
 export async function navigateInApp(
