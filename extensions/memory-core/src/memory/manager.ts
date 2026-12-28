@@ -336,6 +336,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       return;
     }
     return await this.withManagerOperation(async () => {
+      if (params?.reason === "voice-fast-context") {
+        if (!this.sources.has("sessions") && shouldIndexSessions(this.cfg, this.agentId, true)) {
+          await this.syncPublishedIndexInBackground({ reason: params.reason });
+        }
+        return;
+      }
       if (hasTargetedSessionSyncParams(params) && this.sessionSyncQueue.hasPending) {
         return await this.sessionSyncQueue.enqueue(params);
       }
@@ -354,6 +360,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         owner: this,
         isOwnerClosing: () => this.closing || this.closed,
         syncManager: async (manager, syncParams) => {
+          if (syncParams.reason === "voice-fast-context") {
+            manager.sources.add("sessions");
+            await manager.markSessionStartupCatchupDirtyFiles();
+          }
           if (this.fallbackFrom) {
             await manager.withManagerOperation(async () => {
               await manager.ensureProviderInitialized();
@@ -432,7 +442,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
     if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
       const current = getRuntimeConfigSnapshot();
-      if (current && current !== this.cfg && !shouldIndexSessions(current, this.agentId)) {
+      if (
+        current &&
+        current !== this.cfg &&
+        !shouldIndexSessions(current, this.agentId, params?.reason === "voice-fast-context")
+      ) {
         return;
       }
     }

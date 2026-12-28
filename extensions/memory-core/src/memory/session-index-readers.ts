@@ -11,7 +11,7 @@ import {
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
+export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string, inCall = false) {
   const search = resolveMemorySearchSourceConfig(cfg, agentId);
   if (!search.enabled || !search.sources.includes("sessions")) {
     return false;
@@ -48,17 +48,16 @@ export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
   ) {
     return false;
   }
+  if (inCall) {
+    return true;
+  }
+  if (realtime.inboundConsultSessionKey) {
+    return false;
+  }
   const owner =
     typeof voice.agentId === "string"
       ? normalizeAgentId(voice.agentId)
       : tryResolveDefaultAgentId(cfg);
-  if (realtime.inboundConsultSessionKey) {
-    return (
-      agentId === owner &&
-      voice.inboundPolicy === "allowlist" &&
-      asOptionalRecord(voice.callbacks)?.enabled === true
-    );
-  }
   return (
     agentId === owner ||
     Object.values(asOptionalRecord(voice.numbers) ?? {}).some((route) => {

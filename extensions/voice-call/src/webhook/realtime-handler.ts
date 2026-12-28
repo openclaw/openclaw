@@ -3,6 +3,7 @@ import http from "node:http";
 import type { Duplex } from "node:stream";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { getActiveMemorySearchManager } from "openclaw/plugin-sdk/memory-host-search";
 import {
   isFutureDateTimestampMs,
   resolveExpiresAtMsFromDurationMs,
@@ -741,6 +742,22 @@ export class RealtimeCallHandler {
       capabilities,
     } = registration;
     const { handlesAgentConsult, toolPolicy } = sessionPolicy;
+    if (
+      this.coreConfig &&
+      !handlesAgentConsult &&
+      toolPolicy !== "none" &&
+      this.config.fastContext.enabled &&
+      this.config.fastContext.sources.includes("sessions") &&
+      (callRecord.direction === "outbound" ||
+        typeof callRecord.metadata?.callbackOfCallId === "string") &&
+      (this.coreConfig.plugins?.slots?.memory ?? "memory-core") === "memory-core"
+    ) {
+      void getActiveMemorySearchManager({ cfg: this.coreConfig, agentId })
+        .then(({ manager }) => manager?.sync?.({ reason: "voice-fast-context" }))
+        .catch((err: unknown) => {
+          console.warn(`[voice-call] Fast context refresh failed: ${formatErrorMessage(err)}`);
+        });
+    }
     if (handlesAgentConsult) {
       console.warn(
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
