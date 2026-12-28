@@ -104,7 +104,10 @@ describe("config cli integration", () => {
     },
   );
 
-  it("keeps warning commands on the inherited state directory when a file sets a profile", async () => {
+  it.each([
+    { pinned: "state", cli: "openclaw --profile default" },
+    { pinned: "file", cli: "openclaw" },
+  ])("preserves the selected $pinned when a file sets a profile", async ({ pinned, cli }) => {
     const config = {
       env: { vars: { OPENCLAW_PROFILE: "work" } },
       plugins: { deny: ["skill-workshop"] },
@@ -115,16 +118,18 @@ describe("config cli integration", () => {
       fs.mkdirSync(state);
       fs.copyFileSync(configPath, path.join(state, "openclaw.json"));
       vi.stubEnv("OPENCLAW_HOME", tempDir);
-      vi.stubEnv("OPENCLAW_STATE_DIR", state);
-      vi.stubEnv("OPENCLAW_CONFIG_PATH", undefined);
+      vi.stubEnv("OPENCLAW_STATE_DIR", pinned === "state" ? state : undefined);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", pinned === "file" ? configPath : undefined);
       vi.stubEnv("OPENCLAW_PROFILE", undefined);
       vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
       try {
         await run("validate", "--json");
         const result = JSON.parse(logs[0] ?? "");
-        expect(result.path).toBe(path.join(state, "openclaw.json"));
-        expect(logs[0]).toContain("openclaw --profile default doctor --fix");
-        expect(logs[0]).toContain("openclaw --profile default config validate");
+        expect(result.path).toBe(
+          pinned === "file" ? configPath : path.join(state, "openclaw.json"),
+        );
+        expect(logs[0]).toContain(`${cli} doctor --fix`);
+        expect(logs[0]).toContain(`${cli} config validate`);
         expect(logs[0]).not.toContain("--profile work");
       } finally {
         vi.unstubAllEnvs();
@@ -132,22 +137,25 @@ describe("config cli integration", () => {
     });
   });
 
-  it("preserves the saved Gateway port for inherited dev repairs", async () => {
-    vi.stubEnv("OPENCLAW_PROFILE", "dev");
-    vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
-    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
-    try {
-      const mcp = { servers: { docs: { command: "echo", disabled: true } } };
-      await withConfig(JSON.stringify({ gateway: { port: 19442 }, mcp }), async () => {
-        await reject(run("validate", "--json"));
-        const failure = JSON.parse(logs[0] ?? "");
-        expect(failure.issues[0].message).toContain('"openclaw doctor --fix"');
-        expect(failure.repairHint).toContain("openclaw doctor --fix");
-      });
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
+  it.each([{ gateway: { port: 19442 } }, { env: { vars: { OPENCLAW_GATEWAY_PORT: "19442" } } }])(
+    "preserves the saved Gateway port for inherited dev repairs (%j)",
+    async (settings) => {
+      vi.stubEnv("OPENCLAW_PROFILE", "dev");
+      vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+      vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+      try {
+        const mcp = { servers: { docs: { command: "echo", disabled: true } } };
+        await withConfig(JSON.stringify({ ...settings, mcp }), async () => {
+          await reject(run("validate", "--json"));
+          const failure = JSON.parse(logs[0] ?? "");
+          expect(failure.issues[0].message).toContain('"openclaw doctor --fix"');
+          expect(failure.repairHint).toContain("openclaw doctor --fix");
+        });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it.each([
     { directory: ".openclaw-work", dotenv: "WORK_GATEWAY_MODE=local" },

@@ -6,7 +6,7 @@ type RecoveryTarget = {
   profile: string;
   replay: boolean;
   envPort?: string;
-  savedPort?: number;
+  savedPort?: number | string;
   fileProfile?: string;
   container?: string;
 };
@@ -22,9 +22,11 @@ function selectedProfile(env: NodeJS.ProcessEnv): string {
 }
 
 function recoveryTarget(env: NodeJS.ProcessEnv): RecoveryTarget {
+  const profile = selectedProfile(env);
+  const fileOnly = env.OPENCLAW_CONFIG_PATH?.trim() && !env.OPENCLAW_STATE_DIR?.trim();
   return {
-    profile: selectedProfile(env),
-    replay: shouldReplayConfigSelection(env),
+    profile,
+    replay: (!profile && Boolean(fileOnly)) || shouldReplayConfigSelection(env),
     envPort: env.OPENCLAW_GATEWAY_PORT?.trim(),
     fileProfile: env.OPENCLAW_PROFILE?.trim(),
     container: callerValue(env, "OPENCLAW_CONTAINER_HINT"),
@@ -33,9 +35,13 @@ function recoveryTarget(env: NodeJS.ProcessEnv): RecoveryTarget {
 
 export function captureConfigReadTarget(env: NodeJS.ProcessEnv, fileProfile?: string) {
   const target = recoveryTarget(env);
-  return <T>(savedPort: number | undefined, validate: () => T): T =>
+  return <T>(savedPort: number | string | undefined, validate: () => T): T =>
     snapshotTarget.run(
-      { ...target, fileProfile: fileProfile ?? env.OPENCLAW_PROFILE?.trim(), savedPort },
+      {
+        ...target,
+        fileProfile: fileProfile ?? env.OPENCLAW_PROFILE?.trim(),
+        savedPort: savedPort ?? env.OPENCLAW_GATEWAY_PORT?.trim(),
+      },
       validate,
     );
 }
@@ -43,7 +49,7 @@ export function captureConfigReadTarget(env: NodeJS.ProcessEnv, fileProfile?: st
 export function formatConfigRecoveryCommand(
   command: string,
   env: NodeJS.ProcessEnv = process.env,
-  file?: { profile?: string; port?: number },
+  file?: { profile?: string; port?: number | string },
 ): string {
   const target = snapshotTarget.getStore() ?? recoveryTarget(env);
   const replay =
