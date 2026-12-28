@@ -167,7 +167,7 @@ it.each([false, true])(
           "Doctor stopped because a state migration refused",
         );
         expect(warnings).toContain(
-          `Discord retired model preferences and thread bindings uses a retired pre-July 2026 format: ${retiredPath}. Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest. Retired files were left untouched.`,
+          `Discord retired model preferences and thread bindings: these files are from before July 2026 and are no longer used: ${retiredPath}. Nothing was changed. Move them out of the state folder, then run openclaw doctor --fix again.`,
         );
         await expectFile(retiredPath, "{}");
       } else {
