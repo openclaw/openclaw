@@ -50,7 +50,9 @@ export function configurePrepareGitHooks(params = {}) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   // A source checkout copies bundled skills directly into agent workspaces.
+  // Prepared packs consume the bytes already verified by prepack, without compiler dependencies.
   if (
+    process.env.OPENCLAW_PREPACK_PREPARED !== "1" &&
     existsSync(join(DEFAULT_PACKAGE_ROOT, "scripts/skill-creator.mjs")) &&
     existsSync(join(DEFAULT_PACKAGE_ROOT, "skills/skill-creator/SKILL.md"))
   ) {

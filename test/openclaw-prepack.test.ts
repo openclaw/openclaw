@@ -54,8 +54,11 @@ function run(
 ) {
   return spawnSync(command, args, { encoding: "utf8", stdio: piped, cwd, ...options });
 }
-const rootPackageManager = (JSON.parse(read(".", "package.json")) as { packageManager: string })
-  .packageManager;
+const rootPackageManifest = JSON.parse(read(".", "package.json")) as {
+  packageManager: string;
+  scripts: { prepare: string };
+};
+const rootPackageManager = rootPackageManifest.packageManager;
 const rootPnpmEnvironment = pnpmLockfileDocuments(read(".", "pnpm-lock.yaml")).environment;
 if (!rootPnpmEnvironment) {
   throw new Error("pnpm-lock.yaml is missing its environment document");
@@ -168,6 +171,7 @@ function runPreparedPrepack(omitSkillCli = false) {
       "build:package": "node rebuild.mjs",
       "update:compat:check": "node check-update-compat.mjs",
       prepack: "node lifecycle.mjs prepack",
+      prepare: rootPackageManifest.scripts.prepare,
       postpack: "node lifecycle.mjs postpack",
     },
   });
@@ -184,6 +188,11 @@ function runPreparedPrepack(omitSkillCli = false) {
     "check-update-compat.mjs":
       'import { writeFileSync } from "node:fs";\n' +
       'writeFileSync("compat-check-invoked", "update:compat:check\\n");\n',
+    "scripts/skill-creator.mjs": "// Source entry present in a prepared source checkout.\n",
+    "scripts/prepare-skill-creator.mjs":
+      'import { writeFileSync } from "node:fs";\n' +
+      'writeFileSync("creator-build-invoked", "unexpected regeneration\\n");\n' +
+      'throw new Error("Prepared packing must not require compiler dependencies");\n',
     "lifecycle.mjs": `import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 const ownerArgs = process.argv[2] === "prepack"
@@ -196,6 +205,9 @@ process.stderr.write(result.stderr ?? "");
 process.exit(result.status ?? 1);
 `,
   });
+  for (const file of ["scripts/prepare-git-hooks.mjs", "runtime-process-bootstrap.generated.mjs"]) {
+    copyFileSync(path.resolve(file), path.join(rootDir, file));
+  }
   if (omitSkillCli) {
     rmSync(path.join(rootDir, "skills/skill-creator/scripts/skill-creator.mjs"));
   }
@@ -344,7 +356,7 @@ it("packs prepared packages without rebuilding or consulting live npm updater co
   expect(read(extractDir, "package/skills/skill-creator/scripts/skill-creator.mjs")).toBe(
     "// Prepared standalone CLI\n",
   );
-  expectAbsent(rootDir, "compat-check-invoked", "build-invoked");
+  expectAbsent(rootDir, "compat-check-invoked", "build-invoked", "creator-build-invoked");
 });
 
 it("rejects a prepared package missing its detached skill CLI without rebuilding", () => {
@@ -354,7 +366,13 @@ it("rejects a prepared package missing its detached skill CLI without rebuilding
   expect(lifecycle.stderr).toContain(
     "missing required prepared artifact: skills/skill-creator/scripts/skill-creator.mjs",
   );
-  expectAbsent(rootDir, "compat-check-invoked", "build-invoked", ".openclaw-lifecycle-pending");
+  expectAbsent(
+    rootDir,
+    "compat-check-invoked",
+    "build-invoked",
+    "creator-build-invoked",
+    ".openclaw-lifecycle-pending",
+  );
 });
 
 it("rejects the plain source pack that pnpm rewrites without bundling @openclaw/ai", () => {
