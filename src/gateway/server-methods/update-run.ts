@@ -194,7 +194,7 @@ export const updateRunHandler: GatewayRequestHandler = async (request) => {
     acceptCapabilities: params.acceptCapabilities,
     restartDelayMs: params.restartDelayMs,
     sessionKey,
-    refuseOlder: trigger !== "api",
+    refuseOlder: trigger !== "api" || client?.internal?.syntheticClient,
   }).catch((error: unknown) => {
     context.logGateway?.warn(`update.run ${run.runId} failed: ${String(error)}`);
   });

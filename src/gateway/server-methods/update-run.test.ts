@@ -593,6 +593,17 @@ it.each([
     },
     refused: true,
   },
+  {
+    from: "a scheduled agent",
+    params: {},
+    client: {
+      connect: {
+        client: { id: GATEWAY_CLIENT_IDS.GATEWAY_CLIENT, mode: GATEWAY_CLIENT_MODES.BACKEND },
+      },
+      internal: { syntheticClient: true },
+    },
+    refused: true,
+  },
   { from: "the API", params: {}, client: null, refused: false },
 ])("refuses an older release from $from: $refused", async ({ params, client, refused }) => {
   install.kind = "package";
