@@ -386,10 +386,13 @@ it.runIf(existsSync(IMAGEMAGICK_CONVERT) && existsSync(IMAGEMAGICK_IDENTIFY))(
 const screenshotJava = process.env.JAVA_HOME
   ? path.join(process.env.JAVA_HOME, "bin", "java")
   : "java";
+const hasScreenshotJdk =
+  process.platform !== "win32" &&
+  Number(
+    command(screenshotJava, ["--version"]).stdout?.match(/^(?:openjdk|java) (\d+)/)?.[1] ?? 0,
+  ) >= 17;
 
-it
-  .skipIf(process.platform === "win32" || command(screenshotJava, ["--version"]).status !== 0)
-  .each(["before", "after"] as const)(
+it.skipIf(!hasScreenshotJdk).each(["before", "after"] as const)(
   "captures the synthetic Android snooze %s artifacts",
   (phase) => {
     const root = tempDirs.make("android-snooze-");
