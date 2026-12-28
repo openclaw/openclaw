@@ -47,7 +47,11 @@ it("hashes one file at a time and leaves no hash running after a failure", async
 
 it.each(["permission", "mismatch", "authority"])(
   "settles helper staging while preserving the owning refusal (%s)",
-  async (failure) => {
+  async (failure, context) => {
+    if (failure === "permission" && (process.platform === "win32" || process.getuid?.() === 0)) {
+      context.skip("Directory mode denial requires a non-root POSIX process.");
+      return;
+    }
     const directory = temporary.make("skills-generation-refusal-");
     const prepared = await runSkillsSyncFilesystem(
       { operation: "prepare", directory },
