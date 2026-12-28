@@ -693,13 +693,38 @@ export class CodexSandboxExecSession {
             `Cannot recursively copy directory without admitted listing support: ${params.sourcePath}`,
           );
         }
-        const listed = await readAdmittedDirectory({
+        const published = await admission?.readPublishedDirectory?.({
           filePath: params.sourcePath,
-          expectedPolicyPath,
-          ...(expectedPolicyPaths === undefined ? {} : { expectedPolicyPaths }),
           signal: params.signal,
         });
-        entries = listed.map((entry) => ({
+        const refreshed = published
+          ? await authorizePhysicalCopySourceReadPath(
+              fsBridge,
+              params.fsSandboxPolicy,
+              params.sourcePath,
+              true,
+              params.signal,
+            )
+          : readPolicy;
+        if (!refreshed.expectedPolicyPath) {
+          throw new Error("Sandbox copy source lost authorization");
+        }
+        const listed = await readAdmittedDirectory({
+          filePath: params.sourcePath,
+          expectedPolicyPath: refreshed.expectedPolicyPath,
+          ...(refreshed.expectedPolicyPaths === undefined
+            ? {}
+            : { expectedPolicyPaths: refreshed.expectedPolicyPaths }),
+          signal: params.signal,
+        });
+        const admitted = new Map(listed.map((entry) => [entry.name, entry]));
+        for (const entry of published ?? []) {
+          const match = admitted.get(entry.name);
+          if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
+            throw new Error(`Cannot copy complete published directory: ${params.sourcePath}`);
+          }
+        }
+        entries = (published ?? listed).map((entry) => ({
           fileName: entry.name,
           isDirectory: entry.isDirectory,
           isFile: entry.isFile,

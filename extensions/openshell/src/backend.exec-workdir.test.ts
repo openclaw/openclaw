@@ -1206,6 +1206,49 @@ it("restores a settled uploaded skills view for a fresh handle without guest wor
   expect(seedUploadCalls()).toHaveLength(uploadsBeforeFreshHandle);
 });
 
+it("reconciles a completed empty skills clear after metadata writes recover", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = path.join(await createWorkspace("empty-clear"), "missing");
+  const publicationStore = createMemoryPublicationStore();
+  publicationStore.failRegister = true;
+  const backend = await createBackend("agent:empty-clear", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "empty-clear",
+    publicationStore,
+  });
+  await withExec(backend);
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      backend,
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const admission = expectDefined(
+    backend.createFsBridge?.({ sandbox }).copySourceAdmission,
+    "empty admission",
+  );
+  const filePath = "/sandbox/.openclaw/sandbox-skills";
+  const list = async () => {
+    const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
+    return admission.readDirectory({
+      filePath,
+      expectedPolicyPath: paths[0],
+      expectedPolicyPaths: paths,
+    });
+  };
+  await expect(list()).resolves.toEqual([]);
+  expect(publicationStore.values.size).toBe(0);
+  publicationStore.failRegister = false;
+  await expect(list()).resolves.toEqual([]);
+  expect([...publicationStore.values.values()]).toEqual(["empty"]);
+});
+
 it("restores a settled empty skills root for a fresh handle without guest work", async () => {
   const workspaceDir = await createWorkspace();
   const missingSkillsDir = path.join(await createWorkspace("skills-state-empty"), "missing");

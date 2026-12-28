@@ -130,12 +130,12 @@ async function writeOpenShellSkillsPublicationState(
         await publicationStore.delete(storeKey);
         await publicationStore.register(storeKey, value);
       } catch {
-        // A completed upload is authoritative for this runtime, even when
+        // A completed publication is authoritative for this runtime, even when
         // bookkeeping fails. Never promote a failed clear or partial upload.
-        if (value === "uploaded") {
+        if (value !== "incomplete") {
           pendingPublishedSkillsWrites.add(key);
         }
-        openShellSkillsPublicationStates.set(key, value === "uploaded" ? value : "incomplete");
+        openShellSkillsPublicationStates.set(key, value);
         return;
       }
     }
@@ -557,16 +557,18 @@ class OpenShellSandboxBackendImpl {
   ): Promise<void> {
     const runtimeKey = openShellRuntimeIdentityKey(this.params.execContext);
     if (!openShellLegacySkillsInspectionPending.has(runtimeKey)) {
+      const settled = openShellSkillsPublicationStates.get(runtimeKey);
       if (
         pendingPublishedSkillsWrites.has(runtimeKey) &&
-        openShellSkillsPublicationStates.get(runtimeKey) === "uploaded" &&
+        settled &&
+        settled !== "incomplete" &&
         this.params.publicationStore
       ) {
         signal?.throwIfAborted();
         try {
           await this.params.publicationStore.register(
             openShellSkillsPublicationStoreKey(this.params.execContext),
-            "uploaded",
+            settled,
           );
           pendingPublishedSkillsWrites.delete(runtimeKey);
         } catch {
@@ -588,8 +590,6 @@ class OpenShellSandboxBackendImpl {
       openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
       return;
     }
-    // The durable row only stores the scalar state. Refresh the inventory on
-    // every partial admission without rewriting an unchanged, confirmed row.
     const previous = openShellSkillsPublicationAvailableEntries.get(runtimeKey);
     const alreadyPartial =
       inspection.state === "incomplete" &&
@@ -827,6 +827,19 @@ class OpenShellSandboxBackendImpl {
       statCopySource: (params) =>
         this.runWorkspaceOperation(() => bridge.statCopySource(params), params.signal),
       copySourceAdmission: {
+        readPublishedDirectory: async ({ filePath, signal }) => {
+          // The remote bridge pins the guest directory; its commands acquire the
+          // workspace lease and finish any first seed before enumeration.
+          const guest = createRemoteShellSandboxFsBridge({ sandbox, runtime: this.asHandle() });
+          if (!guest.copySourceAdmission) {
+            throw new Error("OpenShell guest directory admission is unavailable");
+          }
+          return guest.copySourceAdmission.readDirectory({
+            filePath,
+            signal,
+            expectedPolicyPath: bridge.resolvePath({ filePath }).containerPath,
+          });
+        },
         resolvePolicyPaths: (params) =>
           this.runWorkspaceOperation(
             () => bridge.copySourceAdmission.resolvePolicyPaths(params),

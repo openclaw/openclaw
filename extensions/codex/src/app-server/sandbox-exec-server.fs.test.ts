@@ -415,6 +415,54 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(mkdirp).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "copies only published mirror members after source admission (first seed: %s)",
+    async (first) => {
+      const copyFile = vi.fn(async () => undefined);
+      const mkdirp = vi.fn(async () => undefined);
+      const order: string[] = [];
+      const visible = { name: "published.txt", isDirectory: false, isFile: true };
+      let seeded = !first;
+      const socket = await connect({
+        copyFile,
+        mkdirp,
+        copySourceAdmission: {
+          resolvePolicyPaths: async ({ filePath }) => {
+            order.push("authorize");
+            return [filePath];
+          },
+          readPublishedDirectory: async () => {
+            expect(mkdirp).not.toHaveBeenCalled();
+            order.push("guest");
+            seeded = true;
+            return [visible];
+          },
+          readDirectory: async () => {
+            order.push("host");
+            return [...(seeded ? [visible] : []), { ...visible, name: "host-only.txt" }];
+          },
+        },
+        stat: async ({ filePath }) =>
+          filePath.endsWith("/dir") ? { type: "directory", size: 0, mtimeMs: 1 } : fileStat(1),
+      });
+      await expect(
+        copy(socket, "public/dir", "public/backup", {
+          recursive: true,
+          sandbox: makeWorkspacePolicy({
+            type: "path",
+            path: "file:///workspace/private",
+            access: "deny",
+          }),
+        }),
+      ).resolves.toEqual({});
+      expect(order.slice(0, 4)).toEqual(["authorize", "guest", "authorize", "host"]);
+      expect(copyFile).toHaveBeenCalledTimes(1);
+      expect(copyFile).toHaveBeenCalledWith(
+        expect.objectContaining({ sourcePath: "/workspace/public/dir/published.txt" }),
+      );
+    },
+  );
+
   it("binds recursive copy listing to the admitted directory", async () => {
     const copyFile = vi.fn(async () => undefined);
     const mkdirp = vi.fn(async () => undefined);

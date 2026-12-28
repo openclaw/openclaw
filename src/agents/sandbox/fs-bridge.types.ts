@@ -43,6 +43,12 @@ export type AdmittedDirectoryEntry = {
  * enforce the resulting `expectedPolicyPath` on later source reads/listings.
  */
 export type CopySourceAdmission = {
+  /** After source authorization, settle initial mirror publication and return
+   * pinned guest membership. Reauthorize before consuming the host view. */
+  readPublishedDirectory?(params: {
+    filePath: string;
+    signal?: AbortSignal;
+  }): Promise<AdmittedDirectoryEntry[]>;
   /**
    * Resolve the non-empty ordered logical policy paths that identify the copy
    * source. The first entry is the primary required policy path: the caller
