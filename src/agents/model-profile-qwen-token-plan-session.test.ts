@@ -363,6 +363,16 @@ it.each([
         ...(body === partialWithEffort && { preserve_thinking: true }),
       });
       await completion.checkCopiedClear(stream, payload);
+      if (body === partialWithEffort) {
+        const withoutRoot = await completion.send(stream, (input) => {
+          assert(input && typeof input === "object");
+          Reflect.deleteProperty(input, "reasoning_effort");
+          return input;
+        });
+        expect(withoutRoot).not.toHaveProperty("reasoning_effort");
+        expect(withoutRoot).toHaveProperty("chat_template_kwargs.enable_thinking", false);
+        expect(withoutRoot).not.toHaveProperty("chat_template_kwargs.reasoning_effort");
+      }
       const enabled = await completion.send(stream, (input) => {
         assert(input && typeof input === "object" && "chat_template_kwargs" in input);
         const template = input.chat_template_kwargs;
