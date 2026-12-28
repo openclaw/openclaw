@@ -22,8 +22,10 @@ import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
 import { readPersistedImageBlockFactIndexes } from "./embedded-agent-runner/run/prompt-image-metadata.js";
 import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
-import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
-import { resolveLiveToolResultMaxChars } from "./embedded-agent-runner/tool-result-truncation.js";
+import {
+  getToolResultSpillDetails,
+  resolveLiveToolResultMaxChars,
+} from "./embedded-agent-runner/tool-result-truncation.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "./harness/transcript-visibility.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
