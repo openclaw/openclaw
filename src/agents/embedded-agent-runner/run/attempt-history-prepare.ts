@@ -242,6 +242,7 @@ export async function prepareEmbeddedAttemptHistory(
   let explicitChatFork = false;
   // The request carries a switch view, not the branch a compaction cut replaces.
   let projectedHistory = false;
+  let windowedHistory = false;
   // The switch view this request opens its route's run with, which its replies record.
   let handoffRecord: ContextHandoffRecord | undefined;
   let systemPromptText = input.prepared.sessionRuntime.state.systemPromptText;
@@ -490,8 +491,9 @@ export async function prepareEmbeddedAttemptHistory(
           assertActive();
         }
       }
+      const beforeLimit = activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered;
       limited = limitHistoryTurns(
-        activeTurn ? heartbeatFiltered.slice(0, start) : heartbeatFiltered,
+        beforeLimit,
         getHistoryLimitFromSessionKey(
           attempt.sandboxSessionKey ?? attempt.sessionKey,
           attempt.config,
@@ -507,6 +509,7 @@ export async function prepareEmbeddedAttemptHistory(
             shouldMergeConsecutiveTurns(attempt.model.api),
         },
       );
+      windowedHistory = limited.length < beforeLimit.length;
     }
     if (viewSessionKey && switchViewEligible) {
       const sessionKey = viewSessionKey;
@@ -711,6 +714,7 @@ export async function prepareEmbeddedAttemptHistory(
     ...prepared,
     ...(explicitChatFork ? { explicitChatFork: true as const } : {}),
     ...(projectedHistory ? { projectedHistory: true as const } : {}),
+    ...(windowedHistory ? { windowedHistory: true as const } : {}),
     ...(handoffRecord ? { handoffRecord } : {}),
   };
 }
