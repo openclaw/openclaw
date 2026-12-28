@@ -563,6 +563,17 @@ export class ChatWizardHost {
             configWritten: false,
           };
         }
+        if (bridge.completion.status === "installed-only") {
+          await this.auditSetup(
+            bridge.kind,
+            bridge.label,
+            "Installed a search plugin without changing the search provider",
+          );
+          return {
+            text: "The plugin was installed, but your search provider is unchanged. Update the plugin and try again, or choose another provider.",
+            configWritten: true,
+          };
+        }
         await this.auditSetup(bridge.kind, bridge.label);
         const success =
           bridge.kind === "channel"
@@ -627,6 +638,7 @@ export class ChatWizardHost {
   private async auditSetup(
     kind: Exclude<ActiveWizardBridge["kind"], "memory-import">,
     label: string,
+    summary?: string,
   ): Promise<void> {
     const setup = kind === "channel" ? undefined : HOSTED_SETUP[kind];
     const entry = !setup
@@ -637,7 +649,7 @@ export class ChatWizardHost {
         }
       : {
           operation: setup.operation,
-          summary: setup.summary,
+          summary: summary ?? setup.summary,
           details: { capability: setup.capability },
         };
     try {

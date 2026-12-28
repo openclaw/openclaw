@@ -17,6 +17,7 @@ import {
 } from "../config/types.secrets.js";
 import { normalizePluginsConfig, resolveEffectiveEnableState } from "../plugins/config-state.js";
 import { enablePluginInConfig, enablePluginWithCapabilityConsent } from "../plugins/enable.js";
+import { recordPluginInstall } from "../plugins/installs.js";
 import { sortPluginEntriesById } from "../plugins/plugin-entry-order.js";
 import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
 import {
@@ -249,6 +250,7 @@ type SetupSearchOptions = {
 
 type SearchSetupResult =
   | { outcome: "completed"; config: OpenClawConfig }
+  | { outcome: "installed-only"; config: OpenClawConfig; providerId: string }
   | {
       outcome: "kept-current";
       config: OpenClawConfig;
@@ -467,6 +469,14 @@ export async function runSearchSetupFlow(
             `The installed ${installEntry.label} plugin does not offer ${choice} without an API key. Update the plugin and try again, or choose another provider.`,
             "Web search unavailable",
           );
+          const record = installed.cfg.plugins?.installs?.[installEntry.pluginId];
+          if (record) {
+            return {
+              outcome: "installed-only",
+              config: recordPluginInstall(config, { ...record, pluginId: installEntry.pluginId }),
+              providerId: choice,
+            };
+          }
           return {
             outcome: "kept-current",
             config,

@@ -365,8 +365,14 @@ it.each([false, true])("checks keyless search after install (supported: %s)", as
     expect(result.outcome).toBe("completed");
     expectSearch(result.config, "exa-free");
   } else {
-    expect(result.outcome).toBe("kept-current");
-    expect(result.config.tools?.web?.search?.provider).toBe("brave");
+    expect(result.config.plugins?.installs?.exa).toMatchObject({
+      source: "npm",
+      spec: "@openclaw/exa-plugin",
+      installPath: "/tmp/openclaw-plugins/exa",
+    });
+    expect(result.outcome).toBe("installed-only");
+    expect(result.config.tools?.web?.search).toEqual({ provider: "brave" });
+    expect(result.config.plugins?.entries?.exa?.enabled).toBeUndefined();
     expect(prompts.note).toHaveBeenCalledWith(
       expect.stringContaining("exa-free"),
       "Web search unavailable",

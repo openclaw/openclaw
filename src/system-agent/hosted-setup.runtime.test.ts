@@ -329,6 +329,34 @@ describe("SystemAgentChatEngine runtime", () => {
     },
   );
 
+  it("tracks a new search plugin without claiming its unavailable provider was selected", async () => {
+    const appendAuditEntry = installAudit();
+    useSetupConfig({}, "search-base-hash");
+    useConfigWriter();
+    const config: OpenClawConfig = {
+      plugins: { installs: { exa: { source: "clawhub", spec: "clawhub:@openclaw/exa-plugin" } } },
+    };
+    mocks.runSearchSetupFlow.mockResolvedValue({
+      outcome: "installed-only",
+      config,
+      providerId: "exa-free",
+    });
+
+    const reply = await createEngine({ surface: "gateway" }).handle("configure search");
+
+    expect(mocks.writeWizardConfigFile).toHaveBeenCalledWith(config, {
+      allowConfigSizeDrop: false,
+      baseHash: "search-base-hash",
+    });
+    expect(reply.text).toContain("search provider is unchanged");
+    expect(appendAuditEntry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operation: "search.setup",
+        summary: "Installed a search plugin without changing the search provider",
+      }),
+    );
+  });
+
   it("reports a failed hosted search-provider install without writing or auditing", async () => {
     const baseConfig: OpenClawConfig = {};
     const appendAuditEntry = installAudit();

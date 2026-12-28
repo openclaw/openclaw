@@ -19,7 +19,7 @@ export const GATEWAY_WRITE_POLICY = {
   reason: "Gateway setup defers runtime apply until explicit restart",
 } as const;
 
-export type HostedSetupCompletion = "applied" | "kept-current";
+export type HostedSetupCompletion = "applied" | "kept-current" | "installed-only";
 
 export type HostedMemoryImportOutcome =
   | SetupMemoryImportOutcome
@@ -51,6 +51,7 @@ export async function runHostedSetup(params: {
   run: (context: { baseConfig: OpenClawConfig; runtime: RuntimeEnv }) => Promise<
     | {
         nextConfig: OpenClawConfig;
+        completion?: "installed-only";
         afterWrite?: (configPath: string) => Promise<void>;
       }
     | { keptCurrent: true }
@@ -80,7 +81,7 @@ export async function runHostedSetup(params: {
         ...(params.afterWrite ? { afterWrite: params.afterWrite } : {}),
       });
       await result.afterWrite?.(committed.path);
-      return "applied";
+      return result.completion ?? "applied";
     }),
   );
 }
@@ -175,6 +176,9 @@ export async function runHostedSearchSetup(
       if (result.outcome === "install-failed") {
         const failure = result.reason === "timed-out" ? "timed out" : "failed";
         throw new Error(`web search provider ${result.providerId} installation ${failure}`);
+      }
+      if (result.outcome === "installed-only") {
+        return { nextConfig: result.config, completion: result.outcome };
       }
       if (result.outcome === "kept-current") {
         if (result.reason === "user-skipped" || result.reason === "provider-install-skipped") {
