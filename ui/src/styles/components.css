@@ -877,13 +877,17 @@ openclaw-toast-host .app-toast:has(> .app-toast__dismiss) {
 
   .shell--merged-chat-chrome[data-update-strip] {
     --app-toast-shell-top: calc(var(--safe-area-top) + 62px);
+    --update-strip-space: calc(var(--update-strip-height, 0px) + 16px);
 
     .agent-chat__header--mobile {
-      margin-bottom: calc(var(--update-strip-height, 0px) + 12px);
+      flex-wrap: wrap;
+      margin-bottom: var(--update-strip-space);
     }
 
     .mobile-header__notices {
-      margin-top: calc(var(--update-strip-height, 0px) + 8px);
+      position: static;
+      flex-basis: 100%;
+      margin-block: var(--update-strip-space) calc(-1 * var(--update-strip-space));
     }
 
     .nav-drawer {
