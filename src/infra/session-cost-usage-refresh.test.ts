@@ -783,6 +783,42 @@ it.each(["missing", "busy"] as const)(
   },
 );
 
+test("counts a coalesced SQLite write-through repair still running at the detail deadline", async ({
+  usage: { agentId, storePath, dirty, request, refresh, hold },
+}) => {
+  const store = path.join(storePath, "sessions.json");
+  const file = `sqlite:${agentId}:repair:${store}`;
+  const applied = `sqlite:${agentId}:applied:${store}`;
+  const repair = hold("refreshed");
+  refresh.mockReturnValue(repair.promise);
+  using worker = vi.spyOn(workerRuntime, "runUsageCostWorker").mockResolvedValue({
+    kind: "sessions",
+    summaries: [
+      { ...createEmptyCostUsageTotals(), totalTokens: 10, staleSince: 1, refreshing: false },
+      { ...createEmptyCostUsageTotals(), totalTokens: 20 },
+    ],
+    cacheStatus: { status: "partial", cachedFiles: 2, pendingFiles: 1, staleFiles: 1 },
+    staleSessionFiles: [file],
+    invalidRows: [],
+  });
+  dirty(file);
+  request({ sessionFiles: [applied], coalesce: "applied" });
+  const reading = loadSessions({
+    config,
+    agentId,
+    sessions: [{ sessionFile: file }, { sessionFile: applied }],
+    maxPublicationWaitMs: 100,
+  });
+  await tick(0, 1);
+  expect(refresh.mock.calls[0]?.[0].sessionFiles).toContain(file);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await reading).toMatchObject({
+    cacheStatus: { status: "refreshing", pendingFiles: 1 },
+    summaries: [{ totalTokens: 10, staleSince: 1, refreshing: true }, { totalTokens: 20 }],
+  });
+  expect(worker).toHaveBeenCalledOnce();
+});
+
 test("keeps a SQLite repair queued when a clean append overlaps a busy retry", async ({
   usage: { agentId, storePath, request, dirty, refresh, hold },
 }) => {

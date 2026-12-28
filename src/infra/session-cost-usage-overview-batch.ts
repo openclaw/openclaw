@@ -207,9 +207,11 @@ export function readUsageOverviewSortValue(
   }
 }
 
+export type UsageOverviewRefreshing = boolean | Uint8Array;
+
 export function readUsageOverviewBatch(
   batch: UsageOverviewBatch,
-  refreshing = false,
+  refreshing: UsageOverviewRefreshing = false,
   indices?: readonly number[],
 ): Array<UsageOverviewSessionSummary | null> {
   if (indices?.length === 0) {
@@ -330,7 +332,12 @@ export function readUsageOverviewBatch(
     const summary: UsageOverviewSessionSummary = {
       ...totals,
       ...(computedAt === undefined ? {} : { computedAt }),
-      ...(staleSince === undefined ? {} : { staleSince, refreshing }),
+      ...(staleSince === undefined
+        ? {}
+        : {
+            staleSince,
+            refreshing: typeof refreshing === "boolean" ? refreshing : refreshing[row] === 1,
+          }),
       firstActivity,
       lastActivity,
       durationMs:

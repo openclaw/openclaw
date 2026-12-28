@@ -617,7 +617,7 @@ it.each(["overview", "status"])("repairs a masked estimate for %s across days", 
   });
 });
 
-it.each(["unreadable", "memory", "filtered", "detail"] as const)(
+it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as const)(
   "returns partial totals on price changes under %s holds",
   async (failure) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -694,7 +694,7 @@ it.each(["unreadable", "memory", "filtered", "detail"] as const)(
         await writeUsage(healthy, state.workspaceDir, 200, timestamp, 0);
       }
       publishPrice(state.agentDir(), 30_000);
-      if (failure === "unreadable") {
+      if (failure === "unreadable" || failure === "filtered deadline") {
         using deadline = vi
           .spyOn(cacheRuntime, "createUsageCostPublicationDeadline")
           .mockReturnValueOnce(0);
@@ -705,6 +705,7 @@ it.each(["unreadable", "memory", "filtered", "detail"] as const)(
             config,
             {
               projection: "overview",
+              ...(failure === "filtered deadline" ? { query: "price" } : {}),
               startDate: "2026-09-18",
               endDate: "2026-09-18",
             },
@@ -715,6 +716,24 @@ it.each(["unreadable", "memory", "filtered", "detail"] as const)(
         await work.drain();
         expect(deadline).toHaveBeenCalledOnce();
         expect.soft(active.cacheStatus).toMatchObject({ status: "refreshing", pendingFiles: 1 });
+        if (failure === "filtered deadline") {
+          expect(
+            active.sessions.find((row) => row.sessionId === held.sessionId)?.usage,
+          ).toMatchObject({
+            totalTokens: 100,
+            totalCost: 1,
+            staleSince: expect.any(Number),
+            refreshing: false,
+          });
+          expect(
+            active.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
+          ).toMatchObject({
+            totalTokens: 200,
+            totalCost: 4,
+            staleSince: expect.any(Number),
+            refreshing: true,
+          });
+        }
       }
       expect.soft(await overview()).toMatchObject({
         queued: 0,

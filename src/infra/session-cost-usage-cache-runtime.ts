@@ -759,10 +759,12 @@ export async function loadSessionUsageOverviewFromCache(params: {
   }
   finishUsageProjection(prepared, result, refresh);
   const { batch, ...status } = result;
-  return {
-    ...status,
-    usage: { kind: "packed", batch, refreshing: status.cacheStatus.status === "refreshing" },
-  };
+  const refreshing =
+    refresh.admitted.size > 0 &&
+    Uint8Array.from(params.families, (family) =>
+      Number(family.some(({ sessionFile }) => refresh.admitted.has(sessionFile))),
+    );
+  return { ...status, usage: { kind: "packed", batch, refreshing } };
 }
 
 export type UsageOverviewSqlLoad =
@@ -969,7 +971,11 @@ function mergeUsageCostRefreshRequest(
         (state.runningSessionFiles !== "all" && state.runningSessionFiles.has(sessionFile)));
     if (params.coalesce) {
       state.dirtySessionFiles.add(sessionFile);
-    } else {
+    }
+    if (
+      !params.coalesce ||
+      (params.coalesce === true && parseSqliteSessionFileMarker(sessionFile))
+    ) {
       state.requestedSessionFiles.add(sessionFile);
     }
     state.pendingSessionFiles.set(

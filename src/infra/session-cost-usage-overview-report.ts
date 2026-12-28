@@ -13,10 +13,14 @@ import type {
 import {
   readUsageOverviewBatch,
   type UsageOverviewBatch,
+  type UsageOverviewRefreshing,
 } from "./session-cost-usage-overview-batch.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 
-export type UsageOverviewPackedUsage = { batch: UsageOverviewBatch; refreshing: boolean };
+export type UsageOverviewPackedUsage = {
+  batch: UsageOverviewBatch;
+  refreshing: UsageOverviewRefreshing;
+};
 
 export type UsageOverviewReportInput = {
   packed: UsageOverviewPackedUsage[];
