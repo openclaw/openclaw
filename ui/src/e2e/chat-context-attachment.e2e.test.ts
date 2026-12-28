@@ -36,13 +36,13 @@ suite.define(() => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const references = [
         {
-          ...snapshot,
           page: "board",
           title: "Merge this change?",
           detail: { cardId: "a", questionId: "q" },
         },
         { page: "board", title: "Release checklist", detail: { cardIds: "a b" } },
         snapshot,
+        { ...snapshot, page: "board", detail: { cardId: "legacy" } },
       ];
       await installMockGateway(page, {
         sessionKey: homeKey,
@@ -56,17 +56,17 @@ suite.define(() => {
         })),
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, homeKey));
-      await page.getByText("Reply 2", { exact: true }).first().waitFor();
+      await page.getByText("Reply 3", { exact: true }).first().waitFor();
       const labels = page.locator(".chat-context-attachment__summary");
       expect((await labels.allTextContents()).map((label) => label.trim())).toEqual([
         "Merge this change?",
         "Release checklist",
+        "Context attached",
       ]);
-      const technical = page.locator(".chat-context-attachment pre").first();
+      const technical = page.locator(".chat-context-attachment pre").last();
       expect(JSON.parse((await technical.textContent())!)).toEqual({
         page: "board",
-        title: "Merge this change?",
-        detail: { cardId: "a", questionId: "q" },
+        detail: { cardId: "legacy" },
       });
     });
   });

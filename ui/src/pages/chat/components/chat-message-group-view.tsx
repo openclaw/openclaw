@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
-import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import { PersonName } from "../../../components/person-activity-link-solid.tsx";
 import { personActivityLink } from "../../../components/person-activity-link.ts";
@@ -28,6 +27,7 @@ import { ActivityGroupContent } from "./chat-message-activity-view.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { RewindButton } from "./chat-message-confirmation-view.tsx";
+import { visibleMessageContext } from "./chat-message-context-view.tsx";
 import {
   type GroupMessage,
   type MessageGroupFrame,
@@ -442,8 +442,14 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
             {frame().isPeerGroup ? (
               <ReplyLineView line={line()} actions={frame().options} />
             ) : undefined}
-            <Show when={readMessageWorkContext(props.item.message)} fallback={message()}>
-              <div class="chat-message--reply" style={{ display: "contents" }}>
+            <Show
+              when={visibleMessageContext(props.item.message, options().hideAttachedContext)}
+              fallback={message()}
+            >
+              <div
+                class="chat-message--reply"
+                style={{ "align-items": "inherit", gap: "var(--chat-message-gap)" }}
+              >
                 {message()}
               </div>
             </Show>
