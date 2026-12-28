@@ -9,6 +9,7 @@ import {
   withCliProcessScope,
 } from "../cli/runtime-cleanup-scope.js";
 import { runCliDisposer } from "../cli/runtime-cleanup.js";
+import { settleWithCleanup } from "../infra/error-graph-internal.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
@@ -43,20 +44,21 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
         }
         const native = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
         const owner = await createPluginCaptureOwner(native);
-        const capture = await owner.createSource(
-          0,
-          { stateDir: root, placement: "state" },
-          "openclaw-model-catalog-",
-        );
-        generation = path.dirname(path.dirname(capture.directory));
-        const journal = path.join(generation, "owner.sqlite-journal");
-        expect((await fs.lstat(journal)).isFile()).toBe(true);
-        expect(await native.retireIdleBroker()).toBe(false);
+        let sourceCreated = false;
+        let journal: string | undefined;
         resources.adopt({
           async release() {
-            journalAtRelease = (await fs.lstat(journal).catch(() => undefined))?.isFile() === true;
-            await owner.releaseSource(0);
-            await owner.close();
+            journalAtRelease =
+              journal !== undefined &&
+              (await fs.lstat(journal).catch(() => undefined))?.isFile() === true;
+            await settleWithCleanup(
+              sourceCreated ? owner.releaseSource(0) : Promise.resolve(),
+              () => owner.close(),
+              "Broker capture and owner retirement failed",
+            );
+            if (!sourceCreated) {
+              return;
+            }
             await expect(fs.lstat(generation)).rejects.toMatchObject({ code: "ENOENT" });
             generationGone = true;
             if (mode === "failed-retirement") {
@@ -70,6 +72,16 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
             }
           },
         });
+        const capture = await owner.createSource(
+          0,
+          { stateDir: root, placement: "state" },
+          "openclaw-model-catalog-",
+        );
+        sourceCreated = true;
+        generation = path.dirname(path.dirname(capture.directory));
+        journal = path.join(generation, "owner.sqlite-journal");
+        expect((await fs.lstat(journal)).isFile()).toBe(true);
+        expect(await native.retireIdleBroker()).toBe(false);
         return {
           payloads: [{ text: "complete" }],
           meta: { finalAssistantVisibleText: "complete" },
@@ -117,7 +129,7 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
         output.mockRestore();
         stderr.mockRestore();
         agent.mockReset();
-        if (root) {
+        if (root && generationGone) {
           const current = await fs.lstat(root).catch(() => undefined);
           if (
             current?.isDirectory() &&
