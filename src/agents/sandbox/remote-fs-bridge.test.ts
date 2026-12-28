@@ -301,6 +301,7 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     const { runtime, bridge } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({
       code: 255,
+      sshFailure: "SANDBOX_SSH_CONNECTION",
       stdout: Buffer.from([255]),
       stderr: Buffer.from("ssh: private.example: Connection refused"),
     });

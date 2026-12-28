@@ -122,6 +122,52 @@ describe("OpenShell creation-source admission", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["policy", "archive"])(
+    "redacts an unreadable %s before startup",
+    async (kind) => {
+      await using temp = await createOpenShellTestWorkspace("unreadable-source");
+      const workspace = path.join(temp.dir, "workspace");
+      await fs.mkdir(workspace);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(temp.dir, "openclaw.json"));
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
+        args.includes("--help")
+          ? { code: 0, stdout: "  --detach", stderr: "" }
+          : { code: 1, stdout: "", stderr: "sandbox not found" },
+      );
+      const file = path.join(temp.dir, kind === "archive" ? "private.tar" : "private.yaml");
+      await fs.writeFile(file, "private", { mode: 0 });
+      const factory = createOpenShellSandboxBackendFactory({
+        config: {},
+        pluginConfig: resolveOpenShellPluginConfig({
+          mode: "remote",
+          ...(kind === "archive" ? { from: file } : { policy: file }),
+        }),
+      });
+      const backend = await factory({
+        sessionKey: "agent:main:test",
+        scopeKey: "agent:main",
+        workspaceDir: workspace,
+        agentWorkspaceDir: workspace,
+        cfg: createOpenShellBackendSandboxConfig(),
+      });
+      await expect(backend.runShellCommand({ script: "true" })).rejects.toMatchObject({
+        code: "SANDBOX_CREATION_SOURCE_UNREADABLE",
+        message:
+          "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
+        cause: expect.objectContaining({
+          code: "EACCES",
+          path: expect.stringContaining(path.basename(file)),
+        }),
+      });
+      expect(
+        cliMocks.runOpenShellCli.mock.calls.some(
+          ([call]) => call.args[1] === "create" && !call.args.includes("--help"),
+        ),
+      ).toBe(false);
+      expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["Dockerfile", "directory", "missing-policy"])(
     "redacts %s first-start failures before allocation",
     async (kind) => {

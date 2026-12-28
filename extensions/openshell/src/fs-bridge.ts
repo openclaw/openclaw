@@ -76,8 +76,8 @@ fi`,
       signal: params.signal,
       allowFailure: true,
     });
-    if (result.code === 255) {
-      throw new Error("Sandbox connection failed");
+    if (result.sshFailure) {
+      throw Object.assign(new Error("Sandbox connection failed"), { code: result.sshFailure });
     }
     if (result.code === 48) {
       throw new Error("File name too long");

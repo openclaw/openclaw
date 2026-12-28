@@ -155,7 +155,26 @@ function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
 export async function runSshSandboxCommand(
   params: RunSshSandboxCommandParams,
 ): Promise<SandboxBackendCommandResult> {
-  return commandSession(params.session).runCommand(params);
+  const result = await commandSession(params.session).runCommand(params);
+  if (result.code !== 255) {
+    return result;
+  }
+  const diagnostic = result.stderr.toString("utf8");
+  if (
+    /host key verification failed|remote host identification has changed|no .*host key is known/i.test(
+      diagnostic,
+    )
+  ) {
+    return { ...result, sshFailure: "SANDBOX_SSH_HOST_KEY" };
+  }
+  if (
+    /permission denied \(|authentication failed|too many authentication failures|no supported authentication methods/i.test(
+      diagnostic,
+    )
+  ) {
+    return { ...result, sshFailure: "SANDBOX_SSH_AUTH" };
+  }
+  return { ...result, sshFailure: "SANDBOX_SSH_CONNECTION" };
 }
 
 export async function prepareSshSandboxExec(

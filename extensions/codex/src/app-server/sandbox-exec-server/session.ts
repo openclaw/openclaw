@@ -168,6 +168,26 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
           { cause: error },
         );
+      case "SANDBOX_CREATION_SOURCE_UNREADABLE":
+        return new Error(
+          "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
+          { cause: error },
+        );
+      case "SANDBOX_SSH_AUTH":
+        return new Error(
+          "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
+          { cause: error },
+        );
+      case "SANDBOX_SSH_HOST_KEY":
+        return new Error(
+          "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
+          { cause: error },
+        );
+      case "SANDBOX_SSH_CONNECTION":
+        return new Error(
+          "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+          { cause: error },
+        );
       case "SANDBOX_ROOTFS_MISSING":
         return new Error(
           "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
@@ -734,8 +754,11 @@ export class CodexSandboxExecSession {
       .catch((error: unknown) => {
         throw directoryCommandFailure(error, filePath);
       });
-    if (result.code === 255) {
-      throw directoryFailure("Sandbox connection failed", filePath);
+    if (result.sshFailure) {
+      throw directoryCommandFailure(
+        Object.assign(new Error("Sandbox connection failed"), { code: result.sshFailure }),
+        filePath,
+      );
     }
     if (
       result.code !== 0 ||

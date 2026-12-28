@@ -353,11 +353,16 @@ it("does not infer an SSH phase from an untyped diagnostic", async () => {
   await expect(bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" })).rejects.toBe(failure);
 });
 
-function resolveGuestPolicyPath(stdout: string | Buffer, code = 0) {
+function resolveGuestPolicyPath(
+  stdout: string | Buffer,
+  code = 0,
+  sshFailure?: "SANDBOX_SSH_CONNECTION",
+) {
   backend.runRemoteShellScript.mockResolvedValueOnce({
     stdout: Buffer.from(stdout),
     stderr: Buffer.alloc(0),
     code,
+    sshFailure,
   });
   return bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" });
 }
@@ -388,9 +393,13 @@ it.each([
   [46, "Not a directory"],
   [47, "Too many levels of symbolic links"],
   [48, "File name too long"],
-  [255, "Sandbox connection failed"],
 ] as const)("reports guest status %i", async (code, message) => {
   await expect(resolveGuestPolicyPath("", code)).rejects.toThrow(message);
+});
+it("reports a tagged SSH connection failure", async () => {
+  await expect(resolveGuestPolicyPath("", 255, "SANDBOX_SSH_CONNECTION")).rejects.toThrow(
+    "Sandbox connection failed",
+  );
 });
 it("reports a missing guest directory separately from mount escapes", async () => {
   await expect(resolveGuestPolicyPath("", 1)).rejects.toThrow(

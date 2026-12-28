@@ -28,6 +28,8 @@ export type SandboxBackendCommandParams = {
 };
 
 export type SandboxBackendCommandResult = {
+  /** SSH transport diagnosis, when available. Do not infer it from a guest exit code. */
+  sshFailure?: "SANDBOX_SSH_AUTH" | "SANDBOX_SSH_HOST_KEY" | "SANDBOX_SSH_CONNECTION";
   stdout: Buffer;
   stderr: Buffer;
   code: number;

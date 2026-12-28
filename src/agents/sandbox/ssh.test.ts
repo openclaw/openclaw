@@ -12,6 +12,7 @@ import {
   createSshSandboxSessionFromConfigText,
   createSshSandboxSessionFromSettings,
   disposeSshSandboxSession,
+  runSshSandboxCommand,
   type SshSandboxSession,
   type SshSandboxSettings,
   uploadDirectoryToSshTarget,
@@ -28,6 +29,31 @@ afterEach(async () => {
   await Promise.all(sessions.splice(0).map(disposeSshSandboxSession));
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
+
+it.skipIf(process.platform === "win32").each([
+  ["Permission denied (publickey).", "SANDBOX_SSH_AUTH"],
+  ["Host key verification failed.", "SANDBOX_SSH_HOST_KEY"],
+  ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "SANDBOX_SSH_HOST_KEY"],
+  ["Connection refused", "SANDBOX_SSH_CONNECTION"],
+])(
+  "classifies SSH exit 255 without changing command output: %s",
+  async (diagnostic, sshFailure) => {
+    const command = path.join(makeTempDir(tempDirs, "ssh-listing-"), "ssh");
+    await fs.writeFile(
+      command,
+      "#!/bin/sh\nprintf '%s' 'private.example: " + diagnostic + "' >&2\nexit 255\n",
+      { mode: 0o700 },
+    );
+    const session = await createSession({ command });
+    const result = await runSshSandboxCommand({
+      session,
+      remoteCommand: "true",
+      allowFailure: true,
+    });
+    expect(result).toMatchObject({ code: 255, sshFailure });
+    expect(result.stderr.toString()).toBe("private.example: " + diagnostic);
+  },
+);
 
 async function createSession(settings: Partial<SshSandboxSettings>) {
   const session = await createSshSandboxSessionFromSettings({

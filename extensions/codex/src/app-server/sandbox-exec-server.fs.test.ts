@@ -318,6 +318,22 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
     ],
     [
+      "SANDBOX_CREATION_SOURCE_UNREADABLE",
+      "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
+    ],
+    [
+      "SANDBOX_SSH_AUTH",
+      "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
+    ],
+    [
+      "SANDBOX_SSH_HOST_KEY",
+      "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
+    ],
+    [
+      "SANDBOX_SSH_CONNECTION",
+      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+    ],
+    [
       "SANDBOX_ROOTFS_MISSING",
       "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
     ],
@@ -870,13 +886,31 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).not.toHaveBeenCalled();
   });
 
-  it.each(["Connection refused", "Permission denied (publickey)"])(
-    "redacts SSH enumeration failure after admission: %s",
-    async (diagnostic) => {
+  it.each([
+    [
+      "Connection refused",
+      "SANDBOX_SSH_CONNECTION",
+      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+    ],
+    [
+      "Permission denied (publickey)",
+      "SANDBOX_SSH_AUTH",
+      "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
+    ],
+    [
+      "Host key verification failed",
+      "SANDBOX_SSH_HOST_KEY",
+      "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
+    ],
+    ["Not a directory", undefined, "Not a directory; cannot list directories: /workspace/reports"],
+  ] as const)(
+    "redacts enumeration failure after admission without inferring SSH from status: %s",
+    async (diagnostic, sshFailure, message) => {
       const socket = await connect({
         resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
         runShellCommand: async () => ({
           code: 255,
+          sshFailure,
           stdout: Buffer.alloc(0),
           stderr: Buffer.from("private.example: " + diagnostic),
         }),
@@ -884,7 +918,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
       await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
         code: -32603,
-        message: "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+        message,
       });
       socket.close();
     },

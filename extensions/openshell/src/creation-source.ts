@@ -87,6 +87,19 @@ export async function withOpenShellCreationSource<T>(params: {
     const handle = await fs
       .open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW)
       .catch((cause: unknown) => {
+        if (
+          cause instanceof Error &&
+          "code" in cause &&
+          (cause.code === "EACCES" || cause.code === "EPERM")
+        ) {
+          throw Object.assign(
+            new Error(
+              "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
+              { cause },
+            ),
+            { code: "SANDBOX_CREATION_SOURCE_UNREADABLE" },
+          );
+        }
         if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) {
           throw cause;
         }
