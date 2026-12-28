@@ -97,9 +97,7 @@ beforeEach(() => {
   });
   // Signal zero checks liveness, including for groups outside the fixture.
   // It must neither mutate the synthetic tree nor count as a delivered signal.
-  vi.spyOn(process, "kill").mockImplementation(
-    (pid, signal) => signal === 0 || killSpy(pid, signal),
-  );
+  vi.spyOn(process, "kill").mockImplementation((...args) => args[1] === 0 || killSpy(...args));
 });
 
 afterEach(() => {
