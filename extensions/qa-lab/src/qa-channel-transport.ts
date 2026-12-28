@@ -110,8 +110,6 @@ export function createQaChannelTransport(state: QaBusState, transportPolicy?: Qa
         ) {
           return undefined;
         }
-        // Reset clears every account. Check and clear together so a newly admitted
-        // turn cannot lose its message while an earlier turn is being drained.
         state.reset();
         return true;
       });

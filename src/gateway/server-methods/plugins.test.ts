@@ -14,6 +14,7 @@ import {
   withPluginRuntimePluginScope,
   withPluginRuntimeRegistryScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
+import { recordPluginSdkDeprecatedImport } from "../../plugins/sdk-deprecated-imports.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -109,6 +110,8 @@ describe("plugin management Gateway handlers", () => {
   it("returns observed SDK compatibility per plugin without changing runtime state", async () => {
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     try {
+      const pending = "openclaw/plugin-sdk/agent-runtime";
+      recordPluginSdkDeprecatedImport("deprecated-sdk-fixture", pending);
       withPluginRuntimePluginScope({ pluginId: "deprecated-sdk-fixture" }, () =>
         warnPluginSdkDeprecation({
           family: "session-store",
@@ -144,6 +147,7 @@ describe("plugin management Gateway handlers", () => {
                     replacement: "getSessionEntryAsync",
                     removeAfter: "2026-12-31",
                   },
+                  { displayName: pending },
                 ],
               },
             ],
@@ -188,6 +192,25 @@ describe("plugin management Gateway handlers", () => {
     expect(result.response).toMatchObject({
       plugins: [{ id: "broken-plugin", runtime: { state: "unloaded", error: prefix } }],
     });
+  });
+
+  it("reports the loaded version only when the caller opts in", async () => {
+    inventory([{ ...workboard, enabled: true, state: "enabled", version: "0.13.0" }]);
+    const registry = createEmptyPluginRegistry();
+    registry.plugins.push(
+      createPluginRecord({ id: "workboard", version: "0.13.0", packageVersion: "0.14.0" }),
+    );
+    const legacy = await callHandler("plugins.list", {}, registry);
+    expect(
+      (legacy.response as { plugins: Array<{ runtime?: unknown }> }).plugins[0]?.runtime,
+    ).toEqual({ state: "active" });
+    const result = await callHandler("plugins.list", { runtimeVersion: true }, registry);
+    expect(result.response).toMatchObject({
+      plugins: [
+        { id: "workboard", version: "0.13.0", runtime: { state: "active", version: "0.14.0" } },
+      ],
+    });
+    expect(Compile(PluginsListResultSchema).Check(result.response)).toBe(true);
   });
 
   it.each([
@@ -496,6 +519,9 @@ describe("plugin management Gateway handlers", () => {
         expect(
           catalogMocks.overview.mock.calls.length + catalogMocks.browse.mock.calls.length,
         ).toBe(1);
+        expect(managementMocks.list).toHaveBeenCalledWith(
+          expect.objectContaining({ cachedCatalogOnly: true }),
+        );
       } finally {
         pendingInventory.resolve({ plugins: [workboard], diagnostics: [], mutationAllowed: true });
         await request;
@@ -545,12 +571,22 @@ describe("plugin management Gateway handlers", () => {
       topics: ["retrieval"],
       versions: [{ version: "1.0.0", createdAt: 100, changelog: "", tags: ["latest"] }],
     });
-    inventory([], false);
-
-    const result = await callHandler("plugins.catalog.get", {
+    const local = inventory([], false);
+    const pending = Promise.withResolvers<typeof local>();
+    managementMocks.list.mockReturnValueOnce(pending.promise);
+    const request = callHandler("plugins.catalog.get", {
       id: "ch_bWVtb3J5LXBsdXM",
       version: "1.0.0",
     });
+    try {
+      await vi.waitFor(() => expect(catalogMocks.detail).toHaveBeenCalledOnce());
+      expect(managementMocks.list).toHaveBeenCalledWith(
+        expect.objectContaining({ cachedCatalogOnly: true }),
+      );
+    } finally {
+      pending.resolve(local);
+    }
+    const result = await request;
 
     expect(catalogMocks.detail).toHaveBeenCalledWith({
       packageName: "memory-plus",
@@ -632,6 +668,63 @@ describe("plugin management Gateway handlers", () => {
     });
     expect(result).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST" } });
     expect(managementMocks.list).not.toHaveBeenCalled();
+  });
+
+  it("joins filtered ClawHub summaries with bundled matches from local declarations", async () => {
+    const capabilities = ["web-fetch", "web-search"];
+    inventory([
+      { ...memoryBundle, enabled: false },
+      { ...memoryBundle, id: "fetch-only" },
+    ]);
+    managementMocks.metadata.mockReturnValue({
+      byPluginId: new Map([
+        [
+          memoryBundle.id,
+          { artifactContracts: { webFetchProviders: ["reader"], webSearchProviders: ["finder"] } },
+        ],
+        ["fetch-only", { artifactContracts: { webFetchProviders: ["reader"] } }],
+      ]),
+    });
+    const remote = createRemotePluginCatalogFixture();
+    catalogMocks.browse.mockResolvedValue({
+      items: [
+        { ...remote, capabilities },
+        { ...remote, packageName: "server-filtered", displayName: "Published Reader" },
+      ],
+    });
+    await expectBrowse(
+      { capabilities: "web-search,unknown,web-fetch" },
+      {
+        items: [
+          { catalog: { name: "Memory Plus" } },
+          { catalog: { name: "Memory Bundle" } },
+          { catalog: { name: "Published Reader" } },
+        ],
+      },
+    );
+    expect(catalogMocks.browse).toHaveBeenCalledWith(
+      expect.objectContaining({ capabilities: "web-fetch,web-search" }),
+    );
+    expect(catalogMocks.overview).not.toHaveBeenCalled();
+    catalogMocks.browse.mockResolvedValueOnce({
+      items: [],
+      nextCursor: "sparse",
+      manualContinuation: true,
+      remoteError: "Registry rate limited (resets in 9s)",
+      retryAfterMs: 9000,
+      capabilityFilterIncomplete: "unavailable",
+    });
+    await expectBrowse(
+      { capabilities: "web-fetch,web-search" },
+      {
+        items: [{ catalog: { name: "Memory Bundle" } }],
+        nextCursor: "sparse",
+        manualContinuation: true,
+        remoteError: expect.stringContaining("Registry rate limited (resets in 9s)"),
+        retryAfterMs: 9000,
+        capabilityFilterIncomplete: "unavailable",
+      },
+    );
   });
 
   it("keeps enabled Media membership through browse pages and registry failure", async () => {

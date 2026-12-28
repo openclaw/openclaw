@@ -1,4 +1,3 @@
-// Slack tests cover directory live behavior.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { listSlackDirectoryGroupsLive, listSlackDirectoryPeersLive } from "./directory-live.js";
 

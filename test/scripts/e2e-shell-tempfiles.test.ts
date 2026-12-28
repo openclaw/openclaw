@@ -31,7 +31,6 @@ ${body}`,
   );
 }
 
-// Reviewed public SKILL.md from @steipete/gifgrep 1.0.1; data, never executed.
 const maintainedSkillText = [
   "---",
   "name: gifgrep",
@@ -325,7 +324,7 @@ openclaw_e2e_run_script_with_pty() {
 
 send_noop() { :; }
 
-run_wizard_cmd failing-wizard fake-state "node fake-wizard" send_noop false
+run_wizard_cmd failing-wizard fake-state "node fake-wizard" send_noop none
 `,
       "openclaw_test_state_create() { :; }",
     );

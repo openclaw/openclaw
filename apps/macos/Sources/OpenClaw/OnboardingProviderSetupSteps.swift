@@ -13,25 +13,48 @@ struct OnboardingProviderSetupSteps: View {
             self.actions
         }
         .environment(\.openURL, AppActivation.shared.openURLAction)
-        .onAppear {
-            self.openProviderAuthURLIfNeeded(self.model.authStep?.externalurl)
-        }
-        .onChange(of: self.model.authStep?.externalurl) { _, rawURL in
-            self.openProviderAuthURLIfNeeded(rawURL)
+        .task(id: self.model.authStep?.id) {
+            guard let step = self.model.authStep,
+                  let url = OnboardingProviderAuthLink.safeURL(step.externalurl) else { return }
+            if url != self.openedProviderAuthURL {
+                guard AppActivation.shared.open(url) else { return }
+                self.openedProviderAuthURL = url
+            }
+            await self.model.followBrowserSignInStep(step)
         }
     }
 
     private var actions: some View {
         HStack {
-            Button("Cancel") { self.model.cancelProviderAuth() }
+            if let attempt = self.model.failedLlamaAttempt {
+                Button("Back to options") {
+                    guard self.model.failedLlamaAttempt == attempt else { return }
+                    self.model.cancelProviderAuth()
+                }
                 .keyboardShortcut(.cancelAction)
-                .disabled(self.model.providerAuthCancellation == .requesting)
-            Spacer(minLength: 0)
-            if let title = self.continueTitle {
-                Button(title) { self.model.continueProviderAuth() }
+                Spacer(minLength: 0)
+                Button("Try again") { self.model.retryLlamaSetup(attempt) }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(self.model.authBusy)
+            } else if let actions = self.model.llamaSetupActions, self.model.providerAuthCancellation == nil,
+                      !self.model.authBusy
+            {
+                Button(actions.cancelTitle) { self.model.answerLlamaSetup(actions, cancel: true) }
+                    .keyboardShortcut(.cancelAction)
+                Spacer(minLength: 0)
+                Button(actions.title) { self.model.answerLlamaSetup(actions) }
+                    .buttonStyle(.borderedProminent)
+                    .onKeyPress(.return) { .handled }
+            } else {
+                Button("Cancel") { self.model.cancelProviderAuth() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(self.model.providerAuthCancellation == .requesting)
+                Spacer(minLength: 0)
+                if let title = self.continueTitle {
+                    Button(title) { self.model.continueProviderAuth() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(self.model.authBusy)
+                }
             }
         }
     }
@@ -62,7 +85,7 @@ struct OnboardingProviderSetupSteps: View {
                     Link("Open sign-in page…", destination: url)
                         .font(.caption.weight(.semibold))
                 }
-                if wizardStepExecutor(step) != "gateway" {
+                if wizardStepExecutor(step) != "gateway", self.model.llamaSetupActions == nil {
                     self.authStepInput(step)
                         .disabled(self.model.authBusy || self.model.providerAuthCancellation != nil)
                 }
@@ -74,7 +97,14 @@ struct OnboardingProviderSetupSteps: View {
                     : String(localized: "Starting secure sign-in…"))
             }
 
-            if let error = self.model.authError {
+            if let error = self.model.authError, self.model.failedLlamaAttempt != nil {
+                OnboardingErrorCard(
+                    title: self.model.activeAuthOption?.label ?? "",
+                    message: error.summary,
+                    details: error.detail,
+                    docsSlug: "providers/llama",
+                    retry: nil)
+            } else if let error = self.model.authError {
                 OnboardingErrorCard(
                     title: self.model.providerAuthCancellation == .unconfirmed
                         ? String(localized: "Cancellation not confirmed")
@@ -104,7 +134,7 @@ struct OnboardingProviderSetupSteps: View {
     }
 
     private var continueTitle: String? {
-        guard self.model.providerAuthCancellation == nil,
+        guard self.model.providerAuthCancellation == nil, self.model.llamaSetupActions == nil,
               let step = self.model.authStep,
               wizardStepExecutor(step) != "gateway"
         else { return nil }
@@ -156,14 +186,6 @@ struct OnboardingProviderSetupSteps: View {
                 }
             }
         }
-    }
-
-    private func openProviderAuthURLIfNeeded(_ rawURL: String?) {
-        guard let url = OnboardingProviderAuthLink.safeURL(rawURL),
-              url != openedProviderAuthURL
-        else { return }
-        self.openedProviderAuthURL = url
-        AppActivation.shared.open(url)
     }
 
     @ViewBuilder

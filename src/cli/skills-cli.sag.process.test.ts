@@ -22,7 +22,6 @@ async function createSagCliFixture(enabled?: boolean) {
   const configPath = path.join(root, "openclaw.json");
   const binDir = path.join(root, "bin");
   fs.mkdirSync(binDir);
-  // Readiness checks executable access; credentials are resolved only when sag runs.
   fs.writeFileSync(path.join(binDir, process.platform === "win32" ? "sag.cmd" : "sag"), "", {
     mode: 0o755,
   });
@@ -49,7 +48,6 @@ async function createSagCliFixture(enabled?: boolean) {
     path.join(runtimeRoot, "skills"),
     process.platform === "win32" ? "junction" : "dir",
   );
-  // No host credentials or Gateway endpoint enter this stopped-Gateway fixture.
   const env: NodeJS.ProcessEnv = {
     PATH: binDir,
     PATHEXT: ".CMD",

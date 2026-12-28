@@ -49,7 +49,6 @@ beforeAll(async () => {
   if (process.platform === "win32") {
     return;
   }
-  // Match fs-safe's Windows simulation: retain native publication, add host identity facts.
   const nativeUrl = new URL("native.js", import.meta.resolve("@openclaw/fs-safe/root")).href;
   const {
     __loadBundledNativeForTest: loadBundledNative,
@@ -81,7 +80,6 @@ beforeAll(async () => {
 });
 afterAll(() => resetNativeLoader?.());
 
-// Queries still use schtasks; enabled-state mutations use the native COM adapter.
 function scheduledTaskAction(argv: readonly string[]): string | undefined {
   if (argv[0] === "schtasks") {
     return argv.at(-1);

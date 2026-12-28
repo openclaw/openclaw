@@ -104,7 +104,8 @@ export class DraftPlaceState {
   }
 
   get deviceFolderRuntimeUnsupportedReason(): string | undefined {
-    return this.devicePlacementRuntime()?.cloudPlacementExecutionMode !== "worker-turn"
+    const runtime = this.devicePlacementRuntime();
+    return runtime?.id !== "openclaw" || runtime.cloudPlacementExecutionMode !== "remote-exec"
       ? t("newSession.deviceFolderRuntimeUnsupported")
       : undefined;
   }
@@ -407,8 +408,6 @@ export class DraftPlaceState {
         (!this.browser.selectedProject() || this.repositoryState.checkoutSubmissionBlocked)
       );
     }
-    // Free-typed paths still reach sessions.create so the Gateway can return
-    // the authoritative missing-scope error instead of the UI dead-ending.
     return this.folderValidation.blocked;
   }
 
@@ -427,7 +426,6 @@ export class DraftPlaceState {
       this.agentIdValue = catalog.resolveAgentId(snapshot.data, agents, fallback);
       this.agentSelectedByUser = false;
     }
-    // Node directories belong to the native host, never Gateway preferences or Git discovery.
     if (catalog.isTarget(snapshot.data) && this.terminalOnNode) {
       this.callbacks.changed();
       return;
@@ -768,7 +766,6 @@ export class DraftPlaceState {
     this.repositoryState.synchronizeProjectCheckout();
   }
 
-  /** Gateway-host fs.listDir needs operator.write; outside agent workspaces it needs admin. */
   browseAvailable(): boolean {
     return (
       this.gateway.connected &&

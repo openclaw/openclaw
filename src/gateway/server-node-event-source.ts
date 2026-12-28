@@ -62,7 +62,6 @@ export function captureNodeEventConfig() {
   };
 }
 
-/** Keep prepared private authority and every accepted consumer with the captured actor. */
 export async function withNodeEventSessionSource(
   evt: NodeEvent,
   opts: NodeEventHandlerOptions | undefined,

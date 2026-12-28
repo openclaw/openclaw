@@ -2,6 +2,11 @@ import type { Model } from "@openclaw/llm-core";
 import { describe, expect, it } from "vitest";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import {
+  SYSTEM_PROMPT_CACHE_BOUNDARY,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+  SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
+} from "../utils/system-prompt-cache-boundary.js";
+import {
   buildOpenAIResponsesParams,
   sanitizeOpenAICodexResponsesParams,
 } from "./openai-responses-params-internal.js";
@@ -60,4 +65,48 @@ describe("buildOpenAIResponsesParams reasoning summary", () => {
     expect(params.reasoning).toEqual({ effort: "medium", summary: expected });
     expect(params.include).toEqual(["reasoning.encrypted_content"]);
   });
+});
+
+describe("buildOpenAIResponsesParams runtime facts", () => {
+  const prompt = (host: string) =>
+    [
+      "Shared instructions.",
+      SYSTEM_PROMPT_CACHE_BOUNDARY,
+      "## Runtime",
+      SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
+      `Runtime: agent=main | host=${host}`,
+      SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
+    ].join("");
+  const build = (model: Model, host: string, question: string) =>
+    buildOpenAIResponsesParams(
+      model,
+      {
+        systemPrompt: prompt(host),
+        messages: [{ role: "user", content: question, timestamp: 1 }],
+      },
+      undefined,
+    );
+
+  it.each([
+    ["instructions", reasoningModel],
+    ["developer input", { ...reasoningModel, compat: { cachesInstructions: false } }],
+    ["proxy", { ...reasoningModel, baseUrl: "https://proxy.example/v1" }],
+  ] as const)(
+    "keeps sessions on two hosts byte-identical before the user turn (%s)",
+    (_, model) => {
+      const first = build(model, "alpha", "first question");
+      const second = build(model, "beta", "second question");
+      const firstPrefix = JSON.stringify([first.instructions, first.input.slice(0, -1)]);
+
+      expect(firstPrefix).toBe(JSON.stringify([second.instructions, second.input.slice(0, -1)]));
+      expect(firstPrefix).not.toContain("host=");
+      expect(first.input.at(-1)).toMatchObject({
+        role: "user",
+        content: [
+          { type: "input_text", text: "first question" },
+          { type: "input_text", text: "Runtime: agent=main | host=alpha" },
+        ],
+      });
+    },
+  );
 });

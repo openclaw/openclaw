@@ -48,7 +48,6 @@ export function createManagedServiceIdentityFixture(home: string) {
     ...GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
   ];
   const env = captureEnv(keys);
-  // A private HOME does not change the OS account home checked by the real service guard.
   const userInfo = vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
   for (const key of keys) {
     delete process.env[key];
@@ -177,7 +176,6 @@ export async function finishSuccessfulPackageSwitch(
   const installRoot = input.result.root ?? input.root;
   const packageInstall =
     input.result.mode === "npm" || input.result.mode === "pnpm" || input.result.mode === "bun";
-  // This fixture declares its package context; other roots and Git mode keep real discovery.
   vi.spyOn(updateCheck, "resolveUpdateInstallKind").mockImplementation(async (root, inspection) =>
     packageInstall && root === installRoot ? "package" : resolveInstallKind(root, inspection),
   );
@@ -185,7 +183,6 @@ export async function finishSuccessfulPackageSwitch(
   if (suppliedRun) {
     input.result.runId ??= suppliedRun.runId;
   }
-  // Explicit missing/stale authority controls retain their original admission failure.
   if (
     suppliedRun?.executorFence ||
     (suppliedRun && loadUpdateRecovery(suppliedRun.runId, { env: suppliedRun.env }))
@@ -208,7 +205,6 @@ export async function finishSuccessfulPackageSwitch(
   }, input.opts);
 }
 
-/** Inspect the inner failure under its live owner before checking outer settlement. */
 export async function runFinalizationFailureWithNativeExecutor(
   root: string,
   run: NonNullable<FinishUpdateParams["opts"]["run"]>,

@@ -12,7 +12,6 @@ let controller: AbortController;
 let trigger: HTMLButtonElement;
 async function setViewport(width: number, height: number) {
   await page.viewport(width, height);
-  // The iframe can reach the new width before WebKit delivers media query changes.
   await expect.poll(() => window.innerWidth).toBe(width);
   await nextFrame();
 }
@@ -36,6 +35,29 @@ afterEach(async () => {
 });
 
 describe("promise dialog native focus and dismissal", () => {
+  it("keeps the acknowledgement above the actions after scrolling past a long title", async () => {
+    await setViewport(160, 320);
+    const result = showConfirmDialog({
+      title: `Import ${"Example".repeat(13)}?`,
+      message: "Review this template before importing it.",
+      details: "Example template",
+      requiredAcknowledgement: "I reviewed this template.",
+      confirmLabel: "Import",
+      signal: controller.signal,
+    });
+    const { dialog } = await getRenderedModalDialog(document.body);
+    await Promise.all(dialog.getAnimations().map((animation) => animation.finished));
+    const checkbox = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    checkbox.scrollIntoView({ block: "center" });
+    const actions = dialog.querySelector("openclaw-modal-actions")!;
+    expect(checkbox.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      actions.getBoundingClientRect().top,
+    );
+    await userEvent.click(checkbox);
+    await userEvent.click(button("Import"));
+    await expect(result).resolves.toBe(true);
+  });
+
   it("retains confirmation while live authority is unavailable", async () => {
     const live = createRoot((dispose) => {
       const [connected, setConnected] = createSignal(true);
@@ -109,7 +131,6 @@ describe("promise dialog native focus and dismissal", () => {
     await expect.poll(order).toEqual([secondary, primary, "Cancel"]);
     expect(document.activeElement).toBe(button("Cancel"));
     for (const name of ["close", secondary, primary, "Cancel"]) {
-      // macOS WebKit uses Option-Tab to visit each control inside the dialog.
       if (
         navigator.platform.includes("Mac") &&
         navigator.userAgent.includes("AppleWebKit") &&
@@ -191,10 +212,8 @@ describe("shared text-entry dialog composition", () => {
       return event;
     };
 
-    // Safari can deliver the committing Enter with both composition flags cleared.
     expect(enterAfterConfirmation(1).defaultPrevented).toBe(true);
     expect(enterAfterConfirmation(99).defaultPrevented).toBe(true);
-    // A deliberate Enter outside the composition window still submits.
     expect(enterAfterConfirmation(100).defaultPrevented).toBe(false);
     expect(submit).not.toHaveBeenCalled();
 

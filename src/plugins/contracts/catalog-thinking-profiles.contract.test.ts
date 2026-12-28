@@ -2,16 +2,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
-import { resolveThinkingProfile } from "../../auto-reply/thinking.js";
+import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
+import { parseModelRef } from "../../agents/model-selection-normalize.js";
+import { resolveCatalogOwnedModelCompat } from "../../agents/model-thinking-compat.js";
+import {
+  resolveThinkingProfile,
+  resolveThinkingSelectionForModel,
+} from "../../auto-reply/thinking.js";
 import type { ThinkingCatalogEntry } from "../../auto-reply/thinking.shared.js";
+import { modelKey } from "../../shared/model-key.js";
 import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
 import type { PluginManifest } from "../manifest-types.js";
+import { loadPluginManifest } from "../manifest.js";
+import { compileModelAllowlist } from "../model-allowlist.js";
 import { prepareProviderManifestModelDefaults } from "../provider-manifest-defaults.js";
 import type { ProviderThinkingRegistry } from "../provider-thinking.types.js";
 import { resolveProviderContractProvidersForPluginIds } from "./registry.js";
 
-// Rows that set compat.defaultThinkingLevel own their thinking profile; no provider hook runs.
-// Each expectation is the profile the deleted provider hook returned for that row.
 const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "deepseek/deepseek-flash": deepSeekV4(),
   "deepseek/deepseek-v4-flash": deepSeekV4(),
@@ -21,14 +28,33 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "kimi/k3-256k": kimiK3(true),
   "kimi/k3.1-pro": kimiK3(false),
   "kimi/k3.1-pro-highspeed": kimiK3(false),
+  "kimi/k3.2-flash": kimiK3(false),
+  "kimi/kimi-for-coding": kimiK3(false),
+  "mistral/mistral-5-0-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/mistral-5-0-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/mistral-5-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/mistral-5-nano": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/mistral-large-4": { levels: ["low", "medium", "high"], defaultLevel: "high" },
+  "mistral/mistral-large-4-0": { levels: ["low", "medium", "high"], defaultLevel: "high" },
+  "mistral/mistral-large-latest": { levels: ["low", "medium", "high"], defaultLevel: "high" },
   "mistral/mistral-medium-3-5": mistralReasoning(),
   "mistral/mistral-small-2603": mistralReasoning(),
   "mistral/mistral-small-latest": mistralReasoning(),
+  "openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "mistral/zai-glm-5-3": { levels: ["low", "high", "max"], defaultLevel: "high" },
+  "mistral/zai-glm-5-3-flash": { levels: ["low", "high", "max"], defaultLevel: "high" },
   "openai/gpt-6.2-astra": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
   "openai/gpt-6.2-sol": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "openai/gpt-6.2-cyber": {
     levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
     defaultLevel: "medium",
   },
@@ -42,6 +68,22 @@ const EXPECTED: Record<string, { levels: string[]; defaultLevel: string }> = {
   "moonshot/kimi-k3": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro": { levels: ["max"], defaultLevel: "max" },
   "moonshot/kimi-k3.1-pro-highspeed": { levels: ["max"], defaultLevel: "max" },
+  "stencil/openai/gpt-6.3-astra": {
+    levels: ["low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-astra": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.2-sol": {
+    levels: ["minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
+  "stencil/openai/gpt-6.1-terra": {
+    levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    defaultLevel: "medium",
+  },
   "tencent-tokenhub/hy4": {
     levels: ["off", "minimal", "low", "medium", "high"],
     defaultLevel: "high",
@@ -111,7 +153,6 @@ function readRowsOwningThinking(): ThinkingCatalogEntry[] {
     });
 }
 
-// Every provider gets a hook that returns a wrong profile; rows that own their profile skip it.
 function wrongHookRegistry(rows: readonly ThinkingCatalogEntry[]): ProviderThinkingRegistry {
   return {
     providers: [...new Set(rows.map((row) => row.provider))].map((id) => ({
@@ -145,6 +186,241 @@ it("resolves every row that owns its thinking profile to its recorded profile", 
   expect(actual).toEqual(EXPECTED);
 });
 
+it("separates Vercel prefix admission from exact profile selection", () => {
+  const id = "vercel-ai-gateway";
+  const loaded = loadPluginManifest(path.join(repoRoot, "extensions", id));
+  if (!loaded.ok) {
+    throw new Error(loaded.error);
+  }
+  const gateway = expectDefined(
+    resolveProviderContractProvidersForPluginIds([id]).find((p) => p.id === id),
+    id,
+  );
+  const registry = { providers: [{ provider: gateway }] };
+  const modelRegistry = {
+    getAll: () => [],
+    getAvailable: () => [],
+    find: () => undefined,
+    hasConfiguredAuth: () => false,
+  };
+  const dotted = "anthropic/claude-opus-4.6";
+  const leaf = "openclaw/vercel-claude-opus-4-6";
+  for (const [input, expected, profileId] of [
+    [dotted, dotted, leaf],
+    ["claude-opus-4.6", dotted, leaf],
+    ["opus-4.6", "anthropic/claude-opus-4-6", "openclaw/base"],
+    ["sonnet-4.6", "anthropic/claude-sonnet-4-6", "openclaw/base"],
+    ["sonnet", "anthropic/claude-sonnet-4-6", "openclaw/base"],
+    ["sonnet-5", "anthropic/claude-sonnet-5", "openclaw/base"],
+    ["openai/gpt-5.4", "openai/gpt-5.4", "openclaw/gpt-5"],
+  ] as const) {
+    const raw = `${id}/${input}`;
+    const ref = expectDefined(
+      parseModelRef(raw, id, {
+        manifestPlugins: [loaded.manifest],
+        allowPluginNormalization: false,
+      }),
+      raw,
+    );
+    expect(ref).toEqual({ provider: id, model: expected });
+    const allowed = compileModelAllowlist({
+      configured: true,
+      values: [raw],
+      formatKey: modelKey,
+    });
+    expect(allowed.models).toEqual(new Set([`${id}/${expected}`]));
+    const row = expectDefined(
+      gateway.resolveDynamicModel?.({
+        provider: id,
+        modelId: ref.model,
+        modelRegistry,
+      }),
+      raw,
+    );
+    expect(row).toMatchObject({
+      provider: id,
+      id: expected,
+      api: "anthropic-messages",
+    });
+    const prepare = (wireModelId: string) =>
+      prepareCandidateModelProfile({
+        provider: id,
+        modelId: ref.model,
+        wireModelId,
+        runtime: "openclaw",
+        modelParams: row.params,
+      });
+    const prepared = prepare(row.id);
+    expect(prepared.modelProfile.resolved.profileId).toBe(profileId);
+    const query = {
+      provider: id,
+      model: ref.model,
+      catalog: [row],
+      agentRuntime: "openclaw",
+      providerPolicySource: registry,
+    };
+    const before = resolveThinkingProfile(query);
+    const after = resolveThinkingProfile({
+      ...query,
+      preparedModelProfile: prepared,
+    });
+    expect(after).toEqual(
+      profileId === leaf ? { ...before, requestedDefaultLevel: "adaptive" } : before,
+    );
+    if (profileId === leaf) {
+      expect(before.defaultLevel).toBe("adaptive");
+      expect(before.requestedDefaultLevel).toBeUndefined();
+      for (const [canonicalModelId, adaptive, admitted] of [
+        ["claude-opus-4-6", true, true],
+        ["claude-sonnet-4-6", true, false],
+        ["claude-haiku-4-5", false, false],
+      ] as const) {
+        const params = { ...row.params, canonicalModelId };
+        const backed = prepareCandidateModelProfile({
+          provider: id,
+          modelId: ref.model,
+          wireModelId: row.id,
+          runtime: "openclaw",
+          modelParams: params,
+          previous: prepared,
+        });
+        expect(backed.modelProfile.resolved.profileId).toBe(leaf);
+        const effective = resolveThinkingProfile({
+          ...query,
+          catalog: [{ ...row, params }],
+          preparedModelProfile: backed,
+        });
+        expect(effective.levels.some((level) => level.id === "adaptive")).toBe(adaptive);
+        expect(effective.requestedDefaultLevel).toBe(admitted ? "adaptive" : undefined);
+      }
+      expect(
+        resolveThinkingProfile({
+          ...query,
+          preparedModelProfile: prepare("different-wire-id"),
+        }),
+      ).toEqual(before);
+    }
+  }
+});
+
+it("preserves bundled Mistral choices when configuration lists the same wire efforts", () => {
+  const registry = {
+    providers: resolveProviderContractProvidersForPluginIds(["mistral"]).map((provider) => ({
+      provider,
+    })),
+  };
+  const route = { api: "openai-completions", baseUrl: "https://api.mistral.ai/v1" };
+  const rows = readRowsOwningThinking().filter((row) => row.provider === "mistral");
+  expect(rows.length).toBeGreaterThan(0);
+  for (const row of rows) {
+    const supportedReasoningEfforts = [
+      ...new Set(
+        Object.values(row.thinkingLevelMap ?? {}).filter(
+          (value): value is string => typeof value === "string",
+        ),
+      ),
+    ];
+    const compat = resolveCatalogOwnedModelCompat({
+      catalogRoute: route,
+      configuredRoute: route,
+      catalogCompat: {
+        defaultThinkingLevel: row.compat?.defaultThinkingLevel,
+        thinkingLevels: row.compat?.thinkingLevels?.slice(),
+        adaptiveThinking: row.compat?.adaptiveThinking,
+        thinkingRequired: row.compat?.thinkingRequired,
+      },
+      configuredCompat: { supportedReasoningEfforts },
+    });
+    expect(compat?.defaultThinkingLevel).toBeUndefined();
+    expect(resolve({ ...row, compat }, registry), row.id).toEqual(EXPECTED[`mistral/${row.id}`]);
+  }
+});
+
+it("omits Mistral choices whose mapped wire effort is rejected", () => {
+  const registry = {
+    providers: resolveProviderContractProvidersForPluginIds(["mistral"]).map((provider) => ({
+      provider,
+    })),
+  };
+  const route = { api: "openai-completions", baseUrl: "https://api.mistral.ai/v1" };
+  const glm = expectDefined(
+    readRowsOwningThinking().find((row) => row.provider === "mistral" && row.id === "zai-glm-5-3"),
+    "bundled zai-glm-5-3",
+  );
+  const glmCompat = resolveCatalogOwnedModelCompat({
+    catalogRoute: route,
+    configuredRoute: route,
+    catalogCompat: {
+      defaultThinkingLevel: glm.compat?.defaultThinkingLevel,
+      thinkingLevels: glm.compat?.thinkingLevels?.slice(),
+    },
+    configuredCompat: {
+      supportedReasoningEfforts: ["low", "high"],
+      reasoningEffortMap: { max: "max" },
+    },
+  });
+  expect(resolve({ ...glm, compat: glmCompat }, registry).levels).toContain("max");
+  const otherProvider: ThinkingCatalogEntry = {
+    provider: "custom-openai",
+    id: "custom-reasoner",
+    reasoning: true,
+    api: "openai-completions",
+    baseUrl: "https://example.test/v1",
+    compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { max: "xhigh" } },
+  };
+  expect(resolve(otherProvider, registry).levels).toContain("max");
+  const custom: ThinkingCatalogEntry = {
+    provider: "mistral",
+    id: "custom-reasoner",
+    reasoning: true,
+    ...route,
+    compat: { supportedReasoningEfforts: ["low", "high"], reasoningEffortMap: { low: "none" } },
+  };
+  expect(resolve(custom, registry).levels).not.toContain("low");
+  expect(resolve(custom, registry).levels).toContain("high");
+  const onlyRejected = {
+    ...custom,
+    compat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
+  };
+  expect(resolve(onlyRejected, registry)).toEqual({ levels: ["off"], defaultLevel: "off" });
+  const adaptive = {
+    ...custom,
+    compat: {
+      adaptiveThinking: true,
+      supportedReasoningEfforts: ["low", "high"],
+      reasoningEffortMap: { low: "low", high: "high", adaptive: "high" },
+    },
+  };
+  expect(resolve(adaptive, registry).levels).not.toContain("adaptive");
+  const aliased = {
+    ...custom,
+    compat: {
+      supportedReasoningEfforts: ["high"],
+      reasoningEffortMap: { max: "none", " max ": "high" },
+    },
+  };
+  expect(resolve(aliased, registry).levels).not.toContain("max");
+  const large = expectDefined(
+    readRowsOwningThinking().find(
+      (row) => row.provider === "mistral" && row.id === "mistral-large-latest",
+    ),
+    "bundled mistral-large-latest",
+  );
+  const largeCompat = resolveCatalogOwnedModelCompat({
+    catalogRoute: route,
+    configuredRoute: route,
+    catalogCompat: {
+      defaultThinkingLevel: large.compat?.defaultThinkingLevel,
+      thinkingLevels: large.compat?.thinkingLevels?.slice(),
+    },
+    configuredCompat: { supportedReasoningEfforts: ["low"], reasoningEffortMap: { low: "none" } },
+  });
+  expect(resolve({ ...large, compat: largeCompat }, registry)).toEqual({
+    levels: ["off"],
+    defaultLevel: "off",
+  });
+});
+
 it("sends a row without a default thinking level to its provider hook", () => {
   const rows = readRowsOwningThinking();
   const row = expectDefined(rows[0], "a row that owns its thinking profile");
@@ -155,9 +431,6 @@ it("sends a row without a default thinking level to its provider hook", () => {
   });
 });
 
-// Plugins that still resolve thinking in code. Each serves routes or runtimes its rows cannot
-// describe yet (rowless aggregator or cloud routes, unlisted releases, runtime-dependent ladders).
-// A new provider states its profile on its manifest rows instead; remove an entry when its hook goes.
 const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "amazon-bedrock",
   "anthropic",
@@ -171,6 +444,7 @@ const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "meta",
   "microsoft-foundry",
   "minimax",
+  "mistral",
   "moonshot",
   "ollama",
   "openai",
@@ -185,8 +459,6 @@ const PLUGINS_WITH_THINKING_HOOKS = new Set([
   "zai",
 ]);
 
-// A hook is registered on the provider, or exported from the plugin's policy artifact, which the
-// thinking resolver loads before plugin runtime.
 async function listPluginsWithThinkingHooks(): Promise<string[]> {
   const files = listGitTrackedFiles({ repoRoot, pathspecs: "extensions" }) ?? [];
   const withHooks: string[] = [];
@@ -221,3 +493,83 @@ it("adds no provider thinking hook where catalog rows can own the profile", asyn
     "Put the thinking profile on manifest rows (compat.defaultThinkingLevel / compat.thinkingLevels; src/plugins/AGENTS.md). A hook needs a reason rows cannot express; then update this list.",
   ).toEqual([...PLUGINS_WITH_THINKING_HOOKS].toSorted((a, b) => a.localeCompare(b)));
 }, 120_000);
+
+it("restricts Google adaptive thinking to Gemini 2.5 and degrades legacy adaptive on level-based models", () => {
+  const manifest = loadPluginManifest(path.join(repoRoot, "extensions/google"));
+  if (!manifest.ok) {
+    throw new Error(`failed to load google manifest: ${manifest.error}`);
+  }
+  const catalog: ThinkingCatalogEntry[] = [
+    { provider: "google", id: "gemma-4-26b-a4b-it", reasoning: true },
+  ];
+  for (const model of manifest.manifest.modelCatalog?.providers?.google?.models ?? []) {
+    catalog.push({ ...model, provider: "google" });
+  }
+
+  for (const modelId of ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"]) {
+    const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
+    expect(profile.levels.map(({ id }) => id)).toContain("adaptive");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "google",
+        model: modelId,
+        catalog,
+        level: "adaptive",
+      }),
+    ).toEqual({
+      requestedLevel: "adaptive",
+      level: "adaptive",
+      supported: true,
+    });
+  }
+
+  for (const [modelId, fallbackLevel] of [
+    ["gemini-4-carbon", "medium"],
+    ["gemini-4-hydrogen", "high"],
+    ["gemini-4-neon", "medium"],
+    ["gemini-4-argon", "medium"],
+    ["gemini-helium", "high"],
+    ["gemini-flash-lite-latest", "medium"],
+    ["gemini-3-flash-preview", "medium"],
+    ["gemini-3.1-pro-preview", "medium"],
+    ["gemini-3.1-flash-lite", "medium"],
+    ["gemini-3.5-flash", "medium"],
+    ["gemini-3.5-flash-lite", "medium"],
+    ["gemini-3.6-flash", "medium"],
+    ["gemini-3.7-flash", "medium"],
+    ["gemini-3.8-flash", "medium"],
+    ["gemma-4-26b-a4b-it", "medium"],
+  ] as const) {
+    const profile = resolveThinkingProfile({ provider: "google", model: modelId, catalog });
+    expect(profile.levels.map(({ id }) => id)).not.toContain("adaptive");
+    expect(
+      resolveThinkingSelectionForModel({
+        provider: "google",
+        model: modelId,
+        catalog,
+        level: "adaptive",
+      }),
+    ).toEqual({
+      requestedLevel: "adaptive",
+      level: fallbackLevel,
+      supported: false,
+    });
+  }
+
+  for (const provider of ["google", "google-vertex", "google-gemini-cli"] as const) {
+    const providerCatalog = Array.from(catalog, (entry) => Object.assign({}, entry, { provider }));
+    for (const [modelId, expectedDefault] of [
+      ["gemini-4-hydrogen", "high"],
+      ["gemini-helium", "high"],
+      ["gemini-4-neon", "medium"],
+    ] as const) {
+      expect(
+        resolveThinkingSelectionForModel({
+          provider,
+          model: modelId,
+          catalog: providerCatalog,
+        }).level,
+      ).toBe(expectedDefault);
+    }
+  }
+});

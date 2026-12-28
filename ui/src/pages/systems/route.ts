@@ -9,7 +9,6 @@ export const page = definePage({
   ...routePageSpec("systems"),
   loaderDeps: (context: ApplicationContext) =>
     String(gatewayPresentationScope(context.gateway).key),
-  // Inventory is refreshed by the mounted controller, not by a second route loader.
   staleTime: Infinity,
   loader: async (context: ApplicationContext) => (await loadModule()).load(context),
   component: () =>

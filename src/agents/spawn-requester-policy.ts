@@ -1,4 +1,3 @@
-/** Sender policy provenance is host-owned and survives delegated turns. */
 export function resolveSenderRestrictedSpawnError(params: {
   inheritedToolPolicySource?: "sender";
   requesterAgentId?: string;

@@ -1,11 +1,7 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { createDeferred } from "../../test/helpers/promise.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig } from "../config/config.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { writeGatewayConfig as writeConfig } from "./test-helpers.config-runtime.js";
 import {
@@ -26,7 +22,6 @@ const firstPublication = createDeferred();
 
 beforeAll(async () => {
   minimalGatewayEnv = captureEnv(["OPENCLAW_TEST_MINIMAL_GATEWAY"]);
-  // Minimal mode hides the production lifecycle's sticky-publication regression.
   setTestEnvValue("OPENCLAW_TEST_MINIMAL_GATEWAY", "0");
   await writeGatewayConfig(boundaryConfig());
   const startup = await import("./server-startup-model-runtime.js");
@@ -48,7 +43,6 @@ afterAll(async () => {
     await gateway.server.close();
     gateway.envSnapshot.restore();
   }
-  clearConfigCache();
   minimalGatewayEnv?.restore();
 });
 
@@ -93,14 +87,12 @@ async function expectModels(
 
 async function writeGatewayConfig(config: Record<string, unknown>, resetRuntime = false) {
   await writeConfig(config);
-  clearConfigCache();
   if (resetRuntime) {
     clearRuntimeConfigSnapshot();
   }
 }
 
 test("metadata RPCs recover from retryable startup and preserve owner isolation and publication failures", async () => {
-  // rpcReq prepares a model owner itself, hiding the startup window and recovery.
   const readMetadata = (method: "chat.metadata" | "models.list") => {
     const response = onceMessage(
       gateway.ws,
@@ -120,6 +112,7 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
           code: "UNAVAILABLE",
           retryable: true,
           message: expect.stringContaining("starting"),
+          details: { reason: "startup-sidecars", method },
         },
       });
     }
@@ -137,7 +130,6 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
     });
   }
   const publicationEvents = await import("../agents/prepared-model-runtime.publication-events.js");
-  // Config can expose an agent before its prepared owner exists; replay real published catch-up.
   await writeGatewayConfig(boundaryConfig(true), true);
   publicationEvents.notifyPreparedModelRuntimePublication({ phase: "published" });
   for (const method of ["chat.metadata", "models.list"] as const) {
@@ -147,7 +139,6 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
   await writeGatewayConfig(boundaryConfig(), true);
   await expectModels();
 
-  // Reset the published runtime between boundary cases without restarting the Gateway.
   const { refreshPreparedModelRuntimeSnapshots } =
     await import("../agents/prepared-model-runtime.js");
   await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), { gatewayLifecycle: true });
@@ -195,7 +186,6 @@ test("metadata RPCs recover from retryable startup and preserve owner isolation 
         catalogMode: "static",
         allowGatewaySubagentBinding: true,
       });
-      // Catalog completion retains the publisher's borrow after admission has settled.
       latePublication = releasePublication.promise.then(() => {
         publicationEvents.notifyPreparedModelRuntimePublication({
           phase: "catalog-published",

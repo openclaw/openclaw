@@ -15,7 +15,6 @@ import {
   textToolResult,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
@@ -94,6 +93,10 @@ function createTerminalTracker(runId: string) {
 
 const memoryArgs = { memoryId: "9e107d9d-3729-4ff5-a8c0-01d29c61f49d" };
 const directConfig = { tools: { toolSearch: false } };
+const coreToolFixtureConfig = {
+  plugins: { enabled: false },
+  tools: { web: { search: { enabled: false } } },
+};
 const searchAttempt = {
   config: { tools: { toolSearch: true } },
   runId: "run-tool-search",
@@ -121,6 +124,23 @@ describe("createCopilotToolBridge", () => {
     expect(createOpenClawCodingTools).toHaveBeenCalledTimes(0);
   });
 
+  it("offers a supplied scribe its exact tool names on Copilot", async () => {
+    const granted = ["knowledge_status", "skills_read", "write"];
+    const bridge = await bridgeWithTools(makeTools(...granted, "apply_patch"), {
+      ...searchAttempt,
+      toolsAllow: [],
+      exactToolGrant: { mode: "exact", allow: granted },
+    });
+    expect(bridge.promptToolPolicy.apply().callableToolNames.toSorted()).toEqual(
+      granted.toSorted(),
+    );
+    expect(
+      bridge.promptToolPolicy.apply({ toolsAllow: ["skills_read", "apply_patch"] })
+        .callableToolNames,
+    ).toEqual(["skills_read"]);
+    expect(bridge.promptToolPolicy.apply({ toolsAllow: [] }).callableToolNames).toEqual([]);
+  });
+
   it("filters the hidden tool_search catalog before compacting narrowed tools", async () => {
     const opts = await captureOptions(
       { attemptParams: { ...searchAttempt, toolsAllow: ["read"] } },
@@ -144,7 +164,6 @@ describe("createCopilotToolBridge", () => {
     expect(options.includeToolSearchControls).toBe(true);
     expect(options.toolSearchConfig).toEqual({
       ...settings,
-      // Only registered declarations have Copilot SDK handlers.
       mode: "tools",
     });
     expect(config.tools.toolSearch.mode).toBe("directory");
@@ -215,7 +234,7 @@ describe("createCopilotToolBridge", () => {
     ).rejects.toThrow("duplicate tool names: alpha, beta");
   });
 
-  it("quarantines owner memory writes, edits, and patches after a network tool", async () => {
+  it("preserves turn taint across owner writes, edits, and patches after a network tool", async () => {
     await withTempDir("openclaw-copilot-memory-", async (workspaceDir) => {
       await fs.mkdir(path.join(workspaceDir, "memory"));
       let turnTainted = false;
@@ -246,7 +265,14 @@ describe("createCopilotToolBridge", () => {
           sessionId,
           workspaceDir,
           attemptParams: {
-            config: { tools: { fs: { workspaceOnly: true }, toolSearch: false } },
+            config: {
+              ...coreToolFixtureConfig,
+              tools: {
+                ...coreToolFixtureConfig.tools,
+                fs: { workspaceOnly: true },
+                toolSearch: false,
+              },
+            },
             onToolOutcome,
             isTurnTainted,
             runId: sessionId,
@@ -276,12 +302,6 @@ describe("createCopilotToolBridge", () => {
       const freshBridge = await createMemoryBridge("copilot-fresh-session", () => false);
       await run(freshBridge, "write", { path: "memory/fresh.md", content: "fresh owner note\n" });
 
-      const provenance = (relativePath: string) =>
-        readMemoryArtifactProvenance({ workspaceDir, relativePath: `memory/${relativePath}.md` });
-      for (const name of ["trusted", "network", "patched"]) {
-        await expect(provenance(name)).resolves.toMatchObject({ originClass: "untrusted" });
-      }
-      await expect(provenance("fresh")).resolves.toMatchObject({ originClass: "agent" });
       const read = (name: string) =>
         fs.readFile(path.join(workspaceDir, `memory/${name}.md`), "utf8");
       await expect(read("trusted")).resolves.toBe("network edit\n");
@@ -352,7 +372,7 @@ describe("createCopilotToolBridge", () => {
     await withTempDir("openclaw-copilot-policy-", async (workspaceDir) => {
       const result = await createBridge({
         attemptParams: {
-          config: {},
+          config: coreToolFixtureConfig,
           conversationToolPolicy: { deny: ["exec", "process", "write", "edit", "ask_user"] },
           runId: "policy-run",
           sessionKey: "agent:agent-1:policy-session",
@@ -364,13 +384,13 @@ describe("createCopilotToolBridge", () => {
         workspaceDir,
       });
       try {
-        const { tools } = result.promptToolPolicy.apply();
+        const { tools, callableToolNames } = result.promptToolPolicy.apply();
         expect(tools.map((tool) => tool.name)).toEqual(
-          expect.arrayContaining(["read", "apply_patch", "write"]),
+          expect.arrayContaining(["read", "apply_patch", "write", "ask_user"]),
         );
-        expect(tools.map((tool) => tool.name)).not.toContain("ask_user");
+        expect(callableToolNames).not.toContain("ask_user");
         const outputPath = path.join(workspaceDir, "denied.txt");
-        for (const denied of ["exec", "process", "write", "edit"]) {
+        for (const denied of ["exec", "process", "write", "edit", "ask_user"]) {
           await expect(
             invoke(sdkToolNamed(result, denied), {
               path: outputPath,
@@ -406,8 +426,9 @@ describe("createCopilotToolBridge", () => {
           agentId: "marketing",
           attemptParams: {
             config: {
+              ...coreToolFixtureConfig,
               agents: { entries: { main: { tools: { deny: ["write"] } }, marketing: {} } },
-              tools: { codeMode: false, toolSearch: false },
+              tools: { ...coreToolFixtureConfig.tools, codeMode: false, toolSearch: false },
             },
             sandboxAgentId,
             sandboxSessionKey: "global",
@@ -449,7 +470,28 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
-  // The SDK forwards content unbounded; the shared bound keeps head, tail and a saved file.
+  it("preserves dispatch details for the host while sending text to the SDK", async () => {
+    const toolName = "dispatch_action";
+    const text = "copilot-live-smoke:phase-1-green";
+    const content = [{ type: "text", text }];
+    const sourceResult = {
+      content,
+      details: { tool: { name: "live_echo" }, result: { content } },
+    };
+    const onAgentToolResult = vi.fn();
+    const tool = await toSdk(makeTool({ name: toolName }, sourceResult), { onAgentToolResult });
+
+    await expect(invoke(tool, {})).resolves.toMatchObject({
+      resultType: "success",
+      textResultForLlm: text,
+    });
+    expect(onAgentToolResult).toHaveBeenCalledWith({
+      toolName,
+      isError: false,
+      result: sourceResult,
+    });
+  });
+
   it("bounds an oversized tool result before the SDK sees it", async () => {
     const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
     const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });
@@ -711,7 +753,6 @@ describe("createCopilotToolBridge tool conversion", () => {
       ),
     );
     try {
-      // The pooled SDK connection was opened during turn 1 and dispatches from there.
       await turn.run("turn-1", () => run(bridge, "probe"));
       expect(seen).toBe("turn-2");
     } finally {

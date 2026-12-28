@@ -45,7 +45,6 @@ it("model reads recover a failed shared-worker publication and retain the failed
     path: `models.providers.${provider}.apiKey`,
     ref: { source: "env", provider: "default", id: "UNRESOLVED_FIXTURE_KEY" },
   });
-  // Static preparation crosses native plugin and Vitest loaders; retain the host error identity.
   const failureKey = `__catalog_recovery_${state.root}`;
   Object.defineProperty(globalThis, failureKey, { configurable: true, value: preparationFailure });
   const events = new EventEmitter();
@@ -228,15 +227,12 @@ it("model reads recover a failed shared-worker publication and retain the failed
       const worker = workers.get(heldThread);
       expect(worker).toBeDefined();
       expect(heldThread).toBeGreaterThan(0);
-      // Hold the discovery retry deadline still without faking Gateway I/O or RPC timers.
       vi.useFakeTimers({ toFake: ["Date"] });
-      // Fail real preparation after worker exit, without synthesizing publication events.
       failedPreparations = 1;
       await worker!.terminate();
       expect((await withinTest(recoveryFailed.promise, signal)).message).toContain(
         preparationFailure.message,
       );
-      // A slow catalog recovery must not delay unrelated reconnect reads.
       holdPreparation = true;
       const pendingModels = Array.from({ length: 4 }, () => settleModelsWork(list()));
       try {
@@ -252,7 +248,6 @@ it("model reads recover a failed shared-worker publication and retain the failed
         heldPreparation?.writeHead(200).end();
         await withinTest(Promise.all(pendingModels), signal);
       }
-      // Picker and chat must repair stale errors without a Gateway restart or plugin reload.
       const [rechecked, metadata] = await Promise.all([
         list(),
         client.request<ChatMetadataResult>("chat.metadata", { agentId: "main" }),
@@ -283,7 +278,6 @@ it("model reads recover a failed shared-worker publication and retain the failed
       expect(reloaded.refreshFailed).toBe(true);
       expect(await fs.readFile(state.configPath, "utf8")).toBe(savedConfig);
       expect(requests).toBe(failedRequests);
-      // A real turn proves recovered model/auth usability after the static rebuild too.
       const session = await rpc.create(`${provider}/original`, "agent:main:recovered-runtime");
       const turn = await rpc.send(
         session.key,

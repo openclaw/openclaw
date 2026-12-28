@@ -39,7 +39,6 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.create");
         await held.request;
         await gateway.resolveDeferred("sessions.create");
-        // The accepted draft must retire while chat's actual lazy route is held.
         await waitForCommittedNewSessionDraft(page, null, 0);
       } finally {
         held.release();
@@ -102,8 +101,6 @@ suite.define(() => {
       await gateway.setMethodResponse("sessions.list", response([created, old]));
       await gateway.resolveDeferred("sessions.create");
       await page.clock.runFor(200);
-      // Only presentation frames may elapse: no collection window, cooldown,
-      // manual refresh, or terminal message may make the new row appear.
       await page.clock.runFor(0);
       const row = page.locator(`.sidebar-recent-session[data-session-key="${created.key}"]`);
       await expect.poll(() => row.count()).toBe(1);

@@ -1,9 +1,10 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   isCronSessionDisplayKey,
+  isPhantomSessionRow,
   isSubagentSessionRow,
   isSystemCreatedSessionRow,
 } from "../shared/session-list-visibility.js";
@@ -20,11 +21,18 @@ export function readSessionListSelectionFacts(
     heartbeatIsolatedBaseSessionKey?: string;
     createdSurface?: SessionEntry["createdSurface"];
     parentSessionKey?: string;
+    pinnedAt?: number;
+    sidebarRoot?: boolean;
+    $sidebarParentKey?: string;
   } & Omit<Parameters<typeof isSystemCreatedSessionRow>[0], "key" | "classification">,
 ) {
   const parsedKey = parseAgentSessionKey(key);
   return {
     parsedKey,
+    pinnedAt:
+      entry?.pinnedAt !== undefined && isPinnableSessionEntry(key, entry, parsedKey)
+        ? entry.pinnedAt
+        : undefined,
     isCronRun: isCronRunSessionKey(key),
     isCron: isCronSessionDisplayKey(key),
     isDock: entry?.createdSurface === "plugin-dock",
@@ -43,10 +51,7 @@ export function readSessionListSelectionFacts(
           : undefined,
     }),
     isSubagent: isSubagentSessionRow(key, entry),
-    isPhantom:
-      entry?.updatedAt == null &&
-      !normalizeOptionalString(entry?.sessionId) &&
-      parsedKey?.rest === "sessions",
+    isPhantom: isPhantomSessionRow(key, entry, parsedKey),
   };
 }
 
@@ -55,10 +60,10 @@ export type SessionListTargetLookup = (key: string) =>
       agentId: string;
       entry: SessionEntry;
       selection: ReturnType<typeof readSessionListSelectionFacts>;
+      selectionFactsRevision?: object;
       storeKey?: string;
       hasBoard?: boolean;
     }
   | undefined;
 
-/** Cold rows prepare only the model facts needed by search. */
 export type SessionListModelFactsLookup = (key: string) => SessionRowSearchModelFacts;

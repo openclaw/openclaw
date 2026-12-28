@@ -82,7 +82,6 @@ function uploadedRef(root, platform, plan, planPath) {
 }
 
 function bridgeLocalTools(root, source, platform) {
-  // Reuse installed dependencies; release source stays on the selected main commit.
   const manifests = git(root, "ls-files", "package.json", "**/package.json").split("\n");
   for (const manifest of manifests) {
     const relative = path.join(path.dirname(manifest), "node_modules");
@@ -135,7 +134,6 @@ function collectArtifacts(source, recovery, platform) {
         ]
       : []),
   ];
-  // Raw Xcode logs and xcresults can contain environment or pairing credentials.
   for (const group of groups) {
     const directory = path.join(source, group.source);
     if (!fs.existsSync(directory)) {
@@ -190,6 +188,10 @@ function retainSummary(artifactPath) {
   }
 }
 
+function warnRelease(message) {
+  console.log(`${process.env.GITHUB_ACTIONS === "true" ? "::warning::" : ""}${message}`);
+}
+
 function testflightNonUploadOutcome(root, plan, sourceSha) {
   const facts = plan.testflight;
   if (!facts?.groupId || !Array.isArray(facts.builds)) {
@@ -230,9 +232,7 @@ function testflightNonUploadOutcome(root, plan, sourceSha) {
       sourceSha,
     };
   }
-  const pendingUpload = plan.buildUploads?.find((upload) =>
-    ["AWAITING_UPLOAD", "PROCESSING"].includes(upload.state),
-  );
+  const pendingUpload = plan.buildUploads?.find((upload) => upload.state === "PROCESSING");
   if (pendingUpload) {
     return {
       outcome: "deferred-processing",
@@ -258,8 +258,8 @@ function testflightNonUploadOutcome(root, plan, sourceSha) {
   }
   for (const build of facts.builds) {
     if (!refs.has(`refs/openclaw/mobile-releases/ios/${build.shortVersion}-${build.buildNumber}`)) {
-      throw new Error(
-        `TestFlight build ${build.shortVersion} (${build.buildNumber}) has no recorded source. Reconcile that upload before creating another build.`,
+      warnRelease(
+        `TestFlight build ${build.shortVersion} (${build.buildNumber}) has no recorded source. Continuing with the next build number.`,
       );
     }
   }
@@ -390,7 +390,7 @@ async function prepareAndUpload(root, platform, recovery, releaseArgs, destinati
         { mode: 0o600 },
       );
       const summary = `TestFlight: ${outcome.outcome}. No new build uploaded.\n`;
-      console.log(summary.trim());
+      warnRelease(summary.trim());
       if (process.env.GITHUB_STEP_SUMMARY) {
         fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
       }
@@ -513,7 +513,6 @@ async function recoverAndroidFirebase(root, recovery) {
       "Firebase recovery requires a saved Android internal plan with Firebase configuration.",
     );
   }
-  // The immutable Play record must exist before any Firebase-only recovery.
   const playRef = uploadedRef(root, "android", plan, planPath);
   const firebase = createAndroidFirebaseDistribution({ env: process.env });
   await distributeAndroidFirebase(firebase, plan, recovery, playRef);
@@ -549,7 +548,6 @@ function stageIos(root, recovery) {
   } else {
     git(root, "worktree", "add", "--detach", source, plan.sourceSha);
   }
-  // Recover with corrected tooling while retaining the uploaded source for identity checks.
   run("/bin/bash", ["scripts/ios-release-upload.sh", "--stage-only", ...uploadArgs(plan)], root, {
     stdio: "inherit",
     env: releaseEnvironment("ios", recovery, plan.sourceSha),
@@ -633,7 +631,6 @@ async function runCli() {
     fs.mkdirSync(parent, { recursive: true });
     recovery = fs.mkdtempSync(path.join(parent, `${platform}-release-`));
   }
-  // Recovery data must survive removing its source worktree.
   const relativeRecovery = path.relative(root, recovery);
   if (
     relativeRecovery === "" ||

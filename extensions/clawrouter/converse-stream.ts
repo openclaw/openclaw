@@ -67,7 +67,6 @@ export function createClawRouterConverseStream(
       endpoint: model.baseUrl,
       apiKey: auth.apiKey,
       async send(request, signal) {
-        // The native SDK's JsonCodec2 emits UTF-8 bytes, not necessarily a string.
         const serialized =
           typeof request.body === "string"
             ? Buffer.from(request.body, "utf8")

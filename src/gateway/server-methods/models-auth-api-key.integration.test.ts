@@ -6,6 +6,9 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { loadPersistedAuthProfileStore } from "../../agents/auth-profiles/persisted.js";
 import { upsertAuthProfileWithLockOrThrow } from "../../agents/auth-profiles/profiles.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
+import { captureGatewayStateOwner } from "../../infra/gateway-state-owner.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   connectGatewayClient,
@@ -94,7 +97,6 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
     env: { ...MODELS_AUTH_INTEGRATION_ENV },
   });
   const token = "api-key-billing-fixture-token";
-  // The user's order already prefers the key, but only the subscription sign-in is stored.
   const cfg = {
     auth: {
       order: { fixture: ["fixture:manual", "fixture:account"] },
@@ -140,13 +142,138 @@ it("models.authSetApiKey reports a key-first billing move apart from the apply w
           expect.stringContaining(`agents.entries.main.subagents.model (agent main): ${route}`),
         ],
       });
-      // A repeated save leaves billing where it is and reports nothing.
       expect(await save()).toEqual({ provider: "fixture", profileId: "fixture:manual" });
     } finally {
       await disconnectGatewayClient(client);
       await server.close({ reason: "API-key billing contract test complete" });
     }
   } finally {
+    await state.cleanup();
+  }
+});
+
+it("models.authSetApiKey updates an explicit profileId live and rejects mismatched profiles", async () => {
+  const state = await createOpenClawTestState({
+    label: "models-auth-api-key-profile-id",
+    env: { ...MODELS_AUTH_INTEGRATION_ENV },
+  });
+  const token = "api-key-profile-id-fixture-token";
+  const cfg = {
+    agents: {
+      entries: { main: { workspace: state.workspaceDir } },
+    },
+    plugins: { enabled: false },
+    gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+  };
+  try {
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "openrouter:default",
+      credential: { type: "api_key", provider: "openrouter", key: "sk-or-stale-key" },
+    });
+    await upsertAuthProfileWithLockOrThrow({
+      profileId: "other:default",
+      credential: { type: "api_key", provider: "other", key: "sk-other-key" },
+    });
+    const { client, server } = await startGatewayWithClient({
+      cfg,
+      configPath: state.configPath,
+      token,
+      scopes: ["operator.admin"],
+    });
+    try {
+      await server.startupSettled;
+      const saved = await client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+        provider: "openrouter",
+        apiKey: "sk-or-fresh-key",
+        profileId: "openrouter:default",
+      });
+      expect(validateModelsAuthSetApiKeyResult(saved)).toBe(true);
+      expect(saved).toMatchObject({
+        provider: "openrouter",
+        profileId: "openrouter:default",
+      });
+      const persisted = loadPersistedAuthProfileStore()?.profiles;
+      expect(persisted?.["openrouter:default"]).toMatchObject({
+        type: "api_key",
+        provider: "openrouter",
+        key: "sk-or-fresh-key",
+      });
+      expect(persisted?.["openrouter:manual"]).toBeUndefined();
+
+      await expect(
+        client.request("models.authSetApiKey", {
+          provider: "openrouter",
+          apiKey: "sk-or-fresh-key",
+          profileId: "other:default",
+        }),
+      ).rejects.toThrow(/another sign-in/i);
+    } finally {
+      await disconnectGatewayClient(client);
+      await server.close({ reason: "API-key profileId contract test complete" });
+    }
+  } finally {
+    await state.cleanup();
+  }
+});
+
+it("models.authSetApiKey keeps the shared key for CLI saves and replaces it for app saves", async () => {
+  const state = await createOpenClawTestState({
+    label: "models-auth-api-key-agent",
+    env: { ...MODELS_AUTH_INTEGRATION_ENV },
+  });
+  const token = "api-key-agent-fixture-token";
+  const cfg = {
+    agents: {
+      ownership: "explicit",
+      entries: { main: { workspace: state.workspaceDir }, work: {} },
+    },
+    models: {
+      providers: { bound: { baseUrl: "http://127.0.0.1:9/v1", apiKey: "inline", models: [] } },
+    },
+    plugins: { enabled: false },
+    gateway: { mode: "local", auth: { mode: "token", token }, reload: { mode: "off" } },
+  };
+  const lock = await acquireGatewayLock({ env: state.env, allowInTests: true, role: "gateway" });
+  try {
+    await lock!.run(async () => {
+      await upsertAuthProfileWithLockOrThrow({
+        profileId: "fixture:manual",
+        credential: { type: "api_key", provider: "fixture", key: "shared-key" },
+      });
+      const { client, server } = await startGatewayWithClient({
+        cfg,
+        configPath: state.configPath,
+        token,
+        scopes: ["operator.admin"],
+      });
+      try {
+        await server.startupSettled;
+        const owner = captureGatewayStateOwner(resolveOpenClawStateSqlitePath(state.env));
+        const save = (provider: string, apiKey: string, expectedOwnerId?: string) =>
+          client.request<ModelsAuthSetApiKeyResult>("models.authSetApiKey", {
+            provider,
+            apiKey,
+            agentId: "work",
+            ...(expectedOwnerId ? { expectedOwnerId } : {}),
+          });
+        const sharedKey = () => loadPersistedAuthProfileStore()?.profiles["fixture:manual"];
+        await expect(save("bound", "work-key", owner!.ownerId)).rejects.toMatchObject({
+          message: expect.stringContaining("Nothing was saved."),
+          details: { mutationAccepted: false },
+        });
+        await save("fixture", "app-key");
+        expect(sharedKey()).toMatchObject({ key: "app-key" });
+        expect((await save("fixture", "work-key", owner!.ownerId)).warning).toContain(
+          "Saved for work only.",
+        );
+        expect(sharedKey()).toMatchObject({ key: "app-key" });
+      } finally {
+        await disconnectGatewayClient(client);
+        await server.close({ reason: "agent API-key contract test complete" });
+      }
+    });
+  } finally {
+    await lock?.release();
     await state.cleanup();
   }
 });

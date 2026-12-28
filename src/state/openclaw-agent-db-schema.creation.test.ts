@@ -37,7 +37,6 @@ describe("fresh agent schema admission", () => {
       const admissionReads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
       try {
         ensureOpenClawAgentSchema(database, "fresh", ":memory:");
-        // One initial version read and one capture of the installed schema suffice.
         expect(
           admissionReads.queries.filter((sql) => /^PRAGMA user_version$/iu.test(sql)).length,
         ).toBeLessThanOrEqual(2);

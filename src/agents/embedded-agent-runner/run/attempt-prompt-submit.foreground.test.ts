@@ -1,4 +1,8 @@
 import path from "node:path";
+import {
+  notifyProviderStreamOpened,
+  withProviderAcceptanceObserver,
+} from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
@@ -6,8 +10,16 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import { memorySessionActorOwners } from "../../../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../../../config/sessions/session-actor-storage-acquisition.js";
 import type { Context } from "../../../llm/types.js";
+import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
+import { createReplyOperation } from "../../../sessions/session-controller.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import { readUnsentRecording } from "../../../sessions/user-turn-transcript-admission.js";
+import { excludeUnsentRecording } from "../../../sessions/user-turn-transcript-updates.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../../sessions/user-turn-transcript.test-support.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -136,7 +148,6 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
         return;
       }
       reloaded = true;
-      // A pending background result takes precedence over the summary on bounded reload.
       const pending = {
         ...createAssistant(
           { ...testModel, provider: "openclaw", id: "automation-result" },
@@ -386,6 +397,123 @@ it("rechecks authority after awaiting persistence, before dispatch", async () =>
   }
 });
 
+it.each(["none", "http", "stream", "omitted"])(
+  "keeps a recording bound until the foreground provider responds (%s)",
+  async (response) => {
+    const confirmed = response === "http" || response === "stream";
+    await withOpenClawTestState({ label: "recording-dispatch" }, async ({ workspaceDir }) => {
+      const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
+      const message: PersistedUserTurnMessage = {
+        role: "user",
+        content: "transcript prompt",
+        timestamp: 1,
+        idempotencyKey: "recording:user",
+        __openclaw: {
+          media: [{ url: "media://inbound/clip.wav", nativeAudio: true }],
+          chatSendRuntime: { recordingRevision: "selected" },
+        },
+      };
+      const recorder = createUserTurnTranscriptRecorder({ target, message });
+      await recorder.persistApproved();
+      expect(await readTranscriptMessages(target)).toMatchObject([
+        { excludeFromContext: true, __openclaw: { media: message["__openclaw"]?.media } },
+      ]);
+      const { activeSession } = createSession();
+      const onResponse = vi.fn();
+      const onAcceptance = vi.fn();
+      const failure = new Error(response !== "none" ? "Rate limited" : "connect ECONNREFUSED");
+      activeSession.agent.streamFn = async (model, _context, options) => {
+        if (response === "stream") {
+          await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+        } else if (response !== "none") {
+          await options?.onResponse?.({ status: 429, headers: {} }, model);
+        }
+        throw failure;
+      };
+      await expect(
+        submitEmbeddedAttemptPrompt({
+          ...createBaseInput(),
+          attempt: { sessionId, userTurnTranscriptRecorder: recorder },
+          activeSession,
+          promptActiveSession: async (_prompt, options) => {
+            options?.preflightResult?.(true);
+            await activeSession.agent.streamFn(
+              testModel,
+              { messages: response === "omitted" ? [] : [message] },
+              withProviderAcceptanceObserver({ onResponse }, onAcceptance),
+            );
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(onResponse).toHaveBeenCalledTimes(
+        response === "http" || response === "omitted" ? 1 : 0,
+      );
+      expect(onAcceptance).toHaveBeenCalledTimes(response === "stream" ? 1 : 0);
+      const recording = readUnsentRecording(recorder);
+      expect(recording?.revision).toBe(confirmed ? undefined : "selected");
+      if (recording) {
+        await excludeUnsentRecording(recorder, recording.revision, () => {});
+      }
+      const [saved] = await readTranscriptMessages(target);
+      expect(saved?.excludeFromContext).toBe(confirmed ? undefined : true);
+    });
+  },
+);
+
+it("only confirms steered recordings carried by the responding request", async () => {
+  await withOpenClawTestState({ label: "recording-steer" }, async ({ workspaceDir }) => {
+    const target = createSqliteTranscriptTarget({ dir: workspaceDir, sessionId });
+    const replyOperation = createReplyOperation({
+      sessionId,
+      sessionKey: target.sessionKey,
+      resetTriggered: false,
+    });
+    const makeClip = async (idempotencyKey: string) => {
+      const message = {
+        ...makeUserMessage("listen", 1),
+        idempotencyKey,
+        __openclaw: {
+          media: [{ url: "media://inbound/clip.wav", nativeAudio: true as const }],
+          chatSendRuntime: { recordingRevision: "selected" },
+        },
+      };
+      const recorder = createUserTurnTranscriptRecorder({ target, message });
+      await recorder.persistApproved();
+      trackSteeredRecording(replyOperation, recorder);
+      return { message, recorder };
+    };
+    try {
+      const sent = await makeClip("steer:sent");
+      const waiting = await makeClip("steer:waiting");
+      const { activeSession } = createSession();
+      const failure = new Error("stream interrupted");
+      activeSession.agent.streamFn = async (_model, _context, options) => {
+        await notifyProviderStreamOpened({ options, cancelStream: vi.fn() });
+        throw failure;
+      };
+      const attempt = { sessionId, replyOperation };
+      await expect(
+        submitEmbeddedAttemptPrompt({
+          ...createBaseInput(),
+          activeSession,
+          attempt,
+          promptActiveSession: async (_prompt, options) => {
+            options?.preflightResult?.(true);
+            await activeSession.agent.streamFn(testModel, { messages: [{ ...sent.message }] }, {});
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(readUnsentRecording(sent.recorder)).toBeUndefined();
+      expect(readUnsentRecording(waiting.recorder)?.revision).toBe("selected");
+      const [first, second] = await readTranscriptMessages(target);
+      expect(first?.excludeFromContext).toBeUndefined();
+      expect(second?.excludeFromContext).toBe(true);
+    } finally {
+      replyOperation.complete();
+    }
+  });
+});
+
 describe("provider retry and cold history", () => {
   const provider = { id: "fixture", label: "Fixture", auth: [] };
   it.each([
@@ -482,6 +610,7 @@ describe("provider retry and cold history", () => {
               attempt: { sessionId, model, modelId: model.id, prompt: text },
               isRawModelRun: false,
               prepared: {
+                systemPrompt: { systemPromptText: "Test session prompt" },
                 sessionRuntime: {
                   agentSession: {
                     activeSession: session,
@@ -651,7 +780,6 @@ describe("provider retry and cold history", () => {
         const reopened = await createPersistedSession();
         await reopened.submit("second");
         expect(requests).toHaveLength(3);
-        // Boundary timestamp text and content before retained responses must replay byte-for-byte.
         const providerPrefix = (messages: Context["messages"]) =>
           JSON.stringify(messages.map(({ role, content }) => ({ role, content })));
         expect(providerPrefix(requests[2]!.slice(0, requests[0]!.length))).toBe(

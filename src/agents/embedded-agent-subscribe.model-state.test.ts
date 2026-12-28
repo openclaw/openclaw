@@ -1,3 +1,5 @@
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   AssistantMessageEventStream,
@@ -7,6 +9,16 @@ import {
 } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { onTestFinished, expect, it, vi } from "vitest";
+import {
+  captureToolLoop,
+  makeTool,
+} from "../../packages/agent-core/src/agent-loop.test-support.js";
+import {
+  completedResponse,
+  outputItem,
+  wireCall,
+  wireMessage,
+} from "../../packages/ai/src/transports/openai-stream-cases.test-support.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import * as agentEvents from "../infra/agent-events.js";
 import type { AssistantHistoryMessage, HistoryUsage } from "../llm/types.js";
@@ -14,6 +26,7 @@ import { runAgentLoop, type AgentEvent } from "../plugin-sdk/agent-core.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./embedded-agent-runner/run/failover-retry-controller.js";
 import { createSubscribedSessionHarness as subscribe } from "./embedded-agent-subscribe.e2e-harness.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { recordSessionModelUsage } from "./sessions/session-model-usage.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -113,7 +126,6 @@ async function runUsageCalls(
     },
     async (event) => {
       emit(event);
-      // AgentSession persists assistant messages after its listeners return.
       if (event.type === "message_end" && event.message.role === "assistant") {
         completed.push(structuredClone(event.message));
       }
@@ -281,17 +293,95 @@ it.each(["error", "stop"] as const)(
   },
 );
 
+it.each(["streamed", "recovered"])(
+  "counts %s text before an async tool only on the response tail",
+  async (arrival) => {
+    const model = makeProviderModelFixture<"openai-responses">({
+      id: "gpt-6-astra",
+      provider: "openai",
+      api: "openai-responses",
+      baseUrl: "https://api.openai.com/v1",
+      cost: { input: 10, cacheRead: 1, cacheWrite: 12.5, output: 50 },
+    });
+    const text = { ...wireMessage("msg_progress", "Checking."), phase: "commentary" };
+    const call = { ...wireCall("lookup", "lookup"), status: "completed", async: true };
+    const events = [
+      ...(arrival === "streamed"
+        ? [
+            outputItem("added", { ...text, status: "in_progress", content: [] }),
+            outputItem("done", text),
+            outputItem("added", { ...call, status: "in_progress", arguments: "" }, 1),
+            outputItem("done", call, 1),
+          ]
+        : []),
+      completedResponse("resp_lookup", [text, call], {
+        model: model.id,
+        object: "response",
+        end_turn: false,
+        usage: {
+          input_tokens: 1200,
+          input_tokens_details: { cached_tokens: 1024, cache_write_tokens: 0 },
+          output_tokens: 50,
+          output_tokens_details: { reasoning_tokens: 0 },
+          total_tokens: 1250,
+        },
+      }),
+    ];
+    const host = createAiTransportHost({
+      buildModelFetch: () => async () =>
+        new Response(
+          events
+            .map(
+              (event, sequence_number) =>
+                `data: ${JSON.stringify({ ...event, sequence_number })}\n\n`,
+            )
+            .join(""),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+    const onAgentEvent = vi.fn();
+    const { emit, subscription } = createSubscribedSessionHarness({
+      runId: `usage-${arrival}`,
+      lifecycleGeneration: agentEvents.getAgentEventLifecycleGeneration(),
+      onAgentEvent,
+    });
+    const executed: string[] = [];
+    const messages = await runWithAiTransportHost(
+      host,
+      () =>
+        captureToolLoop({
+          tools: [makeTool("lookup", executed), { ...makeTool("sessions_yield"), async: false }],
+          config: { model, apiKey: "test-key", transport: "sse", shouldStopAfterTurn: () => true },
+          streamFn: createOpenAIResponsesTransportStreamFn(),
+          onEvent: emit,
+        }).run,
+    );
+    await subscription.waitForPendingEvents();
+    expect(executed).toEqual(["lookup"]);
+    expect(messages.filter((message) => message.role === "assistant")).toMatchObject([
+      { stopReason: "toolUse", usage: { totalTokens: 0, cost: { total: 0 } } },
+      { stopReason: "stop", usage: { totalTokens: 1250, cost: { total: 0.005284 } } },
+    ]);
+    expect(subscription.getUsageTotals()).toMatchObject({
+      input: 176,
+      cacheRead: 1024,
+      output: 50,
+      total: 1250,
+      cost: { total: 0.005284 },
+    });
+    expect(usageEvents(onAgentEvent)).toEqual([{ stream: "usage", data: { outputTokens: 50 } }]);
+  },
+);
+
 it("accounts queued message_end delivery across a retry", async () => {
-  const deliveryStarted = createDeferred();
-  const releaseDelivery = createDeferred();
+  const deliveryGate = createEnteredGate();
   const secondCompleted = createDeferred();
   const admittedUsage: HistoryUsage[] = [];
   const onAgentEvent = vi.fn();
   const onModelUsage = vi.fn();
   const onBlockReplyFlush = vi.fn();
   const onBlockReply = vi.fn().mockImplementationOnce(() => {
-    deliveryStarted.resolve();
-    return releaseDelivery.promise;
+    return deliveryGate.hold();
   });
   const harness = createSubscribedSessionHarness({
     runId: "queued-usage-message_end",
@@ -334,7 +424,7 @@ it("accounts queued message_end delivery across a retry", async () => {
     },
   );
   try {
-    await Promise.race([deliveryStarted.promise, running]);
+    await Promise.race([deliveryGate.entered, running]);
     await Promise.race([secondCompleted.promise, running]);
     expect(onBlockReply).toHaveBeenCalledOnce();
     expect(onBlockReplyFlush).not.toHaveBeenCalled();
@@ -356,7 +446,7 @@ it("accounts queued message_end delivery across a retry", async () => {
       { stream: "usage", data: { outputTokens: 20 } },
     ]);
   } finally {
-    releaseDelivery.resolve();
+    deliveryGate.release();
     await running.finally(() => subscription.unsubscribe());
   }
   expect(onBlockReply).toHaveBeenCalledTimes(2);
@@ -380,6 +470,7 @@ it.each([
   [
     "authoritative zero token report",
     {
+      streamedUsage: makeUsage({ input: 7, output: 5, cost: 0.1 }),
       usage: makeUsage({
         usageReport: { state: "available" },
         contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 },
@@ -398,12 +489,45 @@ it.each([
     12,
   ],
   [
+    "an unmeasured streamed cache before an empty final result",
+    {
+      streamedUsage: makeUsage({ input: 7, output: 5, cacheTelemetry: { state: "unavailable" } }),
+      usage: makeUsage(),
+    },
+    { ...expectedUsage(7, 5), cacheTelemetry: { state: "unavailable" } },
+    12,
+  ],
+  [
+    "mixed streamed cache coverage before an empty final result",
+    {
+      streamedUsage: makeUsage({
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+      }),
+      usage: makeUsage(),
+    },
+    {
+      ...expectedUsage(50, 4),
+      total: 204,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" },
+      cacheUnmeasuredInput: 100,
+    },
+    204,
+  ],
+  [
     "streamed usage before a zero error result",
     {
       streamedUsage: makeUsage({
         input: 7,
         output: 5,
         cacheWrite: 4,
+        cacheTelemetry: { state: "available" },
         cacheWrite1h: 3,
         cacheWrite5m: 1,
         reasoningTokens: 2,
@@ -416,6 +540,7 @@ it.each([
     {
       ...expectedUsage(7, 5, 0.125, true),
       cacheWrite: 4,
+      cacheTelemetry: { state: "available" },
       cacheWrite1h: 3,
       cacheWrite5m: 1,
       reasoningTokens: 2,
@@ -516,7 +641,6 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
     "Source receipt",
   );
   expect(agentEvents.readAgentAssistantSource(terminal)).toBe(sourceReceipt);
-  // Transcript projection and a caller changing the terminal must not rewrite the kept answer.
   final.content[0] = { type: "thinking", thinking: "projected" };
   final.usage.input = 999;
   expectDefined(final.openclawDelivery?.mediaUrls, "Source media URLs")[0] =
@@ -542,6 +666,41 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
     audioAsVoice: true,
   });
   expect(agentEvents.readAgentAssistantSource(kept)).toBe(sourceReceipt);
+});
+
+it.each([
+  { status: "partial", cost: 0.1 },
+  { status: "unavailable", cost: 0 },
+] as const)("keeps a streamed $status cost when the final usage is empty", async (streamed) => {
+  const harness = createSubscribedSessionHarness({ runId: `run-streamed-${streamed.status}` });
+  const streamedUsage = makeUsage({ input: 7, output: 5, cost: streamed.cost });
+  streamedUsage.cost.status = streamed.status;
+  const completed = await runUsageCalls(harness, [{ usage: makeUsage(), streamedUsage }]);
+  expect(completed[0]?.usage).toMatchObject({
+    input: 7,
+    output: 5,
+    cost: { total: streamed.cost, status: streamed.status },
+  });
+  expect(harness.subscription.getUsageTotals()?.costStatus).toBe(streamed.status);
+  harness.subscription.unsubscribe();
+});
+
+it("keeps a streamed billed total when the final estimate has missing prices", async () => {
+  const harness = createSubscribedSessionHarness({
+    runId: "run-billed-stream",
+    lifecycleGeneration: agentEvents.getAgentEventLifecycleGeneration(),
+  });
+  const usage = makeUsage({ input: 100, output: 20 });
+  usage.cost.status = "unavailable";
+  const completed = await runUsageCalls(harness, [
+    { usage, streamedUsage: makeUsage({ input: 100, output: 20, cost: 0.125, billed: true }) },
+  ]);
+  const totals = harness.subscription.getUsageTotals();
+  expect(totals?.cost).toEqual({ total: 0.125, totalOrigin: "provider-billed" });
+  expect(totals).not.toHaveProperty("costStatus");
+  expect(completed[0]?.usage.cost).toMatchObject({ total: 0.125, totalOrigin: "provider-billed" });
+  expect(completed[0]?.usage.cost).not.toHaveProperty("status");
+  harness.subscription.unsubscribe();
 });
 
 it("retains billed cost-only usage after a prior model call", async () => {

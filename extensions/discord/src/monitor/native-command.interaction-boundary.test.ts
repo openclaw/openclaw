@@ -39,7 +39,6 @@ import {
   createDiscordNativeCommand,
 } from "./native-command.js";
 
-// Keep transcript persistence outside this interaction boundary fixture.
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof SessionTranscriptRuntime>()),
   recordDeliveredCommandExchange: vi.fn(async () => ({ ok: true })),
@@ -209,7 +208,6 @@ function denyThreadParent(harness: ReturnType<typeof createHarness>) {
   });
 }
 
-// REST is controlled; construction, access policy, routing and serialization are real.
 type Surface = "status" | "autocomplete" | "picker";
 function interactionFor(
   surface: Surface,

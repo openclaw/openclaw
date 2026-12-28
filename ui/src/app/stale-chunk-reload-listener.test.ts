@@ -4,6 +4,7 @@ import { CONTROL_UI_BUILD_INFO } from "../build-info.ts";
 import { dispatchPreloadError, stubDocumentNavigation } from "./stale-chunk-reload.test-support.ts";
 import {
   cancelStaleChunkRecovery,
+  ignoreOptionalImportFailure,
   installStaleChunkReloadListener,
   retryControlUiImport,
   scheduleStaleChunkReload,
@@ -23,6 +24,30 @@ afterEach(async () => {
 });
 
 describe("installStaleChunkReloadListener", () => {
+  it("keeps the next stale panel eligible after a handled meter failure", async () => {
+    const replace = stubDocumentNavigation();
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(
+          '<script>globalThis.OPENCLAW_CONTROL_UI_BUILD_INFO={"buildId":"updated"};</script>',
+        ),
+    );
+    const uninstall = installStaleChunkReloadListener();
+    try {
+      const meter = new TypeError("Failed to fetch dynamically imported module: meter.js");
+      dispatchPreloadError(meter);
+      ignoreOptionalImportFailure(meter);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replace).not.toHaveBeenCalled();
+      dispatchPreloadError(new TypeError("Failed to fetch dynamically imported module: panel.js"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replace).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
+
   it("keeps ordinary recovery available after confirming the same build", async () => {
     const replace = stubDocumentNavigation();
     vi.stubGlobal(

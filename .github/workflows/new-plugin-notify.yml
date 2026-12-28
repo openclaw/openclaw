@@ -20,7 +20,9 @@ jobs:
         with:
           persist-credentials: false
           filter: blob:none
-          sparse-checkout: /extensions/*/openclaw.plugin.json
+          sparse-checkout: |
+            /extensions/*/openclaw.plugin.json
+            /scripts/post-tideclaw-discord-message.sh
           sparse-checkout-cone-mode: false
 
       # Tideclaw posts one message per push listing each newly added plugin manifest.
@@ -35,13 +37,11 @@ jobs:
           git fetch --no-tags --depth=1 --filter=blob:none origin "$BEFORE_SHA"
           mapfile -t added < <(git diff --name-only --diff-filter=A "$BEFORE_SHA" "$GITHUB_SHA" -- 'extensions/*/openclaw.plugin.json')
           if [ "${#added[@]}" -eq 0 ]; then echo "No new plugins."; exit 0; fi
-          : "${TOKEN:?Set the TIDECLAW_DISCORD_BOT_TOKEN secret}" "${CHANNEL_ID:?Set the DISCORD_MAINTAINERS_CHANNEL_ID variable}"
+          : "${CHANNEL_ID:?Set the DISCORD_MAINTAINERS_CHANNEL_ID variable}"
           content=$(jq -rs --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
             ["🧩 New plugin alert! [commit](<https://github.com/\($repo)/commit/\($sha)>):"]
             + map("* **\(.name // .id)** (`\(.id)`)" + (if .description then " — " + .description[:200] else "" end)) | join("\n")' "${added[@]}")
           jq -n --arg content "$content" --arg nonce "plugin-${GITHUB_SHA:0:18}" \
             '{content: $content, flags: 4, allowed_mentions: {parse: []}, nonce: $nonce, enforce_nonce: true}' |
-            curl -fsS --retry 3 -o /dev/null -X POST --data @- \
-              -H "Authorization: Bot $TOKEN" -H "Content-Type: application/json" \
-              "https://discord.com/api/v10/channels/$CHANNEL_ID/messages"
+            bash scripts/post-tideclaw-discord-message.sh "$CHANNEL_ID" >/dev/null
           echo "Announced ${#added[@]} new plugin(s)."

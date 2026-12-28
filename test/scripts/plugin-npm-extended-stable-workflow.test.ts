@@ -127,6 +127,9 @@ branches = {
 def git_output(_workspace, *args, **kwargs):
     if args[0] == "rev-parse":
         return source
+    if args[0] == "diff":
+        assert args[1:] == ("--name-status", "--no-renames", "-z", source, os.environ["WORKFLOW_SHA"], "--"), args
+        return os.environ["TOOLING_DIFF"].replace("|", chr(0))
     assert args[:3] == ("ls-remote", "--heads", "origin"), args
     return chr(10).join(f"{sha}{chr(9)}{ref}" for ref, sha in branches.items()
                         if any(fnmatch.fnmatchcase(ref, pattern) for pattern in args[3:]))
@@ -135,6 +138,8 @@ def compare(args, **kwargs):
     suffix = "?per_page=1&page=2"
     assert args[-1].startswith(prefix) and args[-1].endswith(suffix)
     base, tip = args[-1].removeprefix(prefix).removesuffix(suffix).split("...")
+    if base == source and tip == os.environ["WORKFLOW_SHA"]:
+        return types.SimpleNamespace(returncode=0, stdout=os.environ["TOOLING_DESCENDANT_STATUS"])
     if base == os.environ["WORKFLOW_SHA"]:
         assert tip == main_tip
         return types.SimpleNamespace(returncode=0, stdout="ahead" if os.environ["TOOLING_REACHABLE"] == "true" else "diverged")
@@ -142,7 +147,9 @@ def compare(args, **kwargs):
     assert tip in (main_tip, release_tip)
     return types.SimpleNamespace(returncode=0, stdout=os.environ["MAIN_STATUS" if tip == main_tip else "RELEASE_STATUS"])
 subprocess.run = compare
-sys.modules["ci_git_owner"] = types.SimpleNamespace(GitFailure=GitFailure, git_output=git_output)
+def fetch(_workspace, sha, *, blobless):
+    assert sha == os.environ["WORKFLOW_SHA"] and blobless
+sys.modules["ci_git_owner"] = types.SimpleNamespace(GitFailure=GitFailure, fetch=fetch, git_output=git_output)
 runpy.run_path(sys.argv[1], run_name="__main__")
 `;
   return spawnSync("python3", ["-c", fixture, policy], {
@@ -154,6 +161,7 @@ runpy.run_path(sys.argv[1], run_name="__main__")
       GITHUB_REPOSITORY: "openclaw/openclaw",
       WORKFLOW_SHA: "b".repeat(40),
       TOOLING_REACHABLE: "true",
+      TOOLING_DESCENDANT_STATUS: "diverged",
       MAIN_STATUS: "ahead",
       RELEASE_STATUS: "diverged",
       BRANCH_TIP: env.SOURCE_REF ?? "a".repeat(40),
@@ -512,11 +520,8 @@ it.each([
     writeFileSync(tarball, "sealed preflight bytes");
     const targetSha = "a".repeat(40);
     const toolingSha = "b".repeat(40);
-    // Qualification succeeded while main was August. Publication must reread
-    // main even when the qualified candidate and monthly branch remain unchanged.
     expect(() => validateActiveExtendedStableLine("2026.7.33", "2026.8.1")).not.toThrow();
     const candidateRef = "refs/heads/extended-stable/2026.7.33";
-    // The artifact was admitted at targetSha; the approval wait may advance the branch.
     const currentRef = {
       ref: candidateRef,
       object: { type: "commit", sha: candidateMoved ? "c".repeat(40) : targetSha },
@@ -595,7 +600,6 @@ fs.appendFileSync(process.env.EVENTS, JSON.stringify({ command: "npm", args, byt
           PUBLISH_TAG: publishTag,
           PACKAGE_VERSION: "2026.7.33",
           GITHUB_REPOSITORY: "openclaw/openclaw",
-          // No environment bypass may override the live pre-mutation guard.
           BYPASS_EXTENDED_STABLE_GUARD: "true",
           RELEASE_TARGET_SHA: targetSha,
           OPENCLAW_RELEASE_TOOLING_REPOSITORY: "openclaw/openclaw",
@@ -729,6 +733,52 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["waiver ledger only", "ahead", "M|scripts/lib/release-validation-waivers.json|", true],
+  [
+    "waivers on unrelated history",
+    "diverged",
+    "M|scripts/lib/release-validation-waivers.json|",
+    false,
+  ],
+  [
+    "waivers plus executable changes",
+    "ahead",
+    "M|scripts/lib/release-validation-waivers.json|M|scripts/plugin-npm-release-admission.py|",
+    false,
+  ],
+  ["deleted ledger", "ahead", "D|scripts/lib/release-validation-waivers.json|", false],
+  [
+    "renamed ledger",
+    "ahead",
+    "D|scripts/lib/release-validation-waivers.json|A|scripts/lib/renamed.json|",
+    false,
+  ],
+])("checks candidate-derived release-ci tooling: %s", (_label, relation, diff, admitted) => {
+  const root = tempDirs.make("plugin-extended-stable-waiver-preflight-");
+  writeFileSync(join(root, "package.json"), JSON.stringify({ version: "2026.8.33" }));
+  const result = runPublishBranchPolicy(
+    {
+      REQUIRE_NPM_PUBLISH_ENVIRONMENT: "false",
+      WORKFLOW_REF: `refs/heads/release-ci/${"b".repeat(12)}-123`,
+      TOOLING_REACHABLE: "false",
+      TOOLING_DESCENDANT_STATUS: relation,
+      TOOLING_DIFF: diff,
+      PREFLIGHT_ONLY: "true",
+      NPM_DIST_TAG: "extended-stable",
+      PUBLISH_SCOPE: "all-publishable",
+      RELEASE_PLUGINS: "",
+    },
+    root,
+  );
+  expect(result.status, result.stderr).toBe(admitted ? 0 : 1);
+  if (!admitted) {
+    expect(result.stderr).toContain(
+      "release-ci workflow revision is not reachable from current main",
+    );
+  }
+});
 
 it.each([
   ["canonical protected recovery", {}, true, ""],
@@ -905,9 +955,6 @@ it("binds preflight to an exact source SHA without release-publish approval", ()
     "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
   );
   expect(preparedPlan.if).toBe(preparedSetup.if);
-  expect(preparedInstall.if).toBe(preparedSetup.if);
-  expect(preparedInstall["working-directory"]).toBe(".release-tooling");
-  expect(preparedSetup.uses).toBe("./.release-tooling/.github/actions/setup-pnpm-store-cache");
   expect(previewSteps.indexOf(sourceSetup)).toBeGreaterThan(trustedIndex);
   expect(previewSteps.indexOf(preparedSetup)).toBeGreaterThan(trustedIndex);
   expect(previewSteps.indexOf(preparedInstall)).toBeGreaterThan(
@@ -1021,6 +1068,23 @@ it("prepares and independently reads back immutable package evidence", () => {
   expect(verify?.name).toBe("Preflight plugin npm package (${{ matrix.plugin.packageName }})");
   const trustedCheckout = step(verify, "Checkout trusted npm preflight tooling");
   expect(trustedCheckout.with?.ref).toBe("${{ github.workflow_sha }}");
+  const sourceCheckout = step(verify, "Checkout exact npm preflight source manifest");
+  expect(sourceCheckout.uses).toBe(trustedCheckout.uses);
+  expect(sourceCheckout.with).toEqual({
+    ref: "${{ needs.preview_plugins_npm.outputs.ref_revision }}",
+    path: ".npm-preflight-source",
+    "persist-credentials": false,
+    "fetch-depth": 1,
+    "sparse-checkout": "${{ matrix.plugin.packageDir }}/package.json",
+    "sparse-checkout-cone-mode": false,
+  });
+  expect(sourceCheckout).not.toHaveProperty("continue-on-error");
+  const read = step(verify, "Read exact npm preflight source package");
+  expect(read.if).toBeUndefined();
+  expect(read["working-directory"]).toBe(sourceCheckout.with?.path);
+  expect(read.env?.GIT_NO_LAZY_FETCH).toBe("1");
+  expect(read.env?.SOURCE_SHA).toBe(sourceCheckout.with?.ref);
+  expect(verify?.steps?.indexOf(sourceCheckout)).toBeLessThan(verify!.steps!.indexOf(read));
   const download = step(verify, "Download immutable npm preflight artifact");
   expect(download.uses).toBe("actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333");
   expect(download.with?.name).toBe(

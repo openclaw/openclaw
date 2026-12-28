@@ -73,7 +73,6 @@ export function shouldEmitSignalReactionNotification(params: {
     const normalizedAccount = accountId ? normalizeE164(accountId) : undefined;
     return targets.some((target) => {
       if (target.kind === "uuid") {
-        // UUID-only reaction payloads omit the phone identity carried by account.
         return [accountId, normalizedAccountUuid].some(
           (candidate) => candidate === target.id || candidate === `uuid:${target.id}`,
         );
@@ -104,10 +103,12 @@ export function buildSignalReactionSystemEventText(params: {
 
 export async function finalizeSignalStatusReaction(params: {
   controller: StatusReactionController;
-  outcome: "done" | "error";
+  outcome: "done" | "error" | "joined";
 }): Promise<void> {
   if (params.outcome === "done") {
     await params.controller.setDone();
+  } else if (params.outcome === "joined") {
+    await params.controller.clear();
   } else {
     await params.controller.setError();
   }

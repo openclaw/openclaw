@@ -12,7 +12,6 @@ import {
   type JsonValue,
 } from "./protocol.js";
 import { hashCodexAppServerBindingFingerprint } from "./session-binding.js";
-import { resolveCodexGpt56MultiAgentVersion } from "./thread-binding-policy.js";
 
 export function codexDynamicToolsFingerprint(dynamicTools: readonly JsonValue[]): string {
   return hashCodexAppServerBindingFingerprint(codexLegacyDynamicToolsFingerprint(dynamicTools));
@@ -29,8 +28,6 @@ export function areCodexDynamicToolFingerprintsCompatible(params: {
 }
 
 export function codexLegacyDynamicToolsFingerprint(dynamicTools: readonly JsonValue[]): string {
-  // Codex persists the complete model-visible schema at thread/start; resume
-  // cannot refresh changed tool or nested input descriptions.
   const tools = dynamicTools.map((tool) => JSON.stringify(stabilizeJsonValue(tool)));
   return `[${tools.toSorted((left, right) => left.localeCompare(right)).join(",")}]`;
 }
@@ -61,7 +58,6 @@ export function fingerprintJsonObject(value: JsonObject): string {
   return JSON.stringify(stabilizeJsonValue(value));
 }
 
-/** Hash thread-creation identity; settings already applied by turn/start must not restart Codex. */
 export function fingerprintCodexThreadConfig(
   initialRequest: JsonObject,
   authProfileId?: string,
@@ -73,14 +69,10 @@ export function fingerprintCodexThreadConfig(
   },
   inference?: CodexThreadFingerprintInference & { refreshableInstructions?: string },
 ): string {
-  let { model, requestedModel, modelProvider, requestedModelProvider } = initialRequest;
+  let { modelProvider, requestedModelProvider } = initialRequest;
   if (selection) {
     const preserve = selection.preserveNativeModel;
-    requestedModel = preserve ? null : (model ?? null);
-    model = preserve ? null : (selection.model ?? model ?? null);
     requestedModelProvider = preserve ? null : (modelProvider ?? selection.modelProvider ?? null);
-    // A normalized native-auth provider is explicitly null; an absent warm
-    // observation falls back to the requested provider.
     modelProvider = preserve
       ? null
       : selection.modelProvider === undefined
@@ -91,21 +83,10 @@ export function fingerprintCodexThreadConfig(
     fingerprintJsonObject({
       authProfileId: authProfileId ?? null,
       dynamicToolsFingerprint: dynamicToolsFingerprint ?? null,
-      // Codex fixes its model-selected native multi-agent generation for the
-      // whole session; only same-generation model changes are turn-mutable.
-      nativeMultiAgentVersion:
-        resolveCodexGpt56MultiAgentVersion(
-          typeof requestedModel === "string"
-            ? requestedModel
-            : typeof model === "string"
-              ? model
-              : undefined,
-        ) ?? null,
+      nativeMultiAgentVersion: null,
       modelProvider: modelProvider ?? null,
       requestedModelProvider:
         requestedModelProvider === undefined ? (modelProvider ?? null) : requestedModelProvider,
-      // Named permission profiles are not currently forwarded by turn/start,
-      // so changing one still requires recreating the native thread.
       permissions: initialRequest.permissions ?? null,
       baseInstructions: initialRequest.baseInstructions ?? null,
       developerInstructions:
@@ -121,12 +102,6 @@ export function fingerprintCodexThreadConfig(
   );
 }
 
-/**
- * The refreshable section is not creation identity: `tryReuseCodexLiveThread` compares it
- * with the section the thread was natively given and cold-resumes, or, under protected
- * work, appends a developer handoff. The section is the last one joined into the
- * `<thread_policy>` carrier (thread-requests.ts).
- */
 function withoutRefreshableSection(
   developerInstructions: JsonValue | undefined,
   refreshableInstructions: string | undefined,
@@ -139,7 +114,6 @@ function withoutRefreshableSection(
     : developerInstructions;
 }
 
-/** Exact creation-time identity for a restricted native thread. Persist only its hash. */
 export function fingerprintRestrictedThreadConfig(
   request: JsonObject,
   authProfileId: string | undefined,
@@ -161,8 +135,6 @@ export function fingerprintRestrictedThreadConfig(
     fingerprintJsonObject({
       authProfileId: authProfileId ?? null,
       threadConfigFingerprint: fingerprintCodexThreadConfig(
-        // The live ephemeral owner separately validates generic instructions and
-        // delivers refreshable instructions without replacing its conversation.
         isIncognitoSessionKey(attempt.sessionKey)
           ? { ...request, developerInstructions: null }
           : request,
@@ -206,7 +178,6 @@ function stabilizeFingerprintValue(value: JsonValue, redactMcpHeaders: boolean):
   if (!isJsonObject(value)) {
     return value;
   }
-  // Indexed assignment would lose literal __proto__ schema, server, and policy keys.
   return Object.fromEntries(
     Object.entries(value)
       .toSorted(([left], [right]) => left.localeCompare(right))
@@ -220,7 +191,6 @@ function stabilizeFingerprintValue(value: JsonValue, redactMcpHeaders: boolean):
                 : headerValue,
             ]),
           );
-          // Header values are opaque to redaction; only canonicalize their contents.
           return [key, stabilizeFingerprintValue(headers, false)];
         }
         return [key, stabilizeFingerprintValue(child, redactMcpHeaders)];
@@ -247,8 +217,6 @@ export function areUserMcpServersFingerprintsCompatible(params: {
   next?: string;
   nextLegacy?: string;
 }): boolean {
-  // Beta 5 stored raw stabilized JSON, while doctor hashes those exact bytes.
-  // A successful resume rewrites either legacy form to the current redacted hash.
   return (
     params.previous === params.next ||
     params.previous === params.nextLegacy ||

@@ -66,12 +66,27 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
         cdpUrl,
         cdpPolicy: {},
         targetId,
-        // Allow this loopback fixture while keeping every other private host blocked.
         ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
         inputs,
       });
     return { page, send };
   }
+
+  it.each(["click", "Enter"])("reports only a new child activated with %s", async (activation) => {
+    const { page, send } = await openFormPage();
+    await page.setContent('<a href="/a" target="_blank" style="display:block;height:50px">New</a>');
+    const popup = page.waitForEvent("popup");
+    await page.locator("a").focus();
+    const result = await send([
+      activation === "click"
+        ? { kind: "clickCoords", x: 20, y: 20 }
+        : { kind: "press", key: "Enter" },
+    ]);
+    expect(result).toMatchObject({ sent: 1, openedTargetId: await readTargetId(await popup) });
+    expect(await send([{ kind: "clickCoords", x: 20, y: 90 }])).not.toHaveProperty(
+      "openedTargetId",
+    );
+  });
 
   it.runIf(process.platform === "darwin")(
     "chooses the displayed option in a sandboxed frame without dispatching a queued page click",
@@ -120,8 +135,6 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
   it("withholds keys that follow a navigation from the new document", async () => {
     const { page, send } = await openFormPage();
     await page.locator("#q").focus();
-    // How many keys after Enter reach the old document depends on when the request
-    // event arrives; the invariant is that the new document never gets this burst's keys.
     expect(
       await send(keys("abc").concat({ kind: "press", key: "Enter" }, ...keys("def"))),
     ).toMatchObject({ navigated: true });
@@ -129,7 +142,6 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
     expect(await page.evaluate(() => (window as unknown as { keys: string[] }).keys)).toEqual([]);
     expect(await page.locator("#r").inputValue()).toBe("");
 
-    // The next burst opens a fresh session on the checked document.
     expect(await send(keys("xy"))).toMatchObject({ sent: 2 });
     expect(await page.locator("#r").inputValue()).toBe("xy");
   });
@@ -137,7 +149,6 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
   it("keeps typing through an allowed iframe reload", async () => {
     const { page, send } = await openFormPage("/f");
     await page.locator("#q").focus();
-    // No "d" or "r": those keys start the page's other iframe navigations.
     const typed = "abcefghijk".repeat(4);
     const result = await send(keys(`r${typed}`));
     expect(result.sent).toBe(typed.length + 1);
@@ -150,7 +161,6 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
 
   it("stops input when an iframe navigates to a blocked address", async () => {
     const { send } = await openFormPage("/f");
-    // The burst whose key started the iframe navigation reports the denial itself.
     await expect(send(keys("dz"))).rejects.toThrow(/blocked|private|not allowed/i);
   });
 

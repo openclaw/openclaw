@@ -176,7 +176,6 @@ describe("doctorShellCompletion", () => {
 
   it("reports pending work exactly where the repair would write", async () => {
     await setupBashHome();
-    // Without a profile, only an interactive Doctor offers to install completion.
     await expect(checkShellCompletionRepairPending({ nonInteractive: true })).resolves.toBe("none");
     await doctorShellCompletion(makePrompter(true, false), { nonInteractive: true });
     expect(spawnSyncMock).not.toHaveBeenCalled();

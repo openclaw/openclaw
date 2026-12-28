@@ -96,7 +96,6 @@ export async function prepareClosedWrite(f: Fixture, publish = true) {
   return guarded;
 }
 
-/** Observe real exclusive-open destination effects without changing other descriptors. */
 export function instrumentDestination(
   io: typeof fs,
   target: string,

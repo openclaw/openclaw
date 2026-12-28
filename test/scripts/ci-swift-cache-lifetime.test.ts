@@ -1,9 +1,10 @@
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   evaluateWorkflowCondition,
+  evaluateWorkflowExpression,
   evaluateWorkflow,
   readCiWorkflow,
   readWorkflowOutputs,
@@ -11,6 +12,7 @@ import {
   runWorkflowCommand,
   type WorkflowStep,
 } from "./ci-workflow.test-support.js";
+import { requireSwiftCacheToolchain } from "./swift-build-cache.test-support.js";
 
 const job = readCiWorkflow().jobs["macos-swift"];
 const steps: WorkflowStep[] = job.steps;
@@ -23,16 +25,34 @@ const metadata = step("Record Swift build input timestamps");
 const buildSave = step("Save Swift build directory cache");
 const saves = [packageSave, metadata, buildSave];
 
-function runClockStep(owner: WorkflowStep, now: number, context: Context = {}) {
+function runClockStep(
+  owner: WorkflowStep,
+  now: number,
+  context: Context = {},
+  nativeRecorder = false,
+) {
   const cwd = temps.make("swift-cache-budget-");
   const output = path.join(cwd, "output");
   if (owner === metadata) {
     mkdirSync(path.join(cwd, "apps/macos/.build"), { recursive: true });
-    symlinkSync(path.resolve("scripts"), path.join(cwd, "scripts"), "dir");
+    mkdirSync(path.join(cwd, ".ci-harness"));
+    const scripts = path.join(cwd, ".ci-harness/scripts");
+    if (nativeRecorder) {
+      symlinkSync(path.resolve("scripts"), scripts, "dir");
+    } else {
+      mkdirSync(scripts);
+      writeFileSync(
+        path.join(scripts, "swift-build-cache-metadata.mjs"),
+        'if (process.argv.slice(2).join(" ") !== "record") process.exit(2);',
+      );
+    }
   }
+  const completedRecord = nativeRecorder
+    ? 'from pathlib import Path\nassert Path("apps/macos/.build/ci-input-metadata.json").is_file()\n'
+    : "";
   const code = owner.run!.replace(
     "<<'PYTHON'",
-    `<<'PYTHON'\nimport time\ntime.time = time.monotonic = lambda: ${now}`,
+    `<<'PYTHON'\n${completedRecord}import time\ntime.time = time.monotonic = lambda: ${now}`,
   );
   const env = Object.fromEntries(
     Object.entries(owner.env ?? {}).map(([key, expression]) => [
@@ -45,6 +65,9 @@ function runClockStep(owner: WorkflowStep, now: number, context: Context = {}) {
     env: { ...process.env, ...env, GITHUB_OUTPUT: output },
   });
   expect(result.status, result.stderr).toBe(0);
+  if (nativeRecorder) {
+    expect(result.stdout).toContain("record: 0 verified input timestamps");
+  }
   return readWorkflowOutputs(output);
 }
 
@@ -71,7 +94,7 @@ function workflowContext(context: Context) {
       "swift-cache-clock": outputs({ started: context.started ?? "1000" }),
       "swift-cache-budget": outputs({
         allowed: context.allowed ?? "true",
-        build_cutoff: context.cutoff ?? "2500",
+        build_cutoff: context.cutoff ?? "3100",
       }),
       "swiftpm-cache": outputs({ "cache-hit": String(context.packageHit ?? context.hit ?? false) }),
       "swift-build-cache": outputs({ "cache-hit": String(context.hit ?? false) }),
@@ -118,10 +141,10 @@ it("bounds the optional cache tail after required Swift work", () => {
 it.each([
   [1199, "1000", 65, true, 2],
   [1200, "1000", 5, false, 2],
-  [23 * 60 + 43, "1000", 5, false, 1],
-  [23 * 60 + 43, "1000", 18, false, 0],
-  [24 * 60 + 53, "1000", null, false, 0],
-  [27 * 60 + 52, "1000", null, false, 0],
+  [30 * 60 + 13, "1000", 5, false, 2],
+  [33 * 60 + 43, "1000", 5, false, 1],
+  [33 * 60 + 43, "1000", 18, false, 0],
+  [34 * 60 + 53, "1000", null, false, 0],
   [-1, "1000", null, false, 0],
   [1, "", null, false, 0],
   [1, "broken", null, false, 0],
@@ -143,6 +166,14 @@ it.each([
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "records metadata before writing the remaining save budget",
+  (context) => {
+    requireSwiftCacheToolchain(context);
+    expect(runClockStep(metadata, 1200, { cutoff: "1300" }, true).minutes).toBe("1");
+  },
+);
+
 it.each(saves)("guards $name cache writes", (owner) => {
   for (const context of [
     { authorized: false },
@@ -152,6 +183,27 @@ it.each(saves)("guards $name cache writes", (owner) => {
     expect(selected(owner, context), JSON.stringify(context)).toBe(false);
   }
   expect(owner.if).not.toMatch(/always\(|failure\(|cancelled\(/);
+});
+
+it.each([true, false])("uses the cache writer's inputs for historical=%s", (historical) => {
+  const targetInput = "scripts/swift-build-cache-metadata.py";
+  const stagedInput = ".ci-harness/scripts/swift-build-cache-metadata.mjs";
+  const key = step("Detect Swift toolchain cache key").env?.METADATA_KEY;
+  expect(key).toContain(
+    "hashFiles('scripts/swift-build-cache-metadata.py', 'scripts/swift-build-cache-metadata.mjs', 'scripts/lib/swift-build-cache-posix.c')",
+  );
+  expect(key).toContain(
+    "hashFiles('.ci-harness/scripts/swift-build-cache-metadata.mjs', '.ci-harness/scripts/lib/swift-build-cache-posix.c')",
+  );
+  for (const digest of ["matched", ""]) {
+    const fileHashes = {
+      [targetInput]: historical ? digest : "other",
+      [stagedInput]: historical ? "other" : digest,
+    };
+    expect(
+      evaluateWorkflowExpression(key, { ...workflowContext({ historical }), fileHashes }),
+    ).toBe(digest);
+  }
 });
 
 it("retains phase ownership and historical metadata compatibility", () => {

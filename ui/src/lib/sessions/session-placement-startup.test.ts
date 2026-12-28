@@ -8,6 +8,11 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { useFakeClock as fakeTimers } from "../../test-helpers/fake-clock.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionRequest as gatewayRequest } from "./hydration-family.test-support.ts";
 import {
   deleteSessionPlacementDraft,
@@ -132,25 +137,19 @@ describe("session placement startup", () => {
       const { frames, pending, request } = pendingSend((frame) => {
         if (ready) {
           writes += 1;
-          pending.handleResponse({
-            type: "res",
-            id: frame.id,
-            ok: true,
-            payload: { runId: "initial-turn", status: "started" },
-          });
+          pending.handleResponse(
+            gatewaySuccessFrame(frame.id, { runId: "initial-turn", status: "started" }),
+          );
         } else {
-          pending.handleResponse({
-            type: "res",
-            id: frame.id,
-            ok: false,
-            error: {
+          pending.handleResponse(
+            gatewayErrorFrame(frame.id, {
               code: "UNAVAILABLE",
               message: "Agent is preparing",
               retryable: true,
               retryAfterMs: 500,
               details: { reason: "startup-sidecars", method: "chat.send" },
-            },
-          });
+            }),
+          );
         }
       });
       const outcome = start(request, { signal: abort.signal }, () => !abort.signal.aborted);
@@ -196,12 +195,9 @@ describe("session placement startup", () => {
       expect(settled).toBe(false);
       expect(request).not.toHaveBeenCalledWith("sessions.reclaim", expect.anything());
 
-      pending.handleResponse({
-        type: "res",
-        id: frame.id,
-        ok: true,
-        payload: { status: "started", runId: "accepted-after-cancellation" },
-      });
+      pending.handleResponse(
+        gatewaySuccessFrame(frame.id, { status: "started", runId: "accepted-after-cancellation" }),
+      );
       await expect(outcome).resolves.toEqual({ status: cleanup ? "cancelled" : "interrupted" });
       expect(request.mock.calls.filter(([method]) => method === "sessions.reclaim")).toHaveLength(
         cleanup ? 1 : 0,
@@ -234,13 +230,11 @@ describe("session placement startup", () => {
   });
 
   it("reports a definitive dispatch rejection while placement reconciliation is pending", async () => {
-    const request = vi.fn().mockRejectedValue(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "unknown cloud profile",
-        retryable: false,
-      }),
-    );
+    const request = vi
+      .fn()
+      .mockRejectedValue(
+        gatewayRequestError("INVALID_REQUEST", "unknown cloud profile", { retryable: false }),
+      );
 
     await expect(start(request)).resolves.toEqual({
       status: "dispatch-rejected",
@@ -312,9 +306,7 @@ describe("session placement startup", () => {
       }
       if (method === "sessions.describe") {
         if (unavailableReads++ < 8) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Gateway temporarily unavailable",
+          throw gatewayRequestError("UNAVAILABLE", "Gateway temporarily unavailable", {
             retryable: true,
             details: { reason: "gateway-restarting" },
           });
@@ -375,9 +367,7 @@ describe("session placement startup", () => {
         request.mockResolvedValue({ session: { placement: pending } });
       } else {
         request.mockRejectedValue(
-          new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "gateway restarting",
+          gatewayRequestError("UNAVAILABLE", "gateway restarting", {
             retryable: true,
             details: { reason: "gateway-restarting" },
           }),
@@ -485,6 +475,94 @@ describe("session placement startup", () => {
       }
     },
   );
+
+  it.each([
+    ["keeps the folder", "device-1", "physical-startup-session", false],
+    ["leaves a folder on another device", "device-2", "physical-startup-session", false],
+    ["leaves a replacement session", undefined, "replacement-session", false],
+    ["reclaims a device session without a folder", undefined, "physical-startup-session", true],
+    [
+      "keeps the session when the fresh lookup is rejected",
+      undefined,
+      new GatewayRequestError({ code: "INVALID_REQUEST", message: "denied", retryable: false }),
+      false,
+    ],
+    [
+      "keeps the session when the fresh lookup times out",
+      undefined,
+      new GatewayRequestError({ code: "UNAVAILABLE", message: "timeout", retryable: true }),
+      false,
+    ],
+  ] as const)(
+    "%s after a refused device-folder first turn",
+    async (_name, folderDeviceId, lookup, reclaims) => {
+      const sessionRow = (sessionId: string) => ({
+        session: {
+          ...placement("provisioning"),
+          sessionId,
+          ...(folderDeviceId
+            ? { deviceFolder: { deviceId: folderDeviceId, path: "/srv/project" } }
+            : {}),
+        },
+      });
+      const request = gatewayRequest({
+        "sessions.dispatch": () => new Promise(() => {}),
+        "sessions.describe": vi
+          .fn()
+          .mockReturnValueOnce(sessionRow(params.sessionId))
+          .mockImplementation(() => {
+            if (typeof lookup !== "string") {
+              throw lookup;
+            }
+            return sessionRow(lookup);
+          }),
+        "chat.send": () => {
+          throw gatewayRequestError("INVALID_REQUEST", "message rejected", { retryable: false });
+        },
+        "sessions.reclaim": () => ({ ok: true }),
+      });
+
+      await expect(
+        start(request, { target: { kind: "device", deviceId: "device-1" } }),
+      ).resolves.toEqual({
+        status: "send-definitive-rejected",
+        error: "message rejected",
+        messageId: expect.any(String),
+      });
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "sessions.dispatch",
+        "sessions.describe",
+        "chat.send",
+        "sessions.describe",
+        ...(reclaims ? ["sessions.reclaim"] : []),
+      ]);
+    },
+  );
+
+  it("reclaims a device-folder placement when an accepted first turn fails", async () => {
+    const request = gatewayRequest({
+      "sessions.dispatch": () => new Promise(() => {}),
+      "sessions.describe": () => ({
+        session: {
+          ...placement("active"),
+          sessionId: params.sessionId,
+          deviceFolder: { deviceId: "device-1", path: "/srv/project" },
+        },
+      }),
+      "chat.send": () => ({ runId: "run-1", status: "error", summary: "failed" }),
+      "sessions.reclaim": () => ({ ok: true }),
+    });
+
+    await expect(
+      start(request, { target: { kind: "device", deviceId: "device-1" } }),
+    ).resolves.toMatchObject({ status: "send-definitive-rejected" });
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "sessions.dispatch",
+      "sessions.describe",
+      "chat.send",
+      "sessions.reclaim",
+    ]);
+  });
 
   it("reclaims the worker without sending when recovery cannot enter the sending phase", async () => {
     const request = replies(placement("active"), { session: placement("active") }, { ok: true });

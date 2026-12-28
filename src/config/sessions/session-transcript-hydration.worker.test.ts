@@ -23,7 +23,6 @@ function fixture(
 ) {
   const pathname = path.join(tempDirs.make("hydration-pages-"), "transcript.sqlite");
   const writer = openNodeSqliteDatabase(pathname);
-  // Minimal physical schema permits corrupt records and unusual sequence values.
   writer.exec(`PRAGMA journal_mode = WAL;
     CREATE TABLE transcript_events (session_id TEXT, seq INTEGER, event_json TEXT,
       event_zstd BLOB, event_utf8_bytes INTEGER, navigation_json TEXT DEFAULT NULL,
@@ -178,7 +177,6 @@ it("keeps exact bytes across bounded UTF-8 and compressed frames", async () => {
     throw new Error("The hydration regression requires zstd support");
   }
   const texts = Array.from({ length: 270 }, (_, index) => JSON.stringify({ id: index }));
-  // Split a multibyte code point and terminate exact slice multiples with an empty frame.
   texts[0] = `${" ".repeat(65535)}"🦞"`;
   texts[1] = "{}".padEnd(2 * 65536, " ");
   texts[257] = "{}".padEnd(20 * 65536, " ");

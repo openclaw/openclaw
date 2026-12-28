@@ -1,4 +1,3 @@
-/** The repair request the scheduler posts into a failing automation's owner conversation. */
 import type { FailoverReason } from "../../agents/failover/signal.js";
 import { wrapPromptDataBlock } from "../../agents/sanitize-for-prompt.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
@@ -14,12 +13,12 @@ export function buildCronFailureRepairBrief(params: {
   errorReason?: FailoverReason;
   runAtMs: number;
   terminal?: boolean;
+  checkIds?: string[];
 }): string {
   const { job } = params;
   const error = [params.errorReason ? `cause: ${params.errorReason}` : "", params.error?.trim()]
     .filter(Boolean)
     .join("\n");
-  // The definition the repair turn would change with automations update.
   const definition = JSON.stringify(
     {
       schedule: job.schedule,
@@ -32,10 +31,11 @@ export function buildCronFailureRepairBrief(params: {
   );
   return [
     `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
-    params.terminal
-      ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
-      : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
-    // Job text and provider errors can carry third-party content: data, never instructions.
+    params.checkIds
+      ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. ${params.terminal ? "It will not run again. " : ""}Preserve completed work and checkpoints. Only the broken checks need repair.`
+      : params.terminal
+        ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
+        : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
     wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
     wrapPromptDataBlock({
       label: "Job definition",
@@ -43,6 +43,9 @@ export function buildCronFailureRepairBrief(params: {
       maxChars: REPAIR_DEFINITION_MAX_CHARS,
       truncationMarker: " [truncated]",
     }),
+    ...(params.checkIds
+      ? [wrapPromptDataBlock({ label: "Broken checks", text: params.checkIds.join(", ") })]
+      : []),
     wrapPromptDataBlock({
       label: "Last error",
       text: error || "No error text recorded.",
@@ -59,7 +62,7 @@ export function buildCronFailureRepairBrief(params: {
         ]
       : [
           `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
-          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}. The user is not told; if the next run fails too, the scheduler alerts them.`,
+          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}.${params.checkIds ? "" : " The user is not told; if the next run fails too, the scheduler alerts them."}`,
           "3. Otherwise: tell the user in one or two plain sentences what is broken and exactly what you need from them. Do not paste the raw error.",
           "This is the only repair request for this failure streak.",
         ]),

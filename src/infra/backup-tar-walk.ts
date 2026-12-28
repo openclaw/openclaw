@@ -7,13 +7,12 @@ import type { HeaderData } from "tar/raw";
 import { ignoreMissingPath } from "./errno.js";
 import { assertExpectedContent, type SqliteFileContent } from "./sqlite-snapshot-file.js";
 
-/** Open sources before emitting headers so a vanished name cannot leave a partial entry. */
 export async function* walkBackupTar(params: {
   tar: Pick<typeof import("tar/raw"), "Header" | "Pax">;
   paths: readonly string[];
   signal?: AbortSignal;
   skip: (sourcePath: string) => boolean;
-  filter: (sourcePath: string, stat: Stats) => boolean;
+  filter: (sourcePath: string, stat: Stats, identity: BigIntStats) => boolean;
   onEntry: (sourcePath: string, header: HeaderData) => void;
   onVanished: (sourcePath: string) => void;
   onProgress: (sourcePath: string, bytes?: number) => void;
@@ -47,7 +46,7 @@ export async function* walkBackupTar(params: {
         if (parent) {
           await assertDirectory(parent);
         }
-        if (!params.filter(sourcePath, stat)) {
+        if (!params.filter(sourcePath, stat, identity)) {
           return;
         }
         if (stat.isDirectory()) {
@@ -55,21 +54,16 @@ export async function* walkBackupTar(params: {
           await assertDirectory({ sourcePath, identity });
         } else if (stat.isSymbolicLink()) {
           linkpath = await fs.readlink(sourcePath);
-          // Match tar's Windows reader before the manifest and header share this target.
           if (process.platform === "win32") {
             linkpath = linkpath.replaceAll("\\", "/");
           }
         } else if (stat.isFile()) {
-          // A regular source can become a FIFO after lstat. Open without waiting
-          // for a writer so the descriptor check below can reject that change.
           handle = await fs.open(sourcePath, constants.O_RDONLY | noFollow | nonBlocking);
           const openedIdentity = await handle.stat({ bigint: true });
           const opened = await handle.stat();
           if (!opened.isFile()) {
             throw new Error(`Backup source changed while opening: ${sourcePath}`);
           }
-          // The kernel binds a no-follow open; later renames cannot invalidate its bytes.
-          // Without that support, bind the descriptor to a regular-file observation.
           if (!noFollow) {
             const current = await fs.lstat(sourcePath, { bigint: true }).catch(ignoreMissingPath);
             if (current?.isSymbolicLink()) {
@@ -86,7 +80,6 @@ export async function* walkBackupTar(params: {
         } else {
           return;
         }
-        // Recheck after pathname I/O, before headers or bytes can escape the iterator.
         if (parent) {
           await assertDirectory(parent);
         }

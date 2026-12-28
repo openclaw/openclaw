@@ -44,8 +44,6 @@ it("drains an admitted custom agent outside the state root and retains original 
     });
     try {
       await maintenance.acquire();
-      // A bootstrap handle under the owner but outside its resources scope must
-      // still settle. Root-filtered drainage alone cannot find this custom path.
       const held = maintenance.owner!.run(() =>
         openOpenClawAgentDatabase({
           agentId: "main",

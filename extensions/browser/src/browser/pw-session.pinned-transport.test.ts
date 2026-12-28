@@ -255,7 +255,6 @@ describe("pw-session Playwright CDP transport", () => {
     const closeRequested = createDeferred<void>();
     const close = vi.fn(closeRequested.resolve);
     const wire: ConnectOverCDPTransport = { send: vi.fn(), close };
-    // Playwright types this callback as void, but CRConnection installs an async receiver.
     const handler = vi
       .fn<NonNullable<ConnectOverCDPTransport["onmessage"]>>()
       .mockRejectedValue(new Error("async handler failed"));
@@ -295,7 +294,6 @@ describe("pw-session Playwright CDP transport", () => {
         socket.send(JSON.stringify({ id: 1, result: {} }));
       } else {
         const rawSocket = Reflect.get(socket, "_socket") as { write(data: Buffer): void };
-        // Invalid reserved opcode exercises the real ws client's protocol error.
         rawSocket.write(Buffer.from([0x83, 0x00]));
       }
       if (failure === "malformed JSON") {

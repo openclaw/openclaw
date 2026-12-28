@@ -14,7 +14,7 @@ import {
   setupIdempotencyKey,
   setupPrompt,
 } from "./scribes-catalog.js";
-import { detectSources, loadScribes, statusFromText, type ScribeJob } from "./scribes-state.js";
+import { detectSources, loadScribes, type ScribeJob } from "./scribes-state.js";
 
 const job = (overrides: Partial<ScribeJob> = {}): ScribeJob => ({
   id: "job-review",
@@ -59,9 +59,9 @@ describe("scribes catalog", () => {
     const once = scribeSetup("conversations", "once", defaultOptions("conversations"), "UTC");
     expect(once.options).toEqual({ scope: "active", since: "30d" });
     const memory = setupPrompt(
-      scribeSetup("memory", "once", { sources: ["memory-md", "dreams"] }, "UTC"),
+      scribeSetup("memory", "once", { sources: ["memory-md", "lancedb"] }, "UTC"),
     );
-    expect(memory).toContain("- Memory sources: MEMORY.md and the Dreaming diary (DREAMS.md).");
+    expect(memory).toContain("- Memory sources: MEMORY.md and this agent’s saved memories.");
     expect(memory).toContain("`Scribe status: done — <one sentence with counts");
     expect(memory).toContain(
       '1. Start with knowledge_memory_import_progress using {"operation":"check"}',
@@ -80,11 +80,9 @@ describe("scribes catalog", () => {
     expect(move(generated(REVIEW_WEEKLY_SCHEDULE), weekly, nightly)).toBe(
       generated(REVIEW_NIGHTLY_SCHEDULE),
     );
-    // A custom schedule leaves the amounts to the skill, and an offered one brings them back.
     const onCustom = move(generated(REVIEW_WEEKLY_SCHEDULE), weekly, custom);
     expect(onCustom).not.toContain("- Each run:");
     expect(move(onCustom, custom, weekly)).toBe(generated(REVIEW_WEEKLY_SCHEDULE));
-    // An edited message, or another scribe's, is kept as it is.
     const edited = `${generated(REVIEW_WEEKLY_SCHEDULE)}\nAlso tidy page titles.`;
     expect(move(edited, weekly, nightly)).toBe(edited);
     expect(rescheduledRunMessage("granola", "Granola message", weekly, nightly)).toBe(
@@ -134,7 +132,6 @@ describe("scribes catalog", () => {
     expect(once).toContain("- Slack user token: also read every channel the owner's Slack user");
     expect(once).toContain("- Direct messages and group DMs: included.");
     expect(once).not.toContain("Each run:");
-    // Every choice the dialog offers is recognized, and an edited one keeps its settings.
     const optedRun = runPrompt(scribeSetup("slack", "ongoing", opted, "UTC"));
     expect(checkRunMessage("slack", optedRun)).toEqual({ state: "current", options: opted });
     expect(checkRunMessage("slack", `${optedRun}\nSkip #random.`)).toEqual({ state: "custom" });
@@ -171,7 +168,56 @@ describe("scribes catalog", () => {
     });
   });
 
-  // Every choice of each scribe with editable settings, as the start dialog offers them.
+  it("writes a Notion prompt that names the coverage, the plan rule, run amounts and the read-only tools", () => {
+    const runMessage = runPrompt(
+      scribeSetup("notion", "ongoing", defaultOptions("notion"), "America/Los_Angeles"),
+    );
+    expect(runMessage).toContain(
+      [
+        "- Notion connection: the MCP server named notion (the Notion plugin's account).",
+        "- Notion pages: pages the owner edited (needs a Notion Business or Enterprise plan; on another plan, stop and say so), from the last 7 days.",
+        "- Each run: ingest 8 pages, fetching at most 40.",
+      ].join("\n"),
+    );
+    expect(runMessage).toContain(
+      'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill',
+    );
+    expect(runMessage).toContain("Read Notion only with that connection's notion-get-self");
+    expect(runMessage).toContain(
+      "never create, edit, move, comment on or delete anything in Notion.",
+    );
+    expect(checkRunMessage("notion", runMessage)).toEqual({
+      state: "current",
+      options: { coverage: "edited", since: "7d" },
+    });
+    const once = setupPrompt(
+      scribeSetup("notion", "once", { coverage: "created", since: "today" }, "UTC"),
+    );
+    expect(once).toContain("Runs once, now, in this turn.");
+    expect(once).toContain(
+      "- Notion connection: the MCP server named notion (the Notion plugin's account).",
+    );
+    expect(once).toContain("pages the owner created, chosen by the owner");
+    expect(once).toContain("from today on");
+    expect(once).not.toContain("Each run:");
+  });
+
+  it("keeps a Notion run message whose connection line was edited", () => {
+    const generated = runPrompt(
+      scribeSetup("notion", "ongoing", defaultOptions("notion"), "America/Los_Angeles"),
+    );
+    const named = "the MCP server named notion (the Notion plugin's account)";
+    expect(generated).toContain(named);
+    for (const replacement of [
+      "the MCP server named notion-work",
+      "the MCP server named notion-work (the Notion plugin's account)",
+    ]) {
+      const edited = generated.replace(named, replacement);
+      expect(edited).not.toBe(generated);
+      expect(checkRunMessage("notion", edited)).toEqual({ state: "custom" });
+    }
+  });
+
   const editableChoices = [
     ...(["active", "all"] as const).flatMap((scope) =>
       (["30d", "90d", "all", "today"] as const).map((since) => ({
@@ -187,6 +233,12 @@ describe("scribes catalog", () => {
     ),
     ...(["7d", "30d", "today"] as const).flatMap((since) =>
       [true, false].map((sent) => ({ id: "mail" as const, options: { since, sent } })),
+    ),
+    ...(["edited", "created"] as const).flatMap((coverage) =>
+      (["7d", "30d", "today"] as const).map((since) => ({
+        id: "notion" as const,
+        options: { coverage, since },
+      })),
     ),
     ...(["7d", "30d", "today"] as const).flatMap((since) =>
       [false, true].flatMap((userToken) =>
@@ -212,23 +264,18 @@ describe("scribes catalog", () => {
       ),
     ];
     const digest = createHash("sha256").update(messages.join("\n\u0000\n")).digest("hex");
-    // A changed digest means existing scribes' run messages no longer read as generated, so the
-    // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
-    // in scribes-catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("ff835d73ac10e9f97db41fda8c71e4c40db7d6bfcc7039a665f1f407296b585e");
+    expect(digest).toBe("c628a138bfe30d8eede3e6871ba5772808df108b2e47ee3c74da5f94a6196b25");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
     const cron = (expr: string) => ({ kind: "cron", expr });
     const runMessage = (id: "claim-consolidation" | "granola", options: object) =>
       runPrompt(scribeSetup(id, "ongoing", options as never, "UTC"));
-    // The access step every run message carried before the never-written-store wording.
     const earlierOf = (message: string) =>
       message.replace(
         /writes are enabled; a never-written store [^.]+\./,
         "writes are enabled, or the store is unprovisioned (a vault that was never written reports writes off until its first write).",
       );
-    // Consolidation as claim filing only, before runs followed every step of its skill.
     const claimsOnly = (message: string) =>
       message
         .replace(
@@ -239,7 +286,6 @@ describe("scribes catalog", () => {
           "withdrawn and left; Timelines retired and left; pages reviewed, changed and left unchanged",
           "withdrawn and left",
         );
-    // Consolidation runs before they named how many Timelines and pages to take on.
     const withoutAmounts = (message: string) =>
       message.replace(/\n\nSettings:\n- Each run: [^\n]+/, "");
     const current = runMessage("claim-consolidation", defaultOptions("claim-consolidation"));
@@ -259,7 +305,6 @@ describe("scribes catalog", () => {
     ).toMatchObject({
       state: "current",
     });
-    // An unedited message from before the amounts takes those of the schedule it runs on.
     expect(
       checkRunMessage("claim-consolidation", beforeAmounts, cron(REVIEW_NIGHTLY_SCHEDULE)),
     ).toMatchObject({
@@ -272,7 +317,6 @@ describe("scribes catalog", () => {
       state: "outdated",
       current,
     });
-    // A custom schedule gets no amounts: its message without them is already current.
     expect(checkRunMessage("claim-consolidation", beforeAmounts, { kind: "every" })).toMatchObject({
       state: "current",
     });
@@ -301,8 +345,6 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("claim-consolidation", `${current}\nTidy titles.`)).toEqual({
       state: "custom",
     });
-    // An edited message from the version just before amounts is offered them; its schedule picks
-    // which, a custom schedule gets none, and a message naming its own amount keeps it.
     expect(checkRunMessage("claim-consolidation", `${beforeAmounts}\nTidy titles.`)).toEqual({
       state: "differs",
       current,
@@ -325,8 +367,6 @@ describe("scribes catalog", () => {
     ).toEqual({ state: "custom" });
     const granola = runMessage("granola", { meetings: "all", since: "today" });
     expect(granola).toContain("- Each run: ingest 4 meetings.");
-    // A Granola message from before run amounts upgrades unedited, and an edited one keeps its
-    // meeting settings.
     const granolaBeforeAmounts = granola.replace("\n- Each run: ingest 4 meetings.", "");
     expect(checkRunMessage("granola", granolaBeforeAmounts)).toEqual({
       state: "outdated",
@@ -338,11 +378,9 @@ describe("scribes catalog", () => {
       "skipped and left for later",
     );
     expect(checkRunMessage("granola", edited)).toEqual({ state: "differs", current: granola });
-    // A once run ingests everything pending; only scheduled runs carry a target.
     expect(
       setupPrompt(scribeSetup("granola", "once", defaultOptions("granola"), "UTC")),
     ).not.toContain("Each run:");
-    // Granola runs gained the needs-attention rule; a message from before it is upgraded.
     expect(granola).toContain("end with `Scribe status: needs attention — <why>` instead.");
     const beforeAttention = granolaBeforeAmounts.slice(
       0,
@@ -356,7 +394,6 @@ describe("scribes catalog", () => {
     expect(checkRunMessage("granola", `${granola}\nAlso tag speakers.`)).toEqual({
       state: "custom",
     });
-    // The same for a Granola message that keeps the current access and attention rules.
     expect(checkRunMessage("granola", `${granolaBeforeAmounts}\nAlso tag speakers.`)).toEqual({
       state: "differs",
       current: granola,
@@ -368,8 +405,10 @@ describe("scribes catalog", () => {
       ),
     ).toEqual({ state: "custom" });
   });
+});
 
-  it("reads a status line tolerantly", () => {
+describe("scribes state", () => {
+  it("reads a status line tolerantly", async () => {
     const cases: [string, string?, string?][] = [
       ["Filed.\nScribe status: on — 9 filed, 2 left", "on", "9 filed, 2 left"],
       [
@@ -387,35 +426,48 @@ describe("scribes catalog", () => {
       ["All done."],
     ];
     for (const [text, state, summary] of cases) {
-      expect(statusFromText(text), text).toEqual(state ? { state, summary } : undefined);
+      const snapshot = await conversationsScribe({ session, messages: [assistant(text)] });
+      expect(snapshot.result, text).toEqual(state ? { state, summary } : undefined);
     }
   });
-});
 
-describe("scribes state", () => {
-  // One conversations scribe loaded through fake Gateway reads.
+  const label = "Scribe · Learn from conversations";
+  type Conversation = { key: string; displayName: string; archived?: boolean; status?: string };
   async function conversationsScribe(world: {
-    session?: { key: string; displayName: string; archived?: boolean; status?: string };
-    job?: ScribeJob;
+    session?: Conversation;
+    listed?: Conversation | null;
+    jobs?: ScribeJob[];
     messages?: unknown[];
+    run?: { ts: number; runAtMs: number; runId: string; sessionKey: string; messages: unknown[] };
   }) {
-    const label = "Scribe · Learn from conversations";
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "cron.list") {
-        return {
-          jobs: world.job
-            ? [{ ...world.job, declarationKey: "knowledge:scribe:conversations" }]
-            : [],
-        };
+    const { session, listed = session, messages = [], run } = world;
+    const jobs = (world.jobs ?? []).map((entry) =>
+      Object.assign({}, entry, { declarationKey: "knowledge:scribe:conversations" }),
+    );
+    const request = async (method: string, params?: Record<string, unknown>) => {
+      switch (method) {
+        case "cron.list":
+          return { jobs };
+        case "sessions.list":
+          return { sessions: params?.search === label && listed ? [listed] : [] };
+        case "sessions.describe":
+          return { session: session?.key === params?.key ? session : null };
+        case "chat.history":
+          return { messages: params?.sessionKey === session?.key ? messages : [] };
+        case "cron.runs": {
+          if (!run) {
+            return { entries: [] };
+          }
+          const { messages: _, ...entry } = run;
+          return { entries: [entry] };
+        }
+        case "cron.history":
+          if (run && params?.runId === run.runId) {
+            return { messages: run.messages };
+          }
       }
-      if (method === "sessions.list") {
-        return { sessions: params?.search === label && world.session ? [world.session] : [] };
-      }
-      if (method === "sessions.describe") {
-        return { session: world.session?.key === params?.key ? world.session : null };
-      }
-      return { messages: world.messages ?? [] };
-    });
+      throw new Error(`unexpected ${method}`);
+    };
     const snapshots = await loadScribes({ request } as never, "main");
     return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
   }
@@ -446,25 +498,27 @@ describe("scribes state", () => {
       [{ session }, "available"],
       [{ session, messages: [start] }, "starting"],
       [{ session: { ...session, status: "interrupted" }, messages: [start] }, "failing"],
-      [{ session, job: job() }, "on"],
-      [{ session, job: job({ enabled: false }) }, "paused"],
-      [{ session, job: job(), messages: [result("failed")] }, "failing"],
-      [{ session, job: job(), messages: [result("needs attention")] }, "attention"],
+      [{ session, jobs: [job()] }, "on"],
+      [{ session, jobs: [job({ enabled: false })] }, "paused"],
+      [{ session, jobs: [job()], messages: [result("failed")] }, "failing"],
+      [{ session, jobs: [job()], messages: [result("needs attention")] }, "attention"],
       [{ session, messages: [result("needs attention")] }, "failing"],
-      [{ session, job: job({ enabled: false }), messages: [result("failed")] }, "paused"],
-      [{ session, job: job({ state: { consecutiveErrors: 2 } }) }, "failing"],
+      [{ session, jobs: [job({ enabled: false })], messages: [result("failed")] }, "paused"],
+      [{ session, jobs: [job({ state: { consecutiveErrors: 2 } })] }, "failing"],
       [
         {
           session,
-          job: job({ enabled: false, state: { autoDisabled: { reason: "consecutive-failures" } } }),
+          jobs: [
+            job({ enabled: false, state: { autoDisabled: { reason: "consecutive-failures" } } }),
+          ],
         },
         "failing",
       ],
       [{ session, messages: [result("done")] }, "done"],
       [{ session, messages: [result("failed")] }, "failing"],
       [{ session, messages: [result("on")] }, "available"],
-      [{ session: archived, job: job() }, "missing"],
-      [{ job: job() }, "missing"],
+      [{ session: archived, jobs: [job()] }, "missing"],
+      [{ jobs: [job()] }, "missing"],
       [{ session: archived }, "available"],
       [{ session, messages: [result("on"), start] }, "starting"],
     ];
@@ -520,6 +574,7 @@ describe("scribes state", () => {
       ["granola", "available", undefined, undefined],
       ["mail", "available", undefined, undefined],
       ["memory", "done", "s-memory", undefined],
+      ["notion", "available", undefined, undefined],
       ["slack", "available", undefined, undefined],
     ]);
     expect(snapshots.find((s) => s.scribe.id === "memory")!.result).toEqual({
@@ -541,35 +596,14 @@ describe("scribes state", () => {
   });
 
   it("pairs an automated scribe with its target conversation by key, even renamed", async () => {
-    const label = "Scribe · Learn from conversations";
-    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === "cron.list") {
-        const key = "knowledge:scribe:conversations";
-        return {
-          jobs: [
-            {
-              ...job({ id: "old", enabled: false }),
-              declarationKey: key,
-              sessionTarget: "session:s-old",
-            },
-            { ...job({ id: "mine" }), declarationKey: key, sessionTarget: "session:s-owner" },
-          ],
-        };
-      }
-      if (method === "sessions.list") {
-        return {
-          sessions: params?.search === label ? [{ key: "s-newer", displayName: label }] : [],
-        };
-      }
-      if (method === "sessions.describe") {
-        return {
-          session: params?.key === "s-owner" ? { key: "s-owner", displayName: "renamed" } : null,
-        };
-      }
-      return { messages: [] };
+    const conversations = await conversationsScribe({
+      session: { key: "s-owner", displayName: "renamed" },
+      listed: { key: "s-newer", displayName: label },
+      jobs: [
+        job({ id: "old", enabled: false, sessionTarget: "session:s-old" }),
+        job({ id: "mine", sessionTarget: "session:s-owner" }),
+      ],
     });
-    const snapshots = await loadScribes({ request } as never, "main");
-    const conversations = snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
     expect([conversations.session?.key, conversations.job?.id, conversations.status]).toEqual([
       "s-owner",
       "mine",
@@ -578,37 +612,25 @@ describe("scribes state", () => {
   });
 
   it("reads a fresh-session job's status from its latest run unless a later turn answered", async () => {
-    const label = "Scribe · Learn from conversations";
-    const load = async (conversation: unknown[]) => {
-      const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-        if (method === "cron.list") {
-          const current = { sessionTarget: "current", sessionKey: "s-owner" };
-          return { jobs: [{ ...job(current), declarationKey: "knowledge:scribe:conversations" }] };
-        }
-        if (method === "sessions.describe") {
-          return {
-            session: params?.key === "s-owner" ? { key: "s-owner", displayName: label } : null,
-          };
-        }
-        if (method === "sessions.list") {
-          return { sessions: [] };
-        }
-        if (method === "cron.runs") {
-          const run = { ts: 2_000, runAtMs: 1_000, runId: "r1", sessionKey: "s-run" };
-          return { entries: [run] };
-        }
-        // The run's transcript, kept after its session is cleaned up.
-        if (method === "cron.history" && params?.runId === "r1") {
-          return { messages: [assistant("Scribe status: failed — store is read-only")] };
-        }
-        if (method === "chat.history") {
-          return { messages: params?.sessionKey === "s-owner" ? conversation : [] };
-        }
-        throw new Error(`unexpected ${method}`);
+    const replies = [
+      { ...assistant("Scribe status: failed — store is read-only"), timestamp: 1_200 },
+    ];
+    const load = (messages: unknown[]) =>
+      conversationsScribe({
+        session: { key: "s-owner", displayName: label },
+        listed: null,
+        jobs: [
+          job({ sessionTarget: "current", sessionKey: "s-owner", state: { lastRunAtMs: 1_000 } }),
+        ],
+        messages,
+        run: {
+          ts: 2_000,
+          runAtMs: 1_000,
+          runId: "r1",
+          sessionKey: "agent:main:cron:job-review:run:r1",
+          messages: replies,
+        },
       });
-      const snapshots = await loadScribes({ request } as never, "main");
-      return snapshots.find((snapshot) => snapshot.scribe.id === "conversations")!;
-    };
     const setup = { ...user("Set up"), timestamp: 500 };
     const failed = await load([setup, assistant("Scribe status: on — set up")]);
     expect([failed.session?.key, failed.status, failed.result?.summary]).toEqual([
@@ -617,9 +639,15 @@ describe("scribes state", () => {
       "store is read-only",
     ]);
     const repair = { ...user("Repair the Knowledge scribe"), timestamp: 1_500 };
+    expect((await load([repair])).status).toBe("failing");
     const repaired = await load([repair, assistant("Scribe status: on — repaired")]);
-    // The repair decides the state; the shown result stays the run's.
     expect([repaired.status, repaired.result?.summary]).toEqual(["on", "store is read-only"]);
+    expect((await load([repair, { ...result("on"), timestamp: 1_600 }])).status).toBe("on");
+    replies.push({ ...assistant("Scribe status: on — 8 learned, 9 remaining"), timestamp: 1_700 });
+    const partial = await load([setup]);
+    expect([partial.status, partial.result?.summary]).toEqual(["on", "8 learned, 9 remaining"]);
+    replies.push({ ...assistant("Checked."), timestamp: 1_800 });
+    expect((await load([setup])).result).toBeUndefined();
   });
 
   it("detects conversation counts and MEMORY.md, omitting what it cannot read", async () => {
@@ -640,8 +668,7 @@ describe("scribes state", () => {
     expect(await detectSources({ request } as never, "main")).toEqual({
       activeConversations: 148,
       memoryFile: { size: 4096 },
-      // Composio declares no sign-in the page can read: installed and on is ready.
-      plugins: { composio: "ready", granola: "ready" },
+      plugins: { composio: "ready", granola: "ready", notion: "ready" },
     });
     const failing = vi.fn(async () => {
       throw new Error("missing scope");
@@ -651,12 +678,12 @@ describe("scribes state", () => {
 });
 
 describe("plugin readiness", () => {
-  // Slack is installed with no readable account state, and Composio is installed and on (its
-  // sign-in is checked by runs), so only Granola's readiness varies.
   const read = async (answer: () => unknown) => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === "plugins.inspect") {
-        return params?.pluginId === "slack" || params?.pluginId === "composio"
+        return params?.pluginId === "slack" ||
+          params?.pluginId === "composio" ||
+          params?.pluginId === "notion"
           ? { plugin: { installed: true, enabled: true } }
           : answer();
       }
@@ -672,8 +699,9 @@ describe("plugin readiness", () => {
     expect(request).toHaveBeenCalledWith("plugins.inspect", {
       pluginId: scribeById("granola")!.plugin!.id,
     });
-    const { composio, ...others } = detection.plugins ?? {};
+    const { composio, notion, ...others } = detection.plugins ?? {};
     expect(composio).toBe("ready");
+    expect(notion).toBe("ready");
     return Object.keys(others).length ? others : undefined;
   };
 
@@ -736,7 +764,6 @@ describe("Slack readiness", () => {
     botTokenStatus: bot ? "available" : "missing",
     userTokenStatus: userToken ? "available" : "missing",
   });
-  // A user-only account (no bot token) is ready and says it has no bot token.
   it.each([
     [{ running: false }, "needs-sign-in", undefined],
     [{ configured: false }, "needs-sign-in", undefined],

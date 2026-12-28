@@ -335,8 +335,6 @@ function isUnsafeSearchSummaryPattern(pattern: string): boolean {
   );
 }
 
-// Match the two labels this formatter emits, without hiding normal prose such as
-// "search engine" or "search textual data".
 const GENERATED_SEARCH_SUMMARY_FRAGMENT_RE = /^search\s+(?:["']|text(?:\s+in(?:\s|$)|$))/iu;
 
 function containsGeneratedSearchSummary(pattern: string): boolean {
@@ -373,7 +371,6 @@ type HeredocTerminator = {
 function collectHeredocTerminators(commandLine: string): HeredocTerminator[] {
   const terminators: HeredocTerminator[] = [];
   scanTopLevelChars(commandLine, (_char, index) => {
-    // Lines accept all whitespace; the whole-script scanner must not skip newlines.
     const marker = parseHeredocMarker(commandLine, index, /\s/u);
     if (marker) {
       terminators.push(marker);
@@ -538,7 +535,6 @@ function compactRawCommand(raw: string): string {
 
 export type ToolDetailMode = "explain" | "raw";
 
-/** Treat agent-authored titles as bounded display text, never an outcome. */
 export function resolveExecTitle(args: unknown): string | undefined {
   const title = asRecord(args)?.title;
   if (typeof title !== "string") {
@@ -548,7 +544,6 @@ export function resolveExecTitle(args: unknown): string | undefined {
   return sliceUtf16Safe(text, 0, 120) || undefined;
 }
 
-/** Native Codex cells retain their freeform source under input. */
 export function resolveExecCode(args: unknown): string | undefined {
   const record = asRecord(args);
   for (const value of [record?.code, record?.input]) {

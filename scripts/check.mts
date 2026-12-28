@@ -1,4 +1,3 @@
-// Runs the repository check lanes selected by CLI arguments.
 import { performance } from "node:perf_hooks";
 import { booleanFlag, parseFlagArgs, stringFlag, stringListFlag } from "./lib/arg-utils.mts";
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
@@ -123,7 +122,6 @@ export async function main(argv = process.argv.slice(2)) {
     args.includeArchitecture
       ? {
           name: "architecture import cycles",
-          // The completed preflight already enforced the legacy-store guard.
           args: [runsPreflight ? "check:architecture:after-preflight" : "check:architecture"],
         }
       : { name: "runtime import cycles", args: ["check:import-cycles"] },

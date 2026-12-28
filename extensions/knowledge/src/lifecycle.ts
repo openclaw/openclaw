@@ -30,8 +30,6 @@ export function assertLifecycleTarget(
   return r;
 }
 
-/** Preserve authored YAML and content; lifecycle metadata is the only original-record edit.
- * `active` restores a superseded record and drops its `superseded_by`. */
 export function lifecycleRecord(
   previous: LoadedRecord,
   lifecycle: "superseded" | "withdrawn" | "active",
@@ -79,11 +77,9 @@ export function lifecycleRecord(
 
 export function lifecycleImpact(records: LoadedRecord[], target: string) {
   const affected = new Set([target]);
-  // References to pages merged into the target depend on it as well.
   const redirects = mergeRedirects(records);
   const references = (r: LoadedRecord) =>
     referenceIds(r.metadata).map((id) => redirects.get(id) ?? id);
-  // Only deterministic dependencies; never pretend to discover all prose copies.
   let changed = true;
   while (changed) {
     changed = false;
@@ -115,11 +111,9 @@ export function lifecycleImpact(records: LoadedRecord[], target: string) {
   };
 }
 
-/** Durable operational state: unlike indexes, these guards must survive rebuilds/backups. */
 export function observeLifecycleGuards(db: DatabaseSync, records: LoadedRecord[], binding: string) {
   for (const r of records) {
     if (r.lifecycle === "withdrawn" || r.lifecycle === "superseded") {
-      // Withdrawal dominates supersession, and stale restores cannot replace the first guard.
       db.prepare(
         `INSERT INTO lifecycle_guards_v1 VALUES (?,?,?,?) ON CONFLICT(binding,id) DO UPDATE SET lifecycle=excluded.lifecycle, metadata=excluded.metadata WHERE lifecycle_guards_v1.lifecycle='superseded' AND excluded.lifecycle='withdrawn'`,
       ).run(
@@ -134,7 +128,6 @@ export function observeLifecycleGuards(db: DatabaseSync, records: LoadedRecord[]
     }
   }
 }
-/** A journaled restore is the one write that may lift a supersession guard; withdrawal guards stay. */
 export function releaseSupersessionGuards(db: DatabaseSync, ids: string[], binding: string) {
   for (const id of ids) {
     db.prepare(

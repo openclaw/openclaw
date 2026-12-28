@@ -7,7 +7,8 @@ import { showToast } from "../lib/toast.ts";
 import { SessionRenameInput } from "../pages/chat/components/chat-pane-header-identity.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import { SidebarRenameScope } from "./sidebar-rename-order.ts";
+import { SidebarOrderScope } from "./sidebar-context-controller.ts";
+import { holdSessionOrder } from "./sidebar-session-order.ts";
 
 export default function SidebarSessionRename(props: {
   host: SessionListHost;
@@ -15,7 +16,6 @@ export default function SidebarSessionRename(props: {
   currentSession: SidebarRecentSession;
   onClose(): void;
 }) {
-  // Presentation is bound to the instance captured by the double-click, not a later row.
   const target = props.session;
   const context = props.host.sessionDataContext;
   const sessions = context?.sessions;
@@ -25,12 +25,19 @@ export default function SidebarSessionRename(props: {
   let settled = false;
   let pending = false;
   const [saving, setSaving] = createSignal(false);
-  const order = useContext(SidebarRenameScope);
+  const order = useContext(SidebarOrderScope);
   onSettled(() => {
-    const release = order?.hold();
+    order?.((current) => ({
+      arrange: holdSessionOrder,
+      editors: (current?.editors ?? 0) + 1,
+    }));
     return () => {
       settled = true;
-      release?.();
+      order?.((current) =>
+        current?.editors && current.editors > 1
+          ? { ...current, editors: current.editors - 1 }
+          : undefined,
+      );
     };
   });
   const access = createMemo(() =>
@@ -64,8 +71,6 @@ export default function SidebarSessionRename(props: {
       close();
       return;
     }
-    // Enter and its ensuing blur share one in-flight submission. The same input
-    // retains the rejected draft; expected errors remain owned by the organizer.
     pending = true;
     setSaving(true);
     try {

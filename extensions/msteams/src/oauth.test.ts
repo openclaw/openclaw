@@ -59,7 +59,6 @@ describe("manual delegated sign-in", () => {
                 stateKind === "valid" ? authUrl!.searchParams.get("state")! : "wrong-state",
               );
             }
-            // A wrong-attempt paste keeps the prompt open instead of ending setup.
             expect(validate(callback.toString())).toBe(
               stateKind === "mismatched"
                 ? "This address belongs to a different sign-in attempt. Use the link from this sign-in."
@@ -75,7 +74,6 @@ describe("manual delegated sign-in", () => {
           clientSecret: "synthetic-client-secret", // pragma: allowlist secret
         },
       );
-      // PKCE binds a state-less callback to this attempt.
       if (stateKind === "mismatched") {
         await expect(login).rejects.toThrow("different sign-in attempt");
         expect(fetchSpy).not.toHaveBeenCalled();

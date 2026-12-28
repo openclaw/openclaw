@@ -2,7 +2,6 @@ import type { SessionLogEntry, UsageFilterState, UsageSessionEntry } from "./usa
 
 export const DEFAULT_USAGE_SESSION_SORT = { sort: "cost", sortDirection: "desc" } as const;
 
-/** Usage already carries the saved name; a routing key is not a name. */
 export function usageSessionName(session: UsageSessionEntry | undefined): string | undefined {
   const name = session?.label?.trim();
   return name && name !== session?.key && name === usageSessionKeyLabel(name) ? name : undefined;
@@ -30,7 +29,6 @@ function dateBoundaryMs(date: string, timeZone: "local" | "utc", dayOffset: 0 | 
   const year = Number(date.slice(0, 4));
   const month = Number(date.slice(5, 7)) - 1;
   const day = Number(date.slice(8, 10)) + dayOffset;
-  // Build the target date directly; advancing a normalized skipped midnight can retain 01:00.
   return timeZone === "utc" ? Date.UTC(year, month, day) : new Date(year, month, day).getTime();
 }
 

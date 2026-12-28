@@ -1,27 +1,5 @@
-/**
- * Settled registry owner retention: synthetic 32 KiB replies, 1k then 2k runs.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-run-retention-measure.ts
- * Repeat with `allocation` for a separate inclusive allocation pass. Run unchanged
- * on base/candidate in alternating order. Accept a lower retained-heap slope with
- * identical selected run IDs and no consistent CPU/allocation regression. Setup
- * and forced GC are outside timing; this is owner evidence, not Gateway latency.
- * Add `--batch-runs=4653` to retain 4,653 then 9,306 rows at the same boundaries.
- * `timing --assert-retention` checks settled 32 KiB replies stay below 8 KiB/run.
- * `preview-timing --assert-retention` checks retained terminal previews alone stay
- * below 10 KiB/run, without compaction masking full-reply backing-string retention.
- * `lookup-timing` / `lookup-allocation` isolate two 10k/20k run lookup views with
- * 2k requesters, matching the live/committed lookup population without payloads.
- * Add `--assert-retention` to lookup-timing for the regression budget: the second
- * 10k rows must retain less than 3,300 bytes/run (base retained ~3,667 bytes/run).
- * `topology-timing` / `topology-allocation` build the complete read topology with
- * the same rows present in live and committed views; old builds are released.
- * `view-timing` / `view-allocation --batch-runs=4300` exercise the resident list
- * reader and its comparison map with 4,300 then 8,600 immutable retained rows.
- * Report retained heap with the view and after disposal; row-owned facts can
- * survive the view until their source rows retire. Run the same script per revision.
- */
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { prepareAgentRunTerminalReply } from "../../src/agents/agent-run-terminal-reply.js";
@@ -36,7 +14,7 @@ import { buildSubagentRunReadTopology } from "../../src/agents/subagents/registr
 import type { SubagentRunReadRecord } from "../../src/agents/subagents/registry/subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import { SubagentSessionReadLookup } from "../../src/agents/subagents/registry/subagent-session-read-scope.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 assert(global.gc, "Run with --expose-gc");
@@ -49,6 +27,8 @@ assert(
     "preview-allocation",
     "lookup-timing",
     "lookup-allocation",
+    "selection-timing",
+    "selection-allocation",
     "topology-timing",
     "topology-allocation",
     "view-timing",
@@ -57,7 +37,8 @@ assert(
 );
 const previewOnly = mode.startsWith("preview-");
 const previews: Array<ReturnType<typeof prepareAgentRunTerminalReply>["terminalReply"]> = [];
-const lookupOnly = mode.startsWith("lookup-");
+const selectionOnly = mode.startsWith("selection-");
+const lookupOnly = selectionOnly || mode.startsWith("lookup-");
 const topologyOnly = mode.startsWith("topology-");
 const viewOnly = mode.startsWith("view-");
 const allocation = mode.endsWith("allocation");
@@ -152,14 +133,9 @@ function append(start: number, end: number) {
   if (lookupOnly) {
     for (let i = 0; i < 2_000; i++) {
       const parent = `agent:main:parent:${i}`;
-      assert.equal(
-        persisted.selectSessions([parent], lookup).cacheKeys.length,
-        Math.ceil((end - i) / 2_000),
-      );
-      assert.equal(
-        lookup.selectControllers(new Set([parent])).length,
-        Math.ceil((end - i) / 2_000),
-      );
+      const expected = i < end ? Math.ceil((end - i) / 2_000) : 0;
+      assert.equal(persisted.selectSessions([parent], lookup).cacheKeys.length, expected);
+      assert.equal(lookup.selectControllers(new Set([parent])).length, expected);
     }
   } else {
     assert.equal(lookup.selectSessions(["agent:main:main"], lookup).cacheKeys.length, end);
@@ -180,6 +156,14 @@ topology = undefined;
 disposeView();
 viewRuns.clear();
 previews.length = 0;
+// Populate both indexes before measuring repeated session list reads.
+const selectionsPerBatch = 1_000;
+const parents = selectionOnly
+  ? Array.from({ length: 20 }, (_, index) => `agent:main:parent:${index}`)
+  : [];
+if (selectionOnly) {
+  append(0, count);
+}
 const baselineHeap = await heap();
 const inspector = new Session();
 if (allocation) {
@@ -190,7 +174,18 @@ const points = [];
 for (let batch = 0; batch < 2; batch++) {
   const before = process.threadCpuUsage();
   const started = performance.now();
-  append(batch * count, (batch + 1) * count);
+  if (selectionOnly) {
+    const live = getSubagentSessionReadLookup(subagentRuns);
+    const expected =
+      Math.floor(count / 2_000) * parents.length + Math.min(count % 2_000, parents.length);
+    for (let read = 0; read < selectionsPerBatch; read++) {
+      const result = persisted.selectSessions(parents, live);
+      assert.equal(result.cacheKeys.length, expected);
+      assert.equal(result.liveCacheKeys.length, expected);
+    }
+  } else {
+    append(batch * count, (batch + 1) * count);
+  }
   const elapsedMs = performance.now() - started;
   const cpu = process.threadCpuUsage(before);
   points.push({
@@ -203,9 +198,7 @@ for (let batch = 0; batch < 2; batch++) {
 let allocatedBytes: number | undefined;
 if (allocation) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-  allocatedBytes = sum(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 disposeView();
@@ -213,7 +206,7 @@ const releasedViewRetainedBytes = viewOnly ? (await heap()) - baselineHeap : und
 console.log(
   JSON.stringify({
     mode,
-    iterations: count * 2,
+    iterations: (selectionOnly ? selectionsPerBatch : count) * 2,
     load,
     points,
     allocatedBytes,

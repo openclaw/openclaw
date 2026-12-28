@@ -30,7 +30,6 @@ export type TargetDatabaseSchemaContextOptions = {
   legacyConfigPlan?: LegacyConfigUpdatePlan;
 } & (
   | {
-      /** Read-only candidate validation; the result must never become a config write plan. */
       validateConfigForAdmission: (
         snapshot: ConfigFileSnapshot,
       ) => Promise<OpenClawConfig | undefined>;
@@ -38,7 +37,6 @@ export type TargetDatabaseSchemaContextOptions = {
     }
   | {
       validateConfigForAdmission?: never;
-      /** Candidate admission owns schema validation; the installed process still pins source bytes. */
       configValidation?: "candidate";
     }
 );
@@ -55,7 +53,6 @@ export function assertReadableGitMetadata(
   }
 }
 
-// Doctor's input hash stays root-only; activation also fences include bytes and targets.
 export function updateConfigSource(snapshot: ConfigFileSnapshot) {
   return {
     path: snapshot.path,
@@ -68,7 +65,6 @@ export function updateConfigSource(snapshot: ConfigFileSnapshot) {
   };
 }
 
-/** Candidate admission sees only the invoking process's config and shared-state selectors. */
 export function isCandidateAdmissionContextCovered(
   env: NodeJS.ProcessEnv,
   admissionEnv: NodeJS.ProcessEnv = process.env,
@@ -109,7 +105,6 @@ export async function captureTargetDatabaseSchemaContext(
     options?.configValidation === "candidate" && isCandidateAdmissionContextCovered(env)
       ? ("candidate" as const)
       : undefined;
-  // Discover stores without plugins, recovery, observations, or caller environment changes.
   const inspectionEnv = cloneEnvWithPlatformSemantics(env);
   const readEnv = cloneEnvWithPlatformSemantics(env);
   const { snapshot, writeOptions } = await createConfigIO({
@@ -117,9 +112,6 @@ export async function captureTargetDatabaseSchemaContext(
     observe: false,
     pluginValidation: "core-only",
   }).readConfigFileSnapshotForWrite();
-  // A Doctor-validated projection is usable only for its exact authored source.
-  // Keep the original snapshot intact for checkpointing and later revalidation;
-  // a caller's plan must not authorize a different managed service's config.
   const planned = options?.legacyConfigPlan;
   const before = planned?.snapshot;
   let legacyConfigPlan =
@@ -131,8 +123,6 @@ export async function captureTargetDatabaseSchemaContext(
       ? planned
       : undefined;
   if (before?.path === snapshot.path && !legacyConfigPlan && !snapshot.valid) {
-    // This is read-only admission. A concurrent save needs a fresh projection,
-    // never reuse of the old source's plan or refusal merely because it changed.
     const { planLegacyConfigForUpdateChannel } =
       await import("../../commands/doctor/legacy-config-repair.js");
     legacyConfigPlan = planLegacyConfigForUpdateChannel(snapshot, writeOptions);
@@ -141,7 +131,6 @@ export async function captureTargetDatabaseSchemaContext(
   if (validateConfigForAdmission && !isArtifactPreservingStateRead()) {
     throw new Error("Candidate config projection requires artifact-preserving admission.");
   }
-  // Validate the freshly read source, never a projection captured before an awaited read.
   let admissionConfig: OpenClawConfig | undefined;
   try {
     admissionConfig =
@@ -152,7 +141,6 @@ export async function captureTargetDatabaseSchemaContext(
     if (!isConfigValidationFailedError(error)) {
       throw error;
     }
-    // The source can contain repairable fields that hide the projected candidate's real error.
     throw createUpdateConfigFailure({ ...snapshot, issues: error.issues });
   }
   if (
@@ -180,10 +168,10 @@ export async function captureTargetDatabaseSchemaContext(
   };
 }
 
-/** Inspect the union of caller/service stores without granting migration ownership. */
 export async function checkTargetDatabaseSchemasForContexts(
   supportedVersions: OpenClawSchemaVersions | undefined,
   contexts: readonly TargetDatabaseSchemaContext[],
+  onAgentDatabaseChecked?: (candidates: number) => Promise<void>,
 ): Promise<OpenClawDatabaseSchemaPreflight> {
   if (!supportedVersions) {
     return { incompatible: [], indeterminate: [] };
@@ -213,6 +201,7 @@ export async function checkTargetDatabaseSchemasForContexts(
   );
   return preflightOpenClawDatabaseSchemaContexts({
     contexts: inspectionContexts,
+    onAgentDatabaseChecked,
     supportedVersions,
     preserveSourceArtifacts: isArtifactPreservingStateRead(),
   });

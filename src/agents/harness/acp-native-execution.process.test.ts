@@ -35,15 +35,24 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import {
+  abortEmbeddedAgentRun,
+  isEmbeddedAgentRunHandleActive,
+} from "../embedded-agent-runner/runs.js";
+import { runWithModelFallback } from "../model-fallback-runner.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import {
   attemptFor,
+  nativeFixtureAgents,
   registerNative,
   useNativeProcessFixture,
 } from "./acp-native-process.test-support.js";
 import { AgentHarnessPreflightError } from "./errors.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 
-useNativeProcessFixture();
+const fixture = useNativeProcessFixture();
 
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -60,12 +69,17 @@ async function withNativeAttempt(
     native: Awaited<ReturnType<typeof registerNative>>;
     attempt: Awaited<ReturnType<typeof attemptFor>>;
   }) => Promise<void>,
-  overrides: OpenClawConfig = {},
+  overrides: OpenClawConfig,
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
-  const env = { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" };
-  await withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
+  const env = {
+    OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1",
+    // Vibe builds its loopback tool catalog before session creation. registerNative
+    // registers the real ACPX facade; unrelated checkout plugins are not peer fixtures.
+    ...(agent === "vibe" ? { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } : {}),
+  };
+  const work = withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
     const config = {
       ...overrides,
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
@@ -79,6 +93,7 @@ async function withNativeAttempt(
       await native.service.stop?.(native.context);
     }
   });
+  await fixture.track(work);
 }
 
 async function fixtureEnteredBeforeSettlement(
@@ -95,7 +110,6 @@ async function fixtureEnteredBeforeSettlement(
       throw new Error(`Child ${status} before writing ${filename}`, { cause });
     }
   };
-  // The peer writes the marker before its receipt or reply; separate transports can reorder.
   await withinTest(
     Promise.race([
       receipts.waitFor(filename, expected),
@@ -117,11 +131,12 @@ async function peerStates(directory: string): Promise<PeerState[]> {
 }
 
 it.each([
-  ["opencode", "OpenCode", { tools: { profile: "messaging" } }],
-  ["grok-build", "Grok Build", { tools: { profile: "coding" } }],
+  ["opencode", "OpenCode", "ls", { tools: { profile: "messaging" } }],
+  ["grok-build", "Grok Build", "pdf", { tools: { profile: "coding" } }],
   [
     "qoder",
     "Qoder",
+    "automations",
     {
       tools: {
         profile: "messaging",
@@ -129,28 +144,68 @@ it.each([
       },
     },
   ],
-  [
-    "antigravity",
-    "Google Antigravity",
-    { tools: { profile: "coding", alsoAllow: ["group:web", "group:media"] } },
-  ],
-] satisfies Array<[string, string, OpenClawConfig]>)(
+] satisfies Array<[string, string, string, OpenClawConfig]>)(
   "rejects %s's restricted native capabilities before effects",
-  async (agent, label, config) => {
+  async (agent, label, tool, config) => {
     await withNativeAttempt(
       async ({ native, attempt }) => {
         const run = runAgentHarnessAttempt(attempt.input);
+        const text = `${label} cannot block \`${tool}\`, which this chat's tool policy denies. Use the embedded runtime or allow \`${tool}\`.`;
         await expect(run).rejects.toBeInstanceOf(AgentHarnessPreflightError);
-        await expect(run).rejects.toMatchObject({
-          message: expect.stringContaining("cannot enforce this conversation's tool policy"),
-          userMessage: `${label} cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.`,
-        });
+        await expect(run).rejects.toMatchObject({ message: text, userMessage: text });
         expect(await peerStates(native.peerDirectory)).toEqual([]);
         expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
       },
       config,
       {},
       agent,
+    );
+  },
+  60000,
+);
+
+it.each([
+  ["a coding profile", { tools: { profile: "coding" } }],
+  ...[
+    "ls",
+    "read",
+    "write",
+    "edit",
+    "exec",
+    "process",
+    "browser",
+    "web_fetch",
+    "web_search",
+    "sessions_spawn",
+    "sessions_send",
+    "sessions_list",
+    "subagents",
+    "skills_read",
+    "view_image",
+    "ask_user",
+    "automations",
+    "image_generate",
+  ].map((tool): [string, OpenClawConfig] => [`a deny of ${tool}`, { tools: { deny: [tool] } }]),
+] satisfies Array<[string, OpenClawConfig]>)(
+  "admits Antigravity under %s only in a contained session",
+  async (_label, config) => {
+    await withNativeAttempt(
+      async ({ native, attempt }) => {
+        const outcome = await runAgentHarnessAttempt(attempt.input);
+        assert(outcome.terminal.kind === "failed");
+        expect(outcome.terminal.error).toMatchObject({
+          userMessage:
+            "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
+          desktopMessage: expect.stringContaining(
+            "Google Antigravity could not start a contained session for this restricted turn",
+          ),
+        });
+        expect(await peerStates(native.peerDirectory)).toEqual([]);
+        expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
+      },
+      config,
+      {},
+      "antigravity",
     );
   },
   60000,
@@ -227,7 +282,6 @@ it("restores Antigravity's catalog effort after clearing an explicit level", asy
       const firstReply: { sessionId: string } = JSON.parse(first.assistantTexts.join(""));
       expect(firstReply).toMatchObject({ sessionId: expect.any(String), effort: "low" });
 
-      // /think default removes requestedThinkLevel; it does not start a new native session.
       const next = await attemptFor(state, config, "antigravity", "full");
       try {
         const second = await runAgentHarnessAttempt({ ...next.input, model });
@@ -243,6 +297,463 @@ it("restores Antigravity's catalog effort after clearing an explicit level", asy
     { tools: { profile: "full" } },
     {},
     "antigravity",
+  );
+}, 60000);
+
+it.each(
+  nativeFixtureAgents.flatMap((agent) => [false, true].map((automatic) => ({ agent, automatic }))),
+)(
+  "delivers the selected common profile through the fake $agent ACP peer (main auto=$automatic)",
+  async ({ agent, automatic }) => {
+    await withNativeAttempt(
+      async ({ state, config, native, attempt }) => {
+        const selected = prepareCandidateModelProfile({
+          config,
+          agentId: attempt.input.agentId,
+          provider: attempt.input.provider,
+          modelId: attempt.input.modelId,
+          wireModelId: attempt.input.model.id,
+          runtime: `acp-${agent}`,
+        });
+        expect(attempt.input.agentId).toBe("main");
+        expect(selected.modelProfile.resolved.profileId).toBe(
+          automatic ? "openclaw/base" : "openclaw/gpt-5",
+        );
+        attempt.input.runtimePlan = buildAgentRuntimePlan({
+          config,
+          agentId: attempt.input.agentId,
+          provider: attempt.input.provider,
+          modelId: attempt.input.modelId,
+          model: attempt.input.model,
+          harnessRuntime: `acp-${agent}`,
+          workspaceDir: state.workspaceDir,
+          preparedModelProfile: selected,
+        });
+        expect(attempt.input.runtimePlan.modelProfile).toBe(selected.modelProfile);
+        await appendSessionTranscriptMessageByIdentityStrict({
+          ...attempt.target,
+          message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
+        });
+        attempt.input.currentInboundContext = { text: "Channel context", promptJoiner: "\n" };
+        attempt.input.extraSystemPrompt = "Caller instructions stay.";
+        const outcome = await runAgentHarnessAttempt(attempt.input);
+        expect(outcome.terminal).toMatchObject({ kind: "ok" });
+        const records = await peerStates(native.peerDirectory);
+        expect(records).toMatchObject([
+          { currentModelId: "selected", history: [expect.any(String)] },
+        ]);
+        const prompt = records[0]?.history[0];
+        assert(prompt);
+        const sections = prompt.split(
+          /\n\n(?=Conversation context before this turn:\n|Current turn:\n)/u,
+        );
+        expect(sections).toHaveLength(3);
+        expect(sections[0]?.split("Caller instructions stay.")).toHaveLength(2);
+        if (automatic) {
+          expect(sections[0]).not.toContain("<persona_latch>");
+          expect(sections[0]).not.toContain("Warm, collaborative, quietly supportive teammate.");
+        } else {
+          expect(sections[0]?.split("<persona_latch>")).toHaveLength(2);
+          expect(
+            sections[0]?.split("Warm, collaborative, quietly supportive teammate."),
+          ).toHaveLength(2);
+        }
+        expect(sections[1]).toMatch(
+          /^Conversation context before this turn:\n.*Earlier conversation.*$/u,
+        );
+        expect(sections[2]).toBe(
+          "Current turn:\nChannel context\nRecord the requested native effect.",
+        );
+        expect(outcome.assistantTexts).toEqual([
+          expect.stringContaining("Record the requested native effect."),
+        ]);
+        const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+        expect(transcript.map((row) => row.role)).toEqual(["user", "user", "assistant"]);
+        const assistant = transcript.find((row) => row.role === "assistant");
+        expect(assistant?.message).toEqual(outcome.currentAttemptAssistant);
+        expect(assistant?.idempotencyKey).toBe(outcome.assistantTranscriptIdempotencyKey);
+        expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toHaveLength(1);
+
+        // A second admitted turn reuses the native session, not its previous prompt envelope.
+        const second = await attemptFor(state, config, agent, "full");
+        try {
+          second.input.runtimePlan = attempt.input.runtimePlan;
+          second.input.extraSystemPrompt = "Caller instructions stay.";
+          expect(second.input.provider).toBe(attempt.input.provider);
+          expect(second.input.modelId).toBe(attempt.input.modelId);
+          expect((await runAgentHarnessAttempt(second.input)).terminal).toMatchObject({
+            kind: "ok",
+          });
+          const reused = await peerStates(native.peerDirectory);
+          expect(reused).toHaveLength(1);
+          expect(reused[0]?.currentModelId).toBe("selected");
+          expect(reused[0]?.modelChanges).toEqual(records[0]?.modelChanges);
+          expect(reused[0]?.history).toHaveLength(2);
+          const followup = reused[0]?.history[1];
+          assert(followup);
+          expect(followup.split("Caller instructions stay.")).toHaveLength(2);
+          expect(followup.split("<persona_latch>")).toHaveLength(automatic ? 1 : 2);
+          expect(followup.indexOf("Caller instructions stay.")).toBeLessThan(
+            followup.indexOf("Current turn:\n"),
+          );
+          expect(followup.split("Record the requested native effect.")).toHaveLength(2);
+          expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toHaveLength(1);
+        } finally {
+          second.close();
+        }
+      },
+      {
+        agents: {
+          defaults: { modelProfile: "openclaw/gpt-5" },
+          entries: { main: { modelProfile: automatic ? "auto" : undefined } },
+        },
+        // Vibe is opt-in. Exercise the same Models setting as an enabled installation.
+        plugins: { entries: { acpx: { config: { nativeAgents: { vibe: true } } } } },
+        tools: { profile: "full" },
+      },
+      {},
+      agent,
+    );
+  },
+  60000,
+);
+
+async function verifyRestoredFallback(compaction: "default" | "disabled") {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const primary = "acp-antigravity";
+      const backup = "acp-opencode";
+      const stages: string[] = [];
+      let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+      const prepare = (input: typeof attempt.input, provider: string, modelId: string) => {
+        const compat: ModelCompatConfig = {
+          thinkingLevels: ["low", "high"],
+          defaultThinkingLevel: provider === backup ? "low" : "high",
+        };
+        const model = { ...input.model, provider, id: modelId, reasoning: true, compat };
+        const selected = prepareCandidateModelProfile({
+          config,
+          agentId: input.agentId,
+          provider,
+          modelId,
+          wireModelId: model.id,
+          runtime: provider,
+          previous,
+        });
+        expect(selected.modelProfile.resolved).toMatchObject({
+          profileId: "openclaw/gpt-5",
+          context: { providerId: provider, runtime: provider, wireModelId: modelId },
+        });
+        if (previous && previous.modelProfile.resolved.context.providerId !== provider) {
+          expect(selected).not.toBe(previous);
+        }
+        previous = selected;
+        const runtimePlan = buildAgentRuntimePlan({
+          config,
+          agentId: input.agentId,
+          provider,
+          modelId,
+          model,
+          harnessRuntime: provider,
+          workspaceDir: state.workspaceDir,
+          preparedModelProfile: selected,
+        });
+        expect(runtimePlan.modelProfile).toBe(selected.modelProfile);
+        return {
+          ...input,
+          provider,
+          modelId,
+          model,
+          agentHarnessRuntimeOverride: provider,
+          runtimePlan,
+          contextTokenBudget: 100_000,
+        };
+      };
+
+      const response = await runWithModelFallback<
+        Awaited<ReturnType<typeof runAgentHarnessAttempt>>
+      >({
+        cfg: config,
+        provider: primary,
+        model: attempt.input.modelId,
+        runId: attempt.input.runId,
+        sessionId: attempt.input.sessionId,
+        fallbacksOverride: [`${backup}/selected`],
+        skipAuthProfileRuntime: true,
+        run: async (provider, modelId, options) => {
+          assert(options);
+          stages.push(options.modelRoutingProvenance.stage);
+          if (provider === backup) {
+            expect(options.modelRoutingProvenance).toMatchObject({
+              requestedProvider: primary,
+              requestedModel: "selected",
+              fallbackReason: "auth",
+            });
+          }
+          // A provider change belongs to the same turn. Keep its admission and transcript recorder.
+          return runAgentHarnessAttempt(prepare(attempt.input, provider, modelId));
+        },
+        classifyResult: ({ result }) => {
+          const terminal = projectAgentRunAttemptTerminal(result.terminal);
+          if (!terminal.failed) {
+            return undefined;
+          }
+          expect(terminal.promptErrorSource).toBe("prompt");
+          expect(result.replayMetadata).toMatchObject({
+            replaySafe: true,
+            hadPotentialSideEffects: false,
+          });
+          return { error: terminal.promptError };
+        },
+      });
+      expect(stages).toEqual(["initial", "fallback"]);
+      expect(response).toMatchObject({
+        outcome: "completed",
+        provider: backup,
+        model: "selected",
+        attempts: [
+          {
+            provider: primary,
+            model: "selected",
+            status: 403,
+            code: "PERMISSION_DENIED",
+            reason: "auth",
+          },
+        ],
+      });
+      const first = response.result;
+      expect(first.assistantTranscriptIdempotencyKey).toEqual(expect.any(String));
+      expect(first).toMatchObject({
+        terminal: { kind: "ok" },
+        contextTokens: 100_000,
+        attemptUsage: {
+          input: 20,
+          output: 4,
+          cacheRead: 12,
+          cacheWrite: 3,
+          total: 39,
+          contextUsage: { state: "available", promptTokens: 90_000, totalTokens: 90_000 },
+        },
+        currentAttemptAssistant: { usage: { cacheRead: 12, cacheWrite: 3, totalTokens: 39 } },
+      });
+      const peers = await peerStates(native.peerDirectory);
+      expect(peers).toHaveLength(2);
+      expect(peers).toContainEqual(
+        expect.objectContaining({
+          argv: expect.arrayContaining(["--antigravity"]),
+          currentModelId: "selected",
+          effort: "high",
+        }),
+      );
+      for (const peer of peers) {
+        expect(peer.history).toHaveLength(1);
+        expect(peer.history[0]?.split("<persona_latch>")).toHaveLength(2);
+        expect(peer.history[0]?.split(attempt.input.prompt)).toHaveLength(2);
+      }
+      const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+      expect(transcript.map((row) => row.role)).toEqual(["user", "assistant"]);
+      expect(transcript[1]?.idempotencyKey).toBe(first.assistantTranscriptIdempotencyKey);
+      const reply: { sessionId: string; history: string[] } = JSON.parse(
+        first.assistantTexts.join(""),
+      );
+      expect(reply.sessionId).toEqual(expect.any(String));
+      expect(reply).toMatchObject({
+        argv: expect.arrayContaining(["--offer-compact"]),
+        currentModelId: "selected",
+        effort: "low",
+      });
+      expect(reply.history).toHaveLength(1);
+
+      // Restart only the fixture service so restored state must come from the same native session.
+      assert(native.service.stop);
+      await native.service.stop(native.context);
+      const next = await attemptFor(state, config, "opencode", "full");
+      try {
+        const resumed = await runAgentHarnessAttempt(
+          prepare(next.input, backup, next.input.modelId),
+        );
+        expect(resumed.terminal.kind).toBe("ok");
+        const loaded: { history: string[] } = JSON.parse(resumed.assistantTexts.join(""));
+        expect(loaded).toMatchObject({
+          sessionId: reply.sessionId,
+          currentModelId: "selected",
+          effort: "low",
+          controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
+          loadedMcpServers: expect.any(Array),
+        });
+        // The peer records command delivery, not completion of the remote compaction.
+        const automatic = compaction === "default";
+        expect(loaded.history).toEqual([
+          reply.history[0],
+          ...(automatic ? ["/compact"] : []),
+          expect.stringContaining(next.input.prompt),
+        ]);
+        if (automatic) {
+          expect(loaded).toMatchObject({ compactSettings: { model: "selected", effort: "low" } });
+        } else {
+          expect(loaded).not.toHaveProperty("compactSettings");
+        }
+        expect(loaded.history.at(-1)?.split("<persona_latch>")).toHaveLength(2);
+        expect(loaded.history.at(-1)?.split(next.input.prompt)).toHaveLength(2);
+        expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
+        expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
+        expect(resumed.currentAttemptAssistant?.usage).toMatchObject({
+          cacheRead: 0,
+          cacheWrite: 0,
+        });
+        const final = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+        expect(final.map((row) => row.role)).toEqual(["user", "assistant", "user", "assistant"]);
+        expect(final[3]?.idempotencyKey).toBe(resumed.assistantTranscriptIdempotencyKey);
+        expect(await peerStates(native.peerDirectory)).toHaveLength(2);
+      } finally {
+        next.close();
+      }
+    },
+    {
+      agents: {
+        defaults: {
+          modelProfile: "openclaw/gpt-5",
+          ...(compaction === "disabled" ? { compaction: { enabled: false } } : {}),
+        },
+      },
+      tools: { profile: "full" },
+    },
+    {
+      agentArgs: {
+        antigravity: ["--antigravity", "--backend-error=1:PERMISSION_DENIED:403"],
+        opencode: ["--offer-compact", "--forget-config-on-load"],
+      },
+    },
+    "antigravity",
+  );
+}
+
+it.each(["default", "disabled"] as const)(
+  "routes a failed ACP turn to a new peer and restores its profile after restart (compaction %s)",
+  verifyRestoredFallback,
+  60000,
+);
+
+it("switches ACP profile guidance across automatic compaction, cold resume and warm reuse", async () => {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const automatic: OpenClawConfig = {
+        ...config,
+        agents: { ...config.agents, entries: { main: { modelProfile: "auto" } } },
+      };
+      const history: string[] = [];
+      const transcriptKeys: string[] = [];
+      let session: string | undefined;
+      let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+      // The first peer reports context pressure. Its replacement must compact the same history,
+      // then use fresh instructions on the resumed turn and both warm turns.
+      for (const [index, cfg] of [config, automatic, automatic, config].entries()) {
+        if (index === 1) {
+          assert(native.service.stop);
+          await native.service.stop(native.context);
+          history.push("/compact");
+        }
+        const turn = index === 0 ? attempt : await attemptFor(state, cfg, "opencode", "full");
+        try {
+          const { agentId, provider, modelId, model, workspaceDir } = turn.input;
+          const selected = prepareCandidateModelProfile({
+            config: cfg,
+            agentId,
+            provider,
+            modelId,
+            wireModelId: model.id,
+            runtime: provider,
+            previous,
+          });
+          expect(selected.modelProfile.resolved.profileId).toBe(
+            cfg === config ? "openclaw/gpt-5" : "openclaw/base",
+          );
+          if (previous) {
+            expect(previous === selected).toBe(index === 2);
+          }
+          previous = selected;
+          const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const executionPhases: string[] = [];
+          const rule = `Caller rule ${index}`;
+          const result = await runAgentHarnessAttempt({
+            ...turn.input,
+            contextTokenBudget: 100_000,
+            extraSystemPrompt: rule,
+            runtimePlan: buildAgentRuntimePlan({
+              config: cfg,
+              agentId,
+              provider,
+              modelId,
+              model,
+              workspaceDir,
+              harnessRuntime: provider,
+              preparedModelProfile: selected,
+            }),
+            onExecutionPhase: ({ phase }) => {
+              executionPhases.push(phase);
+            },
+            onExecutionStarted: () => {
+              events.push("start");
+            },
+            onAssistantMessageStart: () => {
+              events.push("message");
+            },
+            onAgentEvent: ({ stream, data }) => {
+              if (stream === "assistant" || stream === "compaction") {
+                events.push({ stream, data });
+              }
+            },
+          });
+          expect(result.terminal.kind).toBe("ok");
+          expect(executionPhases).toEqual([
+            "context_assembled",
+            "turn_accepted",
+            "assistant_output_started",
+          ]);
+          const text = result.assistantTexts.join("");
+          const key = result.assistantTranscriptIdempotencyKey;
+          assert(key);
+          transcriptKeys.push(key);
+          expect(events).toEqual([
+            "start",
+            "message",
+            {
+              stream: "assistant",
+              data: expect.objectContaining({ text, delta: text, itemId: key }),
+            },
+          ]);
+          const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
+            JSON.parse(text);
+          assert(peer.sessionId);
+          session ??= peer.sessionId;
+          expect(peer.sessionId).toBe(session);
+          if (index === 0) {
+            expect(result.attemptUsage).toMatchObject({ cacheRead: 12, cacheWrite: 3 });
+          } else {
+            expect(peer.loadedMcpServers).toEqual(expect.any(Array));
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
+          }
+          const current = peer.history.at(-1);
+          assert(current);
+          expect(current.match(/Caller rule \d/gu)).toEqual([rule]);
+          expect(current.split("<persona_latch>")).toHaveLength(cfg === config ? 2 : 1);
+          expect(current.split(turn.input.prompt)).toHaveLength(2);
+          history.push(current);
+          expect(peer.history).toEqual(history);
+        } finally {
+          if (turn !== attempt) {
+            turn.close();
+          }
+        }
+      }
+      const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+      expect(
+        transcript.filter((row) => row.role === "assistant").map((row) => row.idempotencyKey),
+      ).toEqual(transcriptKeys);
+    },
+    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    { agentArgs: { opencode: ["--offer-compact", "--forget-config-on-load"] } },
   );
 }, 60000);
 
@@ -325,6 +836,70 @@ it.for(["complete", "revoke"] as const)(
   },
 );
 
+it.for(["stop", "timeout"] as const)(
+  "releases a stopped native prompt that never answers after streaming: %s",
+  { timeout: 60000 },
+  async (cause, { signal }) => {
+    await withNativeAttempt(
+      async ({ state, config, native, attempt }) => {
+        const release = path.join(native.peerDirectory, "prompt-reply-release");
+        const output = createDeferred();
+        attempt.input.onPartialReply = async ({ text }) => {
+          if (text === "First chunk") {
+            output.resolve();
+          }
+        };
+        attempt.input.timeoutMs = 123_456;
+        const timers = vi.spyOn(globalThis, "setTimeout");
+        const run = runAgentHarnessAttempt(attempt.input);
+        try {
+          await withinTest(
+            awaitGateBeforeSettlement(output.promise, run, "missing child output"),
+            signal,
+          );
+          expect(isEmbeddedAgentRunHandleActive(attempt.input.sessionId)).toBe(true);
+          const cancelReceipt = path.join(native.peerDirectory, "cancelled");
+          const beforeAbort = timers.mock.calls.length;
+          if (cause === "stop") {
+            expect(abortEmbeddedAgentRun(attempt.input.sessionId)).toBe(true);
+          } else {
+            const expire = timers.mock.calls.find(([, ms]) => ms === attempt.input.timeoutMs)?.[0];
+            assert(typeof expire === "function", "Attempt deadline was not armed");
+            expire();
+          }
+          await withinTest(receipts.waitFor(cancelReceipt, "received"), signal);
+          const deadline = timers.mock.calls
+            .slice(beforeAbort)
+            .find(([, ms]) => ms === 10_000)?.[0];
+          assert(typeof deadline === "function", "Native cancellation deadline was not armed");
+          deadline();
+          const result = await withinTest(run, signal);
+          expect(result.terminal.kind).toBe(cause === "stop" ? "aborted" : "timeout");
+          expect(isEmbeddedAgentRunHandleActive(attempt.input.sessionId)).toBe(false);
+          await withinTest(receipts.waitForExit(cancelReceipt), signal);
+        } finally {
+          timers.mockRestore();
+          await fs.writeFile(release, "release");
+          await Promise.allSettled([run]);
+        }
+        const next = await attemptFor(state, config, "opencode", "full");
+        try {
+          const result = await runAgentHarnessAttempt(next.input);
+          expect(result.terminal.kind).toBe("ok");
+          expect(result.assistantTexts).toEqual(["First chunk second chunk"]);
+          expect(await peerStates(native.peerDirectory)).toMatchObject([
+            { history: [expect.any(String), expect.any(String)] },
+          ]);
+        } finally {
+          next.close();
+        }
+      },
+      {},
+      { holdPromptReply: true, receiptEndpoint: receipts.endpoint },
+    );
+  },
+);
+
 it.for([
   { operation: "model", kind: "revoke" },
   { operation: "model", kind: "active" },
@@ -390,7 +965,6 @@ it.for([
                 },
               }),
             );
-          // Observe upstream admission while the earlier native control keeps its queue occupied.
           run = runAgentHarnessAttempt(attempt.input);
           void run.catch(() => {});
           await withinTest(
@@ -549,9 +1123,11 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox
-              ? "requires a sandbox"
-              : "cannot enforce this conversation's tool policy",
+            mandatorySandbox === "exec"
+              ? "review the execution host setting"
+              : mandatorySandbox === "session"
+                ? "requires a sandbox"
+                : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }

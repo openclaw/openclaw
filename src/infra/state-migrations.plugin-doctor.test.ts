@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginDoctorStateMigrationEntry as Entry } from "../plugins/doctor-contract-module.js";
 import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
+import { defineRetiredPluginStateMigration } from "../plugins/doctor-retired-state.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -48,8 +49,6 @@ vi.mock("../plugins/plugin-lifecycle-lease.js", async (importOriginal) => {
     withPluginLifecycleLease: ((options, run) =>
       actual.withPluginLifecycleLease(options, async (lease) => {
         const result = await run(lease);
-        // The lease owner validates again after the callback returns. Model a lost
-        // lease at that boundary, after migrations have already committed.
         if (controls.failSettlement) {
           throw createOpenClawStateLeaseLostError(
             {
@@ -166,6 +165,51 @@ it.each([
     expect(replay.completedPluginIds).toEqual(["legacy-owner", "unrestricted-owner"]);
   },
 );
+
+it.each([
+  { failure: "none", stops: false },
+  { failure: "migration", stops: true },
+  { failure: "unreadable", stops: true },
+])("stops Gateway start beside retired files only for a real failure: $failure", async (row) => {
+  const stateDir = await tempDirs.make("openclaw-plugin-doctor-retired-");
+  const source = path.join(stateDir, "old.json");
+  fs.writeFileSync(source, "{}");
+  controls.entries = [
+    entry(
+      "retired-owner",
+      "retired",
+      defineRetiredPluginStateMigration({
+        id: "retired",
+        label: "Old settings",
+        intermediateVersion: "2026.9.5",
+        findSources: () => [source],
+      }),
+    ),
+    entry("other-owner", "import", {
+      detectLegacyState: () => {
+        if (row.failure === "unreadable") {
+          throw Object.assign(new Error("denied"), { code: "EACCES" });
+        }
+        return row.failure === "migration" ? { preview: ["pending"] } : null;
+      },
+      migrateLegacyState: () => {
+        throw new Error("import failed");
+      },
+    }),
+  ];
+
+  const result = await runPluginDoctorStateMigrationPlans({
+    detected: { stateDir, oauthDir: stateDir, invocationPurpose: "startup" },
+    config: {},
+    env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+  });
+
+  expect(result.warnings).toContain(
+    `Old settings: these files are from before July 2026 and are no longer used: ${source}. Nothing was changed. To stop this message, move them out of the state folder.`,
+  );
+  expect(result.warningDisposition).toBe(row.stops ? undefined : "recoverable");
+  expect(fs.readFileSync(source, "utf8")).toBe("{}");
+});
 
 it("refuses pre-July shared schema before plugin migrations", async () => {
   const root = await tempDirs.make("openclaw-plugin-doctor-shared-schema-");
@@ -303,7 +347,6 @@ it.each([
     const params = {
       ...repairParams(env),
       plannedActions: plannedActions(),
-      // Replay certification needs a consumer; model the session owner's settlement hook.
       beforeCompletion: async () => {},
     };
 
@@ -373,7 +416,6 @@ it("waits out a lifecycle lease that a stopped pre-2026.11.5 Gateway left behind
   const databasePath = resolveOpenClawStateSqlitePath(env);
   {
     using db = new DatabaseSync(databasePath);
-    // Published Gateways record pid, host and start time, but no process namespace.
     const owner = {
       pid: spawnSync(process.execPath, ["-e", ""]).pid,
       host: hostname(),
@@ -385,7 +427,6 @@ it("waits out a lifecycle lease that a stopped pre-2026.11.5 Gateway left behind
        VALUES ('core:plugin-lifecycle', 'global', 'stopped-gateway', ?, ?, ?, ?, ?)`,
     ).run(now + 300_000, now, JSON.stringify({ owner }), now, now);
   }
-  // Only the wait deadline's clock is fake; lease work and its retries run in real time.
   vi.useFakeTimers({ toFake: ["performance"] });
   let settled = false;
   const repair = repairPluginState(params).finally(() => {
@@ -399,8 +440,6 @@ it("waits out a lifecycle lease that a stopped pre-2026.11.5 Gateway left behind
     await delay(50);
   }
   expect(settled).toBe(false);
-  // End the abandoned term from another process; a synchronous write here would
-  // block the event loop that admits the waiting Doctor's own lease transactions.
   const expire = spawn(process.execPath, [
     "-e",
     `new (require("node:sqlite").DatabaseSync)(process.argv[1], { timeout: 30000 })

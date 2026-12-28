@@ -20,7 +20,6 @@ function compareImportEntriesNewestFirst(
   if (a.timestamp !== undefined && b.timestamp !== undefined) {
     return b.timestamp - a.timestamp;
   }
-  // Remaining TTL is monotone with recency for fixed-TTL caches.
   if (a.ttlMs !== undefined && b.ttlMs !== undefined) {
     return b.ttlMs - a.ttlMs;
   }
@@ -50,8 +49,6 @@ export async function runLegacyMigrationPlans(
   const changes: string[] = [];
   const warnings: string[] = [];
   let hasRefusal = false;
-  // The declared source may feed several imports. Retire it after its last consumer,
-  // while keeping unrelated sources in order and unique-source cleanup immediate.
   const lastConsumers = new Map(plans.map((plan, index) => [plan.sourcePath, index]));
   const cleanups = new Map<string, Array<() => Promise<void>>>();
   const incompleteSources = new Set<string>();
@@ -107,9 +104,6 @@ export async function runLegacyMigrationPlans(
             newEntries.push({ ...entry, targetKey });
           }
           const missingEntryCount = newEntries.length;
-          // Capacity limits must never turn the import into a permanent no-op: import the
-          // newest entries that fit and defer the rest to a later startup (the legacy source
-          // stays in place until every entry is covered).
           if (missingEntryCount > namespaceRemainingCapacity) {
             newEntries = newEntries
               .toSorted(compareImportEntriesNewestFirst)
@@ -121,10 +115,6 @@ export async function runLegacyMigrationPlans(
                 : `Deferring ${plan.label} migration because ${constraint} of ${missingEntryCount} missing entries; left legacy source in place to retry when capacity frees`,
             );
           }
-          // Eviction removes the smallest created_at first, so imported rows must
-          // keep their legacy creation time; writing them through the normal
-          // register path would stamp them "now" and let later live writes evict
-          // fresher pre-existing rows before the migrated ones.
           const registerPreservingCreatedAt = async (params: {
             key: string;
             value: unknown;
@@ -154,7 +144,6 @@ export async function runLegacyMigrationPlans(
               createdAtMs: params.createdAtMs,
             });
           };
-          // Offline migration assumes no same-destination writes after capacity preflight.
           let imported = 0;
           for (const entry of [...replacementEntries, ...newEntries]) {
             try {
@@ -175,7 +164,6 @@ export async function runLegacyMigrationPlans(
               `Migrated ${imported} ${plan.label} ${imported === 1 ? "entry" : "entries"} → plugin state`,
             );
           }
-          // Entry failures fence cleanup for the whole source through recordIncomplete.
           const allEntriesCovered =
             (entries.length === 0 && plan.cleanupWhenEmpty === true) ||
             (entries.length > 0 &&
@@ -189,7 +177,6 @@ export async function runLegacyMigrationPlans(
           pending.push(async () => {
             const cleanupWarnings: string[] = [];
             try {
-              // Deferred callbacks may open stores implicitly; re-enter the import's owner scope.
               await withPluginStateImportEnv(stateDir, async () => {
                 if (plan.cleanupSource === "rename" && safeStatSync(plan.sourcePath)?.isFile()) {
                   archiveLegacyImportSource({
@@ -217,7 +204,6 @@ export async function runLegacyMigrationPlans(
             } catch (err) {
               cleanupWarnings.push(`Failed removing ${plan.label} legacy source: ${String(err)}`);
             }
-            // Shared-source cleanup is advisory only when every consumer permits it.
             const recoverable = plans.every(
               (consumer) =>
                 consumer.sourcePath !== plan.sourcePath ||

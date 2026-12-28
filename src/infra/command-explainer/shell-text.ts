@@ -56,7 +56,6 @@ export function decodeShellText(
   const append = (value: string, sourceEndOffset: number) => {
     decoded += value;
     if (sourceOffsets) {
-      // Source offsets count UTF-16 units, including both halves of an ANSI-C code point.
       for (let remaining = value.length; remaining > 0; remaining -= 1) {
         sourceOffsets.push(sourceEndOffset);
       }

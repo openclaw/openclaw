@@ -29,10 +29,8 @@ import type { McpElicitationHandler } from "./mcp-client-elicitation.js";
 
 type NativeMcpCallbackOptions = { signal: AbortSignal };
 export type NativeMcpClientContext = {
-  /** Identity of the native client's capability lifecycle, shared by identical snapshots. */
   readonly capabilityContext: object;
   readonly capabilities: ClientCapabilities;
-  /** Immutable owner snapshot; changed roots require acquiring a new view. */
   readonly roots: ListRootsResult;
   assertCurrent: () => void;
   elicit?: (
@@ -54,7 +52,6 @@ export type NativeMcpRequestOptions = NativeMcpCallbackOptions & {
   onprogress?: RequestOptions["onprogress"];
 };
 
-/** The continuation closes over the originating view and request, never a client-supplied id. */
 export type NativeMcpResponse<T> =
   | { kind: "complete"; result: T }
   | {
@@ -74,7 +71,6 @@ export type NativeMcpServerEvent =
 type Page<P, R> = (params: P, options: NativeMcpRequestOptions) => Promise<R>;
 type Flow<P, R> = Page<P, NativeMcpResponse<R>>;
 
-/** Internal projection preparation only; intentionally absent from plugin SDK barrels. */
 export type NativeMcpServerView = {
   runtime: SessionMcpRuntime;
   getServerInfo: import("@modelcontextprotocol/client").Client["getServerVersion"];
@@ -90,7 +86,6 @@ export type NativeMcpServerView = {
   readResource: Flow<ReadResourceRequestParams, ReadResourceResult>;
   getPrompt: Flow<GetPromptRequestParams, GetPromptResult>;
   complete: Page<CompleteRequestParams, CompleteResult>;
-  /** Announces this snapshot; a different roots snapshot belongs to a new acquisition. */
   rootsChanged: (options: NativeMcpRequestOptions) => Promise<void>;
   subscribe: (listener: (event: NativeMcpServerEvent) => void) => () => void;
   release: () => Promise<void>;
@@ -101,7 +96,6 @@ export type NativeMcpRuntimeBinding = {
   acquire: (serverName: string, context: NativeMcpClientContext) => Promise<NativeMcpServerView>;
 };
 
-// A binding exposes operations; the session runtime remains the only transport/lifecycle owner.
 export const nativeMcpRuntimeBindings = resolveGlobalSingleton(
   Symbol.for("openclaw.nativeMcpRuntimeBindings"),
   () => new WeakMap<SessionMcpRuntime, NativeMcpRuntimeBinding>(),

@@ -9,11 +9,9 @@ function identityPath(value, sourceRoot) {
   if (relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) {
     return value;
   }
-  // This tagged value exists only in the hash input, never in compiler options.
   return { sourceRelativePath: relative.split(path.sep).join("/") };
 }
 
-/** Hash checkout-owned paths by identity without changing their resolution values. */
 export function standaloneSourceContextIdentity(sourceRoot, context) {
   return {
     ...context,
@@ -53,7 +51,6 @@ function stableValue(value) {
 
 const compare = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
 
-/** Bind recorded typed source inputs before build identity is stamped into the graph. */
 export function standaloneSourceGraphSha256(sourceRoot, manifest) {
   const identity = {
     contexts: manifest.contexts

@@ -15,7 +15,6 @@ type SessionEventRefreshCoordinatorOptions = {
   refresh: (isCurrent: () => boolean) => Promise<void>;
 };
 
-/** Canonical bounded event refresh policy shared by session-list owners. */
 export function createSessionEventRefreshCoordinator({
   active: initialActive,
   refresh,
@@ -25,14 +24,11 @@ export function createSessionEventRefreshCoordinator({
   let nextAllowed = 0;
   let pending: object | null = null;
   let revision = 0;
-  // Hidden pages and in-flight requests retain one trailing invalidation.
   let queued = false;
   let retryAt: number | null = null;
   let fallback: ReturnType<typeof setTimeout> | undefined;
   let windowExpiry: number | undefined;
   let armedWindowDeadline = Infinity;
-  // Keep the cutoff's work distinct from events: a newer receipt can retire
-  // just this wake, including one waiting for background admission.
   let windowWake: { queued: boolean; retryAt: number | null; dueAt: number } | undefined;
   let windowRead: object | undefined;
   let cancelWindowExpiry: (() => void) | undefined;
@@ -97,13 +93,10 @@ export function createSessionEventRefreshCoordinator({
   };
   const acceptWindowExpiry = (receipt: SessionWindowExpiry | null | undefined, append = false) => {
     const next = receipt?.at;
-    // A later page may already have crossed an earlier page's real Gateway cutoff.
     const crossed = receipt && receipt.sampledAt > receipt.at;
     const deadline = receipt
       ? monotonicDeadlineAfter(Math.max(0, receipt.at - receipt.sampledAt + 1))
       : Infinity;
-    // Only a replacement covers the prefix. A tail can bring its wake forward,
-    // but cannot cancel or delay it, even if the two receipts took different times to arrive.
     if (
       (next === windowExpiry &&
         (!crossed || armedWindowDeadline === Infinity || deadline >= armedWindowDeadline)) ||
@@ -134,7 +127,6 @@ export function createSessionEventRefreshCoordinator({
   const reset = () => {
     absorb();
     acceptWindowExpiry(null);
-    // A consumer wake can exist without a receipt for acceptance to retire.
     windowWake = undefined;
     windowRead = undefined;
     pending = null;
@@ -146,15 +138,11 @@ export function createSessionEventRefreshCoordinator({
     beginWindowRead(issuedAt: number, isCurrent: () => boolean, append: boolean) {
       const request = {};
       windowRead = request;
-      // An append cannot replace the expired prefix. A read issued before expiry
-      // may likewise return its old cutoff; leave its trailing wake to acceptance.
       const wake = !append && windowWake && issuedAt >= windowWake.dueAt ? windowWake : undefined;
       const cutoff = windowExpiry;
       if (wake) {
         windowWake = undefined;
       } else if (windowWake) {
-        // This owner joined an older transport, or only read the tail. A due
-        // prefix wake stays owed unless acceptance supersedes its receipt.
         windowWake.queued = true;
       }
       return (error?: unknown) => {
@@ -179,7 +167,6 @@ export function createSessionEventRefreshCoordinator({
         }
       };
     },
-    /** A consumer's Gateway deadline outside this window's receipt; shares the cutoff's read and retry. */
     wake() {
       windowWake ??= { queued: true, retryAt: null, dueAt: monotonicNow() };
       windowWake.queued = true;

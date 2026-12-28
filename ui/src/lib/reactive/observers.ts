@@ -10,7 +10,6 @@ type NativeObserver = {
   disconnect(): void;
 };
 
-/** One native delivery retains each subscriber's entry batch and independent lifetime. */
 function observerPool<E extends { target: Element }, O extends NativeObserver>(
   create: (deliver: (entries: E[], observer: O) => void) => O,
   empty: () => void,
@@ -40,7 +39,6 @@ function observerPool<E extends { target: Element }, O extends NativeObserver>(
         try {
           subscription.callback(batch, native);
         } catch (error) {
-          // Separate native observers isolate callback failures from other consumers.
           reportError(error);
         }
       }
@@ -57,8 +55,6 @@ function observerPool<E extends { target: Element }, O extends NativeObserver>(
       }
       subscriptions.add(subscription);
     }
-    // Native observers report initial state once per target. A later subscriber
-    // also needs that state, without resetting the other subscribers' observation.
     const initial = elements.flatMap((element) => latest.get(element) ?? []);
     if (initial.length) {
       queueMicrotask(() => {
@@ -90,8 +86,6 @@ function observerPool<E extends { target: Element }, O extends NativeObserver>(
   };
 }
 
-// A shared pool can outlive the subscriber that created it. Drop its individual
-// release closures too: each captures the callback and the observed elements.
 function releaseObservers(releases: (() => void)[]): void {
   for (const release of releases) {
     release();
@@ -185,11 +179,9 @@ function mountedTargets(targets: () => ObserverTargets) {
   onSettled(() => {
     setMounted(true);
   });
-  // Effect compute runs during setup too; refs are only safe after settlement.
   return createMemo(() => (mounted() ? targets() : []));
 }
 
-/** Observe after refs attach; replacement and owner disposal disconnect the old observer. */
 export function createResizeObserver(
   targets: () => ObserverTargets,
   callback: ResizeObserverCallback,
@@ -203,7 +195,6 @@ export function createResizeObserver(
   });
 }
 
-/** Intersection policy stays with the caller; this primitive owns only observation lifetime. */
 export function createIntersectionObserver(
   targets: () => ObserverTargets,
   callback: IntersectionObserverCallback,

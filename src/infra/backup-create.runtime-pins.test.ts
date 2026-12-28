@@ -2,10 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import {
-  resolveDaemonRuntimePinStorePath,
-  withDaemonRuntimePinStore,
-} from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { backupCase, restoreBackup } from "./backup-create-family.test-support.js";
 import { createBackupArchive } from "./backup-create.js";
 

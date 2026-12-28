@@ -1,4 +1,3 @@
-/** Owns cancellable refreshes and input that must not outlive its browser document. */
 export class BrowserPanelPendingInput {
   private refreshTimer: number | undefined;
   private wheelTimer: number | undefined;
@@ -25,7 +24,6 @@ export class BrowserPanelPendingInput {
 
   scheduleRefresh(delayMs: number, refresh: () => void, ready: () => boolean = () => true): void {
     if (this.refreshTimer !== undefined) {
-      // Keep the first deadline: sustained typing or scrolling must not starve feedback.
       return;
     }
     this.refreshTimer = window.setTimeout(() => {
@@ -33,7 +31,6 @@ export class BrowserPanelPendingInput {
       if (ready()) {
         refresh();
       } else {
-        // Preserve trailing feedback without replacing a capture that is still in flight.
         this.scheduleRefresh(delayMs, refresh, ready);
       }
     }, delayMs);

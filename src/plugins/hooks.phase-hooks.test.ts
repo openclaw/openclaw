@@ -9,6 +9,7 @@ import type { PluginHookAgentContext } from "./hook-types.js";
 import { createHookRunner } from "./hooks.js";
 import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fixtures.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import { KNOWLEDGE_INDEX_REGISTRATION_ID, ProjectMemoryBudget } from "./project-memory-budget.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { createEmptyPluginRegistry } from "./registry.js";
 import { createPluginRecord } from "./status.test-helpers.js";
@@ -21,7 +22,7 @@ import type {
 
 type PromptHook = Pick<
   PluginHookRegistration<"before_prompt_build">,
-  "handler" | "requiresToolAuthority" | "priority" | "timeoutMs"
+  "handler" | "registrationId" | "requiresToolAuthority" | "priority" | "timeoutMs"
 > & { pluginId?: string };
 const phaseEvent = { prompt: "test", messages: [] };
 function hookRunner(
@@ -589,6 +590,178 @@ describe("prompt hook invocation", () => {
 const promptEvent = (prompt: string) => ({ prompt, messages: [] });
 
 describe("before_prompt_build dispatch", () => {
+  it("leaves history unread when the only authorized hook has no recall budget", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const budget = new ProjectMemoryBudget();
+    await budget.run(async () => {
+      vi.advanceTimersByTime(1_000);
+    });
+    const error = vi.fn();
+    const debug = vi.fn();
+    const handler = vi.fn();
+    const runner = promptRunner(
+      [{ pluginId: "knowledge", requiresToolAuthority: "after-prefilter", handler }],
+      { logger: { error, warn: vi.fn(), debug } },
+    );
+    const read = vi.fn(() => "history");
+    const message = {
+      get content() {
+        return read();
+      },
+    };
+    const event = { prompt: "test", messages: [message] };
+    await expect(
+      runner.runAuthorizedPromptBuild(event, {}, { ...authority, projectMemoryBudget: budget }),
+    ).resolves.toBeUndefined();
+    expect(handler).not.toHaveBeenCalled();
+    expect(read).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith(
+      "[hooks] before_prompt_build handler from knowledge skipped: project memory budget exhausted (1000ms)",
+    );
+    await runner.runAuthorizedPromptBuild(event, {}, authority);
+    expect(read).toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("propagates a failed history read without retrying it for the next handler", async () => {
+    const failure = new Error("history unavailable");
+    const handler = vi.fn();
+    const runner = promptRunner([{ handler }, { handler }]);
+    const read = vi.fn((): unknown[] => {
+      throw failure;
+    });
+    const event = {
+      prompt: "test",
+      get messages() {
+        return read();
+      },
+    };
+    await expect(runner.runBeforePromptBuild(event, {})).rejects.toBe(failure);
+    expect(read).toHaveBeenCalledOnce();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "knowledge",
+      KNOWLEDGE_INDEX_REGISTRATION_ID,
+      " (operation=standing-memory-index elapsedMs=25)",
+    ],
+    ["knowledge", undefined, ""],
+    ["knowledge", "recall-gate", " (operation=recall-gate elapsedMs=25)"],
+    ["knowledge", "unrecognized\nprivate", ""],
+    ["other", KNOWLEDGE_INDEX_REGISTRATION_ID, ""],
+  ] as const)(
+    "reports only known prompt operations on timeout (%#)",
+    async (pluginId, registrationId, detail) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const late = createDeferred();
+      const error = vi.fn();
+      const runner = promptRunner(
+        [
+          {
+            pluginId,
+            registrationId,
+            timeoutMs: 25,
+            handler: async () => {
+              await late.promise;
+            },
+          },
+        ],
+        { logger: { error, warn: vi.fn() } },
+      );
+      try {
+        const build = runner.runBeforePromptBuild(phaseEvent, {});
+        await vi.advanceTimersByTimeAsync(25);
+        await expect(build).resolves.toBeUndefined();
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          `[hooks] before_prompt_build handler from ${pluginId} failed: timed out after 25ms${detail}`,
+        );
+      } finally {
+        late.resolve();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("shares the remaining project recall budget across both Knowledge prompt phases", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const error = vi.fn();
+    const lateContext = createDeferred();
+    const skipped = vi.fn();
+    const runner = promptRunner(
+      [
+        {
+          pluginId: "knowledge",
+          registrationId: KNOWLEDGE_INDEX_REGISTRATION_ID,
+          handler: async (_event, ctx) => {
+            if (!ctx.hookInvocation?.cacheOnly) {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 400);
+              });
+            }
+            return { appendSystemContext: "Pinned index" };
+          },
+        },
+        {
+          pluginId: "knowledge",
+          registrationId: "claim-search",
+          requiresToolAuthority: "after-prefilter",
+          handler: async () => {
+            await lateContext.promise;
+            return { appendContext: "Late evidence" };
+          },
+        },
+        { pluginId: "knowledge", requiresToolAuthority: "after-prefilter", handler: skipped },
+        {
+          requiresToolAuthority: "after-prefilter",
+          handler: () => ({ appendContext: "Other context" }),
+        },
+      ],
+      { logger: { error, warn: vi.fn() } },
+    );
+    try {
+      const budget = new ProjectMemoryBudget();
+      const recall = budget.run(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 300);
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await recall;
+      const index = runner.runBeforePromptBuild(phaseEvent, {}, budget);
+      await vi.advanceTimersByTimeAsync(400);
+      await expect(index).resolves.toMatchObject({ appendSystemContext: "Pinned index" });
+
+      await vi.advanceTimersByTimeAsync(500);
+      const authorized = runner.runAuthorizedPromptBuild(
+        phaseEvent,
+        {},
+        {
+          ...authority,
+          projectMemoryBudget: budget,
+        },
+      );
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(authorized).resolves.toEqual({ appendContext: "Other context" });
+      expect(error).toHaveBeenCalledExactlyOnceWith(
+        "[hooks] before_prompt_build handler from knowledge failed: timed out after 300ms (operation=claim-search elapsedMs=300)",
+      );
+      expect(skipped).not.toHaveBeenCalled();
+      await expect(runner.runBeforePromptBuild(phaseEvent, {}, budget)).resolves.toMatchObject({
+        appendSystemContext: "Pinned index",
+      });
+    } finally {
+      lateContext.resolve();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     Object.freeze({ buffer: new SharedArrayBuffer(4) }),
     new Error("shared", { cause: new Uint8Array(new SharedArrayBuffer(4)) }),
@@ -707,7 +880,6 @@ describe("before_prompt_build dispatch", () => {
         {
           handler: (input) => {
             const [first, second] = input.messages as typeof event.messages;
-            // Native cloning already materialized these fields as data properties.
             expect(descriptors.mock.calls.some(([value]) => value === first!.leaf)).toBe(false);
             expect(first!.date).toEqual(date);
             expect(first!.date).not.toBe(date);
@@ -731,7 +903,6 @@ describe("before_prompt_build dispatch", () => {
     await runner.runBeforePromptBuild(event, {});
     expect(leaf.text).toBe("caller");
     expect(map.get("leaf")).toBe(leaf);
-    // Node preserves Error.cause, so only the detached graph needs a safety scan.
     expect(ownKeys.mock.calls.some(([value]) => value === leaf)).toBe(
       Boolean(process.versions.bun),
     );

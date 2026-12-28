@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig, TtsConfig } from "../config/types.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { resolveStatusTtsSnapshot } from "./status-config.js";
 import {
   readTtsPrefs,
@@ -14,10 +15,7 @@ import { setTtsMaxLength } from "./tts-settings-writes.js";
 
 const tempDirs = createTempDirTracker();
 afterAll(tempDirs.cleanup);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("shouldAttemptTtsPayload", () => {
   let prefsPath: string;

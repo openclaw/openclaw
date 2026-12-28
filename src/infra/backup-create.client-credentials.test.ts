@@ -29,7 +29,6 @@ it(
       INSERT INTO native_exec_socket_credentials (socket_key, socket_path, socket_token, updated_at_ms)
         VALUES ('current', '/synthetic/native.sock', 'synthetic-socket-secret', 456);
     `);
-    // Capture the independent source before the backup transforms the destination.
     const preserved = ["device_identities", "gateway_origin_device_tokens"].map((table) => ({
       table,
       rows: source.prepare(`SELECT * FROM ${table}`).all(),

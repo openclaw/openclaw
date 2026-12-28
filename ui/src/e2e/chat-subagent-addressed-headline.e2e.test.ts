@@ -101,7 +101,6 @@ suite.define(() => {
                   toolCallId: "send-child",
                   kind: "tool",
                   name: "sessions_send",
-                  // The Gateway's shared progress text carries the key's short suffix.
                   title: "Send to session",
                   meta: "…7ef3",
                   phase: "start",

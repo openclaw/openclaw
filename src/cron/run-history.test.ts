@@ -71,7 +71,7 @@ function recover(db: EngineConnection, storeKey: string, receiptId: string, star
     receiptId,
   });
 }
-function historyRecord(id: string, fields: Partial<CronRunRecord> = {}): CronRunRecord {
+function historyRecord(id: string, fields: Partial<CronRunRecord>): CronRunRecord {
   return {
     id,
     jobId: "job",
@@ -146,6 +146,23 @@ function outcome(storeKey: string, receipt: string): CronRunHistoryWrite {
     }),
   };
 }
+
+it("matches Greek sigma variants in job names in memory and SQLite", () =>
+  withHistoryDatabase((db, storeKey) => {
+    recordCronRunInDatabase(db, outcome(storeKey, "first"));
+    const jobNameById = { job: "ΚΟΣΜΟΣ Backup" };
+    const query = "ΚΟΣ";
+    const { records, queryMatches } = readCronRunHistoryCandidatesInDatabase(
+      db,
+      storeKey,
+      "job",
+      query,
+      jobNameById,
+    );
+    const page = projectCronRunHistoryPage(records, { storeKey, query, jobNameById });
+    expect.soft(page.total).toBe(1);
+    expect(queryMatches).toHaveLength(1);
+  }));
 
 it.each(["asc", "desc"] as const)("orders history timestamps and ties %s", (sortDir) => {
   const records: CronRunRecord[] = [
@@ -229,7 +246,6 @@ it("retains history across worker reads, isolates stores, and recovers only an e
         sessionId: "recorded-generation",
       });
       expect(recover(db, storeKey, "missing").finalized).toBeUndefined();
-      // A late result cannot replace the first durable outcome for this exact run.
       const reads = trackHistoryReads(db);
       try {
         recordCronRunInDatabase(db, {
@@ -237,7 +253,6 @@ it("retains history across worker reads, isolates stores, and recovers only an e
           status: "failed",
           endedAt: 40,
         });
-        // Both stores can retain this run ID; unrelated runs must stay in SQLite.
         expect(reads.rowCounts.history).toBe(2);
       } finally {
         reads.restore();
@@ -286,8 +301,6 @@ it("pages large history without reading off-page payloads or changing completion
       const insert = db.prepare(
         "INSERT INTO task_runs (task_id, runtime, owner_key, scope_kind, task, delivery_status, notify_policy, source_id, created_at, started_at, ended_at, status, detail_json) VALUES (?, 'cron', '', 'system', 'job', 'not_applicable', 'silent', ?, ?, ?, ?, 'succeeded', ?)",
       );
-      // Cover a large history with ties and released timestamps whose
-      // normalization differs from the raw indexed created_at.
       for (let index = 0; index < 520; index += 1) {
         const id = String(index).padStart(3, "0");
         insert.run(
@@ -496,7 +509,6 @@ it("retains legacy identities and raw details without inventing a store partitio
     insert.run("legacy-null", null, "shared-run", 10, "failed", rawDetail);
     insert.run("legacy-empty", "", "shared-run", 10, "failed", "{");
     insert.run("legacy-unpartitioned", "job", "shared-run", 10, "succeeded", rawDetail);
-    // Retired feature rows share the physical table but never enter Cron retention.
     db.prepare(
       "INSERT INTO task_runs (task_id, runtime, owner_key, scope_kind, task, delivery_status, notify_policy, created_at, status) VALUES ('retired-task', 'subagent', 'owner', 'session', 'retired', 'pending', 'silent', 10, 'succeeded')",
     ).run();
@@ -629,7 +641,6 @@ it("normalizes native SQLite bigint timestamps without rounding unsafe values", 
     insert.run("unsafe", unsafe, -unsafe, unsafe, unsafe);
     const nativeDb = requireNativeSqliteDatabase(db);
     const prepare = nativeDb.prepare.bind(nativeDb);
-    // Exercise the native integer mode supported by the released row decoder.
     const nativeBigInts = vi.spyOn(nativeDb, "prepare").mockImplementation((sql) => {
       const statement = prepare(sql);
       statement.setReadBigInts(true);

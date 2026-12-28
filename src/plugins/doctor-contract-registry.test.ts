@@ -584,7 +584,6 @@ describe("doctor-contract-registry selection", () => {
         expected ? [{ path: rule.path.join("."), message: rule.message }] : [],
       );
       expect(mocks.createJiti).toHaveBeenCalledTimes(expected ? 1 : 0);
-      // Config migration declarations must not select new session-store owners.
       const pluginIds = doctor.collectRelevantDoctorPluginIds(raw);
       expect(pluginIds).toEqual([]);
       expect(
@@ -929,7 +928,7 @@ it.each([
     const records = doctor
       .resolvePluginDoctorStateMigrationRecords({ ...params, artifactPreservingReadOnly: true })
       .filter(doctor.isTrustedForDurableStores);
-    const check = migrationResources.assertPluginStateRetention(records, params);
+    const check = migrationResources.assertPluginStateRetention(params, records);
     if (refuses) {
       await expect(check).rejects.toThrow("Install OpenClaw 2026.9.7");
     } else {

@@ -39,9 +39,7 @@ public enum ToolDisplayRegistry {
 
     private static let config: ToolDisplayConfig = loadConfig()
 
-    /// Presentation only; invocation identity and stored tool names stay raw.
     public static func displayCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        // Existing native identity is also the icon lookup. Text-only parity must not change that mapping.
         if let name, name.hasPrefix("mcp__"),
            let separator = name.range(of: "__", range: name.index(name.startIndex, offsetBy: 5)..<name.endIndex),
            separator.upperBound < name.endIndex
@@ -51,15 +49,51 @@ public enum ToolDisplayRegistry {
         return self.unwrapDispatcher(name: name, args: args)
     }
 
-    /// src/agents/tool-display-call.ts: only OpenClaw's loopback bridges share its operation wording.
     public static func operationCall(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        let name = name.map { raw in
+        self.unwrapDispatcher(name: self.localName(name), args: self.decodedArguments(args))
+    }
+
+    package static func operationName(name: String?, args: AnyCodable?) -> String? {
+        let name = self.localName(name)
+        guard self.isDispatcher(name) else { return name }
+        return self.unwrapDispatcher(name: name, args: self.decodedArguments(args)).name
+    }
+
+    /// OpenClaw's own progress tool, called directly or through tool search. Another server's tool
+    /// keeps its source in the name or catalog ID, so it never matches. Tool search reads the first
+    /// selector when arguments are nested, and rejects selectors that name different tools when they
+    /// are not (agent-core dispatch-call.ts).
+    package static func isProgressUpdate(name: String?, args: AnyCodable?) -> Bool {
+        let name = self.localName(name)
+        func isProgressTool(_ identity: String?) -> Bool {
+            ["progress_card", "openclaw:core:progress_card"]
+                .contains(identity?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+        }
+        guard self.isDispatcher(name) else { return isProgressTool(name) }
+        guard let request = self.decodedArguments(args)?.dictionaryValue else { return false }
+        let selectors = ["id", "toolId", "name"].compactMap { request[$0]?.stringValue }
+        let nested = [request["args"], request["input"]].compactMap(\.self).first { !($0.value is NSNull) }
+        guard nested == nil || nested?.dictionaryValue?.isEmpty == true else {
+            return isProgressTool(selectors.first)
+        }
+        return !selectors.isEmpty && selectors.allSatisfy(isProgressTool)
+    }
+
+    private static func isDispatcher(_ name: String?) -> Bool {
+        let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return key == "dispatch_action" || key == "tool_call"
+    }
+
+    private static func localName(_ name: String?) -> String? {
+        name.map { raw in
             for prefix in ["mcp__openclaw__", "mcp_openclaw_"] where raw.hasPrefix(prefix) {
                 return String(raw.dropFirst(prefix.count))
             }
             return raw
         }
-        // Some runtimes retain a JSON string rather than an argument object (web tool-cards.ts:coerceArgs).
+    }
+
+    private static func decodedArguments(_ args: AnyCodable?) -> AnyCodable? {
         var args = args
         if let raw = args?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
            raw.first == "{" || raw.first == "[",
@@ -67,12 +101,11 @@ public enum ToolDisplayRegistry {
         {
             args = value
         }
-        return self.unwrapDispatcher(name: name, args: args)
+        return args
     }
 
     private static func unwrapDispatcher(name: String?, args: AnyCodable?) -> (name: String?, args: AnyCodable?) {
-        guard let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              ["dispatch_action", "tool_call"].contains(key),
+        guard self.isDispatcher(name),
               let arguments = args?.dictionaryValue,
               let id = arguments["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !id.isEmpty

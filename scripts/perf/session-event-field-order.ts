@@ -1,32 +1,3 @@
-/**
- * Real projection/broadcast owner, mixed legacy/delta/ref recipients across three profiles.
- * Compare divergent delivery versions with an aligned-history control; exact wire bytes must match.
- * Save the trusted comparison owner, then run five counterbalanced pairs in one process:
- * git show <base>:src/gateway/session-event-projection.ts > .local/base-projection.ts
- * node --import ./scripts/tsx.mjs scripts/perf/session-event-field-order.ts \
- *   --baseline-source .local/base-projection.ts --publications 500 --pairs 5
- * --baseline-owners <dir> also loads saved Gateway owners in the baseline
- * import graph. Keep their paths relative to src/gateway.
- * CPU and sampled allocation use separate counterbalanced phases.
- * CPU is untraced; sampled allocation includes collected objects.
- * Field-enumeration counts are diagnostic: newer baselines may already avoid tuples.
- * --reuse-envelope enables the producer-owned envelope contract on both revisions.
- * --corpus <path.jsonl> records exact frames and SHA-256 hashes for mixed messages,
- * omission preferences, ancestor visibility and targeted/full publication histories.
- * Corpus checks run before measurement; fixed publication UUIDs keep ancestor
- * certificates byte-comparable without normalizing any emitted frame.
- * --client-reads requires --corpus and runs only the instrumented corpus, skipping
- * timing/allocation. Stable client proxies record plain-object/array reads; opaque
- * branded or invariant-protected properties are listed separately for source audit.
- * --without-ancestors exercises the shared empty-ancestor encoding; --profile-dir
- * saves allocation profiles for per-recipient attribution before and after audience lookup.
- * --ancestor-depth 16 --advance-clock --prepared-events reproduces an active deep
- * subagent chain with tool-call/result messages. Each publication prepares real rows;
- * advancing time is synchronized by publication sequence across both revisions.
- * --sessions 1000 --clients 100 also seeds a roster with active child executions.
- * --work-counts records V8 call counts in a separate untimed publication per arm.
- * This measures owner work only, not whole-Gateway latency or throughput.
- */
 import assert from "node:assert/strict";
 import crypto, { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -74,7 +45,6 @@ function observeClientReads(client: GatewayWsClient, trace: ClientReadTrace): Ga
   const observe = <T extends object>(value: T, readPrefix: string): T => {
     const cached = proxies.get(value);
     if (cached) {
-      // Each proxy wraps this exact target; preserve aliases and registry identity.
       return cached as T;
     }
     const proxy = new Proxy(value, {
@@ -372,7 +342,6 @@ try {
         }
       }
     }
-    // Only publication entropy is fixed; profile/catalog creation above keeps normal identities.
     crypto.randomUUID = () =>
       `00000000-0000-4000-8000-${publicationSequence.toString(16).padStart(12, "0")}`;
     syncBuiltinESMExports();

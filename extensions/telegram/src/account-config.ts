@@ -27,8 +27,6 @@ export function mergeTelegramAccountConfig(
   accountId: string,
 ): TelegramAccountConfig {
   const channelConfig = cfg.channels?.telegram;
-  // Empty groups retain their shipped single-account inheritance behavior;
-  // multiple accounts can explicitly opt out with an empty map.
   const isMultiAccount = Object.keys(channelConfig?.accounts ?? {}).length > 1;
   return mergeAccountConfig<TelegramAccountConfig>({
     channelConfig,

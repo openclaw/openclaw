@@ -30,7 +30,6 @@ const native = vi.hoisted(() => ({
   files: new Map<string, string>(),
   calls: [] as string[][],
 }));
-// Translate Windows fixture paths while keeping the real launcher reader and file fingerprinting.
 vi.mock("./schtasks-inspection-deadline.js", async (original) => {
   const actual = await original<typeof import("./schtasks-inspection-deadline.js")>();
   return {
@@ -330,7 +329,6 @@ it("revalidates a registered VBS launcher across enable before running", async (
     `Set shell = CreateObject("WScript.Shell")\r\nWScript.Quit shell.Run("""${cmd}""", 0, True)\r\n`,
   );
   const sources: string[] = [];
-  // Published update drivers serialize this default command into their definition fingerprint.
   expect(
     await readScheduledTaskCommand(env, {
       requireEffective: true,

@@ -148,6 +148,7 @@ USER.md
 /local/
 /client_secret_*.json
 package-lock.json
+!.agents/skills/telegram-e2e-userbot/runtime/package-lock.json
 !.github/release/clawhub-cli/package-lock.json
 !src/commands/copilot-sdk-install-manifest/package-lock.json
 .claude/*
@@ -173,6 +174,10 @@ apps/swabble/build/
 # Generated protocol schema (produced via pnpm protocol:gen)
 dist/protocol.schema.json
 packages/gateway-protocol/protocol.schema.json
+/packages/gateway-protocol/src/compiled/protocol.generated/
+/packages/gateway-protocol/src/compiled/sender-identity.d.ts
+/packages/gateway-protocol/src/compiled/sender-identity.js
+/ui/src/lib/protocol-validators.generated/
 .ant-colony/
 
 # Eclipse

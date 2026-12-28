@@ -17,7 +17,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
-import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  InactiveAdmittedRunError,
+  prepareSystemAgentRunAdmission,
+} from "../../admitted-run-context.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
 import {
   createAssistant,
@@ -27,7 +30,6 @@ import {
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-execution-phase.test-support.js"),
 );
@@ -376,6 +378,7 @@ describe("runEmbeddedAttemptExecutionPhase", () => {
           await work.toBe(cancelled);
         } else {
           await work.toThrow("active admitted run");
+          await work.toBeInstanceOf(InactiveAdmittedRunError);
         }
         expect(fixture.setContextReplacementHook).not.toHaveBeenCalled();
         expect(mocks.installStreamGuards).not.toHaveBeenCalled();

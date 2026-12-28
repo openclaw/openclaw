@@ -33,10 +33,6 @@ function createLazyTool(
   };
 }
 
-// The first turn invokes workspace.memory and workspace.skills together. When plugins load
-// from TypeScript source, two concurrent on-demand imports of this module can race: the
-// second caller can receive it before its own imports are bound. Built dist output uses
-// static chunk imports and is unaffected. Share one import; a failed import retries later.
 const loadWorkspaceCommandModule = createSharedImport(
   () => import("./src/node-host/workspace-memory.js"),
 );

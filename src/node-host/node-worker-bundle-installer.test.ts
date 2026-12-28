@@ -39,6 +39,7 @@ import {
   type BundleFixture,
   type BundleFixtureOptions,
 } from "./node-worker-bundle-installer.test-support.js";
+import { snapshotNodeWorkerEnv } from "./node-worker-environment.js";
 import { requireNodeWorkerProcessIdentity } from "./node-worker-process-identity.js";
 import { listen } from "./node-worker-transfer-client.test-support.js";
 
@@ -105,7 +106,6 @@ describe("node worker bundle installer", () => {
     if (options) {
       return await buildBundleFixture(root, options);
     }
-    // Integrity cases deliberately corrupt their inputs; share preparation, not mutable data.
     return {
       archive: Buffer.from(defaultFixture.archive),
       input: structuredClone(defaultFixture.input),
@@ -903,12 +903,9 @@ describe("node worker bundle installer", () => {
     }
 
     const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      NODE_COMPILE_CACHE: cache.path,
+      ...snapshotNodeWorkerEnv({ NODE_COMPILE_CACHE: cache.path }),
       NODE_DEBUG_NATIVE: "COMPILE_CACHE",
     };
-    delete env.NODE_DISABLE_COMPILE_CACHE;
-    delete env.NODE_OPTIONS;
     const argv = resolveRuntimeWorkerArgv(
       resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor"),
     );
@@ -1020,7 +1017,6 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
     expect(scans).toBe(1);
     await expect(retain()).resolves.toMatchObject({ generation: 12 });
 
-    // A later request must hash the files again, including same-length edits.
     await fs.writeFile(path.join(bundleDir, "worker.mjs"), "export {};!");
     await ensure();
     expect(served.requests).toHaveBeenCalledTimes(2);
@@ -1192,15 +1188,10 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
       if (slowPid) {
         try {
           process.kill(slowPid, "SIGKILL");
-        } catch {
-          // The cancellation path already reaped the process.
-        }
+        } catch {}
       }
       await Promise.allSettled(installs);
     };
-    // Startup time is not the cancellation contract: hold the real child until
-    // abort, and retain its PID so cleanup can terminate it after assertion failure.
-    // The PID record precedes the receipt; child exit can overtake socket delivery.
     const requireStarted = (error: unknown = new Error("prewarm finished before cancellation")) => {
       if (!existsSync(slowMarker)) {
         throw error;
@@ -1217,7 +1208,6 @@ fs.writeFileSync(${JSON.stringify(marker)}, process.execPath);
 
     controller.abort(new Error("launch fenced"));
 
-    // Bound handoff from cancellation; acquisition precedes cold extraction and prewarm.
     await Promise.all([
       vi.waitFor(() => expect(fastRequested.promise).resolves.toBeUndefined(), { timeout: 750 }),
       expect(first).rejects.toThrow("launch fenced"),

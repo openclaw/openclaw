@@ -94,7 +94,6 @@ function expectedRoute(model: string, provider = "custom") {
 
 beforeEach(() => {
   vi.spyOn(harnessRuntime, "ensureSelectedAgentHarnessPlugin").mockResolvedValue(undefined);
-  // Only the persistence boundary is substituted; the selector decides every patch.
   vi.spyOn(sessionPersistence, "persistAgentSession").mockImplementation(async (params) => {
     const saved = structuredClone(params.entry);
     params.sessionStore[params.sessionKey] = saved;
@@ -179,6 +178,7 @@ function createFixture(options: { manifestOwner?: boolean; sessionKey?: string }
   };
   return {
     cfg,
+    workspaceDir,
     defaults,
     custom,
     store,
@@ -227,7 +227,6 @@ describe("subagent completion turn with its spawning run's model", () => {
     fixture.store[sessionKey] = entry;
     return fixture;
   };
-  // The spawn records its run's model in the child's completion custody.
   const spawnChild = (requesterSessionKey = sessionKey) => {
     const child = createSubagentRunRecord({
       runId: childRunId,
@@ -338,16 +337,23 @@ describe("subagent completion turn with its spawning run's model", () => {
 describe("command selection with configured model facts", () => {
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();
-    const profilePreparation = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
+    for (const model of fixture.custom.models) {
+      model.parameterCount = model.id === "child" ? 20_000_000_001 : 1_000_000_000;
+    }
+    const profilePreparation = vi.spyOn(modelProfiles, "prepareProvisionalModelProfile");
     const thinkingSelection = vi.spyOn(modelThinking, "resolveThinkingSelection");
     const selected = await fixture.unchanged();
     expect(profilePreparation.mock.invocationCallOrder[0]).toBeLessThan(
       expectDefined(thinkingSelection.mock.invocationCallOrder[0], "thinking selection call"),
     );
-    expect(selected.preparedModelProfile.modelProfile.resolved.context).toMatchObject({
+    expect(
+      expectDefined(selected.preparedModelProfile, "prepared model profile").modelProfile.resolved
+        .context,
+    ).toMatchObject({
       providerId: "custom",
       canonicalModelId: "child",
       wireModelId: "child",
+      modelSizeClass: "medium",
       runtime: "embedded",
       task: "chat",
     });
@@ -359,7 +365,6 @@ describe("command selection with configured model facts", () => {
     { previous: "max", observed: null, configured: undefined, supported: false },
     { previous: null, observed: "max", configured: null, supported: false },
     { previous: "max", observed: null, configured: "max", supported: true },
-    // A one-run level the caller allows to clamp (realtime voice consults) runs at the closest.
     { previous: "max", observed: null, configured: undefined, supported: true, closest: true },
     { previous: "max", observed: undefined, configured: undefined, supported: true },
   ])(
@@ -455,7 +460,6 @@ describe("command selection with configured model facts", () => {
         .spyOn(authProfiles, "ensureAuthProfileStoreAsync")
         .mockImplementation(async (...args) => {
           const store = await ensureStore(...args);
-          // Shared-store preparation retains native compatibility reads; selection uses its facts.
           sql.clear();
           return store;
         });
@@ -532,6 +536,10 @@ describe("command selection with configured model facts", () => {
     expect(selected).toMatchObject(expectedRoute("manual"));
     expect(
       resolveCommandAuthProfileSelection({
+        cfg: fixture.cfg,
+        workspaceDir: fixture.workspaceDir,
+        providerOverride: selected.provider,
+        authProfileProvider: selected.providerForAuthProfileValidation,
         sessionEntry: selected.sessionEntryForAttempt,
         configuredAuthProfileId: "custom:default",
       }),

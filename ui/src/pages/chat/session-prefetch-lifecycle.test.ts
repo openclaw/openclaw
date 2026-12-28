@@ -49,6 +49,36 @@ function mountPane(
 }
 
 it.each(["pointerover", "focusin"] as const)(
+  "withdraws sidebar link intent when %s moves to a row action",
+  async (eventType) => {
+    const intended = "agent:main:recent";
+    mountPane();
+    const session = document.createElement("div");
+    session.className = "sidebar-recent-session";
+    session.dataset.sessionKey = intended;
+    const link = document.createElement("a");
+    const title = document.createElement("span");
+    link.append(title);
+    const pin = document.createElement("button");
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    pin.append(icon);
+    session.append(link, pin);
+    shell.append(session);
+
+    const visit = (target: Element) =>
+      target.dispatchEvent(new Event(eventType, { bubbles: true }));
+    visit(title);
+    visit(eventType === "pointerover" ? icon : pin);
+    await advance();
+    expect(request).not.toHaveBeenCalled();
+
+    visit(title);
+    await advance();
+    expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([intended]);
+  },
+);
+
+it.each(["pointerover", "focusin"] as const)(
   "observes sidebar %s intent after a detached host joins the shell",
   async (eventType) => {
     const intended = "agent:main:warm-after-attachment";
@@ -140,7 +170,6 @@ it.each(["commit", "remove"])(
   async (completion) => {
     const home = mountPane();
     intend("agent:main:recent");
-    // Home hydrates in its own update, without re-rendering the chat page.
     home.transcriptLoading = true;
     home.dispatchEvent(new Event("openclaw-chat-transcript-loading-changed", { bubbles: true }));
     await advance();

@@ -75,7 +75,6 @@ it("derives membership from source models, aliases, wildcards, and explicit empt
       ],
     },
     {
-      // A role ceiling must also exclude the model named by the wildcard's literal prefix.
       policy: { allow: ["vendor/*"], deny: ["vendor/restricted-v1*"] },
       checks: [
         ["vendor", ["restricted-v1", "restricted-v1-mini"], false],
@@ -185,7 +184,6 @@ it("captures immutable policy facts and isolates externally restored snapshots",
 });
 
 it("admits configured models of every kind under a policy without an allow list, minus deny", () => {
-  // Configured realtime, transcription, generation, and image models are outside the text models.
   const requests = [
     { provider: "voice", model: "configured", configuredDefault: true },
     { provider: "voice", model: "denied", configuredDefault: true },
@@ -206,7 +204,6 @@ it("admits configured models of every kind under a policy without an allow list,
       requests.map((ref) => policy?.allows(ref) ?? true),
       JSON.stringify(shape),
     ).toEqual(expected);
-    // A composed run ceiling answers the same.
     const current = prepareOperatorModelPolicy({
       cfg,
       policy: shape && { ...shape },
@@ -216,8 +213,6 @@ it("admits configured models of every kind under a policy without an allow list,
     expect(requests.map((ref) => composed?.allows(ref) ?? true)).toEqual(expected);
   }
 
-  // An allow list equal to the source models still refuses configured defaults after the role
-  // drops it: accepted work keeps its original ceiling.
   const single: OpenClawConfig = { agents: { defaults: { model: "vendor/only" } } };
   const source = prepareOperatorModelPolicy({
     cfg: single,
@@ -230,7 +225,6 @@ it("admits configured models of every kind under a policy without an allow list,
   );
   expect(relaxed?.allows(requests[0]!)).toBe(true);
   expect(intersectOperatorModelPolicy(source, relaxed)?.allows(requests[0]!)).toBe(false);
-  // A restored ceiling does not know whether the role had an allow list and admits only its set.
   const restored = restoreOperatorModelPolicySnapshot(captureOperatorModelPolicySnapshot(source)!);
   expect(intersectOperatorModelPolicy(restored, relaxed)?.allows(requests[0]!)).toBe(false);
 });

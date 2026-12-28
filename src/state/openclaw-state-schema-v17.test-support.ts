@@ -1,8 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 
 export function removePreparedWorkerOwnershipColumns(db: DatabaseSync): void {
-  // Drop the constrained column first so the fixture has the actual pre-v17
-  // worker shape, rather than only an older version marker.
   for (const column of [
     "preparation_consumed_at_ms",
     "preparation_expires_at_ms",

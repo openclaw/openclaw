@@ -96,7 +96,6 @@ export function createAnthropicTransportTestHostFixture(): {
 
   return {
     guardedFetchMock,
-    // Capture at module evaluation, but let the caller register hooks in its original scope.
     registerHooks: () => {
       beforeEach(() => {
         installAnthropicTransportTestHost({

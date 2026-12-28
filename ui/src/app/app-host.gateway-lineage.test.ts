@@ -137,7 +137,6 @@ afterEach(async () => {
   for (const dispose of mountedSurfaces.splice(0)) {
     dispose();
   }
-  // Standalone startup views load their panel registration while the splash is visible.
   await vi.dynamicImportSettled();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -274,7 +273,6 @@ describe("Control UI Gateway target lineage", () => {
         expect(gateway.snapshot.phase).toBe("reconnecting");
         await drawShell();
         expect(shellContainer.querySelector("openclaw-app-shell")).toBe(originalShell);
-        // Hello alone cannot authorize access to the old owner's correction.
         admit(1, hello);
         expect.soft(activeQueuedMessageEdit(state)).toBeNull();
         expect.soft(cancelQueuedMessageEdit(state)).toBe(false);
@@ -306,7 +304,6 @@ describe("Control UI Gateway target lineage", () => {
             "chat.send",
           );
         }
-        // Account isolation preserves the original owner's unsent bytes.
         expect(listStoredChatOutboxes(state)).toEqual(sameOwner ? outboxes : []);
         expect(sessionStorage.getItem(originalTarget.key)).toBe(originalBytes);
         expect(listStoredChatOutboxes(originalScope)).toEqual(outboxes);

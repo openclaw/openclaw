@@ -33,6 +33,8 @@ export type ApplicationUpdateOverlaySnapshot = {
   updateFailureReportNotice: UpdateFailureReportNotice | null;
   updateRun: UpdateRunRecord | null;
   updateRunAcknowledged: boolean;
+  updateRunRestartScheduled: boolean;
+  updateRunLive: boolean;
   controlUiRefreshRequired: boolean;
 };
 

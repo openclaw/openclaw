@@ -76,7 +76,6 @@ describe("consumed input reply sources", () => {
     emit({ type: "message_start", message: second });
     contexts.push(input("103"));
     emit({ type: "message_end", message: second });
-    // Persist before buffered lifecycle handlers settle, as AgentSessionBase does.
     await persistAgentSessionMessage(manager, second, { invalidateSerializedPrefixCache: false });
     delivery.resolve();
     emit({ type: "agent_end", messages: [first, second] });

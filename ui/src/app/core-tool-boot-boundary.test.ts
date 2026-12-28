@@ -15,8 +15,6 @@ it("keeps catalog descriptions outside the chat tool icon entry", async () => {
         name: "chat-tool-metadata-boundary",
         enforce: "pre",
         resolveId(source, importer) {
-          // Keep the real metadata graph; unrelated view owners do not affect
-          // whether icon membership pulls catalog presentation into boot.
           if (importer === controller && source === "./chat-tool-icon-artwork.ts") {
             return null;
           }

@@ -1,5 +1,3 @@
-// Thinking sanitization tests cover reasoning-block retention, stripping, and
-// recovery behavior for provider transcripts and active assistant turns.
 import type { AgentMessage, StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
@@ -455,6 +453,20 @@ function summary(timestamp: number | string = 2000) {
 }
 
 describe("dropStaleThinking", () => {
+  it.each([
+    [undefined, [toolCall]],
+    [{ preserveSigned: false }, [toolCall]],
+    [{ preserveSigned: true }, [thinking("", "AQ+/Ag=="), toolCall]],
+  ] as const)("applies signed thinking retention with %j", (options, expected) => {
+    const message = assistant([thinking("", "AQ+/Ag=="), toolCall, ...invalidThinking()], 1500);
+    expectContent(dropStaleThinking([summary(), message], options), 1, [...expected]);
+  });
+
+  it("uses omitted reasoning for unsigned-only turns even with retention enabled", () => {
+    const message = assistant(invalidThinking(), 1500);
+    expectContent(dropStaleThinking([summary(), message], { preserveSigned: true }), 1, omitted);
+  });
+
   it.each([
     ["without a summary", () => [user("hello"), assistant([thinking("think", "sig")], 1000)]],
     ["without an assistant timestamp", () => [summary(), assistant([thinking("think", "sig")])]],

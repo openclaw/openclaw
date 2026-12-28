@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -24,6 +23,7 @@ import { getAgentJobSession, waitForAgentJob } from "../agent-turn/agent-job.js"
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { cancelGatewayWorkerSessionWork } from "../server-worker-placement-cancel.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import { claimRpcSourceForTest } from "../test-helpers.rpc-source.js";
@@ -91,13 +91,17 @@ function expectStopped(respond: RespondFn, runId: string) {
 }
 
 it.each([
-  { method: "sessions.abort", hidden: false },
-  { method: "chat.abort", hidden: false },
-  { method: "chat.abort", hidden: true },
+  { method: "sessions.abort", hidden: false, rotated: false },
+  { method: "sessions.abort", hidden: false, rotated: true },
+  { method: "chat.abort", hidden: false, rotated: false },
+  { method: "chat.abort", hidden: false, rotated: true },
+  { method: "chat.abort", hidden: true, rotated: false },
 ] as const)(
-  "$method stops direct-agent residual exec without rewriting its completed receipt (hidden=$hidden)",
-  async ({ method, hidden }) => {
-    const { scope, runId, key, context, register } = await abortTarget(`${method}-${hidden}`);
+  "$method stops direct-agent residual exec without rewriting its completed receipt (hidden=$hidden, new session id=$rotated)",
+  async ({ method, hidden, rotated }) => {
+    const { scope, runId, key, context, register } = await abortTarget(
+      `${method}-${hidden}-${rotated}`,
+    );
     const ownerDeviceId = "completed-exec-owner";
     const registration = register({ ownerDeviceId, controlUiVisible: !hidden });
     const releaseExecution = await startExecution(registration);
@@ -106,7 +110,6 @@ it.each([
     const emitFinal = vi.fn();
     try {
       dispatchMocks.agentCommand.mockImplementationOnce(async (options) => {
-        // Actor and visibility come only from dispatch's registered owner, never tool defaults.
         const tool = createLazyExecTool({
           ...scope,
           runId,
@@ -120,7 +123,6 @@ it.each([
           notifyOnExit: false,
           preparedStoreEnvironment: {},
         });
-        // A native watcher keeps the real command alive without test sleeps or polling.
         const result = await tool.execute(
           "residual-command",
           {
@@ -207,7 +209,19 @@ it.each([
         expect(command.cancellationRequested).not.toBe(true);
         expect(context.dedupe.get(key)).toBe(receipt);
       }
-      const stopped = await stop(ownerDeviceId);
+      if (rotated) {
+        const sessionId = `${scope.sessionId}-next`;
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 2 });
+        await cancelGatewayWorkerSessionWork(context, {
+          sessionId,
+          sessionKeys: [scope.sessionKey],
+          agentId: scope.agentId,
+          assertCurrent() {},
+        });
+        expect(command.exited).toBe(false);
+        expect(command.cancellationRequested).not.toBe(true);
+      }
+      const stopped = await stop(ownerDeviceId, !rotated);
       expect(stopped).toHaveBeenCalledOnce();
       expect(stopped.mock.calls[0]?.slice(0, 2)).toEqual([
         true,
@@ -230,6 +244,26 @@ it.each([
     }
   },
 );
+
+it("sessions.abort preserves queue metadata for an undispatched agent receipt", async () => {
+  const { scope, runId, key, context, register } = await abortTarget("queued-abort-receipt");
+  const registration = register({ kind: "agent" });
+  registration.initializeTiming();
+  const respond = vi.fn<RespondFn>();
+  try {
+    await stopSession(scope.sessionKey, respond, context, { runId }, null);
+    expectStopped(respond, runId);
+    expect(context.dedupe.get(key)?.payload).toMatchObject({
+      runId,
+      status: "timeout",
+      stopReason: "rpc",
+      timeoutPhase: "queue",
+      providerStarted: false,
+    });
+  } finally {
+    registration.cleanup();
+  }
+});
 
 it("sessions.abort records the rotated RPC source identity on its terminal receipt", async () => {
   const { scope, runId, context, register } = await abortTarget("rotated-abort-receipt");

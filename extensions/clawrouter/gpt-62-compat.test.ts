@@ -14,7 +14,6 @@ afterEach(() => vi.restoreAllMocks());
 it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
   "keeps %s's native request contract on its admitted router route",
   async (upstream) => {
-    // Fixed external I/O: no provider auth store or real router connection is involved.
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation(async () => ({
       response: Response.json({
         providers: [
@@ -102,7 +101,6 @@ it.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
       tools: [{ type: "function", name: "echo" }],
     });
     expect(bodies[0]).not.toHaveProperty("temperature");
-    // An unopted proxy must not gain official cache controls from its upstream ID.
     expect(bodies[0]).not.toHaveProperty("prompt_cache_retention");
     expect(bodies[0]).not.toHaveProperty("prompt_cache_options");
   },

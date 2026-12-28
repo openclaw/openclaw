@@ -11,7 +11,6 @@ const SCREEN_SHARING_COMMAND =
   "sudo launchctl enable system/com.apple.screensharing && sudo launchctl kickstart -k system/com.apple.screensharing";
 const SCREEN_SHARING_SETTINGS = "System Settings → General → Sharing → Screen Sharing";
 
-/** Collects the non-mutating host desktop diagnostic shared by doctor modes. */
 export async function collectHostDesktopHealthFindings(
   cfg: OpenClawConfig,
 ): Promise<readonly HealthFinding[]> {
@@ -32,7 +31,6 @@ export async function collectHostDesktopHealthFindings(
 
 type HostDesktopInspection = Awaited<ReturnType<typeof inspectHostDesktop>>;
 
-/** Only an enabled host desktop whose macOS Screen Sharing is off has a repair to offer. */
 function canEnableScreenSharing(
   cfg: OpenClawConfig,
   platform: NodeJS.Platform,
@@ -47,10 +45,6 @@ function canEnableScreenSharing(
   );
 }
 
-/**
- * Read-only: whether `noteHostDesktopHealth` would enable Screen Sharing. The repair needs
- * repair mode and an interactive confirmation.
- */
 export async function checkHostDesktopRepairPending(
   cfg: OpenClawConfig,
   prompter: Pick<DoctorPrompter, "shouldRepair" | "repairMode">,
@@ -67,7 +61,6 @@ export async function checkHostDesktopRepairPending(
   return canEnableScreenSharing(cfg, platform, inspection) ? "work" : "none";
 }
 
-/** Renders host desktop health and offers an explicitly confirmed macOS service repair. */
 export async function noteHostDesktopHealth(
   cfg: OpenClawConfig,
   deps: {
@@ -88,8 +81,6 @@ export async function noteHostDesktopHealth(
   if (!deps.prompter?.shouldRepair) {
     return;
   }
-  // Screen Sharing is a macOS system service and may listen beyond loopback.
-  // Keep activation explicit; the Gateway itself only connects to 127.0.0.1.
   const approved = await deps.prompter.confirmRuntimeRepair({
     message:
       "Enable macOS Screen Sharing now using sudo launchctl? This system service may accept connections from other network interfaces according to macOS Sharing settings.",

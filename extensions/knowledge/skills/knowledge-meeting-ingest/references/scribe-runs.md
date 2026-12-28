@@ -13,22 +13,30 @@ time zone).
 1. **Plugin.** Tool search for `granola search_meetings`. If the Granola tools
    are missing or say the account is not connected, stop with
    `Scribe status: failed — the Granola plugin is not installed or connected`.
-2. **Checkpoint.** `knowledge_lookup` the note page
-   `Knowledge scribe checkpoint · Learn from Granola`. Its first line is
-   `Start: YYYY-MM-DD`, the start date the prompt set when the page was
-   created. Then one line per Granola meeting: meeting date, meeting ID,
-   `updated_at` and a state: `done` (with the meeting page title), `no
-   transcript`, `gone`, `insufficient evidence` (with the observed source
-   version and brief reason), `review` (with the existing page title and
-   reason), or `pending` (with why). Lines record outcomes only: never write
-   resume notes, plans or instructions for a later run on the page.
-   Create the page with `knowledge_save_page` (type `note`) on the first run,
-   writing the prompt's start date.
-3. **List.** `search_meetings` from the later of `Start` and 7 days before the
-   newest `done` meeting date, through today; never earlier than `Start`. For
-   the owner's meetings pass `attended_only: true`. Follow `next_cursor`. Add
-   every `pending` meeting by ID (read with `get_meetings`), whatever its
-   date, until its outcome is known.
+2. **Checkpoint.** Progress lives in `knowledge_scribe_checkpoint` under
+   scribe `granola`, not in the vault. Dates are `YYYY-MM-DD`. Entries:
+   - `meta`: `{start, newestDone}`: the start date the prompt set (record it
+     on the first run) and the newest `done` meeting date.
+   - `meeting/<id>`: `{date, updated, state, page?, reason?}`: the meeting
+     date, its `updated_at` and its state: `done` (with the meeting page
+     title), `no transcript`, `gone`, `insufficient evidence` (with the
+     observed source version and a brief reason), `review` (with the existing
+     page title and reason) or `pending` (with why, in a few words).
+   - `pending/<id>`: `{date}`, kept while the meeting is `pending`; remove
+     it once the meeting has another state.
+
+   Entries record outcomes only: never resume notes, plans or instructions
+   for a later run. When a `read` with prefix `meta` returns nothing and the
+   vault has the note page `Knowledge scribe checkpoint · Learn from Granola`,
+   import it once: `record` each of its lines as the entries above, 100 per
+   call, then `meta` last, and leave the page unchanged.
+
+3. **List.** `search_meetings` from the later of `start` and 7 days before
+   `newestDone`, through today; never earlier than `start`. For the owner's
+   meetings pass `attended_only: true`. Follow `next_cursor`, then `read`
+   the listed meetings' entries by `keys`. Add every meeting under
+   `pending/` by ID (read with `get_meetings`), whatever its date, until its
+   outcome is known.
    A `pending` meeting that `get_meetings` reports
    as not found or inaccessible was deleted or unshared in Granola: record it
    `gone` and go on to the other meetings; it is not a run failure. Skip
@@ -54,9 +62,10 @@ time zone).
    transcript that fails the source-evidence gate is `insufficient evidence`,
    not pending: do not publish from it or retry it until `updated_at` changes.
    Record `no transcript` only for the recorder's available no-transcript
-   outcome. Record `done` only after verification passes. Write each line with
-   `knowledge_edit_body` as soon as the meeting's outcome is known, so an
-   interrupted run resumes instead of redoing or losing it.
+   outcome. Record `done` only after verification passes. `record` each
+   meeting's entry as soon as its outcome is known, so an interrupted run
+   resumes instead of redoing or losing it, and `meta` when a `done` meeting
+   is newer than `newestDone`.
    Then start the next pending meeting. A scheduled run's message sets how many
    meetings it ingests; without one, ingest every pending meeting. That number
    is a target, not a limit: stop short only when no meeting is left that

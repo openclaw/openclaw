@@ -9,7 +9,6 @@ import type {
 import { defaultRuntime } from "../runtime.js";
 import { runCap } from "./capability-cli.test-harness.js";
 
-/** Audio and video `--file` paths resolve like the OS does; `--model` pins the requested model. */
 export function registerMediaPathCapabilityCliTests({
   mocks,
   tempDirs,

@@ -27,14 +27,12 @@ vi.mock("../logging/subsystem.js", () => ({
 
 beforeEach(() => vi.clearAllMocks());
 
-// Mirrors SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES in the source under test. Kept in
-// sync deliberately so the regression asserts the body is capped, not drained.
 const SELF_HOSTED_DISCOVERY_JSON_MAX_BYTES = 16 * 1024 * 1024;
 const CHUNK_BYTES = 1024 * 1024;
 
 function createUnboundedJsonStream() {
   const state = { cancelCount: 0, bytesPulled: 0 };
-  const chunk = new Uint8Array(CHUNK_BYTES).fill(0x20); // ASCII spaces: valid stream, never closes
+  const chunk = new Uint8Array(CHUNK_BYTES).fill(0x20);
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
       state.bytesPulled += chunk.byteLength;
@@ -232,7 +230,9 @@ describe("discoverOpenAICompatibleLocalModels", () => {
       apiKey: "self-hosted-test-key",
     });
 
-    expect(models).toEqual([expectedModel("Qwen/Qwen3-32B", { maxTokens: 32_768 })]);
+    expect(models).toEqual([
+      expectedModel("Qwen/Qwen3-32B", { maxTokens: 32_768, reasoning: true }),
+    ]);
     expectRequest(1, "http://127.0.0.1:8000/v1/models", {
       Authorization: "Bearer self-hosted-test-key",
     });
@@ -304,7 +304,6 @@ describe("discoverOpenAICompatibleLocalModels", () => {
         contextTokens: 65_536,
         maxTokens: 32_768,
       }),
-      // The 32K served window keeps half for the prompt.
       expectedModel("qwen/router-b", {
         contextWindow: 131_072,
         contextTokens: 32_768,
@@ -350,7 +349,6 @@ describe("discoverOpenAICompatibleLocalModels", () => {
         endpoint === "props" ? "llama.cpp" : "vLLM",
         endpoint === "props" ? llamaUrl : vllmUrl,
       );
-      // A model overflow rejects discovery; a props overflow preserves the catalog.
       expect(models).toEqual(
         endpoint === "props" ? [expectedModel("qwen3.6-mxfp4-moe", { maxTokens: 32_768 })] : [],
       );
@@ -371,15 +369,13 @@ describe("configureOpenAICompatibleSelfHostedProviderNonInteractive", () => {
         { id: "deepseek-v4-flash", reasoning: true },
         { id: "nemotron-3-super", reasoning: true },
         { id: "Qwen/Qwen2.5-7B-Instruct", reasoning: false },
-        { id: "yk_nemotron-3-super", reasoning: true },
-        { id: "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16", reasoning: true },
-        { id: "nemotron-3-ultra", reasoning: true },
         { id: "nvidia/nemotron-3-8b-chat-4k-sft", reasoning: false },
-        { id: "yk_deepseek_v4", reasoning: true },
         { id: "DeepSeek-V4-Flash", reasoning: true },
         { id: "DeepSeek-R1", reasoning: true },
-        { id: "local-reasoner", reasoning: true },
-        { id: "local-thinking", reasoning: true },
+        { id: "qwen3:32b", reasoning: true },
+        { id: "gpt-oss:20b", reasoning: true },
+        { id: "local-reasoner", reasoning: false },
+        { id: "local-thinking", reasoning: false },
         { id: "deepseek-chat", reasoning: false },
         { id: "plain-chat", reasoning: false },
       ];

@@ -177,8 +177,8 @@ quiet_npm() {
     fi
     previous_arg="$arg"
   done
-  # npm cannot report its local prefix when caller config combines the two
-  # freshness policies. The release harness needs the nearest package root only.
+
+
   project_config_path=""
   if [[ "$global_mode" != "true" ]]; then
     project_root="$(find_npm_project_root)"
@@ -260,8 +260,8 @@ resolve_previous_npm_version() {
   local target_version="$2"
   local versions_json
   versions_json="$(quiet_npm view "$package_name" versions --json)" || return
-  # npm sorts versions by SemVer. Anchor to the selected target so newer
-  # publications cannot silently turn upgrade coverage into a downgrade.
+
+
   VERSIONS_JSON="$versions_json" node - "$package_name" "$target_version" <<'NODE'
 const [packageName, target] = process.argv.slice(2);
 const versions = JSON.parse(process.env.VERSIONS_JSON || "[]");

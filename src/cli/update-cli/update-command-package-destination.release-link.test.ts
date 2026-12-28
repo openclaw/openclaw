@@ -22,7 +22,6 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** The managed service as the service manager reports it; only its start command matters here. */
 function serviceStarting(entrypoint: string) {
   fs.mkdirSync(path.dirname(entrypoint), { recursive: true });
   fs.writeFileSync(entrypoint, "", { flag: "a" });
@@ -44,7 +43,6 @@ describe.skipIf(process.platform === "win32")("npm destination on a release link
       createNpmTarget(fixture.globalRoot),
     );
 
-    // The update targets the release itself, so the service starts the new version.
     expect(destination).toMatchObject({
       kind: "owned",
       releaseBoundService: {
@@ -76,8 +74,6 @@ describe.skipIf(process.platform === "win32")("npm destination on a release link
     ["this install's launcher", true],
     ["another install's launcher", false],
   ] as const)("switches back to npm when the package forwards to %s", async (_case, ours) => {
-    // npm -> Git left the global package forwarding to the release launcher; the service and
-    // the running updater both start the Git release, so neither names the npm path.
     const stateDir = path.join(dir, "state");
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     const globalRoot = path.join(dir, "prefix", "lib", "node_modules");

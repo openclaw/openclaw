@@ -6,6 +6,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { expectCallCount, withRunLoopCleanup } from "./run-loop-cleanup.test-support.js";
 import * as loopExit from "./run-loop-exit.js";
 import { gatewayWorkAdmissionActual as admission } from "./run-loop-mocks.test-support.js";
+import { formatBootCompletionContext } from "./run-loop-shutdown-format.js";
 import {
   createCloseMock,
   createLifecycleGate,
@@ -70,6 +71,19 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
     isGatewayWorkAdmissionClosed: admissionClosed,
     gatewayLog,
   } = fixtures;
+  it("retains the trigger and close failure after a long installation replacement", () => {
+    const identity = `${"v".repeat(96)} build ${"b".repeat(96)}`;
+    const replacement = `gateway.installation_replaced: Installation replaced: running ${identity}; on-disk ${identity}.`;
+    const { reason } = formatBootCompletionContext(
+      { outcome: "forced_stop", reason: "gateway.restart_close_failed" },
+      replacement,
+      "restart (SIGUSR2)",
+    );
+    expect(reason).toMatch(
+      /^gateway\.installation_replaced: .*; restart \(SIGUSR2\); gateway\.restart_close_failed$/u,
+    );
+    expect(reason?.length).toBeLessThanOrEqual(500);
+  });
   const replacementReason = expect.stringContaining("gateway.installation_replaced");
   async function withReplacement(
     release: () => void,
@@ -182,7 +196,6 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
         closing.release();
         await expect(exited).resolves.toBe(0);
       }
-      // The Stop queued behind the restart ends it; the later durable update cannot revive it.
       expect(consumeIntent).toHaveBeenCalledTimes(3);
       expectCallCount(0, restartProcess, writeHandoff);
     });
@@ -308,6 +321,10 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           "Stop did not join update owner",
         );
         replace("replaced runtime while updater is held");
+        // A missing chunk records the replacement after an asynchronous install-complete check.
+        const { getGatewayInstallationReplacement } =
+          await import("../../gateway/stale-install.js");
+        await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
         expect(admissionClosed()).toBe(true);
         expectCallCount(1, captureStop, settle);
         expectCallCount(0, close, runtime.exit);
@@ -415,6 +432,9 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             );
             const replaceInstallation = await loadInstallationReplacement();
             replaceInstallation("replaced runtime");
+            const { getGatewayInstallationReplacement } =
+              await import("../../gateway/stale-install.js");
+            await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
             expect(start).toHaveBeenCalledTimes(phase === "beginBoot" ? 0 : 1);
             expect(runtime.exit).not.toHaveBeenCalled();
             startup.release();
@@ -528,6 +548,9 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
             await closing.entered;
           }
           replace("Cannot find module", "ERR_MODULE_NOT_FOUND");
+          const { getGatewayInstallationReplacement } =
+            await import("../../gateway/stale-install.js");
+          await vi.waitFor(() => expect(getGatewayInstallationReplacement()).toBeDefined());
           expect(admissionClosed()).toBe(true);
           await closing.entered;
           expect(close).toHaveBeenCalledOnce();
@@ -538,7 +561,12 @@ export function registerGatewayRequestTests(fixtures: UpdateRespawnFixtures): vo
           expect(boot).toHaveBeenCalledWith(
             expect.objectContaining({
               outcome: mode === "failed-close" ? "forced_stop" : "planned_restart",
-              reason: replacementReason,
+              reason:
+                mode === "failed-close"
+                  ? expect.stringMatching(
+                      /^gateway\.installation_replaced: .*; restart \(SIGUSR2\); gateway\.restart_close_failed$/u,
+                    )
+                  : replacementReason,
             }),
           );
           if (!supervised) {

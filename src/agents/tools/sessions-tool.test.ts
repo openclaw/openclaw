@@ -8,9 +8,21 @@ import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import {
+  advancePendingModelFallback,
+  promoteValidatedModelFallback,
+} from "../../config/sessions/session-model-fallback.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { GatewayClientRequestError } from "../../gateway/client.js";
-import { isAgentSessionModelPatchOrigin } from "../../gateway/session-model-patch-origin.js";
+import {
+  isAgentSessionModelPatchOrigin,
+  withAgentSessionModelPatchOrigin,
+} from "../../gateway/session-model-patch-origin.js";
+import {
+  expectPatchOk,
+  runPatch,
+  type ApplySessionsPatchArgs,
+} from "../../gateway/sessions-patch.test-support.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as failoverErrors from "../failover-error.js";
@@ -459,6 +471,7 @@ describe("sessions tool", () => {
       authProfileOverride: "good-profile",
       authProfileOverrideSource: "user" as const,
       thinkingLevel: "high",
+      fastMode: "ultrafast" as const,
     };
     const session = await modelSession(initialModel, {
       agents: { defaults: { model: { primary: "openai/good" } } },
@@ -601,6 +614,108 @@ describe("sessions tool", () => {
     expect(session.read()).not.toHaveProperty("modelFallback");
   });
 
+  it("bounds unsettled switches and never revives an evicted speed override", () => {
+    const first = { ...makeAgentPatchFallback("first", 10), prevFastMode: "ultrafast" as const };
+    let marker = advancePendingModelFallback(first, false, 10);
+    for (let i = 0; i < 16; i++) {
+      marker = advancePendingModelFallback(marker, i !== 0, 10);
+    }
+    expect(marker.ts).toBe(27);
+    expect(marker.outgoingSpeeds).toHaveLength(16);
+    expect(promoteValidatedModelFallback(first, marker).prevFastMode).toBeNull();
+    const next = promoteValidatedModelFallback({ ...first, ts: 11 }, marker);
+    expect(next.prevFastMode).toBe(false);
+    expect(next.outgoingSpeeds).toHaveLength(15);
+    expect(
+      promoteValidatedModelFallback({ ...first, ts: 26 }, next).outgoingSpeeds,
+    ).toBeUndefined();
+  });
+
+  async function pendingSpeedSwitch() {
+    const cfg = { agents: { defaults: { model: { primary: "openai/a" } } } };
+    const session = await modelSession(
+      {
+        ...modelSelection("b"),
+        fastMode: "ultrafast",
+        modelFallback: { ...makeAgentPatchFallback("a", 10), prevFastMode: true },
+      },
+      cfg,
+    );
+    const key = session.scope.sessionKey;
+    const apply = async (patch: ApplySessionsPatchArgs["patch"]) => {
+      const entry = expectPatchOk(
+        await runPatch({
+          cfg,
+          patch,
+          store: { [key]: session.read()! },
+          loadGatewayModelCatalog: async () =>
+            ["c", "d"].map((id) => ({ provider: "openai", id, name: id })),
+        }),
+      );
+      await session.patch({ ...entry, fastMode: entry.fastMode });
+    };
+    return { session, key, apply };
+  }
+
+  it.each([false, null])("restores B's edited speed %s after late validation", async (speed) => {
+    const { session, key, apply } = await pendingSpeedSwitch();
+    const b = await session.guard();
+    await apply({ key, fastMode: speed });
+    expect(session.read()?.fastMode).toBe(speed ?? undefined);
+    await withAgentSessionModelPatchOrigin(() => apply({ key, model: "openai/c" }));
+    expect(session.read()?.fastMode).toBeUndefined();
+    const ts = session.read()?.modelFallback?.ts;
+    expect(ts).toBeGreaterThan(10);
+    expect(session.read()?.modelFallback).toMatchObject({ prevModel: "a", prevFastMode: true });
+    const c = await session.guard();
+    await apply({ key, fastMode: "auto" });
+    await b.finish(true);
+    expect(session.read()?.modelFallback).toMatchObject({
+      prevModel: "b",
+      prevFastMode: speed,
+      lastValidatedPatchTs: 10,
+      ts,
+    });
+    expect(session.read()?.fastMode).toBe("auto");
+    await c.fail(new Error("missing"), "model_not_found");
+    expect(session.read()).toMatchObject(modelSelection("b"));
+    expect(session.read()?.fastMode).toBe(speed ?? undefined);
+    expect(session.read()?.modelFallback).toBeUndefined();
+  });
+
+  it.each(["older", "newer"])(
+    "keeps each departing model's speed when the %s success arrives first",
+    async (first) => {
+      const { session, key, apply } = await pendingSpeedSwitch();
+      const b = await session.guard();
+      await apply({ key, fastMode: false });
+      await withAgentSessionModelPatchOrigin(() => apply({ key, model: "openai/c" }));
+      const c = await session.guard();
+      await apply({ key, fastMode: "auto" });
+      await withAgentSessionModelPatchOrigin(() =>
+        apply({ key, model: "openai/d", fastMode: "ultrafast" }),
+      );
+      const d = await session.guard();
+
+      if (first === "older") {
+        await b.finish(true);
+        expect(session.read()?.modelFallback).toMatchObject({
+          prevModel: "b",
+          prevFastMode: false,
+        });
+        await c.finish(true);
+      } else {
+        await c.finish(true);
+        await b.finish(true);
+      }
+      expect(session.read()?.modelFallback).toMatchObject({ prevModel: "c", prevFastMode: "auto" });
+      expect(session.read()?.fastMode).toBe("ultrafast");
+      await d.fail(new Error("missing"), "model_not_found");
+      expect(session.read()).toMatchObject({ ...modelSelection("c"), fastMode: "auto" });
+      expect(session.read()?.modelFallback).toBeUndefined();
+    },
+  );
+
   it("promotes the newest validated model across overlapping patches", async () => {
     const cfg: OpenClawConfig = {
       agents: { defaults: { model: { primary: "openai/a" } } },
@@ -615,12 +730,14 @@ describe("sessions tool", () => {
     const runB = await session.guard();
     await session.patch({
       model: "c",
+      fastMode: undefined,
       modelOverride: "c",
       modelFallback: makeAgentPatchFallback("a", 20),
     });
     const runC = await session.guard();
     await session.patch({
       model: "d",
+      fastMode: true,
       modelOverride: "d",
       modelFallback: makeAgentPatchFallback("a", 30),
     });
@@ -637,6 +754,7 @@ describe("sessions tool", () => {
 
     await runD.fail({ status: 404, message: "No endpoints found for openai/d." });
     expect(session.read()).toMatchObject(modelSelection("c"));
+    expect(session.read()?.fastMode).toBeUndefined();
   });
 
   it("keeps resolved model and thinking metadata when self-archive is deferred", async () => {

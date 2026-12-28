@@ -75,7 +75,6 @@ const emptyBridgeImport = {
   indexRefreshReason: "no-import-changes",
 };
 
-// The writer releases a regressed blocking reader; always reap it after the assertion.
 async function withFifoWriter(
   file: string,
   contents: string | undefined,
@@ -144,13 +143,6 @@ describe("memory-wiki cli", () => {
     );
   }
 
-  async function runRollback(
-    config: ResolvedMemoryWikiConfig,
-    runId: string,
-  ): Promise<ChatGptRollbackResult> {
-    return JSON.parse(await runWiki(config, ["chatgpt", "rollback", runId, "--json"]));
-  }
-
   const createBridgeCliVault = () =>
     createCliVault({
       config: { vaultMode: "bridge", bridge: { enabled: true, readMemoryArtifacts: true } },
@@ -197,7 +189,7 @@ describe("memory-wiki cli", () => {
       ...vault,
       exportDir,
       import: (...flags: string[]) => runChatGptImport(vault.config, exportDir, ...flags),
-      rollback: (id: string) => runRollback(vault.config, id),
+      rollback: (id: string) => vault.json<ChatGptRollbackResult>("chatgpt", "rollback", id),
       sourcePath: async () =>
         path.join(vault.rootDir, "sources", await findImportedSourceFile(vault.rootDir)),
     };
@@ -338,7 +330,6 @@ describe("memory-wiki cli", () => {
     await runWiki(config, ["--agent", "marketing", "bridge", "import", "--json"], appConfig);
     for (const command of ["status", "doctor"]) {
       const work = new AsyncWorkScope();
-      // The read settles only after Ctrl+C starts closing the command.
       gatewayCall.mockImplementationOnce(async () => {
         work.beginClose();
         return command === "status" ? status : report;
@@ -538,9 +529,7 @@ describe("memory-wiki cli", () => {
       indexRefreshReason: "import-changed",
     });
 
-    const activeResult = JSON.parse(
-      await runWiki(active.config, ["bridge", "import", "--json"]),
-    ) as { importedCount: number };
+    const activeResult = await active.json<{ importedCount: number }>("bridge", "import");
 
     expect(activeResult.importedCount).toBe(1);
     expect(gatewayCall.mock.calls[0]?.[2]).toBeUndefined();
@@ -550,42 +539,58 @@ describe("memory-wiki cli", () => {
       config: { vaultMode: "bridge", bridge: { enabled: false } },
     });
 
-    const disabledResult = JSON.parse(
-      await runWiki(disabled.config, ["bridge", "import", "--json"]),
-    ) as { artifactCount: number };
+    const disabledResult = await disabled.json<{ artifactCount: number }>("bridge", "import");
 
     expect(disabledResult.artifactCount).toBe(0);
     expect(gatewayCall).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])(
-    "rejects malformed UTF-8 ChatGPT exports (envelope: %s)",
-    async (envelope) => {
+  it.each([
+    { envelope: false, corruption: "UTF-8" },
+    { envelope: true, corruption: "UTF-8" },
+    { envelope: false, corruption: "JSON" },
+    { envelope: true, corruption: "JSON" },
+    { envelope: true, corruption: "missing" },
+  ])(
+    "rejects malformed ChatGPT exports (envelope: $envelope, corruption: $corruption)",
+    async ({ envelope, corruption }) => {
       const { rootDir, config, exportDir } = await createChatGptVault();
       const exportPath = path.join(exportDir, "conversations.json");
       const conversations = JSON.parse(await fs.readFile(exportPath, "utf8")) as Array<{
         title: string;
       }>;
       expectDefined(conversations[0], "export conversation").title = "Café 🤖 �";
-      await fs.writeFile(exportPath, JSON.stringify(envelope ? { conversations } : conversations));
+      const serialized = JSON.stringify(envelope ? { conversations } : conversations);
+      await fs.writeFile(exportPath, serialized);
       const args = ["chatgpt", "import", "--export", exportDir, "--json"];
-      const seed = JSON.parse(await runWiki(config, args)) as {
-        createdCount: number;
-      };
+      const seed = JSON.parse(await runWiki(config, args)) as { createdCount: number };
       expect(seed.createdCount).toBe(1);
       const sourcePath = path.join(rootDir, "sources", await findImportedSourceFile(rootDir));
       const before = await fs.readFile(sourcePath, "utf8");
       expect(before).toContain("Café 🤖 �");
-      const raw = Buffer.from(JSON.stringify(envelope ? { conversations } : conversations));
-      raw[raw.indexOf(Buffer.from("Café"))] = 0xff;
-      await fs.writeFile(exportPath, raw);
+      const raw =
+        corruption === "missing"
+          ? undefined
+          : Buffer.from(corruption === "UTF-8" ? serialized : serialized.slice(0, -1));
+      if (corruption === "missing") {
+        await fs.unlink(exportPath);
+      } else if (corruption === "UTF-8") {
+        raw![raw!.indexOf(Buffer.from("Café"))] = 0xff;
+      }
+      if (raw) {
+        await fs.writeFile(exportPath, raw);
+      }
       const inboxPath = path.join(rootDir, "inbox.md");
       await fs.unlink(inboxPath);
       await expect(runWiki(config, args)).rejects.toThrow(
-        `ChatGPT conversations export must be valid UTF-8: ${exportPath}. Download a fresh ChatGPT export and retry the import.`,
+        corruption === "missing"
+          ? `ChatGPT export directory is missing conversations.json: ${exportDir}. Unzip the export and pass --export the folder that contains conversations.json, then retry the import.`
+          : `ChatGPT conversations export ${corruption === "UTF-8" ? "must be valid UTF-8" : "is not valid JSON"}: ${exportPath}. Download a fresh ChatGPT export and retry the import.`,
       );
       expect(await fs.readFile(sourcePath, "utf8")).toBe(before);
-      expect(await fs.readFile(exportPath)).toEqual(raw);
+      if (raw) {
+        expect(await fs.readFile(exportPath)).toEqual(raw);
+      }
       await expect(fs.access(inboxPath)).rejects.toMatchObject({ code: "ENOENT" });
     },
   );

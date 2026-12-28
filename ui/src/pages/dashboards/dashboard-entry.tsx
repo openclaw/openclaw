@@ -29,7 +29,6 @@ import type {
 
 export type DashboardRow = SessionsListResult["sessions"][number];
 
-/** An agent author without a label of its own reads as the agent's name. */
 export function dashboardAuthor(
   row: DashboardRow,
   fallbackAgentId: string,
@@ -42,7 +41,6 @@ export function dashboardAuthor(
       ? agents.find((entry) => normalizeAgentId(entry.id) === normalizeAgentId(id))
       : undefined;
   const label = actor?.label?.trim() || (agent ? normalizeAgentLabel(agent) : id);
-  // Without an actor id the author is the session's agent, drawn with its agent avatar.
   const avatar: SessionCreatedActor = actor?.id?.trim()
     ? actor
     : { type: "agent", id, label, identity: { type: "agent", id } };
@@ -115,7 +113,6 @@ type DashboardEntryProps = {
   contentRef?: (element: HTMLElement) => void;
 };
 
-/** Actions beside the entry's link: pinning the dashboard to the sidebar rail. */
 function DashboardActions(props: {
   sessionKey: string;
   class: string;
@@ -150,7 +147,6 @@ function DashboardActions(props: {
   );
 }
 
-/** One dashboard as a grid card or a list row; both share the title, author and time treatment. */
 export function DashboardEntry(props: DashboardEntryProps) {
   const target = createMemo(() =>
     isSessionKeyAddressable(props.row.key, props.data.globalScope)
@@ -227,7 +223,7 @@ export function DashboardEntry(props: DashboardEntryProps) {
           <div class="dashboard-card__body">
             <div class="dashboard-card__heading">
               <h2>{titleText()}</h2>
-              {/* Reserved even while idle, so a run starting never shifts the title. */}
+              {}
               <span class="dashboard-card__status">
                 <Show when={running()}>{spinner()}</Show>
               </span>
@@ -244,7 +240,7 @@ export function DashboardEntry(props: DashboardEntryProps) {
         <div class="dashboard-row__thumb" aria-hidden="true" inert>
           <div class="dashboard-row__canvas">{preview()}</div>
         </div>
-        {/* In a row the spinner follows the title instead of holding the row's end. */}
+        {}
         <div class="dashboard-row__title">
           <h2>{titleText()}</h2>
           <Show when={running()}>{spinner()}</Show>
@@ -274,11 +270,13 @@ export function DashboardEntry(props: DashboardEntryProps) {
             class={`${prefix()}__main`}
             href={destination().href}
             aria-label={title()}
-            onClick={(event: MouseEvent) => {
+            onClick={(event) => {
               const current = target();
               if (current && props.handlers.onNavigate && shouldHandleNavigationClick(event)) {
                 event.preventDefault();
+                const bindReturn = props.handlers.onOpenEntry?.(props.row.key, event.currentTarget);
                 props.handlers.onNavigate("dashboard", current.options);
+                bindReturn?.();
               }
             }}
           >

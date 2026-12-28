@@ -43,7 +43,6 @@ async function withModelFile<T>(
 ): Promise<T> {
   let handle;
   try {
-    // Nonblocking open reaches the regular-file guard for FIFOs without a writer.
     handle = await fs.open(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size < 1 || stat.size > maxBytes) {
@@ -184,7 +183,6 @@ export async function downloadModel(
     }
     const temp = `.${file.name}.${randomUUID()}.partial`;
     const url = `https://huggingface.co/${model.source.repository}/resolve/${model.source.revision}/${file.path}`;
-    // The producer must finish verification and release before publication.
     async function* downloadChunks() {
       const { fetchWithSsrFGuard } = await import("openclaw/plugin-sdk/ssrf-runtime");
       const guarded = await fetchWithSsrFGuard({

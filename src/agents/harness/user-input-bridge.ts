@@ -84,11 +84,6 @@ export function formatAgentHarnessUserInputPrompt(
   return lines.join("\n");
 }
 
-/**
- * Display formatters escape one line of untrusted text. Text-only channels get
- * the browser link only from this text, so the line holding exactly the
- * question's own URL stays literal unless it carries markup or mention characters.
- */
 function formatQuestionText(
   question: AgentHarnessUserInputQuestion,
   formatText: (text: string) => string,
@@ -115,15 +110,12 @@ export async function deliverAgentHarnessUserInputPrompt(
   await params.onPartialReply?.({ text });
 }
 
-/** Builds the portable one-question presentation shared by tools and harnesses. */
 function buildAgentHarnessQuestionPresentation(params: {
   questionId: string;
   questions: readonly AgentHarnessUserInputQuestion[];
   message?: string;
   formatText?: (text: string) => string;
 }): MessagePresentation | undefined {
-  // Button taps resolve atomically, so multi-question and multi-select records
-  // remain text-only until partial answer state has one shared owner.
   if (params.questions.length !== 1) {
     return undefined;
   }
@@ -133,8 +125,6 @@ function buildAgentHarnessQuestionPresentation(params: {
   if (!question || question.multiSelect || question.isSecret || options.length === 0) {
     return undefined;
   }
-  // The question stays in its own leading text block so reaction/native
-  // adapters can keep it while replacing the reply guidance below.
   const optionGuidance = [
     ...options.map(
       (option) =>
@@ -156,7 +146,6 @@ function buildAgentHarnessQuestionPresentation(params: {
       {
         type: "buttons",
         buttons: [
-          // Navigation must not resolve the question before the external step completes.
           ...(question.url
             ? [{ label: "Open link", action: { type: "url" as const, url: question.url } }]
             : []),
@@ -186,14 +175,12 @@ function buildAgentHarnessQuestionPresentation(params: {
   };
 }
 
-/** Builds the exact question payload consumed by web chat and native channels. */
 export function buildAgentHarnessQuestionPromptPayload(params: {
   questionId: string;
   questions: readonly AgentHarnessUserInputQuestion[];
   options?: AgentHarnessUserInputPromptOptions;
 }): AgentHarnessQuestionPromptPayload {
   const prompt = formatAgentHarnessUserInputPrompt(params.questions, params.options);
-  // Callers may supply a fully-authored presentation; only build one otherwise.
   const presentation =
     params.options?.presentation ??
     buildAgentHarnessQuestionPresentation({
@@ -217,7 +204,6 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
   return markReplyPayloadForSourceSuppressionDelivery({
     text: `${prompt}\n\n${questionReplyGuidance(params.questions)}`,
     ...(presentation ? { presentation, presentationTextMode: "fallback" as const } : {}),
-    // Native callbacks need Gateway option order even when presentation controls are reordered.
     channelData: {
       askUser: { questionId: params.questionId, ...(optionValues ? { optionValues } : {}) },
     },
@@ -240,7 +226,6 @@ function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion
     : "Reply with the number or option text.";
 }
 
-/** Delivers a gateway-backed question through the harness block-reply surface. */
 export async function deliverAgentHarnessQuestionPrompt(
   params: PromptDeliveryParams,
   questionId: string,
@@ -251,8 +236,6 @@ export async function deliverAgentHarnessQuestionPrompt(
   signal?.throwIfAborted();
   const payload = buildAgentHarnessQuestionPromptPayload({ questionId, questions, options });
   if (params.onBlockReply) {
-    // The agent cannot finish until this prompt is answered. Give channel delivery
-    // an independent stable intent so it does not wait behind the blocked stream.
     await runWithQuestionChannelDeliveries([questionId], () =>
       params.onBlockReply?.(payload, {
         ...(signal ? { abortSignal: signal } : {}),
@@ -269,20 +252,33 @@ export function buildAgentHarnessUserInputAnswers(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
 ): AgentHarnessUserInputAnswers {
+  return readUserInputAnswers(questions, inputText, normalizeAgentHarnessUserInputAnswers);
+}
+
+export function buildAskUserAnswers(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  inputText: string,
+): AgentHarnessUserInputAnswers {
+  return readUserInputAnswers(questions, inputText, readAskUserAnswer);
+}
+
+function readUserInputAnswers(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  inputText: string,
+  readAnswer: (answer: string, question: AgentHarnessUserInputQuestion) => string[],
+): AgentHarnessUserInputAnswers {
   const answers: AgentHarnessUserInputAnswers["answers"] = {};
   if (questions.length === 1) {
     const question = questions[0];
     if (question) {
       answers[question.id] = {
-        answers: normalizeAgentHarnessUserInputAnswers(inputText, question),
+        answers: readAnswer(inputText, question),
       };
     }
     return { answers };
   }
 
   const keyed = parseKeyedAnswers(inputText);
-  // Unkeyed multi-question replies are positional. Preserve blank lines so a
-  // skipped answer cannot shift every later response onto the wrong question.
   const fallbackLines = inputText.split(/\r?\n/).map((line) => line.trim());
   questions.forEach((question, index) => {
     const key =
@@ -292,7 +288,7 @@ export function buildAgentHarnessUserInputAnswers(
       keyed.get(String(index + 1));
     const answer = key ?? fallbackLines[index] ?? "";
     answers[question.id] = {
-      answers: answer ? normalizeAgentHarnessUserInputAnswers(answer, question) : [],
+      answers: answer ? readAnswer(answer, question) : [],
     };
   });
   return { answers };
@@ -306,8 +302,6 @@ function normalizeAgentHarnessUserInputAnswers(
     const normalized = normalizeAgentHarnessUserInputAnswer(answer, question);
     return normalized ? [normalized] : [];
   }
-  // A declared label can contain list delimiters. Match it whole before
-  // splitting a reply that selects several options.
   const declaredAnswer = normalizeAgentHarnessUserInputOption(answer, question);
   if (declaredAnswer) {
     return [declaredAnswer];
@@ -340,8 +334,6 @@ function normalizeAgentHarnessUserInputOption(
 ): string | undefined {
   const trimmed = answer.trim();
   const options = question.options ?? [];
-  // Numeric replies use the one-based option numbers emitted in the prompt.
-  // Convert to zero-based only at the options-array boundary.
   const optionIndex = /^\d+$/.test(trimmed) ? Number(trimmed) - 1 : -1;
   const indexed = optionIndex >= 0 ? options[optionIndex] : undefined;
   const selected =
@@ -353,6 +345,32 @@ function normalizeAgentHarnessUserInputOption(
           option.label.toLowerCase() === trimmed.toLowerCase()),
     );
   return selected ? (selected.value ?? selected.label) : undefined;
+}
+
+function readAskUserAnswer(answer: string, question: AgentHarnessUserInputQuestion): string[] {
+  const matchOption = (text: string) =>
+    normalizeAgentHarnessUserInputOption(text, question) ?? matchRecommendedOption(text, question);
+  if (question.multiSelect && !normalizeAgentHarnessUserInputOption(answer, question)) {
+    const picked = answer
+      .split(/[,;\n]/u)
+      .filter((part) => part.trim())
+      .map(matchOption);
+    if (picked.every((option) => option !== undefined)) {
+      return [...new Set(picked)];
+    }
+  }
+  const value = matchOption(answer) ?? normalizeAgentHarnessUserInputAnswer(answer, question);
+  return value ? [value] : [];
+}
+
+function matchRecommendedOption(
+  answer: string,
+  question: AgentHarnessUserInputQuestion,
+): string | undefined {
+  const typed = answer.trim().toLowerCase();
+  return question.options?.find(
+    (option) => option.label.toLowerCase().replace(/\s+\(recommended\)$/u, "") === typed,
+  )?.label;
 }
 
 function parseKeyedAnswers(inputText: string): Map<string, string> {

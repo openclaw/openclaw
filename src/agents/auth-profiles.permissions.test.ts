@@ -1,4 +1,3 @@
-// Failed database admission must preserve auth rows and runtime snapshots.
 import fs from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

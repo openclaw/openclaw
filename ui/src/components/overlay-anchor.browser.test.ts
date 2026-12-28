@@ -83,7 +83,6 @@ async function open(owner: Overlay) {
 }
 const frame = () =>
   new Promise<void>((resolve) => {
-    // Anchor updates can run later in the same animation frame.
     requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)));
   });
 function expectAnchored(surface: HTMLElement, element: Element) {
@@ -178,7 +177,6 @@ it("follows outside layout shifts and a signaled ancestor animation", async () =
     { duration: 2_000, fill: "forwards" },
   );
   try {
-    // Keep frame tracking active without racing the compositor's wall clock.
     animation.playbackRate = 0;
     animation.currentTime = 500;
     await animation.ready;
@@ -231,7 +229,6 @@ it.each([false, true])("opens an adopted template (same-root=%s)", async (sameRo
   trigger.style.cssText = triggerStyle;
   surface.style.cssText = surfaceStyle;
   const { owner, binding } = bind(surface, undefined, sameRoot, trigger);
-  // Bind before adoption to exercise the template document boundary.
   binding.update(trigger, "bottom");
   document.body.append(template.content);
   nodes.push(trigger, surface);
@@ -343,7 +340,8 @@ it("reanchors across roots without reopening or blocking clicks", async () => {
 it("keeps native Tab entry and exit tied to the real cross-root invoker", async () => {
   const trigger = append(document.body, "input"),
     next = append(document.body, "input");
-  const { surface, owner, binding } = popup(shadow("closed"));
+  // A direct child of the shadow root uses the host's focus scope, not the invoker's.
+  const { surface, owner, binding } = popup(append(shadow("closed"), "div"));
   const input = append(surface, "input");
   owner.bindTrigger(trigger);
   binding.update(trigger);

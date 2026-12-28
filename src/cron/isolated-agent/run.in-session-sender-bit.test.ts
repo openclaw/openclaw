@@ -1,6 +1,3 @@
-// Records which sender bit and operator grant a non-owner requester's scheduled run hands
-// the tool factory, per placement, and what the produced sessions tool then does through the
-// in-process Gateway's real handlers.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,6 +5,7 @@ import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { resolveSandboxToolPolicyForAgent } from "../../agents/sandbox/tool-policy.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { ToolAuthorizationError, ToolInputError } from "../../agents/tool-input-error.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -29,6 +27,7 @@ import {
 } from "../../gateway/server-methods/requester-cron-authority.test-support.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -62,7 +61,6 @@ vi.mock("../../agents/embedded-agent-runner/run.js", () => ({
   runEmbeddedAgent: sessionRunner.runEmbedded,
 }));
 
-// The options the real tool factory receives, recorded and passed through unchanged.
 const factoryCalls = vi.hoisted((): Array<Record<string, unknown>> => []);
 vi.mock("../../agents/openclaw-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../agents/openclaw-tools.js")>();
@@ -77,7 +75,6 @@ vi.mock("../../agents/openclaw-tools.js", async (importOriginal) => {
   };
 });
 
-// Every in-process Gateway RPC the tools dispatch, with the real handler's answer.
 const rpcCalls = vi.hoisted((): Array<{ method: string; ok: boolean; error?: string }> => []);
 vi.mock("../../gateway/server-plugin-in-process-dispatch.js", async (importOriginal) => {
   const actual =
@@ -132,7 +129,6 @@ afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
 
-// A non-owner member role with session write, on a Gateway that enforces named roles.
 async function memberConfig(overrides: Partial<OpenClawConfig> = {}) {
   const config = await prepareAuthorityConfig({
     gateway: {
@@ -219,13 +215,10 @@ const ACTIONS: ReadonlyArray<[string, Record<string, unknown>]> = [
   ["delete", { action: "delete", sessionKey: OTHER_KEY, expectedSessionId: OTHER_ID }],
 ];
 
-// Builds the run's tools the way the embedded attempt does
-// (embedded-agent-runner/run/attempt-tool-run-context.ts:94-121) and calls the sessions tool.
 async function observeRun(
   params: RunEmbeddedAgentParams,
   context: GatewayRequestContext,
 ): Promise<Observation> {
-  // The model-call lifecycle the session-event owner waits for before it counts the turn started.
   params.onExecutionPhase?.({ phase: "model_call_started" });
   await params.onExecutionStarted?.();
   await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
@@ -251,19 +244,13 @@ async function observeRun(
       operationalRunInstance: admitted.operationalRunInstance,
       workspaceDir: params.workspaceDir,
       cwd: params.cwd,
-      runtimeToolAllowlist: params.toolsAllow,
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
       scheduledToolPolicy: params.scheduledToolPolicy,
       trigger: params.trigger,
       jobId: params.jobId,
       senderIsOwner: params.senderIsOwner,
       pluginExecutionAuthority: authority,
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     const received = expectDefined(factoryCalls.at(-1), "tool factory call");
     const receivedAuthority = received.pluginExecutionAuthority as typeof authority;
@@ -360,7 +347,6 @@ async function runScheduled(sessionTarget: CronStoredJob["sessionTarget"]) {
   return { observed: expectDefined(observed, "run observation"), fixture };
 }
 
-// Mirrors the job built for an HTTP hook turn (gateway/server/hooks.ts).
 async function runIngress() {
   const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
   const config = await memberConfig({ session: { store: storePath } });
@@ -412,8 +398,6 @@ const REFUSED_BY_TOOL = {
   error: "ToolAuthorizationError: Only assign_owner is available to non-owner callers",
 } as const;
 
-// A scheduled run without a stored operator source carries no operator authority, so the
-// sessions tool's non-owner surface is assignment only; no action reaches its Gateway RPC.
 const NON_OWNER_SURFACE = {
   senderIsOwner: "false",
   grantOwner: "no authority",
@@ -429,11 +413,8 @@ const NON_OWNER_SURFACE = {
 };
 
 it.each([
-  // The context leaves in-session runs to the session turn's own command-owner check
-  // (execution-context-registry.ts:190), which decides false for a scheduled session event.
   { name: "in-session main", target: "main", contextSenderBit: "null" },
   { name: "in-session session:<key>", target: `session:${SESSION}`, contextSenderBit: "null" },
-  // Control: a child run takes false from its context.
   { name: "child control", target: "isolated", contextSenderBit: '{"senderIsOwner":false}' },
 ] as const)(
   "a non-owner requester's $name run reaches the tool factory as a non-owner",
@@ -441,7 +422,6 @@ it.each([
     const { observed } = await runScheduled(target);
     expect(observed).toEqual({
       contextSenderBit,
-      // A parent-linked requester whose role is not owner gets only its own automation.
       automationsScope: "self",
       ...NON_OWNER_SURFACE,
     });
@@ -461,7 +441,6 @@ it.each([
   },
 );
 
-// Hook turns keep the senderless system surface by design (no sender bit, no operator).
 it("an event-triggered hook turn keeps the senderless sessions surface", async () => {
   const { observed } = await runIngress();
   expect(observed).toEqual({
@@ -475,7 +454,6 @@ it("an event-triggered hook turn keeps the senderless sessions surface", async (
       "patch targets": { result: "accepted" },
       "patch model": { result: "accepted" },
       assign_owner: { result: "accepted" },
-      // This fixture's Gateway context has no session row projection; a live Gateway has one.
       group_delete: {
         result: "refused",
         by: "rpc",

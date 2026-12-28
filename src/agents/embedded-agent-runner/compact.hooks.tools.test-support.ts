@@ -38,9 +38,10 @@ export function mockCompactHooksTools(createTools: typeof createOpenClawCodingTo
 export function mockCompactHooksSkills(
   resolveSkillsPrompt: typeof import("../../skills/loading/workspace-skill-prompt.js").resolveSkillsPrompt,
 ) {
-  vi.doMock("../../skills/runtime/env-overrides.js", () => ({
-    applySkillEnvOverrides: vi.fn(() => () => {}),
-    applySkillEnvOverridesFromSnapshot: vi.fn(() => () => {}),
+  vi.doMock("../../skills/runtime/env-overrides.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("../../skills/runtime/env-overrides.js")>()),
+    resolveSkillEnv: vi.fn(() => ({ SKILL_FIXTURE_KEY: "own" })),
+    resolveSkillEnvFromSnapshot: vi.fn(() => ({ SKILL_FIXTURE_KEY: "own" })),
   }));
 
   vi.doMock("../../skills/loading/workspace-skill-loader.js", () => ({
@@ -134,7 +135,6 @@ export function registerCompactionPermissionTests({
           },
         },
         [],
-        // Deferred maintenance can compact after the participant's turn released its hold.
         source === "ended-turn recorder"
           ? () => {
               throw createOperatorAuthorityInactiveError("closure-released", "before-sources", 0);
