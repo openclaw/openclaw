@@ -14,6 +14,7 @@ import type {
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationArgs,
+  formatSandboxHelperStderr,
   PINNED_MUTATION_ACTION_LABELS,
   SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL,
   SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL,
@@ -148,7 +149,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     }
     if (result.code !== 0) {
       throw new Error(
-        `Sandbox read failed (${result.code}): ${result.stderr.toString("utf8").trim()}`,
+        `Sandbox read failed (${result.code}): ${formatSandboxHelperStderr(result.stderr)}`,
       );
     }
     const logicalPath = path.posix.join(
@@ -235,7 +236,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     }
     if (result.code !== 0) {
       throw new Error(
-        `Sandbox create failed for ${containerPath}: ${result.stderr.toString("utf8").trim()}`,
+        `Sandbox create failed for ${containerPath}: ${formatSandboxHelperStderr(result.stderr)}`,
       );
     }
     return "created";
