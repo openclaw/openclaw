@@ -211,7 +211,7 @@ export function createSlackNativeProgressStream(params: {
         })
       : 0);
 
-  const buildCompletionChunks = (finalInProgressStatus: SlackProgressFinalStatus) => {
+  const planCompletion = (finalInProgressStatus: SlackProgressFinalStatus) => {
     const draft = params.getSnapshot();
     const lines = resolveCurrentMessageLines(draft);
     const narrationUpdate = resolveNarrationUpdate(
@@ -230,15 +230,25 @@ export function createSlackNativeProgressStream(params: {
     ) {
       return undefined;
     }
-    const completion = reconcileSlackNativeTaskChunks({
+    const { chunks, snapshot: completed } = reconcileSlackNativeTaskChunks({
       previous: snapshot,
       finalStatus: finalInProgressStatus,
       chunks: buildCurrentMessageChunks({ draft, completed: true, finalInProgressStatus }),
-    }).chunks;
-    return narrationUpdate.delta
-      ? [{ type: "markdown_text" as const, text: narrationUpdate.delta }, ...(completion ?? [])]
-      : completion;
+    });
+    return {
+      chunks: narrationUpdate.delta
+        ? [{ type: "markdown_text" as const, text: narrationUpdate.delta }, ...(chunks ?? [])]
+        : chunks,
+      commit() {
+        commitSnapshot(completed, draft);
+        commitNarration(narrationUpdate.next);
+        completionSent = true;
+      },
+    };
   };
+
+  const buildCompletionChunks = (status: SlackProgressFinalStatus) =>
+    planCompletion(status)?.chunks;
 
   const reportFailure = (err: unknown) => {
     runtime.error?.(
@@ -689,6 +699,7 @@ export function createSlackNativeProgressStream(params: {
     },
     resolveNarrationUpdate,
     commitNarration,
+    planCompletion,
     buildCompletionChunks,
     send,
     reset() {

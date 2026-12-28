@@ -232,6 +232,22 @@ function nextSlackTs(): string {
   return `1767225601.${String(traceState.tsCounter).padStart(6, "0")}`;
 }
 
+function nativeCardConfig(toolProgress: boolean, label?: string) {
+  return (prepared: PreparedSlackMessage) => {
+    prepared.account.config.streaming = {
+      mode: "progress",
+      progress: { style: "card", nativeTaskCards: true, toolProgress, label },
+    };
+  };
+}
+
+function stopNativeCard(ts: string | undefined) {
+  if (!ts) {
+    throw new Error("Missing Slack stream timestamp");
+  }
+  markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [ts]);
+}
+
 function noteHumanThreadReply() {
   noteSlackDraftConversationMessage({
     accountId: "default",
@@ -1187,12 +1203,7 @@ describe("slack delivery trace goldens", () => {
     "does not publish a rejected update on Stop (tool rows: %s)",
     async (toolProgress) => {
       const events = await runSlackTrace("progress-native-unified", {
-        configure: (prepared) => {
-          prepared.account.config.streaming = {
-            mode: "progress",
-            progress: { style: "card", nativeTaskCards: true, toolProgress },
-          };
-        },
+        configure: nativeCardConfig(toolProgress),
         steps: turnSteps(
           { kind: "tool-progress", name: "write", phase: "start" },
           { kind: "advance", ms: 2000 },
@@ -1210,9 +1221,7 @@ describe("slack delivery trace goldens", () => {
         record: (call) => {
           if (call.method === "chat.appendStream" && traceState.rejectStreamCode) {
             traceState.rejectStreamCode = undefined;
-            markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
-              call.target!,
-            ]);
+            stopNativeCard(call.target);
           }
         },
       });
@@ -1231,6 +1240,74 @@ describe("slack delivery trace goldens", () => {
           ],
         },
       ]);
+    },
+  );
+
+  it.each([
+    { title: "Completed", status: "complete", when: "during", rejected: false },
+    { title: "Failed", status: "error", when: "during", rejected: false },
+    { title: "Completed", status: "complete", when: "after", rejected: false },
+    { title: "Failed", status: "error", when: "after", rejected: false },
+    { title: "Completed", status: "complete", when: "during", rejected: true },
+  ])(
+    "uses the last accepted summary on Slack Stop $when a $title append (rejected: $rejected)",
+    async ({ title, status, when, rejected }) => {
+      let completion: RecordedWireCall | undefined;
+      const events = await runSlackTrace("progress-native-unified", {
+        configure: nativeCardConfig(false),
+        steps: turnSteps(
+          { kind: "tool-progress", name: "write", phase: "start" },
+          { kind: "advance", ms: 2000 },
+          { kind: "final", text: "Final result.", isError: status === "error" },
+        ),
+        beforeStep: (step) => {
+          if (rejected && step.kind === "final") {
+            traceState.rejectStreamCode = "internal_error";
+          }
+          if (when === "after" && step.kind === "idle") {
+            stopNativeCard(completion?.target);
+          }
+        },
+        record: (call) => {
+          if (call.method === "chat.appendStream" && !completion) {
+            traceState.rejectStreamCode = undefined;
+            completion = call;
+            if (when === "during") {
+              stopNativeCard(call.target);
+            }
+          }
+        },
+      });
+      expect(completion).toMatchObject({
+        result: { ok: !rejected },
+        payload: {
+          chunks: [
+            { type: "plan_update", title },
+            { id: "openclaw_summary", title, status },
+          ],
+        },
+      });
+      const stopped = { type: "plan_update", title: "Stopped" };
+      expect(wirePayloads(events, "chat.stopStream")).toEqual([
+        {
+          channel: CHANNEL_ID,
+          ts: completion?.target,
+          chunks: rejected
+            ? [
+                stopped,
+                {
+                  type: "task_update",
+                  id: "openclaw_summary",
+                  title: "Stopped",
+                  status: "complete",
+                },
+              ]
+            : [stopped],
+        },
+      ]);
+      if (status === "complete" && when === "during") {
+        expect(collectSlackWireTexts(events).join("\n")).not.toContain("Final result.");
+      }
     },
   );
 
@@ -1266,12 +1343,7 @@ describe("slack delivery trace goldens", () => {
     }
     const events = await runSlackTrace("progress-native-unified", {
       name: "slack-stopped-native-stream",
-      configure: (prepared) => {
-        prepared.account.config.streaming = {
-          mode: "progress",
-          progress: { style: "card", nativeTaskCards: true, toolProgress, label },
-        };
-      },
+      configure: nativeCardConfig(toolProgress, label),
       steps: turnSteps(
         { kind: "tool-progress", name: "write", phase: "start" },
         { kind: "advance", ms: 2000 },
@@ -1290,10 +1362,7 @@ describe("slack delivery trace goldens", () => {
           noteHumanThreadReply();
         }
         if (step.kind === "cancel") {
-          expect(streamTs).toBeDefined();
-          markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
-            streamTs!,
-          ]);
+          stopNativeCard(streamTs);
         }
       },
     });

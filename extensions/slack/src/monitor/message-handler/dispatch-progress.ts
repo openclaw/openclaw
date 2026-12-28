@@ -44,7 +44,6 @@ import {
 import {
   combineProgressHeadlineAndExplanation,
   isSlackProgressTitleText,
-  resolveNativeProgressNarration,
 } from "./dispatch-progress-render.js";
 import { createSlackNativeStreamOrder } from "./dispatch-progress-stream-order.js";
 import { createSlackNativeProgressStream } from "./dispatch-progress-stream.js";
@@ -253,22 +252,17 @@ export function createSlackProgressRuntime(runtimeParams: {
     ) {
       return;
     }
-    const chunks = buildNativeProgressCompletionChunks(nativeProgressTerminalStatus);
-    if (!chunks?.length) {
+    const completion = nativeStream.planCompletion(nativeProgressTerminalStatus);
+    if (!completion?.chunks?.length) {
       return;
     }
-    const narrationUpdate = nativeStream.resolveNarrationUpdate(
-      resolveNativeProgressNarration(progressDraft.getSnapshot(), {
-        commentaryRows: !previewToolProgressEnabled,
-      }),
-    );
+    const { chunks } = completion;
     try {
       delivery.streamLedger.record({ chunks });
       if ((await appendSlackStream({ session, chunks })) === "stopped") {
         return;
       }
-      nativeStream.commitNarration(narrationUpdate.next);
-      nativeStream.completionSent = true;
+      completion.commit();
       delivery.observedReplyDelivery ||= session.delivered;
     } catch (err) {
       delivery.streamFailed = true;
