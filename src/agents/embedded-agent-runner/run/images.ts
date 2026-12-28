@@ -944,7 +944,7 @@ export async function materializeProviderContext(
         messages: params.context.messages.filter((message) => !isRecording(message)),
       }
     : params.context;
-  const owner = input === params.context && params.supportsNativeAudio && params.readAudioOwner;
+  const owner = params.supportsNativeAudio && params.readAudioOwner;
   const videoView =
     params.videoViewOwner &&
     params.supportsNativeVideo !== true &&
@@ -960,7 +960,7 @@ export async function materializeProviderContext(
       model: { input: ["text", "image"] },
       provider: true,
     },
-    owner
+    owner && input === params.context
       ? (budget) => {
           insertions = projectReadAudio(
             input,

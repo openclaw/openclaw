@@ -210,6 +210,11 @@ it.each([true, false])(
       },
     ]);
     expect(JSON.stringify(next.messages).includes(sound.bytes.toString("base64"))).toBe(enabled);
+    const fresh = await request([...next.messages, message]);
+    expect(JSON.stringify(fresh.messages)).not.toContain(sound.bytes.toString("base64"));
+    const ref = /source_ref=([0-9a-f]+)/.exec(JSON.stringify(fresh.messages.at(-1)))?.[1];
+    await tool.execute("call_b", { source_ref: ref });
+    expect(sound.decode).toEqual([enabled, enabled]);
   },
 );
 
