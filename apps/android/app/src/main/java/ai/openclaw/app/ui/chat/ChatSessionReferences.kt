@@ -22,8 +22,9 @@ private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}
 private val closedCode =
   Regex(
     """(?m)^ {0,3}(`{3,})[^`\n]*$[\s\S]*?^ {0,3}\1`*[ \t]*$""" +
-      """|(?<!`)(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)""",
+      """|(?<![`\\])(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)""",
   )
+private val openCode = Regex("""(?<!\\)`""")
 private val sessionReferenceUrl = Regex("""((?:/[^?#]*)?)/chat\?session=([^&#]+)""")
 private val agentSessionKey = Regex("""agent:[^:\s]+:\S+""", RegexOption.IGNORE_CASE)
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
@@ -31,7 +32,7 @@ private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 internal fun sessionReferenceQuery(input: String): String? {
   if (input.trimStart().startsWith("/")) return null
   val token = sessionReferenceToken.find(input) ?: return null
-  if ('`' in input.take(token.range.first).replace(closedCode, "")) return null
+  if (openCode.containsMatchIn(input.take(token.range.first).replace(closedCode, ""))) return null
   return token.groupValues[1]
 }
 
