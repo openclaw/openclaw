@@ -171,7 +171,11 @@ function emitRecoveredTerminalEvents(
   entry: QueuedDelivery,
   outcome:
     | { result: OutboundDeliveryResult }
-    | { error: string; collected?: readonly IndexedMessageSentEvent[] },
+    | {
+        error: string;
+        settlement: DeliveryFailureSettlement["outcome"];
+        collected?: readonly IndexedMessageSentEvent[];
+      },
 ): void {
   if (entry.legacyPreparedContentUnavailable) {
     return;
@@ -212,6 +216,7 @@ function emitRecoveredTerminalEvents(
             success: false,
             content,
             error: outcome.error,
+            outcome: outcome.settlement === "unknown" ? "unconfirmed" : "failed",
             failureStage: "unknown",
           }
         );
@@ -339,7 +344,11 @@ async function settleQueuedFailure(
         return "already-gone";
       }
       terminalized = true;
-      emitRecoveredTerminalEvents(entry, { error: settlement.error, collected: params.events });
+      emitRecoveredTerminalEvents(entry, {
+        error: settlement.error,
+        settlement: settlement.outcome,
+        collected: params.events,
+      });
       emitQueuedAuditTerminals(
         entry,
         settlement.terminals ??
@@ -516,7 +525,7 @@ async function resolveCompletedOwnerBeforeRecovery(
     emitQueuedDeliveryResults(opts.entry, [], [], () => "platform_send");
     const error =
       operation.rejectionError ?? "delivery permanently rejected before platform dispatch";
-    emitRecoveredTerminalEvents(opts.entry, { error });
+    emitRecoveredTerminalEvents(opts.entry, { error, settlement: "failed" });
     opts.onFailed?.(opts.entry, error);
     return "failed";
   } else if (operation.state === "suppressed") {

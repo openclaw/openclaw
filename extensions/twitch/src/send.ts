@@ -7,10 +7,11 @@ import { stripMarkdown } from "openclaw/plugin-sdk/text-chunking";
 import type { TwitchClientManager } from "./twitch-client.js";
 import type { TwitchAccountConfig } from "./types.js";
 
-function createTwitchSendReceipt(messageId?: string, channel?: string): MessageReceipt {
+export function createTwitchSendReceipt(messageId?: string, channel?: string): MessageReceipt {
   return createMessageReceiptFromOutboundResults({
     results: messageId ? [{ channel: "twitch", messageId, conversationId: channel }] : [],
     kind: "text",
+    messageIdSource: "local",
   });
 }
 

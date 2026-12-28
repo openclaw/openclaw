@@ -423,6 +423,33 @@ it("combines accepted part IDs and explicit lists without replacing the legacy I
   ).toEqual(["preview-1", "media-2", "text-3"]);
 });
 
+it("omits local part IDs even when repeated in direct delivery lists and legacy fields", () => {
+  const canonical = buildCanonicalSentMessageHookContext({
+    channelId: "demo-chat",
+    to: "room",
+    content: "reply",
+    success: false,
+    messageId: "local-1",
+  });
+  const provider = { platformMessageId: "provider-2", index: 1, kind: "media" as const };
+  const local = {
+    platformMessageId: "local-1",
+    index: 0,
+    kind: "text",
+    messageIdSource: "local",
+  } as const;
+  const event = toPluginMessageSentEvent(canonical, {
+    receipt: { platformMessageIds: ["local-1", "provider-2"], parts: [local, provider] },
+    messageIds: ["local-1", "file-3"],
+  });
+  expect(event).toMatchObject({ messageId: "local-1", outcome: "partial_failed" });
+  expect(event.receipt).toEqual({
+    scope: "payload",
+    platformMessageIds: ["provider-2", "file-3"],
+    parts: [provider],
+  });
+});
+
 it("reports a failed send without a receipt when nothing was accepted", () => {
   const event = toPluginMessageSentEvent(
     buildCanonicalSentMessageHookContext({

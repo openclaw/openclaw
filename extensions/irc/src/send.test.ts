@@ -142,7 +142,7 @@ describe("IRC outbound and probing", () => {
       primaryPlatformMessageId: id,
       platformMessageIds: [id],
       sentAt: 123,
-      parts: [{ platformMessageId: id, kind: "text", index: 0, raw }],
+      parts: [{ platformMessageId: id, messageIdSource: "local", kind: "text", index: 0, raw }],
       sourceResults: [{ channel: "irc", messageId: id }],
       raw: [raw],
     });

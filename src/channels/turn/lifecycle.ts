@@ -319,7 +319,7 @@ async function settleChannelDeliveryAttempt(
         content: finalized?.content ?? attempt.payload.text ?? "",
         messageId: resolveChannelDeliveryMessageId(finalized),
         ...(finalized?.receipt
-          ? { receipt: finalized.receipt }
+          ? { receipt: finalized.receipt, messageIds: finalized.messageIds }
           : finalized?.messageIds && finalized.messageIds.length > 1
             ? { messageIds: finalized.messageIds }
             : {}),

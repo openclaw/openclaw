@@ -499,6 +499,38 @@ describe("outbound prepared queue migration", () => {
     expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir())).toBeUndefined();
   });
 
+  it("reports an unconfirmed send when the final reconciliation times out", async () => {
+    const id = await enqueueDelivery(
+      {
+        channel: "matrix",
+        to: "!room:example",
+        payloads: [{ text: "pending" }],
+        maxRetries: 1,
+      },
+      tmpDir(),
+    );
+    await reserveDeliveryAttempt(id, 1, tmpDir());
+    await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+    await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
+    installReconciliation(async () => ({
+      status: "unresolved",
+      error: "lookup timed out",
+      retryable: true,
+    }));
+    const deliver = vi.fn();
+    await recover(deliver);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(hookMocks.runMessageSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        deliveryId: id,
+        attemptNumber: 1,
+        success: false,
+        outcome: "unconfirmed",
+      }),
+      expect.any(Object),
+    );
+  });
+
   it.each(["payload", "batch"] as const)(
     "identifies %s receipt scope on reconciliation",
     async (scope) => {

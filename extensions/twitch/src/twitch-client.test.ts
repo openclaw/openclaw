@@ -363,7 +363,11 @@ describe("TwitchClientManager", () => {
     await expect(send("a".repeat(501))).rejects.toMatchObject({
       code: "CHANNEL_PARTIAL_DELIVERY",
       cause: failure,
-      deliveryResult: { visibleReplySent: true, messageIds: [expect.any(String)] },
+      deliveryResult: {
+        visibleReplySent: true,
+        messageIds: [expect.any(String)],
+        receipt: { parts: [{ messageIdSource: "local" }] },
+      },
     });
     expect(say).toHaveBeenCalledTimes(2);
   });

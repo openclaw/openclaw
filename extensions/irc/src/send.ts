@@ -120,6 +120,7 @@ export async function sendIrcMessages(
             },
           ],
           kind: "text",
+          messageIdSource: "local",
           ...(message.replyTo ? { replyToId: message.replyTo } : {}),
         }),
       };

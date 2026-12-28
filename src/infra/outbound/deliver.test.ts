@@ -2867,6 +2867,24 @@ describe("deliverOutboundPayloads", () => {
     },
   );
 
+  it("keeps a local transport ID on the legacy event but out of provider receipts", async () => {
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+    const messageId = "local-write";
+    installTextOutbound({
+      channel: "matrix",
+      messageId,
+      receipt: createMessageReceiptFromOutboundResults({
+        results: [{ messageId }],
+        kind: "text",
+        messageIdSource: "local",
+      }),
+    });
+    await deliverMatrix({ skipQueue: true });
+    const event = requireMockCallArg(hookMocks.runner.runMessageSent, "message_sent");
+    expect(event).toMatchObject({ success: true, messageId, outcome: "sent" });
+    expect(event).not.toHaveProperty("receipt");
+  });
+
   it("reports the recorded attempt when reusing an intent without reserving a retry", async () => {
     hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
     const payloads = [{ text: "retry" }];

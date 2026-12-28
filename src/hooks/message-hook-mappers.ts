@@ -5,6 +5,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
 import { normalizeChatType } from "../channels/chat-type.js";
+import type { MessageReceiptPart } from "../channels/message/types.js";
 import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -489,13 +490,15 @@ export function toPluginMessageReceivedEvent(
 
 export function toPluginMessageSentEvent(
   canonical: CanonicalSentMessageHookContext,
-  delivery: Pick<PluginHookMessageSentEvent, "receipt" | "outcome" | "failureStage"> & {
+  delivery: Pick<PluginHookMessageSentEvent, "outcome" | "failureStage"> & {
+    receipt?: { platformMessageIds: readonly string[]; parts: readonly MessageReceiptPart[] };
     messageIds?: readonly string[];
     receiptScope?: "payload" | "batch";
   } = {},
 ): PluginHookMessageSentEvent {
+  const receiptParts = delivery.receipt?.parts ?? [];
   const ids = new Set(delivery.receipt?.platformMessageIds);
-  for (const part of delivery.receipt?.parts ?? []) {
+  for (const part of receiptParts) {
     ids.add(part.platformMessageId);
   }
   for (const id of delivery.messageIds ?? []) {
@@ -504,9 +507,17 @@ export function toPluginMessageSentEvent(
   if (!ids.size && canonical.messageId) {
     ids.add(canonical.messageId);
   }
+  const accepted = ids.size > 0;
+  const providerParts = receiptParts.filter((part) => {
+    if (part.messageIdSource !== "local") {
+      return true;
+    }
+    ids.delete(part.platformMessageId);
+    return false;
+  });
   const platformMessageIds = [...ids];
-  const parts = delivery.receipt?.parts.length
-    ? delivery.receipt.parts
+  const parts = providerParts.length
+    ? providerParts
     : platformMessageIds.map((platformMessageId, index) => ({
         platformMessageId,
         index,
@@ -517,7 +528,7 @@ export function toPluginMessageSentEvent(
     content: canonical.content,
     success: canonical.success,
     outcome:
-      delivery.outcome ?? (canonical.success ? "sent" : ids.size ? "partial_failed" : "failed"),
+      delivery.outcome ?? (canonical.success ? "sent" : accepted ? "partial_failed" : "failed"),
     ...(delivery.failureStage ? { failureStage: delivery.failureStage } : {}),
     ...(canonical.messageId ? { messageId: canonical.messageId } : {}),
     ...(canonical.sessionKey ? { sessionKey: canonical.sessionKey } : {}),

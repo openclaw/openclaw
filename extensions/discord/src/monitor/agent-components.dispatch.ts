@@ -326,6 +326,7 @@ export async function dispatchDiscordComponentEvent(params: {
               chunkMode: resolveChunkMode(ctx.cfg, "discord", accountId),
               mediaLocalRoots,
               kind: info.kind,
+              runId: info.runId,
               bindPendingFinalDelivery: info.bindPendingFinalDelivery,
               onPlatformSendDispatch: info.onPlatformSendDispatch,
               assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,

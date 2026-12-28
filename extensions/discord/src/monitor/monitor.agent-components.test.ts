@@ -248,7 +248,7 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
     });
     expect(typed.baseSessionKey).toBe(bound);
     dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions }) => {
-      await dispatcherOptions.deliver({ text: "Picked B" }, { kind: "final" });
+      await dispatcherOptions.deliver({ text: "Picked B" }, { kind: "final", runId: "button-run" });
       return { queuedFinal: true, counts: { block: 0, final: 1, tool: 0 } };
     });
     await click();
@@ -259,6 +259,7 @@ it("routes the unrouted member's callback to the same bound subagent as text", a
     expect(send).toHaveBeenCalledOnce();
     expect(send.mock.calls[0]?.[0]).toMatchObject({
       to: `channel:${thread.id}`,
+      runId: "button-run",
       payloads: [{ text: "Picked B" }],
       session: { key: bound, agentId: "worker" },
     });

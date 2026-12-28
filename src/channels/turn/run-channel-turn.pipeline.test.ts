@@ -77,6 +77,22 @@ describe("channel turn pipeline", () => {
 
   afterEach(fixture.resetTurnLogger);
 
+  it("keeps the primary preview ID and forwards additional direct message IDs", async () => {
+    const receipt = {
+      platformMessageIds: ["preview-1"],
+      parts: [{ platformMessageId: "preview-1", index: 0, kind: "preview" as const }],
+      sentAt: 1,
+    };
+    const messageIds = ["preview-1", "file-2"];
+    await runDelivery(
+      { deliver: async () => ({ visibleReplySent: true, receipt, messageIds }) },
+      createDirectDeliveryDispatch(),
+    );
+    expect(emitMessageSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ success: true, messageId: "preview-1", receipt, messageIds }),
+    );
+  });
+
   it("does not emit a second failure when a post-send observer throws", async () => {
     const observerError = new Error("observer failed");
     const onError = vi.fn();
