@@ -1203,13 +1203,7 @@ pr_collect_dependencies() {
   esac
   policy=$(pr_dependency_tooling "$mode" "") || status=$?
   case "$status:$policy" in
-    0:current)
-      if [ "${4:-}" = bootstrap ]; then
-        [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" = 1 ] || echo "Skipping PR dependency cache collection: retained workflow $3 requires the authenticated bootstrap." >&2
-        export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
-      fi
-      ;;
-    0:defer) export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1 ;;
+    0:current | 0:defer) ;;
     *)
       if [ "${4:-}" = bootstrap ]; then
         echo "Keep the workflow binding. Refresh the owner's qualified origin/main to a revision supporting cache deferral and retry from the current trusted wrapper." >&2
@@ -1219,7 +1213,24 @@ pr_collect_dependencies() {
       return 1
       ;;
   esac
-  [ "$mode" = handoff ] || export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  if [ "$mode" = handoff ]; then
+    pr_handoff_policy="$policy"
+  else
+    [ "$policy" != defer ] || export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+    export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  fi
+}
+
+pr_prepare_dependency_handoff() {
+  local pr_handoff_policy=current
+  pr_collect_dependencies "$1" handoff "$2" "$3" || return $?
+  if [ "$#" -eq 5 ]; then
+    pr_materialize_dependencies "$4" "$5" "$2" || return $?
+  fi
+  if [ "$pr_handoff_policy" = defer ] || [ "$3" = bootstrap ]; then
+    [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" = 1 ] || echo "Skipping PR dependency cache collection: retained workflow $2 requires deferral in the child and its supervised processes." >&2
+    export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+  fi
 }
 
 pr_materialize_dependencies() {
@@ -1287,7 +1298,7 @@ function deferLegacyCollection() {
       throw new Error(`Cannot verify cache collection deferral for the authenticated helper${source}. Check the qualified workflow and bootstrap revisions before retrying.`);
     }
   }
-  if (!deferred && (handoff || !alreadyCollected)) {
+  if (!handoff && !deferred && !alreadyCollected) {
     console.error(`Skipping PR dependency cache collection: authenticated helper${source} cannot collect and hold the requested installation together. If interrupted records block reuse, refresh the owner's qualified origin/main to a revision supporting safe replay and start a fresh invocation, or select a matching installed OPENCLAW_PR_TOOLING_ROOT.`);
   }
 }
@@ -1644,7 +1655,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
           if [ "$anchor_helper" != bootstrap ]; then
             hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
-            pr_collect_dependencies "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" "$anchor_helper" || exit $?
+            pr_prepare_dependency_handoff "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" || exit $?
             echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
             pr_bind_git_invocation || exit 1
             exec "$canonical_self" "$@"
@@ -1707,11 +1718,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             if [ ! -f "$anchor_dependency_owner" ]; then
               anchor_dependency_owner="$pr_bootstrap_root/scripts/pr-lib/materialize-dependencies.mjs"
             fi
-            pr_collect_dependencies "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" "$anchor_helper" || exit $?
-            if ! pr_materialize_dependencies "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" "$anchor_commit"
-            then
-              exit 1
-            fi
+            pr_prepare_dependency_handoff "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" "$anchor_commit" "$anchor_helper" \
+              "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" || exit $?
             # Bash re-reads this copy: successful exec hands cleanup to the
             # same creator PID, in anchored bash or its drained supervisor.
             # Unknown/older cleanup owners retain their anchor and its dependency holds.

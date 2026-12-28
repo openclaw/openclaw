@@ -25,9 +25,13 @@ import { pathToFileURL } from "node:url";
 
 const owner = resolve("scripts/pr-lib/materialize-dependencies.mjs");
 const lifetime = resolve("scripts/pr-lib/cache-lifetime.mjs");
-const bootstrap = readFileSync("scripts/pr", "utf8")
-  .split("<<'EOF_TOOLING'\n")[1]
-  .split("\nEOF_TOOLING")[0];
+const wrapper = readFileSync("scripts/pr", "utf8");
+const bootstrap = wrapper.split("<<'EOF_TOOLING'\n")[1].split("\nEOF_TOOLING")[0];
+const functions = wrapper.slice(
+  wrapper.indexOf("pr_collect_dependencies() {"),
+  wrapper.indexOf("\n# Select trusted wrapper code"),
+);
+assert.ok(functions.startsWith("pr_collect_dependencies() {"));
 const floor = 8 * 1024 ** 3;
 const bootstrapRevision = "b".repeat(40);
 const lock = "lockfileVersion: '9.0'\n";
@@ -515,12 +519,6 @@ test(
           db.close();
         }
       });
-      const wrapper = readFileSync("scripts/pr", "utf8");
-      const functions = wrapper.slice(
-        wrapper.indexOf("pr_collect_dependencies() {"),
-        wrapper.indexOf("\n# Select trusted wrapper code"),
-      );
-      assert.ok(functions.startsWith("pr_collect_dependencies() {"));
       const standalone = (body, env = {}) =>
         f.run(
           "/bin/bash",
@@ -561,7 +559,7 @@ pr_collect_dependencies "$2" handoff "" present`,
         assert.match(unknown.stderr, /cannot verify.*deferral/i);
       }
       const retainedHandoff = `pr_bootstrap_revision="${bootstrapRevision}"
-pr_collect_dependencies "$2" handoff "${f.revision}" bootstrap`;
+pr_prepare_dependency_handoff "$2" "${f.revision}" bootstrap`;
       const unqualified = `pr_bootstrap_root="\${2%/scripts/pr-lib/cache-lifetime.mjs}"
 ${retainedHandoff}`;
       const unsafe = standalone(unqualified, { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" });
@@ -754,14 +752,13 @@ function seedInstallations(cache, db, start = 0, end = 5) {
   }
 }
 
-async function replayFixture(t) {
-  const f = fixture(t);
+async function replayFixture(t, f = fixture(t), entryKey = key(0)) {
   const api = await import(pathToFileURL(lifetime));
   const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
   api.withDependencyCacheLock(cache, () => {});
   const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
   t.after(() => db.close());
-  const requested = join(cache, key(0));
+  const requested = join(cache, entryKey);
   const transitions = db.prepare("SELECT kind FROM dependency_transitions ORDER BY kind");
   const kinds = () => transitions.all().map((row) => row.kind);
   const stdio = ["pipe", "pipe", "pipe", ...Array(4).fill("ignore")];
@@ -877,6 +874,88 @@ assert.throws(() => ${create}, error => error === failure);`
   };
   return { api, cache, db, requested, kinds, stage, run, miss, collect, interruptDetach };
 }
+
+test(
+  "retained handoff replays a settled publication before deferring child collection",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const f = fixture(t);
+    const entry = createHash("sha256")
+      .update(
+        JSON.stringify([f.revision, process.platform, process.arch, process.versions.modules]),
+      )
+      .digest("hex");
+    const { api, cache, db, requested, kinds, stage } = await replayFixture(t, f, entry);
+    const publisher = stage("a");
+    const marker = join(requested, "interrupted");
+    writeFileSync(join(publisher.path, "interrupted"), "old");
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const launch = (defer) =>
+      f.run(
+        "/bin/bash",
+        [
+          "-euc",
+          `
+${functions}
+requested_subcommand=merge-run
+canonical_repo_root="$1"
+pr_bootstrap_root="$2"
+pr_bootstrap_revision="${bootstrapRevision}"
+bootstrap_helper="$5"
+pr_verify_bootstrap() { test "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" = "$bootstrap_helper"; }
+anchor="$HOME/openclaw-pr-anchor-v3.$$.wrapper"
+mkdir -m 700 "$anchor"
+cp "$1/package.json" "$anchor/package.json"
+exec 9< "$anchor"
+pr_prepare_dependency_handoff "$5" "$4" bootstrap "$3" "$anchor/node_modules"
+test "$OPENCLAW_PR_CACHE_COLLECTION_PID" = "$$"
+test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1
+/bin/bash -euc 'test "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" = 1; node "$1" collect' child "$5"
+`,
+          "fixture",
+          f.repo,
+          resolve("."),
+          owner,
+          f.revision,
+          lifetime,
+        ],
+        {
+          env: {
+            ...f.env,
+            OPENCLAW_PR_GIT: "/usr/bin/git",
+            NODE_OPTIONS: "--import=" + f.preload([floor, floor]),
+            ...(defer ? { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" } : {}),
+          },
+        },
+      );
+    for (const defer of [false, true]) {
+      if (defer) {
+        publisher.release();
+      }
+      const skipped = launch(defer);
+      assert.equal(skipped.status, 1, skipped.stderr);
+      assert.match(skipped.stderr, /installation ledger differs; retain installation/);
+      assert.doesNotMatch(skipped.stderr, /capacity-probes=[1-9]|Skipping PR dependency cache/);
+      assert.equal(readFileSync(marker, "utf8"), "old");
+      assert.deepEqual(kinds(), ["install"]);
+    }
+    const result = launch(false);
+    succeeded(result);
+    assert.match(
+      result.stderr,
+      /Using frozen scripts\/pr[\s\S]*retained workflow .* deferral in the child/,
+    );
+    assert.match(result.stderr, /capacity-probes=2/);
+    assert.equal(existsSync(marker), false);
+    assert.deepEqual(kinds(), []);
+    assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+    const row = db.prepare("SELECT anchor_path FROM holds WHERE entry_key = ?").get(entry);
+    assert.equal(
+      realpathSync(join(row.anchor_path, "node_modules/tsx")),
+      join(requested, "node_modules/tsx"),
+    );
+  },
+);
 
 for (const route of ["standalone", "related", "unrelated"]) {
   test(

@@ -258,9 +258,12 @@ with that helper. If they block reuse, refresh the owner's qualified
 `origin/main` to a revision supporting safe replay and start a fresh
 invocation, or select a matching installed `OPENCLAW_PR_TOOLING_ROOT`.
 
-Before executing a retained workflow, the launcher carries collection deferral
-through the handoff and supervised children when the selected helper lacks
-combined collection and hold. Six authenticated legacy helper blobs from
+The launcher checks a retained workflow's collection policy before preparing
+dependencies. A qualified parent can still replay an interrupted publication
+and hold the requested installation. When the selected helper lacks combined
+collection and hold, automatic deferral starts at dispatch and continues through
+supervised children. Explicit operator deferral also covers the parent.
+Six authenticated legacy helper blobs from
 `7ea78eb47719` through `7f961d1da26f` honor that flag. Six earlier helper
 versions starting at `39b3d94413ba` require a materialized workflow even when
 the canonical checkout matches. These workflows call the authenticated parent
