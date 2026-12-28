@@ -39,10 +39,9 @@ const pollKeys = [
   "invalid",
   "fetchFailed",
 ] as const;
-export type TelegramPollingCounts = Record<(typeof pollKeys)[number], number>;
 
 type TelegramTestApiProxy = {
-  pollingCounts(): TelegramPollingCounts | undefined;
+  pollingCounts(): Record<string, number> | undefined;
   apiRoot: string;
   close(): Promise<void>;
   drainUpdates(token: string): Promise<void>;
@@ -209,7 +208,7 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
           if (!isRecord(raw)) {
             return undefined;
           }
-          const counts = {} as TelegramPollingCounts;
+          const counts: Record<string, number> = {};
           for (const key of pollKeys) {
             const count = raw[key];
             if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {

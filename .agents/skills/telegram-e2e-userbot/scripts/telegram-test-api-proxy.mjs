@@ -225,7 +225,6 @@ export async function startTelegramTestApiProxy({
   const holdEvents = [];
   const rejectionEvents = [];
   const requestLog = [];
-  // Keep long-poll diagnostics independent of the sparse request log.
   const polls = {
     empty: 0,
     nonempty: 0,
@@ -506,17 +505,27 @@ export async function startTelegramTestApiProxy({
       failurePhase = "response-stream";
       const hold = method ? claimResponseHold(method, ordinal) : undefined;
       if (method === "getUpdates") {
+        const pollText = await result
+          .clone()
+          .text()
+          .catch(() => undefined);
         let payload;
-        try {
-          payload = await result.clone().json();
-          if (Array.isArray(payload?.result) && payload.result.length > 0) {
-            logged.updates = payload.result.length;
-            requestLog.push(logged);
+        if (pollText !== undefined) {
+          try {
+            payload = JSON.parse(pollText);
+          } catch {
+            payload = undefined;
           }
-        } catch {
-          // Preserve malformed response bytes for the caller.
         }
-        if (result.status === 409) {
+        if (Array.isArray(payload?.result) && payload.result.length > 0) {
+          logged.updates = payload.result.length;
+          requestLog.push(logged);
+        }
+        if (pollText === undefined) {
+          if (!upstreamController.signal.aborted) {
+            polls.fetchFailed++;
+          }
+        } else if (result.status === 409) {
           polls.http409++;
         } else if (result.status === 429) {
           polls.rateLimited++;

@@ -20,7 +20,6 @@ import { buildTelegramQaConfig, waitForTelegramChannelRunning } from "./telegram
 import { TelegramUserbotDriver, type TelegramUserbotUpdate } from "./userbot-driver.runtime.js";
 import {
   loadTelegramUserbotSkillRuntime,
-  type TelegramPollingCounts,
   type TelegramTestCredential,
 } from "./userbot-skill.runtime.js";
 
@@ -433,12 +432,12 @@ export async function createTelegramQaTransportAdapter(
       return "unavailable";
     }
     const fields = [];
-    for (const key of Object.keys(baseline) as (keyof TelegramPollingCounts)[]) {
-      const delta = current[key] - baseline[key];
-      if (delta < 0) {
+    for (const [key, start] of Object.entries(baseline)) {
+      const end = current[key];
+      if (end === undefined || end < start) {
         return "unavailable";
       }
-      fields.push(`${key}=${renderTelegramQaDiagnosticCount(delta)}`);
+      fields.push(`${key}=${renderTelegramQaDiagnosticCount(end - start)}`);
     }
     return fields.join(", ");
   };

@@ -684,6 +684,41 @@ test("reports upstream failures without exposing exception details or bot tokens
   assert.doesNotMatch(line, /123:ABC|synthetic-private/u);
 });
 
+test("counts interrupted getUpdates bodies as transport failures but ignores shutdown", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const started = Promise.withResolvers();
+  let interrupt = true;
+  const proxy = await startTelegramTestApiProxy({
+    fetchImpl: async (_url, { signal }) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"ok":'));
+            if (interrupt) {
+              controller.error(new Error("interrupted body"));
+              return;
+            }
+            signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+            started.resolve();
+          },
+        }),
+      ),
+  });
+  t.after(() => proxy.close());
+  const poll = () =>
+    fetch(`${proxy.apiRoot}/bot123:ABC/getUpdates`).then((response) => response.text());
+  await poll().catch(() => undefined);
+  const counts = proxy.getPollingCounts();
+  assert.equal(counts.fetchFailed, 1);
+  assert.equal(counts.invalid, 0);
+  interrupt = false;
+  const pending = poll().catch(() => undefined);
+  await started.promise;
+  await proxy.close();
+  await pending;
+  assert.deepEqual(proxy.getPollingCounts(), counts);
+});
+
 test("getUpdates preserves the caller offset after upstream failure and closes without failure noise", async (t) => {
   const diagnostic = t.mock.method(console, "error", () => {});
   const offsets = [];
