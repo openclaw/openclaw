@@ -158,6 +158,7 @@ export async function settleSessionEventTurn(params: {
   deliveryEvidence: Parameters<SessionEventExecution["onTerminal"]>[2];
   prepareCurrent: () => Promise<void>;
   outcome: "completed" | "failed" | "aborted";
+  joinedReplyOwed: boolean;
 }): Promise<
   Pick<
     SessionEventOutcome,
@@ -238,7 +239,7 @@ export async function settleSessionEventTurn(params: {
   const settled = {
     summary,
     nextCheckMs:
-      params.outcome === "completed"
+      params.outcome !== "aborted"
         ? consumeCronNextCheckProposal(runId, automation.job.id)
         : undefined,
     sourceDeliveryOutcome,
@@ -272,7 +273,7 @@ export async function settleSessionEventTurn(params: {
 
   const payloads = selectAutomationReplyPayloads(
     deliveryEvidence?.payloads ?? [],
-    settled.automationResult.result?.outcome === "no_change",
+    settled.automationResult.result?.outcome === "no_change" && !params.joinedReplyOwed,
     deliveryEvidence?.meta?.terminalReply?.disposition === "silent",
   ).filter(
     (payload) =>

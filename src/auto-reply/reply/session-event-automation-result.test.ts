@@ -15,6 +15,7 @@ import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover/error.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -63,7 +64,12 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { noteReplyOperationSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import {
+  noteReplyOperationJoinedChannelInput,
+  noteReplyOperationSourceReply,
+  noteReplyOperationSteeredUserInput,
+} from "../../sessions/reply-operation-steered-input.js";
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
@@ -1072,31 +1078,102 @@ it.for([
   },
 );
 
-it.for([
-  { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
+const joined = { text: "Joined answer", quiet: true, meta: { durationMs: 1 } };
+it.for<{
+  label: string;
+  text?: string;
+  quiet?: boolean;
+  reported?: boolean;
+  thrown?: boolean;
+  meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
+  sent: string[];
+}>([
+  { label: "announces a conflict notice", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
   {
-    label: "keeps deliberate silence over",
+    label: "keeps deliberate silence over a conflict notice",
     meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
     sent: [],
   },
-])("$label a conflict notice when a session job has no reply", ({ meta, sent }, { signal }) =>
+  { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
+  {
+    ...joined,
+    label: "answers a person who joined after the report was sent",
+    reported: true,
+    sent: ["Joined answer"],
+  },
+  {
+    ...joined,
+    label: "tells a person who joined a quiet job that no answer came",
+    meta: {
+      durationMs: 1,
+      terminalReply: { disposition: "silent" },
+      error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
+    },
+    sent: [MISSING_REPLY_NOTICE_TEXT],
+  },
+  { ...joined, label: "fails a joined job that breaks", thrown: true, sent: ["finish this reply"] },
+])("$label", ({ text = "Workspace conflict", quiet, reported, thrown, meta, sent }, { signal }) =>
   withOpenClawTestState(
     { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
-      const { scope } = await prepareAutomationSession(state, "notice-only");
+      const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
       const { sendText, restore } = useTelegram();
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
-        return { payloads: [{ text: "Workspace conflict" }], meta };
+        const route = { provider: "telegram", to: "-100001", accountId: "default" };
+        if (quiet) {
+          const operation = expectDefined(params.replyOperation, "job operation");
+          if (reported) {
+            noteReplyOperationSourceReply(operation);
+          }
+          if (meta.error || thrown) {
+            markReplyOperationUserReplyAccepted(operation, "result-required");
+            noteReplyOperationSteeredUserInput(operation);
+          }
+          noteReplyOperationJoinedChannelInput(operation);
+          const tool = createCronTool({
+            config: params.config,
+            runId: expectDefined(params.runId, "automation run id"),
+            agentId: params.agentId,
+            agentSessionKey: params.sessionKey,
+            selfRemoveOnlyJobId: "notice-only-job",
+          });
+          await tool.execute("result", { action: "record_result", outcome: "no_change" });
+          await tool.execute("next", { action: "next_check", in: "5m" });
+        }
+        if (thrown) {
+          throw new Error(failure);
+        }
+        return {
+          payloads: meta.terminalReply && quiet ? [] : [{ text }],
+          meta,
+          ...(reported
+            ? {
+                didSendViaMessagingTool: true,
+                messagingToolSentTargets: [{ tool: "message", ...route }],
+              }
+            : {}),
+        };
       });
       const job = {
         ...silentJob("notice-only-job", scope.sessionKey, request),
+        pacing: { min: "1m" },
         delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
       };
       try {
         const outcome = await runScheduledEvent(state, signal, job, request);
-        expect(outcome, outcome.error).toMatchObject({ status: "ok" });
-        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
+        expect(outcome, outcome.error).toMatchObject({
+          status: thrown ? "error" : "ok",
+          ...(quiet && !thrown ? { nextCheck: { delayMs: 300_000 } } : {}),
+        });
+        expect(outcome.diagnostics?.entries.map((entry) => entry.severity) ?? []).toEqual(
+          thrown ? ["error"] : [],
+        );
+        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
+          sent.map((line) => expect.stringContaining(line)),
+        );
+        const saved = JSON.stringify(await loadTranscriptEvents({ ...scope, sessionId }));
+        expect(saved.includes("Joined answer")).toBe(sent.includes("Joined answer"));
       } finally {
         await restore();
       }

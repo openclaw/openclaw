@@ -170,7 +170,7 @@ export async function prepareReplyAgentPayloads(state: {
     pendingContinuation,
     automationNoChange,
     reasoningPayloadsEnabled,
-  } = resolveAutomationReplyState(context.execution, { opts });
+  } = resolveAutomationReplyState(context.execution, { opts, replyOperation });
   const strandedFinal =
     successfulTerminal &&
     runResult.meta?.terminalReply?.disposition === "empty" &&

@@ -17,6 +17,7 @@ import {
   withQuestionGateway,
 } from "../../agents/harness/gateway-question.test-support.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { owesJoinedChannelReply } from "../../sessions/reply-operation-steered-input.js";
 import type { ReplyBackendQueueMessageResult } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionControllerSourceSettlement } from "../../sessions/session-controller.mailbox.js";
@@ -36,7 +37,7 @@ import {
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
 import { withQuestionCreator } from "./reply-run-question.test-support.js";
-import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { attachScheduledClaim, createQueueTestRun } from "./reply-tool-authority.test-support.js";
 import { shouldWaitForAutomation } from "./steering-delivery-preparation.js";
 
 const text = "candidate committed answer";
@@ -71,6 +72,52 @@ describe("question response custody through reply adoption", () => {
     } finally {
       clearAgentRunContext(runId);
     }
+  });
+  const chat = { channel: "telegram", to: "1001", accountId: "default" };
+  it.for([
+    { label: "the same chat", route: chat, joins: true },
+    { label: "the same topic", route: { ...chat, threadId: 7 }, threadId: 7, joins: true },
+    { label: "another chat", route: { ...chat, to: "1002" }, joins: false },
+    { label: "another topic", route: { ...chat, threadId: 7 }, threadId: 8, joins: false },
+    { label: "another bot account", route: { ...chat, accountId: "second" }, joins: false },
+    { label: "no resolved chat", route: undefined, joins: false },
+    {
+      label: "the same chat and a webhook",
+      route: chat,
+      delivery: {
+        mode: "announce" as const,
+        completionDestination: { mode: "webhook" as const, to: "https://example.invalid/hook" },
+      },
+      joins: false,
+    },
+  ])("joins=$joins when the job reports to $label", async (row) => {
+    const message = createQueueTestRun({
+      prompt: "check in",
+      messageId: row.label,
+      originatingChannel: "telegram",
+      originatingTo: "1001",
+      originatingThreadId: row.threadId,
+    });
+    await withQuestionCreator(
+      `agent:main:${row.label}`,
+      message,
+      async (operation, fingerprint) => {
+        const queueMessage = vi.fn(async () => {});
+        const state: ReplyOperationRunState = {};
+        const release = attachScheduledClaim(operation, row.route, row.delivery);
+        try {
+          attachSteerBackend(operation, fingerprint, { runId: "scheduled-work", queueMessage });
+          await startSteer(`agent:main:${row.label}`, message, operation, vi.fn(), state);
+        } finally {
+          release();
+        }
+        expect(queueMessage).toHaveBeenCalledTimes(row.joins ? 1 : 0);
+        expect(owesJoinedChannelReply(operation)).toBe(row.joins);
+        if (!row.joins) {
+          expect(state.admission).toMatchObject({ mode: "followup" });
+        }
+      },
+    );
   });
   const owners = ["hidden", "silent", "checking", "no_change"];
   it.for(owners)("queues behind %s runs", async (mode, { signal }) => {

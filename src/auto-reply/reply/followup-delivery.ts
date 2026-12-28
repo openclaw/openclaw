@@ -217,6 +217,7 @@ export async function resolveFollowupDeliveryDecision(params: {
   } = resolveAutomationReplyState(execution.outcome, {
     opts,
     terminalFailurePayload: accounting.terminalFailurePayload,
+    replyOperation: turn.operation,
   });
   const directBlockDeliveries = execution.outcome.directBlockDeliveries;
   const sourceReplyDelivery = resolveSourceReplyDelivery(
