@@ -52,7 +52,7 @@ To cancel an invite nobody has used, choose it under **People**. For what each r
 
 Choose the person under **People** to change their role, see their devices, turn off their recovery kit, or remove them.
 
-Removing someone signs out their devices right away and stops what they're running. [Stopping their commands](/gateway/background-process#durable-processes) can take longer. Finished work and conversations stay. They need a new invite to come back.
+Removing someone signs out their devices right away and stops what they're running. Some background commands may take longer or keep running. See [how to find and stop them](/gateway/background-process#durable-processes). Finished work and conversations stay. They need a new invite to come back.
 
 ## Remove a device
 

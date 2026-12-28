@@ -185,7 +185,7 @@ const enAccess = {
     roleChanged: "{name} is now {role}.",
     removePerson: "Remove {name}",
     removePersonEffect:
-      "Their devices are signed out right away. Everything they’re running is stopped too, which can take a little longer. Finished work and conversations stay. They need a new invite to come back.",
+      "Their devices are signed out right away. What they’re running is stopped too, but some background commands may take longer or keep running. Finished work and conversations stay. They need a new invite to come back.",
     kitOffEffect: "The kit stops working right away. Their devices stay signed in.",
     kitOffOwnEffect: "The kit stops working right away. Your devices stay signed in.",
     kitOffQuestion: "Turn off this recovery kit?",
