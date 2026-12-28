@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { conversationIdentityFromMsgContext } from "../../config/sessions/conversation-identity-inbound.js";
+import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -25,7 +26,7 @@ import type {
 } from "../../sessions/user-turn-transcript.types.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandAuthorizationAsync } from "../command-auth.js";
-import { getRequesterProfile } from "../requester-profile.js";
+import { getRequesterProfile, transferRequesterProfile } from "../requester-profile.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import type { DispatchReplyOperationCoordinatorParams } from "./dispatch-from-config.types.js";
 import { normalizeMessageTimestampMs } from "./message-timestamp.js";
@@ -188,11 +189,7 @@ export async function finalizeMailboxChannelInput(
   options: RecorderOptions,
 ) {
   const { recorder, target } = waiting;
-  if (
-    !input ||
-    target.sessionId !== admitted.sessionId ||
-    target.sessionKey !== admitted.sessionKey
-  ) {
+  if (!input || !matchesSessionTranscriptRef(target, admitted.sessionKey, admitted.sessionId)) {
     await clearMailboxChannelInput(waiting, options, input ? "reset" : "failed");
     return undefined;
   }
@@ -210,6 +207,99 @@ export async function finalizeMailboxChannelInput(
     admitted.cwd,
   );
   return recorder;
+}
+
+type OriginalChannelInput = {
+  ctx: RuntimeMsgContext;
+  options: NonNullable<DispatchReplyOperationCoordinatorParams["replyOptions"]>;
+};
+const originalChannelInputs = new WeakMap<SessionControllerInput, OriginalChannelInput>();
+
+export function captureOriginalChannelInput(
+  source: SessionControllerInput | undefined,
+  ctx: RuntimeMsgContext,
+  options: DispatchReplyOperationCoordinatorParams["replyOptions"],
+) {
+  if (!source || originalChannelInputs.has(source) || !isChannelQueueInput(ctx)) {
+    return;
+  }
+  const original = { ...ctx, media: ctx.media?.map((fact) => ({ ...fact })) };
+  transferRequesterProfile(ctx, original);
+  originalChannelInputs.set(source, {
+    ctx: original,
+    options: { ...options, media: options?.media?.map((fact) => ({ ...fact })) },
+  });
+}
+
+export async function resolveOriginalChannelInput(
+  source: SessionControllerInput | undefined,
+  target: UserTurnTranscriptTarget,
+  idempotencyKey: string | undefined,
+) {
+  const original = source && originalChannelInputs.get(source);
+  if (!original || !target.config) {
+    return undefined;
+  }
+  const input = await buildMailboxChannelInput(
+    original.ctx,
+    original.options,
+    target.config,
+    target.sessionKey,
+    target.sessionEntry,
+  );
+  return input && { ...input, idempotencyKey };
+}
+
+async function buildMailboxChannelInput(
+  ctx: RuntimeMsgContext,
+  replyOptions: OriginalChannelInput["options"],
+  cfg: NonNullable<UserTurnTranscriptTarget["config"]>,
+  sessionKey: string,
+  entry: UserTurnTranscriptTarget["sessionEntry"],
+): Promise<UserTurnInput | undefined> {
+  const text =
+    resolvePersistedUserTurnText(ctx.RawBody) ??
+    resolvePersistedUserTurnText(ctx.BodyForAgent) ??
+    resolvePersistedUserTurnText(ctx.Body);
+  const media = [...(ctx.media ?? []), ...(replyOptions.media ?? [])];
+  if (!text && !media.length) {
+    return undefined;
+  }
+  const { senderIsOwner } = await resolveCommandAuthorizationAsync({
+    ctx,
+    cfg,
+    commandAuthorized: ctx.CommandAuthorized === true,
+  });
+  replyOptions.abortSignal?.throwIfAborted();
+  const requesterOrigin = captureRequesterOrigin({
+    ...resolveInboundReplyToolAuthorityOverlay({
+      ctx,
+      sessionEntry: entry,
+      senderIsOwner,
+      operatorAuthority: replyOptions.operatorAuthority,
+      disableTools: false,
+    }),
+    sessionKey,
+    operatorProfileId: replyOptions.operatorAuthority?.profileId,
+    delegatedCreatorProfileId: getRequesterProfile(ctx)?.id,
+  });
+  return {
+    text,
+    externalReply: ctx.ExternalReply,
+    senderIsOwner,
+    requesterOrigin,
+    idempotencyKey: readChannelSourceTurnId(ctx),
+    provenance: ctx.InputProvenance ?? readDirectChannelInputProvenance(ctx),
+    ...(media.length ? { media } : {}),
+    ...channelTranscriptMetadata({
+      ctx,
+      sessionCtx: ctx,
+      chatType: ctx.ChatType,
+      messageId:
+        normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
+      inputProvenance: ctx.InputProvenance,
+    }),
+  };
 }
 
 export async function stageMailboxChannelInput(
@@ -237,8 +327,9 @@ export async function stageMailboxChannelInput(
   }
   if (previous) {
     if (
-      previous.target.sessionId === entry?.sessionId &&
-      previous.target.sessionKey === sessionKey
+      sessionKey &&
+      entry &&
+      matchesSessionTranscriptRef(previous.target, sessionKey, entry.sessionId)
     ) {
       replyOptions.userTurnTranscriptRecorder = previous.recorder;
       return true;
@@ -254,32 +345,6 @@ export async function stageMailboxChannelInput(
   ) {
     return true;
   }
-  const text =
-    resolvePersistedUserTurnText(ctx.RawBody) ??
-    resolvePersistedUserTurnText(ctx.BodyForAgent) ??
-    resolvePersistedUserTurnText(ctx.Body);
-  const media = [...(ctx.media ?? []), ...(replyOptions.media ?? [])];
-  if (!text && !media.length) {
-    return true;
-  }
-  const { senderIsOwner } = await resolveCommandAuthorizationAsync({
-    ctx,
-    cfg,
-    commandAuthorized: ctx.CommandAuthorized,
-  });
-  input.abortSignal.throwIfAborted();
-  const requesterOrigin = captureRequesterOrigin({
-    ...resolveInboundReplyToolAuthorityOverlay({
-      ctx,
-      sessionEntry: entry,
-      senderIsOwner,
-      operatorAuthority: replyOptions.operatorAuthority,
-      disableTools: false,
-    }),
-    sessionKey,
-    operatorProfileId: replyOptions.operatorAuthority?.profileId,
-    delegatedCreatorProfileId: getRequesterProfile(ctx)?.id,
-  });
   const target = {
     agentId,
     sessionKey,
@@ -288,25 +353,12 @@ export async function stageMailboxChannelInput(
     storePath,
     config: cfg,
   };
+  const original = await buildMailboxChannelInput(ctx, replyOptions, cfg, sessionKey, entry);
+  if (!original) {
+    return true;
+  }
   const recorder = createUserTurnTranscriptRecorder({
-    input: {
-      text,
-      externalReply: ctx.ExternalReply,
-      senderIsOwner,
-      requesterOrigin,
-      idempotencyKey: readChannelSourceTurnId(ctx),
-      provenance: ctx.InputProvenance ?? readDirectChannelInputProvenance(ctx),
-      ...(media.length ? { media } : {}),
-      ...channelTranscriptMetadata({
-        ctx,
-        sessionCtx: ctx,
-        chatType: ctx.ChatType,
-        messageId:
-          normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid),
-        inputProvenance: ctx.InputProvenance,
-      }),
-    },
-    inputAlreadyAccepted: true,
+    input: original,
     reclaimCancelledSourceTurn: true,
     target,
     errorContext: "reply user turn transcript",

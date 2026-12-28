@@ -46,6 +46,7 @@ import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
+import { captureOriginalChannelInput } from "./channel-queued-input.js";
 import { finishCommandTurn } from "./command-turn-completion.js";
 import { resolveDefaultModel } from "./directive-handling.defaults.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
@@ -135,6 +136,7 @@ async function resolveReplyFromConfig(
     });
   let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
+  captureOriginalChannelInput(source.input, ctx, opts);
   let restoreClaim: SessionControllerMailboxClaim | undefined;
   try {
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
@@ -1006,6 +1008,7 @@ async function resolveReplyFromConfig(
           preparedReplyOpts,
         );
         preparedReplyOpts = source.options;
+        captureOriginalChannelInput(source.input, ctx, preparedReplyOpts);
       }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;

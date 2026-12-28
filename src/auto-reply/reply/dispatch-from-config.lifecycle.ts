@@ -9,6 +9,7 @@ import {
   SessionWorkStartChangedError,
 } from "../../config/sessions/lifecycle.js";
 import { isRecoverableTerminalSessionStatus } from "../../config/sessions/terminal-status.js";
+import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import { logVerbose } from "../../globals.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
@@ -494,7 +495,11 @@ export function createDispatchReplyOperationCoordinator(
         error instanceof SessionWorkStartChangedError &&
         !params.replyOptions?.expectedExistingSessionId &&
         activeReplyOperation?.result &&
-        activeReplyOperation.sessionId !== operationSessionId &&
+        !matchesSessionTranscriptRef(
+          { sessionKey: activeReplyOperation.key, sessionId: activeReplyOperation.sessionId },
+          dispatchOperationSessionKey,
+          operationSessionId,
+        ) &&
         activeReplyOperation.captureOwnedSessionIds().has(operationSessionId) &&
         deferSessionControllerClaimBeforeExecution(mailboxClaim)
       ) {

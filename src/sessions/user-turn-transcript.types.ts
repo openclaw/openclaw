@@ -119,6 +119,7 @@ export type CreateUserTurnTranscriptRecorderParams = {
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   resolveInput?: UserTurnInputResolver;
+  resolveOriginalChannelInput?: UserTurnInputResolver;
   target: UserTurnTranscriptTargetResolver;
   updateMode?: UserTurnTranscriptUpdateMode;
   beforeMessageWrite?: UserTurnBeforeMessageWrite;

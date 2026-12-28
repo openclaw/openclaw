@@ -1,5 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -14,12 +15,19 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import * as pending from "../../config/sessions/session-accessor.pending-inputs.js";
 import { getReplyFromConfig as getSdkReply } from "../../plugin-sdk/reply-runtime.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { detachSessionControllerSources } from "../../sessions/session-controller.mailbox.js";
+import { captureSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+} from "../../state/openclaw-agent-db.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { attachSteerBackend } from "./agent-runner-steer-adoption.test-support.js";
 import {
@@ -175,7 +183,7 @@ it("returns the direct SDK reply while a cost report is pending", async () => {
   }
 });
 
-it.each(["empty", "busy-first", "idle-first"])(
+it.each(["empty", "busy-first", "idle-first", "raw-restart", "raw-restart-changed", "snooze"])(
   "finalizes a waiting channel source: %s",
   async (mode) => {
     const { cfg } = await setupReply("followup");
@@ -193,9 +201,9 @@ it.each(["empty", "busy-first", "idle-first"])(
       From: "telegram:101",
       To: "telegram:101",
       MessageSid: "19",
-      RawBody: mode === "empty" ? "" : "/think high Question",
-      BodyForAgent: "/think high Question",
-      Body: "/think high Question",
+      RawBody: mode === "empty" ? "" : mode === "snooze" ? "Question" : "/think high Question",
+      BodyForAgent: mode === "snooze" ? "Question" : "/think high Question",
+      Body: mode === "snooze" ? "Question" : "/think high Question",
     });
     const idempotencyKey = buildChannelSourceTurnId({
       provider: "telegram",
@@ -204,6 +212,11 @@ it.each(["empty", "busy-first", "idle-first"])(
     });
     setChannelSourceTurnId(ctx, idempotencyKey);
     const input = { text: "Question", idempotencyKey };
+    const earlier = mode === "snooze" ? captureSelfSnooze(target) : undefined;
+    earlier?.admit();
+    onTestFinished(() => {
+      earlier?.release();
+    });
     const idle = () =>
       createUserTurnTranscriptRecorder({ input, target, reclaimCancelledSourceTurn: true });
     const source = await prepareReplySourceInput(ctx, cfg, {});
@@ -243,7 +256,65 @@ it.each(["empty", "busy-first", "idle-first"])(
         if (!waiting) {
           throw new Error("Raw input was not staged");
         }
-        expect(waiting.recorder.message?.content).toBe("/think high Question");
+        expect(waiting.recorder.message?.content).toBe(
+          mode === "snooze" ? "Question" : "/think high Question",
+        );
+        if (mode === "raw-restart" || mode === "raw-restart-changed") {
+          waiting.recorder.finishPendingInput?.("cancelled", "restart-unrecoverable");
+          await waiting.recorder.waitForPendingInputSettlement?.();
+          retireUnadoptedReplySource(source.input);
+          await source.input.settlement.promise;
+          await closeOpenClawAgentDatabasesAsync();
+          closeOpenClawAgentDatabasesForTest();
+          const before = await listSessionPendingInputs(target);
+          const raw =
+            mode === "raw-restart-changed" ? "/think low Question" : "/think high Question";
+          const delivery = getReplyFromConfig(
+            {
+              ...ctx,
+              RawBody: raw,
+              BodyForAgent: raw,
+              Body: raw,
+              CommandBody: raw,
+              CommandAuthorized: true,
+              CommandSource: "text",
+            },
+            {},
+            cfg,
+          );
+          if (mode === "raw-restart-changed") {
+            await expect(delivery).rejects.toThrow("Pending input idempotency key conflicts");
+            expect(await listSessionPendingInputs(target)).toEqual(before);
+            return;
+          }
+          const delivered = await delivery;
+          expect(Array.isArray(delivered) ? delivered[0] : delivered).toMatchObject({
+            text: "Synthetic provider result",
+          });
+          expect((await listSessionPendingInputs(target)).items).toEqual([]);
+          const users = (await loadTranscriptEvents(target)).flatMap((event) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            return message?.role === "user" ? [message.content] : [];
+          });
+          expect(users).toEqual(["Question"]);
+          return;
+        }
+        if (earlier) {
+          expect(earlier.current()).toBe(false);
+          const later = captureSelfSnooze(target);
+          later.admit();
+          try {
+            const result = await getReplyFromConfig({ ...ctx }, source.options, cfg);
+            expect(Array.isArray(result) ? result[0] : result).toMatchObject({
+              text: "Synthetic provider result",
+            });
+            expect((await listSessionPendingInputs(target)).items).toEqual([]);
+            expect(later.current()).toBe(true);
+          } finally {
+            later.release();
+          }
+          return;
+        }
         const recorder = await finalizeMailboxChannelInput(
           waiting,
           mode === "empty" ? undefined : input,
@@ -290,6 +361,7 @@ it.each([
   "old",
   "drop-new",
   "edit",
+  "edit-hook",
 ] as const)("records Telegram queue lifecycle: %s", async (mode) => {
   const mixed = mode === "collect" || mode === "summarize";
   const { cfg } = await setupReply(
@@ -300,6 +372,25 @@ it.each([
         : "followup",
     mode === "drop-new" ? "new" : mode === "old" || mode === "summarize" ? mode : undefined,
   );
+  const edited = mode === "edit" || mode === "edit-hook";
+  const storedEdit = mode === "edit-hook" ? "Ticket: New text" : "New text";
+  if (mode === "edit-hook") {
+    globalHooks.initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_message_write",
+          handler: (event) => {
+            const message = asOptionalRecord(asOptionalRecord(event)?.message);
+            if (message?.role === "user" && message.content === "New text") {
+              return { message: { ...message, content: "Ticket: New text" } };
+            }
+            return undefined;
+          },
+        },
+      ]),
+    );
+    onTestFinished(globalHooks.resetGlobalHookRunner);
+  }
   const parked = Promise.withResolvers<void>();
   const adoption = createEnteredGate();
   const sessionKey = "agent:main:telegram:direct:123";
@@ -355,7 +446,7 @@ it.each([
     turnAdoptionLifecycle:
       mode === "detached"
         ? { admission: "exclusive", onAdopted: adoption.wait }
-        : mode === "edit"
+        : edited
           ? { admission: "exclusive", onAdopted() {}, readQueuedEdit: async () => "New text" }
           : mode === "absorb"
             ? { admission: "exclusive", onAdopted() {}, onDeferred: () => parked.resolve() }
@@ -557,7 +648,7 @@ it.each([
         mode === "followup" ||
         mode === "rotate-queue" ||
         mode === "drop-new" ||
-        mode === "edit" ||
+        edited ||
         mode === "no-id" ||
         mode === "explicit"
       ) {
@@ -581,14 +672,15 @@ it.each([
     expect((await listSessionPendingInputs(scope)).items.map((row) => row.state)).toEqual(
       cancelled ? ["cancelled"] : [],
     );
-    if (mode === "edit") {
-      expect(source.input?.source?.userTurnTranscriptRecorder?.message?.content).toBe("New text");
+    if (edited) {
+      expect(source.input?.source?.userTurnTranscriptRecorder?.message?.content).toBe(storedEdit);
+      expect(vi.mocked(runEmbeddedAgent).mock.calls.at(-1)?.[0].prompt).toContain("New text");
     }
     const users = (await loadTranscriptEvents(scope)).flatMap((event) => {
       const message = asOptionalRecord(asOptionalRecord(event)?.message);
       return message?.role === "user" ? [message.content] : [];
     });
-    expect(users).toEqual(cancelled ? [] : [mode === "edit" ? "New text" : "Follow up"]);
+    expect(users).toEqual(cancelled ? [] : [edited ? storedEdit : "Follow up"]);
   } finally {
     adoption.release();
     controller.abort();

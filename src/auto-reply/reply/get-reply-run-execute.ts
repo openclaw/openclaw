@@ -51,6 +51,7 @@ import type { OriginatingChannelType } from "../templating.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
 import {
   channelTranscriptMetadata,
+  resolveOriginalChannelInput,
   finalizeMailboxChannelInput,
   readMailboxChannelInput,
 } from "./channel-queued-input.js";
@@ -389,6 +390,15 @@ export async function executePreparedReplyRun(
     (userTurnInput
       ? createUserTurnTranscriptRecorder({
           input: userTurnInput,
+          resolveOriginalChannelInput:
+            sourceTurnId && !opts?.internalEventExecution
+              ? () =>
+                  resolveOriginalChannelInput(
+                    readReplySourceInput(opts),
+                    transcriptTarget(),
+                    inputIdempotencyKey,
+                  )
+              : undefined,
           inputAlreadyAccepted: true,
           trackInputCompletion: opts?.internalEventExecution ? true : undefined,
           reclaimCancelledSourceTurn:
@@ -743,7 +753,7 @@ export async function executePreparedReplyRun(
         recorder.replaceTextBeforePersistence?.(edit.text);
       }
       const message = await recorder.resolveMessage();
-      return message?.content === edit.text
+      return message && (refresh || message.content === edit.text)
         ? { prompt: edit.prompt, transcriptPrompt: edit.transcriptPrompt, message }
         : undefined;
     };

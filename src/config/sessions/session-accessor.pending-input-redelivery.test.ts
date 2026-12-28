@@ -24,6 +24,7 @@ import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import { ensureSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import {
   listSessionPendingInputs,
@@ -143,6 +144,39 @@ const attempt = (
   });
   return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
 };
+it("loads and consumes a pre-PR channel receipt after the database reopens", async () => {
+  const db = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope()))).db;
+  ensureSessionPendingInputsSchema(db);
+  const idempotencyKey =
+    "channel-user:v1:608f3dcd1e316d2c0869e8f4f5d89d3a6ffcabc1340fbfb3ab99990b1f9949f1";
+  const message = { role: "user", content: "Pre-upgrade question", idempotencyKey, timestamp: 100 };
+  db.prepare(`INSERT INTO session_pending_inputs
+    (input_id,session_key,session_id,idempotency_key,run_id,request_hash,message_json,lifecycle_generation,state,accepted_at,end_cause)
+    VALUES ('pre-upgrade',?,?,?,'old-run',?,?,'old-generation','cancelled',100,'failed')`).run(
+    scope().sessionKey,
+    sessionId,
+    idempotencyKey,
+    "38abe77dd08d8bbd8ad2efcf234f1bf6ba2f500a9d8047b050ac3dfbe8ccb452",
+    JSON.stringify(message),
+  );
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  expect((await listSessionPendingInputs(scope())).items).toMatchObject([
+    { id: "pre-upgrade", state: "cancelled", message },
+  ]);
+  const retry = attempt("new-run", undefined, message.content);
+  expect(await retry.stage()).toBe(true);
+  expect(storedRow()).toMatchObject({ input_id: "pre-upgrade", state: "queued" });
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+  expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+  expect(
+    (await loadTranscriptEvents(scope())).filter(
+      (event) => isRecord(event) && event.type === "message",
+    ),
+  ).toMatchObject([{ message }]);
+});
+
 it("reclaims finalized mailbox media by content after a failed turn and a fresh download", async () => {
   const raw = attempt("busy", undefined, "/think high what is in this photo?");
   expect(await raw.stage()).toBe(true);

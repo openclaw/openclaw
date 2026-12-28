@@ -633,6 +633,7 @@ export function createUserTurnTranscriptRecorder(
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             onCommitted: adopt,
             inputAlreadyAccepted,
+            resolveOriginalChannelInput: params.resolveOriginalChannelInput,
             prepareMessageAfterIdempotencyCheck: (next) =>
               preparePersistedUserTurnMessageForTranscriptWrite(
                 projectUserTurnRequesterOrigin(next, stagedOrigin),
