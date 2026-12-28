@@ -409,6 +409,7 @@ export function prepareChatSessionAbort(
         assertCurrent: params.assertCurrent,
         stopReason: params.stopReason,
         diagnosticReason: params.diagnosticReason,
+        pendingInputEndCause: params.stopSource === "channel-user" ? "user-stop" : undefined,
         onAbortCommitted: () => recordRun(runId),
       }).aborted;
     };

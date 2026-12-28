@@ -8,7 +8,10 @@ import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
-import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
+import {
+  readSessionPendingInput,
+  readSessionQueuedInputPage,
+} from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
 import {
@@ -25,6 +28,7 @@ import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -157,7 +161,7 @@ async function failQueuedInput(
   }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
-    await store.mutate(
+    const receipt = await store.mutate(
       {
         kind: "finish",
         sessionKey: target.sessionKey,
@@ -172,6 +176,7 @@ async function failQueuedInput(
       },
       assertCurrent,
     );
+    return receipt.withdrawnInputId;
   } finally {
     await store.release();
   }
@@ -179,6 +184,7 @@ async function failQueuedInput(
 
 type QueuedInputReplayFailure = { error: unknown; retryScriptWake: boolean };
 type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
+  readonly retryInBackground: boolean;
   resume: () => Promise<void>;
   shouldRetry: (error: unknown) => boolean;
 };
@@ -358,6 +364,31 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
+  let stopped: { id: string; uncertain: boolean } | undefined;
+  const cancelInput = async (row: SessionPendingInputRow) => {
+    const withdrawn = await failQueuedInput(context, target, row, assertCurrent, "user-stop");
+    if (withdrawn !== row.input_id) {
+      throw new Error("Could not confirm cancellation of the recovering message.");
+    }
+  };
+  const settleStop = async (id: string, settlement: Promise<void>) => {
+    try {
+      await settlement;
+    } catch (error) {
+      stopped = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+      throw error;
+    }
+  };
+  const reconcileStop = async ({ id, uncertain }: NonNullable<typeof stopped>) => {
+    const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
+    assertCurrent();
+    if (row && !options.ownsInput?.(row)) {
+      await settleStop(id, cancelInput(row));
+    } else if (!row && (await readSessionPendingInput(target, id))?.state === "queued") {
+      throw new Error("Waiting for the earlier message cancellation to settle.");
+    }
+    stopped = undefined;
+  };
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
     const message = parseSessionPendingInputMessage(row.message_json);
@@ -386,6 +417,8 @@ export async function continueSessionQueuedInputs(
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
     let awaitingAdmission = true;
+    let cancellation: Promise<void> | undefined;
+    let pendingCancellation: (() => Promise<void> | undefined) | undefined;
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
@@ -483,7 +516,12 @@ export async function continueSessionQueuedInputs(
               message,
               requestHash: row.request_hash,
             },
-            onAdmitted: () => {
+            cancelBeforeAdoption: () => {
+              cancellation ??= cancelInput(row);
+              return cancellation;
+            },
+            onAdmitted: (readCancellation) => {
+              pendingCancellation = readCancellation;
               awaitingAdmission = false;
             },
             requestFingerprint: row.request_hash.startsWith("request:")
@@ -542,6 +580,9 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
+      if (cancellation ?? pendingCancellation?.()) {
+        return undefined;
+      }
       const endCause = resolvePendingInputEndCause(
         undefined,
         error,
@@ -563,6 +604,10 @@ export async function continueSessionQueuedInputs(
       await failQueuedInput(context, target, row, assertCurrent, endCause);
     } finally {
       admitted?.release();
+      const settlement = cancellation ?? pendingCancellation?.();
+      if (settlement) {
+        await settleStop(row.input_id, settlement);
+      }
     }
     return undefined;
   };
@@ -640,10 +685,16 @@ export async function continueSessionQueuedInputs(
       options.signal,
     );
   const advance = async () => {
-    const failure = await continuePage().catch((error: unknown): QueuedInputReplayFailure => {
+    let failure: QueuedInputReplayFailure | undefined;
+    try {
+      if (stopped) {
+        await reconcileStop(stopped);
+      }
+      failure = await continuePage();
+    } catch (error) {
       assertCurrent();
-      return { error, retryScriptWake: false };
-    });
+      failure = { error, retryScriptWake: false };
+    }
     for (const result of owedResults.splice(0)) {
       wakeForOwed(result);
     }
@@ -657,7 +708,11 @@ export async function continueSessionQueuedInputs(
       get retryScriptWake() {
         return failure.retryScriptWake;
       },
-      shouldRetry: (error) => failure.retryScriptWake && failure.error === error,
+      get retryInBackground() {
+        return stopped !== undefined || failure.retryScriptWake;
+      },
+      shouldRetry: (error) =>
+        (stopped !== undefined || failure.retryScriptWake) && failure.error === error,
       resume() {
         flight ??= run(async () => {
           const remaining = await advance();

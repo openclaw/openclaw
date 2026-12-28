@@ -68,7 +68,10 @@ import { assertAdoptedChatSendSessionSettings } from "./chat-send-session-settin
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
 import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
-import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
+import {
+  cancelUnclaimedChatInput,
+  createChatSendPendingInputAdmission,
+} from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
 import { createGatewayChatUserTurnController } from "./chat-user-turn-recorder.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
@@ -141,7 +144,7 @@ export async function handleChatSendWithStorage(
     replaceQuestion,
   } = admission;
   const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
-  queuedInputAdmission?.onAdmitted?.();
+  queuedInputAdmission?.onAdmitted?.(() => admission.sourceRef.adapter.pendingInputCancellation);
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
@@ -330,38 +333,44 @@ export async function handleChatSendWithStorage(
       admission.sourceRef.adapter.foregroundInput = true;
     }
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
+    const { adapter } = admission.sourceRef;
+    const signal = activeRunAbort.controller.signal;
+    const finishInput = async () => {
+      const pending =
+        userTurnRecorder.getPendingInputMessage?.() && !userTurnRecorder.isPendingInputConsumed?.();
+      const reason = signal.aborted ? resolveChatAbortDiagnosticReason(signal, adapter) : undefined;
+      const abortMarker = signal.aborted
+        ? context.chatRunState.runs.get(clientRunId)?.abortMarker
+        : undefined;
+      await settleUserTurnPendingInput(
+        userTurnRecorder,
+        signal,
+        setupFailure ?? signal.reason,
+        reason === "delete",
+        "cancelled",
+        inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
+        chatAbortPendingInputEndCause(abortMarker, session),
+      );
+      if (pending && reason) {
+        context.logGateway.info(`chat pending input aborted: ${reason} (cancelled)`, {
+          runId: clientRunId,
+          sessionKey,
+          sessionId: admittedSessionId,
+          agentId: selectedAgent.agentId,
+          disposition: "cancelled",
+          reason,
+        });
+      }
+    };
+    const cancelQueuedInput = () => cancelUnclaimedChatInput(admission.sourceRef, finishInput);
     admission.setPendingInputCleanup(async () => {
+      signal.removeEventListener("abort", cancelQueuedInput);
       try {
-        const pending =
-          userTurnRecorder.getPendingInputMessage?.() &&
-          !userTurnRecorder.isPendingInputConsumed?.();
-        const disposition = "cancelled";
-        const signal = activeRunAbort.controller.signal;
-        const reason = signal.aborted
-          ? resolveChatAbortDiagnosticReason(signal, activeRunAbort.entry?.adapter)
-          : undefined;
-        const abortMarker = signal.aborted
-          ? context.chatRunState.runs.get(clientRunId)?.abortMarker
-          : undefined;
-        await settleUserTurnPendingInput(
-          userTurnRecorder,
-          signal,
-          setupFailure ?? signal.reason,
-          reason === "delete",
-          disposition,
-          inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
-          chatAbortPendingInputEndCause(abortMarker, session),
-        );
-        if (pending && reason) {
-          context.logGateway.info(`chat pending input aborted: ${reason} (${disposition})`, {
-            runId: clientRunId,
-            sessionKey,
-            sessionId: admittedSessionId,
-            agentId: selectedAgent.agentId,
-            disposition,
-            reason,
-          });
+        if (adapter.pendingInputCancellation && queuedInputAdmission?.cancelBeforeAdoption) {
+          userTurnRecorder.relinquishPendingInput?.();
+          await userTurnRecorder.waitForPendingInputSettlement?.();
         }
+        await (adapter.pendingInputCancellation ?? finishInput());
       } finally {
         dashboardAuthority?.release();
         releaseSessionAuthorization?.();
@@ -439,6 +448,10 @@ export async function handleChatSendWithStorage(
       assertAcceptedInputCurrent = pendingAdmission.assertAdmittedCurrent;
       admission.bindAcceptedInputAuthority(pendingAdmission.assertAdmittedCurrent);
       approvedInput = userTurnRecorder.getPendingInputMessage?.();
+      if (queuedInputAdmission && !adapter.pendingInputCancellation) {
+        queuedInputAdmission.cancelBeforeAdoption = undefined;
+      }
+      signal.addEventListener("abort", cancelQueuedInput, { once: true });
       emitSessionsChanged(
         context,
         { sessionKey, agentId: selectedAgent.agentId, reason: "send" },

@@ -1087,7 +1087,7 @@ async function resumeRestartStore(
       warn: (error: unknown) => void,
     ) => {
       const owner = context.agentDatabaseStartup;
-      void runInDetachedAsyncContext(async () => {
+      return runInDetachedAsyncContext(async () => {
         let delayMs = 250;
         for (;;) {
           await sleepWithAbort(delayMs, signal, { ref: false });
@@ -1129,26 +1129,40 @@ async function resumeRestartStore(
         if (!remaining) {
           return;
         }
+        let background: Promise<void> | undefined;
+        const schedule = () => {
+          if (
+            !remaining.retryInBackground ||
+            background ||
+            deferred.get(session.sessionKey) !== retry
+          ) {
+            return;
+          }
+          background = retryInBackground(
+            session.sessionKey,
+            retry,
+            (error) =>
+              error === undefined ? remaining.retryInBackground : remaining.shouldRetry(error),
+            (error) =>
+              log.warn(`Queued input remains pending for ${session.sessionKey}: ${String(error)}`),
+          ).finally(() => {
+            background = undefined;
+          });
+        };
         const retry = async () => {
-          await remaining.resume();
+          try {
+            await remaining.resume();
+          } catch (error) {
+            schedule();
+            throw error;
+          }
           if (deferred.get(session.sessionKey) === retry) {
             deferred.delete(session.sessionKey);
             await deferred.finishIfReady();
           }
         };
         deferred.set(session.sessionKey, retry);
-        if (remaining.retryScriptWake) {
-          retryInBackground(
-            session.sessionKey,
-            retry,
-            (error) =>
-              error === undefined ? remaining.retryScriptWake : remaining.shouldRetry(error),
-            (error) =>
-              log.warn(
-                `Script follow-up remains pending for ${session.sessionKey}: ${String(error)}`,
-              ),
-          );
-        }
+        schedule();
       };
       try {
         defer(
@@ -1260,7 +1274,7 @@ async function resumeRestartStore(
       deferred.track(finished.promise);
       summary.record(agentId, sessionKey, "waiting-for-access");
       log.warn(`Restart resume for ${sessionKey} is waiting for access: ${String(reason)}`);
-      retryInBackground(
+      void retryInBackground(
         sessionKey,
         retry,
         (error) =>
