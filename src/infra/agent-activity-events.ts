@@ -88,14 +88,21 @@ export function projectAgentToolActivity(
 ): AgentItemEventData;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem {
-  const input = { name: tool.name, args: readActivityDispatch(tool.name, tool.args) ?? tool.args };
+  const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
+  const target =
+    tool.phase === "result" && isToolCallDispatcherName(tool.name)
+      ? readCatalogToolIdentity(details)
+      : undefined;
+  const input = {
+    name: tool.name,
+    args: readActivityDispatch(tool.name, tool.args, target && [target]) ?? tool.args,
+  };
   const unwrapped = unwrapToolCallForDisplay(input);
   const call =
     unwrapped === input && tool.presentationName
       ? { name: tool.presentationName, args: tool.args }
       : unwrapped;
   const display = resolveToolDisplay(call);
-  const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
   const meta =
     [
       display.progress ? display.progress.detail : (tool.meta ?? display.detail),
@@ -172,7 +179,7 @@ export function projectStandaloneToolActivity(
       ? projectAgentToolActivity({ ...tool, presentationName: catalog.name })
       : activity;
   }
-  const invocation = resultOnly ? undefined : readActivityDispatch(tool.name, tool.args);
+  const invocation = resultOnly ? undefined : readActivityDispatch(tool.name, tool.args, [target]);
   if (
     !resultOnly &&
     (!invocation ||

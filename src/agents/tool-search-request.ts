@@ -1,6 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Guard } from "typebox/guard";
-import { readDispatchCall, readDispatchId } from "../../packages/agent-core/src/dispatch-call.js";
+import {
+  readCatalogDispatchCall,
+  readDispatchId,
+} from "../../packages/agent-core/src/dispatch-call.js";
 import {
   MAX_TOOL_SEARCH_BATCH_QUERIES,
   MAX_TOOL_SEARCH_BATCH_QUERY_BYTES,
@@ -24,14 +27,7 @@ export function readToolSearchCallArgs(
   args: unknown,
   catalog?: ToolSearchCatalogSession,
 ): { id: string; input: unknown } {
-  const call = readDispatchCall(
-    args,
-    catalog &&
-      ((value) =>
-        catalog.entries
-          .filter((entry) => entry.id === value || entry.name === value)
-          .map((entry) => entry.id)),
-  );
+  const call = readCatalogDispatchCall(args, catalog?.entries);
   if ("error" in call) {
     throw new ToolInputError(call.error);
   }

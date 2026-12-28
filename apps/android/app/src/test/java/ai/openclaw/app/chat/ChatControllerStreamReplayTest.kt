@@ -1845,6 +1845,47 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun flatDispatcherUsesThePreparedTargetWhenItsIdIsAnArgument() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"draft-report","toolId":"openclaw:core:exec","command":"wc -l draft.txt"}}""")
+      controller.attachedFrame("tool", """{"phase":"result","name":"dispatch_action","toolCallId":"call","isError":false,"result":"draft missing"}""")
+      controller.attachedFrame("item", """{"kind":"tool","itemId":"tool:call","toolCallId":"call","phase":"end","name":"exec","title":"Exec","status":"failed","commandBearing":true}""")
+      val row = controller.attachedRows().single()
+      assertEquals("exec", row.name)
+      assertEquals("wc -l draft.txt", completedCommandText(row))
+      assertEquals("draft missing", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun flatDispatcherKeepsTheExecutedTargetOnReopen() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[
+            {"role":"assistant","__openclaw":{"id":"request","runId":"run"},"content":[{"type":"toolCall","id":"outer","name":"dispatch_action","arguments":{"id":"draft-report","name":"exec","command":"wc -l draft.txt"}}]},
+            {"role":"toolResult","__openclaw":{"id":"receipt","runId":"run"},"toolCallId":"outer","toolName":"dispatch_action","isError":false,"content":"draft missing"}
+          ],
+          "activity":[{"messageId":"receipt","items":[{"itemId":"tool:outer","toolCallId":"outer","kind":"tool","name":"exec","phase":"end","title":"Exec","status":"failed"}]}]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val row = controller.attachedRows().single()
+      assertEquals("exec", row.name)
+      assertEquals("wc -l draft.txt", completedCommandText(row))
+      assertEquals("draft missing", row.result)
+      assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    }
+
+  @Test
   fun dispatchedInputRetainsTheCommandOnTheObserver() =
     runTest {
       val inputs =

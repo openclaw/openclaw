@@ -7764,7 +7764,14 @@ class ChatController internal constructor(
                     } else {
                       null
                     }
-                  call.copy(activity = activity, isComplete = phase == "end", commandSummary = summary ?: call.commandSummary)
+                  val resolved = if (call.dispatcher) activity.dispatcherTargetName() else null
+                  call.copy(
+                    name = resolved ?: call.name,
+                    args = if (resolved != null) unwrapToolCallForDisplay(call.name, call.args).args else call.args,
+                    activity = activity,
+                    isComplete = phase == "end",
+                    commandSummary = summary ?: call.commandSummary,
+                  )
                 }
               }
 

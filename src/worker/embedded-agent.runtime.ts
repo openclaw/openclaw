@@ -416,10 +416,13 @@ export async function runWorkerEmbeddedTurn(
       ? AbortSignal.any([params.signal, turnLifetime.signal])
       : turnLifetime.signal;
     let computerCleanup: ((reason: string) => Promise<void>) | undefined;
-    const liveRuntime = createWorkerLiveRuntime(params.live);
     let toolSurfaceRuntime:
       | ReturnType<typeof createPreparedAgentHarnessToolSurfaceRuntime>
       | undefined;
+    const liveRuntime = createWorkerLiveRuntime(
+      params.live,
+      () => toolSurfaceRuntime?.toolSearchCatalogRef?.current?.entries,
+    );
     function disposeTools(failure: Error): Promise<Error>;
     function disposeTools(failure?: Error): Promise<Error | undefined>;
     async function disposeTools(failure?: Error): Promise<Error | undefined> {

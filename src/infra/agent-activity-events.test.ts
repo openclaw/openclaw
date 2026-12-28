@@ -167,6 +167,8 @@ test("keeps the matched command outcome on saved dispatchers without duplicating
     { id: target.id, ...command },
     { id: target.id, "args.command": command.command },
     { id: target.id, args: command, "args.command": "other" },
+    { id: "draft-report", toolId: target.id, ...command },
+    { id: "draft-report", name: target.name, args: {}, "args.command": command.command },
     { toolId: target.id, args: command },
     { name: target.id, input: command },
   ]) {

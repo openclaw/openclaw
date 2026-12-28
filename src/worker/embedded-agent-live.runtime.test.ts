@@ -26,17 +26,20 @@ type Message = ReturnType<typeof makeAgentAssistantMessage>;
 const textMessage = (text: string) =>
   makeAgentAssistantMessage({ content: [{ type: "text", text }] });
 
-function liveFixture(preview = true) {
+function liveFixture(preview = true, readTargets?: Parameters<typeof createWorkerLiveRuntime>[1]) {
   const emitted: WorkerLiveEvent[] = [];
-  const runtime = createWorkerLiveRuntime({
-    enqueuePreview: (event) => {
-      if (preview) {
-        emitted.push(event);
-      }
-      return preview;
+  const runtime = createWorkerLiveRuntime(
+    {
+      enqueuePreview: (event) => {
+        if (preview) {
+          emitted.push(event);
+        }
+        return preview;
+      },
+      emitTerminal: async (event) => void emitted.push(event),
     },
-    emitTerminal: async (event) => void emitted.push(event),
-  });
+    readTargets,
+  );
   return {
     emitted,
     runtime,
@@ -320,6 +323,41 @@ describe("createWorkerLiveRuntime", () => {
         result: { preview: "Visible draft", details: { result: { details: { exitCode: 2 } } } },
       },
     });
+  });
+
+  it("resolves flat targets before bounding a worker start, without guessing on conflicts", () => {
+    const exec = { id: "openclaw:core:exec", name: "exec" };
+    const read = { id: "openclaw:core:read", name: "read" };
+    const { emitted: events, send } = liveFixture(true, () => [exec, read]);
+    const command = "wc -l draft.txt";
+    const flat = { id: "draft-report", toolId: exec.id, command };
+    const conflict = { id: read.id, toolId: exec.id, command };
+    const nested = { id: read.id, name: exec.name, args: { path: "draft.txt" } };
+    for (const args of [flat, conflict, nested, { ...flat, command: command.repeat(3_000) }]) {
+      send({
+        type: "tool_execution_start",
+        toolName: "dispatch_action",
+        toolCallId: "check-" + events.length,
+        args,
+      });
+    }
+    expect(events).toMatchObject([
+      { payload: { args: { id: exec.id, args: { id: "draft-report", command } } } },
+      { payload: { args: conflict } },
+      { payload: { args: nested } },
+      {
+        payload: {
+          args: {
+            id: exec.id,
+            truncated: true,
+            args: { command: expect.stringMatching(/^wc -l draft\.txt.*…$/u) },
+          },
+        },
+      },
+    ]);
+    expect(flat.id).toBe("draft-report");
+    expect(events.every((event) => Value.Check(WorkerLiveEventSchema, event))).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(events.at(-1)))).toBeLessThan(5 * 1024);
   });
 
   it("retains commands supplied via the dispatch input alias on overflowing starts", () => {

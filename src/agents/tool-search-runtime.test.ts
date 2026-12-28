@@ -124,6 +124,15 @@ describe("Tool Search flattened call arguments", () => {
 
   it.each([
     {
+      label: "flat tool selector beside the target's own id",
+      arguments: { id: "draft-report", toolId: "inspect_resource", command: "list" },
+      parameters: Type.Object(
+        { id: Type.String(), command: Type.String() },
+        { additionalProperties: false },
+      ),
+      expected: { id: "draft-report", command: "list" },
+    },
+    {
       label: "empty input wrapper with flattened target arguments",
       arguments: { id: "inspect_resource", input: {}, command: "list", timeout_ms: 5_000 },
       parameters: Type.Object(

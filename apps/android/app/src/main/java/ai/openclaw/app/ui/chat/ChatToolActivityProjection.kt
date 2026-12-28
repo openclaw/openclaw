@@ -2,6 +2,7 @@ package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.dispatcherTargetName
 import ai.openclaw.app.chat.isToolDispatcher
 import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.toolPresentationArguments
@@ -176,12 +177,14 @@ internal fun PreparedChatHistory.projectToolActivity(
     val entry = tools[index]
     val tool = entry.activity
     val settled = saved != null || key in group.settledToolKeys
+    val liveTarget =
+      if (call.dispatcher && tool.dispatcher && !settled && !tool.hasTerminalOutcome) liveActivity.dispatcherTargetName() else null
     val showRawFailure = rawFailure && tool.activity?.status !in setOf("blocked", "skipped")
     tools[index] =
       entry.copy(
         activity =
           tool.copy(
-            name = if (tool.name == "tool" || isToolDispatcher(tool.name)) displayCall.name else tool.name,
+            name = liveTarget ?: if (tool.name == "tool" || isToolDispatcher(tool.name)) displayCall.name else tool.name,
             detail = tool.detail ?: toolDetail(displayCall.args),
             result =
               when {
@@ -196,7 +199,7 @@ internal fun PreparedChatHistory.projectToolActivity(
               when {
                 liveActivity?.status in setOf("blocked", "failed", "skipped") -> liveActivity
                 showRawFailure -> null
-                tool.activityPrepared -> tool.activity
+                tool.activityPrepared && liveTarget == null -> tool.activity
                 else -> liveActivity ?: tool.activity
               },
           ),

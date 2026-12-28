@@ -1,5 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  readDispatchId,
+  type DispatchTarget,
+} from "../../packages/agent-core/src/dispatch-call.js";
 import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
@@ -219,7 +223,16 @@ export type WorkerLiveClient = {
   emitTerminal: (event: WorkerLiveEvent) => Promise<void>;
 };
 
-export function createWorkerLiveRuntime(client: WorkerLiveClient) {
+export function createWorkerLiveRuntime(
+  client: WorkerLiveClient,
+  readTargets?: () => readonly DispatchTarget[] | undefined,
+) {
+  const startArgs = (name: string, input: unknown) => {
+    const args = redactAgentDiagnosticPayload(input);
+    const targets = isToolCallDispatcherName(name) ? readTargets?.() : undefined;
+    const call = targets && readActivityDispatch(name, args, targets);
+    return call && call.id !== readDispatchId(args) ? call : args;
+  };
   let previewEnabled = true;
   const enqueueLive = (event: WorkerLiveEvent) => {
     if (previewEnabled) {
@@ -383,7 +396,7 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
             ? {
                 phase: "start" as const,
                 ...tool,
-                args: redactAgentDiagnosticPayload(event.args),
+                args: startArgs(event.toolName, event.args),
                 ...(parentToolCallId ? { parentToolCallId } : {}),
               }
             : event.type === "tool_execution_update"

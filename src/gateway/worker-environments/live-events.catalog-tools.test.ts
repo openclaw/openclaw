@@ -105,6 +105,27 @@ it("shows the matched core command outcome on the dispatcher while its worker ch
   }
 });
 
+it("uses the executed command when a flat dispatcher id belongs to the target input", async () => {
+  const dispatcher = { name: "dispatch_action", toolCallId: "check" };
+  const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };
+  const args = { id: "draft-report", toolId: target.id, command: "wc -l draft.txt" };
+  const result = {
+    details: { tool: target, result: { details: { status: "completed", exitCode: 1 } } },
+  };
+  await ack(1, tool({ phase: "start", ...dispatcher, args }));
+  await ack(2, tool({ phase: "result", ...dispatcher, result, isError: false }));
+  expect(receiver.events.at(-1)).toMatchObject({
+    stream: "item",
+    data: {
+      toolCallId: "check",
+      name: "exec",
+      commandBearing: true,
+      meta: "wc -l draft.txt",
+      status: "failed",
+    },
+  });
+});
+
 it("keeps an approval-pending command blocked on the visible worker dispatcher", async () => {
   const dispatcher = { name: "dispatch_action", toolCallId: "check" };
   const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };

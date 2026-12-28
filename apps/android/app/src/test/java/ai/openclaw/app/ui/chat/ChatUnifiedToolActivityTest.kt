@@ -870,6 +870,29 @@ class ChatUnifiedToolActivityTest {
     assertEquals("Tool error", display.outputLabel)
   }
 
+  @Test fun provisionalHistoryCannotReplaceTheWorkersResolvedCommand() {
+    val args = Json.parseToJsonElement("""{"command":"wc -l draft.txt"}""").jsonObject
+    val provisional = ChatToolActivity("exec", "draft-report", null, null, false, arguments = args, dispatcher = true)
+    val unpaired = ChatAgentActivity("tool:exec", "tool", "end", "Draft report", "exec", "draft-report", unpairedCall = true)
+    val invocation = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = provisional)), 1, runId = "run", activity = listOf(unpaired))
+    for (status in listOf("failed", "completed")) {
+      val outcome = ChatAgentActivity("tool:exec", "tool", "end", "Exec", "exec", "exec", status)
+      val live = second.copy(dispatcher = true, args = args, activity = outcome, isComplete = true, result = "draft output")
+      val items = timeline(listOf(user, invocation), listOf(live)).items
+      val row =
+        items
+          .filterIsInstance<ChatTimelineItem.ToolActivity>()
+          .single()
+          .tools
+          .single()
+          .activity
+      assertEquals("exec", row.name)
+      assertEquals(outcome, row.activity)
+      assertEquals("wc -l draft.txt", completedCommandText(row))
+      assertEquals("draft output", row.result)
+    }
+  }
+
   @Test fun savedDispatcherResultKeepsTheResolvedCommand() {
     val args = Json.parseToJsonElement("""{"id":"exec","args":{"command":"check report"}}""").jsonObject
     val live = second.copy(name = "dispatch_action", args = args, result = "old", isComplete = true)

@@ -9,6 +9,7 @@ import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
 import ai.openclaw.app.chat.currentToolScope
+import ai.openclaw.app.chat.dispatcherTargetName
 import ai.openclaw.app.chat.isToolDispatcher
 import ai.openclaw.app.chat.toolScopes
 import ai.openclaw.app.i18n.nativeString
@@ -716,7 +717,7 @@ private fun projectTranscriptToolActivity(
       val prepared = message.activity?.firstOrNull { it.toolCallId == raw.toolCallId }
       val tool =
         raw.copy(
-          name = if (result && isToolDispatcher(raw.name)) prepared?.name?.takeIf(String::isNotBlank) ?: raw.name else raw.name,
+          name = if (raw.dispatcher || isToolDispatcher(raw.name)) prepared.dispatcherTargetName() ?: raw.name else raw.name,
           arguments = raw.arguments ?: source?.arguments,
           detail = raw.detail ?: source?.detail,
           activity = prepared,
@@ -776,7 +777,7 @@ private fun mergeToolActivity(
   next: ChatToolActivity,
 ): ChatToolActivity =
   previous.copy(
-    name = previous.name.takeUnless { it == "tool" } ?: next.name,
+    name = (if (previous.dispatcher) next.activity.dispatcherTargetName() else null) ?: previous.name.takeUnless { it == "tool" } ?: next.name,
     detail = previous.detail ?: next.detail,
     result = next.result ?: previous.result,
     resultOmitted = next.resultOmitted,

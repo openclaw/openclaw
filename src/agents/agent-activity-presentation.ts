@@ -2,7 +2,8 @@ import { asOptionalObjectRecord as asRecord } from "@openclaw/normalization-core
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   prepareDispatchArguments,
-  readDispatchCall,
+  readCatalogDispatchCall,
+  type DispatchTarget,
 } from "../../packages/agent-core/src/dispatch-call.js";
 import {
   groupToolCalls,
@@ -53,11 +54,15 @@ export function resolveCompletedActivityWrappers<
   return wrappers;
 }
 
-export function readActivityDispatch(name: string, args: unknown) {
+export function readActivityDispatch(
+  name: string,
+  args: unknown,
+  targets?: readonly DispatchTarget[],
+) {
   if (!isToolCallDispatcherName(name)) {
     return undefined;
   }
-  const call = readDispatchCall(prepareDispatchArguments(args));
+  const call = readCatalogDispatchCall(prepareDispatchArguments(args), targets);
   return "id" in call ? { id: call.id, args: call.input } : undefined;
 }
 

@@ -29,6 +29,22 @@ export function prepareDispatchArguments(args: unknown): unknown {
   return { ...outerRest, ...nestedInput, id: selectorValue };
 }
 
+export type DispatchTarget = { id: string; name: string };
+
+export function readCatalogDispatchCall(
+  args: unknown,
+  entries?: readonly DispatchTarget[],
+): DispatchCall {
+  return readDispatchCall(
+    args,
+    entries &&
+      ((value) =>
+        entries
+          .filter((entry) => entry.id === value || entry.name === value)
+          .map((entry) => entry.id)),
+  );
+}
+
 export function readDispatchCall(
   args: unknown,
   matchTargets?: (value: string) => readonly string[],

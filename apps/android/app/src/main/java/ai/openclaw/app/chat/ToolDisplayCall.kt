@@ -15,6 +15,11 @@ private val dispatcherNames = setOf("dispatch_action", "tool_call")
 
 internal fun isToolDispatcher(name: String): Boolean = name.trim().lowercase() in dispatcherNames
 
+internal fun ChatAgentActivity?.dispatcherTargetName(): String? {
+  if (this == null || kind != "tool" || phase != "end" || unpairedCall) return null
+  return name?.trim()?.takeIf { it.isNotEmpty() && !isToolDispatcher(it) }
+}
+
 internal fun JsonObject?.dispatcherId(): String? {
   if (this == null) return null
   val selector = this["id"]?.takeUnless { it == JsonNull } ?: this["toolId"]?.takeUnless { it == JsonNull } ?: this["name"]
