@@ -1,13 +1,31 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { stageSandboxMedia } from "../../../auto-reply/reply/stage-sandbox-media.js";
+import {
+  createSandboxMediaContexts,
+  createSandboxMediaStageConfig,
+  createSandboxWorkspacePreparation,
+  withSandboxMediaTempHome,
+} from "../../../auto-reply/stage-sandbox-media.test-harness.js";
 import {
   applyRunHydrationSuppression,
   attachRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { getMediaDir } from "../../../media/store.js";
+import { buildPersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.message.js";
+import { createHostSandboxFsBridge } from "../../test-helpers/host-sandbox-fs-bridge.js";
 import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
 import { materializeProviderContext } from "./images.js";
+
+const workspace = vi.hoisted(() => vi.fn());
+// mock-isolation: staging owns a synthetic sandbox workspace without provisioning a real one.
+vi.mock("../../sandbox/context.js", () => ({
+  ensureSandboxWorkspaceForSession: workspace,
+  prepareSandboxWorkspaceForSession: async (...args: unknown[]) =>
+    createSandboxWorkspacePreparation(await workspace(...args)),
+}));
 
 // mock-isolation: these tests own reference offering and loading; FFmpeg must not run.
 vi.mock("../../../media/video-view.js", () => ({
@@ -171,3 +189,86 @@ it.each([true, false])(
     );
   },
 );
+
+it.each([
+  { scope: "sandbox" },
+  { scope: "host" },
+  { scope: "workspace" },
+  { scope: "sandbox", hydrationSuppressed: true },
+])("offers a channel video after staging it: %o", ({ scope, hydrationSuppressed }) =>
+  withSandboxMediaTempHome("staged-video-", async (home) => {
+    const clip = Buffer.from("000000186674797069736f6d0000020069736f6d69736f32", "hex");
+    const source = path.join(getMediaDir(), "inbound", "channel.mp4");
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, clip);
+    const workspaceDir = path.join(home, "workspace");
+    const sandboxRoot = path.join(home, "sandbox");
+    const root = scope === "sandbox" ? sandboxRoot : workspaceDir;
+    workspace.mockResolvedValue(
+      scope === "sandbox" ? { workspaceDir: sandboxRoot, containerWorkdir: "/work" } : null,
+    );
+    const fixture = createSandboxMediaContexts(source);
+    fixture.ctx.media = [{ path: source, url: source, contentType: "video/mp4" }];
+    const cfg = createSandboxMediaStageConfig(home);
+    if (scope === "workspace") {
+      cfg.tools = { fs: { workspaceOnly: true } };
+    }
+    const { staged } = await stageSandboxMedia({
+      ...fixture,
+      cfg,
+      sessionKey: "agent:main:main",
+      workspaceDir,
+    });
+    expect(staged.size).toBe(1);
+    const media = [{ ...fixture.ctx.media![0]!, hydrationSuppressed }];
+    expect(media[0]).toMatchObject({ staged: true, url: "media://inbound/channel.mp4" });
+    const owner = new AbortController().signal;
+    const tool = createVideoViewTool(owner);
+    const result = await materializeProviderContext({
+      context: {
+        messages: [buildPersistedUserTurnMessage({ text: "inspect", media }) as never],
+        tools: [tool],
+      },
+      workspaceDir: root,
+      workspaceOnly: scope !== "host",
+      localRoots:
+        scope === "host" ? sessionMediaLocalRoots({ sessionWorkspaceDir: root }) : undefined,
+      sandbox: scope === "sandbox" ? { root, bridge: createHostSandboxFsBridge(root) } : undefined,
+      supportsNativeVideo: false,
+      videoViewOwner: owner,
+    });
+    const source_ref = /source_ref=([0-9a-f]+)/.exec(JSON.stringify(result.messages))?.[1];
+    expect(source_ref).toBeTruthy();
+    await expect(tool.execute("staged", { source_ref })).resolves.toMatchObject({
+      details: { bytes: clip.length },
+    });
+  }),
+);
+
+it("does not offer a staged file that has no managed identity", async () => {
+  const owner = new AbortController().signal;
+  const message = {
+    role: "user" as const,
+    content: "inspect",
+    timestamp: 1,
+    __openclaw: {
+      media: [
+        { kind: "video", path: "media/inbound/a.mp4", workspaceDir: "/tmp/w", staged: true },
+        {
+          kind: "video",
+          path: "media/inbound/b.mp4",
+          url: "media/inbound/b.mp4",
+          workspaceDir: "/tmp/w",
+          staged: true,
+        },
+      ],
+    },
+  };
+  const result = await materializeProviderContext({
+    context: { messages: [message], tools: [createVideoViewTool(owner)] },
+    workspaceDir: process.cwd(),
+    supportsNativeVideo: false,
+    videoViewOwner: owner,
+  });
+  expect(JSON.stringify(result.messages)).not.toContain("source_ref=");
+});

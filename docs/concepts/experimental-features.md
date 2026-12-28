@@ -29,7 +29,7 @@ All [plugin APIs](/plugins/sdk-overview#api-stability) are also experimental, bu
 
 Labs includes Audio recordings, Speech bubbles, Decision assistance, Composer predictions, Usage-ranked tool index, This computer’s desktop, OpenClaw ID remote access, and Cloud device desktop.
 
-- **Audio recordings** (off by default) replaces dictation with [mic clips](/web/control-ui/chat#send-a-recording) and lets agents use `read` to send accessible WAV or MP3 recordings by path to the selected audio-capable model. File drops and playback work either way.
+- **Audio recordings** (off by default) replaces dictation with [mic clips](/web/control-ui/chat#send-a-recording) and lets agents send sound to the selected audio-capable model: accessible WAV or MP3 recordings by path with `read`, and sound from attached videos with [`video_view`](/tools#inspect-attached-videos). File drops and playback work either way.
 - **Cloud device desktop** controls access to existing desktop-capable workers. Changing a profile’s `settings.desktop` affects only newly provisioned workers.
 
 These features have left Labs:

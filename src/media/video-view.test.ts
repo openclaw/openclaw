@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
+import { runCommandBuffered } from "../process/exec.js";
 import { runFfprobe } from "./ffmpeg-exec.js";
 import { readVideoPage } from "./video-view.js";
 
@@ -20,6 +21,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 vi.mock("./ffmpeg-exec.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./ffmpeg-exec.js")>();
   return { ...actual, runFfprobe: vi.fn(actual.runFfprobe) };
+});
+
+vi.mock("../process/exec.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../process/exec.js")>();
+  return { ...actual, runCommandBuffered: vi.fn(actual.runCommandBuffered) };
 });
 
 const ffmpeg = resolveSystemBin("ffmpeg", { trust: "standard" });
@@ -481,6 +487,86 @@ it.skipIf(!ffmpeg || !ffprobe)(
     // Pictures in the same request keep the bounded page.
     const both = await read({ modalities: ["frames", "audio"], end: 10 });
     expect(both.metadata).toMatchObject({ cursor: 0.5 });
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "reads a short interval when a long keyframe gap defeats exact duration recovery",
+  async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "video-long-gop-"));
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "long-gop.mkv");
+    const args = [
+      "-f lavfi -i color=c=red:s=64x64:r=10:d=40",
+      "-f lavfi -i sine=frequency=440:sample_rate=8000:duration=40",
+      "-af asetnsamples=n=1 -c:v libx264 -g 100000 -sc_threshold 0 -c:a pcm_u8",
+      "-output_ts_offset 10",
+    ].flatMap((part) => part.split(" "));
+    await promisify(execFile)(ffmpeg!, ["-v", "error", ...args, file], { timeout: 20000 });
+    const page = await readVideoPage(
+      await readFile(file),
+      { source_ref, start: 1, end: 3, modalities: ["frames"] },
+      false,
+      signal,
+    );
+    expect(page.frames.map((frame) => frame.time)).toEqual([1, 2]);
+    // The container stores the end timestamp here; unrecovered, it only bounds the length.
+    expect(page.metadata).toMatchObject({ duration: 50, durationIsUpperBound: true, end: 3 });
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe).each(["clip.mkv", "clip.webm", "clip.mp4", "clip.mov"])(
+  "does not report padding before a late soundtrack as sound in %s",
+  async (name) => {
+    const codecs = name.endsWith("webm") ? ["libvpx", "libopus"] : ["mpeg4", "aac"];
+    for (const offset of ["0", "10"]) {
+      const clip = await encode(
+        [...lateStart.slice(0, -1), offset, "-c:v", codecs[0]!, "-c:a", codecs[1]!],
+        name,
+      );
+      const read = (start: number, end: number) =>
+        readVideoPage(clip, { source_ref, start, end }, true, signal);
+      const before = await read(0, 1);
+      expect(before.audio).toBeUndefined();
+      expect(before.metadata).toMatchObject({ intervalHasAudioSamples: false });
+      expect(before.frames).toHaveLength(1);
+      const across = await read(1, 3);
+      expect(across.metadata).toMatchObject({ intervalHasAudioSamples: true });
+      expect(loudness(across.audio!)).toEqual([false, true]);
+    }
+  },
+  30000,
+);
+
+it.skipIf(!ffmpeg || !ffprobe)(
+  "decodes through the shared bounded runner and honors cancellation",
+  async () => {
+    const clip = await render([...source(red, 2), ...source(tone, 2)]);
+    vi.mocked(runCommandBuffered).mockClear();
+    const owner = new AbortController();
+    const page = await readVideoPage(clip, { source_ref }, true, owner.signal);
+    expect(page.frames).toHaveLength(2);
+    expect(page.audio?.toString("ascii", 0, 4)).toBe("RIFF");
+    const calls = vi.mocked(runCommandBuffered).mock.calls;
+    expect(calls).toHaveLength(2);
+    for (const [argv, options] of calls) {
+      expect(argv[0]).toBe(ffmpeg);
+      expect(options).toEqual({
+        signal: owner.signal,
+        timeoutMs: 10000,
+        maxOutputBytes: 4 * 1024 * 1024,
+      });
+    }
+    const reason = new Error("tool cancelled");
+    const actual = await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
+    vi.mocked(runCommandBuffered).mockImplementationOnce((argv, options) => {
+      const running = actual.runCommandBuffered(argv, options);
+      owner.abort(reason);
+      return running;
+    });
+    await expect(readVideoPage(clip, { source_ref }, true, owner.signal)).rejects.toBe(reason);
   },
   30000,
 );

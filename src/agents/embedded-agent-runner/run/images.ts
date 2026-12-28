@@ -828,19 +828,24 @@ async function materializePromptMediaMessages(
                   url: `media://inbound/${encodeURIComponent(path.basename(source.resolved))}`,
                 })
               : source;
+          // Staging moves the bytes into the turn's scope; the managed URL still names the upload.
+          const upload = resolveMediaFactLocalRef({ url: fact.url });
+          const managed = [ref, upload].find((item) => item?.type === "media-uri");
           if (
             options.videoView &&
-            ref?.type === "media-uri" &&
+            ref &&
+            managed &&
             !fact.source &&
             // Chat suppresses automatic loading of offloaded videos, not an explicit tool read.
             (!fact.hydrationSuppressed ||
-              (index === activeUserIndex && source?.type === "media-uri")) &&
+              (index === activeUserIndex &&
+                [source, upload].some((item) => item?.type === "media-uri"))) &&
             !fact.unresolvedThisTurn
           ) {
             projected.push(
-              options.videoView.offer(ref.resolved, async (signal) => {
+              options.videoView.offer(managed.resolved, async (signal) => {
                 const loaded = await loadMediaFromRef(
-                  ref,
+                  { ...ref, workspaceDir: fact.workspaceDir },
                   { ...options, signal, maxBytes: MAX_VIDEO_BYTES },
                   "Video attachment",
                   true,

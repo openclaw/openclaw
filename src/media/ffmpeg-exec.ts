@@ -1,6 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
-import { runExec, type RunExecOptions } from "../process/exec.js";
+import { runCommandBuffered, runExec, type RunExecOptions } from "../process/exec.js";
 import {
   MEDIA_FFMPEG_MAX_BUFFER_BYTES,
   MEDIA_FFMPEG_TIMEOUT_MS,
@@ -63,6 +63,22 @@ export async function runFfmpeg(args: string[], options?: MediaExecOptions): Pro
     resolveExecOptions(MEDIA_FFMPEG_TIMEOUT_MS, options),
   );
   return stdout;
+}
+
+/** Binary stdout and stderr of a successful ffmpeg run; `maxBufferBytes` bounds each stream. */
+export async function runFfmpegBuffered(
+  args: string[],
+  options: { signal: AbortSignal; timeoutMs: number; maxBufferBytes: number },
+): Promise<{ stdout: Buffer; stderr: Buffer }> {
+  const result = await runCommandBuffered([resolveFfmpegBin(), ...args], {
+    signal: options.signal,
+    timeoutMs: options.timeoutMs,
+    maxOutputBytes: options.maxBufferBytes,
+  });
+  if (result.termination !== "exit" || result.code !== 0 || result.error) {
+    throw new Error(`ffmpeg failed (${result.termination})`, { cause: result.error });
+  }
+  return { stdout: result.stdout, stderr: result.stderr };
 }
 
 export function parseFfprobeCodecAndSampleRate(stdout: string): {

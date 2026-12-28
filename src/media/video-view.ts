@@ -1,14 +1,11 @@
-import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import { extractErrorCode } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
+import { runFfmpegBuffered, runFfprobe } from "./ffmpeg-exec.js";
 
-const run = promisify(execFile);
 const log = createSubsystemLogger("media/video-view");
 
 // FFmpeg writes a WAV header even when the selected interval is past the audio track.
@@ -129,9 +126,12 @@ export async function readVideoPage(
     // Request times, frame times, sound and duration all count from a positive container start.
     const base = Math.max(0, format.start_time);
     let duration = format.duration;
+    let durationIsUpperBound = false;
     if (base > 0 && format.format_name.startsWith("matroska")) {
       // FFmpeg stores the last end timestamp as Matroska duration; other writers store a length.
       // Only the tail decides which, so seek past both readings instead of listing every packet.
+      // A long keyframe gap can still exceed the probe limits. The stored value is never shorter
+      // than the clip under either reading, so keep it as a bound and let the interval decode.
       const packets = await runFfprobe(
         [
           ...input,
@@ -144,17 +144,25 @@ export async function readVideoPage(
           file,
         ],
         { timeoutMs: 5000, maxBufferBytes: 4 * 1024 * 1024, signal },
-      ).catch(explain("Could not read this video. Attach an MP4, MOV, MKV, or WebM export."));
-      const lastEnd = packets.split("\n").reduce((max, line) => {
-        const [pts, length] = line.split(",").map(Number);
-        return Number.isFinite(pts) ? Math.max(max, pts! + (length || 0)) : max;
-      }, 0);
-      if (Math.abs(duration - lastEnd) < Math.abs(duration + base - lastEnd)) {
-        duration = micros(duration - base) / 1e6;
+      ).catch(() => {
+        signal.throwIfAborted();
+        return undefined;
+      });
+      if (packets === undefined) {
+        durationIsUpperBound = true;
+      } else {
+        const lastEnd = packets.split("\n").reduce((max, line) => {
+          const [pts, length] = line.split(",").map(Number);
+          return Number.isFinite(pts) ? Math.max(max, pts! + (length || 0)) : max;
+        }, 0);
+        if (Math.abs(duration - lastEnd) < Math.abs(duration + base - lastEnd)) {
+          duration = micros(duration - base) / 1e6;
+        }
       }
     }
     const metadata = {
       duration,
+      ...(durationIsUpperBound ? { durationIsUpperBound } : {}),
       width: video.width,
       height: video.height,
       hasAudio,
@@ -180,10 +188,9 @@ export async function readVideoPage(
     const end = Math.min(stop, start + 10, withFrames ? start + frameLimit / args.fps : stop);
     const decode = async (seek: string[], output: string[]) => {
       signal.throwIfAborted();
-      return await run(
-        resolveFfmpegBin(),
+      return await runFfmpegBuffered(
         [...input, "-nostdin", "-threads", "1", ...seek, ...output, "pipe:1"],
-        { encoding: "buffer", timeout: 10000, maxBuffer: 4 * 1024 * 1024, signal },
+        { signal, timeoutMs: 10000, maxBufferBytes: 4 * 1024 * 1024 },
       ).catch(
         explain(
           "Could not decode this interval. Request a shorter range or attach a re-exported MP4 or WebM copy.",
@@ -247,8 +254,28 @@ export async function readVideoPage(
         frames.push({ time, data: data.toString("base64", first, offset) });
       }
     }
+    // A late track is padded from zero, so its WAV cannot show whether the source reaches this
+    // interval. Matroska states a zero stream start for late tracks; use the first packet's time.
+    const soundStartsBeforeEnd = async () => {
+      const first = await runFfprobe(
+        [
+          ...input,
+          "-select_streams",
+          "a:0",
+          "-read_intervals",
+          "%+#1",
+          "-show_entries",
+          "packet=pts_time",
+          "-of",
+          "csv=p=0",
+          file,
+        ],
+        { timeoutMs: 5000, maxBufferBytes: 65536, signal },
+      ).catch(explain("Could not read this video's sound. Request frames only."));
+      return (Number.parseFloat(first) || 0) - format.start_time < end;
+    };
     const audio =
-      hasAudio && modes.includes("audio")
+      hasAudio && modes.includes("audio") && (await soundStartsBeforeEnd())
         ? // Seek on the output and pad from zero: a container seek follows the video index
           // and would drop earlier sound, and a late audio track must keep its delay.
           await decode(
