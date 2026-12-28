@@ -16,7 +16,7 @@ import type {
   OpenClawIdSignedIn,
   OpenClawIdStatusResult,
 } from "../../lib/openclaw-id/types.ts";
-import { openClawIdUiError, type OpenClawIdErrorContext } from "../../lib/openclaw-id/ui-error.ts";
+import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 import { accessPageHref } from "../../pages/access/access-location.ts";
@@ -26,6 +26,7 @@ import { Icon, type IconName } from "../solid/icon.tsx";
 import type { MenuEntry } from "../solid/menu.tsx";
 import { StrokeIcon } from "../solid/stroke-icon.tsx";
 import { clawNameFromHostname } from "./claw-name.ts";
+import { openDialog } from "./open-dialog.ts";
 
 registerEnglishCatalog(registerOpenClawIdEnglish);
 const VALUE_PREFIX = "openclaw-id:";
@@ -521,16 +522,6 @@ export function openClawIdSignOutEntries(status: OpenClawIdStatusResult | null):
         },
       ]
     : [];
-}
-
-function openDialog(open: () => Promise<unknown>, context: OpenClawIdErrorContext = "open") {
-  open().catch((error: unknown) =>
-    showToast({
-      severity: "error",
-      message: openClawIdUiError(error, context).message,
-      durationMs: 12_000,
-    }),
-  );
 }
 
 function startMakeReachable(

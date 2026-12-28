@@ -7,6 +7,7 @@ import type {
 } from "acpx/runtime";
 import {
   consumeAcpTurnStream,
+  createAcpToolTracker,
   createLazyAcpElicitationHandler,
 } from "openclaw/plugin-sdk/acp-runtime";
 import {
@@ -593,6 +594,11 @@ export async function runAcpHarnessAttempt(params: {
   let segmentMessageId: string | undefined;
   let segmentMayBeSilent = true;
   let sawSilentSegment = false;
+  let toolStarts = 0;
+  let lastSilentAt = -1;
+  let lastVisibleAt = -1;
+  let segmentFirstAt = -1;
+  let segmentLastAt = -1;
   let fallbackBoundary = false;
   let toolBoundaryPending = false;
   let preToolEmitted = false;
@@ -626,9 +632,12 @@ export async function runAcpHarnessAttempt(params: {
   const finishSegment = () => {
     if (isSilentReplyText(plainSilentLine(segmentText))) {
       sawSilentSegment = true;
+      lastSilentAt = segmentFirstAt;
     } else if (segmentText.trim()) {
       text = joinedText();
+      lastVisibleAt = segmentLastAt;
     }
+    segmentFirstAt = -1;
     segmentText = "";
     segmentMessageId = undefined;
     segmentMayBeSilent = true;
@@ -640,7 +649,7 @@ export async function runAcpHarnessAttempt(params: {
   let settled = false;
   let lastActivityAtMs = 0;
   let userWaits = 0;
-  const runningTools = new Set<string>();
+  const tools = createAcpToolTracker();
   const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
     userWaits += 1;
     try {
@@ -825,8 +834,9 @@ export async function runAcpHarnessAttempt(params: {
       (compacting ||
         (started &&
           (userWaits > 0 ||
+            tools.commandRunning() ||
             Date.now() - lastActivityAtMs <
-              (runningTools.size ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
+              (tools.running() ? ACP_QUIET_TOOL_MS : ACP_ACTIVITY_GRACE_MS)))),
     isCompacting: () => compacting,
     cancel: () => controller.abort(),
     abort: () => controller.abort(),
@@ -1854,6 +1864,10 @@ export async function runAcpHarnessAttempt(params: {
             }
             fallbackBoundary = false;
             segmentMessageId = event.messageId ?? segmentMessageId;
+            if (event.text.trim()) {
+              segmentFirstAt = segmentFirstAt < 0 ? toolStarts : segmentFirstAt;
+              segmentLastAt = toolStarts;
+            }
             segmentText += event.text;
             if (segmentMayBeSilent) {
               segmentMayBeSilent = mayBecomeAcpSilentText(segmentText);
@@ -1864,6 +1878,9 @@ export async function runAcpHarnessAttempt(params: {
           }
         } else {
           fallbackBoundary = true;
+          if (event.tag !== "tool_call_update") {
+            toolStarts += 1;
+          }
           if (text.trim() || segmentText.trim()) {
             toolBoundaryPending = true;
           }
@@ -1888,13 +1905,7 @@ export async function runAcpHarnessAttempt(params: {
               assertActive();
             }
           }
-          if (event.toolCallId) {
-            if (event.status === "completed" || event.status === "failed") {
-              runningTools.delete(event.toolCallId);
-            } else {
-              runningTools.add(event.toolCallId);
-            }
-          }
+          tools.observe(event);
           toolUpdates.set(event.toolCallId || Symbol("anonymous"), {
             toolName: event.title ?? event.kind ?? "tool",
             toolCallId: event.toolCallId,
@@ -1971,14 +1982,17 @@ export async function runAcpHarnessAttempt(params: {
     assertActive();
     finishSegment();
     let backendError = takeBackendError(true);
+    let retried = false;
     if (
       backendError?.retry &&
       !approvalFailure &&
       outcome.terminalStatus !== "cancelled" &&
       !promptStop.signal.aborted
     ) {
+      tools.retireCommands();
       await sleepWithAbort(AGY_RETRY_BACKOFF_MS, signal);
       assertActive();
+      retried = true;
       requestTextStart = text.length;
       requestToolStart = toolUpdates.size;
       turn.text = AGY_RETRY_PROMPT;
@@ -1994,6 +2008,16 @@ export async function runAcpHarnessAttempt(params: {
     if (backendError) {
       backendFailed = true;
       throw approvalFailure ?? backendError.error;
+    }
+    if (
+      !cancelled &&
+      !retried &&
+      toolStarts > 0 &&
+      lastSilentAt === toolStarts &&
+      lastVisibleAt < toolStarts
+    ) {
+      text = "";
+      preToolFallbackText = "";
     }
     if (!text && preToolFallbackText) {
       text = preToolFallbackText;

@@ -129,7 +129,7 @@ is accepted. Use `/queue interrupt` to abort the current run on a new message.
 
 ## Cancel queued messages
 
-- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept.
+- `/stop`, or `chat.abort` without a `runId`, cancels the queued turns you may control, then aborts the active runs. Messages sent after the stop are kept. Messages queued before a restart are also kept while the interrupted turn waits for an access check; see [Restart recovery](/gateway/restart-recovery).
 - `chat.abort` with a `runId` cancels only that queued message or run.
 - Removing a queued message in the Control UI also hides it and its attachments. It does not come back after a reconnect.
 - You can cancel your own queued message from another device while you still have access to the conversation. Another person's message stays under their control.
@@ -216,8 +216,10 @@ The `session.*` states appear when diagnostics are enabled.
 
 When a stalled turn is stopped before it replied, OpenClaw makes one attempt to
 continue the request from the saved transcript. A next queued message from the same
-sender and route takes over that work. If the attempt also fails, you get the
-"stopped making progress" notice. Send the request again.
+sender and route takes over that work. If the attempt also stalls, you get the
+"stopped making progress" notice. Send the request again. If the attempt runs out
+of time, the notice says the request took too long. Check the conversation for
+completed work before you try again.
 
 If a session stays blocked, continue in another session, or
 [restart the Gateway](/gateway/restart-recovery).

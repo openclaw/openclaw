@@ -53,12 +53,16 @@ function repairTextDmAllowFrom(source: OpenClawConfig, changes: string[], warnin
     ...Object.entries(accounts).map(([id, account]) => [`channels.matrix.accounts.${id}`, account]),
   ]) {
     const dm = isRecord(entry) ? entry.dm : undefined;
-    const text = isRecord(dm) && typeof dm.allowFrom === "string" ? dm.allowFrom.trim() : undefined;
+    const value = isRecord(dm) ? dm.allowFrom : undefined;
+    const text =
+      typeof value === "string" || typeof value === "number" ? String(value).trim() : undefined;
     if (isRecord(dm) && text && MATRIX_USER_ID.test(text)) {
       dm.allowFrom = [text];
       changes.push(`Changed ${String(prefix)}.dm.allowFrom from text to a list with one entry.`);
     } else if (text !== undefined && !(isRecord(dm) && dm.policy === "open" && text === "*")) {
-      warnings.push(`- ${String(prefix)}.dm.allowFrom is text. Write it as a list of user IDs.`);
+      warnings.push(
+        `- ${String(prefix)}.dm.allowFrom is not a list. Write it as a list of user IDs.`,
+      );
     }
   }
   return cfg;

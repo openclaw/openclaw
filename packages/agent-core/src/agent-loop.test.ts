@@ -1103,6 +1103,242 @@ describe("steering waiting before a parallel batch", () => {
     );
   });
 
+  it.each([
+    {
+      event: "nothing",
+      during: "conversion",
+      prepares: true,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    {
+      event: "nothing",
+      during: "provider",
+      prepares: true,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    {
+      event: "nothing",
+      during: "provider",
+      prepares: false,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    { event: "withdraw all", during: "conversion", prepares: true, live: [], kept: [] },
+    { event: "withdraw all", during: "conversion", prepares: false, live: [], kept: [] },
+    { event: "withdraw all", during: "provider", prepares: true, live: [], kept: [] },
+    {
+      event: "withdraw all",
+      during: "provider",
+      prepares: false,
+      live: ["one", "two"],
+      kept: ["one", "two"],
+    },
+    { event: "withdraw one", during: "conversion", prepares: true, live: [], kept: ["two"] },
+    { event: "withdraw one", during: "conversion", prepares: false, live: [], kept: ["two"] },
+    { event: "withdraw one", during: "provider", prepares: true, live: [], kept: ["two"] },
+    { event: "reply ends", during: "conversion", prepares: true, live: [], kept: ["one", "two"] },
+    { event: "reply ends", during: "provider", prepares: true, live: [], kept: ["one", "two"] },
+  ])(
+    "delivers live steers once: $event in $during, prepares $prepares",
+    async ({ event, during, prepares, live, kept }) => {
+      const held = createDeferred();
+      const proceed = createDeferred();
+      const settled = createDeferred();
+      const sent: unknown[] = [];
+      const cancelled: unknown[] = [];
+      const steers = [
+        { ...steer, content: "one", timestamp: 0 },
+        { ...steer, content: "two", timestamp: 1 },
+      ];
+      const withdrawn =
+        event === "withdraw all" ? steers : event === "withdraw one" ? steers.slice(0, 1) : [];
+      const texts = (messages: readonly unknown[]) =>
+        messages.flatMap((message) => {
+          const { content } = message as { content: unknown };
+          return content === "one" || content === "two" ? [content] : [];
+        });
+      const hold = async (stage: string) => {
+        if (stage === during) {
+          held.resolve();
+          await proceed.promise;
+        }
+      };
+      const { agent, requests } = captureAgent([], {
+        steeringMode: "all",
+        convertToLlm: async (messages) => {
+          if (requests.length === 1 && texts(messages).length > 0) {
+            await hold("conversion");
+          }
+          return messages as Message[];
+        },
+        streamFn: (_model, _context, options) => {
+          const stream = createAssistantMessageEventStream();
+          const finish = () =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }]));
+          if (requests.length > 1) {
+            queueMicrotask(finish);
+            return stream;
+          }
+          queueMicrotask(() => {
+            steers.forEach((message) => agent.steer(message));
+            const send = async (messages: readonly unknown[]) => {
+              sent.push(...texts(messages));
+              settled.resolve();
+              return true;
+            };
+            options?.onActiveResponse?.({
+              steer: async (messages) => {
+                await hold("provider");
+                return await send(messages);
+              },
+              ...(prepares
+                ? {
+                    prepareSteer: async (messages) => {
+                      await hold("provider");
+                      return () => send(messages);
+                    },
+                  }
+                : {}),
+              needsContinuation: () => false,
+            });
+            void held.promise.then(async () => {
+              cancelled.push(
+                ...withdrawn.map((message) =>
+                  agent.cancelSteeringMessage((queued) => queued === message),
+                ),
+              );
+              if (event === "reply ends") {
+                finish();
+                await setImmediate();
+                proceed.resolve();
+                return;
+              }
+              proceed.resolve();
+              if (live.length > 0) {
+                await settled.promise;
+              } else {
+                await setImmediate();
+              }
+              finish();
+            });
+          });
+          return stream;
+        },
+      });
+      await agent.prompt("start");
+
+      expect(sent).toEqual(live);
+      expect(cancelled).toEqual(live.length > 0 ? withdrawn.map(() => undefined) : withdrawn);
+      expect(texts(requests[1] ?? [])).toEqual(kept);
+      expect(texts(agent.state.messages)).toEqual(kept);
+      expect(agent.hasQueuedMessages()).toBe(false);
+    },
+  );
+
+  it("leaves a live steer to the next run when the connection fails while sending", async () => {
+    const failed = createDeferred();
+    let cancelled: AgentMessage | undefined;
+    const { agent, requests } = captureAgent([], {
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          queueMicrotask(() =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }])),
+          );
+          return stream;
+        }
+        queueMicrotask(() => {
+          agent.steer(steer);
+          options?.onActiveResponse?.({
+            steer: async () => {
+              cancelled = agent.cancelSteeringMessage((queued) => queued === steer);
+              failed.resolve();
+              throw new Error("connection closed");
+            },
+            needsContinuation: () => false,
+          });
+          void failed.promise.then(() =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }])),
+          );
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("start");
+
+    expect(cancelled).toBeUndefined();
+    expect(requests).toHaveLength(1);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      stopReason: "error",
+      errorMessage: "connection closed",
+    });
+    await agent.continue();
+    expect(requests).toHaveLength(2);
+    expect(agent.state.messages.filter((message) => message === steer)).toHaveLength(1);
+    expect(agent.hasQueuedMessages()).toBe(false);
+  });
+
+  it("runs every tool once when a batch starts while a live steer is converted", async () => {
+    const converting = createDeferred();
+    const proceed = createDeferred();
+    const accepted = createDeferred();
+    const log: string[] = [];
+    const early = names.map((name) => ({ ...makeCall(name), async: true as const }));
+    const { agent, requests } = captureAgent(trackedTools(log), {
+      convertToLlm: async (messages) => {
+        if (requests.length === 1 && messages.includes(steer)) {
+          converting.resolve();
+          await proceed.promise;
+        }
+        return messages as Message[];
+      },
+      streamFn: (_model, _context, options) => {
+        const stream = createAssistantMessageEventStream();
+        if (requests.length > 1) {
+          queueMicrotask(() =>
+            finishMessageStream(stream, makeAssistantMessage([{ type: "text", text: "ok" }])),
+          );
+          return stream;
+        }
+        void Promise.resolve().then(async () => {
+          options?.onActiveResponse?.({
+            steer: async () => {
+              accepted.resolve();
+              return true;
+            },
+            needsContinuation: () => false,
+          });
+          agent.steer(steer);
+          await converting.promise;
+          stream.push({ type: "start", partial: makeAssistantMessage([]) });
+          early.forEach((toolCall, contentIndex) =>
+            stream.push({
+              type: "toolcall_end",
+              contentIndex,
+              toolCall,
+              partial: makeAssistantMessage(early.slice(0, contentIndex + 1)),
+            }),
+          );
+          await setImmediate();
+          proceed.resolve();
+          await accepted.promise;
+          finishMessageStream(stream, makeAssistantMessage(early));
+        });
+        return stream;
+      },
+    });
+    await agent.prompt("read three files");
+
+    expect(log.filter((entry) => entry.endsWith(":start")).toSorted()).toEqual(
+      names.map((name) => `${name}:start`).toSorted(),
+    );
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toMatchObject(
+      expectedResults(names),
+    );
+  });
+
   it("does not let an older steer interrupt a tool when delayed input arrives", async () => {
     const tool = makeTool("first");
     const execute = tool.execute;

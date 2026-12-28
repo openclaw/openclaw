@@ -17,6 +17,7 @@ import {
   type FallbackAttempt,
   type ModelFallbackRouteOrigin,
 } from "../../agents/model-fallback.types.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import {
   apiKey,
   authProvider,
@@ -157,6 +158,14 @@ it("uses typed runtime guidance without exposing the private diagnostic", () => 
   });
   expect(externalReply(error)).toEqual({
     text: "⚠️ Codex execution node disconnected. Start a fresh attempt.",
+    isGenericRunnerFailure: false,
+  });
+});
+
+it("explains a changed model catalog without exposing the private account detail", () => {
+  const error = new PreparedModelRuntimePublicationSupersededError("private account detail");
+  expect(externalReply(error)).toEqual({
+    text: "⚠️ Model settings changed during this reply. Check what finished before retrying.",
     isGenericRunnerFailure: false,
   });
 });

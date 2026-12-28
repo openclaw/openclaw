@@ -69,6 +69,7 @@ import type { HumanMentionAccess } from "./components/chat-composer-mention-menu
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import { retireSessionWorkspaceCheckout } from "./components/chat-session-workspace.ts";
 import { retireChatPrivateDisplay } from "./history-merge.ts";
+import { rememberLinkFaviconSlots } from "./link-favicon-loader.ts";
 import { reconcileChatRunLifecycle, replayPendingChatAbort } from "./run-lifecycle.ts";
 import { cancelChatScroll } from "./scroll.ts";
 import {
@@ -294,6 +295,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     state.embedSandboxMode = config.embedSandboxMode;
     state.allowExternalEmbedUrls = config.allowExternalEmbedUrls;
     state.automaticallyFetchFavicons = config.automaticallyFetchFavicons;
+    state.linkFaviconSlots = rememberLinkFaviconSlots(config, state.resourceBasePath);
   }
 
   protected applyGatewaySnapshot(snapshot: ApplicationGatewaySnapshot) {
@@ -306,6 +308,9 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     const pairingOwnerChanged =
       this.pairingPresentationOwner !== undefined &&
       this.pairingPresentationOwner !== presentationOwner;
+    if (pairingOwnerChanged && this.sessionSnapshotStore) {
+      return;
+    }
     this.pairingPresentationOwner = presentationOwner;
     const readsAvailable = isGatewayAvailable(snapshot);
     const readsResumed = readsAvailable && !this.gatewayReadsAvailable;
