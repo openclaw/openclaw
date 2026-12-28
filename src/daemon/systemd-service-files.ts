@@ -88,6 +88,7 @@ async function isSameRegularFileDirectoryAlias(
   candidate: string,
   target: string,
   checkDeadline?: () => void,
+  allowSymlink = false,
 ): Promise<boolean> {
   if (candidate === target) {
     return true;
@@ -102,8 +103,7 @@ async function isSameRegularFileDirectoryAlias(
       fs.lstat(target, { bigint: true }),
     ]);
     if (
-      !candidateStat.isFile() ||
-      !targetStat.isFile() ||
+      !(candidateStat.isFile() || (allowSymlink && candidateStat.isSymbolicLink())) ||
       !sameFileIdentity(candidateStat, targetStat)
     ) {
       return false;
@@ -119,7 +119,7 @@ async function isSameRegularFileDirectoryAlias(
   }
 }
 
-type SystemdCommandOptions = GatewayServiceReadOptions & { requireHostLauncher?: boolean };
+type SystemdCommandOptions = GatewayServiceReadOptions;
 
 async function readSystemdManagerCommand(
   env: GatewayServiceEnv,
@@ -219,6 +219,9 @@ async function readSystemdManagerCommand(
       refuseManualStart: refuseManualStart === true,
     });
     if (startRefusal && loadState === "masked") {
+      if (locationOnly && !opts?.requireLoaded && activeState === "inactive") {
+        return null;
+      }
       throw new ServiceStartRefusalError(startRefusal);
     }
     if (loadState === "not-found") {
@@ -358,6 +361,7 @@ async function readSystemdManagerCommand(
                 dropInPath,
                 candidate,
                 opts?.checkDeadline,
+                true,
               ))
                 ? candidate
                 : dropInPath;

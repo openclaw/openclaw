@@ -1,13 +1,20 @@
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import { ConfigMutationConflictError } from "../config/mutation-conflict.js";
 import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { OpenClawStateOwnershipError } from "../infra/sqlite-lifecycle-errors.js";
 import { isSqliteSchemaMismatchError } from "../infra/sqlite-schema-issues.js";
 import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import { formatStartupStateDatabaseCorruption } from "../infra/state-repair-message.js";
 import { withoutFileLogging } from "../logging/state.js";
 import { ExitError } from "../runtime.js";
-import { isAgentDatabaseOwnershipMismatchError } from "../state/agent-database-admission.js";
+import {
+  AgentDatabaseAdmissionError,
+  isAgentDatabaseOwnershipMismatchError,
+} from "../state/agent-database-admission.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
 export function isStartupConfigRefusal(error: unknown): boolean {
   return (
@@ -26,20 +33,33 @@ export function isStartupConfigRefusal(error: unknown): boolean {
 }
 
 export function rethrowStartupConfigFailure(error: unknown): never {
-  if (error instanceof ExitError || !isStartupConfigRefusal(error)) {
+  if (error instanceof ExitError) {
+    throw error;
+  }
+  const failures = collectNestedErrorCandidates(error);
+  const corruption = failures.findLast(
+    (failure) => failure instanceof Error && failure.message && isSqliteCorruptionError(failure),
+  );
+  const agentFailure = failures.some(
+    (failure) =>
+      failure instanceof AgentDatabaseAdmissionError ||
+      (failure instanceof Error &&
+        ("sourcePath" in failure || failure.message.includes("openclaw-agent.sqlite"))),
+  );
+  if (corruption && !agentFailure) {
+    const statePath = resolveOpenClawStateSqlitePath(process.env);
+    const reason = formatErrorMessage(corruption);
+    return throwStartupMigrationRefusal(
+      formatStartupStateDatabaseCorruption(statePath, reason),
+      error,
+    );
+  }
+  if (!isStartupConfigRefusal(error)) {
     throw error;
   }
   let message = formatErrorMessage(error);
   if (error instanceof ConfigMutationConflictError) {
     message += ". Retry startup so the changed config can be validated.";
-  } else if (
-    collectNestedErrorCandidates(error).some(
-      (failure) =>
-        failure instanceof Error && failure.cause && isTerminalSqliteIntegrityError(failure),
-    )
-  ) {
-    message +=
-      ". Stop the Gateway and preserve the database together with any -wal and -shm files before attempting recovery. If Doctor cannot repair the damage, restore a verified backup.";
   }
   return throwStartupMigrationRefusal(message, error);
 }
@@ -65,7 +85,7 @@ export async function refuseStartupMigrationsForLiveGatewayOwner(
   const activeGateway = await readActiveGatewayLockIdentity({ env });
   if (activeGateway) {
     throwStartupMigrationRefusal(
-      `Another gateway (pid ${activeGateway.pid}) already owns this state directory; refusing to run automatic startup migrations or report the gateway ready. Stop it with "openclaw gateway stop" (or select a different OPENCLAW_STATE_DIR), then retry startup.`,
+      `Another gateway (pid ${activeGateway.pid}) already owns this state directory; refusing to run automatic startup migrations or report the gateway ready. Stop it with "${formatRecoveryCommand("openclaw gateway stop", env)}" (or select a different OPENCLAW_STATE_DIR), then retry startup.`,
     );
   }
 }

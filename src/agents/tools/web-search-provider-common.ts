@@ -10,7 +10,6 @@ import { readPositiveIntegerParam, readToolStringParam } from "./common.js";
 import {
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_TIMEOUT_SECONDS,
-  normalizeCacheKey,
   readCache,
   readResponseText,
   resolveCacheTtlMs,
@@ -406,9 +405,7 @@ export function readCachedSearchPayload(
 }
 
 export function buildSearchCacheKey(parts: Array<string | number | boolean | undefined>): string {
-  return normalizeCacheKey(
-    parts.map((part) => (part === undefined ? "default" : String(part))).join(":"),
-  );
+  return JSON.stringify(parts.map((part) => [typeof part, String(part)]));
 }
 
 export function writeCachedSearchPayload(

@@ -3,7 +3,11 @@ import { t } from "../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../lib/chat/chat-types.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
-import { sessionPlacementRecoveryExactStorageKeys } from "../lib/sessions/session-placement-recovery-storage-key.ts";
+import { areStoredUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import {
+  sessionPlacementRecoveryExactStorageKeys,
+  sessionPlacementRecoveryStoredKeyMatches,
+} from "../lib/sessions/session-placement-recovery-storage-key.ts";
 import { listSessionPlacementRecoveryStorageKeys } from "../lib/sessions/session-placement-recovery-storage-scope.ts";
 import type {
   SessionPlacementRecovery,
@@ -71,6 +75,7 @@ type PlacementStartupRecoveryAccess = Pick<
 export type ApplicationPlacementStartup = {
   get: (sessionKey: string) => ApplicationPlacementStartupStatus | null;
   hasPendingTurn: (sessionKey: string) => boolean;
+  hasPendingStoredTurn: (sessionKey: string) => boolean;
   resumeRecovery: () => void;
   start: (input: PlacementStartupInput) => void;
   retry: (sessionKey: string) => void;
@@ -126,6 +131,7 @@ export function createApplicationPlacementStartup(
         current: () => boolean;
         refresh: () => boolean;
         read: (sessionKey: string) => { startedAt: number } | undefined;
+        hasStored: (sessionKey: string) => boolean;
       }
     | undefined;
 
@@ -245,6 +251,16 @@ export function createApplicationPlacementStartup(
             keys = listSessionPlacementRecoveryStorageKeys(owner.gatewayUrl, owner.recoveryScope);
             return keys.length > 0;
           },
+          hasStored: (key) =>
+            current() &&
+            keys.some((storageKey) =>
+              sessionPlacementRecoveryStoredKeyMatches(
+                storageKey,
+                owner.gatewayUrl,
+                owner.recoveryScope,
+                key,
+              ),
+            ),
           read: (key) =>
             current() &&
             sessionPlacementRecoveryExactStorageKeys(
@@ -323,6 +339,15 @@ export function createApplicationPlacementStartup(
         preRuntimeEntries.get(sessionKey)?.() ||
         runtime?.hasPendingTurn(sessionKey) ||
         pendingStoredRecovery?.read(sessionKey),
+      );
+    },
+    hasPendingStoredTurn(sessionKey) {
+      return Boolean(
+        [...preRuntimeEntries].some(
+          ([key, read]) => areStoredUiSessionKeysEquivalent(key, sessionKey) && read(),
+        ) ||
+        runtime?.hasPendingStoredTurn(sessionKey) ||
+        pendingStoredRecovery?.hasStored(sessionKey),
       );
     },
     start: (input) => resumeRecovery({ input, persisted: input.persistRecovery }),

@@ -7,6 +7,7 @@ import type {
   PreparedModelRuntimeLease,
   PreparedModelRuntimePluginGeneration,
 } from "../../agents/prepared-model-runtime.types.js";
+import type { agentCommandFromGatewayIngress } from "../../commands/agent.js";
 import type {
   SessionTranscriptReadScope,
   recordSessionParticipant,
@@ -42,7 +43,7 @@ const mocks = vi.hoisted(() => ({
     observedAt: null,
     updatedAt: null,
   })),
-  agentCommand: vi.fn(),
+  agentCommand: vi.fn<(...args: Parameters<typeof agentCommandFromGatewayIngress>) => unknown>(),
   agentCommandListeners: new Set<() => void>(),
   clearAgentRunContext: vi.fn(),
   registerAgentRunContext: vi.fn(),

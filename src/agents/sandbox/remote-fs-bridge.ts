@@ -5,6 +5,7 @@ import {
 } from "@openclaw/fs-safe/guest";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -13,6 +14,7 @@ import type {
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationArgs,
+  formatSandboxHelperStderr,
   PINNED_MUTATION_ACTION_LABELS,
   SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL,
   SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL,
@@ -53,10 +55,6 @@ type ResolvedRemotePath = SandboxResolvedPath & {
 export type RemoteShellSandboxHandle = {
   remoteWorkspaceDir: string;
   remoteAgentWorkspaceDir: string;
-  resolveMemoryResource?: (
-    remotePath: string,
-    signal?: AbortSignal,
-  ) => ReturnType<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>;
   runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 };
 
@@ -109,18 +107,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     return canonicalPath;
   }
 
-  async resolveMemoryResource(
-    params: Parameters<NonNullable<SandboxFsBridge["resolveMemoryResource"]>>[0],
-  ) {
-    if (!this.runtime.resolveMemoryResource) {
-      return undefined;
-    }
-    return await this.runtime.resolveMemoryResource(
-      await this[SANDBOX_FILE_IDENTITY](params),
-      params.signal,
-    );
-  }
-
   async readFile(params: Parameters<SandboxFsBridge["readFile"]>[0]): Promise<Buffer> {
     return (await this.readFileWithSource(params)).data;
   }
@@ -163,7 +149,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     }
     if (result.code !== 0) {
       throw new Error(
-        `Sandbox read failed (${result.code}): ${result.stderr.toString("utf8").trim()}`,
+        `Sandbox read failed (${result.code}): ${formatSandboxHelperStderr(result.stderr)}`,
       );
     }
     const logicalPath = path.posix.join(
@@ -199,7 +185,10 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       }),
       signal: params.signal,
     });
-    return parseDirectoryEntries(result.stdout.toString("utf8"));
+    return omitOpenClawIdKeys(
+      path.posix.join(pinned.mountRootPath, pinned.relativeParentPath),
+      parseDirectoryEntries(result.stdout.toString("utf8")),
+    );
   }
 
   async copyFile(params: Parameters<NonNullable<SandboxFsBridge["copyFile"]>>[0]): Promise<void> {
@@ -247,7 +236,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     }
     if (result.code !== 0) {
       throw new Error(
-        `Sandbox create failed for ${containerPath}: ${result.stderr.toString("utf8").trim()}`,
+        `Sandbox create failed for ${containerPath}: ${formatSandboxHelperStderr(result.stderr)}`,
       );
     }
     return "created";
@@ -697,6 +686,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         `Sandbox path escapes allowed mounts; cannot ${params.action}: ${params.containerPath}`,
       );
     }
+    assertNotOpenClawIdKey(path.posix.join(canonicalPath, basename));
     if (params.requireWritable && !mount.writable) {
       throw new Error(
         `Sandbox path is read-only; cannot ${params.action}: ${params.containerPath}`,

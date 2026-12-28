@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   QuestionAnswerUnconfirmedError,
   QuestionDispatchRefusedError,
@@ -293,7 +293,7 @@ it.each([
 it.each(["source", "backend"] as const)(
   "revalidates hidden question answer authority after asynchronous preparation: %s",
   async (revoked) => {
-    const entered = createDeferredCore();
+    const entered = createTestCheckpoint();
     const release = createDeferredCore();
     const dispatch = vi.fn();
     const source = sourceAuthority();
@@ -311,11 +311,7 @@ it.each(["source", "backend"] as const)(
       assertCurrent: () => source.assertCurrent(),
     });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        attempt.outcome,
-        "claim completed before the preparation gate",
-      );
+      await entered.waitBefore(attempt.outcome, "claim completed before the preparation gate");
       if (revoked === "source") {
         source.current = false;
       } else {

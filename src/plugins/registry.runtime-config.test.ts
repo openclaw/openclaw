@@ -552,7 +552,7 @@ describe("plugin registry runtime config scope", () => {
     const runtime = createLazyPluginRuntime({ pluginSdkResolution: "src" });
     const { api } = registered("diagnostic-plugin", { name: "Diagnostic Plugin" }, runtime);
 
-    const read = () => api.runtime.channel;
+    const read = () => api.runtime.channel.commands;
     expect(read).toThrowError(Error);
     expect(read).toThrow(
       /(?=.*Unable to resolve plugin runtime module)(?=.*pluginRuntimeContext=pluginId:diagnostic-plugin)(?=.*property:channel)(?=.*source:\/plugins\/diagnostic-plugin\/index.js)/s,

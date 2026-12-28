@@ -234,7 +234,12 @@ async function reconcilePreparedTranscriptIndexesPass(
       publication = {
         execute: (command) => client.execute(command, assertCurrent, { signal: operation.signal }),
       };
-      const status = await readTranscriptIndexBacklog(client, assertCurrent, operation.signal);
+      const status = await readTranscriptIndexBacklog(
+        databaseOptions,
+        client,
+        assertCurrent,
+        operation.signal,
+      );
       sessionIds = status.sessionIds;
       pending = status.hasMore;
       if (sessionIds.length === 0) {
@@ -580,6 +585,9 @@ export async function waitForSessionTranscriptProjection(
     return;
   }
   const resolved = resolveSqliteTranscriptReadScope(scope);
+  if (runningReconciles.size === 0) {
+    return;
+  }
   const databaseOptions = prepareReconcileParams(toDatabaseOptions(resolved));
   return waitForPreparedSessionTranscriptProjection(
     resolved.sessionId,

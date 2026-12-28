@@ -9,7 +9,7 @@ import { prepareChatHistoryFixture } from "../../../test-helpers/chat-activity-f
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { attachHistoryActivity } from "../chat-history-snapshot.ts";
-import { groupsOf } from "../chat-thread-fixtures.test-support.ts";
+import { groupsOf, nativeMessage } from "../chat-thread-fixtures.test-support.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import {
   createChatMessageHarness,
@@ -99,12 +99,10 @@ describe("grouped chat rendering", () => {
         { role: "user", content: "Collect the workers", timestamp: 1 },
         execution[0]!,
         say("Waiting here.", 20),
-        {
-          role: "user",
-          content: "Also check the summary.",
-          timestamp: 25,
-          __openclaw: { id: "steer", steerTargetRunId: "parent" },
-        },
+        nativeMessage("user", "Also check the summary.", 25, {
+          id: "steer",
+          steerTargetRunId: "parent",
+        }),
         ...execution.slice(1),
         receipt(worker.runId, 31),
         say("Read after collection.", 32),
@@ -112,12 +110,10 @@ describe("grouped chat rendering", () => {
         at(createAssistantMessage([createToolCall("collect-again", "agents_wait", {})]), 34),
         at(createToolResultMessage("collect-again", "agents_wait", output), 35),
         say("All collected.", 40, "final_answer"),
-        {
-          role: "user",
-          content: "Queued later request.",
-          timestamp: 28,
-          __openclaw: { id: "pending-next", kind: "pending-send" },
-        },
+        nativeMessage("user", "Queued later request.", 28, {
+          id: "pending-next",
+          kind: "pending-send",
+        }),
       ]);
       const text = harness.view.textContent!;
       const positions = [

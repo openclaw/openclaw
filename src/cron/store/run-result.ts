@@ -1,4 +1,5 @@
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { oneTimeRenewalStep } from "../failure-notification-text.js";
 import { cronRunLogEntryFromEvent } from "../run-event-codec.js";
 import {
   cronQuietTriggerDetail,
@@ -16,6 +17,17 @@ export function cronRunResultEvent(
   result: Omit<CronRunFinalizationOutcome, "errorReason">,
 ): CronEvent & { action: "finished" } {
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
+  const detail = result.failureNotificationDetail;
+  let summary = result.summary;
+  if (
+    detail?.kind === "missing-creator-channel" &&
+    job.schedule.kind === "at" &&
+    job.state.oneShotEnded
+  ) {
+    summary = [summary, oneTimeRenewalStep(detail.requiresGatewayAuthorization)]
+      .filter(Boolean)
+      .join("\n");
+  }
   return {
     jobId: job.id,
     action: "finished",
@@ -23,7 +35,11 @@ export function cronRunResultEvent(
     status: quiet ? "skipped" : result.status,
     completionStatus: quiet ? "failed" : result.completionStatus,
     error: quiet ? "queued manual run skipped: trigger condition not met" : result.error,
-    summary: quiet ? undefined : result.summary,
+    summary: quiet
+      ? undefined
+      : result.job.state.restartResume
+        ? ["Resumed after restart.", summary].filter(Boolean).join("\n")
+        : summary,
     result: quiet ? undefined : result.result,
     diagnostics: result.diagnostics,
     ...(result.status === "error" && result.agentTerminal
@@ -33,7 +49,10 @@ export function cronRunResultEvent(
     deliveryStatus: result.deliveryState.status,
     deliveryError: result.deliveryState.error,
     deliverySuppressionReason: result.deliveryState.deliverySuppressionReason,
-    failureNotificationDelivery: failureNotificationDeliveryFromJobState(job),
+    failureNotificationDelivery:
+      job.state.lastFailureNotificationId !== result.job.state.lastFailureNotificationId
+        ? failureNotificationDeliveryFromJobState(job)
+        : undefined,
     delivery: result.delivery,
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,
@@ -55,11 +74,18 @@ export function cronRunResultHistory(
   defaultAgentId?: string,
 ): CronRunHistoryWrite {
   const quiet = result.status === "ok" && result.triggerEval?.fired === false;
-  const entry = cronRunLogEntryFromEvent(
-    cronRunResultEvent(job, result),
-    result.endedAt,
-    result.errorReason,
-  );
+  const event = cronRunResultEvent(job, result);
+  if (result.conflictNotice) {
+    const recorded = event.status === "ok" ? event.result?.summary : undefined;
+    event.summary = [
+      event.summary,
+      recorded && !event.summary?.includes(recorded) ? recorded : undefined,
+      result.conflictNotice,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  const entry = cronRunLogEntryFromEvent(event, result.endedAt, result.errorReason);
   return {
     storeKey,
     jobId: result.jobId,

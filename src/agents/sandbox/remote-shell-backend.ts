@@ -38,7 +38,6 @@ type ResolvedRemoteRuntimePaths = {
   remoteSkillsWorkspaceDir: string;
 };
 export type RemoteShellSandboxBackendOptions = {
-  resolveMemoryResource?: RemoteShellSandboxHandle["resolveMemoryResource"];
   createSession: () => Promise<RemoteShellSandboxSession>;
   prepareCurrent?: () => Promise<void>;
   backendId?: string;
@@ -128,6 +127,7 @@ class RemoteShellSandboxBackendImpl {
           this.pendingExecs.set(finalizeToken, { session, cleanup: prepared.cleanup });
           return {
             argv: prepared.argv,
+            ...(prepared.launch ? { launch: prepared.launch } : {}),
             env: prepared.env,
             cwd: prepared.cwd,
             stdinMode: "pipe-open",
@@ -156,7 +156,6 @@ class RemoteShellSandboxBackendImpl {
         }
       },
       runShellCommand: (command) => this.runRemoteShellScript(command),
-      resolveMemoryResource: this.params.resolveMemoryResource,
       createFsBridge: ({ sandbox }) =>
         createRemoteShellSandboxFsBridge({
           sandbox,

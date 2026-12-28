@@ -184,12 +184,22 @@ export async function preflightCronModelProvider(params: {
   }
   const baseUrl = normalizeOptionalString(providerConfig.baseUrl)?.replace(/\/+$/, "");
   const api = normalizeProbeApi(providerConfig);
+  const { proxy, tls } = providerConfig.request ?? {};
+  const supportsProviderProxy = api === "openai-completions";
+  const directTls =
+    proxy?.mode !== "env-proxy" &&
+    tls &&
+    Object.values(tls).some((value) =>
+      typeof value === "string" ? value.trim() !== "" : value !== undefined,
+    );
   if (
     !baseUrl ||
     !api ||
     providerConfig.localService ||
     !isLocalProviderBaseUrl(baseUrl) ||
-    (isManagedProxyActive() && shouldUseEnvHttpProxyForUrl(baseUrl))
+    (supportsProviderProxy && proxy?.mode === "explicit-proxy" && proxy.url.trim()) ||
+    ((isManagedProxyActive() || (supportsProviderProxy && !directTls)) &&
+      shouldUseEnvHttpProxyForUrl(baseUrl))
   ) {
     return { status: "available" };
   }

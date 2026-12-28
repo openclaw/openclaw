@@ -275,10 +275,13 @@ pr_read_current_workflow_request() {
     PR_WORKFLOW_RECOVERY_OUTCOME="$3"
     shift 4
   fi
-  local admin=false confirmed=false body=false current=false cancel=false
+  local admin=false confirmed=false body=false current=false cancel=false retain=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --current-workflow) [ "$current" = false ] || return 2; current=true; shift ;;
+      --retain-resources)
+        [ "$PR_WORKFLOW_ADMISSION" = 0 ] && [ "$retain" = false ] || return 2
+        retain=true; PR_WORKFLOW_RECOVERY_ACTION=retained-graphql; shift ;;
       --replacement-head)
         [ "$PR_WORKFLOW_ADMISSION" = 0 ] && [ -z "$PR_WORKFLOW_RECOVERY_HEAD" ] && [[ "${2-}" =~ ^[0-9a-f]{40}$ ]] || return 2
         PR_WORKFLOW_RECOVERY_HEAD="$2"; shift 2 ;;
@@ -292,14 +295,15 @@ pr_read_current_workflow_request() {
     esac
   done
   [ "$current" = true ] && [ "$admin" = "$confirmed" ] &&
-    if [ "$cancel" = true ]; then
-      [ -z "$PR_WORKFLOW_RECOVERY_HEAD" ] && [ "$admin" = false ] && [ "$body" = false ]
+    if [ "$cancel" = true ] || [ "$retain" = true ]; then
+      [ "$cancel" != "$retain" ] && [ -z "$PR_WORKFLOW_RECOVERY_HEAD" ] && [ "$admin" = false ] &&
+        { [ "$retain" = true ] || [ "$body" = false ]; }
     else
       [ -n "$PR_WORKFLOW_RECOVERY_HEAD" ] || [ "$admin" = true ]
     fi
 }
 pr_read_current_workflow_request "$@" || {
-  echo "--current-workflow requires confirmed merge-recover with an exact outcome and --replacement-head, --cancel-auto, or admin evidence; or merge-run with --admin-evidence and --confirmed-operator-admin." >&2
+  echo "--current-workflow requires confirmed merge-recover with an exact outcome and --replacement-head, --cancel-auto, --retain-resources, or admin evidence; or merge-run with --admin-evidence and --confirmed-operator-admin." >&2
   exit 2
 }
 
@@ -531,7 +535,7 @@ try {
     };
     const requireRecovery = (source, outcome, replacementHead, anchor = "refs/remotes/origin/main", action = "merge") => {
       requireCurrent(source, anchor);
-      if (!["merge", "cancel-auto"].includes(action) || !oid.test(outcome) || (replacementHead !== "" && !oid.test(replacementHead))) throw new Error("Invalid recovery identity");
+      if (!["merge", "cancel-auto", "retained-graphql"].includes(action) || !oid.test(outcome) || (replacementHead !== "" && !oid.test(replacementHead))) throw new Error("Invalid recovery identity");
       const outcomeRef = `refs/openclaw/pr-merge-outcomes/${revision}`;
       const symbolic = spawnSync(binary, ["-C", repository, "symbolic-ref", "--quiet", outcomeRef], { stdio: "ignore" });
       if (symbolic.error || symbolic.signal || symbolic.status !== 1 ||
@@ -550,10 +554,14 @@ try {
       const rejectedAdmin = action === "merge" && replacementHead === "" && record.route === "admin" &&
         record.accepted === false &&
         record.priorCiAdmin?.dispatchTransport === "rest";
-      if (record.version !== 1 || record.pr !== Number(revision) ||
-          record.base !== "main" || record.phase !== "intent" ||
-          record.method !== "squash" || record.landed !== null || !(retiringAuto || cancelledAuto || rejectedAdmin)) {
-        throw new Error("Current workflow recovery requires nonqueue auto retirement, confirmed cancelled auto replacement, or an unaccepted same-head REST admin intent");
+      const retainedGraphql = action === "retained-graphql" && replacementHead === "" && record.version === 2 &&
+        record.route === "immediate" && !Object.hasOwn(record, "transport") && record.retention?.binding?.oid === current.oid;
+      if (retainedGraphql && record.pr === Number(revision) && record.base === "main" && record.method === "squash" &&
+          record.workflowRecovery?.binding === current.oid && record.recovery?.providerRejection?.kind === "github-base-modified-graphql") return;
+      if (record.pr !== Number(revision) || record.base !== "main" || record.phase !== "intent" ||
+          record.method !== "squash" || record.landed !== null ||
+          !((retainedGraphql && record.accepted === false) || (record.version === 1 && (retiringAuto || cancelledAuto || rejectedAdmin)))) {
+        throw new Error("Current workflow recovery requires nonqueue auto retirement, confirmed cancelled auto replacement, or an unaccepted same-head REST admin or retained GraphQL intent");
       }
     };
     if (operation === "workflow-ready-snapshot") {
@@ -938,11 +946,15 @@ pr_read_workflow_binding() {
 }
 
 verify_pr_workflow_source() {
-  local inventory component
-  local components=(scripts/pr scripts/pr-lib)
+  local inventory
   inventory=$(pr_git -C "$canonical_repo_root" show "$1:scripts/pr-lib/wrapper-components.txt") || return 1
-  while IFS= read -r component; do components+=("$component"); done <<< "$inventory"
-  pr_batch_wrapper_git verify "$canonical_repo_root" "$1" "$2" "${components[@]}"
+  case "$inventory" in ''|$'\n'*|*$'\n\n'*) return 1 ;; esac
+  (
+    local IFS=$'\n'
+    set -f
+    # shellcheck disable=SC2086
+    pr_batch_wrapper_git verify "$canonical_repo_root" "$1" "$2" scripts/pr scripts/pr-lib $inventory
+  )
 }
 
 hold_pr_workflow_selection() {
@@ -1116,6 +1128,9 @@ pr_retire_created_anchor() {
     echo "Warning: retaining PR anchor whose bootstrap helpers cannot be authenticated: $1" >&2
     return 1
   fi
+  if [ "${OPENCLAW_PR_LIFETIME_FILE:-}" = "$pr_bootstrap_root/lifetime" ]; then
+    exec 7< "$OPENCLAW_PR_LIFETIME_FILE" || return 1
+  fi
   node "$pr_bootstrap_root/scripts/pr-lib/materialized-anchor.mjs" retire-created "$1"
 }
 
@@ -1124,8 +1139,13 @@ pr_retire_created_anchor() {
 pr_start_dependency_lifetime() {
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   if [ -n "${OPENCLAW_PR_LIFETIME_FILE:-}" ]; then return; fi
-  OPENCLAW_PR_LIFETIME_FILE=$(node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" create-lifetime "$pr_bootstrap_anchor" "$$") || return 1
+  local cleanup=""
+  if [ "${1:-}" = "$pr_bootstrap_revision" ]; then cleanup=local-cleanup; fi
+  OPENCLAW_PR_LIFETIME_FILE=$(node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" create-lifetime "$pr_bootstrap_anchor" "$$" "$cleanup") || return 1
   export OPENCLAW_PR_LIFETIME_FILE
+  if [ "$OPENCLAW_PR_LIFETIME_FILE" = "$pr_bootstrap_root/lifetime" ]; then
+    export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1
+  fi
   exec 7<> "$OPENCLAW_PR_LIFETIME_FILE"
   python3 -I -B "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime-process.py" shared 7 || return 1
   node "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" register-lifetime "$pr_bootstrap_anchor" "$$" || return 1
@@ -1254,6 +1274,9 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   }
   const privateDonor = preflight(root);
   if (!privateDonor && materialize(root, destination)) return;
+  if (process.env.OPENCLAW_PR_LIFETIME_FILE === join(dirname(destination), ".pr-bootstrap", "lifetime")) {
+    throw new Error("PR dependency cache device changed; select a matching installed OPENCLAW_PR_TOOLING_ROOT or recover the cache with scripts/pr dependency-cache-recover.");
+  }
 
   // The wrapper has already authenticated this source and verified its extracted
   // inventory. Recheck ancestry and manifest identity before executing install hooks.
@@ -1343,12 +1366,27 @@ try {
 EOF_TOOLING
 }
 
+pr_load_anchor_components() {
+  local IFS=$'\n' flags=$- component
+  anchor_components=(scripts/pr scripts/pr-lib)
+  case "$1" in
+    ''|$'\n'*|*$'\n\n'*)
+      while IFS= read -r component; do
+        anchor_components+=("$component")
+      done <<< "$1"
+      ;;
+    *)
+      set -f
+      # shellcheck disable=SC2206
+      anchor_components+=($1)
+      [[ $flags == *f* ]] || set +f
+      ;;
+  esac
+}
+
 # Select trusted wrapper code independently from the canonical repository root;
 # a linked wrapper may be removed by merge-run or gc before supervision ends.
 canonical_repo_root="$script_parent_dir/.."
-# Bootstrap paths stay fixed so an edited inventory cannot exclude itself from
-# the working-tree and anchor checks. The inventory owns the remaining closure.
-pr_wrapper_components=(scripts/pr scripts/pr-lib)
 # Anchor-exec handoff: this process was exec'd from wrapper bytes materialized
 # out of refs/remotes/origin/main by the selection logic below in a previous
 # wrapper. The env var conveys repository addressing only — code trust came
@@ -1390,23 +1428,24 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
   pr_read_workflow_binding "$@"
   if [ "$PR_WORKFLOW_BOOTSTRAP" != 1 ] && [ -x "$canonical_self" ] && { [ "$script_self" != "$canonical_self" ] || [ -n "$PR_WORKFLOW_PR" ]; }; then
     linked_inventory=$(pr_git -C "$script_parent_dir" show HEAD:scripts/pr-lib/wrapper-components.txt)
-    while IFS= read -r wrapper_component; do
-      pr_wrapper_components+=("$wrapper_component")
-    done <<< "$linked_inventory"
-    if ! pr_git -C "$script_parent_dir" diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
+    pr_load_anchor_components "$linked_inventory"
+    pr_wrapper_components=("${anchor_components[@]}")
+    if ! pr_git -C "$script_parent_dir" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
       echo "scripts/pr wrapper files have uncommitted changes in this worktree." >&2
       echo "Refusing to run unreviewed wrapper code from: $script_parent_dir" >&2
       exit 1
     fi
+    linked_commit=$(pr_git -C "$script_parent_dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || linked_commit=""
     linked_wrapper_revision=$(
-      pr_batch_wrapper_git revisions "$script_parent_dir" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
-    )
-    canonical_wrapper_revision=$(
-      pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
-    )
+      [ -n "$linked_commit" ] &&
+        pr_batch_wrapper_git revisions "$script_parent_dir" "$linked_commit" "${pr_wrapper_components[@]}" 2>/dev/null
+    ) || linked_wrapper_revision=""
     if [ "$script_self" != "$canonical_self" ] && [ -z "$PR_WORKFLOW_PR" ] && [ -n "$linked_wrapper_revision" ] &&
+      canonical_wrapper_revision=$(
+        pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${pr_wrapper_components[@]}" 2>/dev/null || true
+      ) &&
       [ "$linked_wrapper_revision" = "$canonical_wrapper_revision" ] &&
-      pr_git -C "$canonical_repo_root" diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
+      pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${pr_wrapper_components[@]/#/:(top)}"; then
       pr_bind_git_invocation || exit 1
       exec "$canonical_self" "$@"
     fi
@@ -1428,16 +1467,16 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
       anchor_inventory=$(pr_git -C "$script_parent_dir" show "$anchor_commit:scripts/pr-lib/wrapper-components.txt" 2>/dev/null); then
       # A newer anchor can add helpers outside the caller's inventory. Its own
       # closure governs canonical substitution as well as extraction below.
-      anchor_components=(scripts/pr scripts/pr-lib)
-      while IFS= read -r anchor_component; do
-        anchor_components+=("$anchor_component")
-      done <<< "$anchor_inventory"
-      anchor_wrapper_revision=$(
-        pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
-      )
-      canonical_wrapper_revision=$(
-        pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
-      )
+      if [ "$linked_inventory" != "$anchor_inventory" ]; then
+        pr_load_anchor_components "$anchor_inventory"
+      elif [ "$linked_commit" = "$anchor_commit" ]; then
+        anchor_wrapper_revision="$linked_wrapper_revision"
+      fi
+      if [ -z "$anchor_wrapper_revision" ]; then
+        anchor_wrapper_revision=$(
+          pr_batch_wrapper_git revisions "$script_parent_dir" "$anchor_commit" "${anchor_components[@]}" 2>/dev/null || true
+        )
+      fi
     fi
     linked_matches_anchor=0
     if [ -n "$linked_wrapper_revision" ] &&
@@ -1470,8 +1509,11 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
         # to the fetched origin/main anchor, exec-ing it runs exactly the trusted
         # anchor code; announce the substitution so it is never silent.
         if [ "$script_self" != "$canonical_self" ] && [ -n "$anchor_wrapper_revision" ] &&
+          canonical_wrapper_revision=$(
+            pr_batch_wrapper_git revisions "$canonical_repo_root" HEAD "${anchor_components[@]}" 2>/dev/null || true
+          ) &&
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
-          pr_git -C "$canonical_repo_root" diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
+          pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
           hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
           echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
           pr_bind_git_invocation || exit 1
@@ -1505,7 +1547,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           exec 9< "$anchor_exec_dir"
           pr_prepare_bootstrap "$anchor_exec_dir" "$anchor_commit" || exit 1
           trap 'pr_retire_created_anchor "$anchor_exec_dir" || true' EXIT
-          pr_start_dependency_lifetime || exit 1
+          pr_start_dependency_lifetime "$anchor_commit" || exit 1
           pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0
@@ -1778,7 +1820,8 @@ Usage:
     Repeated merge-run reconciles retained outcomes; it never retries an uncertain dispatch.
   scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery [--retain-resources] [--replacement-head <SHA> [--auto-merge]] [--current-workflow] [--merged-head <SHA>] [--cancel-auto [--observed-head <SHA>]] [--body-file <path>] [--legacy-refusal <evidence-directory>] [--pre-dispatch-refusal <evidence-directory>] [--admin-evidence <path> --confirmed-operator-admin]
     Explicitly authorize one new attempt after inspecting the retained outcome and remote history.
-    Version-2 resource-retention outcomes reconcile only; recovery never dispatches a successor.
+    Version-2 outcomes reconcile only unless --retain-resources and --current-workflow select a verified
+    GraphQL base-change rejection. Use both flags with a successor OID to finish interrupted completion.
     Defaults to the retained head; replacement requires an explicitly selected full lowercase 40-character SHA,
     freshly authored exact-head review/preparation and completed CI proof. Standing landing authority covers
     a replacement repairing the same scope; new scope or another method needs authorization. Never rebases automatically.
@@ -1787,7 +1830,8 @@ Usage:
     They also permit same-head recovery for a native fork refusal recorded before dispatch, or the known prior-CI REST base-modified HTTP 405 rejection.
     This reruns current admin admission and retains the original captures; other admin failures remain fenced.
     --current-workflow explicitly selects current official main for cancelled-auto replacement,
-    qualified same-head admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    qualified same-head admin recovery, --retain-resources after an exact GraphQL base-modified rejection,
+    or --cancel-auto retirement. The retained binding remains unchanged.
     Fork admin admission and recovery must be completable by that binding without deleting the contributor branch.
     --replacement-head <SHA> --auto-merge retires an unaccepted prior-CI REST admin intent fenced by a different
     exact current head, then requests ordinary current-head auto-merge. It requires exact-head github_pending

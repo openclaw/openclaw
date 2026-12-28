@@ -50,7 +50,7 @@ import {
   type MemorySourceIndexHeader,
   type MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
-import { refreshMemorySessionSourceState } from "./manager-source-state.js";
+import { refreshMemorySourceState, restoreMemoryFileProvenance } from "./manager-source-state.js";
 import { markMemoryVectorIndexClean } from "./manager-vector-rebuild-state.js";
 
 type StagingState = {
@@ -530,13 +530,21 @@ export function bindPostgresMemoryPublication(
         { publishFacts: true },
       );
     }
-    if (command.type === "source.refresh" || command.type === "source.delete") {
+    if (
+      command.type === "source.refresh" ||
+      command.type === "source.restoreFileProvenance" ||
+      command.type === "source.delete"
+    ) {
       return rebuilding
         ? { ok: true, value: false }
         : writeChangedIndex(() =>
             command.type === "source.refresh"
-              ? refreshMemorySessionSourceState(db, command.input)
-              : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(command.input),
+              ? refreshMemorySourceState(db, command.input)
+              : command.type === "source.restoreFileProvenance"
+                ? restoreMemoryFileProvenance(db, command.input)
+                : new MemorySourceIndexKernel(db, command.input.state).deleteIfCurrent(
+                    command.input,
+                  ),
           );
     }
     if (command.type === "cache.clear") {

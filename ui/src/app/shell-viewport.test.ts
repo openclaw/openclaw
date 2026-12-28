@@ -189,6 +189,63 @@ describe("shell visual viewport", () => {
     expect(inset()).toBe("0px");
   });
 
+  it("uses the layout height while the display handoff reports an invalid height", () => {
+    disconnect = connectShellViewport();
+    editor();
+    for (const heightDuringSwitch of [0, -82]) {
+      resize({ height: heightDuringSwitch });
+      expect(height()).toBe("844px");
+      expect(keyboard()).toBe(false);
+      expect(inset()).toBe("");
+    }
+    resize({ height: 451 });
+    expect(keyboard()).toBe(true);
+    expect(height()).toBe("451px");
+  });
+
+  it("refreshes a clipped standalone landscape viewport once per rotation and restores cover", () => {
+    const meta = document.createElement("meta");
+    meta.name = "viewport";
+    const original = "width=device-width, viewport-fit=cover, interactive-widget=resizes-content";
+    meta.content = original;
+    document.head.append(meta);
+    try {
+      let clipped = false;
+      vi.stubGlobal("matchMedia", () => ({ matches: clipped }));
+      disconnect = connectShellViewport();
+      clipped = true;
+      vi.stubGlobal("innerHeight", 587);
+      resize({ height: 587 });
+      expect(meta.content).toBe(original);
+      window.dispatchEvent(new Event("orientationchange"));
+      flush();
+      expect(meta.content).toContain("viewport-fit=contain");
+      vi.stubGlobal("innerHeight", 669);
+      resize({ height: 669, offsetTop: -82 });
+      expect(meta.content).toBe(original);
+      expect(height()).toBe("669px");
+      const input = editor();
+      resize({ height: 337, offsetTop: 0 });
+      expect(meta.content).toBe(original);
+      input.blur();
+      resize({ height: 587 });
+      expect(meta.content).toContain("viewport-fit=contain");
+      flush();
+      expect(meta.content).toBe(original);
+      window.dispatchEvent(new Event("orientationchange"));
+      resize({ scale: 2 });
+      expect(meta.content).toBe(original);
+      window.dispatchEvent(new Event("orientationchange"));
+      resize({ scale: 1 });
+      disconnect();
+      disconnect = undefined;
+      expect(meta.content).toBe(original);
+      expect(frames.size).toBe(0);
+    } finally {
+      meta.remove();
+    }
+  });
+
   it("leaves pinch zoom and panning to the browser, including while focused", () => {
     disconnect = connectShellViewport();
     editor();

@@ -12,6 +12,15 @@ import type {
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
 } from "./types.js";
+import * as workspaceFiles from "./workspace-files.js";
+
+export function allowFileNameSearchToFinish() {
+  const createBudget = workspaceFiles.createWorkspaceFileSearchBudget;
+  return vi.spyOn(workspaceFiles, "createWorkspaceFileSearchBudget").mockImplementation(() => ({
+    ...createBudget(),
+    deadline: performance.timeOrigin + performance.now() + 60_000,
+  }));
+}
 
 type SessionFilesOperation =
   | "list"
@@ -41,7 +50,10 @@ export function createSessionFilesHandlerInvoker(handlers: GatewayRequestHandler
     options: Partial<
       Pick<
         GatewayRequestHandlerOptions,
-        "client" | "withSessionTurnAuthority" | "sessionMutationAuthorization"
+        | "client"
+        | "withSessionTurnAuthority"
+        | "sessionMutationAuthorization"
+        | "sessionMutationCommitGuard"
       >
     > = {},
   ) => {

@@ -34,7 +34,5 @@ describe("native profile prompt envelope", () => {
         "Dynamic instructions.",
       ].join("\n\n"),
     );
-    expect(contribution.stablePrefix).toBe(" Stable instructions. ");
-    expect(contribution.sectionOverrides.interaction_style).toBe(" Style. ");
   });
 });

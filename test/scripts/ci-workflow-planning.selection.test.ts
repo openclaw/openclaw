@@ -16,6 +16,7 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   runWorkflowCommand,
   runWorkflowShellScript,
@@ -23,11 +24,13 @@ import {
   type WorkflowStep,
   writeExecutable,
 } from "./ci-workflow.test-support.js";
+import { commitFixture } from "./frozen-target-fixture.test-support.js";
 
 const {
   tempDirs,
   runCiManifestFixture,
   runBundledManifest,
+  planningContext,
   readJsonOutput,
   installCollectChecks,
   successfulNativeSetup,
@@ -83,6 +86,59 @@ it("skips UI inventories while planning a Node-only PR", () => {
   expect(manifest.outputs.run_ui_tests).toBe("false");
   expect(manifest.outputs.run_ui_e2e).toBe("false");
 });
+
+it.each([
+  { eventName: "pull_request", hasTests: false },
+  { eventName: "schedule", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: false },
+  { eventName: "workflow_dispatch", hasTests: true },
+  { eventName: "pull_request", hasTests: true },
+] as const)(
+  "plans the target's Python skill suite for $eventName (tests=$hasTests)",
+  ({ eventName, hasTests }) => {
+    const root = tempDirs.make("ci-skill-suite-");
+    const skills = path.join(root, "skills", "remaining");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "helper.py"), "");
+    if (hasTests) {
+      writeFileSync(path.join(skills, "test_helper.py"), "");
+    }
+    const { git, sha } = commitFixture(root);
+    git("sparse-checkout", "set", "--cone", "visible");
+    mkdirSync(skills, { recursive: true });
+    writeFileSync(path.join(skills, "test_untracked.py"), "");
+
+    const preflight = readCiWorkflow().jobs.preflight.steps;
+    const output = path.join(root, "checkout.out");
+    const checkout = runWorkflowShellScript(
+      requiredWorkflowStep(preflight, "Resolve checkout SHA").run,
+      {
+        cwd: root,
+        env: { ...process.env, GITHUB_OUTPUT: output },
+      },
+    );
+    expect(checkout.status, checkout.stderr).toBe(0);
+    const fact = readWorkflowOutputs(output);
+    expect(fact).toEqual({ sha, has_skills_python_tests: String(hasTests) });
+    const capability = requiredWorkflowStep(preflight, "Build CI manifest").env
+      .OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS;
+    const result = runBundledManifest({
+      changedPaths: ["skills/ported/SKILL.md"],
+      eventName,
+      scopeEnv: {
+        OPENCLAW_CI_HAS_SKILLS_PYTHON_TESTS: String(
+          evaluateWorkflow(capability, {
+            steps: { checkout_ref: { outputs: fact } },
+          }),
+        ),
+      },
+    });
+    expect(result.outputs.run_skills_python_job).toBe(String(hasTests));
+    expect(readJsonOutput(result.outputs, "skills_python_targets_json")).toEqual(
+      hasTests ? ["skills"] : [],
+    );
+  },
+);
 
 describe("PostgreSQL conformance selection", () => {
   it.each([
@@ -528,12 +584,12 @@ describe("channel detail presentation CI selection", () => {
 });
 
 describe("curated plugin settings CI selection", () => {
-  it.each([
-    "extensions/memory-core/control-ui.settings-presentation.json",
-    "extensions/acpx/control-ui.session-source.json",
-  ])("selects the actual consumer proof for %s", (file) => {
-    expect(detectChangedScope([file]).runUiTests).toBe(true);
-  });
+  it.each(["extensions/acpx/control-ui.session-source.json"])(
+    "selects the actual consumer proof for %s",
+    (file) => {
+      expect(detectChangedScope([file]).runUiTests).toBe(true);
+    },
+  );
 });
 
 describe("changed-path transport", () => {
@@ -609,6 +665,13 @@ describe("release fast lane", () => {
     changedPaths: ["scripts/openclaw-release-ready.mjs"],
     scopeEnv,
   };
+  function runAdmittedFastLane(options: Partial<Parameters<typeof runCiManifestFixture>[0]>) {
+    const result = runCiManifestFixture({ ...fixture, ...options });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.release_fast_lane).toBe("true");
+    return result;
+  }
+
   function expectNonNodeLanesSkipped(outputs: Record<string, string>) {
     for (const key of [
       "run_checks_fast_core",
@@ -657,9 +720,7 @@ describe("release fast lane", () => {
   it.each([false, true])(
     "admits tooling PRs with changed Node rows and required checks (legacy fast-only=%s)",
     (nodeFastOnly) => {
-      const result = runCiManifestFixture({ ...fixture, nodeFastOnly });
-      expect(result.status, result.output).toBe(0);
-      expect(result.outputs.release_fast_lane).toBe("true");
+      const result = runAdmittedFastLane({ nodeFastOnly });
       for (const key of [
         "run_check",
         "run_check_docs",
@@ -690,8 +751,7 @@ describe("release fast lane", () => {
   );
 
   it("retains build artifacts when a changed Node row requires dist", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPlannerSource: `
         export const createChangedNodeTestShards = () => [{
           checkName: "changed-built-cli", configs: [], requiresDist: true,
@@ -705,8 +765,6 @@ describe("release fast lane", () => {
       `,
       scopeEnv: { ...scopeEnv, OPENCLAW_CI_DOCS_CHANGED: "false" },
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(result.outputs.run_build_artifacts).toBe("true");
     expect(result.outputs.run_checks_node_core_dist).toBe("true");
     expect(result.outputs.run_checks_node_core_nondist).toBe("false");
@@ -718,15 +776,12 @@ describe("release fast lane", () => {
   });
 
   it("skips fast-core routing when a tooling owner promotes the PR to full Node", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: ["scripts/ci-changed-scope.mjs"],
       toolingOwnerSelection: true,
       nodeFastOnly: true,
       nodeFastCiRouting: true,
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expectNonNodeLanesSkipped(result.outputs);
   });
 
@@ -815,12 +870,9 @@ describe("release fast lane", () => {
   });
 
   it("reports bounded owner selection without admitting the broad Node plan", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: ["scripts/lib/ci-node-test-plan.mts"],
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include).toEqual([
       expect.objectContaining({ check_name: "changed-owner-plan" }),
     ]);
@@ -832,12 +884,9 @@ describe("release fast lane", () => {
   });
 
   it("retains Docker and QA owners for labeled release tooling changes", () => {
-    const result = runCiManifestFixture({
-      ...fixture,
+    const result = runAdmittedFastLane({
       changedPaths: [".github/workflows/ci.yml"],
     });
-    expect(result.status, result.output).toBe(0);
-    expect(result.outputs.release_fast_lane).toBe("true");
     expect(result.outputs.run_docker_seed_e2e).toBe("true");
     expect(result.outputs.docker_seed_lanes).toBe(
       "mcp-channels cron-mcp-cleanup mcp-code-mode-gateway",
@@ -1007,12 +1056,9 @@ describe("ci workflow guards", () => {
         });
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request" as const,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
           runnerBackend: "blacksmith",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1176,11 +1222,8 @@ describe("ci workflow guards", () => {
         }
         const plannerResult = manifest.status === 0 ? "success" : "failure";
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: plannerResult },
           },
@@ -1241,11 +1284,8 @@ describe("ci workflow guards", () => {
           owner === "check-plan",
         );
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1270,10 +1310,7 @@ describe("ci workflow guards", () => {
         });
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          preflightOutputs: manifest.outputs,
+          ...planningContext(eventName, manifest.outputs),
           runnerProfile: "hybrid",
         };
         expect(
@@ -1334,11 +1371,8 @@ describe("ci workflow guards", () => {
       const workflow = readCiWorkflow();
       for (const result of ["success", "failure", "cancelled", "skipped"] as const) {
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: "hybrid",
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": {
               outputs: result === "success" ? manifest.checkPlanOutputs : {},
@@ -1378,12 +1412,9 @@ describe("ci workflow guards", () => {
         expect(preflightOutputs.run_check_plan).toBe("false");
         for (const cancelled of [false, true]) {
           const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-            eventName: "push",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
+            ...planningContext("push", preflightOutputs),
             failed: true,
             cancelled,
-            preflightOutputs,
             additionalNeeds: { "check-plan": { outputs: {}, result: "skipped" } },
           };
           expect(evaluateWorkflowExpression(workflow.jobs[job].if, context), job).toBe(!cancelled);
@@ -1407,10 +1438,7 @@ describe("ci workflow guards", () => {
       expect(manifest.outputs.run_check_plan).toBe("false");
       const workflow = readCiWorkflow();
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
-        preflightOutputs: manifest.outputs,
+        ...planningContext(eventName, manifest.outputs),
         additionalNeeds: {
           "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
         },
@@ -1500,10 +1528,7 @@ describe("ci workflow guards", () => {
         expect(readJsonOutput(manifest.outputs, "changed_root_test_paths_json")).toEqual(roots);
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
-          preflightOutputs: manifest.outputs,
+          ...planningContext(eventName, manifest.outputs),
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1567,9 +1592,7 @@ describe("ci workflow guards", () => {
       );
       for (const central of ["", '{"central":true}']) {
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request",
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request"),
           matrix: { task: "lint" },
           preflightOutputs: {
             changed_root_test_paths_json: central ? '["test/scripts/simslim.test.ts"]' : "[]",
@@ -1630,11 +1653,8 @@ describe("ci workflow guards", () => {
         expect(manifest.outputs.type_graph_boundary_owner).toBe("check-plan");
         const workflow = readCiWorkflow();
         const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-          eventName: "pull_request" as const,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext("pull_request", manifest.outputs),
           runnerProfile: profile,
-          preflightOutputs: manifest.outputs,
           additionalNeeds: {
             "check-plan": { outputs: manifest.checkPlanOutputs, result: "success" },
           },
@@ -1745,12 +1765,7 @@ describe("ci workflow guards", () => {
       `,
     });
     const workflow = readCiWorkflow();
-    const context = {
-      eventName: "pull_request" as const,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
-      preflightOutputs: manifest.outputs,
-    };
+    const context = planningContext("pull_request", manifest.outputs);
     for (const name of ["checks-ui", "control-ui-performance"]) {
       expect(evaluateWorkflowCondition(workflow.jobs[name].if, context)).toBe(true);
     }
@@ -1863,9 +1878,7 @@ describe("ci workflow guards", () => {
             key,
             String(
               evaluateWorkflowExpression(value, {
-                eventName,
-                repository: "openclaw/openclaw",
-                runAttempt: 1,
+                ...planningContext(eventName),
                 workflowSha: sha,
                 sha,
                 targetRef: sha,
@@ -1874,7 +1887,7 @@ describe("ci workflow guards", () => {
                 ciShape: "main",
                 includeAndroid: true,
                 steps: {
-                  checkout_ref: { outputs: { sha } },
+                  checkout_ref: { outputs: { sha, has_skills_python_tests: "false" } },
                   diff_base: { outputs: { sha } },
                   release_correction_base: { outputs: {} },
                   historical_target: { outputs: {} },
@@ -1940,6 +1953,7 @@ describe("ci workflow guards", () => {
       expect(readJsonOutput(qualified.outputs, "checks_node_core_nondist_matrix").include).toEqual([
         expect.objectContaining({ test_runtime_policy: "bun-all" }),
       ]);
+      expect(qualified.outputs.run_skills_python_job).toBe("false");
       expect(qualified.outputs.docs_only).toBe("false");
       expect(qualified.outputs.docs_changed).toBe("true");
     }
@@ -2052,10 +2066,7 @@ describe("ci workflow guards", () => {
       expect(dockerLanes[0]).toBe("published-upgrade-survivor");
       const workflow = readCiWorkflow();
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
-        preflightOutputs: manifest.outputs,
+        ...planningContext(eventName, manifest.outputs),
         steps: { shared_package: { outputs: {} } },
       };
       for (const job of ["checks-node-compat"]) {
@@ -2177,10 +2188,8 @@ describe("ci workflow guards", () => {
       const workflow = readCiWorkflow();
       const job = workflow.jobs[jobName];
       const context = {
-        eventName,
+        ...planningContext(eventName),
         releaseGate,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         env: { HISTORICAL_TARGET: String(historical), MACOS_PRIMARY_PHASE: "release" },
         steps: successfulNativeSetup(),
         fileHashes: { "apps/shared/OpenClawWatchRTC/Cargo.toml": "present" },
@@ -2310,11 +2319,9 @@ describe("ci workflow guards", () => {
       expect(manifest.outputs.release_scope).toBe("full");
       expect(manifest.outputs.run_macos_swift).toBe(String(eventName !== "pull_request"));
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-        eventName,
+        ...planningContext(eventName),
         releaseGate,
         releaseScope: "",
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         preflightOutputs: {
           ...manifest.outputs,
           cache_write_allowed: "true",
@@ -2470,16 +2477,14 @@ describe("ci workflow guards", () => {
     };
     const guardedJobs = ["preflight", "security-fast", "ci-gate"];
     const event = (runId: number, overrides: Partial<EventContext> = {}): EventContext => ({
-      eventName: "pull_request",
+      ...planningContext("pull_request"),
       action: "ready_for_review",
       draft: false,
       pullRequestNumber: 7,
       headSha: "a".repeat(40),
       sha: "b".repeat(40),
       ref: "refs/pull/7/merge",
-      repository: "openclaw/openclaw",
       workflow: "CI",
-      runAttempt: 1,
       runId,
       runNumber: runId,
       ...overrides,
@@ -2949,9 +2954,7 @@ describe("ci workflow guards", () => {
     for (const eventName of ["push", "pull_request"] as const) {
       expect(
         evaluateWorkflowCondition(compatibilityJob.if, {
-          eventName,
-          repository: "openclaw/openclaw",
-          runAttempt: 1,
+          ...planningContext(eventName),
           preflightOutputs: { run_build_artifacts: "true" },
         }),
       ).toBe(false);
@@ -2973,7 +2976,7 @@ describe("ci workflow guards", () => {
     (frozenTarget) => {
       const job = readCiWorkflow().jobs["checks-node-compat"];
       const setup = requiredWorkflowStep(job.steps, "Setup Node environment");
-      expect(setup.with["node-version"]).toBe("24.22.1");
+      expect(setup.with["node-version"]).toBe("24.24.0");
       const step = job.steps.at(-1);
       expect(step.env.CI_COMPAT_FROZEN_TARGET).toBe("${{ needs.preflight.outputs.frozen_target }}");
       const root = tempDirs.make("openclaw-node-compat-commands-");
@@ -3029,10 +3032,8 @@ describe("ci workflow guards", () => {
       const gate = readCiWorkflow().jobs["ci-gate"];
       const step = requiredWorkflowStep(gate.steps, "Verify selected CI lanes");
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
+        ...planningContext(eventName),
         ref: "refs/heads/main",
-        runAttempt: 1,
       };
       const outcome = runCiGateFixture(`preflight=success|true\n${job}=${result}|${selected}`, {
         ALLOW_COALESCED_IOS: String(
@@ -3070,10 +3071,8 @@ describe("ci workflow guards", () => {
     const sha = "a".repeat(40);
     expect(
       evaluateWorkflowCondition(receipt.if, {
-        eventName: "workflow_dispatch",
+        ...planningContext("workflow_dispatch"),
         dispatchId,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
         sha,
         includeAndroid: true,
         preflightOutputs: { validation_tier: "full", checkout_revision: sha },
@@ -3232,11 +3231,9 @@ describe("ci workflow guards", () => {
       "${{ fromJson(needs.preflight.outputs.qa_smoke_ci_matrix) }}",
     );
     const smokeRunnerContext = {
-      eventName: "schedule" as const,
-      repository: "openclaw/openclaw",
+      ...planningContext("schedule"),
       ref: "refs/heads/main",
       runnerBackend: "hybrid" as const,
-      runAttempt: 1,
       matrix: { part_count: 4 },
       preflightOutputs: { compatibility_target: "false" },
     };

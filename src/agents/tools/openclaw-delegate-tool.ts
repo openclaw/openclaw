@@ -243,15 +243,12 @@ export function createOpenClawDelegateToolsForRun(
     label: "OpenClaw",
     catalogMode: "direct-only",
     description:
-      "Run system setup or repair. Natural-language requests use a separate model turn; exact config commands do not need helper inference. " +
-      "Use message 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>', or 'config validate' for deterministic config recovery with the same approval and write checks. " +
-      "Prefer your available tools for routine status and session/workspace checks. " +
-      "Gateway restart, config, channels, plugins, published ClawHub Template review/install, agents, models/providers, API keys. " +
-      "Supports multiple named custom/local model endpoints; provider IDs can be user-defined, while api selects the protocol. " +
-      "Setup flows use masked entry, which keeps keys out of model context; if the user already gave a key or token in chat, pass it along and OpenClaw stores it without echoing it. " +
-      "For shared MCP OAuth, set connectMcpServer to the server name to show the user its sign-in button after setup in this same call; only the owner in a direct chat can start it. Sign-in still needs the human's consent. " +
-      "Report each requested part separately; unsupported, unperformed, or pending parts are not done. " +
-      "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits application without asking for approval. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
+      "Set up or repair config, channels, plugins, agents, models/providers and API keys. Restart Gateway. Review/install published ClawHub Templates. Use other tools for routine work. " +
+      "Free text uses a model. Recover without one using 'config set <path> <value>', 'config unset <path>', 'config get <path>', 'config schema <path>' or 'config validate'. " +
+      "Run 'configure model provider <id>'. Only with the exact path it returns, send 'config set-ref <path> <source> <ref-id> provider <alias>'. Use saved references from this setup or masked entry only. Never request or echo keys, invent resolvers or send CLI flags. " +
+      "Custom/local provider IDs are user-defined. api selects protocol. " +
+      "connectMcpServer requires a direct owner chat and human consent. " +
+      "Report each outcome, even pending or unsupported. Changes wait for the user to approve unless current Full Access or standing delegation permits. Approve in requesting chat (buttons or /approve), else Control UI/OpenClaw apps.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {

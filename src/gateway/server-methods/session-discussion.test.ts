@@ -9,6 +9,7 @@ import {
 } from "../../infra/diagnostic-events.js";
 import type { SessionDiscussionProvider } from "../../plugins/session-discussion-registry.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { sessionDiscussionHandlers } from "./session-discussion.js";
 import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
 
@@ -123,12 +124,10 @@ describe("session discussion gateway methods", () => {
       ...ownedConfig,
       agents: { ownership: "explicit", entries: { ops: {}, research: {} } },
     };
-    expect(
+    expectRpcFailure(
       await invoke("session.discussion.info", { sessionKey: "global" }, ownerlessConfig),
-    ).toMatchObject({
-      ok: false,
-      error: { code: "INVALID_REQUEST", message: expect.stringContaining("has no explicit owner") },
-    });
+      { code: "INVALID_REQUEST", message: expect.stringContaining("has no explicit owner") },
+    );
     expect(registered.info).not.toHaveBeenCalled();
   });
 
@@ -193,10 +192,7 @@ describe("session discussion gateway methods", () => {
     });
     setDiagnosticsEnabledForProcess(true);
     try {
-      expect(await invoke()).toMatchObject({
-        ok: false,
-        error: { code: "UNAVAILABLE" },
-      });
+      expectRpcFailure(await invoke(), { code: "UNAVAILABLE" });
       await waitForDiagnosticEventsDrained();
       expect(phases).toEqual([
         expect.objectContaining({

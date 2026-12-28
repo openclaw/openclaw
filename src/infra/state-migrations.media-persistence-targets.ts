@@ -6,6 +6,10 @@ import { formatCliCommand } from "../cli/command-format.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isSessionArchiveArtifactName } from "../config/sessions/artifacts.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import {
+  isAgentDatabaseCorruptionLatched,
+  readAgentDatabaseCorruption,
+} from "../state/agent-database-admission.js";
 import { createAgentDatabaseDeletionClassifier } from "../state/agent-deletion-discovery.js";
 import { readAgentDatabaseDeletionSnapshot } from "../state/agent-deletion-journal.read.js";
 import type { AgentDeletionJournalDisposition } from "../state/agent-deletion-journal.types.js";
@@ -322,10 +326,22 @@ export function discoverAgentDatabaseMigrationTargets(params: {
       `Agent deletion journal ${deletionJournal.status === "unavailable" ? "missing" : "reconstructed"}; ${unverifiedTargets.length} store${unverifiedTargets.length === 1 ? "" : "s"} held back. Run ${formatCliCommand("openclaw doctor --fix", params.env)} to record recovery, then restore or delete each held agent explicitly.`,
     );
   }
+  const admitted = (list: AgentDatabaseMigrationTarget[]) =>
+    list.filter((target) => !isAgentDatabaseCorruptionLatched(target.path));
   return {
-    targets,
+    get targets() {
+      return admitted(targets);
+    },
     pendingDeletionTargets,
-    schemaTargets: [...targets, ...pendingDeletionTargets],
+    get schemaTargets() {
+      return admitted([...targets, ...pendingDeletionTargets]);
+    },
+    get corruptTargets() {
+      return targets.flatMap((target) => {
+        const refusal = readAgentDatabaseCorruption(target.path);
+        return refusal ? [{ ...target, refusal }] : [];
+      });
+    },
     retainedTargets,
     unverifiedTargets,
     deletionJournal,
@@ -345,6 +361,7 @@ export function agentDatabaseMigrationAdvisory(
     (discovery.targets.length > 0 ||
       discovery.pendingDeletionTargets.length > 0 ||
       discovery.registryRemovals.length > 0 ||
+      discovery.corruptTargets.length > 0 ||
       discovery.failures.length > 0)
   ) {
     return undefined;

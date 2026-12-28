@@ -240,6 +240,27 @@ it.each(
   expect(JSON.stringify(projected)).not.toContain("fixture-sensitive-authorization");
 });
 
+it.each(["invalid_api_key", "api_key_expired"])(
+  "keeps provider key failure %s through configured redaction unless registered",
+  (code) => {
+    const failures = [
+      { status: 401, message: "Request failed", cause: { code } },
+      {
+        status: 401,
+        message: '401 {"error":"no_service"}',
+        errorBody: { error: "no_service", code },
+      },
+    ];
+    for (const failure of failures) {
+      expect(projectProviderError(failure).errorCode).toBe(code);
+    }
+    registerSecretValueForRedaction(code);
+    for (const failure of failures) {
+      expect(projectProviderError(failure).errorCode).not.toBe(code);
+    }
+  },
+);
+
 it("requires managed fetch only inside a request-owned egress guard", async () => {
   const host = getAiTransportHost();
   const model = makeProviderModelFixture<"openai-chatgpt-responses">({

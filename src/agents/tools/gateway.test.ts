@@ -135,6 +135,14 @@ describe("gateway tool defaults", () => {
     timeoutMs: "5000",
   };
 
+  it.each([
+    ["computer.status", { probe: false }, "computer-run-steps"],
+    ["chat.history", { sessionKey: "agent:main:main" }, "chat-history-queue-observation"],
+  ] as const)("advertises the capability for %s", async (method, params, cap) => {
+    await callGatewayTool(method, {}, params);
+    expect(capturedGatewayCall().caps).toContain(cap);
+  });
+
   it("ignores per-call Gateway URL and token arguments", async () => {
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fallback-token");
     mocks.config = {

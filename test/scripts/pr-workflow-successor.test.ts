@@ -298,15 +298,18 @@ describePosix("workflow successor selection handoff", () => {
   });
 });
 
-const readyFixture = reuseBaselineFixture((root) => {
-  const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "ready");
-  const head = f.publish();
+function reviewBase(f: ReturnType<typeof createBaselineFixture>, head: string) {
   const tree = f.prepGit("rev-parse", "HEAD^{tree}");
   const binding = f.git(f.repo, "rev-parse", bindingRef);
   const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
-  writeFileSync(join(f.repo, "workflow-version"), "READY successor fixture\n");
-  f.git(f.repo, "add", "workflow-version");
-  f.git(f.repo, "commit", "-qm", "fix: READY workflow fixture");
+  return { head, tree, binding, source };
+}
+
+function reviewSuccessor(
+  f: ReturnType<typeof createBaselineFixture>,
+  { head, tree, binding, source }: ReturnType<typeof reviewBase>,
+  selector: "--ready-review" | "--incoming-review",
+) {
   const current = f.git(f.repo, "rev-parse", "HEAD");
   f.git(f.repo, "config", `url.${f.repo}.insteadOf`, "https://github.com/openclaw/openclaw.git");
   f.git(f.repo, "remote", "set-url", "origin", "https://github.com/openclaw/openclaw.git");
@@ -327,8 +330,18 @@ const readyFixture = reuseBaselineFixture((root) => {
     review,
     "--expected-hosted-head",
     head,
-    "--ready-review",
+    selector,
   ];
+  return { current, review, args };
+}
+
+const readyFixture = reuseBaselineFixture((root) => {
+  const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "ready");
+  const base = reviewBase(f, f.publish());
+  writeFileSync(join(f.repo, "workflow-version"), "READY successor fixture\n");
+  f.git(f.repo, "add", "workflow-version");
+  f.git(f.repo, "commit", "-qm", "fix: READY workflow fixture");
+  const successor = reviewSuccessor(f, base, "--ready-review");
   const files = f.snapshot([
     "prep-context.env",
     "pr-meta.json",
@@ -338,43 +351,19 @@ const readyFixture = reuseBaselineFixture((root) => {
     "prep.env",
     "prepare-push-result.env",
   ]);
-  return { ...f, head, tree, binding, source, current, review, args, files };
+  return { ...f, ...base, ...successor, files };
 });
 
 const incomingFixture = reuseBaselineFixture((root) => {
   const f = createBaselineFixture(root, 1, "IMPORTANT", undefined, "incoming");
   f.prepGit("checkout", "--detach", f.incoming);
-  const head = f.incoming;
-  const tree = f.prepGit("rev-parse", "HEAD^{tree}");
-  const binding = f.git(f.repo, "rev-parse", bindingRef);
-  const source = JSON.parse(f.git(f.repo, "show", `${binding}:binding.json`)).source as string;
+  const base = reviewBase(f, f.incoming);
   const cache = join(f.repo, "scripts/pr-lib/cache-lifetime.mjs");
   writeFileSync(cache, readFileSync(cache, "utf8") + "\n// Selected incoming workflow fixture.\n");
   const cacheHash = createHash("sha256").update(readFileSync(cache)).digest("hex");
   f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
   f.git(f.repo, "commit", "-qm", "fix: incoming workflow fixture");
-  const current = f.git(f.repo, "rev-parse", "HEAD");
-  f.git(f.repo, "config", `url.${f.repo}.insteadOf`, "https://github.com/openclaw/openclaw.git");
-  f.git(f.repo, "remote", "set-url", "origin", "https://github.com/openclaw/openclaw.git");
-  f.git(f.repo, "fetch", "-q", "origin", "main");
-  const review = f.prepGit("hash-object", "--no-filters", f.local("review.json"));
-  const args = [
-    "--expected-binding",
-    binding,
-    "--from-workflow",
-    source,
-    "--to-workflow",
-    current,
-    "--expected-head",
-    head,
-    "--expected-tree",
-    tree,
-    "--expected-review",
-    review,
-    "--expected-hosted-head",
-    head,
-    "--incoming-review",
-  ];
+  const successor = reviewSuccessor(f, base, "--incoming-review");
   const files = f.snapshot([
     "pr-meta.json",
     "pr-meta.env",
@@ -382,7 +371,7 @@ const incomingFixture = reuseBaselineFixture((root) => {
     "review-context.env",
     "review.json",
   ]);
-  return { ...f, head, tree, binding, source, current, review, args, files, cache, cacheHash };
+  return { ...f, ...base, ...successor, files, cache, cacheHash };
 });
 
 describePosix("incoming READY workflow succession", () => {

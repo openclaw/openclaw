@@ -11,7 +11,6 @@ import {
   deferSqlitePostCommitPublication,
   hasSqlitePostCommitScope,
 } from "../infra/sqlite-post-commit.js";
-import { createSqliteTerminalOpenLatch } from "../infra/sqlite-terminal-open-latch.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admission.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -42,6 +41,7 @@ import {
   revokeAgentDatabaseResources,
   withAgentDatabaseCloseFence,
 } from "./openclaw-agent-db-resources.js";
+import { agentDatabaseTerminalOpens } from "./openclaw-agent-db-terminal.js";
 import {
   clearOpenClawAgentDatabaseValidationCache,
   invalidateOpenClawAgentDatabaseValidation,
@@ -62,7 +62,7 @@ type AgentDatabaseLifecycle = typeof agentDatabaseBorrowers & {
       env: NodeJS.ProcessEnv;
     }
   >;
-  terminal: ReturnType<typeof createSqliteTerminalOpenLatch>;
+  terminal: typeof agentDatabaseTerminalOpens;
   unregisterExitClose: (() => void) | null;
   pending: Map<string, PendingAgentDatabaseOpen>;
   activePending: Set<PendingAgentDatabaseOpen>;
@@ -86,9 +86,7 @@ const cache = resolveGlobalSingleton<AgentDatabaseLifecycle>(
   () => ({
     ...agentDatabaseBorrowers,
     leases: new Map(),
-    terminal: createSqliteTerminalOpenLatch({
-      closeByPath: (pathname) => closeOpenClawAgentDatabaseByPath(pathname),
-    }),
+    terminal: agentDatabaseTerminalOpens,
     unregisterExitClose: null,
     pending: new Map(),
     activePending: new Set(),
@@ -96,6 +94,11 @@ const cache = resolveGlobalSingleton<AgentDatabaseLifecycle>(
   }),
 );
 
+agentDatabaseTerminalOpens.hooks.close = (pathname) => {
+  invalidateOpenClawAgentDatabaseValidation(pathname, "a refused open");
+  revokeSqliteDatabaseAdmissionsForPath(pathname);
+  closeOpenClawAgentDatabaseByPath(pathname);
+};
 agentDatabaseBorrowers.refreshIdleTimer = refreshAgentDatabaseIdleTimer;
 registerAgentDatabaseResourceReleaseHandler((resource) => {
   if (!getGatewayShutdownCleanupSignal().aborted) {
@@ -109,9 +112,12 @@ registerAgentDatabaseResourceReleaseHandler((resource) => {
 });
 
 const closeHandle = createAgentDatabaseHandleCloser(cache);
-export function closeCachedOpenClawAgentDatabase(database: OpenClawAgentDatabase) {
+export function closeCachedOpenClawAgentDatabase(
+  database: OpenClawAgentDatabase,
+  options?: { skipCheckpoint?: boolean },
+) {
   discardAgentShutdownCheckpoint({ path: database.path });
-  return closeHandle(database);
+  return closeHandle(database, options);
 }
 
 export function registerAgentDatabaseHandle(
@@ -370,6 +376,7 @@ export function readOpenClawAgentDatabaseWorkerLeaseReceipt(
 
 export async function settleOpenClawAgentDatabaseWorkerClose(
   pathname: string,
+  options?: { skipCheckpoint?: boolean },
 ): Promise<OpenClawAgentDatabaseWorkerCloseResult> {
   const resolvedPath = path.resolve(pathname);
   const errors: Error[] = [];
@@ -377,7 +384,7 @@ export async function settleOpenClawAgentDatabaseWorkerClose(
   if (database) {
     try {
       await stopAgentDatabaseWalMaintenance(database);
-      closeCachedOpenClawAgentDatabase(database);
+      closeCachedOpenClawAgentDatabase(database, options);
     } catch (error) {
       errors.push(error instanceof Error ? error : new Error(String(error)));
     }
@@ -440,8 +447,6 @@ export function closeOpenClawAgentDatabases(rootPath?: string): void {
 }
 
 export function recordOpenClawAgentDatabaseOpenFailure(pathname: string, error: Error): void {
-  invalidateOpenClawAgentDatabaseValidation(pathname, "a refused open");
-  revokeSqliteDatabaseAdmissionsForPath(pathname);
   cache.terminal.record(pathname, error);
 }
 

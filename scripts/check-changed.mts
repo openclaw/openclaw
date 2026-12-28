@@ -28,7 +28,11 @@ import {
   listStagedChangedPaths,
 } from "./changed-lanes.mts";
 import type { ChangedLaneResult } from "./changed-lanes.mts";
-import { detectChangedScope, isMacosToolingPath } from "./ci-changed-scope.mjs";
+import {
+  detectChangedScope,
+  isMacosToolingPath,
+  isSwiftBuildCacheMetadataPath,
+} from "./ci-changed-scope.mjs";
 import {
   booleanFlag,
   isOpenEndedTruthyValue,
@@ -150,6 +154,8 @@ const CONTROL_UI_CONTROLLERS_PATH_RE =
   /^(?:package\.json$|ui\/src\/|extensions\/(?:(?:workboard|memory-core|nostr|whatsapp)\/browser\/|(?:clawrouter|x)\/src\/control-ui\.tsx$)|config\/(?:control|plugin)-ui-\w+-baseline\.txt$|scripts\/(?:check-control-ui-controllers|control-ui-solid-inventory)\.mts$|scripts\/lib\/shrink-ratchet\.mts$|test\/scripts\/check-control-ui-controllers\.test\.ts$)/u;
 const CONTROL_UI_SETTING_IDS_PATH_RE =
   /^(?:package\.json$|ui\/src\/|src\/shared\/control-ui-settings\/|src\/plugins\/manifest-control-ui\.ts$|extensions\/[^/]+\/(?:browser\/|openclaw\.plugin\.json$)|config\/control-ui-setting-ids[^/]*\.txt$|scripts\/check-control-ui-setting-ids\.mts$)/u;
+const CONTROL_UI_TEST_SELECTORS_PATH_RE =
+  /^(?:ui\/src\/|scripts\/(?:check-control-ui-test-selectors|control-ui-solid-inventory)\.mts$)/u;
 const SHRINK_RATCHET_OWNER_PATH = "scripts/lib/shrink-ratchet.mts";
 const CORE_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.core.json";
 const EXTENSIONS_OXLINT_TS_CONFIG = "extensions/tsconfig.json";
@@ -637,6 +643,11 @@ export function createChangedCheckPlan(
                   name: "Control UI setting IDs",
                   args: ["check:control-ui-setting-ids"],
                 },
+                {
+                  ...command,
+                  name: "Control UI test selectors",
+                  args: ["check:control-ui-test-selectors"],
+                },
                 { ...command, name: "Control UI i18n catalog", args: ["lint:ui:i18n"] },
                 {
                   ...command,
@@ -934,7 +945,7 @@ export function createChangedCheckPlan(
   if (
     result.paths.some(
       (changedPath) =>
-        changedPath === "scripts/swift-build-cache-metadata.py" ||
+        isSwiftBuildCacheMetadataPath(changedPath) ||
         changedPath === SWIFT_BUILD_CACHE_METADATA_TEST_PATH,
     )
   ) {
@@ -1022,6 +1033,9 @@ export function createChangedCheckPlan(
   }
   if (!runAll && result.paths.some((file) => CONTROL_UI_SETTING_IDS_PATH_RE.test(file))) {
     addLint("Control UI setting IDs", ["check:control-ui-setting-ids"]);
+  }
+  if (!runAll && result.paths.some((file) => CONTROL_UI_TEST_SELECTORS_PATH_RE.test(file))) {
+    addLint("Control UI test selectors", ["check:control-ui-test-selectors"]);
   }
 
   if (typeLanes.all) {

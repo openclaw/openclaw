@@ -154,7 +154,7 @@ function resolveStreamingTextDelta(previousText: string, nextText: string): stri
   return nextText.startsWith(previousText) ? nextText.slice(previousText.length) : nextText;
 }
 
-export function buildOllamaChatRequest(params: {
+type OllamaChatRequestParams = {
   modelId: string;
   providerId?: string;
   messages: OllamaChatMessage[];
@@ -162,9 +162,23 @@ export function buildOllamaChatRequest(params: {
   options?: Record<string, unknown>;
   requestParams?: Record<string, unknown>;
   stream?: boolean;
-}): OllamaChatRequest {
+};
+
+export function buildOllamaChatRequest(params: OllamaChatRequestParams): OllamaChatRequest {
+  return buildChatRequest(params, "reference");
+}
+
+function buildChatRequest(
+  params: OllamaChatRequestParams,
+  source: "reference" | "selected",
+): OllamaChatRequest {
+  // A selected ID already excludes the provider. Its first segment can be
+  // an installed namespace, even if it matches the configured provider key.
   return {
-    model: normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
+    model:
+      source === "selected"
+        ? params.modelId.trim()
+        : normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
     messages: params.messages,
     stream: params.stream ?? true,
     ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
@@ -425,6 +439,7 @@ function refusedConfiguredSocket(error: unknown, url: string): boolean {
 }
 
 function createRawOllamaStreamFn(
+  modelIdSource: "reference" | "selected",
   providerBaseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   providerService?: OllamaLocalService,
@@ -498,15 +513,18 @@ function createRawOllamaStreamFn(
           ...(responseFormat !== undefined ? { format: responseFormat } : {}),
         };
 
-        const body = buildOllamaChatRequest({
-          modelId: model.id,
-          providerId: model.provider,
-          messages: ollamaMessages,
-          stream: true,
-          tools: ollamaTools,
-          options: ollamaOptions,
-          requestParams,
-        });
+        const body = buildChatRequest(
+          {
+            modelId: model.id,
+            providerId: model.provider,
+            messages: ollamaMessages,
+            stream: true,
+            tools: ollamaTools,
+            options: ollamaOptions,
+            requestParams,
+          },
+          modelIdSource,
+        );
         const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
         const headers =
@@ -917,7 +935,9 @@ export function createOllamaStreamFn(
   defaultHeaders?: ModelRequestHeaders,
 ): StreamFn {
   return wrapOllamaToolNames(
-    createPlainTextToolCallCompatWrapper(createRawOllamaStreamFn(baseUrl, defaultHeaders)),
+    createPlainTextToolCallCompatWrapper(
+      createRawOllamaStreamFn("reference", baseUrl, defaultHeaders),
+    ),
   );
 }
 
@@ -935,6 +955,7 @@ export function createConfiguredOllamaStreamFn(params: {
   return wrapOllamaToolNames(
     createPlainTextToolCallCompatWrapper(
       createRawOllamaStreamFn(
+        "selected",
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,

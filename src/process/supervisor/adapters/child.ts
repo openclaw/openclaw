@@ -27,10 +27,9 @@ import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
   resolveTrustedWindowsCmdExe,
-  resolveWindowsCommandShim,
+  resolveWindowsChildCommand,
 } from "../../windows-command.js";
 import { createOutputRelay } from "../service-child-output-relay.js";
-import { createServiceChildRelayAdapter } from "../service-child-relay-host.js";
 import type {
   AwaitedStdoutConsumer,
   ChildStdinMode,
@@ -47,7 +46,6 @@ class WindowsJobUnavailable extends Error {}
 
 const FORCE_KILL_WAIT_FALLBACK_MS = 4000;
 const FORCED_WINDOWS_CLOSE_SETTLE_MS = 250;
-const WINDOWS_PACKAGE_MANAGER_SHIMS = ["npm", "pnpm", "yarn", "npx"] as const;
 
 function resolveChildInvocation(params: {
   argv: string[];
@@ -68,13 +66,7 @@ function resolveChildInvocation(params: {
         : undefined,
   });
   const args = [...candidate.leadingArgv, ...params.argv.slice(1)];
-  const resolvedCommand =
-    candidate.resolution === "direct" && candidate.command === command
-      ? resolveWindowsCommandShim({
-          command,
-          cmdCommands: WINDOWS_PACKAGE_MANAGER_SHIMS,
-        })
-      : candidate.command;
+  const resolvedCommand = resolveWindowsChildCommand(command, candidate);
   if (!isWindowsBatchCommand(resolvedCommand)) {
     return {
       command: resolvedCommand,
@@ -135,6 +127,7 @@ export async function createChildAdapter(
   params: ChildAdapterInput,
 ): Promise<ProcessAdapterStartup<WorkerChildAdapter>> {
   if (params.anchoredShellCommand !== undefined) {
+    const { createServiceChildRelayAdapter } = await import("../service-child-relay-host.js");
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,
@@ -197,6 +190,7 @@ export async function createChildAdapter(
         preparedSpawn.wrapped &&
         (!getSpawnBroker() || params.secretInput || stdinMode === "overlapped")))
   ) {
+    const { createServiceChildRelayAdapter } = await import("../service-child-relay-host.js");
     return await createServiceChildRelayAdapter({
       executionIntent: params.executionIntent,
       executionScopeKey: params.executionScopeKey,

@@ -7,6 +7,7 @@ import {
   getAsyncWorkSignal,
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 
 describe("lazy media generation scheduler loading", () => {
   afterEach(() => {
@@ -16,8 +17,7 @@ describe("lazy media generation scheduler loading", () => {
   it("detaches completion work without bypassing cancellation for ordinary owned work", async () => {
     vi.resetModules();
     const schedulerReady = createDeferred();
-    const backgroundStarted = createDeferred();
-    const releaseBackground = createDeferred();
+    const backgroundGate = createEnteredGate();
     const ownedStarted = createDeferred();
     const parent = new AsyncWorkScope();
     const requestContext = new AsyncLocalStorage<string>();
@@ -37,8 +37,7 @@ describe("lazy media generation scheduler loading", () => {
           await trackAsyncWork(async () => {
             backgroundSignal = getAsyncWorkSignal();
             backgroundRequestContext = requestContext.getStore();
-            backgroundStarted.resolve();
-            await releaseBackground.promise;
+            await backgroundGate.hold();
           });
         });
         void trackAsyncWork(async () => {
@@ -60,7 +59,7 @@ describe("lazy media generation scheduler loading", () => {
     });
 
     await schedulerReady.promise;
-    await Promise.all([backgroundStarted.promise, ownedStarted.promise]);
+    await Promise.all([backgroundGate.entered, ownedStarted.promise]);
     const drain = parent.drain();
     const drainedBeforeBackground = await Promise.race([
       drain.then(() => true),
@@ -74,7 +73,7 @@ describe("lazy media generation scheduler loading", () => {
       expect(backgroundSignal).toBeUndefined();
       expect(backgroundRequestContext).toBeUndefined();
     } finally {
-      releaseBackground.resolve();
+      backgroundGate.release();
       await drain;
     }
   });

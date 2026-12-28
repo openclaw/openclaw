@@ -295,7 +295,7 @@ describe("Agents API completed reply settlement", () => {
         update: {
           message: saved.message,
           messageId: saved.id,
-          messageSeq: 1,
+          anchor: expect.objectContaining({ entryId: saved.id, displaySeq: 1 }),
           runId: fixture.params.runId,
           assistantItemIds: [`${replyKey}:answer-fixture`, `${replyKey}:reply`],
         },

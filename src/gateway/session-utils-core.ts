@@ -72,6 +72,16 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
   };
 }
 
+export function sidebarChildPlacement(
+  entry: Pick<SessionEntry, "sidebarRoot" | "$sidebarParentKey">,
+  parent: string,
+): boolean | undefined {
+  if (entry.sidebarRoot) {
+    return false;
+  }
+  return entry.$sidebarParentKey ? entry.$sidebarParentKey === parent : undefined;
+}
+
 export function matchesSessionArchiveFilter(
   entry: Pick<SessionEntry, "archivedAt">,
   archived: SessionsListParams["archived"],
@@ -236,7 +246,7 @@ export function shouldPropagateChildActivity(
   ownerSessionKey: string,
 ): boolean {
   return (
-    entry.sidebarRoot !== true ||
+    sidebarChildPlacement(entry, ownerSessionKey) !== false ||
     parseAgentSessionKey(key)?.rest.startsWith("subagent:") === true ||
     resolveSessionChildController(key, entry) === ownerSessionKey
   );
@@ -301,6 +311,23 @@ export function resolveSessionChildOwners(params: {
     owners: result,
   });
   return result;
+}
+
+export function isSessionChildOf(
+  params: Parameters<typeof resolveSessionChildOwners>[0],
+  owner: string,
+): boolean {
+  const { key, entry } = params;
+  if (key === owner) {
+    return false;
+  }
+  if (
+    normalizeOptionalString(entry.parentSessionKey) !== owner &&
+    normalizeOptionalString(entry.spawnedBy) !== owner
+  ) {
+    return resolveSessionChildController(key, entry) === owner;
+  }
+  return resolveSessionChildOwners(params).includes(owner);
 }
 
 export function sessionEntryChildOwnersChanged(

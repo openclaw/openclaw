@@ -366,13 +366,15 @@ run_update_smoke() {
 
 verify_historical_self_update_warning() {
   local stderr="$1" outcome="$2" updater_status="$3"
-  [[ "$PACKAGE_NAME" == "openclaw" && "$UPDATE_BASELINE_VERSION" == "2026.9.4" &&
-     "$UPDATE_EXPECT_VERSION" == "2026.9.5" &&
-     "$outcome" == "applied" && "$updater_status" == "0" ]] || return 1
+  [[ "$PACKAGE_NAME" == "openclaw" && "$outcome" == "applied" && "$updater_status" == "0" ]] || return 1
+  case "$UPDATE_BASELINE_VERSION:$UPDATE_EXPECT_VERSION" in
+    2026.9.4:2026.9.5|2026.11.33:2026.11.34) ;;
+    *) return 1 ;;
+  esac
   local line warning_count=0
   while IFS= read -r line; do
     [[ "$line" == *"config was written by version"* ]] || continue
-    [[ "$line" == "Your OpenClaw config was written by version 2026.9.5, but this command is running 2026.9.4." ]] || return 1
+    [[ "$line" == "Your OpenClaw config was written by version ${UPDATE_EXPECT_VERSION}, but this command is running ${UPDATE_BASELINE_VERSION}." ]] || return 1
     warning_count=$((warning_count + 1))
   done <<<"$stderr"
   [[ "$warning_count" == "1" ]] || return 1
@@ -382,7 +384,7 @@ verify_historical_self_update_warning() {
   npm_root="$(quiet_npm root -g)" || return 1
 
 
-  node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
+  UPDATE_JSON="$UPDATE_JSON" node - "$cmd_path" "$npm_root/$PACKAGE_NAME" "$UPDATE_EXPECT_VERSION" <<'NODE' || return 1
 const fs = require("node:fs");
 const path = require("node:path");
 const assert = require("node:assert/strict");
@@ -390,6 +392,15 @@ const [command, root, expected] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 const bin = typeof manifest.bin === "string" ? manifest.bin : manifest.bin?.[manifest.name];
 assert.equal(manifest.version, expected);
+if (expected === "2026.11.34") {
+  // The published 11.33 updater reports the post-swap build on a completed apply.
+  const result = JSON.parse(process.env.UPDATE_JSON);
+  assert.equal(manifest.name, "openclaw");
+  assert.equal(result.status, "ok");
+  assert.ok(typeof result.after.buildId === "string" && result.after.buildId.length > 0);
+  const installed = JSON.parse(fs.readFileSync(path.join(root, "dist/build-info.json"), "utf8"));
+  assert.equal(installed.buildId, result.after.buildId);
+}
 assert.equal(typeof bin, "string");
 assert.equal(fs.realpathSync(command), fs.realpathSync(path.join(root, bin)));
 NODE
@@ -747,7 +758,7 @@ NODE
 
   if [[ "$update_stderr" == *"config was written by version"* ]]; then
     if verify_historical_self_update_warning "$update_stderr" "$expected_outcome" "$update_status"; then
-      echo "WARN: published 2026.9.4 updater emitted its old-process warning; fresh PATH and global install verified as 2026.9.5" >&2
+      echo "WARN: published $UPDATE_BASELINE_VERSION updater emitted its old-process warning; fresh PATH and global install verified as $UPDATE_EXPECT_VERSION" >&2
     else
       echo "ERROR: openclaw update emitted a self-update version-skew warning" >&2
       return 1

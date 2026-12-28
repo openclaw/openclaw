@@ -8,7 +8,7 @@ title: "Docker networking, providers, and storage"
 sidebarTitle: "Networking and storage"
 ---
 
-Bind modes, host-provider URLs, the Claude CLI backend, Bonjour/mDNS, and mounted state. Part of the [Docker](/install/docker) guide.
+Part of the [Docker](/install/docker) guide.
 
 ## LAN vs loopback
 
@@ -18,7 +18,7 @@ Bind modes, host-provider URLs, the Claude CLI backend, Bonjour/mDNS, and mounte
 - `loopback`: only processes inside the container network namespace can reach the gateway directly.
 
 <Note>
-Use bind mode values in `gateway.bind` (`lan` / `loopback` / `custom` / `tailnet` / `auto`), not host aliases like `0.0.0.0` or `127.0.0.1`. Also note `loopback` and `tailnet` are host-centric: inside a container network namespace there is no Tailscale interface, and both modes leave published ports unable to reach the gateway (`tailnet` falls back to loopback-only). Containerized gateways should keep `lan` (the setup default) or use `custom` with `customBindHost: "0.0.0.0"`.
+`gateway.bind` takes `lan`, `loopback`, `custom`, `tailnet`, or `auto`, not an address such as `0.0.0.0`. In a container, keep `lan`, or use `custom` with `customBindHost: "0.0.0.0"`. With `loopback` or `tailnet`, the published port cannot reach the Gateway.
 </Note>
 
 ## Host local providers
@@ -30,7 +30,7 @@ Inside the container, `127.0.0.1` is the container itself, not the host. Use `ho
 | LM Studio | `http://127.0.0.1:1234`  | `http://host.docker.internal:1234`  |
 | Ollama    | `http://127.0.0.1:11434` | `http://host.docker.internal:11434` |
 
-The bundled setup uses those URLs as LM Studio/Ollama onboarding defaults, and `docker-compose.yml` maps `host.docker.internal` to the host gateway on Linux Docker Engine (Docker Desktop provides the same alias on macOS/Windows). Host services must listen on an address Docker can reach:
+Onboarding in Docker uses these URLs by default. The host services must listen on an address Docker can reach:
 
 ```bash
 lms server start --port 1234 --bind 0.0.0.0
@@ -41,7 +41,7 @@ Using your own Compose file or `docker run`? Add the same mapping yourself, e.g.
 
 ## Claude CLI backend in Docker
 
-The official image does not pre-install Claude Code. Install and log in inside the container's `node` user, then persist that container home so image upgrades don't erase the binary or auth state.
+The official image does not include Claude Code. Install it in the container and keep `/home/node` in a volume, so upgrades do not erase it or its login.
 
 For a new install, enable a persistent `/home/node` volume before running setup:
 
@@ -51,7 +51,7 @@ export OPENCLAW_HOME_VOLUME="openclaw_home"
 ./scripts/docker/setup.sh
 ```
 
-For an existing install, stop the stack and reload the current `.env` values first — the setup script always rewrites `.env` from the current shell and defaults, it doesn't read the file on its own:
+For an existing install, stop the stack and load your `.env` values into the shell first. The setup script rewrites `.env` from the shell and the defaults:
 
 ```bash
 set -a
@@ -61,7 +61,7 @@ export OPENCLAW_HOME_VOLUME="${OPENCLAW_HOME_VOLUME:-openclaw_home}"
 ./scripts/docker/setup.sh
 ```
 
-If `.env` contains values your shell can't source, re-export what you rely on manually first (`OPENCLAW_IMAGE`, ports, bind mode, custom paths, `OPENCLAW_EXTRA_MOUNTS`, sandbox, skip-onboarding). The generated overlay mounts the home volume for both `openclaw-gateway` and `openclaw-cli`; run the remaining commands with that overlay (and `docker-compose.override.yml` first, if you use one):
+If your shell cannot read a value in `.env`, export it by hand first. Then install Claude Code. Add `-f docker-compose.override.yml` before the extra file if you use one:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.extra.yml run --rm \
@@ -69,11 +69,7 @@ docker compose -f docker-compose.yml -f docker-compose.extra.yml run --rm \
   'curl -fsSL https://claude.ai/install.sh | bash'
 ```
 
-The native installer writes `claude` to `/home/node/.local/bin/claude`. The
-OpenClaw image includes `/home/node/.local/bin` on `PATH`, so the bundled
-Anthropic plugin resolves it without an adapter config override.
-
-Log in and verify from the same persisted home:
+Log in and verify:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.extra.yml run --rm \
@@ -87,7 +83,7 @@ docker compose -f docker-compose.yml -f docker-compose.extra.yml run --rm \
   openclaw-cli models list --provider anthropic
 ```
 
-The login keeps `anthropic/*` model refs and runs them through the bundled `claude-cli` backend:
+`anthropic/*` models now run through the `claude-cli` backend. Test it:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.extra.yml run --rm \
@@ -97,7 +93,7 @@ docker compose -f docker-compose.yml -f docker-compose.extra.yml run --rm \
   --message "Say hello from Docker Claude CLI"
 ```
 
-`OPENCLAW_HOME_VOLUME` persists the native install under `/home/node/.local/bin` and `/home/node/.local/share/claude`, plus Claude Code settings/auth under `/home/node/.claude` and `/home/node/.claude.json`. Persisting only `/home/node/.openclaw` is not enough; if you use `OPENCLAW_EXTRA_MOUNTS` instead of a home volume, mount all of those Claude paths into both services.
+If you use `OPENCLAW_EXTRA_MOUNTS` instead of a home volume, mount `/home/node/.local/bin`, `/home/node/.local/share/claude`, `/home/node/.claude`, and `/home/node/.claude.json` into both services.
 
 <Note>
 For shared production automation or predictable Anthropic billing, prefer the Anthropic API-key path. Claude CLI reuse follows Claude Code's installed version, account login, billing, and update behavior.
@@ -105,46 +101,31 @@ For shared production automation or predictable Anthropic billing, prefer the An
 
 ## Bonjour / mDNS
 
-Docker bridge networking usually doesn't forward Bonjour/mDNS multicast (`224.0.0.251:5353`) reliably. When `OPENCLAW_DISABLE_BONJOUR` is unset, the bundled Bonjour plugin auto-disables LAN advertising once it detects it's running in a container, so it won't crash-loop retrying multicast the bridge drops. Set `OPENCLAW_DISABLE_BONJOUR=1` to force it off regardless of detection, or `0` to force it on (only on host networking, macvlan, or another network where mDNS multicast is known to work).
+Docker bridge networks usually do not forward mDNS, so LAN advertising is off by default in a container. Use the published Gateway URL, Tailscale, or wide-area DNS-SD instead.
 
-Use the published Gateway URL, Tailscale, or wide-area DNS-SD for Docker hosts otherwise. See [Bonjour discovery](/gateway/bonjour) for gotchas and troubleshooting.
+Set `OPENCLAW_DISABLE_BONJOUR=0` to turn it on, only on a network where mDNS works, such as host networking or macvlan. `1` always turns it off. See [Bonjour discovery](/gateway/bonjour).
 
 ## Storage and persistence
 
-Docker Compose bind-mounts `OPENCLAW_CONFIG_DIR` to `/home/node/.openclaw`, `OPENCLAW_WORKSPACE_DIR` to `/home/node/.openclaw/workspace`, and `OPENCLAW_AUTH_PROFILE_SECRET_DIR` to `/home/node/.config/openclaw`, so those paths survive container replacement. When a variable is unset, `docker-compose.yml` falls back under `${HOME}`, or `/tmp` if `HOME` itself is missing, so `docker compose up` never emits an empty-source volume spec on bare environments.
+These host directories survive container replacement:
 
-Keep SQLite state on a persistent local filesystem on the Docker host, including
-any custom database paths. Use a local bind mount or a Docker volume backed by
-local storage; a named volume can still use a network-backed driver. Avoid NAS
-mounts over NFS, SMB, or CIFS: they do not provide the shared-memory coordination
-SQLite WAL requires, which can cause corruption.
+| Variable                           | Mounted at                       | Contains                                                                                        |
+| ---------------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `OPENCLAW_CONFIG_DIR`              | `/home/node/.openclaw`           | `openclaw.json`, `.env` secrets, databases, sign-ins, and installed plugins                     |
+| `OPENCLAW_WORKSPACE_DIR`           | `/home/node/.openclaw/workspace` | Agent workspace                                                                                 |
+| `OPENCLAW_AUTH_PROFILE_SECRET_DIR` | `/home/node/.config/openclaw`    | Recovery key for older encrypted OAuth credentials. Keep it separate from the config directory. |
 
-OpenClaw automatically uses rollback journaling (`journal_mode=DELETE`) on
-detected NFS/SMB/CIFS mounts. This protection does not make network storage the
-recommended deployment or remove its locking requirements. [Doctor](/gateway/doctor/checks)
-warns about confirmed network-backed SQLite paths without blocking updates. To
-relocate, stop the Gateway, back up the state, and move the whole state directory
-and any custom database paths to local storage before restarting. Keep one
-Gateway replica per state volume and follow the
-[stop-first upgrade sequence](/install/docker#upgrading-container-images).
+<Warning>
+OAuth tokens are stored as plaintext in the config directory. Treat it and its backups as
+credentials.
+</Warning>
 
-On volumes that require rollback journaling, including gVisor `9p` volumes,
-Gateway startup prepares each agent database for writing before admitting its
-runtime readers. This lets an existing WAL database switch to rollback journaling
-without those readers blocking the journal-mode change.
-
-That mounted config directory holds:
-
-- `openclaw.json` for behavior config
-- `state/openclaw.sqlite` for shared provider auth and `agents/<agentId>/agent/openclaw-agent.sqlite` for agent-local OAuth/API-key profiles
-- `.env` for env-backed runtime secrets such as `OPENCLAW_GATEWAY_TOKEN`
-
-The auth-profile secret directory stores the local encryption key used to recover legacy encrypted OAuth sidecar credentials. Keep it with your Docker host state, but separate from `OPENCLAW_CONFIG_DIR`.
-
-Current OAuth token material is stored as plaintext in SQLite under `OPENCLAW_CONFIG_DIR`, including access, refresh, and ID-token values. The separate key mount does not encrypt current SQLite rows or protect these tokens from a state-only backup or copy. Treat the config directory and its backups as credentials.
-
-Installed downloadable plugins store package state under the mounted OpenClaw home, so install records and package roots survive container replacement; gateway startup does not regenerate bundled-plugin dependency trees.
+Keep the state on a local disk of the Docker host, including any custom database paths.
+Network mounts (NFS, SMB, or CIFS) can corrupt SQLite databases, and a named volume can
+still use a network driver. [Doctor](/gateway/doctor/checks) warns about network paths. To
+move, stop the Gateway, back up the state, move the whole state directory and any custom
+database paths to local storage, then start again. Run only one Gateway per state volume.
 
 For full VM persistence details, see [Docker VM Runtime - What persists where](/install/docker-vm-runtime#what-persists-where).
 
-**Disk growth hotspots:** `media/`, per-agent SQLite databases, legacy session JSONL transcripts, the shared SQLite state database, installed plugin package roots, and rolling file logs under the selected state directory's `logs/` directory.
+If the disk fills up, check `media/`, `logs/`, the SQLite databases, and installed plugins in the config directory.

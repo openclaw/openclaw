@@ -32,6 +32,7 @@ struct ChatContextWeight: Decodable, Equatable, Sendable {
         struct Entry: Decodable, Equatable, Sendable {
             let name: String
             let schemaChars: Int?
+            let summaryChars: Int?
         }
 
         let listChars: Int
@@ -76,7 +77,8 @@ extension ChatContextWeight {
     func categories(used: Int) -> [ChatContextCategory] {
         let fileChars: Int? = self.injectedWorkspaceFiles.contains { $0.injectedChars == nil } ? nil :
             self.injectedWorkspaceFiles.reduce(0) { $0 + ($1.injectedChars ?? 0) }
-        let fixed = Self.estimate(self.systemPrompt.chars + self.tools.schemaChars)
+        let summaryChars = self.tools.entries.reduce(0) { $0 + ($1.summaryChars ?? 0) }
+        let fixed = Self.estimate(self.systemPrompt.chars + self.tools.schemaChars + summaryChars)
         let files = self.injectedWorkspaceFiles.map { file in
             ChatContextCategory.Entry(
                 id: file.path,
@@ -84,12 +86,12 @@ extension ChatContextWeight {
                 detail: file.origin?.rootPath ?? (file.path as NSString).deletingLastPathComponent,
                 tokens: file.injectedChars.map(Self.estimate))
         }
-        let tools = self.tools.entries.map {
+        let tools = self.tools.entries.map { tool in
             ChatContextCategory.Entry(
-                id: $0.name,
-                name: $0.name,
+                id: tool.name,
+                name: tool.name,
                 detail: nil,
-                tokens: $0.schemaChars.map(Self.estimate))
+                tokens: tool.schemaChars.map { Self.estimate($0 + (tool.summaryChars ?? 0)) })
         }
         let skills = self.skills.entries.map {
             ChatContextCategory.Entry(id: $0.name, name: $0.name, detail: nil, tokens: Self.estimate($0.blockChars))
@@ -105,7 +107,7 @@ extension ChatContextWeight {
             ChatContextCategory(kind: .files, tokens: fileChars.map(Self.estimate), entries: files),
             ChatContextCategory(
                 kind: .tools,
-                tokens: Self.estimate(self.tools.schemaChars + self.tools.listChars),
+                tokens: Self.estimate(self.tools.schemaChars + self.tools.listChars + summaryChars),
                 entries: tools),
             ChatContextCategory(kind: .skills, tokens: Self.estimate(self.skills.promptChars), entries: skills),
             ChatContextCategory(kind: .system, tokens: system, entries: []),

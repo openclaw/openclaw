@@ -253,6 +253,11 @@ it.each([
   ["subagent", "NO_REPLY", { lane: "subagent" }],
   ["private", "", { privateCompletion: true }],
   [
+    "MCP job",
+    "NO_REPLY",
+    { inputProvenance: { kind: "internal_system", sourceTool: "exec", mcpTask: true } },
+  ],
+  [
     "webchat",
     "NO_REPLY",
     { inputProvenance: { kind: "internal_system", sourceTool: "test-required-result" } },

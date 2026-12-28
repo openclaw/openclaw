@@ -14,13 +14,6 @@ import type { createGatewayInstanceRuntime } from "../../../gateway/server-insta
 import { createChatAbortContext } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
-import { placementTurnOwner } from "../../../gateway/worker-environments/placement-record.js";
-import { createWorkerSessionPlacementStore } from "../../../gateway/worker-environments/placement-store.js";
-import { advancePlacementFixtureToActive } from "../../../gateway/worker-environments/placement-test-fixtures.js";
-import {
-  bindWorkerTurnOwner,
-  getWorkerTurnExecutionIdentityCapability,
-} from "../../../gateway/worker-environments/placement-turn-claim-events.js";
 import { withTimeout } from "../../../infra/fs-safe.js";
 import {
   bindGatewayContextResolver,
@@ -28,7 +21,6 @@ import {
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
@@ -205,48 +197,6 @@ export async function createSpawnBoundaryParent(params: {
     parentRunId,
     requesterOrigin: params.requesterOrigin,
   };
-}
-
-export async function createBoundWorker(
-  bound: Awaited<ReturnType<typeof createSpawnBoundaryParent>>,
-) {
-  const { parentSessionKey, parentRunId } = bound;
-  const database = openOpenClawStateDatabase();
-  const store = createWorkerSessionPlacementStore({ database });
-  const session = { sessionId: "parent-session", agentId: "main", sessionKey: parentSessionKey };
-  const placement = await advancePlacementFixtureToActive(
-    store,
-    database,
-    { ...session, executionMode: "worker-turn" },
-    {
-      environmentId: "queued-worker-environment",
-      ownerEpoch: 1,
-      remoteWorkspaceDir: "/workspace/queued-worker",
-    },
-  );
-  const claim = await store.claimTurn({
-    ...session,
-    owner: placementTurnOwner(placement),
-    claimId: "queued-worker-claim",
-    runId: parentRunId,
-  });
-  await bindWorkerTurnOwner(
-    store,
-    claim,
-    bound.admitted.executionIdentityToken,
-    bound.admission.operationalRunInstance,
-    { ...session, storePath: bound.storePath },
-    () => {
-      if (!getAdmittedRunDelegatedAuthority(bound.admitted)) {
-        throw new Error("worker parent no longer active");
-      }
-    },
-  );
-  const capability = expectDefined(
-    getWorkerTurnExecutionIdentityCapability(store, claim),
-    "admitted worker capability",
-  );
-  return { store, session, claim, capability };
 }
 
 export function createBoundSpawnInvocation(

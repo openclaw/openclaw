@@ -9,6 +9,7 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -238,7 +239,7 @@ it.each(["token", "password"] as const)(
           heldRead = await held("read");
           heldWrite = await held("write");
           heldPolicy = await held("policy");
-          const opened = createDeferred();
+          const opened = createTestCheckpoint();
           const open = fs.open;
           let heldOpen = false;
           using openSpy = vi.spyOn(fs, "open").mockImplementation(async (name, flags, perms) => {
@@ -253,11 +254,7 @@ it.each(["token", "password"] as const)(
           const pendingMedia = fetch(mediaUrl({ meta: "1" }), {
             headers: { Authorization: `Bearer ${credential("A")}` },
           });
-          await awaitGateBeforeSettlement(
-            opened.promise,
-            pendingMedia,
-            "Media response settled before file open",
-          );
+          await opened.waitBefore(pendingMedia, "Media response settled before file open");
           expect(openSpy).toHaveBeenCalled();
           const rotate = await rpc("A", "config.set", {
             baseHash: original.body.payload!.hash,
@@ -390,7 +387,7 @@ it.each(["operator.admin", "operator.read"])(
           expect(await (await fetch(media({ mediaTicket: ticket }))).text()).toBe(
             "paired ticket marker",
           );
-          const opened = createDeferred();
+          const opened = createTestCheckpoint();
           const open = fs.open;
           let held = false;
           using openSpy = vi.spyOn(fs, "open");
@@ -404,11 +401,7 @@ it.each(["operator.admin", "operator.read"])(
             return handle;
           });
           const pending = fetch(media({ meta: "1" }), { headers });
-          await awaitGateBeforeSettlement(
-            opened.promise,
-            pending,
-            "media settled before source gate",
-          );
+          await opened.waitBefore(pending, "media settled before source gate");
           await revokeDeviceToken({ deviceId: identity.deviceId, role: "operator" });
           gate.resolve();
           const lateTicket = ((await (await pending).json()) as { mediaTicket: string })

@@ -21,9 +21,8 @@ import java.util.UUID
 @RunWith(RobolectricTestRunner::class)
 class ChatMessageMetadataTest {
   @Test
-  fun historyFactsStayWithTheirCallAcrossTurnsReloadAndDiskRecreation() =
-    runTest {
-      val history = """{
+  fun historyFactsStayWithTheirCallAcrossTurnsReloadAndDiskRecreation() {
+    val history = """{
       "sessionId":"metadata-proof",
       "sessionInfo":{"key":"main","model":"different-current-model","contextTokens":999999,"outputTokens":88888},
       "messages":[
@@ -39,50 +38,74 @@ class ChatMessageMetadataTest {
         {"role":"assistant","content":"No metadata","timestamp":8000}
       ]
     }"""
-      val controller =
-        backgroundScope.createChatController(requestGateway = { method, _ ->
-          if (method == "chat.history") history else emptyChatGatewayResponse(method)
-        })
-      controller.load("main")
-      runCurrent()
-      val original = controller.messages.value
-      assertEquals(10, original.size)
-
-      fun verify(messages: List<ChatMessage>) {
-        val timeline = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null)
-        val displayed = timeline.items.filterIsInstance<ChatTimelineItem.Message>().associate { chatText(it.message) to chatMessageMetadata(it.message).toMap() }
-        assertEquals(mapOf("Input tokens" to "120", "Output tokens" to "30", "Cache read" to "40", "Cache write" to "17", "Est. cost" to "$0.012", "Model" to "first-model"), displayed["First answer"])
-        assertEquals(mapOf("Input tokens" to "200", "Output tokens" to "50", "Cache write" to "19", "Model" to "second-model"), displayed["Second answer"])
-        assertTrue(displayed.getValue("No metadata").isEmpty())
-        assertTrue(messages.filter { it.model == "delivery-mirror" }.all { chatMessageMetadata(it).isEmpty() })
-        assertFalse(displayed.values.any { facts -> facts.values.any { it == "999" || it == "88.9k" || it == "different-current-model" } })
-        assertEquals(23L, messages.first { it.model == "first-model" }.usage?.cacheWrite)
-      }
-      verify(original)
-      controller.refresh()
-      runCurrent()
-      verify(controller.messages.value)
-      val context = RuntimeEnvironment.getApplication()
-      val name = "message-metadata-${UUID.randomUUID()}.db"
-      try {
-        GatewayCacheDatabase.open(context, name).let { database ->
-          try {
-            RoomChatTranscriptCache(database).saveTranscript("fixture", "main", "main", controller.messages.value)
-          } finally {
-            database.close()
-          }
-        }
-        GatewayCacheDatabase.open(context, name).let { database ->
-          try {
-            verify(RoomChatTranscriptCache(database).loadTranscript("fixture", "main", "main"))
-          } finally {
-            database.close()
-          }
-        }
-      } finally {
-        context.deleteDatabase(name)
-      }
+    verifyHistoryAndCache(history, expectedSize = 10) { messages ->
+      val timeline = prepareChatHistory(messages, "main", "main").buildTimeline(0, emptyList(), null)
+      val displayed = timeline.items.filterIsInstance<ChatTimelineItem.Message>().associate { chatText(it.message) to chatMessageMetadata(it.message).toMap() }
+      assertEquals(mapOf("Input tokens" to "120", "Output tokens" to "30", "Cache read" to "40", "Cache write" to "17", "Est. cost" to "$0.012", "Model" to "first-model"), displayed["First answer"])
+      assertEquals(mapOf("Input tokens" to "200", "Output tokens" to "50", "Cache write" to "19", "Model" to "second-model"), displayed["Second answer"])
+      assertTrue(displayed.getValue("No metadata").isEmpty())
+      assertTrue(messages.filter { it.model == "delivery-mirror" }.all { chatMessageMetadata(it).isEmpty() })
+      assertFalse(displayed.values.any { facts -> facts.values.any { it == "999" || it == "88.9k" || it == "different-current-model" } })
+      assertEquals(23L, messages.first { it.model == "first-model" }.usage?.cacheWrite)
     }
+  }
+
+  @Test
+  fun confirmedStopSurvivesRefreshAndDiskRecreation() {
+    val history = """{
+      "sessionId":"stopped-reply",
+      "messages":[
+        {"role":"user","content":"Write a script","timestamp":1000,"openclawAbort":{"aborted":true}},
+        {"role":"assistant","content":"Stopped by the person","timestamp":2000,"stopReason":"stop","openclawAbort":{"aborted":true,"origin":"rpc","runId":"r1"}},
+        {"role":"assistant","content":"Timed out","timestamp":3000,"stopReason":"aborted"},
+        {"role":"assistant","content":"Not stopped","timestamp":4000,"stopReason":"stop","openclawAbort":{"aborted":false}},
+        {"role":"assistant","content":"Finished","timestamp":5000,"stopReason":"stop"},
+        {"role":"assistant","content":"Invalid marker","timestamp":6000,"openclawAbort":{"aborted":"true"}}
+      ]
+    }"""
+    verifyHistoryAndCache(history, expectedSize = 6) { messages ->
+      assertEquals(6, messages.size)
+      assertEquals(listOf("Stopped by the person"), messages.filter { it.interrupted }.map(::chatText))
+    }
+  }
+
+  private fun verifyHistoryAndCache(
+    history: String,
+    expectedSize: Int,
+    verify: (List<ChatMessage>) -> Unit,
+  ) = runTest {
+    val controller =
+      backgroundScope.createChatController(requestGateway = { method, _ ->
+        if (method == "chat.history") history else emptyChatGatewayResponse(method)
+      })
+    controller.load("main")
+    runCurrent()
+    assertEquals(expectedSize, controller.messages.value.size)
+    verify(controller.messages.value)
+    controller.refresh()
+    runCurrent()
+    verify(controller.messages.value)
+    val context = RuntimeEnvironment.getApplication()
+    val name = "message-metadata-${UUID.randomUUID()}.db"
+    try {
+      GatewayCacheDatabase.open(context, name).let { database ->
+        try {
+          RoomChatTranscriptCache(database).saveTranscript("fixture", "main", "main", controller.messages.value)
+        } finally {
+          database.close()
+        }
+      }
+      GatewayCacheDatabase.open(context, name).let { database ->
+        try {
+          verify(RoomChatTranscriptCache(database).loadTranscript("fixture", "main", "main"))
+        } finally {
+          database.close()
+        }
+      }
+    } finally {
+      context.deleteDatabase(name)
+    }
+  }
 
   @Test
   fun absentInvalidSyntheticAndErrorFactsAreNotReplacedWithSessionUsage() =

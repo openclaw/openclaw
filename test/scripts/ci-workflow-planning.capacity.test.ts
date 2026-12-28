@@ -40,6 +40,7 @@ const {
   tempDirs,
   runCiManifestFixture,
   runBundledManifest,
+  planningContext,
   volumeFullPlan,
   readJsonOutput,
   resolveSelectedUiIncludes,
@@ -57,9 +58,7 @@ describe("ci workflow guards", () => {
     ) {
       const context = {
         ciOnPush: "true",
-        eventName: "push" as const,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
+        ...planningContext("push"),
         runnerBackend: "hybrid" as const,
         jobResults: { "checks-baseline-ratchets": "failure" },
         additionalNeeds: {
@@ -180,7 +179,6 @@ describe("ci workflow guards", () => {
     it.each([
       { limit: 1, eventName: "push" as const },
       { limit: 20, eventName: "pull_request" as const },
-      { limit: 1, eventName: "workflow_dispatch" as const },
     ])(
       "keeps ordinary $eventName CI hosted around a $limit-start Boat allowance",
       ({ limit, eventName }) => {
@@ -251,19 +249,6 @@ describe("ci workflow guards", () => {
         const boatRows = rows.filter((row: { runner: string }) => row.runner.startsWith("boat"));
         expect(boatRows.length).toBeGreaterThan(0);
         expect(boatRows.length).toBeLessThanOrEqual(limit);
-        if (eventName === "workflow_dispatch") {
-          expect(boatRows).toHaveLength(1);
-          const baseName = boatRows[0].base_check_name;
-          const runtimeRows = rows.filter(
-            (row: { base_check_name: string }) => row.base_check_name === baseName,
-          );
-          expect(
-            runtimeRows.map((row: { test_runtime: string }) => row.test_runtime).toSorted(),
-          ).toEqual(["bun", "node"]);
-          expect(
-            runtimeRows.filter((row: { runner: string }) => !row.runner.startsWith("boat")),
-          ).toHaveLength(1);
-        }
         const hosted = emittedHostedRows(
           { ...routed.outputs, ...admitted.outputs },
           {
@@ -295,11 +280,8 @@ describe("ci workflow guards", () => {
         const job = workflow.jobs["checks-node-core-test-nondist-shard"];
         for (const row of rows) {
           const context = {
-            eventName: "pull_request" as const,
-            repository: "openclaw/openclaw",
+            ...planningContext("pull_request", admitted.outputs),
             headRepository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: admitted.outputs,
             matrix: row,
           };
           const physical = evaluateWorkflowExpression(job["runs-on"], context);
@@ -454,9 +436,7 @@ describe("ci workflow guards", () => {
       for (const eventName of ["workflow_dispatch", "push", "pull_request"] as const) {
         expect(
           evaluateWorkflowCondition(step.if, {
-            eventName,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
+            ...planningContext(eventName),
             runnerBackend: "hybrid",
             ref: "refs/heads/main",
             steps: {
@@ -580,10 +560,8 @@ describe("ci workflow guards", () => {
         );
         expect(
           evaluateWorkflowCondition(step.if, {
-            eventName,
+            ...planningContext(eventName),
             ref,
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
             runnerBackend: "hybrid",
             steps: {
               runner_profile: {
@@ -610,9 +588,7 @@ describe("ci workflow guards", () => {
       const job = readCiWorkflow().jobs["security-fast"];
       expect(job.needs).toEqual(["preflight"]);
       const context = {
-        eventName: "push" as const,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
+        ...planningContext("push"),
         runnerBackend: "hybrid" as const,
         failed: true,
       };
@@ -952,12 +928,7 @@ describe("ci workflow guards", () => {
       workflow.jobs["build-artifacts"].steps,
       "Run built artifact checks",
     );
-    const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
-      eventName: "pull_request",
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
-      preflightOutputs: manifest.outputs,
-    };
+    const context = planningContext("pull_request", manifest.outputs);
     for (const flag of ["RUN_CHANNELS", "RUN_CORE_SUPPORT_BOUNDARY"]) {
       expect(evaluateWorkflowExpression(verifiers.env[flag], context), flag).toBe(selected);
     }
@@ -1041,10 +1012,7 @@ describe("ci workflow guards", () => {
       }
       const workflow = readCiWorkflow();
       const context = {
-        eventName,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
-        preflightOutputs: manifest.outputs,
+        ...planningContext(eventName, manifest.outputs),
         steps: {
           dist_build: { outputs: {}, outcome: "success" as const },
           built_artifact_checks: { outputs: {}, outcome: "success" as const },
@@ -1460,11 +1428,8 @@ describe("ci workflow guards", () => {
       });
       const workflow = readCiWorkflow();
       const typeContext = {
-        eventName: "pull_request",
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
+        ...planningContext("pull_request", manifest.outputs),
         runnerProfile,
-        preflightOutputs: manifest.outputs,
       } satisfies Parameters<typeof evaluateWorkflowExpression>[1];
       expect(manifest.outputs.changed_core_test_paths_json).toBe("");
       expect(evaluateWorkflowExpression(workflow.jobs["check-shard"].if, typeContext)).toBe(true);
@@ -1500,12 +1465,10 @@ describe("ci workflow guards", () => {
       }
       for (const job of ["checks-ui-e2e", "checks-ui-e2e-real-gateway"]) {
         expect(
-          evaluateWorkflowCondition(readCiWorkflow().jobs[job].if, {
-            eventName: "pull_request",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            preflightOutputs: manifest.outputs,
-          }),
+          evaluateWorkflowCondition(
+            readCiWorkflow().jobs[job].if,
+            planningContext("pull_request", manifest.outputs),
+          ),
           job,
         ).toBe(job === "checks-ui-e2e" && uiE2e);
       }
@@ -1528,131 +1491,74 @@ describe("ci workflow guards", () => {
   );
 
   it("resolves event-aware check and Node profiles independently of the author", () => {
+    type ProfileOptions = Parameters<typeof runRunnerProfileFixture>[0];
+    const currentPr = { eventName: "pull_request", targetSupportsContract: true } as const;
+    const fork = { ...currentPr, headRepository: "contributor/openclaw" };
+    const blacksmith = { configuredProfile: "blacksmith", targetSupportsContract: true };
+    const manual = { ...blacksmith, eventName: "workflow_dispatch" } as const;
+    function profile(name: string, expected: string, options: ProfileOptions) {
+      return { name, expected, options };
+    }
     const scenarios: {
       expected: string;
       expectedNode?: string;
       name: string;
-      options: Parameters<typeof runRunnerProfileFixture>[0];
+      options: ProfileOptions;
     }[] = [
-      {
-        expected: "github",
-        name: "current manual dispatch ignores configured Blacksmith",
-        options: {
-          configuredProfile: "blacksmith",
-          eventName: "workflow_dispatch" as const,
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "blacksmith",
-        name: "canonical trusted push keeps the default",
-        options: {
-          eventName: "push" as const,
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "hybrid",
-        name: "canonical trusted hybrid retry keeps the hybrid workload shape",
-        options: {
-          authorAssociation: "CONTRIBUTOR",
-          configuredProfile: "hybrid",
-          eventName: "pull_request" as const,
-          runAttempt: 2,
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "untrusted fork first attempt keeps hosted Node shards with configured hybrid",
-        options: {
-          authorAssociation: "NONE",
-          configuredProfile: "hybrid",
-          eventName: "pull_request" as const,
-          headRepository: "contributor/openclaw",
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "untrusted fork first attempt keeps hosted Node shards without repository variables",
-        options: {
-          authorAssociation: "FIRST_TIME_CONTRIBUTOR",
-          eventName: "pull_request" as const,
-          headRepository: "contributor/openclaw",
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "trusted fork first attempt keeps hosted Node shards without repository variables",
-        options: {
-          authorAssociation: "CONTRIBUTOR",
-          eventName: "pull_request" as const,
-          headRepository: "contributor/openclaw",
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "trusted fork first attempt keeps hosted Node shards with configured hybrid",
-        options: {
-          authorAssociation: "CONTRIBUTOR",
-          configuredProfile: "hybrid",
-          eventName: "pull_request" as const,
-          headRepository: "contributor/openclaw",
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "trusted fork retry plans for its hosted runners",
-        options: {
-          authorAssociation: "CONTRIBUTOR",
-          eventName: "pull_request" as const,
-          headRepository: "contributor/openclaw",
-          runAttempt: 2,
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "frozen fork without the marker still uses hosted runners",
-        options: {
-          eventName: "pull_request" as const,
-          headRepository: "contributor/openclaw",
-          targetSupportsContract: false,
-        },
-      },
-      {
-        expected: "blacksmith",
-        name: "untrusted same-repository pull request keeps the configured profile",
-        options: {
-          authorAssociation: "NONE",
-          configuredProfile: "blacksmith",
-          eventName: "pull_request" as const,
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "github",
-        name: "noncanonical repository is hosted",
-        options: {
-          configuredProfile: "blacksmith",
-          eventName: "push" as const,
-          repository: "fork/openclaw",
-          targetSupportsContract: true,
-        },
-      },
-      {
-        expected: "blacksmith",
-        name: "frozen target without the marker keeps legacy dispatch behavior",
-        options: {
-          configuredProfile: "blacksmith",
-          eventName: "workflow_dispatch" as const,
-          targetSupportsContract: false,
-        },
-      },
+      profile("current manual dispatch ignores configured Blacksmith", "github", manual),
+      profile("canonical trusted push keeps the default", "blacksmith", {
+        eventName: "push",
+        targetSupportsContract: true,
+      }),
+      profile("canonical trusted hybrid retry keeps the hybrid workload shape", "hybrid", {
+        ...currentPr,
+        authorAssociation: "CONTRIBUTOR",
+        configuredProfile: "hybrid",
+        runAttempt: 2,
+      }),
+      profile(
+        "untrusted fork first attempt keeps hosted Node shards with configured hybrid",
+        "github",
+        { ...fork, authorAssociation: "NONE", configuredProfile: "hybrid" },
+      ),
+      profile(
+        "untrusted fork first attempt keeps hosted Node shards without repository variables",
+        "github",
+        { ...fork, authorAssociation: "FIRST_TIME_CONTRIBUTOR" },
+      ),
+      profile(
+        "trusted fork first attempt keeps hosted Node shards without repository variables",
+        "github",
+        { ...fork, authorAssociation: "CONTRIBUTOR" },
+      ),
+      profile(
+        "trusted fork first attempt keeps hosted Node shards with configured hybrid",
+        "github",
+        { ...fork, authorAssociation: "CONTRIBUTOR", configuredProfile: "hybrid" },
+      ),
+      profile("trusted fork retry plans for its hosted runners", "github", {
+        ...fork,
+        authorAssociation: "CONTRIBUTOR",
+        runAttempt: 2,
+      }),
+      profile("frozen fork without the marker still uses hosted runners", "github", {
+        ...fork,
+        targetSupportsContract: false,
+      }),
+      profile("untrusted same-repository pull request keeps the configured profile", "blacksmith", {
+        ...currentPr,
+        ...blacksmith,
+        authorAssociation: "NONE",
+      }),
+      profile("noncanonical repository is hosted", "github", {
+        ...blacksmith,
+        eventName: "push",
+        repository: "fork/openclaw",
+      }),
+      profile("frozen target without the marker keeps legacy dispatch behavior", "blacksmith", {
+        ...manual,
+        targetSupportsContract: false,
+      }),
       ...[
         { name: "trusted canonical PR", expected: "hybrid", expectedNode: "runson" },
         { name: "PR retry", expected: "hybrid", expectedNode: "hybrid", runAttempt: 2 },
@@ -1888,7 +1794,6 @@ describe("ci workflow guards", () => {
           MOCK_PERMISSION: scenario.permission ?? "write",
           MOCK_API_FAILURE: scenario.apiFailure ?? "",
           MOCK_PR: JSON.stringify({
-            author: "pr-author",
             state: scenario.prState ?? "open",
             head: scenario.prHead ?? sha,
             repository: scenario.prRepository ?? "openclaw/openclaw",
@@ -1905,28 +1810,12 @@ describe("ci workflow guards", () => {
         scenario.admitted
           ? {
               eligible: "true",
-              source_author: scenario.releaseGate === false ? "maintainer" : "pr-author",
               ...((scenario.ciShape ?? "default") === "default"
                 ? { full_ui: String("fullUi" in scenario && scenario.fullUi === true) }
                 : {}),
             }
           : {},
       );
-      if (scenario.admitted) {
-        const profile = requiredWorkflowStep(
-          readCiWorkflow().jobs.preflight.steps,
-          "Resolve logical runner profile",
-        );
-        expect(
-          evaluateWorkflowExpression(expectDefined(profile.env, "profile env").SOURCE_AUTHOR, {
-            eventName: "workflow_dispatch",
-            repository: "openclaw/openclaw",
-            runAttempt: 1,
-            actor: "maintainer",
-            steps: { qualification_dispatch: { outputs } },
-          }),
-        ).toBe(outputs.source_author);
-      }
     }
   });
 
@@ -1957,11 +1846,9 @@ describe("ci workflow guards", () => {
 
   it.each([
     ...[
-      { author: "vincentkoc", starter: "vincentkoc", admitted: true },
-      { author: "jalehman", starter: "davemorin", admitted: true },
-      { author: "other-maintainer", starter: "vincentkoc", admitted: false },
-      { author: "vincentkoc", starter: "other-maintainer", admitted: false },
-      { author: "vincentkoc", starter: "vincentkoc", runAttempt: 2, admitted: false },
+      { author: "maintainer", starter: "automation", admitted: true },
+      { author: "", starter: "", admitted: true },
+      { author: "maintainer", starter: "automation", runAttempt: 2, admitted: false },
     ].map((scenario) =>
       Object.assign(scenario, {
         eventName: "workflow_dispatch" as const,
@@ -1971,18 +1858,22 @@ describe("ci workflow guards", () => {
         qualificationDispatch: true,
       }),
     ),
-    ...["davemorin", "jalehman", "joshavant", "steipete"].flatMap((owner) => [
-      { author: owner, starter: "vincentkoc", admitted: true },
-      { author: "vincentkoc", starter: owner, admitted: true },
-    ]),
-    { author: "vincentkoc", starter: "vincentkoc", admitted: true },
-    { author: "steipete", starter: "joshavant", admitted: true },
-    { author: "github-actions[bot]", starter: "vincentkoc", admitted: false },
-    { author: "vincentkoc", starter: "github-actions[bot]", admitted: false },
-    { author: "vincent", starter: "vincentkoc", admitted: false },
-    { author: "", starter: "steipete", eventName: "schedule" as const, admitted: false },
-    { author: "contributor", starter: "vincentkoc", admitted: false },
-    { author: "vincentkoc", starter: "contributor", admitted: false },
+    { author: "maintainer", starter: "automation", admitted: true },
+    { author: "", starter: "", eventName: "push" as const, admitted: true },
+    {
+      author: "vincentkoc",
+      starter: "vincentkoc",
+      eventName: "schedule" as const,
+      admitted: false,
+    },
+    {
+      author: "vincentkoc",
+      starter: "vincentkoc",
+      eventName: "pull_request_target" as const,
+      admitted: false,
+    },
+    { repository: "contributor/openclaw", admitted: false },
+    { repository: "openclaw-other/openclaw", admitted: false },
     { author: "vincentkoc", starter: "vincentkoc", runAttempt: 2, admitted: false },
     {
       author: "vincentkoc",
@@ -1990,12 +1881,21 @@ describe("ci workflow guards", () => {
       headRepository: "fork/openclaw",
       admitted: false,
     },
-    { author: "", starter: "vincentkoc", eventName: "workflow_dispatch" as const, admitted: false },
-  ])("admits the Boat backend only for the trusted author and starter: %j", (scenario) => {
+    { eventName: "workflow_dispatch" as const, admitted: false },
+  ])("routes Boat by workflow repository and admitted event, not user identity: %j", (scenario) => {
     const result = runRunnerProfileFixture({
       configuredProfile: "boat",
       eventName: "pull_request",
       targetSupportsContract: true,
+      boatLimits: {
+        teamId: "fixture-org",
+        canStart: true,
+        starts: {
+          day: { limit: 2400, used: 0, remaining: 2400 },
+          hour: { limit: 600, used: 0, remaining: 600 },
+          minute: { limit: 90, used: 0, remaining: 90 },
+        },
+      },
       ...scenario,
     });
     expect(result.status, result.output).toBe(0);
@@ -2006,9 +1906,9 @@ describe("ci workflow guards", () => {
       effective_runner_backend: scenario.admitted && fullBoat ? "boat" : "github",
       placement_runner_backend: scenario.admitted && fullBoat ? "hybrid" : "github",
     });
-    if (scenario.admitted && !fullBoat) {
-      expect(result.outputs.boat_node_job_limit).toBe("0");
-    }
+    expect(result.outputs.boat_node_job_limit).toBe(
+      scenario.admitted && !fullBoat ? "20" : undefined,
+    );
   });
 
   it.each([
@@ -2052,11 +1952,9 @@ describe("ci workflow guards", () => {
     });
     const workflow = readCiWorkflow();
     const context = {
-      eventName: "pull_request" as const,
-      repository: "openclaw/openclaw",
+      ...planningContext("pull_request"),
       headRepository: "openclaw/openclaw",
       runnerBackend: "boat" as const,
-      runAttempt: 1,
       runnerEnvironment: "self-hosted" as const,
       preflightOutputs: {
         ...admitted.outputs,
@@ -2254,12 +2152,10 @@ describe("ci workflow guards", () => {
   it("keeps the Boat failure reporter hosted when preflight emits no backend outputs", () => {
     const reporter = readCiWorkflow().jobs["pr-failure-report"];
     const context = {
-      eventName: "pull_request" as const,
-      repository: "openclaw/openclaw",
+      ...planningContext("pull_request"),
       headRepository: "openclaw/openclaw",
       runnerBackend: "boat" as const,
       preflightResult: "failure",
-      runAttempt: 1,
       preflightOutputs: {
         effective_runner_backend: "",
         placement_runner_backend: "",
@@ -2365,10 +2261,8 @@ describe("ci workflow guards", () => {
       });
       const workflow = readCiWorkflow();
       const context = {
-        eventName: "workflow_dispatch" as const,
-        repository: "openclaw/openclaw",
+        ...planningContext("workflow_dispatch"),
         runnerBackend: configuredProfile,
-        runAttempt: 1,
         releaseGate: true,
         requestedRunnerBackend: backend,
         ciShape: "main" as const,
@@ -2518,9 +2412,7 @@ describe("ci workflow guards", () => {
     });
     expect(profile.status, profile.output).toBe(0);
     const context = {
-      eventName: "workflow_dispatch" as const,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
+      ...planningContext("workflow_dispatch"),
       releaseGate: true,
       steps: { runner_profile: { outputs: profile.outputs } },
     };
@@ -2763,9 +2655,7 @@ describe("ci workflow guards", () => {
     const workflow = readCiWorkflow();
     const buildArtifactsTestbox = readBuildArtifactsTestboxWorkflow();
     const plannerContext = {
-      eventName: "pull_request" as const,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
+      ...planningContext("pull_request"),
       runnerBackend: "hybrid" as const,
       runnerProfile: "hybrid" as const,
     };
@@ -2978,10 +2868,8 @@ describe("ci workflow guards", () => {
       expect(job.strategy["fail-fast"]).toBe(false);
       expect(runStep.env).not.toHaveProperty("OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE");
       const context = {
-        eventName,
+        ...planningContext(eventName),
         matrix: row,
-        repository: "openclaw/openclaw",
-        runAttempt: 1,
       };
       const packedEnv = evaluateWorkflowExpression(
         runStep.env.OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64,
@@ -3141,11 +3029,9 @@ describe("ci workflow guards", () => {
     writeFileSync(outputPath, "");
     const pool = encodeNodeTestGroups(groups);
     const context = {
-      eventName: "workflow_dispatch" as const,
+      ...planningContext("workflow_dispatch"),
       matrix: { groups_pool: "pool-1", groups_index: index },
       preflightOutputs: { node_test_group_pools_json: JSON.stringify({ "pool-1": pool }) },
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
     };
     const result = runWorkflowShellScript(poolStep.run, {
       cwd: process.cwd(),
@@ -3319,9 +3205,7 @@ describe("ci workflow guards", () => {
           expect(row.adaptive_observations === true).toBe(observes);
           expect(
             evaluateWorkflowCondition(download.if, {
-              eventName: "schedule",
-              runAttempt: 1,
-              repository: "openclaw/openclaw",
+              ...planningContext("schedule"),
               preflightOutputs: { frozen_target: "false" },
               matrix: row,
             }),
@@ -3416,9 +3300,7 @@ describe("ci workflow guards", () => {
     const combined = Object.entries(readCiWorkflow().jobs.preflight.outputs)
       .map(([name, expression]) => {
         const value = evaluateWorkflowExpression(String(expression), {
-          eventName: "pull_request",
-          runAttempt: 1,
-          repository: "openclaw/openclaw",
+          ...planningContext("pull_request"),
           steps,
         });
         return `${name}=${value ?? ""}\n`;
@@ -3905,10 +3787,8 @@ describe("ci workflow guards", () => {
       "Run Node test shard",
     );
     const context = {
-      eventName: "workflow_dispatch" as const,
+      ...planningContext("workflow_dispatch"),
       matrix: row,
-      repository: "openclaw/openclaw",
-      runAttempt: 1,
     };
     const packedEnv = evaluateWorkflowExpression(
       runStep.env.OPENCLAW_NODE_TEST_GROUPS_GZIP_BASE64,

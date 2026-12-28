@@ -343,7 +343,6 @@ describe("nodeHandlers node.runnerInventory.update", () => {
       resolveDevicePlacementEligibility({
         environmentService: service,
         deviceId: "node-1",
-        executionMode: "worker-turn",
         requirement: { requiredNodeCommands: [], consumesWorkerSlot: true },
         config,
       }),

@@ -25,7 +25,6 @@ describe("client speech through the public native Talk transport", () => {
           const message = socket.sent.find((frame) =>
             frame.includes("Internal OpenClaw voice playback result."),
           );
-          expect(message).toBeDefined();
           expect(message).toContain("The dial is ready.");
           expect(upstream.runEmbeddedAgent).not.toHaveBeenCalled();
           expect(await fixture.invoke("talk.client.say", { text: "é".repeat(512) })).toEqual({

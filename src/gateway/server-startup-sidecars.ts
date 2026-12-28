@@ -45,6 +45,7 @@ async function hasGatewayStartupInternalHookListeners(): Promise<boolean> {
 
 export async function startGatewaySidecars(params: {
   scheduler: GatewayScheduler;
+  startupStartedAt?: number;
   cfg: OpenClawConfig;
   pluginRegistry: PluginRegistry;
   defaultWorkspaceDir: string;
@@ -316,6 +317,7 @@ export async function startGatewaySidecars(params: {
       }
       restartSentinelWake = scheduleRestartSentinelWakeAfterReady({
         scheduler: params.scheduler,
+        startupStartedAt: params.startupStartedAt,
         context: restartSentinelContext,
         deps: params.deps,
         log: params.log,

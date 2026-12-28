@@ -665,3 +665,60 @@ it.each([
     expect(config.models?.providers?.lmstudio?.models[0]?.compat).toEqual(compat);
   },
 );
+
+it("prepares only the requested loaded instance with its owner's size and its own context", async () => {
+  const prepare = capturePluginRegistration(plugin).providers[0]?.prepareDynamicModel;
+  assert(prepare);
+  const rows = [
+    {
+      type: "embedding",
+      key: "embed",
+      params_string: "1B",
+      loaded_instances: [{ id: "Desk", config: { context_length: 1024 } }],
+    },
+    { type: "llm", key: "other", params_string: "70B", variants: ["alias@q4"] },
+    {
+      type: "llm",
+      key: "owner",
+      params_string: "4B",
+      capabilities: { vision: true, trained_for_tool_use: true },
+      loaded_instances: [
+        { id: "large", config: { context_length: 65536 } },
+        { id: " Desk ", config: { context_length: 8192 } },
+      ],
+    },
+  ];
+  const fetchMock = vi.fn(async () => Response.json({ models: rows }));
+  vi.stubGlobal("fetch", fetchMock);
+  const resolve = (modelId: string) =>
+    prepare({
+      provider: "lmstudio",
+      modelId,
+      providerConfig: {
+        baseUrl: "http://localhost:1234/v1",
+        headers: { Authorization: "Bearer fixture-key" },
+      },
+      modelRegistry: {
+        getAll: () => [],
+        getAvailable: () => [],
+        find: () => undefined,
+        hasConfiguredAuth: () => false,
+      },
+    });
+  await expect(resolve("Desk")).resolves.toMatchObject({
+    id: "Desk",
+    parameterCount: 4_000_000_000,
+    contextTokens: 8192,
+    input: ["text", "image"],
+    compat: { supportsTools: true },
+  });
+  await expect(resolve("desk")).resolves.toBeUndefined();
+  await expect(resolve("owner")).resolves.toMatchObject({ id: "owner", contextTokens: 65536 });
+  await expect(resolve("ALIAS@Q4")).resolves.toMatchObject({
+    id: "ALIAS@Q4",
+    parameterCount: 70_000_000_000,
+  });
+  rows.pop();
+  await expect(resolve("Desk")).resolves.toBeUndefined();
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+});
