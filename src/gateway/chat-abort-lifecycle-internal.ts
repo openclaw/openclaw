@@ -1,3 +1,4 @@
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -10,6 +11,7 @@ import {
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
 import { settlesWithin } from "../shared/settle-within.js";
+import { UnconfirmedQueuedStopError } from "./conversation-errors.js";
 
 export function markChatAbortTerminalOutcome(entry: RpcSourceRef | undefined): void {
   if (entry) {
@@ -120,7 +122,19 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     await persistence;
   }
   if (entry.adapter.pendingInputCancellation) {
-    await entry.adapter.pendingInputCancellation;
+    try {
+      await entry.adapter.pendingInputCancellation;
+    } catch (cause) {
+      const failure = classifyGatewayStorageFailure(cause);
+      if (
+        failure === "session_actor_reconciliation" ||
+        failure === "unavailable" ||
+        failure === "SQLITE_FULL"
+      ) {
+        throw new UnconfirmedQueuedStopError(cause);
+      }
+      throw cause;
+    }
   }
   if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {
     throw terminalPersistenceErrorByEntry.get(entry);

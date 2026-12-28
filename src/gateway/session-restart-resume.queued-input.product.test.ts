@@ -205,7 +205,13 @@ it.for(["script first", "human first", "unconfirmed Stop"] as const)(
                   runId: queuedRunId,
                   userInitiated: true,
                 }),
-              ).rejects.toThrow();
+              ).rejects.toMatchObject({
+                message: expect.stringMatching(
+                  /may still run.*check.*before resending or restarting/i,
+                ),
+                retryable: false,
+                details: { code: "session_actor_reconciliation" },
+              });
               release.resolve();
               await expect(withinTest(receipt.accepted, signal)).resolves.toMatchObject({
                 ok: false,

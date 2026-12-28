@@ -7,6 +7,8 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -26,6 +28,7 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "./chat-abort-lifecycle-internal.js";
 import { abortChatRunById, registerChatAbortController, type ChatAbortOps } from "./chat-abort.js";
+import { errorShapeFromError } from "./error-shape.js";
 import { createChatRunState } from "./server-chat-state.js";
 import { createGatewayTerminalTracking } from "./server-runtime-terminal-tracking.js";
 
@@ -193,6 +196,40 @@ it("retires promise-only source work while preserving its persistence rejection"
   await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toBe(failure);
   expect(rpcSourceTesting.has(runId)).toBe(false);
   expect(onRemoved).toHaveBeenCalledOnce();
+});
+
+it("keeps the disk-full diagnosis without inviting a repeat queued Stop", async () => {
+  const { entry } = registeredRun();
+  entry.adapter.pendingInputCancellation = Promise.reject(
+    Object.assign(new Error("storage failed"), { code: "SQLITE_FULL" }),
+  );
+  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+    expect(errorShapeFromError("UNAVAILABLE", error)).toMatchObject({
+      message: expect.stringMatching(/disk is full.*may still run.*check.*before resending/i),
+      details: { code: "SQLITE_FULL" },
+      retryable: false,
+    });
+    return true;
+  });
+});
+
+it("warns before resending when a queued Stop rolls back with a cleanup failure", async () => {
+  const { entry } = registeredRun();
+  const rollback = new SqliteWorkerError("worker stopped", "unavailable");
+  const failure = createSqliteLifecycleAggregateError(
+    [rollback, new Error("cleanup failed")],
+    "Pending input settlement failed",
+    rollback,
+  );
+  entry.adapter.pendingInputCancellation = Promise.reject(failure);
+  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+    expect(errorShapeFromError("UNAVAILABLE", error, { retryable: true })).toMatchObject({
+      message: expect.stringMatching(/may still run.*check.*before resending or restarting/i),
+      details: { code: "unavailable" },
+      retryable: false,
+    });
+    return error instanceof Error && error.cause === failure;
+  });
 });
 
 it("joins accepted dispatch before reporting an already-rejected prepared write", async ({

@@ -6,6 +6,7 @@ export function refusePendingInputCommit(params: {
   operation: "stage" | "complete" | "finish";
   message: string;
   beforeRefusal?: () => void;
+  atGrant?: boolean;
   sessionId: string;
   runId: string;
 }) {
@@ -26,8 +27,15 @@ export function refusePendingInputCommit(params: {
       publication.receipt.sessionId === params.sessionId &&
       publication.receipt.runId === params.runId
     ) {
-      params.beforeRefusal?.();
-      throw new Error(params.message);
+      const refuse = (): never => {
+        params.beforeRefusal?.();
+        throw new Error(params.message);
+      };
+      if (params.atGrant) {
+        callback(request, refuse);
+        return;
+      }
+      refuse();
     }
     callback(request, grant);
   });

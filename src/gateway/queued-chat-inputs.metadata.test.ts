@@ -1052,6 +1052,7 @@ it.for([
   { when: "after", deferred: true, workerExit: false },
   { when: "after", deferred: false, workerExit: true },
   { when: "after", deferred: false, workerExit: true, clear: true },
+  { when: "after", deferred: false, workerExit: "grant" },
 ] as const)(
   "resumes later work when Stop fails $when adoption (initial deferral: $deferred, worker exit: $workerExit, clear: $clear)",
   async (scenario, { signal }) => {
@@ -1162,6 +1163,7 @@ it.for([
           runId,
           sessionId: fixture.scope.sessionId,
           message: "idle write refused",
+          atGrant: workerExit === "grant",
           beforeRefusal: () => {
             stopped = terminate?.();
           },
@@ -1508,6 +1510,13 @@ it.for([
       expect(delivered).toEqual(outcome === "committed" ? [later] : []);
       expect(result[0]?.status).toBe(outcome === "committed" ? "fulfilled" : "rejected");
       expect(blocked.retryInBackground).toBe(outcome !== "committed");
+      expect(
+        owners.hasRegisteredSessionPendingInputOwner(retained.target.storePath, {
+          input_id: id,
+          session_key: fixture.scope.sessionKey,
+          session_id: fixture.scope.sessionId,
+        }),
+      ).toBe(outcome !== "committed");
     } finally {
       lifetime.abort();
       release.resolve();

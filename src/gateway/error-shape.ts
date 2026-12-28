@@ -21,6 +21,7 @@ import {
   createAgentDatabaseAdmissionErrorShape,
 } from "../state/agent-database-admission.js";
 import { IncognitoSessionEndedError } from "../state/incognito-session-error.js";
+import { UnconfirmedQueuedStopError } from "./conversation-errors.js";
 
 function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
@@ -110,7 +111,16 @@ export function errorShapeFromError(
                     formatErrorMessageWithCode(error)),
               metadata,
             );
-  if (outcomeUnknown) {
+  const queuedStop = candidates.find(
+    (candidate) => candidate instanceof UnconfirmedQueuedStopError,
+  );
+  if (queuedStop) {
+    shape.message =
+      storageFailure === "SQLITE_FULL"
+        ? [storageMessage, queuedStop.message].join(" ")
+        : queuedStop.message;
+  }
+  if (outcomeUnknown || queuedStop) {
     shape.retryable = false;
   }
   if (error instanceof Error) {
