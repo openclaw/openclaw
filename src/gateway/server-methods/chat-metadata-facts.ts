@@ -102,11 +102,17 @@ function prepareModelListScope(config: OpenClawConfig, agentId: string, inherite
   };
   const key = identity(config);
   let accepted = inputs(config);
+  let removed = accepted === undefined;
   return {
     key,
     publish: (current: OpenClawConfig) => {
+      if (removed) {
+        return false;
+      }
       const active = accepted !== undefined;
-      accepted = identity(current) === key ? inputs(current) : undefined;
+      const next = inputs(current);
+      removed = next === undefined;
+      accepted = !removed && identity(current) === key ? next : undefined;
       return active && accepted === undefined;
     },
     matches: (current: OpenClawConfig) => accepted !== undefined && accepted === inputs(current),

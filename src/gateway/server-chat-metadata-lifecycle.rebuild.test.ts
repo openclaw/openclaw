@@ -119,6 +119,9 @@ it("drops removed agents but keeps a pinned workspace when the default moves", a
     publishOperatorRoleConfigChange(context);
     await expectWithdrawn("second");
     expect(await read("evicted", true)).toBeUndefined();
+    active = { ...active, agents: { ...active.agents, entries: { main, second: {}, pinned } } };
+    publishOperatorRoleConfigChange(context);
+    await expectWithdrawn("second");
     active = {
       ...active,
       agents: {
