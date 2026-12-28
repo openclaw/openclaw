@@ -80,6 +80,9 @@ function prepareInboundReplyHooks(
           ctx,
           replyPayloadRunState,
           ownership.onReplyPayloadSuppressed,
+          replyOptions?.operatorAuthority
+            ? { operatorAuthority: replyOptions.operatorAuthority }
+            : undefined,
         );
   const globalBeforeDeliver =
     ownership.messageSending === "channel-delivery"

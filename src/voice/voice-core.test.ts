@@ -1,4 +1,6 @@
 import { describe, expect, it, beforeEach } from "vitest";
+import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { prepareOperatorModelPolicy } from "../agents/operator-model-policy.js";
 import { setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -229,5 +231,60 @@ describe("applyVoicePass", () => {
       },
     );
     expect(payload.text).toBe("Hallo.");
+  });
+});
+
+describe("operator model ceiling", () => {
+  const cfg = cfgWith({
+    entries: { main: { voice: { mode: "voice", model: "ollama/style:latest" } } },
+  });
+
+  beforeEach(() => resetVoicePause());
+
+  function authority(allow: string[]) {
+    return createAdmittedRunOperatorAuthority({
+      profileId: "operator",
+      canonicalIdentity: { profileId: "operator" },
+      scopes: [],
+      grant: {
+        owner: false,
+        automations: "none",
+        skillAuthoring: false,
+        questionReplace: false,
+        commands: "none",
+      },
+      modelPolicy: prepareOperatorModelPolicy({
+        cfg: cfgWith({}) as unknown as OpenClawConfig,
+        policy: { allow },
+        manifestPlugins: [],
+      }),
+    });
+  }
+
+  it("keeps the original and asks no model when the role denies the voice model", async () => {
+    let called = false;
+    const shaped = await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg, agentId: "main" },
+      {
+        operatorAuthority: authority(["ollama/allowed:latest"]),
+        askModel: async () => {
+          called = true;
+          return "Kurz.";
+        },
+      },
+    );
+    expect(shaped).toBeNull();
+    expect(called).toBe(false);
+  });
+
+  it("shapes the reply when the role allows the voice model", async () => {
+    const shaped = await shapeReplyText(
+      { text: "Der Dienst laeuft stabil.", cfg, agentId: "main" },
+      {
+        operatorAuthority: authority(["ollama/*"]),
+        askModel: async () => "Laeuft stabil.",
+      },
+    );
+    expect(shaped).toBe("Laeuft stabil.");
   });
 });

@@ -1,4 +1,8 @@
+import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
+import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { requireApiKey } from "../agents/model-auth-runtime-shared.js";
+import { parseModelRef } from "../agents/model-selection-normalize.js";
 import { completeWithPreparedSimpleCompletionModel } from "../agents/simple-completion-execution.js";
 import { acquireSimpleCompletionModelForAgent } from "../agents/simple-completion-runtime.js";
 import {
@@ -68,6 +72,8 @@ type AskModel = (params: {
 export type VoiceDeps = {
   askModel?: AskModel;
   cfg?: OpenClawConfig;
+  /** Rollen-Autoritaet des anfragenden Turns; begrenzt das Stimm-Modell. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
 /** Zieht `agents.defaults.voice` und die Agenten-Ebene zusammen. */
@@ -242,6 +248,21 @@ export async function shapeReplyText(
   const agentId = params.agentId ?? agentIdForVoice(params.sessionKey);
   const settings = resolveVoiceSettings(cfg, agentId);
   if (!settings) return null;
+  // Das Stimm-Modell darf nicht weiter reichen als die Rolle des Anfragenden:
+  // sonst schickt der Pass die fertige Antwort an einen gesperrten Provider.
+  if (deps.operatorAuthority) {
+    try {
+      assertOperatorModelAllowed(
+        deps.operatorAuthority,
+        parseModelRef(settings.model, DEFAULT_PROVIDER) ?? undefined,
+      );
+    } catch (error) {
+      // SAFETY: catch-Parameter ist unknown; gelesen wird nur .message.
+      const reason = (error as Error)?.message ?? String(error);
+      log.warn(`voice model denied by operator policy: ${reason}`);
+      return null;
+    }
+  }
   if (mustKeepVerbatim(params.text, settings.maxRewriteChars)) return null;
 
   const ask = deps.askModel ?? askModel;
