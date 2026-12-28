@@ -32,9 +32,13 @@ const sparkStandardModels = /** @type {const} */ ([
   "muse-spark-1.2-contributor",
   "muse-spark-1.1",
 ]);
-const qwenChatDefault = /** @type {const} */ ({
+const tieredChatDefault = /** @type {const} */ ({
   defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
   fallback: "defaultThinkingLevel",
+});
+const mimoChatDefault = /** @type {const} */ ({
+  ...tieredChatDefault,
+  provider: ["xiaomi", "xiaomi-token-plan"],
 });
 const museDefault = /** @type {const} */ ({
   provider: "meta",
@@ -619,7 +623,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_FLASH",
     "extensions/qwen/model-profiles/qwen-3-8-flash.yml",
-    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-flash" },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "QWEN_TOKEN_PLAN_DEEPSEEK_V4_PRO",
@@ -660,7 +664,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_38_MAX",
     "extensions/qwen/model-profiles/qwen-3-8-max.yml",
-    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_GLM_5_1",
@@ -692,42 +696,42 @@ const profileSources = /** @type {const} */ ([
   [
     "XIAOMI_MIMO_2_6_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-pro" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-pro" },
   ],
   [
     "XIAOMI_MIMO_2_6_PRO_ULTRASPEED",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro-ultraspeed.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-pro-ultraspeed" } },
+    { ...tieredChatDefault, provider: "xiaomi", canonicalModelId: "mimo-v2.6-pro-ultraspeed" },
   ],
   [
     "XIAOMI_MIMO_2_6_FLASH",
     "extensions/xiaomi/model-profiles/mimo-2-6-flash.yml",
-    { selector: { canonicalModelId: "mimo-v2.6-flash" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.6-flash" },
   ],
   [
     "XIAOMI_MIMO_2_5",
     "extensions/xiaomi/model-profiles/mimo-2-5.yml",
-    { selector: { canonicalModelId: "mimo-v2.5" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.5" },
   ],
   [
     "XIAOMI_MIMO_2_5_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-5-pro.yml",
-    { selector: { canonicalModelId: "mimo-v2.5-pro" } },
+    { ...mimoChatDefault, canonicalModelId: "mimo-v2.5-pro" },
   ],
   [
     "QWEN_4_MAX",
     "extensions/qwen/model-profiles/qwen-4-max.yml",
-    { ...qwenChatDefault, provider: "qwen", canonicalModelId: "qwen4-max" },
+    { ...tieredChatDefault, provider: "qwen", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_38_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml",
-    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
-    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen4-max" },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen4-max" },
   ],
   [
     "QWEN_TOKEN_PLAN_THINKING_ONLY",
@@ -756,7 +760,7 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_QWEN_38_FLASH",
     "extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml",
-    { ...qwenChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-flash" },
+    { ...tieredChatDefault, provider: "qwen-token-plan", canonicalModelId: "qwen3.8-flash" },
   ],
   [
     "META_MUSE_SPARK_1_3",

@@ -1,9 +1,23 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, vi } from "vitest";
-import { withinTest } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { createGatewayMethodRegistry } from "../../gateway/methods/registry.js";
+import { createGatewayInstanceRuntime } from "../../gateway/server-instance-runtime.js";
+import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
+import { findDeliveryIntentOwner } from "../../infra/outbound/delivery-queue-storage.js";
 import { resetSystemEventsForTest } from "../../infra/system-events.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  stageActivePluginRegistry,
+} from "../../plugins/runtime.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import {
@@ -12,7 +26,10 @@ import {
 } from "./session-event-handoff.js";
 import { configureEventState, runEventFixture } from "./session-event.test-support.js";
 
-const admitted = vi.hoisted(() => ({ execution: [] as unknown[] }));
+const admitted = vi.hoisted(() => ({
+  execution: [] as unknown[],
+  hold: undefined as Promise<void> | undefined,
+}));
 // mock-isolation: Record the admitted turn's host execution, then stop before the model runs.
 vi.mock("../dispatch.js", () => ({
   dispatchInboundMessageWithRoutedChannelDispatcher: vi.fn(
@@ -21,6 +38,7 @@ vi.mock("../dispatch.js", () => ({
       const execution = params.replyOptions?.internalEventExecution as SessionEventExecution;
       execution.onStarted("resume-run");
       execution.onStarted("resume-run");
+      await admitted.hold;
       throw new Error("stop after admission");
     },
   ),
@@ -119,3 +137,86 @@ it.for([
       }
     }),
 );
+
+it("acknowledges the resume notice the Gateway delivers", ({ signal, onTestFinished }) =>
+  runEventFixture("restart-requester-notice", onTestFinished, async (state) => {
+    await configureEventState(state);
+    await replaceSessionEntry(scope, {
+      sessionId: "restart-requester",
+      lifecycleRevision: "rev",
+      updatedAt: 1,
+      delivery: normalizeSessionDeliveryState({ context: latest }),
+      permissionMode: "full",
+    });
+    admitted.execution = [];
+    const visibleSend = vi.fn();
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({
+        id: "telegram",
+        label: "Telegram",
+        config: { listAccountIds: () => ["bot"], isConfigured: () => true },
+      }),
+      outbound: {
+        deliveryMode: "direct",
+        resolveTarget: ({ to }) => ({ ok: true, to: to?.trim() ?? "" }),
+        sendText: async (ctx) => {
+          await ctx.onPlatformSendDispatch?.();
+          visibleSend(ctx.to, ctx.text);
+          return { channel: "telegram", messageId: `telegram-${visibleSend.mock.calls.length}` };
+        },
+      },
+    };
+    const registry = captureActivePluginRegistrySnapshot();
+    stageActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      null,
+      "default",
+    );
+    const context = {
+      deps: {},
+      getRuntimeConfig: () => ({ channels: { telegram: { enabled: true } } }),
+    } as unknown as GatewayRequestContext;
+    const runtime = createGatewayInstanceRuntime({
+      getContext: () => context,
+      getMethodRegistry: () => createGatewayMethodRegistry([]),
+      isDispatchAvailable: () => true,
+    });
+    const delivered = createDeferred();
+    admitted.hold = delivered.promise;
+    const notices: Array<{ idempotencyKey: string; sent: Promise<{ suppressed: boolean }> }> = [];
+    try {
+      const expectedTarget = await captureSessionEventTargetForHost(
+        scope.agentId,
+        scope.sessionKey,
+      );
+      const receipt = enqueueSessionEventForHost("Resume interrupted work", {
+        ...scope,
+        expectedTarget,
+        source: "restart",
+        deliveryContext: requester,
+        restartProgress: {
+          sendNotice: (params) => {
+            const sent = runtime.lifecycle.sendNotice(params).finally(() => delivered.resolve());
+            notices.push({ idempotencyKey: params.idempotencyKey, sent });
+            return sent;
+          },
+        },
+      });
+      await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+        error: expect.stringContaining("stop after admission"),
+      });
+      expect(notices).toHaveLength(1);
+      const [notice] = notices;
+      await expect(notice?.sent).resolves.toEqual({ suppressed: false });
+      expect(visibleSend.mock.calls).toEqual([["123", "Resumed after gateway restart."]]);
+      expect(await findDeliveryIntentOwner(notice?.idempotencyKey ?? "")).toMatchObject({
+        status: "completed",
+      });
+    } finally {
+      admitted.hold = undefined;
+      runtime.close();
+      restoreActivePluginRegistrySnapshot(registry);
+      resetSystemEventsForTest();
+      gatewayWork.resetGatewayWorkAdmission();
+    }
+  }));

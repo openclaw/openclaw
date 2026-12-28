@@ -8,6 +8,7 @@ import {
   readPersistedMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import { isReadAudioBlock } from "../../read-audio.js";
 import type { AgentMessage } from "../../runtime/index.js";
 
 type MessageTransform = (
@@ -46,12 +47,14 @@ export function wrapStreamFnWithMessageTransform(
       }));
     };
     handoff.hasAudio = () =>
-      nextContext.messages.some(
-        (message) =>
-          message.role === "user" &&
-          (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
-            (fact) => fact.nativeAudio === true,
-          ),
+      nextContext.messages.some((message) =>
+        message.role === "toolResult"
+          ? Array.isArray(message.content) &&
+            message.content.some((block) => block?.type === "text" && isReadAudioBlock(block))
+          : message.role === "user" &&
+            (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
+              (fact) => fact.nativeAudio === true,
+            ),
       );
     return streamFn(model, nextContext, {
       ...options,

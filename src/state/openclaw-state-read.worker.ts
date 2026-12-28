@@ -8,6 +8,7 @@ import {
 } from "../infra/database-engine/context.js";
 import { withStateDatabaseColdAdmission } from "../infra/gateway-state-owner.js";
 import { bunSqliteNativeCleanupPending } from "../infra/node-sqlite.js";
+import { commitPostgresReadSnapshot } from "../infra/postgres-sync/transaction.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import {
   currentSqliteOperationTiming,
@@ -177,6 +178,7 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
             input.expectedIdentity,
           );
           const db = connection.database.db;
+          let success = false;
           try {
             if (!isPostgresSqlConnection(db)) {
               throw new Error("PostgreSQL discovery snapshot requires PostgreSQL state");
@@ -188,10 +190,14 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
                 .prepare("SELECT pg_export_snapshot() AS snapshot")
                 .get()?.snapshot;
             const response = await channel.request(snapshot);
+            const readSucceeded = response.input === true;
             response.consumed();
+            success = readSucceeded;
           } finally {
             try {
-              if (db.isTransaction) {
+              if (success && isPostgresSqlConnection(db) && db.isTransaction) {
+                commitPostgresReadSnapshot(db);
+              } else if (db.isTransaction) {
                 // sqlite-allow-raw: Release the exporting PostgreSQL transaction after its consumer settles.
                 db.exec("ROLLBACK");
               }
@@ -394,6 +400,22 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
     }
     return stampReply(nativeCleanupFailure ? { ...reply, nativeCleanupFailure } : reply);
   } catch (value) {
+    if (
+      sourceAdmitted &&
+      (input.command.type === "meetingTranscripts.readEntries" ||
+        input.command.type === "meetingTranscripts.libraryEntry")
+    ) {
+      const { TranscriptLibraryError } = await import("../transcripts/store-errors.js");
+      if (value instanceof TranscriptLibraryError) {
+        return stampReply({
+          ok: true,
+          sourceAdmitted: true,
+          type: input.command.type,
+          result: value.toReadFailure(),
+          ...(nativeCleanupFailure ? { nativeCleanupFailure } : {}),
+        });
+      }
+    }
     const error = toStringifiedError(value);
     return stampReply({
       ok: false,

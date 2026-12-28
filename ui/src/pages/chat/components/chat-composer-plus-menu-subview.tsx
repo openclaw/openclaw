@@ -12,7 +12,10 @@ import {
   readOwnEntry,
   resolveToolOverrideState,
 } from "../../../lib/sessions/tool-overrides.ts";
-import { resolveComposerSkills } from "../composer-capability-catalog.ts";
+import {
+  isComposerSkillUnavailable,
+  resolveComposerSkills,
+} from "../composer-capability-catalog.ts";
 import type { ChatComposerMenuSkill } from "../composer-capability-types.ts";
 import {
   handleComposerLibrarySelection,
@@ -66,9 +69,7 @@ function skillRows(
   const entries: MenuEntry[] = [];
   const filtered = rows?.filter((skill) => matches(skill.name)) ?? [];
   for (const unavailable of [false, true]) {
-    const group = filtered.filter(
-      (skill) => Boolean(skill.missingDeps || skill.blocked) === unavailable,
-    );
+    const group = filtered.filter((skill) => isComposerSkillUnavailable(skill) === unavailable);
     if (!group.length) {
       continue;
     }
@@ -81,20 +82,38 @@ function skillRows(
       ),
     ];
     for (const skill of group) {
-      groupRows.push({
-        ...renderCapabilityToggleRow({
-          value: `skill:${skill.key}`,
-          label: skill.name,
-          emoji: skill.emoji,
-          skill: true,
-          checked: skill.enabled,
-          disabled: unavailable || menu.mutationBlockedReason !== null,
-          title: skill.missingDeps
+      const learnedNote =
+        skill.learned && skill.enabled ? t("agents.skillsPanel.learnedAlwaysOn") : undefined;
+      const row = renderCapabilityToggleRow({
+        value: `skill:${skill.key}`,
+        label: skill.name,
+        emoji: skill.emoji,
+        skill: true,
+        checked: skill.enabled,
+        disabled: unavailable || skill.learned || menu.mutationBlockedReason !== null,
+        title: !skill.baseEnabled
+          ? t("common.disabled")
+          : skill.missingDeps
             ? t("chat.composer.menu.depsMissing")
             : skill.blocked
               ? t("chat.composer.menu.skillBlocked")
-              : menu.mutationBlockedReason,
-        }),
+              : (learnedNote ?? menu.mutationBlockedReason),
+      });
+      groupRows.push({
+        ...row,
+        ...(learnedNote
+          ? {
+              class: [row.class, "agent-chat__capability-menu-item--learned"],
+              focusableWhenDisabled: true,
+              attributes: { ...row.attributes, "aria-description": learnedNote },
+              content: (
+                <span class="agent-chat__capability-menu-label">
+                  <span>{skill.name}</span>
+                  <span class="agent-chat__capability-menu-note">{learnedNote}</span>
+                </span>
+              ),
+            }
+          : {}),
         ...(unavailable ? { type: undefined, checked: undefined, details: undefined } : {}),
       });
     }
@@ -109,6 +128,28 @@ function skillRows(
           t(query ? "chat.composer.menu.noMatches" : "chat.composer.menu.noSkills"),
         ),
       ];
+}
+
+function UnresolvedSkillStatus(props: { read: ChatComposerPlusMenuContentProps["skillsRead"] }) {
+  const skills = createMemo(() => props.read);
+  const failed = () => (
+    <div class="agent-chat__capability-menu-state" role="alert">
+      {t("chat.composer.menu.skillsLoadFailed")}
+    </div>
+  );
+  return (
+    <Errored fallback={failed}>
+      <Loading
+        fallback={
+          <div class="agent-chat__capability-menu-state" role="status">
+            {t("chat.composer.menu.loadingSkills")}
+          </div>
+        }
+      >
+        <Show when={skills() === null}>{failed()}</Show>
+      </Loading>
+    </Errored>
+  );
 }
 
 function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[] {
@@ -127,17 +168,36 @@ function sessionToolSettings(menu: ChatComposerPlusMenuContentProps): MenuEntry[
       ),
     );
   }
-  for (const [key, enabled] of Object.entries(overrides?.skills ?? {})) {
-    const skill = menu.skills?.find((entry) => entry.key === key);
+  const savedSkills = Object.entries(overrides?.skills ?? {});
+  for (const [key, enabled] of savedSkills) {
+    if (menu.skills === null) {
+      settings.push(menuSection(`skill-setting:${key}`, key));
+      continue;
+    }
+    const skill = menu.skills.find((entry) => entry.key === key);
+    if (skill?.learned && !isComposerSkillUnavailable(skill)) {
+      settings.push(
+        menuSection(`skill-setting:${key}`, skill.name),
+        renderCapabilityMenuState(`learned-skill:${key}`, t("agents.skillsPanel.learnedAlwaysOn")),
+      );
+      continue;
+    }
     settings.push(
       menuSection(
         `skill-setting:${key}`,
         skill?.name ?? key,
-        enabled && (skill?.missingDeps || skill?.blocked)
+        enabled && skill && isComposerSkillUnavailable(skill)
           ? t("chat.composer.menu.savedOnUnavailable")
           : state(enabled),
       ),
     );
+  }
+  if (savedSkills.length > 0 && menu.skills === null) {
+    settings.push({
+      kind: "content",
+      id: "skill-settings-status",
+      content: <UnresolvedSkillStatus read={menu.skillsRead} />,
+    });
   }
   for (const [name, enabled] of Object.entries(overrides?.mcpServers ?? {})) {
     settings.push(menuSection(`plugin-setting:${name}`, name, state(enabled)));
@@ -257,7 +317,7 @@ function handleSubviewSelection(
   if (value.startsWith("skill:")) {
     event.preventDefault();
     const skill = props.skills?.find((entry) => entry.key === value.slice("skill:".length));
-    if (skill && !skill.missingDeps && !skill.blocked && !props.mutationBlockedReason) {
+    if (skill && !isComposerSkillUnavailable(skill) && !props.mutationBlockedReason) {
       toggleCapability("skills", skill.key, skill.enabled, skill.baseEnabled);
     }
     return;
@@ -489,9 +549,10 @@ export function ChatComposerPlusMenuSubview(props: ChatComposerPlusMenuSubviewPr
                         >
                           {renderItems(() =>
                             skillRows(
-                              inputs().menu.skillsRead
-                                ? resolveComposerSkills(skills(), inputs().menu.toolOverrides)
-                                : inputs().menu.skills,
+                              inputs().menu.skills ??
+                                (inputs().menu.skillsRead
+                                  ? resolveComposerSkills(skills(), inputs().menu.toolOverrides)
+                                  : null),
                               inputs().menu,
                               skillsQuery(),
                               libraryItems().length > 0,

@@ -485,6 +485,7 @@ async function pasteManualAuthCredential(
       agentId,
       agentDir,
       profileId: normalizeOptionalString(opts.profileId),
+      keepSharedKey: true,
     }));
   }
   await refreshRunningGatewayAuthState(agentId, "login", runtime);

@@ -97,6 +97,8 @@ export type OpenClawCodingToolsOptions = {
   AgentRunChannelContext;
 
 export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
+  onReadAudio?: import("./sessions/tools/read.js").ReadToolOptions["onReadAudio"];
+  sessionSendPermissionPolicy?: PreparedSessionPermissionPolicy;
   exactToolGrant?: import("../shared/tool-grant.js").ExactToolGrant;
   childToolPolicyCapture?: { refresh?: (tools: Array<{ name: string }>) => void };
   deferToolAbortWrapping?: true;
@@ -116,6 +118,7 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   additionalInheritedToolNamesRef?: string[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   toolPolicyScope?: "conversation" | "turn";
+  childToolPolicyScope?: () => "conversation" | "restricted-conversation" | undefined;
   sessionEventSteerEligible?: true | (() => boolean);
   sessionEventSteerNarrowed?: () => boolean;
   runWaitsForJobs?: true;

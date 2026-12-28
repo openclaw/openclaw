@@ -455,8 +455,10 @@ describe("transcript projection", () => {
   it("updates automatic reply attribution when only the session owner changes", async () => {
     const own = personMessage("alex", "Alex", 1);
     const props = threadProps("projection-owner", "agent:main:main", [
-      own,
-      msg("assistant", "Answer", 2),
+      { ...own, __openclaw: { ...own["__openclaw"], idempotencyKey: "first:user" } },
+      personMessage("alex", "Alex", 2),
+      msg("assistant", "Direct answer", 3),
+      msg("assistant", "Earlier answer", 4, { runId: "first" }),
     ]);
     props.userId = "alex";
     props.selectedSession = { key: props.sessionKey, kind: "direct", updatedAt: 1 };
@@ -468,8 +470,8 @@ describe("transcript projection", () => {
       };
       view.draw();
       await waitForSolid(() => expect(view.query(".chat-bubble")).not.toBeNull());
-      expect(view.query(".chat-reply-attribution__name")?.textContent).toBe(
-        id === "riley" ? "You" : undefined,
+      expect(renderedText(view.container, ".chat-reply-attribution__name")).toEqual(
+        id === "riley" ? ["You"] : [],
       );
     }
   });

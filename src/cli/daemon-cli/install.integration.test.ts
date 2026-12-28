@@ -55,6 +55,7 @@ const serviceMock = vi.hoisted(() => ({
   loadedText: "loaded",
   notLoadedText: "not loaded",
   install: vi.fn(async (_opts?: GatewayServiceInstallArgs) => {}),
+  stage: vi.fn(async (_opts?: GatewayServiceInstallArgs) => {}),
   isLoaded: vi.fn(async () => false),
   readRuntime: vi.fn<GatewayService["readRuntime"]>(),
   readDefinitionMutationCapability: vi.fn<
@@ -76,6 +77,7 @@ vi.mock("../../runtime.js", async (importOriginal) => ({
 
 const runtimePinState = await import("../../daemon/runtime-pin-state.js");
 const runtimePaths = await import("../../daemon/runtime-paths.js");
+const serviceReconciliation = await import("../../daemon/service-reconciliation.js");
 
 const daemonExec = await import("../../daemon/exec-file.js");
 const { runDaemonInstall } = await import("./install.js");
@@ -260,6 +262,94 @@ describe("runDaemonInstall integration", () => {
 
     await runDaemonInstall({ json: true, port: "29890" });
     expect(serviceMock.install.mock.calls[1]?.[0]?.programArguments).toContain("29890");
+  });
+
+  it("saves a new --port before the service starts and leaves a recorded one alone", async () => {
+    process.env.OPENCLAW_GATEWAY_PORT = "";
+    const gateway = { mode: "local", bind: "loopback", auth: { mode: "none" }, port: 21001 };
+    await writeConfig({ gateway });
+    const savedPort = async () =>
+      ((await readJson(configPath)).gateway as { port?: number } | undefined)?.port;
+    let portAtInstall: number | undefined;
+    serviceMock.install.mockImplementation(async () => {
+      portAtInstall = await savedPort();
+    });
+    serviceMock.isLoaded.mockResolvedValueOnce(false).mockResolvedValue(true);
+
+    await runDaemonInstall({ json: true, port: "29789" });
+    expect(portAtInstall).toBe(29789);
+
+    const plan = serviceMock.install.mock.calls[0]?.[0];
+    if (!plan) {
+      throw new Error("Missing install plan");
+    }
+    const command = installedCommand(plan.programArguments, plan.environment ?? {});
+    serviceMock.readCommand.mockResolvedValue(command);
+    const saved = await snapshotConfig();
+    await runDaemonInstall({ json: true, force: true, port: "29789" });
+    expect(await snapshotConfig()).toEqual(saved);
+
+    await writeConfig({ gateway: { ...gateway, port: 21002 } });
+    await runDaemonInstall({ json: true, force: true, port: "29789" });
+    expect(await savedPort()).toBe(21002);
+
+    const pinned = {
+      ...command,
+      programArguments: command.programArguments.map((arg) => (arg === "29789" ? "21002" : arg)),
+      managedDefinition: command,
+      managedOverrides: { launcher: "command" as const },
+    };
+    serviceMock.readCommand.mockResolvedValue({ ...pinned, reloadPending: true });
+    await runDaemonInstall({ json: true, force: true, port: "29887" });
+    expect(portAtInstall).toBe(29887);
+    await writeConfig({ gateway: { ...gateway, port: 21002 } });
+    serviceMock.readCommand.mockResolvedValue(pinned);
+    await runDaemonInstall({ json: true, force: true, port: "29888" });
+    expect(serviceMock.install.mock.lastCall?.[0]?.programArguments).toContain("29888");
+    expect(portAtInstall).toBe(21002);
+    serviceMock.readCommand.mockResolvedValue(command);
+
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    await runDaemonInstall({ json: true, force: true, stageOnly: true, port: "29889" });
+    expect(serviceMock.stage).toHaveBeenCalledOnce();
+    expect(await savedPort()).toBe(21002);
+
+    const settled = async () => {};
+    vi.spyOn(serviceReconciliation, "reconcileGatewayServiceDefinition").mockImplementationOnce(
+      async ({ install }) => {
+        await install({
+          assertCurrent: () => {},
+          beforeWrite: settled,
+          filePrepared: settled,
+          fileWritten: settled,
+          taskWritten: settled,
+          taskPrepared: settled,
+        });
+        return { id: "fixture", files: [], guards: [] };
+      },
+    );
+    await withEnvAsync({ OPENCLAW_UPDATE_IN_PROGRESS: "1" }, () =>
+      runDaemonInstall({ json: true, force: true, port: "29890" }),
+    );
+    expect(serviceMock.install.mock.lastCall?.[0]?.programArguments).toContain("29890");
+    expect(portAtInstall).toBe(21002);
+
+    await withEnvAsync({ OPENCLAW_GATEWAY_PORT: "19001" }, () =>
+      runDaemonInstall({ json: true, force: true, port: "29890" }),
+    );
+    expect(portAtInstall).toBe(29890);
+    expect(runtimeLogs.at(-1)).toContain("OPENCLAW_GATEWAY_PORT currently selects port 19001");
+
+    await writeConfig({ gateway: { ...gateway, port: undefined } });
+    serviceMock.install.mockImplementation(async () => {
+      portAtInstall = await savedPort();
+      throw new Error("service manager refused");
+    });
+    await expect(runDaemonInstall({ json: true, force: true, port: "29891" })).rejects.toThrow(
+      "__exit__:1",
+    );
+    expect(portAtInstall).toBe(29891);
+    expect(await savedPort()).toBeUndefined();
   });
 
   it("repairs a non-executable Node in the Linux service definition", async () => {

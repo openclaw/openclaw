@@ -60,7 +60,11 @@ export async function searchRecallSessionTranscripts(params: {
             .physicalPaths(target.storePath, target.agentId)
             .some((path) => scope.paths.has(path)),
         );
-        return { targets, revision: projection.disclosureRevision };
+        return {
+          targets,
+          physicalPaths: read.physicalPaths,
+          revision: projection.disclosureRevision,
+        };
       },
     );
   const requestedPolicy = recall.visibility
@@ -228,17 +232,24 @@ export async function searchRecallSessionTranscripts(params: {
   };
   const limit = params.limit ?? 10;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision } = await measureSessionSearchPhase("visibilityMs", prepareTargets);
+    const prepared = await measureSessionSearchPhase("visibilityMs", prepareTargets);
+    let revision = prepared.revision;
+    const beginRead = () => {
+      if (projection.physicalPaths === prepared.physicalPaths) {
+        revision = projection.disclosureRevision;
+      }
+    };
     const pages: Array<{
       target: SessionStoreTarget;
       page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
       keys: Set<string>;
     }> = [];
-    for (const target of targets) {
+    for (const target of prepared.targets) {
       const page = await searchSessionTranscripts(
         { ...target, query: params.query, limit },
         undefined,
         (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
+        pages.length === 0 ? beginRead : undefined,
       );
       pages.push({ target, page, keys: new Set(page.hits.map((hit) => hit.sessionKey)) });
     }
