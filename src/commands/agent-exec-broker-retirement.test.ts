@@ -47,6 +47,7 @@ it.each([
       let siblingJournal: string | undefined;
       let releaseSibling: (() => Promise<void>) | undefined;
       const unblock = createDeferredCore();
+      const joiningRegistrations = createDeferredCore();
       const exitGates = vi.spyOn(exitBarrier, "registerSignalExitGate");
       let ownerFinished: Promise<void> | undefined;
       const createSignalBridge = signalBridge.createProcessSignalBridge;
@@ -83,6 +84,11 @@ it.each([
         if (stalled) {
           // Real admitted work keeps the CLI resource owner live after the command returns.
           resources.register(() => unblock.promise);
+          const waitForRegistrations = resources.waitForRegistrations.bind(resources);
+          vi.spyOn(resources, "waitForRegistrations").mockImplementationOnce(() => {
+            joiningRegistrations.resolve();
+            return waitForRegistrations();
+          });
           vi.stubEnv("OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS", "250");
         }
         const native = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
@@ -183,6 +189,16 @@ it.each([
         );
         if (stalled) {
           try {
+            // Cold broker admission precedes the cleanup deadline. Observe the real owner join first.
+            const ownerEntry = Promise.race([
+              joiningRegistrations.promise,
+              completion.then(() => {
+                throw new Error("Command completed before joining its registrations");
+              }),
+            ]);
+            expect(await settlesWithin(ownerEntry, 30_000), "registration join did not start").toBe(
+              true,
+            );
             expect(
               await settlesWithin(
                 completion.catch(() => {}),
