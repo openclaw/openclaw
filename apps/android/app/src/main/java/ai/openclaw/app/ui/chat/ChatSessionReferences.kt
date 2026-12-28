@@ -21,10 +21,10 @@ import java.net.URLEncoder
 private val sessionReferenceToken = Regex("""(?:^|[\s(\[{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|\z))[^\n#\]]){0,63})?\z""")
 private val closedCode =
   Regex(
-    """(?m)^ {0,3}(`{3,})[^`\n]*$[\s\S]*?^ {0,3}\1`*[ \t]*$""" +
+    """(?m)^ {0,3}(`{3,}|~{3,})[^`\n]*$[\s\S]*?^ {0,3}\1[`~]*[ \t]*$""" +
       """|(?<![`\\])(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)""",
   )
-private val openCode = Regex("""(?<!\\)`""")
+private val openCode = Regex("""(?m)(?<!\\)`|^ {0,3}~{3}""")
 private val sessionReferenceUrl = Regex("""((?:/[^?#]*)?)/chat\?session=([^&#]+)""")
 private val agentSessionKey = Regex("""agent:[^:\s]+:\S+""", RegexOption.IGNORE_CASE)
 private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")

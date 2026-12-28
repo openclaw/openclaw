@@ -35,8 +35,9 @@ class ChatSessionReferencesTest {
     assertEquals("rel", sessionReferenceQuery("``a ` b`` #rel"))
     assertEquals("rel", sessionReferenceQuery("a \\` b #rel"))
     assertEquals("rel", sessionReferenceQuery("```sh\nprintf '```'\n```\nsee #rel"))
+    assertEquals("rel", sessionReferenceQuery("~~~\na ` b\n~~~\nsee #rel"))
     assertEquals("v2.1 notes ", sessionReferenceQuery("#v2.1 notes "))
-    for (draft in listOf("#123", "#12 foo", "is it #123?", "(see #release)", "see #release. Then", "# Heading", "C#", "\\#rel", "https://example.com/#rel", "/new #rel", "#rel\n", "Use `text #rel", "A \\` then `code #rel", "``a ` #rel", "```\n`a` #rel", "```\n#rel", "```sh\nprintf '```'\n#rel", "[#rel](/chat?session=a)")) {
+    for (draft in listOf("#123", "#12 foo", "is it #123?", "(see #release)", "see #release. Then", "# Heading", "C#", "\\#rel", "https://example.com/#rel", "/new #rel", "#rel\n", "Use `text #rel", "A \\` then `code #rel", "``a ` #rel", "```\n`a` #rel", "```\n#rel", "~~~sh\n#rel", "```sh\nprintf '```'\n#rel", "[#rel](/chat?session=a)")) {
       assertNull(draft, sessionReferenceQuery(draft))
     }
   }

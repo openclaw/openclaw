@@ -38,6 +38,8 @@ class ChatControllerCatalogTest {
       assertNull(controller.errorText.value)
       assertEquals(1, controller.sessions.value.size)
       described = """{"session":null}"""
+      assertFalse(controller.findLinkedSession("agent:main:old") { false })
+      assertNull(controller.errorText.value)
       assertFalse(controller.findLinkedSession("agent:main:old"))
       val deleted = controller.errorText.value
       assertNotNull(deleted)
