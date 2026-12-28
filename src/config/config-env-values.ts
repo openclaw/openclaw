@@ -65,6 +65,13 @@ export function pickConfigEnvValues(source: NodeJS.ProcessEnv, keys: readonly st
   return env;
 }
 
+export function configFileRecoveryInputs(config?: OpenClawConfig) {
+  const profile = pickConfigEnvValues(collectConfigRuntimeEnvVars(config), [
+    "OPENCLAW_PROFILE",
+  ]).OPENCLAW_PROFILE;
+  return { profile, port: config?.gateway?.port };
+}
+
 export type EnvSnapshotEntry = {
   key: string;
   value: string | undefined;

@@ -178,7 +178,15 @@ it.each([
       { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: undefined },
       () => readSnapshot(context),
     );
-    for (const issues of [snapshot.issues, snapshot.legacyIssues]) {
+    const startup = await withEnvAsync(
+      {
+        OPENCLAW_PROFILE: profile,
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_GATEWAY_PORT: undefined,
+      },
+      () => doctorLegacy.addDoctorLegacyIssues(snapshot),
+    );
+    for (const issues of [snapshot.issues, snapshot.legacyIssues, startup.legacyIssues]) {
       expect(issues.find((issue) => issue.path === "agents.list")?.message).toContain(command);
     }
   },

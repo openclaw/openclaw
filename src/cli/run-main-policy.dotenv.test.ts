@@ -75,6 +75,19 @@ describe("shouldLoadCliDotEnv gateway.env fallback", () => {
     },
   );
 
+  it.each(["HOME", "USERPROFILE"])("replays a home supplied by dotenv through %s", (key) => {
+    vi.stubEnv("OPENCLAW_PROFILE", "work");
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    vi.stubEnv("HOME", undefined);
+    vi.stubEnv("USERPROFILE", undefined);
+    vi.spyOn(os, "homedir").mockReturnValue(path.join(root, "home"));
+    const alternate = path.join(root, "alternate");
+    writeHomeFile(".openclaw-work/.env", `${key}=${alternate}\n`);
+    loadCliDotEnv();
+    expect(process.env[key]).toBe(alternate);
+    expect(formatConfigRecoveryCommand("openclaw doctor --fix")).toBe("openclaw doctor --fix");
+  });
+
   it("replays a dotenv profile with an inherited default state directory", () => {
     vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "home", ".openclaw"));

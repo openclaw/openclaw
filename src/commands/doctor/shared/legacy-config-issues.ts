@@ -1,6 +1,8 @@
 import { collectChannelLegacyConfigRules } from "../../../channels/plugins/legacy-config.js";
+import { configFileRecoveryInputs } from "../../../config/config-env-values.js";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
 import type { LegacyConfigRule } from "../../../config/legacy.shared.js";
+import { captureConfigReadTarget } from "../../../config/recovery-command.js";
 import type {
   ConfigFileSnapshot,
   LegacyConfigIssue,
@@ -62,7 +64,11 @@ export async function addDoctorLegacyIssues(
   const resolvedRaw = snapshot.sourceConfig ?? snapshot.config ?? {};
   const collect = async () => {
     const sourceRaw = snapshot.parsed ?? resolvedRaw;
-    const legacyIssues = await findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw);
+    const file = configFileRecoveryInputs(resolvedRaw);
+    const withReadTarget = captureConfigReadTarget(process.env, file.profile);
+    const legacyIssues = await withReadTarget(file.port, () =>
+      findDoctorLegacyConfigIssues(resolvedRaw, sourceRaw),
+    );
     const ownerIssue = findLegacySystemAgentOwnerIssue(
       snapshot.sourceConfigBeforeMigrations ?? resolvedRaw,
     );

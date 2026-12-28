@@ -1,4 +1,4 @@
-import { resolveHomeRelativePath } from "../infra/home-dir.js";
+import { resolveEffectiveHomeDir, resolveHomeRelativePath } from "../infra/home-dir.js";
 import { resolveEnvironmentKey } from "../shared/environment-key.js";
 
 export const appliedConfigEnvOwnership = new WeakMap<object, Record<string, string>>();
@@ -12,7 +12,8 @@ export function findCaseInsensitiveEnvKey(env: NodeJS.ProcessEnv, key: string): 
 }
 
 const dotEnvSelection = new WeakMap<object, NodeJS.ProcessEnv>();
-const pathKeys = ["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", "OPENCLAW_HOME"];
+const homeKeys = ["OPENCLAW_HOME", "HOME", "USERPROFILE", "PREFIX", "ANDROID_DATA"];
+const pathKeys = ["OPENCLAW_CONFIG_PATH", "OPENCLAW_STATE_DIR", ...homeKeys];
 
 export function recordConfigDotEnvSelection(
   env: NodeJS.ProcessEnv,
@@ -69,9 +70,23 @@ export function shouldReplayConfigSelection(env: NodeJS.ProcessEnv): boolean {
       );
     });
   };
-  return (
+  if (
     supplied("OPENCLAW_CONFIG_PATH") ||
-    supplied(env.OPENCLAW_STATE_DIR?.trim() ? "OPENCLAW_STATE_DIR" : "OPENCLAW_HOME") ||
+    supplied("OPENCLAW_STATE_DIR") ||
     (env.OPENCLAW_PROFILE?.trim() === "dev" && supplied("OPENCLAW_GATEWAY_PORT"))
-  );
+  ) {
+    return true;
+  }
+  if (env.OPENCLAW_STATE_DIR?.trim()) {
+    return false;
+  }
+  const appliedHomeKeys = homeKeys.filter(supplied);
+  if (appliedHomeKeys.length === 0) {
+    return false;
+  }
+  const inherited = { ...env };
+  for (const key of appliedHomeKeys) {
+    delete inherited[key];
+  }
+  return resolveEffectiveHomeDir(env, () => "") !== resolveEffectiveHomeDir(inherited, () => "");
 }

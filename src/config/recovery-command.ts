@@ -7,6 +7,7 @@ type RecoveryTarget = {
   replay: boolean;
   envPort?: string;
   savedPort?: number;
+  fileProfile?: string;
   container?: string;
 };
 
@@ -28,10 +29,10 @@ function recoveryTarget(env: NodeJS.ProcessEnv): RecoveryTarget {
   };
 }
 
-export function captureConfigReadTarget(env: NodeJS.ProcessEnv) {
+export function captureConfigReadTarget(env: NodeJS.ProcessEnv, fileProfile?: string) {
   const target = recoveryTarget(env);
   return <T>(savedPort: number | undefined, validate: () => T): T =>
-    snapshotTarget.run({ ...target, savedPort }, validate);
+    snapshotTarget.run({ ...target, fileProfile, savedPort }, validate);
 }
 
 export function formatConfigRecoveryCommand(
@@ -46,7 +47,10 @@ export function formatConfigRecoveryCommand(
   return formatRecoveryCommand(command, {
     OPENCLAW_PROFILE: replay
       ? undefined
-      : target.profile || (env.OPENCLAW_PROFILE?.trim() || file?.profile ? "default" : undefined),
+      : target.profile ||
+        (env.OPENCLAW_PROFILE?.trim() || target.fileProfile || file?.profile
+          ? "default"
+          : undefined),
     OPENCLAW_CONTAINER_HINT: target.container,
   });
 }
