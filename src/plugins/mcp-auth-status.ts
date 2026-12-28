@@ -101,10 +101,12 @@ export function listPluginMcpOAuthEndpoints(
   records: readonly PluginManifestRecord[],
 ): PluginMcpOAuthEndpoint[] {
   return records.flatMap((record) =>
-    Object.entries(loadPluginDeclaredMcpServers(record)).flatMap(([serverName, server]) => {
-      const transport = resolveMcpTransportConfig(serverName, server, { logWarnings: false });
-      return transport?.kind === "http" ? [{ serverName, url: transport.url }] : [];
-    }),
+    Object.entries(loadPluginDeclaredMcpServers(record, { admittedFallbacksOnly: true })).flatMap(
+      ([serverName, server]) => {
+        const transport = resolveMcpTransportConfig(serverName, server, { logWarnings: false });
+        return transport?.kind === "http" ? [{ serverName, url: transport.url }] : [];
+      },
+    ),
   );
 }
 

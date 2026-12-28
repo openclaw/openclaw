@@ -16,7 +16,7 @@ import { registerManagedRuntimeConfigWriteOwner } from "../config/runtime-snapsh
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
-import { loadEnabledBundleMcpConfig } from "./bundle-mcp.js";
+import { loadEnabledBundleMcpConfig, loadPluginDeclaredMcpServers } from "./bundle-mcp.js";
 import { writeBundleTextFiles } from "./bundle-mcp.test-support.js";
 import { resolvePluginArtifactDeclaredSurface } from "./capability-artifact.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
@@ -26,6 +26,7 @@ import { loadInstalledPluginIndex } from "./installed-plugin-index.js";
 import { uninstallManagedPlugin, uninstallPluginWithPolicy } from "./management-uninstall.js";
 import { clearRemovedPluginMcpOAuth } from "./mcp-auth-status.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
+import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
 import { mkdirSafeDir } from "./test-helpers/fs-fixtures.js";
 
@@ -71,7 +72,14 @@ async function installMcpPlugin(params: {
   servers?: OpenClawConfig["mcp"];
   cursor?: "shared" | "only";
   cursorUrl?: string;
-  workspaces?: readonly { id: string; url: string; server?: Record<string, unknown> }[];
+  cursorAccept?: boolean;
+  cursorMainServers?: Record<string, Record<string, unknown>>;
+  workspaces?: readonly {
+    id: string;
+    url: string;
+    server?: Record<string, unknown>;
+    enabled?: boolean;
+  }[];
 }) {
   const root = tempDirs.make("managed-uninstall-mcp-oauth-");
   const configPath = path.join(root, "openclaw.json");
@@ -83,7 +91,7 @@ async function installMcpPlugin(params: {
   if (params.cursor !== "only") {
     writeNativeDocsPlugin(nativeRoot, "docs-plugin", docsUrl);
   }
-  const workspaces = (params.workspaces ?? []).map(({ id, url, server }) => {
+  const workspaces = (params.workspaces ?? []).map(({ id, url, server, enabled }) => {
     const workspace = path.join(root, id);
     const workspacePluginId = `${id}-docs-plugin`;
     writeNativeDocsPlugin(
@@ -92,7 +100,7 @@ async function installMcpPlugin(params: {
       url,
       server,
     );
-    return { id, workspace, pluginId: workspacePluginId, url };
+    return { id, workspace, pluginId: workspacePluginId, url, enabled };
   });
   const installRecord: PluginInstallRecord = {
     source: "path",
@@ -108,8 +116,11 @@ async function installMcpPlugin(params: {
           docs: { type: "streamable-http", url: params.cursorUrl ?? docsUrl, auth: "oauth" },
         },
       }),
+      ...(params.cursorMainServers
+        ? { ".mcp.json": JSON.stringify({ mcpServers: params.cursorMainServers }) }
+        : {}),
     });
-    if (params.cursor === "only") {
+    if (params.cursorAccept ?? params.cursor === "only") {
       const acceptedSurface = resolvePluginArtifactDeclaredSurface(pluginRoot);
       installRecord.acceptedSurface = acceptedSurface;
       installRecord.acceptedSurfaceHash = computeDeclaredSurfaceHash(acceptedSurface);
@@ -120,7 +131,10 @@ async function installMcpPlugin(params: {
       entries: {
         ...(params.cursor === "shared" ? { "docs-plugin": { enabled: true } } : {}),
         ...Object.fromEntries(
-          workspaces.map((workspace) => [workspace.pluginId, { enabled: true }]),
+          workspaces.map((workspace) => [
+            workspace.pluginId,
+            { enabled: workspace.enabled ?? true },
+          ]),
         ),
         [pluginId]: { enabled: params.enabled },
       },
@@ -185,7 +199,7 @@ it.each([
 );
 
 it.each(["management", "cli"] as const)(
-  "keeps the operator sign-in on %s uninstall of a shadowed Cursor bundle without consent",
+  "keeps both sign-ins on %s uninstall of a shadowed Cursor bundle without consent",
   async (caller) => {
     const { pluginId, config } = await installMcpPlugin({ enabled: true, cursor: "shared" });
     expect(loadEnabledBundleMcpConfig({ workspaceDir: "", cfg: config }).pluginIdsByServer).toEqual(
@@ -200,7 +214,111 @@ it.each(["management", "cli"] as const)(
     await uninstall(pluginId, caller);
 
     expect((await readMcpOAuthStore(operator.storeKey)).tokens).toEqual(signedIn.tokens);
-    expect((await readMcpOAuthStore(requester.storeKey)).tokens).toBeUndefined();
+    expect((await readMcpOAuthStore(requester.storeKey)).tokens).toEqual(signedIn.tokens);
+  },
+);
+
+it.each(["management", "cli"] as const)(
+  "keeps both sign-ins on %s uninstall of a Cursor bundle with an unaccepted root mcp.json fallback",
+  async (caller) => {
+    const { pluginId, config, workspaces } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      cursorAccept: false,
+      workspaces: [{ id: "disabled-survivor", url: docsUrl, enabled: false }],
+    });
+    const [survivor] = workspaces;
+    assert(survivor);
+    expect(
+      loadEnabledBundleMcpConfig({ workspaceDir: survivor.workspace, cfg: config })
+        .pluginIdsByServer,
+    ).toEqual({});
+    const snapshot = loadPluginMetadataSnapshot({ config, allowCurrent: false });
+    const record = snapshot.manifestRegistry.plugins.find(({ id }) => id === pluginId);
+    assert(record);
+    expect(record.bundleMcpFallbackAdmission).toEqual({
+      kind: "consent-gated",
+      acceptedServers: [],
+    });
+    expect(loadPluginDeclaredMcpServers(record).docs).toMatchObject({ url: docsUrl });
+    for (const identity of [operator, requester]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
+
+    await uninstall(pluginId, caller);
+
+    for (const identity of [operator, requester]) {
+      expect(await readMcpOAuthStore(identity.storeKey)).toEqual(signedIn);
+    }
+  },
+);
+
+it.each(["management", "cli"] as const)(
+  "clears both sign-ins on %s uninstall of a Cursor bundle with an accepted root mcp.json fallback",
+  async (caller) => {
+    const { pluginId, config } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      cursorAccept: true,
+      workspaces: [{ id: "disabled-survivor", url: docsUrl, enabled: false }],
+    });
+    const snapshot = loadPluginMetadataSnapshot({ config, allowCurrent: false });
+    const record = snapshot.manifestRegistry.plugins.find(({ id }) => id === pluginId);
+    assert(record);
+    expect(record.bundleMcpFallbackAdmission).toEqual({
+      kind: "consent-gated",
+      acceptedServers: ["docs"],
+    });
+    for (const identity of [operator, requester]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
+
+    await uninstall(pluginId, caller);
+
+    for (const identity of [operator, requester]) {
+      expect((await readMcpOAuthStore(identity.storeKey)).tokens).toBeUndefined();
+    }
+  },
+);
+
+it.each(["management", "cli"] as const)(
+  "clears only the .mcp.json main endpoint on %s uninstall of a mixed Cursor bundle without consent",
+  async (caller) => {
+    const calendarUrl = "https://calendar.example.test/mcp";
+    const { pluginId, config } = await installMcpPlugin({
+      enabled: true,
+      cursor: "only",
+      cursorAccept: false,
+      cursorMainServers: {
+        calendar: { type: "streamable-http", url: calendarUrl, auth: "oauth" },
+      },
+    });
+    const snapshot = loadPluginMetadataSnapshot({ config, allowCurrent: false });
+    const record = snapshot.manifestRegistry.plugins.find(({ id }) => id === pluginId);
+    assert(record);
+    expect(record.bundleMcpFallbackAdmission).toEqual({
+      kind: "consent-gated",
+      acceptedServers: [],
+    });
+    expect(Object.keys(loadPluginDeclaredMcpServers(record)).toSorted()).toEqual([
+      "calendar",
+      "docs",
+    ]);
+    const calendarRequester = requesterMcpOAuthIdentity("calendar", calendarUrl, {
+      requesterSenderId: "alice",
+    });
+    for (const identity of [unrelated, calendarRequester, operator, requester]) {
+      seedMcpOAuthStoreForTest(identity.storeKey, signedIn);
+    }
+
+    await uninstall(pluginId, caller);
+
+    for (const identity of [unrelated, calendarRequester]) {
+      expect((await readMcpOAuthStore(identity.storeKey)).tokens).toBeUndefined();
+    }
+    for (const identity of [operator, requester]) {
+      expect(await readMcpOAuthStore(identity.storeKey)).toEqual(signedIn);
+    }
   },
 );
 

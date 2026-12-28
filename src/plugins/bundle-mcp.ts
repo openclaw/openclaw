@@ -637,17 +637,45 @@ export function loadEnabledBundleMcpConfig(params: {
   };
 }
 
+function filterAdmittedFallbackServers(
+  fallbackServers: LoadedBundleMcpConfig["fallbackServers"],
+  admission: PluginManifestRecord["bundleMcpFallbackAdmission"],
+): BundleMcpConfig["mcpServers"] {
+  if (!fallbackServers || admission?.kind === "ownership-error") {
+    return {};
+  }
+  if (admission?.kind !== "consent-gated") {
+    return fallbackServers;
+  }
+  return Object.fromEntries(
+    Object.entries(fallbackServers).filter(([name]) => admission.acceptedServers.includes(name)),
+  );
+}
+
 export function loadPluginDeclaredMcpServers(
-  record: Pick<PluginManifestRecord, "id" | "format" | "bundleFormat" | "rootDir" | "mcpServers">,
+  record: Pick<
+    PluginManifestRecord,
+    "id" | "format" | "bundleFormat" | "rootDir" | "mcpServers" | "bundleMcpFallbackAdmission"
+  >,
+  options?: { admittedFallbacksOnly?: boolean },
 ): Record<string, BundleMcpServerConfig> {
   if (record.format === "bundle") {
-    return record.bundleFormat
-      ? loadBundleDeclaredMcpConfig({
-          pluginId: record.id,
-          rootDir: record.rootDir,
-          bundleFormat: record.bundleFormat,
-        }).config.mcpServers
-      : {};
+    if (!record.bundleFormat) {
+      return {};
+    }
+    const loaded = loadBundleMcpConfig({
+      pluginId: record.id,
+      rootDir: record.rootDir,
+      bundleFormat: record.bundleFormat,
+    });
+    if (options?.admittedFallbacksOnly) {
+      const fallbackServers = filterAdmittedFallbackServers(
+        loaded.fallbackServers,
+        record.bundleMcpFallbackAdmission,
+      );
+      return { ...loaded.config.mcpServers, ...fallbackServers };
+    }
+    return { ...loaded.config.mcpServers, ...loaded.fallbackServers };
   }
   return record.mcpServers
     ? loadRootRelativeMcpConfig({ rootDir: record.rootDir, mcpServers: record.mcpServers }).config
