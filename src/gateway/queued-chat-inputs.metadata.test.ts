@@ -27,6 +27,7 @@ import {
   captureSessionQueuedInputsForRestart,
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
+import { dismissRetiredSessionPendingInputs } from "../config/sessions/session-pending-input-withdrawal.js";
 import { interceptPendingInputWorker } from "../config/sessions/session-pending-input.test-support.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
@@ -66,6 +67,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
 import * as cronTarget from "./cron-job-turn-target.js";
+import { errorShapeFromError } from "./error-shape.js";
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { readMentionInbox } from "./mention-inbox.test-support.js";
@@ -804,12 +806,22 @@ function stopRecoveringInput(fixture: Fixture, respond: RespondFn, id: string, r
   });
 }
 
-it.for(["stop", "remove", "refuse"] as const)(
+it.for(["stop", "remove", "refuse", "dismiss"] as const)(
   "settles recovering input at the stage boundary: %s",
   async (scenario, { signal }) => {
     const created = await createFixture();
     await using fixture = created.fixture;
     expectStarted(await fixture.send());
+    const later = "next-after-dismissal";
+    if (scenario === "dismiss") {
+      expectStarted(
+        await fixture.send(
+          undefined,
+          {},
+          { ...fixture.params, idempotencyKey: later, message: "Next message" },
+        ),
+      );
+    }
     const retained = await retireOriginalInputs(fixture);
     const runId = fixture.params.idempotencyKey;
     const entered = createTestCheckpoint();
@@ -823,10 +835,18 @@ it.for(["stop", "remove", "refuse"] as const)(
         await release.promise;
         return stage(scope, options);
       });
-    const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    const lifetime = new AbortController();
+    using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
+    const replay = continueSessionQueuedInputs(fixture.context, retained.target, {
+      ...retained,
+      signal: lifetime.signal,
+    });
+    using lost = scenario === "dismiss" ? loseStopReceipt(runId, "committed") : undefined;
+
     const respond = vi.fn<RespondFn>();
     try {
       await entered.waitBefore(replay, "Recovery did not stage the accepted input", signal);
+
       const refusal =
         scenario === "refuse"
           ? refusePendingInputCommit({
@@ -838,7 +858,30 @@ it.for(["stop", "remove", "refuse"] as const)(
           : undefined;
       try {
         const stop = stopRecoveringInput(fixture, respond, "stop-recovery", scenario === "remove");
-        if (scenario === "refuse") {
+        if (lost) {
+          await expect(stop).rejects.toSatisfy(hasSqliteWorkerOutcomeUnknown);
+          expect(respond).not.toHaveBeenCalled();
+          const id = expectDefined(retained.queuedInputIds[0], "Missing input");
+          await expect(
+            dismissRetiredSessionPendingInputs(
+              fixture.scope,
+              [id],
+              () => retained.assertCurrent(),
+              {
+                profileId: created.profile.id,
+              },
+            ),
+          ).resolves.toMatchObject({ kind: "dismissed", inputIds: [id] });
+          expect(
+            (await listSessionPendingInputs(fixture.scope)).items.find((row) => row.id === id),
+          ).toMatchObject({
+            id,
+            state: "cancelled",
+            endCause: "delete",
+            message: { display: false },
+          });
+          expect(lost.finishes).toBe(1);
+        } else if (scenario === "refuse") {
           await expect(stop).rejects.toThrow(/finish refused/);
           expect(respond).not.toHaveBeenCalled();
         } else {
@@ -854,17 +897,28 @@ it.for(["stop", "remove", "refuse"] as const)(
     } finally {
       release.resolve();
       spy.mockRestore();
-      const pending = await replay;
-      if (scenario === "refuse") {
-        await expectDefined(pending, "Stop refusal must defer recovery").resume();
+      try {
+        const pending = await replay;
+        if (scenario === "refuse" || scenario === "dismiss") {
+          await expectDefined(pending, "Stop refusal must defer recovery").resume();
+        }
+      } finally {
+        lifetime.abort();
+        await fixture.finishDispatch();
       }
-      await fixture.finishDispatch();
     }
     const deferred = await replay;
     if (scenario === "remove" || scenario === "stop") {
       expect(deferred).toBeUndefined();
     }
-    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    if (lost) {
+      expect(lost.finishes).toBe(1);
+      expect(
+        dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined)),
+      ).toEqual([runId, later]);
+    } else {
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+    }
     expect(
       owners.hasRegisteredSessionPendingInputOwner(retained.target.storePath, {
         input_id: retained.queuedInputIds[0]!,
@@ -909,7 +963,17 @@ it("releases a recovered input committed before Stop but published later", async
     source.input.abortSignal.addEventListener("abort", onAbort, { once: true });
     try {
       const stop = stopRecoveringInput(fixture, respond, "late-stop");
-      await expect(stop).rejects.toThrow(/lost its accepted owner/);
+      await expect(stop).rejects.toSatisfy((error: unknown) => {
+        expect(errorShapeFromError("UNAVAILABLE", error)).toMatchObject({
+          message: expect.stringMatching(/may still run.*check.*before resending or restarting/i),
+          retryable: false,
+        });
+        return (
+          error instanceof Error &&
+          error.cause instanceof Error &&
+          error.cause.message.includes("lost its accepted owner")
+        );
+      });
       expect(respond).not.toHaveBeenCalled();
     } finally {
       source.input.abortSignal.removeEventListener("abort", onAbort);
