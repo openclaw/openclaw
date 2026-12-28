@@ -60,6 +60,41 @@ import {
   createActiveRpcSourceForTest,
   registerRpcSourceForTest,
 } from "./rpc-source-fixtures.test-support.js";
+import type { GatewayRequestContext } from "./types.js";
+
+function mainDispatchContext(
+  broadcast: GatewayRequestContext["broadcast"],
+  chatRunState: GatewayRequestContext["chatRunState"],
+  dedupe: GatewayRequestContext["dedupe"],
+  warn: GatewayRequestContext["logGateway"]["warn"] = vi.fn(),
+  removeChatRun: GatewayRequestContext["removeChatRun"] = vi.fn(),
+) {
+  return {
+    agentRunSeq: new Map(),
+    broadcast,
+    chatRunState,
+    dedupe,
+    getRuntimeConfig: () => ({}),
+    logGateway: { warn },
+    nodeSendToSession: vi.fn(),
+    removeChatRun,
+  };
+}
+
+function mainDispatchSession(
+  registration: ReturnType<typeof registerRpcSourceForTest>,
+  clientRunId: string,
+) {
+  return {
+    agentId: "main",
+    storePath: expectDefined(registration.entry.input.target, "source target").storeScope,
+    cfg: {},
+    clientRunId,
+    now: 1,
+    rawSessionKey: "agent:main:main",
+    sessionKey: "agent:main:main",
+  };
+}
 
 const policyMessage =
   "OpenCode cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.";
@@ -564,28 +599,17 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           cleanupAdmittedRun,
           lifecycleGeneration: "test-generation",
         },
-        context: {
-          agentRunSeq: new Map(),
+        context: mainDispatchContext(
           broadcast,
-          chatRunState: createChatRunState(),
+          createChatRunState(),
           dedupe,
-          getRuntimeConfig: () => ({}),
-          logGateway: { warn },
-          nodeSendToSession: vi.fn(),
+          warn,
           removeChatRun,
-        } as never,
+        ) as never,
         isQueuedFollowupEnqueued: () => true,
         isAgentRunStarted: () => false,
         persistUserTurnTranscript: vi.fn(),
-        session: {
-          agentId: "main",
-          storePath: expectDefined(registration.entry.input.target, "source target").storeScope,
-          cfg: {},
-          clientRunId: "run-1",
-          now: 1,
-          rawSessionKey: "agent:main:main",
-          sessionKey: "agent:main:main",
-        },
+        session: mainDispatchSession(registration, "run-1"),
         userTurnRecorder: { hasPersisted: () => false, isBlocked: () => false },
       });
 
@@ -652,28 +676,17 @@ describe("createChatSendDispatchErrorLifecycle", () => {
             cleanupAdmittedRun: registration.cleanup,
             lifecycleGeneration: "test-generation",
           },
-          context: {
-            agentRunSeq: new Map(),
+          context: mainDispatchContext(
             broadcast,
             chatRunState,
             dedupe,
-            getRuntimeConfig: () => ({}),
-            logGateway: { warn },
-            nodeSendToSession: vi.fn(),
+            warn,
             removeChatRun,
-          } as never,
+          ) as never,
           isQueuedFollowupEnqueued: () => false,
           isAgentRunStarted: () => false,
           persistUserTurnTranscript: vi.fn(),
-          session: {
-            agentId: "main",
-            storePath: expectDefined(registration.entry.input.target, "source target").storeScope,
-            cfg: {},
-            clientRunId: runId,
-            now: 1,
-            rawSessionKey: sessionKey,
-            sessionKey,
-          },
+          session: mainDispatchSession(registration, runId),
           userTurnRecorder: { hasPersisted: () => true, isBlocked: () => false },
         });
 
@@ -773,8 +786,8 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           }),
         });
       }
-      const cancel = vi.fn();
-      if (backend) {
+      const cancel = backend ? vi.fn() : undefined;
+      if (cancel) {
         await claimRpcSourceForTest(registration.entry);
         const operation = expectDefined(
           registration.entry.input.claim?.operation,
@@ -783,7 +796,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         operation.attachBackend({ kind: "embedded", cancel, isStreaming: () => false });
       }
       registration.controller.abort(reason);
-      if (backend) {
+      if (cancel) {
         expect(cancel).toHaveBeenCalledWith("restart");
         expect(registration.controller.signal.reason).toBe(reason);
       }
@@ -801,36 +814,16 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           cleanupAdmittedRun: vi.fn(),
           lifecycleGeneration: "test-generation",
         },
-        context: {
-          agentRunSeq: new Map(),
-          broadcast,
-          chatRunState,
-          dedupe,
-          getRuntimeConfig: () => ({}),
-          logGateway: { warn: vi.fn() },
-          nodeSendToSession: vi.fn(),
-          removeChatRun: vi.fn(),
-        } as never,
+        context: mainDispatchContext(broadcast, chatRunState, dedupe) as never,
         isQueuedFollowupEnqueued: () => false,
         isAgentRunStarted: () => false,
         persistUserTurnTranscript: vi.fn(),
-        session: {
-          agentId: "main",
-          storePath: expectDefined(registration.entry.input.target, "source target").storeScope,
-          cfg: {},
-          clientRunId: "signal-only-dispatch-rejection",
-          now: 1,
-          rawSessionKey: "agent:main:main",
-          sessionKey: "agent:main:main",
-        },
+        session: mainDispatchSession(registration, "signal-only-dispatch-rejection"),
         injectionDisposition,
         userTurnRecorder: recorder,
       });
 
-      let failure =
-        refusal || stopReason === "aborted"
-          ? reason
-          : new Error("operator source authority is no longer active");
+      let failure: Error;
       if (rejection === "preparation") {
         failure = new Error("Invalid TTS preference path: expected a string");
       } else if (rejection === "released") {
@@ -839,6 +832,11 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         failure = Object.assign(new Error("Preparation interrupted", { cause: reason }), {
           name: "AbortError",
         });
+      } else {
+        failure =
+          refusal || stopReason === "aborted"
+            ? reason
+            : new Error("operator source authority is no longer active");
       }
       await lifecycle.handleError(failure);
       await lifecycle.finalize();
@@ -897,19 +895,21 @@ describe("createChatSendDispatchErrorLifecycle", () => {
       }
       markChatAbortTerminalOutcome(registration.entry);
       registration.entry.adapter.projectSessionTerminalPersisted = persisted;
-      const terminalPersistence = createDeferred();
-      if (delegated) {
+      const terminalPersistence = delegated ? createDeferred() : undefined;
+      if (terminalPersistence) {
         registration.entry.adapter.projectSessionTerminalPersistence =
           terminalPersistence.promise.then(() => {
             registration.entry.adapter.chatErrorDispatchOwned = true;
           });
       }
-      const terminalEntry = {
-        ts: Date.now(),
-        ok: true,
-        payload: { runId, status: "ok" as const },
-      };
-      const dedupe = new Map(delegated ? [] : [[`chat:${runId}`, terminalEntry]]);
+      const terminalEntry = delegated
+        ? undefined
+        : {
+            ts: Date.now(),
+            ok: true,
+            payload: { runId, status: "ok" as const },
+          };
+      const dedupe = new Map(terminalEntry ? [[`chat:${runId}`, terminalEntry]] : []);
       const broadcast = vi.fn();
       const chatRunState = createChatRunState();
       chatRunState.getOrCreate(runId).buffer = "Native-owned output";
@@ -919,28 +919,11 @@ describe("createChatSendDispatchErrorLifecycle", () => {
           cleanupAdmittedRun: registration.cleanup,
           lifecycleGeneration: "test-generation",
         },
-        context: {
-          agentRunSeq: new Map(),
-          broadcast,
-          chatRunState,
-          dedupe,
-          getRuntimeConfig: () => ({}),
-          logGateway: { warn: vi.fn() },
-          nodeSendToSession: vi.fn(),
-          removeChatRun: vi.fn(),
-        } as never,
+        context: mainDispatchContext(broadcast, chatRunState, dedupe) as never,
         isQueuedFollowupEnqueued: () => false,
         isAgentRunStarted: () => true,
         persistUserTurnTranscript: vi.fn(),
-        session: {
-          agentId: "main",
-          storePath: expectDefined(registration.entry.input.target, "source target").storeScope,
-          cfg: {},
-          clientRunId: runId,
-          now: 1,
-          rawSessionKey: sessionKey,
-          sessionKey,
-        },
+        session: mainDispatchSession(registration, runId),
         userTurnRecorder: { hasPersisted: () => true, isBlocked: () => false },
       });
 
@@ -949,7 +932,7 @@ describe("createChatSendDispatchErrorLifecycle", () => {
         expect(dedupe.size).toBe(0);
         expect(broadcast).not.toHaveBeenCalled();
       }
-      terminalPersistence.resolve();
+      terminalPersistence?.resolve();
       await rejected;
       await lifecycle.finalize();
 

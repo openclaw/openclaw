@@ -182,6 +182,7 @@ function ChatComposerView(input: ChatViewInput) {
               onOpen: destinations.onOpenGoal,
               value: goal,
               goalRunState: input.props.selectedSession?.goalRunState,
+              goalContext: input.props,
               pending: input.props.goalPending,
             }
           : undefined,
@@ -288,15 +289,18 @@ function ChatComposerCompanion(input: ChatViewInput) {
 function ChatSurfaceContent(input: { view: Component<ChatViewInput>; viewProps: ChatViewInput }) {
   const View = dynamic(() => input.view);
   const mobile = createMemo(() => input.viewProps.props.mobileComposer === true);
+  const parentPresented = useContext(ContentPresentation);
   return (
     <ChatConversationMobile value={mobile}>
-      <Show when={input.viewProps.application} keyed fallback={<View {...input.viewProps} />}>
-        {(application) => (
-          <ApplicationProvider value={application}>
-            <View {...input.viewProps} />
-          </ApplicationProvider>
-        )}
-      </Show>
+      <ContentPresentation value={() => parentPresented() && input.viewProps.presented}>
+        <Show when={input.viewProps.application} keyed fallback={<View {...input.viewProps} />}>
+          {(application) => (
+            <ApplicationProvider value={application}>
+              <View {...input.viewProps} />
+            </ApplicationProvider>
+          )}
+        </Show>
+      </ContentPresentation>
     </ChatConversationMobile>
   );
 }

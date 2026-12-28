@@ -188,6 +188,14 @@ describe("session index scheduling", () => {
     expect(harness.syncCalls).toHaveLength(4);
   });
 
+  it("lets a search restart the rebuild after automatic retries stop", async () => {
+    await append("stopped");
+    harness["sessionRetryAt"] = Infinity;
+    harness["requestIndexRecovery"]();
+    await advanceSessionTime(1);
+    expect(harness.syncCalls).toEqual([{ reason: "reconcile" }]);
+  });
+
   it("backs off handled fallback failures, yields to turns, and stops retrying until new activity", async () => {
     const target = await append("fallback");
     const sessionFile = "/tmp/fallback.jsonl";

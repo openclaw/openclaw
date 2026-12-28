@@ -58,7 +58,10 @@ import {
 import { tryResolveSubagentRequesterAgentId } from "../subagents/announce/subagent-announce-delivery.runtime.js";
 import { resolveAnnounceOrigin } from "../subagents/announce/subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "../subagents/announce/subagent-requester-store-key.js";
-import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
+import {
+  getGatewayToolCallerIdentity,
+  resolveGatewayToolCallerSteerEligible,
+} from "./gateway-caller-context.js";
 import {
   hasMediaGenerationCustodyObligation,
   retainBlockedMediaCompletion,
@@ -205,9 +208,10 @@ async function createMediaGenerationTaskRun(
   }
   const requesterRunSessionKey = params.requesterRunSessionKey?.trim() || sessionKey;
   const runId = `tool:${params.toolName}:${crypto.randomUUID()}`;
+  const caller = getGatewayToolCallerIdentity();
   const gatewayScope = getPluginRuntimeGatewayRequestScope();
   const resolveGatewayContext = captureGatewayContextResolver(
-    getGatewayToolCallerIdentity()?.gatewayContextResolver ??
+    caller?.gatewayContextResolver ??
       gatewayScope?.resolveGatewayContext ??
       gatewayScope?.context?.resolveGatewayContext,
   );
@@ -333,6 +337,15 @@ async function createMediaGenerationTaskRun(
       requesterSessionKey: sessionKey,
       requesterAgentId: params.requesterAgentId,
       requesterOrigin,
+      steeringOrigin:
+        params.toolName === "image_generate" &&
+        input?.kind === "external_user" &&
+        caller?.sessionKey === canonicalKey &&
+        caller.agentId === agentId &&
+        caller.requesterOrigin?.sessionKey === canonicalKey &&
+        resolveGatewayToolCallerSteerEligible(caller)
+          ? caller.requesterOrigin
+          : undefined,
       requestedThreadOrigin,
       detach,
       deliveryMode: params.deliveryMode,

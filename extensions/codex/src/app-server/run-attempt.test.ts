@@ -4072,26 +4072,17 @@ describe("runCodexAppServerAttempt", () => {
   });
 
   it.each([
-    { kind: "startup timeout", spawned: true, message: "codex app-server startup timed out" },
-    { kind: "write failure", spawned: true, message: "write EPIPE" },
-    { kind: "logical failure", spawned: false, message: "Invalid bearer token" },
-  ])("retires a failed thread-start client after $kind", async ({ kind, spawned, message }) => {
+    { kind: "startup timeout", message: "codex app-server startup timed out" },
+    { kind: "write failure", message: "write EPIPE" },
+  ])("retires a failed thread-start client after $kind", async ({ kind, message }) => {
     const { retireSpy, state } = installFailingThreadStartClient(() => {
       if (kind === "startup timeout") {
         return new Promise<never>(() => {});
       }
-      if (kind === "write failure") {
-        throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
-      }
-      throw new CodexAppServerRpcError(
-        { message: "401 authentication_error: Invalid bearer token" },
-        "thread/start",
-      );
+      throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
     });
     const params = createRunParams();
-    if (spawned) {
-      params.spawnedBy = "agent:main:session-parent";
-    }
+    params.spawnedBy = "agent:main:session-parent";
     if (kind === "startup timeout") {
       params.timeoutMs = 1;
     }

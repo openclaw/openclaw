@@ -535,7 +535,7 @@ function readUsageOverviewSqlInDatabase(
     viewer?: UsageOverviewSqlViewer;
     creatorKeys?: readonly string[];
     includeUntimestamped?: boolean;
-    isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+    isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined;
     sessionFileOf: (sessionId: string) => string;
   },
 ):
@@ -572,7 +572,7 @@ function readUsageOverviewSqlInDatabase(
   const windowRows = windows
     .select(["w.session_id", "w.transcript_updated_at as mtime_ms"])
     .$narrowType<{ mtime_ms: NotNull }>();
-  const keptSources = readKeptUsageSourcesInDatabase(
+  const { kept: keptSources, foreignKeys } = readKeptUsageSourcesInDatabase(
     db,
     { startMs: usageFrom, endMs: params.endMs },
     params.isCacheStore,
@@ -1210,7 +1210,7 @@ miss AS MATERIALIZED (
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
     AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
-    AND s.rollup_key NOT IN ${sqliteStringSet(excludedFiles)} AS counted
+    AND s.rollup_key NOT IN ${sqliteStringSet([...excludedFiles, ...foreignKeys])} AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
 tq AS MATERIALIZED (
@@ -1512,23 +1512,27 @@ const COUNTED_RULES = sql`((s.rollup_facts IS NULL AND s.applied_seq IS NOT NULL
 export function readKeptUsageSourcesInDatabase(
   db: EngineConnection,
   range: { startMs: number; endMs: number },
-  isCacheStore: (marker: SqliteSessionFileMarker) => boolean,
-): Array<
-  KeptFacts & {
-    source_id: number;
-    session_id: string;
-    rollup_key: string;
-    rollup_updated_at: number;
-  }
-> {
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined,
+): {
+  kept: Array<
+    KeptFacts & {
+      source_id: number;
+      session_id: string;
+      rollup_key: string;
+      rollup_updated_at: number;
+    }
+  >;
+  foreignKeys: string[];
+} {
   if (
     !hasSessionUsageTables(db) ||
     !tableHasColumn(db, "session_usage_sources", "applied_seq") ||
     !tableHasColumn(db, "session_windows", "session_id")
   ) {
-    return [];
+    return { kept: [], foreignKeys: [] };
   }
-  return runStatement(
+  const foreignKeys: string[] = [];
+  const kept = runStatement(
     db,
     /* kysely-allow-raw: sources with rows in the range, read from the quarter time index. */ sql<
       KeptFacts & {
@@ -1536,9 +1540,10 @@ export function readKeptUsageSourcesInDatabase(
         session_id: string;
         rollup_key: string;
         rollup_updated_at: number;
+        family_key: string | null;
       }
     >`SELECT s.source_id, s.session_id, s.rollup_key, s.rollup_updated_at,
-        s.created_actor_type, s.created_actor_id, s.private
+        s.created_actor_type, s.created_actor_id, s.private, s.family_key
       FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
         WHERE q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs}) r
       JOIN session_usage_sources s ON s.source_id = r.source_id
@@ -1546,8 +1551,17 @@ export function readKeptUsageSourcesInDatabase(
         AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)`,
   ).filter((source) => {
     const marker = parseSqliteSessionFileMarker(source.rollup_key);
-    return marker !== undefined && isCacheStore(marker);
+    if (!marker) {
+      return false;
+    }
+    const inCacheStore = isCacheStore(marker);
+    if (inCacheStore === undefined && source.family_key === null) {
+      foreignKeys.push(source.rollup_key);
+      return false;
+    }
+    return inCacheStore ?? true;
   });
+  return { kept, foreignKeys };
 }
 
 function readUsageOverviewPageEntriesInDatabase(
@@ -1675,7 +1689,7 @@ export async function readUsageOverviewSqlInWorker(params: {
   listFiles: () => Promise<UsageOverviewSqlFile[]>;
   sessionFileOf: (sessionId: string) => string;
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
-  isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined;
 }): Promise<UsageOverviewSqlResult> {
   const { operation } = params;
   const calendar = createUsageCalendar(operation.dayBucket);

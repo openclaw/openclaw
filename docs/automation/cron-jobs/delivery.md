@@ -167,16 +167,17 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 ### Failure notifications
 
-A job with a failure route alerts from its first failure. The route is a configured failure destination or the job's primary announce target. Jobs without one stay quiet unless a per-job or global `failureAlert` object turns alerts on.
+Jobs with a failure destination or primary announce target alert on the first failure. Others need a per-job or global `failureAlert`.
 
-- The same unresolved failure repeats at most once a day. A different failure can alert again after the cooldown (default 1 hour). A successful run clears the failure silently.
-- A run whose reply says the task is blocked is a successful run. It follows normal delivery and sends no failure alert. Provider failures and execution timeouts do.
-- When delivery was requested, chat alerts say whether a message from the run reached its primary channel. A progress update counts as a message.
-- Chat alerts give a plain cause and the next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks keep the raw error; read `runAtMs` for the start time.
+- The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). Success clears the failure silently.
+- A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts trigger alerts.
+- When delivery is requested, chat alerts say whether any message reached the primary channel. Progress updates count.
+- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`).
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
 - A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
-- Failure webhook URLs must be HTTP or HTTPS. An HTTP rejection records **Not delivered** and triggers an in-app notification. A lost response records **Unknown** and does not.
+- Failure webhooks require HTTP or HTTPS. A lost response records **Unknown** without an in-app notice. A rejection normally records **Not delivered** and triggers an in-app notice.
+- If a webhook rejects a notice about a missing creator channel, the HTTP error remains visible. Status tracks the creator's notice. **Unknown** means pending or unconfirmed, **Delivered** means posted, and **Not delivered** confirms the notice wasn’t posted.
 
 Failure notification routes resolve in this order:
 

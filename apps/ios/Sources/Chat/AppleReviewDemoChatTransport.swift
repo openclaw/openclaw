@@ -431,8 +431,33 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     }
 
     func listQuestions() async throws -> [QuestionRecord] {
-        guard ProcessInfo.processInfo.arguments.contains("--openclaw-protected-question-fixture") else { return [] }
+        let arguments = ProcessInfo.processInfo.arguments
         let now = Int(Date().timeIntervalSince1970 * 1000)
+        if arguments.contains("--openclaw-desktop-question-fixture") {
+            return [
+                QuestionRecord(
+                    id: "screenshot-desktop-question",
+                    questions: [
+                        Question(
+                            questionid: "manual-step",
+                            header: "Manual step",
+                            question: "Finish signing in on the desktop",
+                            desktop: ["source": AnyCodable([
+                                "kind": AnyCodable("environment"),
+                                "environmentId": AnyCodable("screenshot-desktop"),
+                            ])],
+                            options: [],
+                            isother: true),
+                    ],
+                    agentid: self.fixture.defaultAgentID,
+                    sessionkey: self.fixture.sessionKey,
+                    runid: "screenshot-desktop-question-run",
+                    createdatms: now,
+                    expiresatms: now + 600_000,
+                    status: .pending),
+            ]
+        }
+        guard arguments.contains("--openclaw-protected-question-fixture") else { return [] }
         return [
             QuestionRecord(
                 id: "screenshot-protected-question",
@@ -468,7 +493,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
         else {
             return OpenClawChatChildSessionsResult(rows: [], isComplete: true)
         }
-        let groupID = "swarm:\(parentKey):research"
+        let groupID = "research"
         return OpenClawChatChildSessionsResult(rows: [
             self.swarmChild("polling", "National polling", status: "done", groupID: groupID, parentKey: parentKey),
             self.swarmChild("work", "Work and labor", status: "running", groupID: groupID, parentKey: parentKey),
@@ -672,8 +697,8 @@ actor LocalFixtureChatStore {
         if let sent = try ToolActivityFixtures.sentMessageHistory() {
             historyWireMessages = sent
         }
-        if ProcessInfo.processInfo.arguments.contains("--openclaw-single-command-fixture") {
-            historyWireMessages = try ToolActivityFixtures.singleCommand()
+        if let commands = try ToolActivityFixtures.commandHistory(sessionKey: normalizedSessionKey) {
+            historyWireMessages = commands
         }
         if let clockMedia = try ScreenshotFixtureMode.clockMediaHistory() {
             historyWireMessages = clockMedia
@@ -1410,6 +1435,9 @@ actor LocalFixtureChatStore {
             ]
         }
         if let reading = ScreenshotFixtureMode.readingConversation(at: now) { return reading }
+        #if DEBUG
+        if let artifact = ArtifactFixture.messages(at: now) { return artifact }
+        #endif
         return ScreenshotFixtureMode.numberedPrompt(at: now) ?? fixture.seedMessages.enumerated().map { i, text in
             self.message(
                 role: "assistant",

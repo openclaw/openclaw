@@ -548,6 +548,8 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           visible.set(messageId, payload.text);
           if (payload.reply_markup !== undefined) {
             keyboards.set(messageId, payload.reply_markup);
+          } else {
+            keyboards.delete(messageId);
           }
           return ok(telegramMessage(messageId, payload.text));
         };
@@ -617,7 +619,7 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           });
           await registration?.finalize("Answered: continue");
           expect(visible.get(questionMessageId ?? -1)).toContain("Answered: continue");
-          expect(keyboards.get(questionMessageId ?? -1)).toEqual({ inline_keyboard: [] });
+          expect(keyboards.has(questionMessageId ?? -1)).toBe(false);
           expect([...visible.values()]).toContain(settled);
         }
       } finally {

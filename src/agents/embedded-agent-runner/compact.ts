@@ -507,7 +507,11 @@ export async function compactEmbeddedAgentSessionDirect(
         const fallbacks =
           fallbacksOverride ??
           resolveAgentModelFallbackValues(params.config?.agents?.defaults?.model);
+        const primaryFailure = accountingRecorder?.primaryFailure;
         if (fallbacks.length === 0) {
+          if (primaryFailure) {
+            throw primaryFailure;
+          }
           return await compactEmbeddedAgentSessionDirectOnce(params);
         }
         const resolvedCompactionTarget = resolveEmbeddedCompactionTarget({
@@ -555,6 +559,9 @@ export async function compactEmbeddedAgentSessionDirect(
             !configuredFallbackProfileId &&
             resolvedPrimaryCandidate !== undefined &&
             sameRoute({ provider, model }, resolvedPrimaryCandidate);
+          if (isPrimaryCandidate && primaryFailure) {
+            throw primaryFailure;
+          }
           const preservesPrimaryAuth =
             (!configuredFallbackProfileId || params.authProfileIdSource === "user") &&
             (isPrimaryCandidate || primaryAuthProviders.has(resolveAuthProvider(provider)));
@@ -581,6 +588,7 @@ export async function compactEmbeddedAgentSessionDirect(
           params.sandboxSessionKey ?? params.sessionKey ?? params.sessionId;
         const fallbackResult = await runWithModelFallback<EmbeddedAgentCompactResult>({
           ...fallbackContext,
+          ...(primaryFailure ? { operatorAuthority: params.pluginExecutionAuthority } : {}),
           runId: params.runId ?? params.sessionId,
           agentDir: params.agentDir,
           sessionId: params.sessionId,

@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
-import { makeTempDir } from "../../test/helpers/temp-dir.js";
+import { expect, it, vi } from "vitest";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { MEDIA_ROWS_MIGRATION_META_KEY } from "../state/openclaw-agent-db-contract.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import * as maintenanceLease from "../state/openclaw-agent-db-maintenance-lease.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
@@ -32,7 +32,6 @@ import * as integrityWorker from "./sqlite-integrity-worker.js";
 import { planAgentDatabaseMigration } from "./state-migrations.agent-database-plan.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
 import {
-  cleanupMediaPersistenceFixtures,
   createEvent,
   createLegacyDatabaseFixture,
   writeArchive,
@@ -42,10 +41,8 @@ import { MEDIA_ARCHIVE_VERIFICATION_KEY } from "./state-migrations.transcript-di
 type Plan = Awaited<ReturnType<typeof planAgentDatabaseMigration>>;
 type Fixture = { env: NodeJS.ProcessEnv; stateDir: string; databasePath: string };
 
-const tempDirs: string[] = [];
-afterEach(() => {
+const tempDirs = useAgentDatabaseDirectories(() => {
   vi.restoreAllMocks();
-  cleanupMediaPersistenceFixtures(tempDirs);
 });
 
 function sql(pathname: string, statement: string, ...params: string[]): unknown {
@@ -58,7 +55,7 @@ const message = { role: "user", content: "kept", MediaPath: "/media/image.png" }
 const event = (id: string) => createEvent({ id, parentId: null, timestamp: 1, message });
 
 async function healthyInstall(): Promise<Fixture> {
-  const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
+  const stateDir = tempDirs.make("agent-db-plan-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const databasePath = createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e1")] } });
   expect((await migrate({ env })).warnings).toEqual([]);
@@ -74,7 +71,7 @@ async function createGuardFixture(): Promise<Fixture> {
     migratedAgent = fs.readFileSync(fixture.databasePath);
     return fixture;
   }
-  const stateDir = makeTempDir(tempDirs, "agent-db-plan-");
+  const stateDir = tempDirs.make("agent-db-plan-");
   const env = { OPENCLAW_STATE_DIR: stateDir };
   openOpenClawStateDatabase({ env });
   const agentId = "main";
@@ -308,7 +305,7 @@ it("plans nothing where store reads would be served from copies", async () => {
 });
 
 it("reports an older schema version as work", async () => {
-  const env = { OPENCLAW_STATE_DIR: makeTempDir(tempDirs, "agent-db-plan-old-") };
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-db-plan-old-") };
   createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e")] } });
   closeOpenClawAgentDatabasesForTest();
   const { plan, conditions } = await conditionsOf(env);

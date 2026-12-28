@@ -57,6 +57,8 @@ import {
 } from "./tunnel-principal.js";
 import type { TunnelRuntime } from "./tunnel-runtime.js";
 
+const WORK_STOP_WARN_MS = 30_000;
+
 export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 
 export type OpenClawIdEffects = {
@@ -64,6 +66,7 @@ export type OpenClawIdEffects = {
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
+  stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],
     cause?: OpenClawIdConnectionCloseCause,
@@ -272,6 +275,18 @@ export function createOpenClawIdService(params: {
     browserEffects = await getEffects();
   };
 
+  /** The removal is already saved, so stopping the member's work never delays or fails it. */
+  const stopRemovedMember = (profileId: string, activeGrantIds: ReadonlySet<string>) => {
+    const warn = (reason: string) =>
+      params.log.warn(`openclaw-id: work of a removed member may still run: ${reason}`);
+    const overdue = setTimeout(() => warn("it has not stopped yet"), WORK_STOP_WARN_MS);
+    overdue.unref?.();
+    void Promise.resolve(getEffects())
+      .then((effects) => effects?.stopRemovedMember?.(profileId, activeGrantIds))
+      .catch((error: unknown) => warn(String(error)))
+      .finally(() => clearTimeout(overdue));
+  };
+
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
     const lifetime = authorityLifetime.signal;
     await selectProtocol();
@@ -281,7 +296,10 @@ export function createOpenClawIdService(params: {
     if (authority) {
       return authority;
     }
-    const onReduced = async (profileId: string) => {
+    const onReduced = async (profileId: string, activeGrantIds?: ReadonlySet<string>) => {
+      if (activeGrantIds) {
+        return stopRemovedMember(profileId, activeGrantIds);
+      }
       await (await getEffects())?.cancelProfileWork?.(profileId);
     };
     const active = () => !lifetime.aborted && enabled();
@@ -416,7 +434,10 @@ export function createOpenClawIdService(params: {
                     (n) =>
                       n.registration.grantId === s.registration.grantId &&
                       n.devices.some(
-                        (peer) => peer.peerKey === d.peerKey && peer.scopeDigest === d.scopeDigest,
+                        (peer) =>
+                          peer.peerKey === d.peerKey &&
+                          peer.keys.ed25519 === d.keys.ed25519 &&
+                          peer.scopeDigest === d.scopeDigest,
                       ),
                   ),
               )
@@ -1396,7 +1417,21 @@ export function createOpenClawIdService(params: {
         ? formerPeopleProgress(record.formerPeople, record.client_trust)
         : null;
     },
-    async localSetup(firstSetupOnly = false) {
+    async upgradeOwner() {
+      if (!enabled()) {
+        return null;
+      }
+      await selectProtocol();
+      if (v2) {
+        return null;
+      }
+      const { registeredOwner } = await import("./service-upgrade.js");
+      return registeredOwner((await getAuthority()).current()) ?? null;
+    },
+    async localSetup({
+      mayStage = true,
+      accountId,
+    }: { mayStage?: boolean; accountId?: string } = {}) {
       const lifetime = authorityLifetime.signal;
       if (!enabled()) {
         return null;
@@ -1408,9 +1443,6 @@ export function createOpenClawIdService(params: {
         }
         await getAuthority();
         return !lifetime.aborted && enabled() ? production?.setup : null;
-      }
-      if (firstSetupOnly) {
-        return null;
       }
       const config = params.getConfig();
       if (
@@ -1425,8 +1457,11 @@ export function createOpenClawIdService(params: {
       if (paused() || !owner.current()?.authority || owner.current()?.pending_unlinks?.length) {
         return null;
       }
-      const { stageUpgrade } = await import("./service-upgrade.js");
+      const { registeredOwner, stageUpgrade } = await import("./service-upgrade.js");
       if (!staging) {
+        if (!mayStage || (accountId && registeredOwner(owner.current()) !== accountId)) {
+          return null;
+        }
         const pending: ReturnType<typeof stageUpgrade> = stageUpgrade({
           lifetime,
           owner,
