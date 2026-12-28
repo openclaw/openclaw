@@ -9,7 +9,7 @@ foreground color, so it follows your theme without adding colors.
 From this directory in an OpenClaw checkout:
 
 ```bash
-./install.sh
+bash install.sh
 ```
 
 The installer builds the panel worker with the C++ compiler, `make`, and Qt 6's
@@ -25,6 +25,12 @@ plugin, it backs up the affected existing files under Omarchy’s `backups`
 directory and prints the location. The plugin directory must allow executable
 files. If its filesystem is mounted with `noexec`, the installer stops before
 changing an existing installation.
+
+When upgrading a Python-based installation, leave its existing `bridge.py`
+in place while any Omarchy shell from before the upgrade is running. Its
+loaded widget service can still restart that worker. Fresh installations use
+only `openclaw-panel`. See [the upgrade instructions](https://docs.openclaw.ai/platforms/omarchy#install-the-bar-plugin)
+before removing the previous worker.
 
 If the shell loses its reply while enabling the plugin, the installer checks
 the registry. If the registry is also unreachable, the worker stays installed.

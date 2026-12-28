@@ -37,16 +37,25 @@ From an OpenClaw source checkout containing `apps/linux/omarchy`, run:
 bash apps/linux/omarchy/install.sh
 ```
 
-Check and enable it:
+To verify the source package and check the installed plugin's status, run:
 
 ```bash
-omarchy plugin validate ~/.config/omarchy/plugins/openclaw.desktop
-omarchy plugin enable openclaw.desktop
+omarchy plugin validate apps/linux/omarchy
+omarchy plugin list --json
 ```
 
+If it is disabled, run `omarchy plugin enable openclaw.desktop`.
 Click the OpenClaw mascot and confirm that the panel shows the expected agents and
 sessions before sending a prompt. With the desktop app, set your intended Gateway as
 Primary first.
+
+On an upgrade from the Python worker, Omarchy can keep a running widget's old
+service until its shell exits. The installer leaves the existing `bridge.py`
+available for that service to reconnect. After every Omarchy session using this
+installation has restarted, open the panel and refresh it. Confirm that the
+running worker's `/proc/<pid>/exe` points to `openclaw-panel` in the installed
+plugin directory. You can then remove the old `bridge.py` if it matches
+`plugin/bridge.py` in the backup printed by the upgrade.
 
 ## Use agents, sessions, and quick prompts
 

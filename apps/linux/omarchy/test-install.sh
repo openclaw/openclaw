@@ -18,8 +18,8 @@ case "$1 $2" in
   'plugin validate')
     test -f "$3/manifest.json" && test -f "$3/Panel.qml" || exit 3
     if test -x "$3/openclaw-panel" && test -e "$HOME/reject-candidate"; then exit 4; fi
-    if test -e "$HOME/reject-live" && test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")"; then exit 5; fi
-    if test -n "$OMARCHY_TEST_VALIDATOR"; then exec "$OMARCHY_TEST_VALIDATOR" "$3"; fi ;;
+    if test -n "$OMARCHY_TEST_VALIDATOR"; then exec "$OMARCHY_TEST_VALIDATOR" "$3"; fi
+    test -z "$(find "$3" -type l -print -quit)" ;;
   'plugin list')
     if test -s "$HOME/enable-called" && test -e "$HOME/reject-readback"; then exit 1; fi
     n=$(cat "$HOME/discovery-count")
@@ -46,7 +46,7 @@ cp -- "$config_dir/shell.json" "$scratch/layout"
 
 run_install() {
   env -i HOME="$fixture_home" XDG_CONFIG_HOME="${1:-$config_home}" \
-    OMARCHY_TEST_VALIDATOR="${OMARCHY_TEST_VALIDATOR:-}" PATH="$commands:/usr/bin:/bin" "$source_dir/install.sh"
+    OMARCHY_TEST_VALIDATOR="${OMARCHY_TEST_VALIDATOR:-}" PATH="$commands:/usr/bin:/bin" bash "${2:-$source_dir}/install.sh"
 }
 expect_failure() {
   if run_install; then echo "Expected installer failure: $1" >&2; exit 1; fi
@@ -88,9 +88,13 @@ watch_failed_build "$scratch/registry"
 test ! -e "$plugin_dir"
 rm -- "$commands/make"
 echo 0 > "$fixture_home/discovery-count"
-run_install
+# The documented Bash entry point only needs to read the checkout. Exercise
+# the real build with the source in /dev/shm, normally mounted noexec on Linux.
+cp -a -- "$source_dir" "$config_home/source"
+run_install "$config_home" "$config_home/source"
 test "$(cat "$fixture_home/discovery-count")" = 3
 test -x "$plugin_dir/openclaw-panel"
+test ! -e "$plugin_dir/bridge.py"
 if grep -iq python "$plugin_dir/Service.qml"; then exit 1; fi
 cp -- "$plugin_dir/openclaw-panel" "$fixture_home/first-worker"
 # The first install used the real compiler. Reuse that native payload while
@@ -160,13 +164,10 @@ rm -- "$fixture_home/reject-build"
 touch "$fixture_home/reject-candidate"
 expect_failure validation
 rm -- "$fixture_home/reject-candidate"
-touch "$fixture_home/reject-live"
-expect_failure live-validation
-rm -- "$fixture_home/reject-live"
 cat > "$commands/mv" <<'SH'
-#!/bin/sh
-if test -e "$HOME/reject-retirement" && test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")/bridge.py"; then
-  exit 7
+#!/usr/bin/env bash
+if [[ -e $HOME/damage-publication && $3 == */.openclaw-panel.*/Service.qml && $3 != */prior/Service.qml ]]; then
+  echo incomplete > "$3"
 fi
 exec /usr/bin/mv "$@"
 SH
@@ -174,9 +175,10 @@ chmod 755 "$commands/mv"
 for enabled in false true; do
   printf '{"operatorPlacement":"left","enabled":%s}\n' "$enabled" > "$config_dir/shell.json"
   cp -- "$config_dir/shell.json" "$scratch/layout"
-  touch "$fixture_home/reject-retirement"
-  expect_failure retirement
-  rm -- "$fixture_home/reject-retirement"
+  touch "$fixture_home/damage-publication"
+  expect_failure publication 2> "$scratch/publication-log"
+  grep -Fq 'Installed Service.qml differs from the validated panel package' "$scratch/publication-log"
+  rm -- "$fixture_home/damage-publication"
   if [[ $enabled == false ]]; then
     touch "$fixture_home/reject-enable"
     expect_failure enable
@@ -206,6 +208,9 @@ fi
 # The operator can edit the live directory while the compiler runs. Its
 # unrelated files and open handles must refer to the same entries afterwards.
 local_inode=$(stat -c %d:%i "$plugin_dir/local-note")
+ln -s -- "$plugin_dir/local-note" "$plugin_dir/note-link"
+note_link_inode=$(stat -c %d:%i "$plugin_dir/note-link")
+legacy_inode=$(stat -c %d:%i "$plugin_dir/bridge.py")
 touch "$fixture_home/change-during-build"
 # A previous placement survives an unacknowledged enable on upgrade too.
 touch "$fixture_home/lose-reply"
@@ -214,7 +219,10 @@ run_install > "$scratch/upgrade-result"
 grep -q 'Omarchy confirms openclaw.desktop is enabled' "$scratch/upgrade-result"
 test "$(wc -l < "$fixture_home/enable-called")" -eq 1
 cmp "$plugin_dir/openclaw-panel" "$fixture_home/first-worker"
-test ! -e "$plugin_dir/bridge.py"
+cmp "$plugin_dir/bridge.py" "$scratch/old-worker"
+test "$(stat -c %d:%i "$plugin_dir/bridge.py")" = "$legacy_inode"
+test "$(stat -c %d:%i "$plugin_dir/note-link")" = "$note_link_inode"
+test "$(readlink "$plugin_dir/note-link")" = "$plugin_dir/local-note"
 test "$(stat -Lc %a "$plugin_dir")" = 700
 test "$(stat -Lc %d:%i "$plugin_dir")" = "$old_inode"
 test "$(stat -c %d:%i "$plugin_dir")" = "$link_inode"

@@ -56,7 +56,7 @@ files=(openclaw-panel CritterIcon.qml Panel.qml README.md Service.qml manifest.j
 for file in "${files[@]:1}"; do
   install -m 644 -- "$source_dir/$file" "$candidate/$file"
 done
-"$source_dir/build-worker.sh" "$candidate/openclaw-panel"
+bash "$source_dir/build-worker.sh" "$candidate/openclaw-panel"
 chmod 755 "$candidate/openclaw-panel"
 omarchy plugin validate "$candidate"
 
@@ -96,17 +96,19 @@ fi
 
 [[ $registered -ef /proc/$$/fd/$plugin_lock ]] || { echo "The registered plugin directory changed during installation." >&2; exit 1; }
 
+matches_candidate() {
+  local file=$1
+  [[ -f $plugin_dir/$file && ! -L $plugin_dir/$file &&
+    ( $file != openclaw-panel || -x $plugin_dir/$file ) ]] &&
+    cmp -s -- "$candidate/$file" "$plugin_dir/$file"
+}
 changed=()
 for file in "${files[@]}"; do
-  if ! cmp -s -- "$candidate/$file" "$plugin_dir/$file" || [[ $file == openclaw-panel && ! -x $plugin_dir/$file ]]; then
-    changed+=("$file")
-  fi
+  if ! matches_candidate "$file"; then changed+=("$file"); fi
 done
-legacy=false
-[[ ! -f $plugin_dir/bridge.py ]] || legacy=true
 # Keep atomic renames on the target filesystem, including separately mounted
 # plugin directories. Only validated final files enter the watched tree.
-if (( ${#changed[@]} )) || $legacy; then
+if (( ${#changed[@]} )); then
   stage=$(mktemp -d -- "$plugin_dir/.openclaw-panel.XXXXXXXX")
   mkdir -- "$stage/prior"
   for file in "${changed[@]}"; do
@@ -118,7 +120,7 @@ if (( ${#changed[@]} )) || $legacy; then
   }
 fi
 backup_plugin=false
-if ! $created && { (( ${#changed[@]} )) || $legacy; }; then backup_plugin=true; fi
+if ! $created && (( ${#changed[@]} )); then backup_plugin=true; fi
 if $backup_plugin || [[ -f $config_dir/shell.json ]]; then
   mkdir -p -- "$config_dir/backups"
   backup_dir=$(mktemp -d -- "$config_dir/backups/openclaw-desktop.XXXXXXXX")
@@ -138,12 +140,14 @@ for file in "${changed[@]}"; do
   installed+=("$file")
   mv -T -- "$stage/$file" "$plugin_dir/$file"
 done
-omarchy plugin validate "$plugin_dir"
+# Omarchy already validated the whole candidate. Check its publication without
+# treating independent files in the operator's directory as part of our package.
+for file in "${files[@]}"; do
+  matches_candidate "$file" || { echo "Installed $file differs from the validated panel package." >&2; exit 1; }
+done
+# A running Omarchy shell can retain the prior Service.qml after a rescan.
+# Its reconnect timer still needs the installed bridge.py until that shell exits.
 omarchy-shell shell rescanPlugins >/dev/null
-if $legacy; then
-  mv -T -- "$plugin_dir/bridge.py" "$stage/prior/bridge.py"
-  installed+=(bridge.py)
-fi
 # The shell discovers new manifests asynchronously. Use Omarchy's own
 # bounded plugin-add check before asking it to enable a fresh registration.
 if $fresh; then
