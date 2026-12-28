@@ -3,6 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createConnectedShellOwner as createShellOwner } from "./app-host-solid.test-support.ts";
 import { resetAppHostTestGlobals } from "./app-host.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
+import { setNativeControlHost } from "./native-web-chrome.ts";
 import {
   handleNavDrawerKeydown,
   NAV_DRAWER_TOGGLE_REGISTRATION,
@@ -16,10 +17,28 @@ function keydown(init: KeyboardEventInit) {
   return new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
 }
 
-it.each(["closed", "direct", "shortcut", "new-session"])("restores drawer focus via %s", (via) => {
-  const open = via !== "closed";
-  const frames: FrameRequestCallback[] = [];
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+function frameScheduler() {
+  let nextId = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    const id = ++nextId;
+    frames.set(id, callback);
+    return id;
+  });
+  const cancel = vi.fn((id: number) => frames.delete(id));
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  return {
+    cancel,
+    pending: () => frames.size,
+    flush() {
+      const batch = [...frames.values()];
+      frames.clear();
+      batch.forEach((frame) => frame(0));
+    },
+  };
+}
+
+function focusableShell() {
   const shell = createShellOwner();
   document.body.append(shell.element);
   shell.element.innerHTML =
@@ -28,8 +47,43 @@ it.each(["closed", "direct", "shortcut", "new-session"])("restores drawer focus 
   Object.defineProperty(trigger, "checkVisibility", { value: () => true });
   const composer = shell.element.querySelector("textarea")!;
   composer.focus();
-  Object.assign(shell, { navDrawerOpen: open, navDrawerTrigger: open ? trigger : null });
   onTestFinished(() => shell.element.remove());
+  return { shell, trigger, composer };
+}
+
+function navigationEvents(mobile = true) {
+  const navigation = Object.assign(new EventTarget(), {
+    currentEntry: { key: "chat-entry", index: 2 },
+  });
+  vi.stubGlobal("navigation", navigation);
+  vi.stubGlobal("matchMedia", () => Object.assign(new EventTarget(), { matches: mobile }));
+  return {
+    navigation,
+    attempt({
+      index = 1,
+      sameDocument = true,
+      navigationType = "traverse",
+      cancelable = true,
+      prevented = false,
+    } = {}) {
+      const event = Object.assign(new Event("navigate", { cancelable }), {
+        navigationType,
+        destination: { index, sameDocument },
+      });
+      if (prevented) {
+        event.preventDefault();
+      }
+      navigation.dispatchEvent(event);
+      return event;
+    },
+  };
+}
+
+it.each(["closed", "direct", "shortcut", "new-session"])("restores drawer focus via %s", (via) => {
+  const open = via !== "closed";
+  const frames = frameScheduler();
+  const { shell, trigger, composer } = focusableShell();
+  Object.assign(shell, { navDrawerOpen: open, navDrawerTrigger: open ? trigger : null });
   if (via === "new-session") {
     trigger.focus();
     const runtime = bootstrapApplication();
@@ -45,11 +99,112 @@ it.each(["closed", "direct", "shortcut", "new-session"])("restores drawer focus 
   } else {
     shell.closeNavDrawer({ restoreFocus: true });
   }
-  for (const frame of frames) {
-    frame(0);
-  }
+  frames.flush();
   expect(document.activeElement).toBe(open && via !== "new-session" ? trigger : composer);
   expect(shell.navDrawerOpen).toBe(false);
+});
+
+it("cancels a backward browser traversal without suppressing other listeners", () => {
+  const events = navigationEvents();
+  const frames = frameScheduler();
+  const { shell, trigger } = focusableShell();
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  const observed = vi.fn();
+  events.navigation.addEventListener("navigate", observed);
+
+  const event = events.attempt();
+  expect(event.defaultPrevented).toBe(true);
+  expect(observed).toHaveBeenCalledExactlyOnceWith(event);
+  expect(shell.navDrawerOpen).toBe(false);
+  expect(frames.pending()).toBe(1);
+  frames.flush();
+  expect(document.activeElement).toBe(trigger);
+  expect(frames.pending()).toBe(0);
+  frames.cancel.mockClear();
+  events.attempt({ navigationType: "replace" });
+  expect(frames.cancel).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "already prevented", prevented: true, remainsOpen: true },
+  { name: "same entry", index: 2, remainsOpen: true },
+  { name: "cross document", sameDocument: false, remainsOpen: true },
+  { name: "push", navigationType: "push", remainsOpen: true },
+  { name: "wide layout", mobile: false, remainsOpen: true },
+  { name: "native mobile", native: true, remainsOpen: true },
+  { name: "noncancelable Back", cancelable: false, remainsOpen: false },
+  { name: "Forward", index: 3, remainsOpen: false },
+])("preserves the $name navigation contract", (scenario) => {
+  const events = navigationEvents(scenario.mobile);
+  const frames = frameScheduler();
+  const { shell, trigger, composer } = focusableShell();
+  if (scenario.native) {
+    setNativeControlHost(true);
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
+    onTestFinished(() => setNativeControlHost(false));
+  }
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  const event = events.attempt(scenario);
+  expect(event.defaultPrevented).toBe(scenario.prevented === true);
+  expect(shell.navDrawerOpen).toBe(scenario.remainsOpen);
+  expect(frames.pending()).toBe(0);
+  expect(document.activeElement).toBe(composer);
+});
+
+it.each(["navigation", "reopen", "disconnect"])(
+  "cancels deferred drawer focus on %s",
+  (reason) => {
+    const events = navigationEvents();
+    const frames = frameScheduler();
+    const { shell, trigger, composer } = focusableShell();
+    Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+    shell.closeNavDrawer({ restoreFocus: true });
+    expect(frames.pending()).toBe(1);
+    if (reason === "navigation") {
+      events.attempt({ navigationType: "replace", prevented: true });
+    } else if (reason === "reopen") {
+      const runtime = bootstrapApplication();
+      onTestFinished(() => runtime.stop());
+      shell.runtime = runtime;
+      vi.spyOn(shell, "initialConnectionPending", "get").mockReturnValue(false);
+      shell.toggleNavigationSurface(trigger);
+      expect(shell.navDrawerOpen).toBe(true);
+    } else {
+      shell.disconnect();
+      Object.assign(shell, { navDrawerOpen: true });
+      expect(events.attempt().defaultPrevented).toBe(false);
+      expect(shell.navDrawerOpen).toBe(true);
+    }
+    expect(frames.pending()).toBe(0);
+    frames.flush();
+    expect(document.activeElement).toBe(composer);
+  },
+);
+
+it("preserves newer user focus while a drawer close settles", () => {
+  const frames = frameScheduler();
+  const { shell, trigger } = focusableShell();
+  const next = document.body.appendChild(document.createElement("input"));
+  onTestFinished(() => next.remove());
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  shell.closeNavDrawer({ restoreFocus: true });
+  next.focus();
+  frames.flush();
+  expect(document.activeElement).toBe(next);
+  expect(shell.navDrawerOpen).toBe(false);
+});
+
+it("keeps ordinary drawer dismissal available without the Navigation API", () => {
+  vi.stubGlobal("navigation", undefined);
+  const frames = frameScheduler();
+  const { shell, trigger } = focusableShell();
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  expect(shell.navDrawerOpen).toBe(true);
+  shell.closeNavDrawer({ restoreFocus: true });
+  frames.flush();
+  expect(shell.navDrawerOpen).toBe(false);
+  expect(document.activeElement).toBe(trigger);
 });
 
 it("wraps Tab across composed drawer controls using the modal focus order", () => {
