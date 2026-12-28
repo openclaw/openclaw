@@ -50,6 +50,7 @@ export function registerVoiceCall(
     registrationMode?: OpenClawPluginApi["registrationMode"];
     startOnRegistration?: OpenClawPluginServiceContextV2;
     sessionStore?: Record<string, unknown>;
+    system?: OpenClawPluginApi["runtime"]["system"];
   } = {},
 ) {
   let service: Parameters<OpenClawPluginApi["registerService"]>[0] | undefined;
@@ -66,6 +67,7 @@ export function registerVoiceCall(
     registrationMode: params.registrationMode ?? "full",
     pluginConfig: params.config ?? { provider: "mock" },
     runtime: {
+      system: params.system,
       tts: { textToSpeechTelephony: vi.fn() },
       config: { current: () => ({}) },
       agent: { session: createMockSessionRuntime(params.sessionStore ?? {}) },

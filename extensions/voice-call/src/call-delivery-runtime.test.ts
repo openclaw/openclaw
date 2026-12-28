@@ -6,6 +6,7 @@ import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   createOutboundTestPlugin,
+  createPluginRuntimeMock,
   createTestPluginGatewayRuntime,
   createTestRegistry,
   resetPluginRuntimeStateForTest,
@@ -282,6 +283,7 @@ describe("call delivery runtime", () => {
       config,
       coreConfig,
       runtime: {
+        system: createPluginRuntimeMock().system,
         gateway,
         subagent: { complete },
       },
@@ -433,6 +435,7 @@ describe("call delivery runtime", () => {
       endedAt: Date.now(),
       metadata: {
         requesterSessionKey: "agent:owner:telegram:direct:42",
+        requesterContinuation: { status: "pending", at: 1 },
         callReport: { status: "pending", at: 1 },
         liveTranscriptDelivery: { status: "pending", at: 1 },
       },
@@ -452,6 +455,7 @@ describe("call delivery runtime", () => {
       config,
       coreConfig: { agents: { entries: { owner: {} } } },
       runtime: {
+        system: createPluginRuntimeMock().system,
         gateway: {
           request: async <T>(method: string) => {
             gatewayRequests.push(method);
@@ -491,6 +495,7 @@ describe("call delivery runtime", () => {
       manager.getCallFromMemoryOrStore(String(pendingCall.callId)),
     ).resolves.toMatchObject({
       metadata: {
+        requesterContinuation: { status: "failed", error: "interrupted by restart" },
         callReport: { status: "failed", error: "interrupted by restart" },
         liveTranscriptDelivery: { status: "failed", error: "interrupted by restart" },
       },

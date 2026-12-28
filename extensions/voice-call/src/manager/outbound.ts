@@ -24,7 +24,7 @@ import type { CallEndResult, CallManagerContext } from "./context.js";
 import { finalizeCall } from "./lifecycle.js";
 import { getCallByProviderCallId } from "./lookup.js";
 import { updateCall } from "./mutations.js";
-import { addTranscriptEntry, copyCallRecord, transitionState } from "./state.js";
+import { addTranscriptEntry, callResultTargets, copyCallRecord, transitionState } from "./state.js";
 import { persistCallRecord } from "./store.js";
 import { resolveVoiceCallSecondsTimerDelayMs } from "./timer-delays.js";
 import { clearTranscriptWaiter, startMaxDurationTimer, waitForFinalTranscript } from "./timers.js";
@@ -159,6 +159,7 @@ export async function initiateCall(
         ? { voicemailManagedByHost: true }
         : {}),
       ...(requesterSessionKey ? { requesterSessionKey } : {}),
+      ...(opts.resultTarget ? { requesterContinuation: { status: "pending" } } : {}),
       ...(originRequesterSessionKey ? { originRequesterSessionKey } : {}),
       ...(opts.senderIsOwner === false ||
       (placingCall && readCallOwnerCeiling(placingCall) === false)
@@ -187,6 +188,9 @@ export async function initiateCall(
     }
     await ctx.mutationQueue.enqueue("state", async () => {
       await persistCallRecord(ctx.storePath, callRecord, ctx.stateRuntime);
+      if (opts.resultTarget) {
+        callResultTargets.set(callRecord, opts.resultTarget);
+      }
       ctx.activeCalls.set(callId, callRecord);
       ctx.pendingCallAdmissions.delete(callId);
     });
@@ -243,7 +247,16 @@ export async function initiateCall(
       }
       const next = copyCallRecord(callRecord);
       next.providerCallId = result.providerCallId;
-      await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+      try {
+        await persistCallRecord(ctx.storePath, next, ctx.stateRuntime);
+      } catch (error) {
+        if (!opts.resultTarget) {
+          throw error;
+        }
+        console.warn(
+          `[voice-call] Carrier accepted ${callId}; keeping the binding in memory until the next call update.`,
+        );
+      }
       Object.assign(callRecord, next);
       ctx.providerCallIdMap.set(result.providerCallId, callId);
     });
@@ -253,13 +266,15 @@ export async function initiateCall(
 
     return { callId, success: true };
   } catch (err) {
-    await ctx.mutationQueue.enqueue("state", () =>
-      finalizeCall({
-        ctx,
-        call: callRecord,
-        endReason: "failed",
-      }),
-    );
+    await ctx.mutationQueue.enqueue("state", () => {
+      if (isCurrentCall(ctx, callRecord) && callResultTargets.delete(callRecord)) {
+        callRecord.metadata = {
+          ...callRecord.metadata,
+          requesterContinuation: { status: "failed", at: Date.now() },
+        };
+      }
+      return finalizeCall({ ctx, call: callRecord, endReason: "failed" });
+    });
 
     return {
       callId,

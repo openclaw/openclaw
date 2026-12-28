@@ -1,3 +1,4 @@
+import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { z } from "zod";
 import type { CallBrief } from "./call-brief-schema.js";
@@ -192,6 +193,7 @@ export type OutboundCallOptions = {
   mode?: CallMode;
   dtmfSequence?: string;
   requesterSessionKey?: string;
+  resultTarget?: Awaited<ReturnType<PluginRuntime["system"]["captureSessionEventTarget"]>>;
   /** The live call whose agent turn is placing this call. */
   placingCallId?: string;
   /** Trusted placing turn; only an explicit non-owner restriction carries forward. */

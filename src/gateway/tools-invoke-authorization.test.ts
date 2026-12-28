@@ -28,6 +28,7 @@ import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
+import { readOperatorToolGatewayAuthority } from "./operator-tool-gateway-authority.js";
 import { expectRpcFailure, expectRpcSuccess } from "./rpc-frame.test-support.js";
 import {
   createDispatchTestHarness,
@@ -114,6 +115,13 @@ it.each(["HTTP", "WebSocket"])(
         return { blocked: false as const, params };
       });
       runtime.execute.mockImplementationOnce(async () => {
+        expect(readOperatorToolGatewayAuthority()?.directHttpInvocation).toBe(
+          transport === "HTTP" ? true : undefined,
+        );
+        expect(readOperatorToolGatewayAuthority()?.sessionEventToolsAllow).toMatchObject({
+          mode: "exact",
+          allow: expect.arrayContaining(["session_status"]),
+        });
         observed.push(readGatewayToolOperatorScopes());
         return { ok: true };
       });

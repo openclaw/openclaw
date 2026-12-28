@@ -7,7 +7,10 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/req
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
-import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
+import {
+  executeAgentToolGate,
+  isAgentToolExecutionAvailable,
+} from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { getChannelAgentToolMeta } from "../agents/channel-tool-metadata.js";
 import { readEmbeddedMessageDeliveryFact } from "../agents/embedded-agent-message-delivery.js";
@@ -17,7 +20,7 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-
 import { isKnownCoreToolId } from "../agents/tool-catalog.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
 import { resolveStoredSessionPermissionPolicy } from "../agents/tool-fs-policy.js";
-import { hasToolActionSelector } from "../agents/tool-operation-identity.js";
+import { hasToolActionSelector, toolPolicyNames } from "../agents/tool-operation-identity.js";
 import {
   AUTOMATIONS_TOOL_NAME,
   isAutomationsToolName,
@@ -52,6 +55,7 @@ import {
   isAgentHarnessSessionStoreEntryProtected,
 } from "../sessions/agent-harness-session-key.js";
 import { normalizeSessionKeyPreservingOpaquePeerIds } from "../sessions/session-key-utils.js";
+import { exactToolGrant } from "../shared/tool-grant.js";
 import { readOperatorToolRunAuthority } from "./operator-invocation-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
@@ -601,6 +605,10 @@ async function invokeGatewayToolWithSignal(
         authenticatedUserProfile,
         operatorRoleActor: params.operatorRoleActor,
         scopes: client.connect.scopes ?? [],
+        ...(params.toolCallIdPrefix === "http" ? { directHttpInvocation: true as const } : {}),
+        sessionEventToolsAllow: exactToolGrant(
+          tools.filter(isAgentToolExecutionAvailable).flatMap(toolPolicyNames),
+        ),
         assertCurrent: assertInvocationCurrent,
         assertInputCommitAllowed: assertCapturedInputCommitAllowed,
       },

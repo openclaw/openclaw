@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { Command } from "commander";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceCallRuntime } from "./runtime-entry.js";
@@ -345,6 +346,28 @@ it.each(["single", "list"])("returns redacted %s call status", async (mode) => {
   expect(calls).toEqual([redactedStatus]);
 });
 
+it("shows a safe failed follow-up only to the requesting session", async () => {
+  const sessionKey = "agent:main:main";
+  const call = completedCall();
+  call.metadata = {
+    requesterSessionKey: sessionKey,
+    requesterContinuation: { status: "failed", error: "private error" },
+  };
+  runtimeStub.manager.getCallFromMemoryOrStore = vi.fn(async () => call);
+  const status = async (key: string) =>
+    (
+      await (
+        await activeTool({ sessionKey: key })
+      ).execute("status", { action: "get_status", callId: call.callId })
+    ).details;
+  const own = await status(sessionKey);
+  expect(own.call).toMatchObject({
+    continuation: { status: "failed", nextStep: expect.stringContaining("fresh follow-up") },
+  });
+  expect(JSON.stringify(own)).not.toContain("private error");
+  expect((await status("agent:main:other")).call).not.toHaveProperty("continuation");
+});
+
 it.each(["gateway", "tool"])("sends DTMF through the %s adapter", async (adapter) => {
   const params = { callId: "call-1", digits: "ww123#" };
   if (adapter === "gateway") {
@@ -443,6 +466,68 @@ it.each([{ action: "initiate_call", message: "Hello" }, { message: "Hello" }])(
     );
   },
 );
+
+it("captures only the invoking session before dialing with resumeOnEnd", async () => {
+  const initiateCall = vi.spyOn(runtimeStub.manager, "initiateCall");
+  const { system } = createPluginRuntimeMock();
+  const sessionKey = "agent:support:main";
+  const sessionId = "requester-session";
+  const session = { sessionId };
+  const sessionStore: Record<string, unknown> = { [sessionKey]: session };
+  const capture = vi.fn(async (agentId: string, key: string, id: string) => {
+    if (id !== sessionId || sessionStore[key] !== session) {
+      throw new Error("call not placed");
+    }
+    return system.captureSessionEventTarget(agentId, key);
+  });
+  const { service, toolFactory } = registerVoiceCall({
+    system: { ...system, capturePinnedSessionEventTargetV1: capture },
+    sessionStore,
+  });
+  await service.start(createServiceContext());
+  const tool = toolFactory({ agentId: "support", sessionKey, sessionId });
+  const args = {
+    action: "initiate_call",
+    message: "Hello",
+    resumeOnEnd: true,
+    requesterSessionKey: "agent:other:main",
+  };
+  expect(Value.Check(VoiceCallToolSchema, args)).toBe(true);
+  expect(Value.Check(VoiceCallToolSchema, { ...args, resumeOnEnd: "false" })).toBe(false);
+  const missingCapture = registerVoiceCall({ system, sessionStore }).toolFactory({
+    agentId: "support",
+    sessionKey,
+    sessionId,
+  });
+  expect((await missingCapture.execute("missing-capture", args)).details.error).toContain(
+    "call not placed",
+  );
+  expect(system.captureSessionEventTarget).not.toHaveBeenCalled();
+  expect(initiateCall).not.toHaveBeenCalled();
+  const unbound = toolFactory({ agentId: "support", sessionKey });
+  expect((await unbound.execute("unbound", args)).details.error).toContain(
+    "requires a requesting session",
+  );
+  expect(system.captureSessionEventTarget).not.toHaveBeenCalled();
+  await tool.execute("id", args);
+  expect(capture).toHaveBeenCalledWith("support", sessionKey, sessionId);
+  const target = await vi.mocked(system.captureSessionEventTarget).mock.results[0]?.value;
+  expect(target).toBeDefined();
+  expect(initiateCall.mock.calls[0]?.[2]?.resultTarget).toBe(target);
+  vi.mocked(system.captureSessionEventTarget).mockRejectedValueOnce(
+    new Error("session unavailable"),
+  );
+  const refused = await tool.execute("refused", args);
+  expect(refused.details.error).toContain("session unavailable");
+  expect(refused.details.error).toContain("call not placed");
+  expect(refused.details.error).toContain("signed-in agent turn");
+  expect(refused.details.error).toContain("authenticated Gateway WebSocket");
+  sessionStore[sessionKey] = { sessionId: "replacement" };
+  expect((await tool.execute("replaced", args)).details.error).toContain("call not placed");
+  delete sessionStore[sessionKey];
+  expect((await tool.execute("missing", args)).details.error).toContain("call not placed");
+  expect(initiateCall).toHaveBeenCalledOnce();
+});
 
 it("does not expose call or requester session keys to the model", () => {
   expect(JSON.stringify(setup().tool().parameters)).not.toMatch(/sessionKey/i);
@@ -625,6 +710,15 @@ it.each([
   ["a call ID without an action", { to: "explicit-recipient", callId: "call-1" }],
   ["a legacy ID without status mode", { to: "explicit-recipient", sid: "call-1" }],
   ["digits without an action", { to: "explicit-recipient", digits: "1" }],
+  ["continuation on status", { action: "get_status", callId: "call-1", resumeOnEnd: false }],
+  ["continuation on hangup", { action: "end_call", callId: "call-1", resumeOnEnd: true }],
+  [
+    "a legacy call with continuation",
+    { mode: "call", to: "explicit-recipient", resumeOnEnd: true },
+  ],
+  ["a configured-number continuation", { mode: "call", resumeOnEnd: true }],
+  ["a recipient-only continuation", { to: "explicit-recipient", resumeOnEnd: true }],
+  ["a legacy call with the option disabled", { mode: "call", resumeOnEnd: false }],
 ])("rejects %s without placing a call", async (_name, params) => {
   const tool = await activeTool();
   const args = { ...params, message: "Hello" };

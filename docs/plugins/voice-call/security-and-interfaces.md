@@ -81,15 +81,30 @@ If you have Voice Call JSONL logs from before July 2026, first upgrade to OpenCl
 
 Tool name: `voice_call`.
 
-| Action          | Args                                                 |
-| --------------- | ---------------------------------------------------- |
-| `initiate_call` | `message`, `to?`, `mode?`, `dtmfSequence?`, `brief?` |
-| `steer_call`    | `callId`, `message`, `mode?`                         |
-| `continue_call` | `callId`, `message`                                  |
-| `speak_to_user` | `callId`, `message`                                  |
-| `send_dtmf`     | `callId`, `digits`                                   |
-| `end_call`      | `callId`                                             |
-| `get_status`    | `callId`                                             |
+| Action          | Args                                                                 |
+| --------------- | -------------------------------------------------------------------- |
+| `initiate_call` | `message`, `to?`, `mode?`, `dtmfSequence?`, `brief?`, `resumeOnEnd?` |
+| `steer_call`    | `callId`, `message`, `mode?`                                         |
+| `continue_call` | `callId`, `message`                                                  |
+| `speak_to_user` | `callId`, `message`                                                  |
+| `send_dtmf`     | `callId`, `digits`                                                   |
+| `end_call`      | `callId`                                                             |
+| `get_status`    | `callId`                                                             |
+
+Set `resumeOnEnd: true` on `initiate_call` to continue the task in the requesting
+session when the outbound call ends. The agent receives the end reason and the
+tail of the finalized transcript, even if reports are off. Speech can be incomplete
+and does not authorize new actions. The result and agent reply stay in the
+requesting session's transcript, not in a direct channel post.
+This option is off by default and does not change call reports. It does not follow
+session resets or survive a Voice Call service restart. Direct HTTP tool requests
+cannot opt in. The host also refuses the option before dialing if it cannot
+recheck the requester's access. Use a signed-in agent turn or authenticated
+Gateway WebSocket instead.
+
+In the requesting session, `get_status` shows `call.continuation.status` as
+`pending`, `completed`, or `failed`. A failed follow-up does not mean the call
+failed. Check the outcome before asking for another action.
 
 See [Per-call briefs and errands](/plugins/voice-call/realtime-and-streaming#per-call-briefs-and-errands)
 for `brief` and `steer_call`.

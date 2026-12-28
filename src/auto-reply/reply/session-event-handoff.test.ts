@@ -31,6 +31,7 @@ import * as sessionEntryRead from "../../config/sessions/session-entry-read-runt
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
+import { runWithOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import {
   claimAgentRunContext,
   clearAgentRunContext,
@@ -251,6 +252,32 @@ describe("session event target custody", () => {
       expect((await first.settled).previouslyCommitted).toBeUndefined();
     }
   });
+
+  it.for(["sessionId", "lifecycleRevision"] as const)(
+    "refuses a pinned plugin event when the captured %s has changed",
+    async (field, { nativeState: { env, storePath } }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const transcriptPin = {
+        sessionId: "original-session",
+        lifecycleRevision: "original-revision",
+      };
+      expect(target).toMatchObject(transcriptPin);
+      await replaceSessionEntry(
+        { ...eventScope, storePath },
+        { ...transcriptPin, [field]: "replacement", updatedAt: Date.now() },
+      );
+      const receipt = enqueueEvent("Private result", {
+        ...eventScope,
+        source: "plugin",
+        sourceTurnId: "plugin-event:pinned",
+        expectedTarget: target,
+        transcriptPin,
+      });
+      expect(await receipt.accepted).toMatchObject({ ok: false });
+      await expectStopped(receipt, "failed");
+      expect(dispatch).not.toHaveBeenCalled();
+    },
+  );
 
   it.for(["committed", "unrelated", "replaced", "readmission"] as const)(
     "acknowledges only committed plugin input in the admitted transcript (%s)",
@@ -754,6 +781,64 @@ describe("session event target custody", () => {
       expect(target.deliver).toBe(deliver);
     },
   );
+
+  it("rejects a missing or replaced transcript at pinned capture", async ({ state: { env } }) => {
+    for (const key of [sessionKey, "agent:main:missing"]) {
+      await expect(
+        withGatewayToolCallerIdentity({ ...eventScope, sessionKey: key }, () =>
+          captureTarget("main", key, { env, pinnedSessionId: "stale" }),
+        ),
+      ).rejects.toThrow("missing or has changed");
+    }
+  });
+
+  it("refuses pinned capture for a channel sender with provenance but no operator grant", async ({
+    state: { env },
+  }) => {
+    await expect(
+      withGatewayToolCallerIdentity(
+        {
+          ...eventScope,
+          requesterOrigin: { sessionKey, messageProvider: "telegram", senderId: "789" },
+        },
+        () => captureTarget("main", sessionKey, { env, pinnedSessionId: "original-session" }),
+      ),
+    ).rejects.toThrow("authenticated requester");
+  });
+
+  it("does not fall back to the session owner when a direct operator cannot be readmitted", async ({
+    state: { env },
+  }) => {
+    const guest = createTestOperatorAuthority({ profileId: "guest", scopes: ["operator.write"] });
+    const invocation = new AbortController();
+    const capture = (
+      operatorRunAuthority?: typeof guest,
+      system = false,
+      directHttpInvocation?: true,
+    ) =>
+      runWithOperatorToolGatewayAuthority(
+        {
+          operatorRoleActor: system ? { kind: "system" } : { kind: "operator", profileId: "guest" },
+          directHttpInvocation,
+          sessionEventToolsAllow: { mode: "exact", allow: ["read"] },
+          scopes: guest.scopes,
+          signal: invocation.signal,
+          operatorRunAuthority,
+        },
+        () =>
+          withGatewayToolCallerIdentity(
+            { ...eventScope, gatewayContextResolver: () => undefined },
+            () => captureTarget("main", sessionKey, { env, pinnedSessionId: "original-session" }),
+          ),
+      );
+    await expect(capture()).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+    await expect(capture(undefined, true)).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+    await expect(capture(guest, true, true)).rejects.toThrow("not HTTP");
+    const target = await capture(guest);
+    expect(target.toolsAllow).toEqual({ mode: "exact", allow: ["read"] });
+    invocation.abort();
+    await expect(prepareTarget(target)).rejects.toThrow(GatewayOperatorAccessUnavailableError);
+  });
 
   it("retains store, route and producer limits across lookup", async ({
     state: { env, path: fixturePath, storePath },

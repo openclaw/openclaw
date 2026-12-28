@@ -314,6 +314,7 @@ export type PluginRuntimeCore = {
     }) => Promise<{ ok: true; runId: string } | { ok: false; reason: string }>;
   };
   system: {
+    capturePinnedSessionEventTargetV1?: typeof import("./runtime-session-events.js").capturePinnedSessionEventTargetV1;
     captureSessionEventTarget: typeof import("./runtime-session-events.js").captureSessionEventTarget;
     enqueueSessionEvent: ReturnType<
       typeof import("./runtime-session-events.js").createSessionEventEnqueuer
