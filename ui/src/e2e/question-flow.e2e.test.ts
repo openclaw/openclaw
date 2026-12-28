@@ -230,14 +230,28 @@ suite.define(() => {
           "sessions.list": {
             ts: Date.now(),
             path: "",
-            count: 1,
+            count: 2,
             defaults: { modelProvider: "openai", model: "gpt-5.5", contextTokens: null },
             sessions: [
               {
                 key: questionSessionKey,
                 label: "Deployment plan",
+                activitySummary: {
+                  state: "current",
+                  text: "Preparing the deployment and checking the release notes. ".repeat(6),
+                  canEnsure: true,
+                  updatedAt: Date.now(),
+                },
                 kind: "direct",
                 updatedAt: Date.now(),
+                hasActiveRun: true,
+                status: "running",
+              },
+              {
+                key: mainSessionKey,
+                label: "Release notes",
+                kind: "direct",
+                updatedAt: Date.now() - 1000,
                 hasActiveRun: true,
                 status: "running",
               },
@@ -246,18 +260,36 @@ suite.define(() => {
         },
       });
       await page.goto(suite.server.baseUrl + route);
-      const row = page.locator(
-        route === "sessions"
-          ? `.session-row[data-session-key="${questionSessionKey}"]`
-          : `[data-activity-session="${questionSessionKey}"]`,
-      );
+      const session = (key: string) =>
+        page.locator(
+          route === "sessions"
+            ? `.session-row[data-session-key="${key}"]`
+            : `[data-activity-session="${key}"]`,
+        );
+      const row = session(questionSessionKey);
+      const other = session(mainSessionKey);
+      const otherWaiting = other.getByRole("img", { name: "Waiting for your answer" });
       const waiting = row.getByRole("img", { name: "Waiting for your answer" });
       await expectCount(waiting, 1);
       await expectCount(row.locator(".session-row__spinner"), 0);
+      await expectCount(other.locator(".session-row__spinner"), 1);
+      await expectCount(otherWaiting, 0);
+      const lines = () =>
+        page
+          .locator(`[data-activity-recap="${questionSessionKey}"] .activity-feed__recap-text`)
+          .evaluate((element) =>
+            Math.round(
+              element.getBoundingClientRect().height /
+                Number.parseFloat(getComputedStyle(element).lineHeight),
+            ),
+          );
+      const pendingLines = route === "activity" ? await lines() : undefined;
       await gateway.emitGatewayEvent("question.requested", {
         ...questionRecord("other"),
         sessionKey: mainSessionKey,
       });
+      await expectCount(otherWaiting, 1);
+      await expectCount(waiting, 1);
       await gateway.emitGatewayEvent("question.resolved", {
         id: request.id,
         status: "answered",
@@ -265,6 +297,10 @@ suite.define(() => {
       });
       await expectCount(waiting, 0);
       await expectCount(row.locator(".session-row__spinner"), 1);
+      await expectCount(otherWaiting, 1);
+      if (route === "activity") {
+        expect([pendingLines, await lines()]).toEqual([1, 1]);
+      }
     },
   );
 

@@ -3,7 +3,6 @@ import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visi
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { DEFAULT_SETTINGS_ROUTE, serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
 import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
@@ -353,7 +352,6 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   private readonly rowProjection = new SidebarSessionRowProjection();
   private readonly sessionTree = new SidebarSessionTree();
-  readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
   declare readonly sessionOrganizer: SessionOrganizer;

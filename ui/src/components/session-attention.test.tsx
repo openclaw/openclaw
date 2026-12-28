@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, type Setter } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { createQuestionPromptState } from "../app/question-prompt.ts";
+import { sessionQuestions } from "../app/session-questions.ts";
 import { isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import * as sidebar from "../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
@@ -24,11 +24,9 @@ function mountAttention(
 ) {
   const context = sidebar.createContext(gateway, sidebar.createSessions("main", []));
   const host = document.body.appendChild(document.createElement("section"));
-  const questions = createQuestionPromptState(() => {});
-  const view = mountSolid(
-    () => render(createSessionAttention(context, questions, host, () => true)),
-    { container: host },
-  );
+  const view = mountSolid(() => render(createSessionAttention(context, host, () => true)), {
+    container: host,
+  });
   onTestFinished(() => host.remove());
   return view;
 }
@@ -48,6 +46,10 @@ it("refreshes questions only for a changed client and retires the Gateway subscr
     gateway.gateway,
   );
   await waitForSolid(() => expect(firstRequest).toHaveBeenCalledTimes(1));
+  const subscribeEvents = vi.spyOn(gateway.gateway, "subscribeEvents");
+  const stop = sessionQuestions(gateway.gateway).subscribe(vi.fn());
+  expect(subscribeEvents).not.toHaveBeenCalled();
+  stop();
   gateway.publish({ lastError: "Synthetic unrelated notification" });
   flush();
   expect(firstRequest).toHaveBeenCalledTimes(1);

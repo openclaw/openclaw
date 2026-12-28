@@ -4,7 +4,7 @@ import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/
 import type { GatewaySessionRow } from "../api/types.ts";
 import { compactApprovalCommand } from "../app/approval-presentation.ts";
 import type { ApplicationContext } from "../app/context.ts";
-import { type createQuestionPromptState, listQuestionPrompts } from "../app/question-prompt.ts";
+import { sessionQuestions } from "../app/session-questions.ts";
 import { projectGateway, projectOverlays } from "../lib/reactive/application.ts";
 import { projectAgents } from "../lib/reactive/domain-capabilities.ts";
 import { createParkedProjection } from "../lib/reactive/parked-projection.ts";
@@ -16,7 +16,6 @@ import {
   summarizeSidebarSessionAttention,
   type SidebarSessionAttention,
 } from "./app-sidebar-session-types.ts";
-import { observeSessionQuestions } from "./session-questions.tsx";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 type SessionAttentionResolver = (
@@ -27,7 +26,6 @@ export type SessionAttention = ReturnType<typeof createSessionAttention>;
 
 export function createSessionAttention(
   context: ApplicationContext,
-  questions: ReturnType<typeof createQuestionPromptState>,
   host: HTMLElement,
   presented: () => boolean,
   onSnoozeWake?: () => void,
@@ -37,7 +35,8 @@ export function createSessionAttention(
   const agents = projectAgents(context.agents);
   const hello = createMemo(() => gateway.read().snapshot.hello);
   const agentsList = createMemo(() => agents.read().agentsList);
-  const prompts = projectOwner(questions, (state) => state.revision);
+  const questions = sessionQuestions(context.gateway);
+  const prompts = projectOwner(questions, (state) => state.pending);
   const [clock, setClock] = createSignal(0);
   const presentationClock = createParkedProjection(clock, presented);
   let resolverMemo = new SidebarProjectionMemo<SessionAttentionResolver>();
@@ -53,7 +52,6 @@ export function createSessionAttention(
     onSnoozeWake?.();
     invalidateDeadline();
   });
-  observeSessionQuestions(context, questions, () => host.isConnected);
   onSettled(() => () => {
     globalThis.clearTimeout(agentStatusExpiryTimer);
     wake([]);
@@ -86,7 +84,7 @@ export function createSessionAttention(
   function readResolver(): SessionAttentionResolver {
     return resolverMemo.read(
       () => [
-        questions.revision,
+        questions.pending,
         context.overlays.snapshot.approvalQueue,
         context.gateway.snapshot.hello,
         context.agents.state.agentsList,
@@ -97,17 +95,15 @@ export function createSessionAttention(
           agentsList: context.agents.state.agentsList,
         };
         const requests = [
-          ...listQuestionPrompts(questions)
-            .filter((prompt) => prompt.status === "pending")
-            .map((prompt) => ({
-              sessionKey: prompt.sessionKey,
-              agentId: prompt.agentId,
-              kind: "question" as const,
-              id: prompt.id,
-              preview: attentionPreview(prompt.questions[0]?.question ?? ""),
-              count: prompt.questions.length,
-              createdAtMs: prompt.createdAtMs,
-            })),
+          ...questions.pending.map((prompt) => ({
+            sessionKey: prompt.sessionKey,
+            agentId: prompt.agentId,
+            kind: "question" as const,
+            id: prompt.id,
+            preview: attentionPreview(prompt.questions[0]?.question ?? ""),
+            count: prompt.questions.length,
+            createdAtMs: prompt.createdAtMs,
+          })),
           ...context.overlays.snapshot.approvalQueue.map((approval) => ({
             sessionKey: approval.request.sessionKey,
             agentId: approval.request.agentId,

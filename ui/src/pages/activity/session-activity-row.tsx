@@ -19,6 +19,7 @@ import {
 } from "../../lib/reactive/shared-application-projections.ts";
 import { readVisibleTime } from "../../lib/reactive/visible-clock.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import {
   isSessionKeyAddressable,
   resolveSessionNavigationAgentId,
@@ -217,6 +218,7 @@ export function SessionLinkView(props: {
         "activity-feed__session-row",
         {
           "activity-feed__session-row--link": Boolean(target()),
+          "activity-feed__session-row--running": isSessionWorking(props.row),
           "session-row--unread": unread(),
         },
       ]}
