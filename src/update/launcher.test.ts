@@ -541,7 +541,6 @@ describe("resident update launcher", () => {
       await output(run.child, "OLD", run.stdout);
       await fs.rm(removed);
       run.child.stdin.write("restart\n");
-      // The respawn cannot run the removed executable; the launcher must retry instead of idling.
       await vi.waitFor(() => expect(run.stderr()).toContain("Gateway child failed"), {
         timeout: 10_000,
       });
@@ -568,10 +567,13 @@ describe("resident update launcher", () => {
       run.child.stdin.write("restart\n");
       await vi.waitFor(
         async () => {
-          expect(await readTrial(prefix)).toMatchObject({
+          const trial = await readTrial(prefix);
+          expect(trial).toMatchObject({
             phase: "rolled-back",
             outcome: {
-              reason: expect.stringMatching(/new build failed to start.*spawn failed/),
+              reason: expect.stringMatching(
+                /new build failed to start; attempt 1,.*spawn failed.*attempt 2,.*spawn failed.*restore a supported Node\.js installation/,
+              ),
             },
           });
         },

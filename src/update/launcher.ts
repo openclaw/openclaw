@@ -91,6 +91,7 @@ function rollback(trial, reason) {
       if (attempt) reason += " (PID " + attempt.pid + ", " + attempt.elapsedMs + " ms, " + attempt.exit + ")";
       if (attempt && n === trial.attempts) stderrTail = attempt.stderrTail.toString("utf8");
     }
+    if (reason.includes("spawn failed: ")) reason += "; the launcher's Node.js is missing or cannot start: restore a supported Node.js installation, then restart the Gateway";
     trial.outcome = { status: "rolled-back", reason, stderrTail, at: Date.now() };
     if (manifest === null) {
       trial.restoring = [];
@@ -290,7 +291,6 @@ if (!gatewayRun) {
       }
       if (child?.connected) child.send({ type: "openclaw.trial", trial: current }, () => {});
     });
-    // A failed spawn emits "error" but never "exit", so both settle the child or the launcher idles.
     let settled = false;
     const settle = (code, signal, spawnError) => {
       if (settled) return;
@@ -324,10 +324,7 @@ if (!gatewayRun) {
       }
       restartTimer = setTimeout(() => { start().catch(fatal); }, delay);
     };
-    child.once("error", (error) => {
-      console.error("openclaw: Gateway child failed: " + error.message);
-      settle(null, null, error.code ?? error.message);
-    });
+    child.once("error", (error) => { console.error("openclaw: Gateway child failed: " + error.message); settle(null, null, error.code ?? error.message); });
     child.once("exit", (code, signal) => settle(code, signal));
     if (trial?.phase === "trial") {
       budgetTimer = setTimeout(expireBudget, Math.max(0, deadline - Date.now()));
