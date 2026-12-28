@@ -10,6 +10,7 @@ struct ChatNarration {
         let followingCallID: String?
         let sequence: Int?
         var message: OpenClawChatMessage
+        var startsCLIReply = false
     }
 
     private var segments: [Segment] = []
@@ -65,7 +66,9 @@ struct ChatNarration {
         return true
     }
 
-    mutating func appendCLICommentary(_ text: String, before tool: OpenClawChatPendingToolCall, runID: String) {
+    mutating func appendCLICommentary(
+        _ text: String, before tool: OpenClawChatPendingToolCall, runID: String, startsReply: Bool)
+    {
         let message = OpenClawChatMessage(
             role: "assistant",
             content: [.init(type: "text", text: text)],
@@ -73,18 +76,26 @@ struct ChatNarration {
             transcriptRunID: runID,
             phase: "commentary")
         self.segments.append(Segment(
-            runID: runID, itemID: nil, eventID: tool.id, followingCallID: tool.id, sequence: nil, message: message))
+            runID: runID,
+            itemID: nil,
+            eventID: tool.id,
+            followingCallID: tool.id,
+            sequence: nil,
+            message: message,
+            startsCLIReply: startsReply))
     }
 
-    mutating func reconcileCLICommentary(runID: String, sealed: String, saved: String) -> Bool {
-        guard let index = self.segments.firstIndex(where: {
-            $0.runID == runID && $0.followingCallID != nil && $0.message.content.first?.text == sealed
-        }) else { return false }
-        let remaining = sealed.dropFirst(saved.count).drop(while: \.isNewline)
+    mutating func reconcileCLICommentary(runID: String, saved: String) -> Bool {
+        guard let index = self.segments.firstIndex(where: { $0.runID == runID && $0.startsCLIReply }),
+              let note = self.segments[index].message.content.first?.text,
+              note.hasPrefix(saved) || saved.hasPrefix(note)
+        else { return false }
+        let remaining = note.dropFirst(saved.count).drop(while: \.isNewline)
         if remaining.isEmpty {
             self.segments.remove(at: index)
         } else {
             self.segments[index].message.content[0].text = String(remaining)
+            self.segments[index].startsCLIReply = false
         }
         return true
     }
@@ -176,7 +187,8 @@ extension OpenClawChatViewModel {
               self.streamingAssistantRunID == source.runID, let text = self.streamingAssistantText
         else { return }
         if let visible = self.liveText(text), !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            self.narration.appendCLICommentary(visible, before: tool, runID: source.runID)
+            self.narration.appendCLICommentary(
+                visible, before: tool, runID: source.runID, startsReply: source.sealedPrefix.isEmpty)
         }
         source.sealedPrefix = source.text
         self.cliAssistantStream = source

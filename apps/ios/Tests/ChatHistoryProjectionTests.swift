@@ -407,7 +407,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertFalse(ChatHistoricalTextRowInputs.accepts(edited))
     }
 
-    func testReturningToCLIRunKeepsSavedNotesOutOfLiveReply() throws {
+    func testReturningToCLIRunKeepsSavedNotesOutOfLiveReply() async throws {
         let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
         {"sessionKey":"main","messages":[
           {"role":"user","content":"Check the trip"},
@@ -417,8 +417,9 @@ final class ChatHistoryProjectionTests: XCTestCase {
         ],"inFlightRun":{"runId":"route","text":"","textFromMessage":[1,3]}}
         """#.utf8))
         let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
-        enum HistoryArrival { case beforeReply, afterReply, afterTool }
-        for arrival in [HistoryArrival.beforeReply, .afterReply, .afterTool] {
+        let decoded = await OpenClawChatViewModel.decodeMessages(history.messages ?? [])
+        enum HistoryArrival { case beforeReply, afterReply, afterTools }
+        for arrival in [HistoryArrival.beforeReply, .afterReply, .afterTools] {
             let model = self.model()
             defer { model.detachTransport() }
             let request = model.beginHistoryRequest()
@@ -432,12 +433,21 @@ final class ChatHistoryProjectionTests: XCTestCase {
             model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
                 "itemId": .init("cli-assistant:route"), "text": .init(text),
             ])))
-            if arrival == .afterTool {
+            if arrival == .afterTools {
                 model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
                     "phase": .init("start"), "name": .init("read"), "toolCallId": .init("schedule"),
                 ])))
-                model.applyInFlightRunSnapshot(history, for: request)
-                XCTAssertEqual(model.transcriptMessages.map(\.rawText), ["Arriving at noon"])
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 7, stream: "assistant", ts: 7, data: [
+                    "itemId": .init("cli-assistant:route"), "text": .init(text + "\n\nChecking fares"),
+                ])))
+                model.handleTransportEvent(.agent(.init(runId: "route", seq: 8, stream: "tool", ts: 8, data: [
+                    "phase": .init("start"), "name": .init("read"), "toolCallId": .init("fares"),
+                ])))
+                XCTAssertTrue(model.applyHistoryPayload(
+                    history, for: request, preservingOptimisticLocalMessages: false, decodedMessages: decoded))
+                XCTAssertEqual(
+                    model.transcriptMessages.filter { $0.role == "assistant" }.map(\.rawText).filter { !$0.isEmpty },
+                    ["Checking trains.", "Reading the map", "Arriving at noon", "Checking fares"])
                 continue
             }
             if arrival == .afterReply { model.applyInFlightRunSnapshot(history, for: request) }
