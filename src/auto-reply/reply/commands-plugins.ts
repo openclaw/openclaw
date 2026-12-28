@@ -377,18 +377,19 @@ export const handlePluginsCommand: CommandHandler = defineAuthorizedTextCommand(
               inspect,
               createInstalledPluginOwnershipResolver(metadataSnapshot.index),
             );
+            const resolve =
+              readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx) ??
+              getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
+            const update = resolve?.()?.getPluginUpdate?.(inspect.plugin.id);
             return renderCommandJsonBlock(`🔌 Plugin "${inspect.plugin.id}"`, {
+              ...(update ? { update } : {}),
               ...inspect,
               compatibilityWarnings: payload.compatibilityWarnings,
               install: payload.install,
             });
           },
         );
-        const resolve =
-          readChannelContextGatewayContextResolver(params.rootCtx ?? params.ctx) ??
-          getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-        const update = pluginsCommand.name && resolve?.()?.getPluginUpdate?.(pluginsCommand.name);
-        return commandReply(update ? `${text}\n${stripAnsi(update.message)}` : text);
+        return commandReply(text);
       }
 
       const report = buildPluginRegistrySnapshotReport(reportParams);

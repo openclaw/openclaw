@@ -13,6 +13,7 @@ import { isComposingKeyboardEvent } from "../../lib/ime.ts";
 import type { PluginListResult, PluginMutationResult } from "../../lib/plugins/index.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
+import { createInterval } from "../../lib/reactive/timers.ts";
 import { createCredentialPresentation } from "./credential-presentation.ts";
 import { installedPluginDetailTabFromHash } from "./detail-tabs.ts";
 import {
@@ -332,19 +333,16 @@ export function createPluginsPage(options: {
         state.catalogDetail?.preview?.catalog.imageUrl,
       ),
   );
-  createEffect(
-    () => read().result?.plugins.some((plugin) => plugin.update?.status === "waiting"),
-    (waiting) => {
-      if (!waiting) {
-        return undefined;
+  createInterval(
+    () => {
+      if (active && surface === "settings" && gateway.connected && !loading() && !document.hidden) {
+        void refreshCatalog();
       }
-      const timer = window.setInterval(() => {
-        if (active && gateway.connected && !loading() && !document.hidden) {
-          void refreshCatalog();
-        }
-      }, 5000);
-      return () => window.clearInterval(timer);
     },
+    () =>
+      read().result?.plugins.some((plugin) => plugin.update?.status === "waiting")
+        ? 5000
+        : undefined,
   );
   onSettled(() => {
     const stopKeydown = listen(document, "keydown", handleDocumentKeydown, true);

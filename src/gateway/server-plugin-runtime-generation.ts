@@ -10,7 +10,12 @@ export function createGatewayPluginRuntimeGeneration(params: {
 }) {
   const updates = new Map<
     string,
-    { status: "waiting" | "failed"; installedVersion: string; runningVersion: string }
+    {
+      owner: string;
+      status: "waiting" | "failed" | "manual";
+      installedVersion: string;
+      runningVersion: string;
+    }
   >();
   let reloadStatus: GatewayPluginReloadStatus | undefined;
   const blocked = new Set<{
@@ -44,16 +49,20 @@ export function createGatewayPluginRuntimeGeneration(params: {
     },
     updates,
     getPluginUpdate: (id: string) => {
-      const update = updates.get(id);
+      const update = updates.get(id) ?? [...updates.values()].find((entry) => entry.owner === id);
       if (!update) {
         return undefined;
       }
       const reason =
         update.status === "waiting"
           ? "Waiting for active work or cleanup to finish"
-          : "Update failed to start. Check the plugin before retrying";
+          : update.status === "manual"
+            ? "Automatic reload is off. Reload the plugin after active work finishes"
+            : "Update failed to start. Check the plugin before retrying";
       return {
-        ...update,
+        status: update.status,
+        installedVersion: update.installedVersion,
+        runningVersion: update.runningVersion,
         message: `${id}: ${reason}. Installed: ${update.installedVersion}. Running: ${update.runningVersion}.`,
       };
     },

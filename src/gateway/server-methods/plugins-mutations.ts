@@ -206,7 +206,12 @@ function lifecycleHandler<T>(
             config: context.getRuntimeConfig(),
             cachedCatalogOnly: true,
           });
-          const plugin = catalog.plugins.find((p) => p.id === id);
+          const plugin = catalog.plugins.find(
+            (p) =>
+              p.id === id ||
+              (pending.runtime?.pluginIds.includes(p.id) &&
+                context.getPluginUpdate?.(p.id)?.status === "waiting"),
+          );
           if (plugin) {
             respond(true, {
               ok: true,

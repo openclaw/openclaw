@@ -157,7 +157,10 @@ export async function reloadGatewayPlugins(
     broadcast,
   } = runtime;
   const previousRegistry = pluginRuntime.registry;
-  const saved = new Map<string, { installedVersion: string; runningVersion: string }>();
+  const saved = new Map<
+    string,
+    { owner: string; installedVersion: string; runningVersion: string }
+  >();
   const previousConfig = getRuntimeConfig();
   const { pluginRuntimeGeneration } = kernel;
   const previousMetadata = runtime.pluginMetadataSnapshot;
@@ -408,7 +411,7 @@ export async function reloadGatewayPlugins(
             (getPluginInstance(old)?.owner?.loadedPackageVersion ??
               resolvePluginRuntimeVersion(old));
           if (installedVersion && runningVersion && installedVersion !== runningVersion) {
-            saved.set(id, { installedVersion, runningVersion });
+            saved.set(id, { owner, installedVersion, runningVersion });
           }
         }
         pluginRuntimeGeneration.assertBuildsRetired(changedPluginIds);
@@ -431,7 +434,7 @@ export async function reloadGatewayPlugins(
           await checkpoint();
           facts.releaseResourceHandoff = assertResourceHandoff(
             drainPluginIds,
-            !params.pluginLifecycle || saved.size > 0,
+            !params.pluginLifecycle || (saved.size > 0 && !params.pluginLifecycle.waitForDrain),
             saved.size ? undefined : params.drainedPluginInstances,
           );
         }
@@ -593,6 +596,9 @@ export async function reloadGatewayPlugins(
               pluginRuntimeGeneration.setServices(startedServices);
               publishCapabilities();
               facts.committed = true;
+              for (const id of changedPluginIds) {
+                pluginRuntimeGeneration.updates.delete(id);
+              }
               channels.publish();
             },
             afterCommit: () => {
@@ -665,9 +671,6 @@ export async function reloadGatewayPlugins(
         );
         throwCollectedErrors(activationErrors, activationErrors.map(formatErrorMessage).join("; "));
         recordCleanup(await kernel.pluginMetadata.waitForRetirement());
-        for (const id of changedPluginIds) {
-          pluginRuntimeGeneration.updates.delete(id);
-        }
         log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
         return {
           activeChannels: new Set(nextRegistry.channels.map((entry) => entry.plugin.id)),
@@ -890,17 +893,26 @@ export async function reloadGatewayPlugins(
             .catch(onCleanupFailure("Previous plugin cache cleanup failed"));
         }
         const waiting =
-          saved.size > 0 && failure instanceof PluginAdmittedWorkDeferredError
+          saved.size > 0 && !facts.committed && failure instanceof PluginAdmittedWorkDeferredError
             ? failure
             : undefined;
         if (waiting) {
           waiting.waitUntilIdle = true;
         }
-        if (!facts.committed && !(error instanceof GatewayConfigReloadSupersededError)) {
+        if (!(error instanceof GatewayConfigReloadSupersededError)) {
           for (const [id, versions] of saved) {
             pluginRuntimeGeneration.updates.set(id, {
               ...versions,
-              status: waiting ? "waiting" : "failed",
+              runningVersion: facts.committed
+                ? versions.installedVersion
+                : previousStopStarted && !facts.restored
+                  ? "unavailable"
+                  : versions.runningVersion,
+              status: waiting
+                ? params.sourceConfig.gateway?.reload?.mode === "off"
+                  ? "manual"
+                  : "waiting"
+                : "failed",
             });
           }
         }
