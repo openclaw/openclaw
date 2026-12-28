@@ -5,6 +5,7 @@ import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harn
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, expect, it, vi } from "vitest";
+import { agyContainedCommand } from "./agy-contained.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { inspectNativeModelCatalog } from "./harness-catalog.js";
 import { harnessSessionKey } from "./harness-session-key.js";
@@ -46,6 +47,7 @@ function createHarness(
   getRuntime: Parameters<typeof createAcpAgentHarness>[0]["getRuntime"] = async () => {
     throw new Error("catalog inspection must not start a runtime");
   },
+  stateDir?: string,
 ) {
   return createAcpAgentHarness({
     agent,
@@ -55,7 +57,9 @@ function createHarness(
     api: createTestPluginApi({
       id: "acpx",
       pluginConfig,
-      runtime: createPluginRuntimeMock(),
+      runtime: createPluginRuntimeMock(
+        stateDir ? { state: { resolveStateDir: () => stateDir } } : {},
+      ),
     }),
     getRuntime,
   });
@@ -73,7 +77,9 @@ it("reports a Vibe sign-in failure only for the Vibe runtime", async () => {
   });
 });
 
-it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured"] as const)(
+it
+  .skipIf(process.platform === "win32")
+  .each(["missing", "fallback", "configured", "native", "restricted"] as const)(
   "refreshes the catalog without replacing an execution launch (%s)",
   async (initial) => {
     await withProcessRuntime(
@@ -82,8 +88,8 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
         const bin = path.join(state.root, "bin");
         fs.mkdirSync(bin);
         vi.stubEnv("PATH", bin);
-        const writeExecutable = (name: string) => {
-          const file = path.join(bin, name);
+        const writeExecutable = (name: string, location = bin) => {
+          const file = path.join(location, name);
           fs.writeFileSync(
             file,
             `#!${process.execPath}\nif (process.argv.includes("--version")) process.exit(1);\nprocess.argv = [process.execPath, ${JSON.stringify(ownerAgentScript)}, ${JSON.stringify(directory)}];\nimport(${JSON.stringify(pathToFileURL(ownerAgentScript).href)});\n`,
@@ -91,23 +97,32 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
           );
           return file;
         };
-        const existing = initial === "missing" ? undefined : writeExecutable("agy_acp_server.par");
+        const restricted = initial === "restricted";
+        const native = initial === "native" || restricted;
+        const existing =
+          initial === "missing"
+            ? undefined
+            : writeExecutable(native ? "agy" : "agy_acp_server.par");
+        const stateDir = path.join(state.root, "gateway");
         let runtime = initialRuntime;
         const createChatHarness = () =>
           createHarness(
             "antigravity",
             initial === "configured" ? { agents: { antigravity: { command: existing } } } : {},
             async () => runtime,
+            stateDir,
           );
         let harness = createChatHarness();
         const handles: RuntimeHandle[] = [];
         const histories: string[][] = [];
         vi.mocked(runAcpHarnessAttempt).mockImplementation(async ({ input, agent, command }) => {
           const handle = await runtime.ensureSession({
-            sessionKey: harnessSessionKey(input.agentId!, "acp-antigravity", input.sessionId),
+            sessionKey:
+              harnessSessionKey(input.agentId!, "acp-antigravity", input.sessionId) +
+              (restricted ? ":contained" : ""),
             agentId: "main",
             agent,
-            agentCommand: command,
+            agentCommand: restricted ? agyContainedCommand(command, stateDir) : command,
             mode: "persistent",
           });
           handles.push(handle);
@@ -134,6 +149,7 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
             agentId: "main",
             sessionId,
             sessionKey: `agent:main:${sessionId}`,
+            pluginHarnessToolPolicyRestricted: restricted,
             prompt,
           } as AgentHarnessAttemptParamsV2);
         const entries = [
@@ -150,7 +166,7 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
         } else {
           await turn("before installation");
         }
-        if (initial === "fallback") {
+        if (initial === "fallback" || native) {
           const [handle] = handles;
           await runtime.close({ handle: handle!, reason: "test-gateway-restart" });
           runtime = create();
@@ -158,7 +174,10 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
           await harness.loadModelCatalog?.(input);
         }
         inspect.mockClear();
-        const agy = writeExecutable("agy");
+        const preferred = path.join(state.root, "preferred");
+        fs.mkdirSync(preferred);
+        const agy = writeExecutable("agy", preferred);
+        vi.stubEnv("PATH", [preferred, bin].join(path.delimiter));
         inspect.mockRejectedValueOnce(
           Object.assign(new Error("Authentication required"), {
             name: "RequestError",
@@ -200,16 +219,18 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
         expect(vi.mocked(runAcpHarnessAttempt).mock.calls.at(-1)?.[0].command).toEqual(
           initial === "missing"
             ? [agy, "acp"]
-            : process.platform === "linux" && initial === "fallback"
-              ? [existing, "--uid="]
-              : [existing],
+            : native
+              ? [existing, "acp"]
+              : process.platform === "linux" && initial === "fallback"
+                ? [existing, "--uid="]
+                : [existing],
         );
         await turn("new chat", "new-conversation");
         expect(histories.at(-1)).toEqual(["new chat"]);
         expect(vi.mocked(runAcpHarnessAttempt).mock.calls.at(-1)?.[0].command).toEqual(
           initial === "configured" ? [existing] : [agy, "acp"],
         );
-        if (initial === "fallback") {
+        if (initial === "fallback" || native) {
           fs.unlinkSync(existing!);
           await expect(turn("unavailable launcher")).rejects.toThrow(
             "saved launcher is unavailable",

@@ -1,3 +1,5 @@
+import { accessSync, constants, statSync } from "node:fs";
+import path from "node:path";
 import { createAgentRegistry } from "acpx/agent-registry";
 
 type NativeCliLaunch = {
@@ -46,4 +48,32 @@ export function withNativeCliLaunches(
     }
   }
   return { ...overrides, ...configured };
+}
+
+// A saved native launch can point to a later PATH entry after a CLI install.
+export function isInstalledAgyCommand(command: readonly string[]): boolean {
+  const [cli, subcommand] = command;
+  if (!cli || command.length !== 2 || subcommand !== "acp") {
+    return false;
+  }
+  const current = resolveNativeCliLaunch("antigravity");
+  if (current?.argv[0] === cli) {
+    return true;
+  }
+  if (
+    process.platform === "win32" ||
+    !path.isAbsolute(cli) ||
+    path.basename(cli) !== "agy" ||
+    !process.env.PATH?.split(path.delimiter).some(
+      (entry) => entry && path.resolve(entry) === path.dirname(cli),
+    )
+  ) {
+    return false;
+  }
+  try {
+    accessSync(cli, constants.X_OK);
+    return statSync(cli).isFile();
+  } catch {
+    return false;
+  }
 }

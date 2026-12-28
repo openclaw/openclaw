@@ -10,7 +10,7 @@ import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
-import { resolveNativeCliLaunch } from "./native-cli-launch.js";
+import { isInstalledAgyCommand, resolveNativeCliLaunch } from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 import { projectVibeMistralModels } from "./vibe-model.js";
@@ -512,27 +512,42 @@ export function createAcpAgentHarness(params: {
             workspaceDir: input.workspaceDir,
           })
         : undefined;
+      const stateDir = config ? params.api.runtime.state.resolveStateDir() : undefined;
       let command = inspection.launch.argv;
       if (
         config &&
+        stateDir &&
         !Object.hasOwn(config.agents, params.agent) &&
-        !requiresAgyContainment(input) &&
         input.agentId &&
         input.sessionKey
       ) {
+        const restricted = requiresAgyContainment(input);
         const saved = await runtime.findSessionLaunch({
-          sessionKey: resource(input.agentId, input.sessionId),
+          sessionKey: resource(input.agentId, input.sessionId) + (restricted ? ":contained" : ""),
           agentId: input.agentId,
         });
         generation.signal.throwIfAborted();
-        if (saved && !isDeepStrictEqual(saved, command)) {
-          const fallback = createAgentRegistry().inspect(params.agent)?.launch;
-          if (fallback?.kind !== "installed" || !isDeepStrictEqual(saved, fallback.argv)) {
+        if (saved) {
+          let restored: boolean;
+          const savedCommand = restricted ? saved.slice(0, 2) : saved;
+          if (restricted) {
+            const { agyContainedCommand } = await import("./agy-contained.js");
+            restored =
+              isInstalledAgyCommand(savedCommand) &&
+              isDeepStrictEqual(saved, agyContainedCommand(savedCommand, stateDir));
+          } else {
+            const fallback = createAgentRegistry().inspect(params.agent)?.launch;
+            restored =
+              isDeepStrictEqual(saved, command) ||
+              isInstalledAgyCommand(saved) ||
+              (fallback?.kind === "installed" && isDeepStrictEqual(saved, fallback.argv));
+          }
+          if (!restored) {
             throw new Error(
               "This Antigravity chat's saved launcher is unavailable. Restore it to continue the chat, or start a new chat.",
             );
           }
-          command = fallback.argv;
+          command = savedCommand;
         }
       }
       return await runAcpHarnessAttempt({
@@ -546,10 +561,10 @@ export function createAcpAgentHarness(params: {
         ...(Object.hasOwn(NATIVE_PROMPT_TEXT_LIMIT_BYTES, params.agent)
           ? { promptTextLimitBytes: NATIVE_PROMPT_TEXT_LIMIT_BYTES[params.agent] }
           : {}),
-        ...(config
+        ...(config && stateDir
           ? {
               containment: {
-                stateDir: params.api.runtime.state.resolveStateDir(),
+                stateDir,
                 agentProcessEnvAllow: config.agentProcessEnvAllow,
                 agentProcessEnvBlock: config.agentProcessEnvBlock,
               },
