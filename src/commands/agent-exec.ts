@@ -20,6 +20,7 @@ import {
 } from "../infra/installation-target-context.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
 import { writeRuntimeJson, writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
+import { markExecCleanup } from "./agent-exec-cleanup-qualification.js";
 import {
   applyExecConfigOverrides,
   buildExecRunConfig,
@@ -410,13 +411,18 @@ export async function agentExecCommand(
           "Agent runtime cleanup did not settle; state ownership retained until this process exits",
         )
       : undefined);
-  const recordCleanupError = (error: unknown) => {
-    cleanupError = error;
-  };
+  if (cleanupError) {
+    markExecCleanup(sandboxCleanupError ? "sandbox" : "runtime", cleanupError, temporaryStateDir);
+  }
+  const recordCleanupError =
+    (stage: "agent-db" | "state-db" | "database-scope") => (error: unknown) => {
+      markExecCleanup(stage, error, temporaryStateDir);
+      cleanupError = error;
+    };
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");
-    await closeOpenClawAgentDatabasesAsync(temporaryStateDir).catch(recordCleanupError);
+    await closeOpenClawAgentDatabasesAsync(temporaryStateDir).catch(recordCleanupError("agent-db"));
   }
   if (!cleanupError && temporaryStateDir) {
     const [{ closeOpenClawStateDatabaseByPathAsync }, { resolveOpenClawStateSqlitePath }] =
@@ -428,15 +434,18 @@ export async function agentExecCommand(
       ...process.env,
       OPENCLAW_STATE_DIR: temporaryStateDir,
     });
-    await closeOpenClawStateDatabaseByPathAsync(temporaryStatePath).catch(recordCleanupError);
+    await closeOpenClawStateDatabaseByPathAsync(temporaryStatePath).catch(
+      recordCleanupError("state-db"),
+    );
   }
   if (!cleanupError) {
-    await temporaryDatabaseScope?.close().catch(recordCleanupError);
+    await temporaryDatabaseScope?.close().catch(recordCleanupError("database-scope"));
   }
   const runCleanupStep = (step: () => void) => {
     try {
       step();
     } catch (error) {
+      markExecCleanup("restore", error, temporaryStateDir);
       cleanupError ??= error;
     }
   };
@@ -450,10 +459,14 @@ export async function agentExecCommand(
   );
   runCleanupStep(() => runtimePaths?.pinRuntimePaths());
   if (temporaryStateDir && !cleanupError) {
+    let removed = false;
     try {
       await fs.rm(temporaryStateDir, { recursive: true, force: true });
+      removed = true;
+      markExecCleanup("rm-done");
       await reportAgentExecState({ disposition: "removed" });
     } catch (error) {
+      markExecCleanup(removed ? "removed-ack" : "rm", error, temporaryStateDir);
       cleanupError ??= error;
     }
   }
@@ -489,6 +502,7 @@ export async function agentExecCommand(
   }
 
   signalBridge?.dispose();
+  markExecCleanup("cleanup-end");
   if (receivedSignal) {
     runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
     return commandResult;

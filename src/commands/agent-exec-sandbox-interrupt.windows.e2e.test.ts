@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -6,6 +7,11 @@ import { expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidDefinitelyDead } from "../shared/pid-alive.js";
+import {
+  remainingInvocation,
+  witnessInvocation,
+} from "./agent-exec-cleanup-directory.test-support.js";
+import { observeExecCleanup } from "./agent-exec-cleanup-qualification.js";
 import {
   cli,
   createAgentExecSandboxFixture,
@@ -74,6 +80,8 @@ it.runIf(process.platform === "win32")(
         // WindowsTerminal defers input and close until conout delivers its first
         // data. JSON mode can remain silent at model admission, so prime that pipe.
         const marker = "agent-exec-conpty-ready";
+        const nonce = randomBytes(6).toString("hex");
+        const observed = observeExecCleanup(nonce);
         const preload = path.join(root, "console-ready.cjs");
         await fs.writeFile(
           preload,
@@ -86,7 +94,9 @@ it.runIf(process.platform === "win32")(
           {
             cwd,
             env: Object.fromEntries(
-              Object.entries(env(30_000)).filter(([, value]) => value !== undefined),
+              Object.entries({ ...env(30_000), OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT: nonce }).filter(
+                ([, value]) => value !== undefined,
+              ),
             ),
             cols: 100,
             rows: 30,
@@ -106,6 +116,7 @@ it.runIf(process.platform === "win32")(
         let markerTail = "";
         const onData = terminal.onData((chunk) => {
           outputChars += chunk.length;
+          observed.consume(chunk);
           const data = markerTail + chunk;
           if (data.includes(marker)) {
             connected.resolve();
@@ -129,6 +140,7 @@ it.runIf(process.platform === "win32")(
           expect(before).toContain("provisioned none\n");
           const active = await tempStates();
           expect(active).toHaveLength(1);
+          const witness = await witnessInvocation(temp, active[0]!).catch(() => undefined);
           const sent = performance.now();
           // A fresh, cooked ConPTY translates ETX to CTRL_C_EVENT for this attached CLI.
           terminal.write("\x03");
@@ -147,7 +159,20 @@ it.runIf(process.platform === "win32")(
           const worker = Number(disposal[1]!.split(" ").at(-1));
           expect(worker).not.toBe(terminal.pid);
           expect(isPidDefinitelyDead(worker)).toBe(true);
-          await expect(fs.stat(path.join(temp, active[0]!))).rejects.toMatchObject({
+          const state = fs.stat(path.join(temp, active[0]!));
+          const missing = await state.then(
+            () => false,
+            (error: NodeJS.ErrnoException) => error.code === "ENOENT",
+          );
+          console.info(
+            "[agent-exec-cleanup-receipt]",
+            JSON.stringify({
+              version: 1,
+              ...observed.receipt(),
+              remaining: missing ? { status: "absent" } : await remainingInvocation(witness),
+            }),
+          );
+          await expect(state).rejects.toMatchObject({
             code: "ENOENT",
           });
           expect(await tempStates()).toEqual([]);

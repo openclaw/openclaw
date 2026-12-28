@@ -10,6 +10,7 @@ import {
   requestCliParentTermination,
 } from "../../cli-parent-lifetime.mjs";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { markExecCleanup } from "../commands/agent-exec-cleanup-qualification.js";
 import {
   AGENT_EXEC_RETIRE_TIMEOUT_MS,
   AGENT_EXEC_CANCEL_TIMEOUT_MS,
@@ -273,6 +274,7 @@ export async function runSupervisedAgentExec(
     cancellationTimer = setTimeout(
       () => {
         forcedCancel = true;
+        markExecCleanup("force-cancel");
         stop();
       },
       Math.min(2 ** 31 - 1, Math.max(1, deadline - Date.now())),
@@ -295,6 +297,7 @@ export async function runSupervisedAgentExec(
     }
     if (message.type === acceptedType && startSent && message.token === token && !admitted) {
       admitted = true;
+      markExecCleanup("accepted");
       onAdmission?.();
       return;
     }
@@ -315,6 +318,7 @@ export async function runSupervisedAgentExec(
     } else if (message.type === stateType) {
       if (message.disposition === "removed") {
         state = undefined;
+        markExecCleanup("removed");
       } else if (
         (message.disposition === "temporary" ||
           message.disposition === "durable" ||
@@ -326,6 +330,7 @@ export async function runSupervisedAgentExec(
           disposition: message.disposition,
           directory: sanitizeTerminalText(message.directory),
         };
+        markExecCleanup(message.disposition);
       }
     } else if (
       message.type === terminalType &&
@@ -336,6 +341,7 @@ export async function runSupervisedAgentExec(
       message.code <= 255
     ) {
       reportedCode = message.code;
+      markExecCleanup(message.drained ? "drained" : "undrained");
       if (!message.drained) {
         failure ??= new Error(
           "Agent exec could not confirm delivery of its output. Check the output destination and inspect the run before retrying because the command may have completed.",
@@ -346,6 +352,7 @@ export async function runSupervisedAgentExec(
       clearTimeout(cancellationTimer);
       cancellationTimer = setTimeout(() => {
         forcedTerminal = true;
+        markExecCleanup("force-terminal");
         stop();
       }, RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS);
     }
