@@ -19,6 +19,7 @@ import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-cli
 import { invalidateGatewayPolicyClient } from "../server/ws-policy-close.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { removeNodePairings, reconcileNodePairings } from "./node-pairing.js";
+import { sameScheduleLineage, type GenerationLineage } from "./schedule-lineage.js";
 import type { OpenClawIdConnectionCloseCause, OpenClawIdEffects } from "./service.js";
 import {
   openclawIdTunnelConnectionsOf,
@@ -81,6 +82,14 @@ async function stopRestoredServicesOf(profileId: string, activeGrantIds: Readonl
   await reading;
 }
 
+function stopRestoredServicesOfGeneration(lineage: GenerationLineage) {
+  return stopRestoredExecServices((source) => {
+    const authority =
+      source.kind === "gateway" ? source.snapshot.openclawIdPrincipal?.authority : undefined;
+    return authority !== undefined && sameScheduleLineage(lineage, authority);
+  });
+}
+
 export function createOpenClawIdRemovalEffects(params: {
   clients: () => Iterable<GatewayWsClient>;
   context: () => GatewayRequestContext;
@@ -108,9 +117,43 @@ export function createOpenClawIdRemovalEffects(params: {
       }
     }
   };
+  const warnAboutServicesWithoutRequester = (change: string) =>
+    listServicesWithoutRequester().then(
+      (units) => {
+        if (units.length > 0) {
+          params
+            .context()
+            .logGateway.warn(
+              `openclaw-id: ${change}, but ${units.length} background command(s) from before an update don't record who started them and keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
+            );
+        }
+      },
+      () => {},
+    );
   return {
-    stopPredecessorWork: (openclawIdLineage) =>
-      stopWorkStartedBy(params.context(), { openclawIdLineage, stopReason: "access-removed" }),
+    async stopPredecessorWork(openclawIdLineage) {
+      const running = stopWorkStartedBy(params.context(), {
+        openclawIdLineage,
+        stopReason: "access-removed",
+      });
+      if (!("v" in openclawIdLineage)) {
+        return running;
+      }
+      const [result, restored] = await Promise.all([
+        running,
+        stopRestoredServicesOfGeneration(openclawIdLineage).then(
+          () => true,
+          (error: unknown) => {
+            params.log.warn(
+              `openclaw-id: restored background commands may still run after remote access ended: ${formatErrorMessage(error)}`,
+            );
+            return false;
+          },
+        ),
+        warnAboutServicesWithoutRequester("remote access ended"),
+      ]);
+      return restored ? result : { ...result, status: "unconfirmed" };
+    },
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
@@ -127,18 +170,7 @@ export function createOpenClawIdRemovalEffects(params: {
           },
         ),
         stopRestoredServicesOf(profileId, activeGrantIds),
-        listServicesWithoutRequester().then(
-          (units) => {
-            if (units.length > 0) {
-              params
-                .context()
-                .logGateway.warn(
-                  `openclaw-id: a member was removed, but ${units.length} background command(s) from before an update don't record who started them and keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
-                );
-            }
-          },
-          () => {},
-        ),
+        warnAboutServicesWithoutRequester("a member was removed"),
       ];
       await Promise.all(
         parts.map((part) =>

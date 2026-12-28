@@ -5,8 +5,10 @@ import type {
   Ed25519PublicKey,
   IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { sameGeneration } from "../../../packages/openclaw-id-protocol/src/v2/generation.js";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 import type { ScheduledWorkImpact } from "../../cron/service/openclaw-id-impact.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import type { OpenClawIdNodePairingProvenance } from "../../infra/device-pairing.types.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { isOpenClawIdEnabled, offeredOpenClawIdProtocol } from "../../shared/openclaw-id-policy.js";
@@ -41,7 +43,7 @@ import type { PublishOutcome } from "./publisher.js";
 import { createRebindPublication } from "./rebind-publication.js";
 import type { RegistrationLeaseState } from "./registration-lease.js";
 import { signOutTunnelPeer } from "./remote-signout.js";
-import type { RootLineage } from "./schedule-lineage.js";
+import type { ScheduleLineage } from "./schedule-lineage.js";
 import { createServiceGatewayKey } from "./service-gateway-key.js";
 import { createServiceRebindOwner } from "./service-rebind-owner.js";
 import { appliedConfigKey, resolveSettings, sameSettings } from "./service-settings.js";
@@ -64,7 +66,7 @@ export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
-  stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
+  stopPredecessorWork?: (lineage: ScheduleLineage) => Promise<OperatorStopResult>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
   stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
@@ -446,6 +448,12 @@ export function createOpenClawIdService(params: {
           const removedNodes = (previous.nodes ?? [])
             .filter((n) => !trust.nodes?.some((other) => other.grantId === n.grantId))
             .map((n) => n.peerKey);
+          if (!sameGeneration(previous.binding, trust.binding)) {
+            const { clawId, generation } = previous.binding;
+            void stopGenerationWork({ v: 2, clawId, generation }).catch(() =>
+              params.log.warn("openclaw-id: stopping work after a reset was not confirmed"),
+            );
+          }
           const removed = [...gone, ...removedNodes];
           if (removed.length) {
             const effects = browserEffects;
@@ -584,6 +592,17 @@ export function createOpenClawIdService(params: {
     return removal ? { ...result, removal } : result;
   };
 
+  const stopGenerationWork = async (lineage: ScheduleLineage) => {
+    const stopping = getEffects()?.then((effects) => effects.stopPredecessorWork?.(lineage));
+    const result = await racePromiseWithAbortSignal(
+      Promise.resolve(stopping),
+      authorityLifetime.signal,
+    );
+    if (result?.status === "unconfirmed") {
+      throw new Error("a stop was not confirmed");
+    }
+  };
+
   const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
     const { clawId, generation } = trust.binding;
     const lineage = trust.pendingReset?.lineage ?? { v: 2 as const, clawId, generation };
@@ -599,6 +618,7 @@ export function createOpenClawIdService(params: {
     };
     const results = await Promise.allSettled([
       cancelRemoteRuns(),
+      stopGenerationWork(lineage),
       nodes.length
         ? getEffects()?.then((effects) => effects.removeNodePairings?.(nodes))
         : undefined,
