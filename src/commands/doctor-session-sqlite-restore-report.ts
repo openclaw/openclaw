@@ -14,6 +14,7 @@ import {
 export async function restoreDoctorSessionSqliteTargets(params: {
   env: NodeJS.ProcessEnv;
   targets: readonly SessionStoreTarget[];
+  archivedTargets?: readonly (SessionStoreTarget & { sqlitePath: string })[];
 }): Promise<DoctorSessionSqliteReport> {
   const targetReports = params.targets.map((target) =>
     createDoctorSessionSqliteTargetReport({
@@ -23,10 +24,13 @@ export async function restoreDoctorSessionSqliteTargets(params: {
       storePath: target.storePath,
     }),
   );
-  const trustedTargets = params.targets.map((target) => ({
-    ...target,
-    sqlitePath: resolveTargetSqlitePath(target),
-  }));
+  const trustedTargets = [
+    ...params.targets.map((target) => ({
+      ...target,
+      sqlitePath: resolveTargetSqlitePath(target),
+    })),
+    ...(params.archivedTargets ?? []),
+  ];
   const restore = await restoreSessionSqliteMigrationRuns({
     env: params.env,
     trustedTargets,

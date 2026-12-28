@@ -351,6 +351,25 @@ function needsUpgrade(pathname: string): boolean {
   }
 }
 
+export function listArchivedFormerStoreTargets(env: NodeJS.ProcessEnv) {
+  return listArchiveVersions(env).flatMap((target) => {
+    const manifest = readManifest(target);
+    return manifest?.state === "archived" && isFormerLayout(env, manifest.from)
+      ? [
+          {
+            agentId: manifest.agentId,
+            sqlitePath: manifest.from,
+            storePath: path.join(
+              path.dirname(path.dirname(manifest.from)),
+              "sessions",
+              "sessions.json",
+            ),
+          },
+        ]
+      : [];
+  });
+}
+
 export function findFormerAgentDatabasePaths(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,

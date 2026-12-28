@@ -202,9 +202,16 @@ export async function runDoctorSessionSqlite(
     new Set(settlements.map(({ target }) => target.storePath)),
   );
   if (options.mode === "restore") {
+    const { listArchivedFormerStoreTargets } = await import("./doctor-former-agent-database.js");
+    const archived = listArchivedFormerStoreTargets(env).filter(
+      (target) =>
+        (!options.agent || options.agent === target.agentId) &&
+        (!options.store || path.resolve(options.store) === target.storePath),
+    );
     return restoreDoctorSessionSqliteTargets({
       env,
       targets,
+      archivedTargets: archived,
     });
   }
   if (options.mode === "recover") {

@@ -34,6 +34,7 @@ import {
   hasFormerAgentDatabaseWork,
 } from "./doctor-former-agent-database.js";
 import { prepareDoctorDatabaseMigrations } from "./doctor-schema-migrations.js";
+import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 
 const { mocks } = await import("../flows/doctor-health.test-support.js");
 
@@ -194,6 +195,28 @@ it("imports a session list under the recorded owner before archiving", async () 
         { session_key: "agent:scribe:listed" },
       ]),
     );
+  });
+});
+
+it("restores the session list an archived database was imported from", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(
+      path.join(sessions, "sessions.json"),
+      JSON.stringify({ "agent:scribe:listed": { sessionId: "listed", updatedAt: Date.now() } }),
+    );
+    await repair();
+    const list = path.join(stateDir, "agents", "former", "sessions", "sessions.json");
+    expect(fs.existsSync(list)).toBe(false);
+    const report = await runDoctorSessionSqlite({
+      cfg: config({ scribe: {} }),
+      env: { ...process.env },
+      mode: "restore",
+      allAgents: true,
+    });
+    expect(report.targets.flatMap((target) => target.issues)).toEqual([]);
+    expect(fs.existsSync(list)).toBe(true);
   });
 });
 
