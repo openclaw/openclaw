@@ -4,7 +4,11 @@ import path from "node:path";
 import type { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { withWorkerPreload } from "../../test/helpers/runtime-preload.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { loadSessionEntryForAdmission } from "../config/sessions/session-accessor.sqlite-entry-admission.js";
@@ -28,9 +32,12 @@ import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js"
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import { resolveSqliteBrokerWorkerCount } from "../infra/worker-pool-sizing.js";
 import { beginAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
+import { agentDatabaseLifecycle } from "./openclaw-agent-db-lifecycle.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesAsync,
+  getOpenClawAgentDatabaseIfOpen,
+  withOpenClawAgentDatabaseAdmission,
 } from "./openclaw-agent-db.js";
 import type { AgentDatabaseRequestExecutionSource } from "./openclaw-agent-execution-admission-contract.js";
 import { readAgentDatabaseExecutionAuthority } from "./openclaw-agent-execution-authority.js";
@@ -402,7 +409,7 @@ it("recovers retained borrowers after native loss without replaying the failed o
   }
 });
 
-it("reopens a native generation lost between operations before dispatch", async () => {
+async function retainSessionReader(cleanup: AsyncDisposableStack) {
   const env = makeEnv();
   const session = { agentId: "first", env, sessionKey: "agent:first:retained-admission" };
   replaceSessionEntrySync(session, {
@@ -411,21 +418,71 @@ it("reopens a native generation lost between operations before dispatch", async 
     updatedAt: 1,
   });
   const execution = capture(env);
-  await using cleanup = new AsyncDisposableStack();
   cleanup.use(releaseOnExit(execution));
   await execution.prepare(source);
   expect(await readEntries(execution, "healthy")).toMatchObject({ entries: [] });
   const claim = execution.captureGenerationClaim();
   expect(() => claim.assertCurrent()).not.toThrow();
-  const agentWorker = fault.ownerByGeneration.get(claim.authority.native);
-  assert.isDefined(agentWorker);
   const { databaseClaim: admission } = await loadSessionEntryForAdmission(session);
   cleanup.use(releaseOnExit(admission));
   const reader = "reader" in admission && admission.reader;
   if (!reader) {
     throw new Error("Expected a retained admission reader");
   }
+  return { session, execution, claim, admission, reader };
+}
 
+it("keeps retained reads valid while a host open is pending", async ({ signal }) => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader } = await retainSessionReader(cleanup);
+  const warm = getOpenClawAgentDatabaseIfOpen(session);
+  assert.isDefined(warm);
+  const release = createDeferred();
+  const pinned = createDeferred();
+  const opening = withOpenClawAgentDatabaseAdmission(
+    session,
+    async (run) => {
+      await release.promise;
+      return run(() => {});
+    },
+    (database) => database,
+  );
+  const entry = reader.readEntry(() => {}, "full");
+  const ordered = reader.withRead(
+    { sessionKeys: [session.sessionKey] },
+    // Skip the synchronous preflight. The next check runs after the FIFO pin.
+    vi.fn(() => pinned.resolve()).mockImplementationOnce(() => {}),
+    (read) => {
+      expect(agentDatabaseLifecycle.pending.has(warm.path)).toBe(false);
+      return read;
+    },
+  );
+  const done = Promise.all([opening, entry, ordered]);
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(pinned.promise, done, "Retained read missed its pin"),
+      signal,
+    );
+    expect(agentDatabaseLifecycle.pending.get(warm.path)?.agentId).toBe(session.agentId);
+    claim.assertCurrent();
+    expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
+  } finally {
+    release.resolve();
+    await Promise.allSettled([opening, entry, ordered]);
+  }
+  const [opened, exact, cohort] = await done;
+  expect(opened).toBe(warm);
+  const original = { sessionId: "retained", lifecycleRevision: "original" };
+  expect(exact.entry).toMatchObject(original);
+  expect(cohort.entries).toMatchObject([{ entry: original }]);
+  expect(cohort.databaseIdentity?.incarnation).toBe(claim.incarnation);
+});
+
+it("reopens a native generation lost between operations before dispatch", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, admission, reader } = await retainSessionReader(cleanup);
+  const agentWorker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(agentWorker);
   await agentWorker.terminate();
   const claimFailure = () => {
     try {

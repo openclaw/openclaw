@@ -194,7 +194,7 @@ export async function loadSessionEntryForAdmission(
                 admittedEntry: SessionAdmissionEntryIdentity | undefined,
               ): ActorSessionAdmissionClaim => {
                 let generation = borrowed.captureGenerationClaim();
-                const assertGenerationCurrent = () => {
+                const currentGeneration = () => {
                   try {
                     generation.assertCurrent();
                   } catch (error) {
@@ -206,6 +206,12 @@ export async function loadSessionEntryForAdmission(
                     }
                     generation = next;
                   }
+                  // A pending host open can hide a prepared worker without revoking
+                  // this claim. Pin the generation we just validated.
+                  return generation;
+                };
+                const assertGenerationCurrent = () => {
+                  currentGeneration();
                 };
                 const identity = borrowed.fileIdentity;
                 if (!identity) {
@@ -254,7 +260,7 @@ export async function loadSessionEntryForAdmission(
                           canonicalPath: identity.nativeLocation,
                           birthtime: identity.birthtime,
                         },
-                        assertCurrent: assertGenerationCurrent,
+                        currentGeneration,
                         database: { ...target.database, env },
                         sessionKey,
                         logicalAgentId: target.logicalAgentId,

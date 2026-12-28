@@ -69,7 +69,7 @@ export async function readAdmittedSessionEntry(
 
 export function createAdmittedSessionEntryCohortReader(params: {
   execution: OpenClawAgentDatabaseExecution;
-  assertCurrent: () => void;
+  currentGeneration: () => AgentDatabaseGenerationClaim;
   database: PreparedSessionEntryWorkerRead["database"];
   identity: SessionEntryCohortReader["identity"];
   sessionKey: string;
@@ -82,14 +82,6 @@ export function createAdmittedSessionEntryCohortReader(params: {
     env: Object.freeze({ ...params.database.env }),
   });
   const expected = structuredClone(params.expected);
-  const captureReadGeneration = () => {
-    params.assertCurrent();
-    const generation = params.execution.capturePreparedGenerationClaim();
-    if (!generation) {
-      throw new SessionEntryChangedDuringReadError();
-    }
-    return generation;
-  };
   return {
     database,
     identity: Object.freeze(params.identity),
@@ -98,9 +90,11 @@ export function createAdmittedSessionEntryCohortReader(params: {
     storePaths: Object.freeze([
       ...new Set([...params.storePaths, database.path].map((p) => path.resolve(p))),
     ]),
-    assertCurrent: params.assertCurrent,
+    assertCurrent() {
+      params.currentGeneration();
+    },
     async readEntry(assertCallerCurrent, projection) {
-      const generation = captureReadGeneration();
+      const generation = params.currentGeneration();
       assertCallerCurrent();
       const request = {
         sessionKeys: [params.sessionKey],
@@ -133,7 +127,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
       return { entry, source: read.source };
     },
     async withRead(request, assertCallerCurrent, consume) {
-      params.assertCurrent();
+      params.currentGeneration();
       assertCallerCurrent();
       const captured = structuredClone({
         ...request,
@@ -196,7 +190,7 @@ export function createAdmittedSessionEntryCohortReader(params: {
               async () => {
                 // Pin after the FIFO wait. Cached facts, worker reads and the consumer
                 // must all use that one generation, even if another reader recovers.
-                const generation = captureReadGeneration();
+                const generation = params.currentGeneration();
                 captured.expected.incarnation = generation.incarnation;
                 active = {
                   generation,
