@@ -9770,6 +9770,12 @@ struct ChatViewModelTests {
         (#"{"agentId":"main","modelCatalogChanged":true}"#, true),
         (#"{"modelCatalogChanged":false,"authChanged":true}"#, true),
         (#"{"agentId":"other","modelCatalogChanged":false,"modelSelectionChanged":true}"#, true),
+        (#"{"agentId":"other","modelSelectionChanged":true}"#, true),
+        (#"{"agentId":"other","modelCatalogChanged":true,"modelSelectionChanged":true}"#, false),
+        (#"{"agentId":"other","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#, false),
+        (#"{"agentId":"other","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}"#, false),
+        (#"{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false}"#, false),
+        (#"{"modelCatalogChanged":true,"modelSelectionChanged":true}"#, true),
         ("{}", true),
     ])
     @MainActor func `metadata publications reload only the affected model catalog`(
@@ -9799,6 +9805,124 @@ struct ChatViewModelTests {
 
         #expect(await transport.calls.modelAgentIDs.count == (reloads ? 2 : 1))
         #expect(vm.modelChoices == (reloads ? [available] : [unavailable]))
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func `retirement clears saved choices before switching agents`(scoped: Bool) async throws {
+        let initial: [String?] = scoped ? [] : ["main"]
+        let replacement = SessionSubscribeGate()
+        let previous = modelChoice(id: "previous", name: "Previous", provider: "fixture", available: true)
+        let (transport, vm) = await makeViewModel(
+            sessionKey: "agent:main:main",
+            historyResponses: [historyPayload(sessionKey: "agent:Reviewer:main")],
+            modelCatalogHook: { call in
+                if call == initial.count { await replacement.wait() }
+                throw GatewayResponseError(
+                    method: "models.list", code: "UNAVAILABLE", message: "Retry the catalog read",
+                    details: nil, retryable: true)
+            })
+        let scope = UUID().uuidString
+        vm.modelCatalogCacheScopeOverride = scope
+        let main = try #require(vm.modelCatalogCacheKey)
+        let other = ChatModelCatalogCache.key(scope: scope, agentID: "reviewer")
+        let fallback = ChatModelCatalogCache.key(scope: scope, agentID: nil)
+        let separate = ChatModelCatalogCache.key(scope: scope + ".second", agentID: "reviewer")
+        let legacy = "openclaw.chat.modelCatalog.\(scope).Reviewer"
+        let namedDefault = ChatModelCatalogCache.key(scope: scope, agentID: "default")
+        let keys = [main, other, legacy, fallback, namedDefault, separate]
+        defer {
+            vm.detachTransport()
+            for key in keys { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        for key in keys { ChatModelCatalogCache.store([previous], key: key) }
+
+        let retirement = OpenClawChatTransportEvent.modelCatalogRetired(agentID: "reviewer")
+        let refresh = vm.handleTransportEvent(scoped ? retirement : .modelSelectionChanged)
+        try #require((refresh == nil) == scoped)
+        await refresh?.value
+        try #require(await transport.calls.modelAgentIDs == initial)
+        #expect(ChatModelCatalogCache.load(main) == (scoped ? [previous] : nil))
+        #expect(ChatModelCatalogCache.load(namedDefault) == (scoped ? [previous] : nil))
+        #expect(ChatModelCatalogCache.load(legacy) == nil)
+        #expect(ChatModelCatalogCache.load(other) == nil)
+        #expect(ChatModelCatalogCache.load(fallback) == nil)
+        #expect(ChatModelCatalogCache.load(separate) == [previous])
+        vm.switchSession(to: "agent:Reviewer:main")
+        try #require(vm.modelCatalogCacheKey == other)
+        #expect(vm.modelChoices.isEmpty)
+        await replacement.waitUntilBlocked()
+        #expect(vm.modelChoices.isEmpty)
+        await replacement.release()
+        await vm.bootstrapTask?.value
+        #expect(await transport.calls.modelAgentIDs == initial + ["Reviewer"])
+        #expect(vm.modelChoices.isEmpty)
+        #expect(ChatModelCatalogCache.load(separate) == [previous])
+    }
+
+    @Test(arguments: ["selection", "credentials", "auth-only"])
+    @MainActor func `retired models stay off disk through retries and reconnect`(_ scenario: String) async throws {
+        let reason = scenario == "selection" ? "modelSelectionChanged" : "authChanged"
+        let catalogChanged = scenario != "auth-only"
+        let older = SessionSubscribeGate()
+        let replacement = SessionSubscribeGate()
+        let previous = modelChoice(id: "previous", name: "Previous", provider: "fixture", available: true)
+        let current = modelChoice(id: "current", name: "Current", provider: "fixture", available: true)
+        let (_, vm) = await makeViewModel(
+            sessionKey: "agent:main:main",
+            historyResponses: [historyPayload(sessionKey: "agent:main:main")],
+            modelCatalogHook: { call in
+                if call == 1 { await older.wait() }
+                if call == 2 { await replacement.wait() }
+                if (2...4).contains(call) {
+                    throw GatewayResponseError(
+                        method: "models.list", code: "UNAVAILABLE", message: "Retry the catalog read",
+                        details: nil, retryable: true)
+                }
+                return OpenClawChatModelCatalogSnapshot(
+                    choices: call < 2 ? [previous] : [current], availabilityIsSessionScoped: true)
+            })
+        let scope = UUID().uuidString
+        vm.modelCatalogCacheScopeOverride = scope
+        let key = try #require(vm.modelCatalogCacheKey)
+        let other = ChatModelCatalogCache.key(scope: scope, agentID: "other")
+        defer {
+            vm.detachTransport()
+            UserDefaults.standard.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: other)
+        }
+        ChatModelCatalogCache.store([previous], key: other)
+        await vm.fetchModels()
+        #expect(ChatModelCatalogCache.load(key) == [previous])
+        let pending = Task { await vm.fetchModels() }
+        await older.waitUntilBlocked()
+        let frame = try JSONDecoder().decode(EventFrame.self, from: Data(#"""
+        {"type":"event","event":"chat.metadata.changed","payload":{
+          "agentId":" MAIN ","\#(reason)":true,"modelCatalogChanged":\#(catalogChanged),"commandsChanged":false}}
+        """#.utf8))
+        let event = try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
+        let refresh = try #require(vm.handleTransportEvent(event))
+        #expect(vm.modelChoices.isEmpty)
+        await replacement.waitUntilBlocked()
+        #expect(vm.modelChoices.isEmpty)
+        #expect(ChatModelCatalogCache.load(key) == nil)
+        await replacement.release()
+        await refresh.value
+        await older.release()
+        await pending.value
+        #expect(vm.modelChoices.isEmpty)
+        #expect(ChatModelCatalogCache.load(key) == nil)
+        await vm.retryModelCatalog()
+        #expect(vm.modelChoices.isEmpty)
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect(vm.modelChoices.isEmpty)
+        #expect(ChatModelCatalogCache.load(other) == [previous])
+        await vm.retryModelCatalog()
+        #expect(vm.modelChoices == [current])
+        #expect(ChatModelCatalogCache.load(key) == [current])
+        await vm.handleTransportEvent(.modelCatalogRetired(agentID: "other"))?.value
+        #expect(ChatModelCatalogCache.load(other) == nil)
+        #expect(vm.modelChoices == [current])
+        #expect(ChatModelCatalogCache.load(key) == [current])
     }
 
     @Test @MainActor func `metadata refresh and sequence recovery replace the selected model gate`() async throws {

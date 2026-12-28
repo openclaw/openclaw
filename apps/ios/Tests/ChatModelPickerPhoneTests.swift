@@ -270,6 +270,7 @@ struct ChatModelPickerPhoneTests {
             #expect(model.composerModelChoicesLocked)
         }
         model.handleTransportEvent(.modelSelectionChanged)
+        #expect(ChatModelCatalogCache.load(key) == nil)
         #expect(model.isWaitingForComposerModelName)
         model.handleTransportEvent(.reconnected)
         #expect(model.isWaitingForComposerModelName)

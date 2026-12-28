@@ -50,6 +50,14 @@ enum class GatewayModelUnavailableReason {
   Cooldown,
 }
 
+internal fun JsonObject?.retiresModelCatalog(): Boolean = boolean("modelSelectionChanged") || boolean("authChanged")
+
+internal fun JsonObject?.chatMetadataAffectsAgent(selectedAgentId: String?): Boolean {
+  if (boolean("modelSelectionChanged") && !boolean("modelCatalogChanged")) return true
+  val changedAgentId = nonBlankString("agentId") ?: return true
+  return selectedAgentId == null || changedAgentId.equals(selectedAgentId, ignoreCase = true)
+}
+
 internal data class GatewayModelCatalogResult(
   val models: List<GatewayModelSummary>,
   val refreshFailed: Boolean,

@@ -139,6 +139,8 @@ class ChatControllerCatalogTest {
       for (payload in listOf(
         """{"agentId":"main","modelCatalogChanged":false,"authChanged":false,"commandsChanged":false}""",
         """{"agentId":"other","modelCatalogChanged":true,"authChanged":true}""",
+        """{"agentId":"other","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""",
+        """{"agentId":"other","modelCatalogChanged":true,"modelSelectionChanged":true,"commandsChanged":false}""",
         """{"agentId":"main","modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false,"commandsChanged":false}""",
       )) {
         controller.handleGatewayEvent("chat.metadata.changed", payload)
@@ -152,6 +154,7 @@ class ChatControllerCatalogTest {
         """{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""",
         """{"agentId":"main","modelCatalogChanged":false,"commandsChanged":true}""",
         """{"modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""",
+        """{"agentId":"other","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""",
         "{}",
       )) {
         requests.clear()
@@ -160,6 +163,57 @@ class ChatControllerCatalogTest {
         assertEquals(payload, 1, requests.count { it.first == "chat.metadata" })
         assertEquals(payload, 1, requests.count { it.first == "models.list" })
       }
+    }
+
+  @Test
+  fun retiredChatModelsStayEmptyAcrossAnOlderReadAndUnavailableReplacement() {
+    checkRetirement("""{"agentId":" MAIN ","modelCatalogChanged":true,"modelSelectionChanged":true,"commandsChanged":false}""")
+  }
+
+  @Test
+  fun retiredCredentialsCannotRestoreOlderChatModelsAfterAnUnavailableRead() {
+    checkRetirement("""{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}""")
+  }
+
+  @Test
+  fun authOnlyRetirementCannotRestoreOlderChatModelsAfterAnUnavailableRead() {
+    checkRetirement("""{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""")
+  }
+
+  private fun checkRetirement(payload: String) =
+    runTest {
+      val late = CompletableDeferred<String>()
+      var reads = 0
+      val controller =
+        createScriptedChatController {
+          respond("models.list") {
+            when (++reads) {
+              1 -> """{"models":[{"id":"previous","name":"Previous","provider":"fixture"}]}"""
+              2 -> late.await()
+              3 -> throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed", retryable = true))
+              else -> """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}"""
+            }
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      assertEquals(listOf("previous"), controller.modelCatalog.value.map { it.id })
+      controller.refreshCommands()
+      runCurrent()
+      assertEquals(2, reads)
+      controller.handleGatewayEvent("chat.metadata.changed", payload)
+      val clearedImmediately = controller.modelCatalog.value.isEmpty()
+      runCurrent()
+      late.complete("""{"models":[{"id":"late","name":"Late","provider":"fixture"}]}""")
+      advanceUntilIdle()
+      assertEquals(3, reads)
+      assertEquals("Could not refresh models. Tap Refresh to try again.", controller.errorText.value)
+      assertEquals(emptyList<String>(), controller.modelCatalog.value.map { it.id })
+      assertTrue(clearedImmediately)
+      controller.refresh()
+      advanceUntilIdle()
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      assertNull(controller.errorText.value)
     }
 
   @Test

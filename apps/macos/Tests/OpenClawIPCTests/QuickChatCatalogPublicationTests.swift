@@ -10,18 +10,26 @@ import Testing
 @MainActor
 struct QuickChatCatalogPublicationTests {
     @Test(arguments: [
-        ("config.changed", false, true, false),
-        ("chat.metadata.changed", false, false, false),
-        ("chat.metadata.changed", true, true, false),
-        ("chat.metadata.changed", false, false, true),
+        ("config.changed", "{}", false, true),
+        ("chat.metadata.changed", "{}", false, false),
+        ("chat.metadata.changed", #"{"modelSelectionChanged":true}"#, true, true),
+        ("chat.metadata.changed", #"{"modelCatalogChanged":false,"authChanged":true}"#, false, true),
+        (
+            "chat.metadata.changed",
+            #"{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#,
+            false, true),
+        (
+            "chat.metadata.changed",
+            #"{"agentId":"main","modelSelectionChanged":true,"modelCatalogChanged":true,"commandsChanged":false}"#,
+            false, true),
     ])
     func `Gateway publications refresh the presentation without discarding a draft`(
         _ event: String,
-        modelSelectionChanged: Bool,
-        retiresChoices: Bool,
-        authChanged: Bool) async throws
+        payload: String,
+        restricted: Bool,
+        retiresChoices: Bool) async throws
     {
-        let policy: OpenClawChatModelSelectionPolicy? = if modelSelectionChanged {
+        let policy: OpenClawChatModelSelectionPolicy? = if restricted {
             try JSONDecoder().decode(
                 OpenClawChatModelSelectionPolicy.self,
                 from: Data(#"{"restricted":true,"defaultModel":null}"#.utf8))
@@ -29,12 +37,7 @@ struct QuickChatCatalogPublicationTests {
             nil
         }
         func publication(_ seq: Int) -> Data {
-            let payload = if authChanged {
-                #"{"modelCatalogChanged":false,"authChanged":true}"#
-            } else {
-                modelSelectionChanged ? #"{"modelSelectionChanged":true}"# : "{}"
-            }
-            return Data(
+            Data(
                 """
                 {"type":"event","event":"\(event)","payload":\(payload),"seq":\(seq)}
                 """.utf8)

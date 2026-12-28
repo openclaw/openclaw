@@ -8,6 +8,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.chatMetadataAffectsAgent
 import ai.openclaw.app.gateway.ChatSendAck
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -40,6 +41,7 @@ import ai.openclaw.app.nonBlankString
 import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
+import ai.openclaw.app.retiresModelCatalog
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -2646,10 +2648,18 @@ class ChatController internal constructor(
     }
   }
 
-  private fun refreshChatMetadata(reason: ChatMetadataRefreshReason): Job? {
+  private fun refreshChatMetadata(
+    reason: ChatMetadataRefreshReason,
+    change: JsonObject? = null,
+  ): Job? {
     val refresh =
       synchronized(gatewayScopeApplyLock) {
         val metadataScope = currentChatMetadataScope() ?: return null
+        if (!change.chatMetadataAffectsAgent(metadataScope.agentId)) return null
+        if (change.retiresModelCatalog()) {
+          _modelCatalog.value = emptyList()
+          chatMetadataLoaded = false
+        }
         val cacheScope = currentCacheScope()
         val active = chatMetadataRefresh
         if (
@@ -4187,26 +4197,18 @@ class ChatController internal constructor(
 
       "chat.metadata.changed" -> {
         val change = payloadJson?.let { runCatching { json.parseToJsonElement(it).asObjectOrNull() }.getOrNull() }
-        val changedAgentId = change.nonBlankString("agentId")
-        val selectedAgentId = resolveAgentIdForSessionKey(_sessionKey.value)
-        val affectsSelectedAgent = changedAgentId == null || selectedAgentId == null || changedAgentId.equals(selectedAgentId, ignoreCase = true)
         // Usage publications leave commands and model choices unchanged. Missing
         // flags retain the full refresh used by older Gateways.
         if (
           change?.get("modelSelectionChanged").asBooleanOrNull() == true ||
-          (
-            affectsSelectedAgent &&
-              (
-                change?.get("modelCatalogChanged").asBooleanOrNull() != false ||
-                  change?.get("commandsChanged").asBooleanOrNull() != false ||
-                  change?.get("authChanged").asBooleanOrNull() == true
-              )
-          )
+          change?.get("modelCatalogChanged").asBooleanOrNull() != false ||
+          change?.get("commandsChanged").asBooleanOrNull() != false ||
+          change?.get("authChanged").asBooleanOrNull() == true
         ) {
-          refreshCommands()
-        } else if (affectsSelectedAgent && change?.get("modelCatalogStatusChanged").asBooleanOrNull() == true) {
+          refreshChatMetadata(ChatMetadataRefreshReason.Invalidation, change)
+        } else if (change?.get("modelCatalogStatusChanged").asBooleanOrNull() == true) {
           // Pending-provider settlement does not invalidate the rows already being read.
-          refreshChatMetadata(ChatMetadataRefreshReason.Status)
+          refreshChatMetadata(ChatMetadataRefreshReason.Status, change)
         }
       }
 

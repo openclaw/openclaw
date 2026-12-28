@@ -193,7 +193,7 @@ extension OpenClawChatViewModel {
             self.invalidateModelChoices()
             self.loadWebConversationChrome()
             self.refreshAgentsIfRequested()
-        case .chatMetadataChanged, .modelSelectionChanged:
+        case .chatMetadataChanged, .modelSelectionChanged, .modelCatalogRetired:
             self.invalidateModelChoices()
             self.loadWebConversationChrome()
             self.refreshAgentsIfRequested()

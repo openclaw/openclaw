@@ -347,8 +347,14 @@ public enum OpenClawChatGatewayPayloadCodec {
 
     private static func metadataChangeEvent(_ payload: MetadataChangedPayload?) -> OpenClawChatTransportEvent? {
         guard payload?.usageUpdatedAt == nil else { return nil }
-        return payload?.modelSelectionChanged == true ? .modelSelectionChanged : .chatMetadataChanged(
-            modelCatalogChanged: payload?.modelCatalogChanged != false || payload?.authChanged == true,
+        if let payload, payload.modelSelectionChanged == true || payload.authChanged == true {
+            guard payload.modelSelectionChanged != true || payload.modelCatalogChanged == true,
+                  let agentID = ChatPayloadDecoding.trimmedNonEmptyString(payload.agentId)
+            else { return .modelSelectionChanged }
+            return .modelCatalogRetired(agentID: agentID.lowercased())
+        }
+        return .chatMetadataChanged(
+            modelCatalogChanged: payload?.modelCatalogChanged != false,
             agentID: payload?.agentId)
     }
 

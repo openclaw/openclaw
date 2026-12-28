@@ -522,6 +522,94 @@ class NodeRuntimeAgentSelectionTest {
     }
 
   @Test
+  fun scopedRetirementClearsBothCatalogsUntilStatusRecovery() {
+    checkRetirement("""{"agentId":" BETA ","modelSelectionChanged":true,"modelCatalogChanged":true,"commandsChanged":false}""")
+  }
+
+  @Test
+  fun credentialRetirementClearsBothCatalogsUntilStatusRecovery() {
+    checkRetirement("""{"agentId":"beta","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}""")
+  }
+
+  @Test
+  fun authOnlyRetirementClearsBothCatalogsUntilStatusRecovery() {
+    checkRetirement("""{"agentId":"beta","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""")
+  }
+
+  @Test
+  fun discoveredAgentIgnoresOtherCredentialsAndRetiresItsOwn() {
+    checkRetirement("""{"agentId":"beta","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}""", discovered = true)
+  }
+
+  private fun checkRetirement(
+    payload: String,
+    discovered: Boolean = false,
+  ) = runBlocking {
+    val gateway = createGateway()
+    val runtime = gateway.runtime
+    val late = CompletableDeferred<String>()
+    val revision = AtomicInteger()
+    try {
+      gateway.respond = { request ->
+        when {
+          request.method == "models.list" && modelReadOwner(request) != "chat" -> {
+            if (revision.get() == 1) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed", retryable = true))
+            """{"models":[{"id":"choice-${revision.get()}","name":"Choice","provider":"fixture"}]}"""
+          }
+
+          request.method == "agents.list" -> {
+            """{"defaultId":"main","agents":[{"id":"beta"}]}"""
+          }
+
+          request.method == "models.authStatus" -> {
+            """{"providers":[]}"""
+          }
+
+          else -> {
+            null
+          }
+        }
+      }
+      if (discovered) runtime.refreshAgents() else runtime.selectChatAgent("beta")
+      gateway.await { runtimeModelRequests(gateway).size >= 2 && modelCatalogsSettled(runtime) }
+      publishMetadataChange(runtime, """{"agentId":"main","authChanged":true,"modelCatalogChanged":true,"commandsChanged":false}""")
+      assertEquals(listOf("choice-0"), runtime.modelCatalog.value.map { it.id })
+      assertEquals(listOf("choice-0"), runtime.providerModelCatalog.value.map { it.id })
+      gateway.awaitWire()
+      assertEquals(listOf("beta", "beta"), runtimeModelRequests(gateway).map { it.params["agentId"]?.jsonPrimitive?.content })
+      val auth = gateway.requests.last { it.method == "models.authStatus" }
+      assertEquals("beta", auth.params["agentId"]?.jsonPrimitive?.content)
+      val respond = gateway.respond
+      gateway.respond = { request ->
+        if (request.method == "models.list" && modelReadOwner(request) != "chat") late.await() else respond(request)
+      }
+      val general = gateway.captureRefresh { runtime.refreshModelCatalog() }
+      val provider = gateway.captureRefresh { runtime.refreshProviderModels() }
+      gateway.await { runtimeModelRequests(gateway).size == 4 }
+      gateway.respond = respond
+      revision.set(1)
+      publishMetadataChange(runtime, payload)
+      val clearedImmediately = runtime.modelCatalog.value.isEmpty() && runtime.providerModelCatalog.value.isEmpty()
+      gateway.await { runtimeModelRequests(gateway).size >= 6 && modelCatalogsSettled(runtime) }
+      late.complete("""{"models":[{"id":"late","name":"Late","provider":"fixture"}]}""")
+      gateway.await { general.isCompleted && provider.isCompleted }
+      assertFalse(runtime.providerModelCatalogErrorText.value.isNullOrBlank())
+      assertEquals(emptyList<String>(), runtime.modelCatalog.value.map { it.id })
+      assertEquals(emptyList<String>(), runtime.providerModelCatalog.value.map { it.id })
+      assertTrue(clearedImmediately)
+      revision.set(2)
+      publishMetadataChange(runtime, """{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"commandsChanged":false}""")
+      gateway.await { runtimeModelRequests(gateway).size >= 8 && modelCatalogsSettled(runtime) }
+      assertEquals(listOf("choice-2"), runtime.modelCatalog.value.map { it.id })
+      assertEquals(listOf("choice-2"), runtime.providerModelCatalog.value.map { it.id })
+      assertEquals(null, runtime.providerModelCatalogErrorText.value)
+    } finally {
+      late.cancel()
+      gateway.close()
+    }
+  }
+
+  @Test
   fun failedRefreshCannotRestoreRowsWithRejectedAuth() =
     runBlocking {
       val gateway = createGateway()
@@ -600,6 +688,10 @@ class NodeRuntimeAgentSelectionTest {
             Triple("chat.metadata.changed", """{"agentId":"beta","modelCatalogChanged":false,"authChanged":false}""", false),
             Triple("chat.metadata.changed", """{"agentId":"other","modelCatalogChanged":true}""", false),
             Triple("chat.metadata.changed", """{"agentId":" BETA ","modelCatalogChanged":true}""", true),
+            Triple("chat.metadata.changed", """{"agentId":"other","modelCatalogChanged":true,"modelSelectionChanged":true}""", false),
+            Triple("chat.metadata.changed", """{"agentId":"other","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}""", false),
+            Triple("chat.metadata.changed", """{"agentId":"other","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""", false),
+            Triple("chat.metadata.changed", """{"agentId":"other","modelCatalogChanged":false,"modelSelectionChanged":true}""", true),
             Triple("chat.metadata.changed", """{"agentId":"beta","modelCatalogChanged":false,"authChanged":true}""", true),
             Triple("chat.metadata.changed", """{"modelCatalogChanged":false,"modelSelectionChanged":true}""", true),
             Triple("chat.metadata.changed", "{}", true),
@@ -639,9 +731,11 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun defaultModelReadsKeepTheLegacyGatewayContract() =
     runBlocking {
-      val gateway = createGateway()
+      val gateway = NodeRuntimeGatewayTestFixture(createTestRuntime())
       val runtime = gateway.runtime
       try {
+        gateway.connect()
+        gateway.controlRuntimeTime()
         assertEquals(null, ReflectionHelpers.getField<String?>(runtime, "selectedChatAgentId"))
         gateway.respond = { request ->
           when {

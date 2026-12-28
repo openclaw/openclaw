@@ -21,6 +21,11 @@ extension OpenClawChatViewModel {
         #endif
         self.handleSidebarEvent(evt)
         if case .sessionObserver = evt, self.sidebarData != nil { return nil }
+        if let change = evt.modelCatalogChange, change.retiresChoices {
+            ChatModelCatalogCache.retire(scope: self.modelCatalogCacheScope, agentID: change.agentID)
+            let currentID = self.currentSessionSnapshot().deliveryAgentID
+            guard evt.refreshesModelCatalog(forAgentID: currentID) else { return nil }
+        }
         if self.usesWebConversation {
             self.handleWebConversationEvent(evt)
             return nil
@@ -34,8 +39,8 @@ extension OpenClawChatViewModel {
             guard !self.healthOK else { return nil }
             let context = self.currentSessionSnapshot()
             return Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
-        case .chatMetadataChanged, .modelSelectionChanged:
-            if case .modelSelectionChanged = evt {
+        case .chatMetadataChanged, .modelSelectionChanged, .modelCatalogRetired:
+            if evt.retiresModelCatalog {
                 self.invalidateModelChoices(awaitingRefresh: true)
             }
             self.refreshSourceContext()

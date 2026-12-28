@@ -1308,7 +1308,7 @@ extension QuickChatModel {
                   metadata.refreshesModelCatalog(
                       forAgentID: target.agentID ?? OpenClawChatSessionKey.agentID(from: target.sessionKey))
             else { return }
-            if case .modelSelectionChanged = metadata {
+            if metadata.retiresModelCatalog {
                 self.invalidateModelChoices()
             }
         case .snapshot, .seqGap:

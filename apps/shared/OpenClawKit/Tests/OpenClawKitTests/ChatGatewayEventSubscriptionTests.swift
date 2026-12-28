@@ -21,6 +21,18 @@ struct ChatGatewayEventSubscriptionTests {
                 """#,
                 "metadata:research:false"),
             ("chat.metadata.changed", #"{"modelSelectionChanged":true}"#, "modelSelection"),
+            (
+                "chat.metadata.changed",
+                #"{"agentId":" Research ","modelSelectionChanged":true,"modelCatalogChanged":true}"#,
+                "retired:research"),
+            (
+                "chat.metadata.changed",
+                #"{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#,
+                "retired:main"),
+            (
+                "chat.metadata.changed",
+                #"{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}"#,
+                "retired:main"),
             ("config.changed", "null", "modelSelection"),
             ("users.prefs.changed", #"{"profileId":"me","keys":["ui.railShortcuts"]}"#, "personalPins"),
             ("users.prefs.changed", #"{"profileId":"me","keys":["ui.modelFavorites:main"]}"#, "modelFavorites"),
@@ -259,6 +271,7 @@ struct ChatGatewayEventSubscriptionTests {
         case .personalPinsChanged: "personalPins"
         case .modelFavoritesChanged: "modelFavorites"
         case .modelSelectionChanged: "modelSelection"
+        case let .modelCatalogRetired(agentID): "retired:\(agentID)"
         case let .sessionsChanged(change):
             "session:\(change.agentId ?? ""):\(change.sessionKey ?? ""):\(change.reason)"
         case let .sessionReaction(reaction): "reaction:\(reaction.agentID):\(reaction.messageID)"
