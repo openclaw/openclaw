@@ -56,6 +56,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: false
+      # This npm honors --ignore-scripts when packing a source directory without workspace dependencies.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
       - name: Run a detached skill in the standard sandbox
         run: bash scripts/e2e/sandbox-node-smoke.sh
 
@@ -71,6 +76,11 @@ jobs:
 
       - name: Set up Docker Builder
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
 
       - name: Run a detached skill in the standard sandbox
         run: bash scripts/e2e/sandbox-node-smoke.sh
