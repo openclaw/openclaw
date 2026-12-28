@@ -1436,6 +1436,15 @@ describe("qa mock openai server", () => {
     expect(await openAiReply(server, userInputs(compactionPrompt, exec, rendered), options)).toBe(
       marker,
     );
+
+    const read = findToolCall(
+      await respondOpenAi(server, "Continue with the current Matrix QA scenario.", options),
+      "exec",
+    );
+    expect(callArgs(read).code).toContain("QA_KICKOFF_TASK.md");
+    const otherCell = toolResult(callIdOf(read, "exec"), JSON.stringify(waiting));
+    const lateWait = { ...pending, call_id: resumed.call_id };
+    expectNoTool(await respondOpenAi(server, [read, otherCell, wait, lateWait], options));
   });
 
   it("ignores the previous guest write and its wait when the same session writes again", async () => {

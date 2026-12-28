@@ -2000,7 +2000,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      if (failedRead) {
+      if (completion.conflictingWait) {
+        events = buildAssistantEvents("");
+      } else if (failedRead) {
         events = failedRead;
       } else if (
         request.route === "anthropic-messages" &&

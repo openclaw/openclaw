@@ -440,8 +440,9 @@ export function readScenarioToolCompletion(
               : {}),
           }
         : undefined,
-    completedToolCallId:
-      !waitTarget || rootCallId === plan?.plannedToolCallId ? plan?.plannedToolCallId : undefined,
+    completedToolCallId: plan?.plannedToolCallId,
+    // Never let an echoed wait reassign a tracked result to another cell.
+    conflictingWait: Boolean(plan && waitTarget && rootCallId !== plan.plannedToolCallId),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,
