@@ -64,6 +64,8 @@ export type CopySourceAdmission = {
   resolvePolicyPaths(params: {
     /** Caller will traverse admitted directories and authorize every child separately. */
     recursive?: boolean;
+    /** Unique to a single copy operation, shared by its recursive descendants. */
+    copyScope?: object;
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;

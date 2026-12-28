@@ -99,6 +99,7 @@ async function authorizePhysicalCopySourceReadPath(
   policy: ResolvedFsSandboxPolicy | undefined,
   sourcePath: string,
   recursive: boolean,
+  copyScope: object,
   signal?: AbortSignal,
 ): Promise<{ expectedPolicyPath?: string; expectedPolicyPaths?: readonly string[] }> {
   if (!policy || policy.unrestricted) {
@@ -113,6 +114,7 @@ async function authorizePhysicalCopySourceReadPath(
     const policyPaths = await resolveCopySourcePolicyPaths({
       filePath: sourcePath,
       recursive,
+      copyScope,
       signal,
     });
     const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
@@ -620,6 +622,7 @@ export class CodexSandboxExecSession {
       sourcePath,
       destinationPath,
       recursive: record.recursive === true,
+      copyScope: {},
       fsSandboxPolicy,
       signal: this.closeController.signal,
     });
@@ -629,6 +632,7 @@ export class CodexSandboxExecSession {
     sourcePath: string;
     destinationPath: string;
     recursive: boolean;
+    copyScope: object;
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
     signal: AbortSignal;
   }): Promise<void> {
@@ -642,6 +646,7 @@ export class CodexSandboxExecSession {
       params.fsSandboxPolicy,
       params.sourcePath,
       params.recursive,
+      params.copyScope,
       params.signal,
     );
     const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;
@@ -703,6 +708,7 @@ export class CodexSandboxExecSession {
               params.fsSandboxPolicy,
               params.sourcePath,
               true,
+              params.copyScope,
               params.signal,
             )
           : readPolicy;
@@ -758,6 +764,7 @@ export class CodexSandboxExecSession {
           sourcePath: child.sourcePath,
           destinationPath: child.destinationPath,
           recursive: true,
+          copyScope: params.copyScope,
           fsSandboxPolicy: params.fsSandboxPolicy,
           signal: params.signal,
         });

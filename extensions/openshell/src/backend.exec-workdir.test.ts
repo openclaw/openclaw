@@ -1950,12 +1950,12 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
     const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "upgrade bridge");
     const admission = expectDefined(bridge.copySourceAdmission, "upgrade admission");
     const root = "/sandbox/.openclaw/sandbox-skills";
-    const authorize = async (filePath: string) => {
-      const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
+    const authorize = async (filePath: string, copyScope?: object) => {
+      const paths = await admission.resolvePolicyPaths({ filePath, recursive: true, copyScope });
       return { filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths };
     };
-    const traverse = async (filePath: string): Promise<string[]> => {
-      const request = await authorize(filePath);
+    const traverse = async (filePath: string, copyScope: object = {}): Promise<string[]> => {
+      const request = await authorize(filePath, copyScope);
       const stat = await bridge.statCopySource?.({ filePath });
       if (stat?.type === "file") {
         return [filePath + "=" + (await bridge.readFile(request)).toString()];
@@ -1963,7 +1963,7 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
       expect(stat?.type).toBe("directory");
       const result: string[] = [];
       for (const child of await admission.readDirectory(request)) {
-        result.push(...(await traverse(filePath + "/" + child.name)));
+        result.push(...(await traverse(filePath + "/" + child.name, copyScope)));
       }
       return result;
     };
@@ -1972,7 +1972,15 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
       root + "/demo/SKILL.md=host skill",
       "/sandbox/.openclaw/settings.json={}",
     ].toSorted();
+    const inspections = () =>
+      sdkMocks.runSshSandboxCommand.mock.calls.filter(([params]) =>
+        String(params.remoteCommand).includes("python3 -c"),
+      ).length;
+    const initialInspections = inspections();
     expect((await traverse("/sandbox/.openclaw")).toSorted()).toEqual(expected);
+    expect(inspections() - initialInspections).toBe(1);
+    expect((await traverse("/sandbox/.openclaw")).toSorted()).toEqual(expected);
+    expect(inspections() - initialInspections).toBe(2);
     expect(publicationStore.values.get(key)).toBe(stored);
     await expect(authorize(root + "/demo/EXTRA.md")).rejects.toThrow("publication is incomplete");
     const partialProbe = probe;

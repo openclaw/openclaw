@@ -798,11 +798,12 @@ class OpenShellSandboxBackendImpl {
           if (!guest.copySourceAdmission) {
             throw new Error("OpenShell guest directory admission is unavailable");
           }
-          return guest.copySourceAdmission.readDirectory({
+          const entries = await guest.copySourceAdmission.readDirectory({
             filePath,
             signal,
             expectedPolicyPath: bridge.resolvePath({ filePath }).containerPath,
           });
+          return bridge.eligiblePublishedEntries(filePath, entries);
         },
         resolvePolicyPaths: (params) =>
           this.runWorkspaceOperation(

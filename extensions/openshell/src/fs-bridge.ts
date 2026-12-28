@@ -23,7 +23,11 @@ import type {
   OpenShellMirrorBackend,
   OpenShellSkillsWorkspacePublication,
 } from "./backend.types.js";
-import { isMirrorPublishedPath, listMirrorAdmittedDirectory } from "./mirror.js";
+import {
+  isMirrorPublishedPath,
+  listMirrorAdmittedDirectory,
+  mirrorPublicationExcludes,
+} from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
   openShellPublicationPlan,
@@ -102,6 +106,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     OpenShellSkillsWorkspacePublication | undefined
   >();
 
+  private readonly copyInventories = new WeakMap<object, ReadonlySet<string>>();
   private readonly recursiveInventories = new WeakMap<readonly string[], ReadonlySet<string>>();
   readonly copySourceAdmission: CopySourceAdmissionContract = {
     resolvePolicyPaths: async (params) => {
@@ -113,6 +118,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         this.mirrorSkillsPublicationAffectsPath(this.resolveTarget(params).containerPath)
       ) {
         this.recursiveInventories.set(paths, inventory);
+        if (params.copyScope) {
+          this.copyInventories.set(params.copyScope, inventory);
+          this.copyInventories.set(paths, inventory);
+        }
       }
       return paths;
     },
@@ -252,7 +261,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     },
   ): Promise<[string, ...string[]]> {
     const rawTarget = this.resolveTarget(params);
-    if (this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)) {
+    const scope = params.expectedPolicyPaths ?? params.copyScope;
+    const snapshot = scope && this.copyInventories.get(scope);
+    if (
+      this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath) &&
+      (!snapshot || snapshot !== this.mirrorSkillsWorkspaceAvailableEntries())
+    ) {
       await this.backend.resolveLegacySkillsWorkspacePublication?.(
         params.signal,
         params.expectedPolicyPath === undefined || params.expectedPolicyPaths !== undefined,
@@ -662,6 +676,28 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private mirrorClearOnlyPublicationRootFor(containerPath: string) {
     const publishedRoot = this.mirrorPublicationRootFor(containerPath);
     return publishedRoot && !publishedRoot.hostBacked ? publishedRoot : undefined;
+  }
+
+  async eligiblePublishedEntries<T extends { name: string }>(
+    filePath: string,
+    entries: T[],
+  ): Promise<T[]> {
+    const { containerPath } = this.resolveTarget({ filePath });
+    const root = this.mirrorPublicationRootFor(containerPath);
+    if (!root) {
+      return entries;
+    }
+    const excluded = mirrorPublicationExcludes(
+      root.hostRoot,
+      path.posix.relative(root.remote, containerPath),
+    );
+    const visible: T[] = [];
+    for (const entry of entries) {
+      if (!(await excluded(entry.name))) {
+        visible.push(entry);
+      }
+    }
+    return visible;
   }
 
   usesPublishedDirectory(filePath: string): boolean {

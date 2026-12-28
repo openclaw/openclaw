@@ -370,6 +370,14 @@ export type MirrorAdmittedDirectoryEntry = {
   isFile: boolean;
 };
 
+export function mirrorPublicationExcludes(hostRoot: string, relativeDir: string) {
+  return createExcludeMatcher(
+    hostRoot,
+    relativeDir,
+    relativeDir ? NESTED_GIT_EXCLUDE_DIRS : DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  );
+}
+
 export async function listMirrorAdmittedDirectory(params: {
   publishedNames?: ReadonlySet<string>;
   hostRoot: string;
@@ -385,13 +393,10 @@ export async function listMirrorAdmittedDirectory(params: {
   const entries: MirrorAdmittedDirectoryEntry[] = [];
   const applyPublicationExclusions = params.applyPublicationExclusions !== false;
   if (!params.hostDirectoryMissing) {
-    const excludeDirs = !applyPublicationExclusions
-      ? []
-      : params.rootDirectory
-        ? DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS
-        : NESTED_GIT_EXCLUDE_DIRS;
     const relativeDirPosix = await mirrorStoredRelativeDir(params.hostRoot, params.relativeDir);
-    const isExcluded = createExcludeMatcher(params.hostRoot, relativeDirPosix, excludeDirs);
+    const isExcluded = applyPublicationExclusions
+      ? mirrorPublicationExcludes(params.hostRoot, relativeDirPosix)
+      : createExcludeMatcher(params.hostRoot, relativeDirPosix, []);
     const removedShadowPrefixes =
       applyPublicationExclusions && params.shadowPaths
         ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)

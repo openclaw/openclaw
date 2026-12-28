@@ -742,6 +742,22 @@ it("does not probe host backing for synthetic mirror directories", async () => {
   }
 });
 
+it("applies publisher exclusions to guest membership at each publication depth", async () => {
+  await seedLocal("ordinary.txt");
+  await seedLocal("nested/hooks/notes.txt");
+  bridge = createBridge({ workspaceAccess: "rw" });
+  const names = ["hooks", " Git-Hooks ", ".Git", ".git ", "ordinary.txt", "missing.txt"].map(
+    (name) => ({ name }),
+  );
+  expect((await bridge.eligiblePublishedEntries("/sandbox", names)).map((e) => e.name)).toEqual([
+    "ordinary.txt",
+    "missing.txt",
+  ]);
+  expect(
+    (await bridge.eligiblePublishedEntries("/sandbox/nested", names)).map((e) => e.name),
+  ).toEqual(["hooks", " Git-Hooks ", ".git ", "ordinary.txt", "missing.txt"]);
+});
+
 it("excludes read-only skill mounts from published workspace listings", async () => {
   await fs.mkdir(path.join(agentDir(), "skills", "hooks"), { recursive: true });
   await fs.writeFile(path.join(agentDir(), "skills", "SKILL.md"), "agent skill");
