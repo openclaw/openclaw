@@ -1,6 +1,7 @@
 import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { isAbortError } from "../../infra/abort-signal.js";
-import { formatErrorMessage, hasErrnoCode } from "../../infra/errors.js";
+import { formatErrorMessage } from "../../infra/errors.js";
+import { isChildInputClosedError } from "../../process/supervisor/adapters/child-stdin.js";
 import { readStandaloneClaudeLimitReset } from "../../shared/claude-cli-usage-limit.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "../../shared/provider-run-failure-shape.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
@@ -64,7 +65,7 @@ export function resolveCliRunError(
   context: CliExitFailoverErrorParams["context"],
 ): unknown {
   const failover =
-    hasErrnoCode(error, "EPIPE") &&
+    isChildInputClosedError(error) &&
     !isFailoverError(error) &&
     getFailoverHttpStatus(error) === undefined
       ? createCliFailoverError(CLI_INPUT_CLOSED_TEXT, "unknown", context, {

@@ -38,6 +38,8 @@ import {
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
   MODEL_CHAT_UNSUPPORTED_TEXT,
+  getFailoverErrorCode,
+  isFailoverError,
   type CliTimeoutContext,
   type FallbackAttemptRecord,
 } from "./error.js";
@@ -81,6 +83,17 @@ export const renderFailoverCodeUserCopy = (code: unknown, reason?: FailoverReaso
               : code === CLI_INPUT_CLOSED_CODE
                 ? CLI_INPUT_CLOSED_TEXT
                 : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
+
+export function renderFailoverLifecycleUserCopy(error: unknown) {
+  const code = getFailoverErrorCode(error);
+  const failover = isFailoverError(error) ? error : undefined;
+  // An exhausted chain inherits its last attempt's code, but owns its own summary.
+  if (code === CLI_INPUT_CLOSED_CODE && failover?.attempts?.length) {
+    return undefined;
+  }
+  return renderFailoverCodeUserCopy(code, failover?.reason);
+}
+
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 export function renderOverloadCause(modelRef?: string): string {

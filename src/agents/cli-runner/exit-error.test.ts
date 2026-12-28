@@ -1,4 +1,6 @@
+import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { submitChildInput } from "../../process/supervisor/adapters/child-stdin.js";
 import {
   type FailoverError,
   isTimeoutError,
@@ -16,6 +18,12 @@ const context: Pick<FailoverError, "provider" | "model" | "sessionId" | "lane"> 
 describe("resolveCliRunError", () => {
   it("keeps a broken CLI pipe eligible for fallback without reporting an HTTP timeout", () => {
     const cause = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
+    const stdin = new Writable({
+      write() {
+        throw cause;
+      },
+    });
+    expect(() => submitChildInput(stdin, "prompt", () => {})).toThrow(cause);
     const error = resolveCliRunError(cause, context);
 
     expect(isTimeoutError(error)).toBe(false);
@@ -29,6 +37,11 @@ describe("resolveCliRunError", () => {
         cause,
       },
     });
+  });
+
+  it("does not label a plugin transport socket write as closed child input", () => {
+    const error = Object.assign(new Error("write EPIPE"), { code: "EPIPE", syscall: "write" });
+    expect(resolveCliRunError(error, context)).not.toMatchObject({ code: "cli_input_closed" });
   });
 
   it("preserves an explicit timeout even when the CLI reports a broken pipe", () => {
