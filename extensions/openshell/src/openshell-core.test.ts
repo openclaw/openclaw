@@ -750,6 +750,34 @@ describe("openshell backend manager", () => {
     await expect(bridge.writeFile({ filePath: "first.txt", data: "saved" })).rejects.toBe(error);
     expect(await fs.readFile(path.join(workspace.dir, "first.txt"), "utf8")).toBe("saved");
   });
+  it("preserves ENOSPC while staging a workspace before publication", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    await fs.writeFile(path.join(workspace.dir, "report.txt"), "report");
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
+      args[1] === "get"
+        ? { code: 1, stdout: "", stderr: "sandbox not found" }
+        : { code: 0, stdout: "", stderr: "" },
+    );
+    const cause = Object.assign(new Error("ENOSPC /private/upload"), { code: "ENOSPC" });
+    const copy = fs.copyFile;
+    const spy = vi.spyOn(fs, "copyFile").mockImplementation(async (source, target, flags) => {
+      if (String(target).includes("openclaw-openshell-upload-")) {
+        throw cause;
+      }
+      return await copy(source, target, flags);
+    });
+    try {
+      const result = backend.runShellCommand({ script: "true", diagnoseTransport: true });
+      await expect(result).rejects.toBe(cause);
+      await expect(result).rejects.toMatchObject({ sandboxSetupFailure: "SANDBOX_UPLOAD_STORAGE" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it("keeps original ENOSPC on ordinary setup", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

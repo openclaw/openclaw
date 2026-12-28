@@ -448,6 +448,23 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
   });
 
+  it("redacts the workspace upload path on temporary storage failure", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw Object.assign(new Error("ENOSPC /private/upload"), {
+          code: "ENOSPC",
+          sandboxSetupFailure: "SANDBOX_UPLOAD_STORAGE",
+        });
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message:
+        "OpenShell workspace staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+    });
+    socket.close();
+  });
   it.each(["docker", "podman"])(
     "names missing %s without disclosing the executable path",
     async (engineId) => {

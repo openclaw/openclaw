@@ -231,6 +231,14 @@ export async function runSshSandboxCommand(
     .runCommand(params)
     .catch((cause: unknown) => {
       if (
+        !params.signal?.aborted &&
+        cause instanceof Error &&
+        "code" in cause &&
+        (cause.code === "ENOENT" || cause.code === "EACCES" || cause.code === "EPERM")
+      ) {
+        throw Object.assign(cause, { sshFailure: "SANDBOX_SSH_LAUNCH" });
+      }
+      if (
         cause instanceof Error &&
         "code" in cause &&
         cause.code === 255 &&

@@ -121,7 +121,8 @@ function isSshFailure(error: unknown): boolean {
   if (
     error instanceof Error &&
     "sandboxSetupFailure" in error &&
-    error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS"
+    (error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS" ||
+      error.sandboxSetupFailure === "SANDBOX_UPLOAD_STORAGE")
   ) {
     return true;
   }
@@ -1222,35 +1223,44 @@ class OpenShellSandboxBackendImpl {
     run: (plan: StagedWorkspaceUpload) => Promise<void>,
     shadows: readonly string[] = [],
   ): Promise<void> {
-    await withTempWorkspace(
-      { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
-      async ({ dir: tmpDir }) => {
-        const remoteRootName = path.posix.basename(normalizeRemotePath(remotePath));
-        const stagedRoot = path.join(tmpDir, remoteRootName);
-        await stageDirectoryContents({
-          sourceDir: localPath,
-          targetDir: stagedRoot,
-          excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
-        });
-        for (const shadow of shadows) {
-          await removeDownloadedWorkspacePath(stagedRoot, shadow.split("/"));
-        }
-        if (baseline) {
-          await captureMirrorBaseline(stagedRoot, baseline, localPath);
-        }
-        const entries = (await fs.readdir(stagedRoot)).toSorted();
-        await run({
-          publish: async () => {
-            for (const entry of entries) {
-              await this.uploadFileToRemote(
-                path.join(stagedRoot, entry),
-                `${normalizeRemotePath(remotePath)}/`,
-              );
-            }
-          },
-        });
-      },
-    );
+    let staging = true;
+    try {
+      await withTempWorkspace(
+        { rootDir: resolveOpenShellTmpRoot(), prefix: "openclaw-openshell-upload-" },
+        async ({ dir: tmpDir }) => {
+          const remoteRootName = path.posix.basename(normalizeRemotePath(remotePath));
+          const stagedRoot = path.join(tmpDir, remoteRootName);
+          await stageDirectoryContents({
+            sourceDir: localPath,
+            targetDir: stagedRoot,
+            excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+          });
+          for (const shadow of shadows) {
+            await removeDownloadedWorkspacePath(stagedRoot, shadow.split("/"));
+          }
+          if (baseline) {
+            await captureMirrorBaseline(stagedRoot, baseline, localPath);
+          }
+          const entries = (await fs.readdir(stagedRoot)).toSorted();
+          staging = false;
+          await run({
+            publish: async () => {
+              for (const entry of entries) {
+                await this.uploadFileToRemote(
+                  path.join(stagedRoot, entry),
+                  `${normalizeRemotePath(remotePath)}/`,
+                );
+              }
+            },
+          });
+        },
+      );
+    } catch (cause) {
+      if (staging && cause instanceof Error && "code" in cause && cause.code === "ENOSPC") {
+        throw Object.assign(cause, { sandboxSetupFailure: "SANDBOX_UPLOAD_STORAGE" });
+      }
+      throw cause;
+    }
   }
 
   private async remoteManagedRootsEmpty(): Promise<boolean> {

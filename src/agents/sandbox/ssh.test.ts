@@ -168,6 +168,15 @@ it.each([
   await expect(rejected).rejects.not.toHaveProperty("sshFailure");
   await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toEqual(raw);
 });
+it("tags a missing SSH client only on managed probes", async () => {
+  const session = await createSession({ command: "nonexistent-openclaw-ssh-probe-1342" });
+  const params = { session, remoteCommand: "true", allowFailure: true };
+  await expect(runSshSandboxCommand(params)).rejects.not.toHaveProperty("sshFailure");
+  await expect(runSshSandboxCommand({ ...params, diagnoseTransport: true })).rejects.toMatchObject({
+    code: "ENOENT",
+    sshFailure: "SANDBOX_SSH_LAUNCH",
+  });
+});
 async function createSession(settings: Partial<SshSandboxSettings>) {
   const session = await createSshSandboxSessionFromSettings({
     command: "ssh",

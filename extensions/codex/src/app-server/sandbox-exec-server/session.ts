@@ -149,6 +149,12 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
         `Sandbox container engine not found. Ask the operator to install ${error.engineId} and make it available on the Gateway PATH.`,
       );
     }
+    if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_UPLOAD_STORAGE") {
+      return new Error(
+        "OpenShell workspace staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+        { cause: error },
+      );
+    }
     if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS") {
       return new Error(
         "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
