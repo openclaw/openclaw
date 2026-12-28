@@ -105,6 +105,8 @@ it.each(["closed", "direct", "shortcut", "new-session"])("restores drawer focus 
 });
 
 it("cancels a backward browser traversal without suppressing other listeners", () => {
+  const vendor = vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
+  onTestFinished(() => vendor.mockRestore());
   const events = navigationEvents();
   const frames = frameScheduler();
   const { shell, trigger } = focusableShell();
@@ -123,6 +125,25 @@ it("cancels a backward browser traversal without suppressing other listeners", (
   frames.cancel.mockClear();
   events.attempt({ navigationType: "replace" });
   expect(frames.cancel).not.toHaveBeenCalled();
+});
+
+it("lets Apple browser Back commit without restoring drawer focus", () => {
+  const vendor = vi.spyOn(navigator, "vendor", "get").mockReturnValue("Apple Computer, Inc.");
+  onTestFinished(() => vendor.mockRestore());
+  const events = navigationEvents();
+  const frames = frameScheduler();
+  const { shell, trigger, composer } = focusableShell();
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  const observed = vi.fn();
+  events.navigation.addEventListener("navigate", observed);
+
+  const event = events.attempt();
+  expect(event.defaultPrevented).toBe(false);
+  expect(observed).toHaveBeenCalledExactlyOnceWith(event);
+  expect(shell.navDrawerOpen).toBe(false);
+  expect(frames.pending()).toBe(0);
+  frames.flush();
+  expect(document.activeElement).toBe(composer);
 });
 
 it.each([

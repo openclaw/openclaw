@@ -125,6 +125,10 @@ export class ShellChromeOwner {
   private readonly palette: ShellCommandPaletteOwner;
   private pendingLazyAction: PendingLazyShellAction | null = readLazyShellAction();
   private readonly requestedComponents = new Set<ShellComponent>();
+  // WebKit advances its history cursor before canceling same-document Back.
+  // Remove after a WebKit HistoryController cursor-restore fix passes the
+  // unguarded canceled-Back/Forward/draft regression.
+  private readonly canCancelBrowserBack = navigator.vendor !== "Apple Computer, Inc.";
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
@@ -306,7 +310,7 @@ export class ShellChromeOwner {
     ) {
       return;
     }
-    if (event.destination.index < current.index && event.cancelable) {
+    if (event.destination.index < current.index && event.cancelable && this.canCancelBrowserBack) {
       // Cancel before history commits so return-position owners see no false departure.
       event.preventDefault();
       host.closeNavDrawer({ restoreFocus: true });
