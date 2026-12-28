@@ -755,7 +755,7 @@ export class CodexToolTranscriptProjection {
       this.createToolCallMessage(params, parentToolCallId),
       `${this.turnId}:tool:${params.id}:call`,
     );
-    this.progress.recordTranscriptCall(params);
+    this.progress.recordTranscriptCall(parentToolCallId ? { ...params, parentToolCallId } : params);
     this.messages.push(message);
     this.options.checkpointMessage?.({ read: () => message });
   }

@@ -77,6 +77,7 @@ export type ToolTranscriptCallInput = {
   hideFromChannelProgress?: boolean;
   codeModeWrapper?: "empty" | "with-output";
   deferredGroupedCodeMode?: boolean;
+  parentToolCallId?: string;
 };
 
 export type ToolTranscriptResultInput = {
@@ -116,6 +117,7 @@ export class CodexToolProgressProjection {
   private readonly transcriptProgressCallIds = new Set<string>();
   private readonly groupedWrapperIds = new Set<string>();
   private readonly deferredGroupedCodeModeIds = new Set<string>();
+  private readonly groupedWrapperChildIds = new Set<string>();
   readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
@@ -445,7 +447,14 @@ export class CodexToolProgressProjection {
   }
 
   recordTranscriptCall(params: ToolTranscriptCallInput): void {
-    if (this.params.groupedToolProgress && params.codeModeWrapper) {
+    if (params.parentToolCallId) {
+      this.groupedWrapperChildIds.add(params.parentToolCallId);
+    }
+    if (
+      this.params.groupedToolProgress &&
+      params.codeModeWrapper &&
+      this.groupedWrapperChildIds.has(params.id)
+    ) {
       if (params.codeModeWrapper === "empty") {
         this.transcriptProgressSuppressedIds.add(params.id);
       } else {
@@ -578,12 +587,14 @@ export class CodexToolProgressProjection {
 
   recordTranscriptResult(params: ToolTranscriptResultInput): void {
     if (this.params.groupedToolProgress && this.deferredGroupedCodeModeIds.delete(params.id)) {
-      if (params.codeModeWrapper === "empty") {
-        this.transcriptProgressSuppressedIds.add(params.id);
-        return;
-      }
-      if (params.codeModeWrapper === "with-output") {
-        this.groupedWrapperIds.add(params.id);
+      if (this.groupedWrapperChildIds.has(params.id)) {
+        if (params.codeModeWrapper === "empty") {
+          this.transcriptProgressSuppressedIds.add(params.id);
+          return;
+        }
+        if (params.codeModeWrapper === "with-output") {
+          this.groupedWrapperIds.add(params.id);
+        }
       }
     }
     if (

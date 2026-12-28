@@ -37,15 +37,6 @@ describe("Codex Code Mode transcript projection", () => {
       verboseLevel: "on",
       onToolResult,
     });
-    for (const id of ["a", "b", "c"]) {
-      projector.recordDynamicToolCall({ callId: id, tool: "lookup", arguments: {} });
-      projector.recordDynamicToolResult({
-        callId: id,
-        tool: "lookup",
-        success: id !== "b",
-        contentItems: [],
-      });
-    }
     await fixture.notify(projector, "rawResponseItem/completed", {
       item: {
         type: "custom_tool_call",
@@ -54,6 +45,15 @@ describe("Codex Code Mode transcript projection", () => {
         input: "text(await tools.lookup({}))",
       },
     });
+    for (const id of [nestedId(0), nestedId(1), nestedId(2)]) {
+      projector.recordDynamicToolCall({ callId: id, tool: "lookup", arguments: {} });
+      projector.recordDynamicToolResult({
+        callId: id,
+        tool: "lookup",
+        success: id !== nestedId(1),
+        contentItems: [],
+      });
+    }
     await fixture.notify(projector, "rawResponseItem/completed", {
       item: {
         type: "custom_tool_call_output",
@@ -69,12 +69,12 @@ describe("Codex Code Mode transcript projection", () => {
         p.channelData?.openclawToolActivity?.outcome,
       ]),
     ).toEqual([
-      ["tool:a", "running"],
-      ["tool:a", "done"],
-      ["tool:b", "running"],
-      ["tool:b", "failed"],
-      ["tool:c", "running"],
-      ["tool:c", "done"],
+      [`tool:${nestedId(0)}`, "running"],
+      [`tool:${nestedId(0)}`, "done"],
+      [`tool:${nestedId(1)}`, "running"],
+      [`tool:${nestedId(1)}`, "failed"],
+      [`tool:${nestedId(2)}`, "running"],
+      [`tool:${nestedId(2)}`, "done"],
     ]);
     expect(fixture.result(projector).messagesSnapshot).toContainEqual(
       expect.objectContaining({ role: "toolResult", toolCallId: "outer" }),
@@ -176,9 +176,21 @@ describe("Codex Code Mode transcript projection", () => {
         },
       });
     }
+    const payloads = onToolResult.mock.calls.map(([p]) => p);
     expect(
-      onToolResult.mock.calls.map(([p]) => [p.channelData?.openclawToolProgressId, p.text]),
-    ).toEqual([["tool:detail", expect.stringContaining("separate cell diagnostic")]]);
+      payloads
+        .filter((p) => p.channelData?.openclawToolActivity)
+        .map((p) => [
+          p.channelData?.openclawToolProgressId,
+          p.channelData?.openclawToolActivity?.outcome,
+        ]),
+    ).toEqual([
+      ["tool:empty", "running"],
+      ["tool:empty", "done"],
+      ["tool:detail", "running"],
+      ["tool:detail", "done"],
+    ]);
+    expect(payloads.map((p) => p.text).join("\n")).toContain("separate cell diagnostic");
   });
 
   it("recognizes the supported cell-overhead timing suffix in wrapper envelopes", async () => {
@@ -225,7 +237,7 @@ describe("Codex Code Mode transcript projection", () => {
     const texts = outputs.map((p) => p.text);
     expect(texts.some((text) => text.includes("overhead diagnostic"))).toBe(true);
     expect(texts.some((text) => text.includes("overhead failure"))).toBe(true);
-    expect(texts.filter((text) => text.includes("Script completed"))).toHaveLength(1);
+    expect(texts.filter((text) => text.includes("Script completed"))).toHaveLength(3);
     expect(texts.some((text) => text.includes("signed overhead failure"))).toBe(true);
     expect(outputs.find((p) => p.text.includes("overhead failure"))?.isError).toBe(true);
     expect(outputs.find((p) => p.text.includes("signed overhead failure"))?.isError).toBe(true);
