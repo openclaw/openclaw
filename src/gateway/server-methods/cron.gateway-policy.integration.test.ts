@@ -32,6 +32,7 @@ import { buildCronCommandBody } from "../../cron/run-prompt.js";
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import type { CronAddOptions } from "../../cron/service/state.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
@@ -86,6 +87,11 @@ import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-cli
 import { SharedGatewaySessionGenerationState } from "../server-shared-auth-generation.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { dispatchSharedRead } from "../shared-read-responses.js";
+import {
+  assertCronOwnerRecovery,
+  captureHumanCronAccess,
+  cronViewerAccess,
+} from "./cron-human-owner.js";
 import { cronHandlers } from "./cron.js";
 import { createCronJob } from "./cron.validation.test-support.js";
 import type { GatewayClient, RespondFn } from "./types.js";
@@ -3091,4 +3097,135 @@ it("renews a chat-made automation turned on directly by the same person after th
       }
     },
   );
+});
+
+it("recovers only the direct owner's idle legacy jobs without changing their definition or progress", async () => {
+  await withSharedOwner(async ({ cron, context, stateDir, rpc, admin, source, readJobs }) => {
+    const profile = profileWriter("garden");
+    const owner = expectDefined(profile.authenticatedUserProfile, "owner").profileId;
+    const { client } = await recoveryFixture(stateDir, owner, {
+      context,
+      device: pairedOperator(),
+      localOperator: true,
+    });
+    client.internal = {
+      ...client.internal,
+      authenticatedControlUi: true,
+      operatorAccessAuthority: null,
+    };
+    const key = "agent:main:main";
+    const options = {
+      createdActor: profileActor(owner),
+      scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+        ownerSessionKey: key,
+        ownerAccountId: "default",
+      }),
+    };
+    for (const script of [false, true]) {
+      const job = await cron.add(
+        {
+          ...jobInput,
+          name: script ? "weather" : "garden",
+          enabled: !script,
+          owner: { agentId: "main", sessionKey: key, accountId: "default" },
+          payload: script
+            ? { kind: "script", script: "return {}", toolsAllow: ["read"] }
+            : { kind: "agentTurn", message: "Review notes", toolsAllow: ["read"] },
+          ...(!script ? { trigger: { script: "return {fire:false}" } } : {}),
+        },
+        options,
+      );
+      const store = await readJobs();
+      const prior = expectDefined(
+        store.jobs.find((j) => j.id === job.id),
+        "stored job",
+      );
+      if (source.snapshot.sourceIngress === "principal") {
+        throw new Error("Expected a Gateway device");
+      }
+      const snapshot = {
+        ...source.snapshot,
+        profileId: "gateway-owner",
+        sourceIngress: "internal" as const,
+        localOperator: true,
+        openclawIdPrincipal: undefined,
+      };
+      prior.operatorSource = {
+        executionRevision: resolveCronOperatorExecutionRevision(prior),
+        source: { kind: "gateway", version: 1, agentId: "main", sourceRunId: "legacy", snapshot },
+      };
+      prior.state.triggerState = { position: 7 };
+      prior.state.consecutiveErrors = 2;
+      await saveCronStore(context.cronStorePath, store);
+      const get = async () =>
+        expectDefined(
+          (await readJobs()).jobs.find((j) => j.id === job.id),
+          "saved job",
+        );
+      const before = await get();
+      const request = {
+        id: job.id,
+        expectedConfigRevision: resolveCronJobConfigRevision(before),
+        executionAccount: "self",
+        patch: {},
+      };
+      if (!script) {
+        const viewer = captureHumanCronAccess(client);
+        expect(() =>
+          assertCronOwnerRecovery(viewer, {
+            ...before,
+            state: { ...before.state, runningAtMs: 1 },
+          }),
+        ).toThrow(/finish/);
+        expect(() =>
+          assertCronOwnerRecovery(viewer, { ...before, ownerProfileId: undefined }),
+        ).toThrow(/personal owner/);
+        expect(() =>
+          assertCronOwnerRecovery(viewer, { ...before, cyberAccessProgram: "standard" }),
+        ).toThrow(/access-program/);
+        const view = { id: before.id, ownerProfileId: owner };
+        expect(cronViewerAccess(viewer, view, before)).not.toHaveProperty(
+          "recoverExecutionAccount",
+        );
+        const optedIn = captureHumanCronAccess({
+          ...client,
+          connect: { ...client.connect, caps: ["cron-owner-recovery"] },
+          usesSharedGatewayAuth: true,
+          authPolicy: { ...client.authPolicy!, authMethod: "trusted-proxy" },
+        });
+        expect(cronViewerAccess(optedIn, view, before)).toMatchObject({
+          recoverExecutionAccount: "available",
+        });
+        await expect(
+          rpc(client, { ...request, expectedConfigRevision: "sha256:" + "a".repeat(43) }),
+        ).rejects.toThrow(/changed|revision|matches/i);
+        await expect(rpc(admin, request)).rejects.toThrow();
+        await expect(
+          rpc(
+            {
+              ...client,
+              internal: {
+                ...client.internal,
+                agentToolCaller: { agentId: "main", sessionKey: key },
+              },
+            },
+            request,
+          ),
+        ).rejects.toThrow();
+        await expect(rpc(client, { ...request, patch: { enabled: true } })).rejects.toThrow(
+          /only its account/,
+        );
+        expect(await get()).toEqual(before);
+      }
+      await rpc(client, request);
+      const after = await get();
+      expect(after.operatorSource?.source.snapshot.profileId).toBe(owner);
+      expect({
+        ...after,
+        operatorSource: before.operatorSource,
+        updatedAtMs: before.updatedAtMs,
+      }).toEqual(before);
+      await expect(rpc(client, request)).rejects.toThrow();
+    }
+  });
 });

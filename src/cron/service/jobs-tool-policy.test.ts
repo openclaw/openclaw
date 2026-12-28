@@ -10,6 +10,7 @@ import {
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   reconcileToolsAllowAuthority,
+  resolveCronOperatorExecutionRevision,
 } from "./jobs-tool-policy.js";
 
 function toolJob(toolsAllow: readonly string[] | undefined): CronStoredJob {
@@ -157,5 +158,36 @@ it.each([false, true])(
       reconcile();
       expect(job.operatorSource).toBeUndefined();
     }
+  },
+);
+
+it.each(["agentTurn", "script"] as const)(
+  "does not stamp a personal %s with the local operator on create or first edit",
+  (kind) => {
+    const job = toolJob(["read"]);
+    job.ownerProfileId = "alice";
+    if (kind === "agentTurn") {
+      job.payload = { kind, message: "check", toolsAllow: ["read"] };
+    }
+    const { snapshot } = createTestCronOperatorSource("agent:main:main").source;
+    const capture = (profileId: string, previousJob?: CronStoredJob) =>
+      reconcileCronOperatorSource({
+        job,
+        previousJob,
+        defaultAgentId: "main",
+        captured: {
+          kind: "gateway",
+          version: 1,
+          agentId: "main",
+          sourceRunId: "run",
+          snapshot: { ...snapshot, profileId },
+        },
+        capturedExecutionRevision: resolveCronOperatorExecutionRevision(job),
+      });
+    expect(() => capture("gateway-owner")).toThrow(/personal owner/);
+    expect(() => capture("gateway-owner", structuredClone(job))).toThrow(/personal owner/);
+    expect(job.operatorSource).toBeUndefined();
+    capture("alice");
+    expect(job.operatorSource?.source.snapshot.profileId).toBe("alice");
   },
 );

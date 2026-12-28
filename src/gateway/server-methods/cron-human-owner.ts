@@ -110,7 +110,8 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
     !client.internal.operatorRunAuthority &&
     !client.internal.agentRuntimeIdentity &&
     !client.internal.syntheticClient &&
-    !client.usesSharedGatewayAuth &&
+    !client.internal.remoteIngressPrincipal &&
+    (!client.usesSharedGatewayAuth || client.authPolicy?.authMethod === "trusted-proxy") &&
     profileId !== GATEWAY_OWNER_PROFILE_ID;
   const transferRecipient = (job: CronJob) =>
     directWriter &&
@@ -147,6 +148,10 @@ export function cronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
     source.snapshot.sourceIngress !== "internal" ||
     source.snapshot.openclawIdPrincipal ||
     source.snapshot.participationCeiling ||
+    source.snapshot.grant ||
+    source.snapshot.assignedRole ||
+    source.snapshot.rolePolicy ||
+    source.snapshot.modelPolicy ||
     !source.snapshot.scopes.includes("operator.admin")
   ) {
     return undefined;
