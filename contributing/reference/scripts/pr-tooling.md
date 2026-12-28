@@ -193,7 +193,10 @@ immediately before pnpm. At each checkpoint the wrapper first tries to hold
 the matching entry under the metadata lock. If another wrapper published it
 during export, the caller discards its own stage and uses the held entry.
 Shared-tooling replacements check before creating their checkout and again
-before pnpm. Matching installed donors and existing cache hits skip both checks.
+before pnpm. After qualifying the staging checkout, the resolver checks the
+keyed and numbered installations again. If a peer published a matching
+installation, the resolver uses it and removes only its own staging checkout.
+Matching installed donors and existing cache hits skip both capacity checks.
 Unavailable or invalid capacity readings refuse a new installation.
 A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
 reports the retained path for inspection.
@@ -221,9 +224,14 @@ By default, ordinary wrappers collect once per Bash process. Frozen dependency
 bootstrap excludes its requested installation from idle eviction and acquires its
 hold under the same metadata lock. Interrupted transitions can finish first, and
 an older matching install remains reusable when space is too low for a new one.
-If the authenticated helper cannot collect and hold together, bootstrap reports
-that it skipped collection and still checks the hold. Installed checkouts and
-matching donors also collect. Same-process anchor handoff
+If the authenticated helper cannot collect and hold together, bootstrap
+reports its revision when available and skips collection. Ordinary holds and
+cold installs still work, but interrupted records cannot be replayed safely
+with that helper. If they block reuse, refresh the owner's qualified
+`origin/main` to a revision supporting safe replay and start a fresh
+invocation, or select a matching installed `OPENCLAW_PR_TOOLING_ROOT`.
+
+Installed checkouts and matching donors also collect. Same-process anchor handoff
 keeps the collection marker. Supervised reentry uses its own process marker while
 the existing installation hold protects reuse. Discovery and explicit recovery commands
 retain their independent bootstrap behavior. Collection keeps the four most recently used

@@ -29,6 +29,7 @@ const bootstrap = readFileSync("scripts/pr", "utf8")
   .split("<<'EOF_TOOLING'\n")[1]
   .split("\nEOF_TOOLING")[0];
 const floor = 8 * 1024 ** 3;
+const bootstrapRevision = "b".repeat(40);
 const lock = "lockfileVersion: '9.0'\n";
 const key = (index) => index.toString(16).padStart(64, "0");
 
@@ -162,7 +163,14 @@ const git = (args) => {
   if (command === 'show') return fs.readFileSync(join(repo, rest[0].split(':')[1]), 'utf8');
   if (command === 'ls-tree') return ${JSON.stringify(listing)};
   if (command === 'rev-parse') {
-    if (rest.includes('--git-common-dir')) return join(repo, '.git');
+    if (rest.includes('--git-common-dir')) {
+      const peer = process.env.PR_TEST_TOOLING_PUBLICATION;
+      if (peer && cwd === stage) {
+        assert.ok(peer.startsWith(join(parent, 'shared-pr-tooling-')));
+        fs.renameSync(join(parent, 'ready-peer'), peer);
+      }
+      return join(repo, '.git');
+    }
     if (rest.includes('--is-inside-work-tree')) return 'true';
     if (rest.includes('--show-toplevel')) return cwd;
     return revision;
@@ -258,6 +266,7 @@ process.on('exit', () => console.error('capacity-probes=' + calls));
         join(anchor, "node_modules"),
         revision,
         helper,
+        bootstrapRevision,
       ],
       {
         input: bootstrap,
@@ -413,6 +422,25 @@ test(
       const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
       assert.equal(entries.length, 1);
       rmSync(join(anchor, "node_modules"), { recursive: true });
+      const requested = join(cache, entries[0]);
+      const original = join(f.root, "existing-install");
+      renameSync(requested, original);
+      mkdirSync(requested, { mode: 0o700 });
+      writeFileSync(join(requested, "unexpected"), "retain");
+      const retained = [original, requested].map(identity);
+      const mismatch = run([], olderLifetime);
+      assert.equal(mismatch.status, 1);
+      assert.match(
+        mismatch.stderr,
+        /PR dependency installation ledger differs; retain installation/,
+      );
+      assert.ok(mismatch.stderr.includes("authenticated helper at " + bootstrapRevision));
+      assert.match(mismatch.stderr, /origin\/main.*safe replay.*fresh invocation/);
+      assert.match(mismatch.stderr, /matching installed OPENCLAW_PR_TOOLING_ROOT/);
+      assert.deepEqual([original, requested].map(identity), retained);
+      assert.equal(readFileSync(join(requested, "unexpected"), "utf8"), "retain");
+      renameSync(requested, join(f.root, "retained-replacement"));
+      renameSync(original, requested);
       const hit = run([], olderLifetime);
       succeeded(hit, "cache or donor hit");
       assert.match(hit.stderr, /Skipping PR dependency cache collection: authenticated helper/);
@@ -423,7 +451,6 @@ test(
       assert.match(projected.stderr, /capacity-probes=0/);
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
       const api = await import(pathToFileURL(lifetime));
-      const requested = join(cache, entries[0]);
       const before = identity(requested);
       const retired = [];
       api.withDependencyCacheLock(cache, () => {
@@ -1176,7 +1203,7 @@ test(
     }
     const baseline = readdirSync(f.root).toSorted();
     const moduleUrl = pathToFileURL(resolve("scripts/lib/tooling-dependencies.mjs")).href;
-    const run = (readings, requested = donor, refuseRemoval = false) =>
+    const run = (readings, requested = donor, refuseRemoval = false, peer = "") =>
       measured(
         f.run(
           process.execPath,
@@ -1189,10 +1216,34 @@ test(
 try { toolingDependencyOptions(${JSON.stringify(checkout)}, 'watch-pr-ci'); }
 catch (error) { console.error(error.message); process.exitCode = 1; }`,
           ],
-          { env: { ...f.env, OPENCLAW_PR_TOOLING_ROOT: requested } },
+          {
+            env: {
+              ...f.env,
+              OPENCLAW_PR_TOOLING_ROOT: requested,
+              PR_TEST_TOOLING_PUBLICATION: peer,
+            },
+          },
         ),
-        readings,
+        peer ? [floor] : readings,
       );
+    const publishDuringCheckout = (peer, available, refuseRemoval = false) => {
+      const before = identity(peer);
+      renameSync(peer, join(f.root, "ready-peer"));
+      const result = run([floor, available], donor, refuseRemoval, peer);
+      succeeded(result, "peer published while preparing shared tooling");
+      assert.ok(result.stderr.includes("tooling root " + peer + "\n"));
+      assert.doesNotMatch(result.stderr, /installing matching shared tooling/);
+      assert.deepEqual(identity(peer), before);
+      const stages = readdirSync(f.root).filter((name) =>
+        name.startsWith("shared-pr-tooling-staging-"),
+      );
+      assert.equal(stages.length, refuseRemoval ? 1 : 0);
+      if (refuseRemoval) {
+        assert.match(result.stderr, /tooling cleanup failed.*fixture removal refused/);
+        assert.ok(result.stderr.includes(join(f.root, stages[0])));
+        rmSync(join(f.root, stages[0]), { recursive: true });
+      }
+    };
     for (const requested of [donor, ""]) {
       for (const readings of [[floor - 1], ["error"]]) {
         const result = run(readings, requested);
@@ -1232,12 +1283,17 @@ catch (error) { console.error(error.message); process.exitCode = 1; }`,
     );
     assert.equal(ready.length, 1);
     const published = join(f.root, ready[0]);
+    publishDuringCheckout(published, floor - 1);
     for (const requested of [published, donor, ""]) {
       succeeded(run([], requested), "donor or keyed cache hit");
     }
     rmSync(join(published, "node_modules/.pnpm/lock.yaml"));
+    const stale = identity(published);
     succeeded(run([floor, floor], ""), "numbered replacement");
     const numbered = published + "-1";
+    publishDuringCheckout(numbered, floor);
+    publishDuringCheckout(numbered, floor - 1, true);
+    assert.deepEqual(identity(published), stale);
     assert.equal(existsSync(join(numbered, "node_modules/.pnpm/lock.yaml")), true);
     assert.equal(existsSync(join(published, "node_modules")), true);
     for (const requested of [donor, ""]) {

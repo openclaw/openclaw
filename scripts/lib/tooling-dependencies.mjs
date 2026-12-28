@@ -241,8 +241,10 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         // may still use it; the verified replacement goes to the next free numbered slot, which lookup
         // finds again by walking the existing slots.
         const slot = (n) => (n === 0 ? keyed : `${keyed}-${n}`);
-        let chosen = published(keyed) ? keyed : undefined;
-        if (!chosen) {
+        const findPublished = () => {
+          if (published(keyed)) {
+            return keyed;
+          }
           const registered = git(canonical, ["worktree", "list", "--porcelain", "-z"]);
           if (registered.status !== 0) {
             throw new Error("Cannot list shared tooling worktrees.");
@@ -257,12 +259,12 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
               continue;
             }
             if (published(candidate)) {
-              chosen = candidate;
-              break;
+              return candidate;
             }
           }
-        }
-        if (!chosen) {
+          return undefined;
+        };
+        const prepareShared = () => {
           // Install beside the published path so a concurrent launch never sees a partial tree.
           assertDependencyInstallSpace(parent);
           const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
@@ -285,6 +287,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
           }
           try {
             qualify(staging);
+            const peer = findPublished();
+            if (peer) {
+              remove(staging);
+              return peer;
+            }
             assertDependencyInstallSpace(staging);
           } catch (error) {
             remove(staging);
@@ -319,7 +326,7 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
             throw new Error("Shared tooling installation failed.");
           }
           writeFileSync(join(staging, sharedMarker), "");
-          for (let n = 0; !chosen; n++) {
+          for (let n = 0; ; n++) {
             const target = slot(n);
             // rename() refuses an occupied destination, unlike `git worktree move`, which nests.
             try {
@@ -332,22 +339,21 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
               if (published(target)) {
                 // A concurrent launch published this dependency set first; use theirs.
                 remove(staging);
-                chosen = target;
-              } else {
-                console.error(
-                  `[${consumer}] shared tooling at ${target} is stale; leaving it in place`,
-                );
+                return target;
               }
+              console.error(
+                `[${consumer}] shared tooling at ${target} is stale; leaving it in place`,
+              );
               continue;
             }
             const repaired = git(canonical, ["worktree", "repair", target], 60_000);
             if (repaired.status !== 0) {
               throw new Error(`Cannot register shared tooling at ${target}: ${repaired.stderr}`);
             }
-            chosen = target;
+            return target;
           }
-        }
-        root = chosen;
+        };
+        root = findPublished() ?? prepareShared();
         if (requested && !process.env.OPENCLAW_PR_TOOLING_ROOT) {
           const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
           if (selected.status !== 0) {

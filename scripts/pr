@@ -1178,7 +1178,7 @@ pr_materialize_dependencies() {
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
   pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" materializing || return $?
-  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" <<'EOF_TOOLING'
+  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -1324,7 +1324,8 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
   const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
   if (collectionPending && !canCollectAndHold) {
-    console.error("Skipping PR dependency cache collection: authenticated helper cannot collect and hold the requested installation together.");
+    const source = /^[a-f0-9]{40}$/.test(process.argv[7] ?? "") ? ` at ${process.argv[7]}` : "";
+    console.error(`Skipping PR dependency cache collection: authenticated helper${source} cannot collect and hold the requested installation together. If interrupted records block reuse, refresh the owner's qualified origin/main to a revision supporting safe replay and start a fresh invocation, or select a matching installed OPENCLAW_PR_TOOLING_ROOT.`);
   }
   const held = collectionPending && canCollectAndHold &&
     collectAndHoldDependencyCache(cache, entry, anchor);
