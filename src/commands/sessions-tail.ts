@@ -12,7 +12,11 @@ import { listSessionEntriesReadOnly } from "../config/sessions/session-accessor.
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveStoredSessionKeyForAgentStore } from "../gateway/session-store-key.js";
 import type { GatewaySessionRow } from "../gateway/session-utils.types.js";
-import { isGatewayRpcUnavailableError } from "../gateway/transport-error.js";
+import {
+  firstGatewayErrorLine,
+  isGatewayRpcUnavailableError,
+  isGatewayTransportError,
+} from "../gateway/transport-error.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -204,7 +208,15 @@ async function selectSessionsToTail(
       if (!isGatewayRpcUnavailableError(error)) {
         throw error;
       }
-      runtime.log("Gateway unreachable: showing the most recently active session");
+      let warning = firstGatewayErrorLine(formatErrorMessage(error));
+      if (isGatewayTransportError(error)) {
+        if (error.kind === "timeout" && error.requestDispatched && error.timeoutMs !== undefined) {
+          warning = `Gateway request was sent but no response arrived within ${error.timeoutMs}ms`;
+        } else if (error.requestDispatched === false && error.socketCode) {
+          warning = "Gateway unreachable";
+        }
+      }
+      runtime.log(`${sanitizeTerminalText(warning)}: showing the most recently active session`);
     }
   }
   return sorted.slice(0, 1);
