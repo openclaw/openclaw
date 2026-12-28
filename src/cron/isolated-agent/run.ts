@@ -61,6 +61,7 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
+import { CronCreatorChannelMissingError } from "../scheduled-tool-policy.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -632,8 +633,14 @@ async function runCronIsolatedAgentTurnInTrace(
                   }
                 }
               }
+              const missingCreatorChannel =
+                err instanceof CronCreatorChannelMissingError &&
+                !executionStarted &&
+                !hadPotentialSideEffects &&
+                !isCronLaneTimeout &&
+                !interruptedByRestart;
               const errorClassification: CronRunErrorClassification | undefined =
-                err instanceof CronOperatorSourceError
+                err instanceof CronOperatorSourceError || missingCreatorChannel
                   ? { kind: "permanent" }
                   : err instanceof CronSessionLifecycleClaimError
                     ? { kind: "session-conflict" }
@@ -655,9 +662,12 @@ async function runCronIsolatedAgentTurnInTrace(
               return prepared.context.withRunSession({
                 status: "error",
                 error,
-                failureNotificationDetail: interruptedByRestart
-                  ? undefined
-                  : resolveCronRecoveryFailureDetail(recoveryClassification),
+                failureNotificationDetail: missingCreatorChannel
+                  ? { kind: "creator-channel-missing" }
+                  : interruptedByRestart
+                    ? undefined
+                    : resolveCronRecoveryFailureDetail(recoveryClassification),
+                ...(missingCreatorChannel ? { delivered: false, deliveryAttempted: false } : {}),
                 agentTerminal:
                   !isCronLaneTimeout &&
                   !interruptedByRestart &&

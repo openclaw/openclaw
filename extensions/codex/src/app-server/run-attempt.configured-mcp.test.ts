@@ -708,21 +708,39 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     }
   });
 
-  it("offers explicit finite tools when inherited configured MCP discovery is incomplete", async () => {
-    const params = createMcpAuthorityParams(true);
-    admitLocalOperatorCronAuthority(params);
-    mcpMocks.staticDiagnosticNotice =
-      "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
-
-    const { finish } = await startMcpAttempt(params);
-
-    await expect(mcpMocks.authorityResolvers[0]!()).rejects.toThrow(
-      "provide an explicit finite toolsAllow list containing only currently visible tools",
-    );
-    expect(mcpMocks.dispose).toHaveBeenCalledOnce();
-
-    await finish();
-  });
+  it.each(["visible", "inherited"] as const)(
+    "isolates visible tools from failed MCP discovery when %s tools are requested first",
+    async (first) => {
+      const params = createMcpAuthorityParams(true);
+      admitLocalOperatorCronAuthority(params);
+      mcpMocks.staticDiagnosticNotice =
+        "Configured MCP is incomplete for this scheduled run: fake: authentication required.";
+      const { finish } = await startMcpAttempt(params);
+      try {
+        const resolve = mcpMocks.authorityResolvers[0]!;
+        const visible = async () => {
+          const snapshot = await resolve({ toolScope: "visible" });
+          expect(snapshot.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+          expect(
+            snapshot.tools.map((tool) => (typeof tool === "string" ? tool : tool.name)).toSorted(),
+          ).toEqual(mcpMocks.captureCalls[0]!.storedNames);
+        };
+        if (first === "visible") {
+          await visible();
+          expect(mcpMocks.staticCalls).toHaveLength(0);
+        }
+        await expect(resolve()).rejects.toThrow(
+          "provide an explicit finite toolsAllow list containing only currently visible tools",
+        );
+        await visible();
+        expect(mcpMocks.staticCalls).toHaveLength(1);
+        expect(mcpMocks.dispose).toHaveBeenCalledOnce();
+        expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+      } finally {
+        await finish();
+      }
+    },
+  );
 
   it("rematerializes after one cron operation aborts pending materialization", async () => {
     const params = createMcpAuthorityParams(true);

@@ -165,13 +165,14 @@ export type CronRunErrorClassification =
 
 export type CronFailureNotificationDetail =
   | { kind: "invalid-target" }
+  | { kind: "creator-channel-missing"; source?: "payload" | "trigger" }
   | { kind: "scheduler-execution-deadline" }
   | { kind: "command-exit"; exitCode: number }
   | { kind: "command-timeout"; mode: "wall-clock" | "no-output" }
   | {
       kind: "script-failure";
       source: "payload" | "trigger";
-      code: CronTriggerFailureCode;
+      code: Exclude<CronTriggerFailureCode, "creator_channel_missing">;
     }
   | { kind: "human-owner-unavailable"; catalogUnavailable: boolean }
   | { kind: "agent-stall"; classification: string };
@@ -336,6 +337,7 @@ type CronTrigger = SchemaContract<NonNullable<CronJobWire["trigger"]>>;
 
 export type CronTriggerFailureCode =
   | "aborted"
+  | "creator_channel_missing"
   | "invalid_input"
   | "runtime_unavailable"
   | "timeout"

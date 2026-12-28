@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../agents/failover/user-copy.js";
 import { operatorRefusalText } from "../gateway/operator-refusal.js";
+import { cronScriptFailureMetadata } from "./script-failure.js";
 import {
   alertCallArg,
   createTelegramDelivery,
@@ -1333,6 +1334,24 @@ describe("CronService failure alerts", () => {
         },
         { runResult: oauthRefreshFailure },
       ),
+  );
+
+  it.each(["trigger", "payload"] as const)(
+    "asks the creator to renew access before a %s script can start",
+    (source) =>
+      withAlerts(async ({ sendCronFailureAlert, runCronFailureRepair, addJob, runJob }) => {
+        const job = await addJob("scheduled report", { owner: { sessionKey: "agent:main:owner" } });
+        await runJob(job, 1, {
+          status: "error",
+          error: privateError,
+          ...cronScriptFailureMetadata(source, "creator_channel_missing"),
+        });
+        const text = alertCallArg(sendCronFailureAlert).text;
+        expect(text).toContain("save the same tool permissions again in the original chat");
+        expect(text).not.toContain(privateError);
+        expect(text).not.toContain("couldn't confirm whether");
+        expect(runCronFailureRepair).not.toHaveBeenCalled();
+      }),
   );
 
   it.each([

@@ -774,7 +774,7 @@ function requestFailureNotification(
 function failureRecoveryScope(
   detail?: CronFailureNotificationDetail,
 ): FailureAlertIncident["scope"] {
-  return detail?.kind === "script-failure" && detail.source === "trigger" ? "trigger" : "run";
+  return detail && "source" in detail && detail.source === "trigger" ? "trigger" : "run";
 }
 
 function recordUnresolvedFailure(
@@ -1052,7 +1052,8 @@ function maybeEmitFailureAlert(
   }
   let plainOnly =
     params.hadPotentialSideEffects === true ||
-    params.failureNotificationDetail?.kind === "human-owner-unavailable";
+    params.failureNotificationDetail?.kind === "human-owner-unavailable" ||
+    params.failureNotificationDetail?.kind === "creator-channel-missing";
   const ownerConversation =
     params.status === "error" &&
     !plainOnly &&

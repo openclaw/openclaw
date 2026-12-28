@@ -66,6 +66,7 @@ import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
 import { CronOperatorSourceError } from "./operator-source-error.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
 import {
+  CronCreatorChannelMissingError,
   resolveCronScheduledToolPolicy,
   type CronScheduledToolCallerOrigin,
 } from "./scheduled-tool-policy.js";
@@ -660,6 +661,9 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
     } catch (error) {
       if (isOperatorAuthorityUnavailable(error) || error instanceof CronOperatorSourceError) {
         throw error;
+      }
+      if (error instanceof CronCreatorChannelMissingError) {
+        return scriptFailure(error.message, "creator_channel_missing");
       }
       return scriptFailure(
         formatErrorMessageWithCode(error),
