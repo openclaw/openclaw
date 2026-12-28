@@ -108,3 +108,28 @@ export async function closeCliResources(cleanup?: CliHarnessCleanup): Promise<vo
   const finalize = await prepareCliResourceCleanup();
   await finalize(cleanup);
 }
+
+export async function closeCliInvocationResources(
+  cleanup: CliHarnessCleanup | undefined,
+  closeRuntime: boolean,
+): Promise<void> {
+  const close = async () => {
+    try {
+      if (closeRuntime) {
+        await closeCliResources(cleanup);
+      }
+    } finally {
+      const resources = cleanup?.pluginResources;
+      if (resources) {
+        await runCliDisposer("plugin-registration-resources", () => resources.release());
+      }
+      pauseNonTtyStdinForCliExit();
+    }
+  };
+  if (cleanup?.finishCommand) {
+    // The command deadline must cover this owner join, including scheduled or registered work.
+    cleanup.closeInvocation = close;
+  } else {
+    await close();
+  }
+}

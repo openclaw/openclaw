@@ -99,11 +99,7 @@ import type {
   ReachableGateway,
 } from "./run-main.gateway-types.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
-import {
-  closeCliResources,
-  pauseNonTtyStdinForCliExit,
-  runCliDisposer,
-} from "./runtime-cleanup.js";
+import { closeCliInvocationResources, runCliDisposer } from "./runtime-cleanup.js";
 import { exitAfterSignalExitBarriers, registerSignalExitBarrier } from "./signal-exit-barrier.js";
 import {
   configureCliStartupDiagnostics,
@@ -635,17 +631,7 @@ export async function runCli(
             }
             throw error;
           } finally {
-            const resources = harnessCleanup?.pluginResources;
-            try {
-              if (gatewayCleanup === undefined) {
-                await closeCliResources(harnessCleanup);
-              }
-            } finally {
-              if (resources) {
-                await runCliDisposer("plugin-registration-resources", () => resources.release());
-              }
-              pauseNonTtyStdinForCliExit();
-            }
+            await closeCliInvocationResources(harnessCleanup, gatewayCleanup === undefined);
           }
         };
         const gatewayRun = isGatewayRunInvocationArgv(originalArgv);

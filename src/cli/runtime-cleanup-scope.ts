@@ -35,6 +35,7 @@ export type CliHarnessCleanup = {
   pluginResources?: CliPluginInvocationResources;
   releaseManagedProxy?: () => Promise<void>;
   finishCommand?: (join: () => Promise<void>) => Promise<void>;
+  closeInvocation?: () => Promise<void>;
   retirementFailure?: Error;
 };
 
@@ -142,6 +143,7 @@ export async function withCliCommandCleanup<T>(
     );
     void scheduler.stop();
   });
+  let retirement: Promise<void> | undefined;
   try {
     return await withCliDisposerFailures(recordCliDisposerFailure, () =>
       sdkResourceHost.run(() =>
@@ -152,16 +154,23 @@ export async function withCliCommandCleanup<T>(
             recordCliDisposerFailure("command", error);
             throw error;
           } finally {
-            if (!preparedModelCloseStarted) {
-              await runCliDisposerAfterPending("prepared-model-runtime", closePreparedModelRuntime);
-            }
-            await runCliDisposerAfterPending("shared-state", async () => {
-              await resetGlobalSingletonLifecycleState(STATE_DATABASE_LIFECYCLE_KEY);
-              await resetGlobalSingletonLifecycleState(NATIVE_WORKER_LIFETIMES_KEY);
-              await closePostgresPool();
-            });
-            if (cleanup.finishCommand) {
-              await cleanup.finishCommand(async () => {
+            const retire = async () => {
+              try {
+                await cleanup.closeInvocation?.();
+              } finally {
+                if (!preparedModelCloseStarted) {
+                  await runCliDisposerAfterPending(
+                    "prepared-model-runtime",
+                    closePreparedModelRuntime,
+                  );
+                }
+                await runCliDisposerAfterPending("shared-state", async () => {
+                  await resetGlobalSingletonLifecycleState(STATE_DATABASE_LIFECYCLE_KEY);
+                  await resetGlobalSingletonLifecycleState(NATIVE_WORKER_LIFETIMES_KEY);
+                  await closePostgresPool();
+                });
+              }
+              if (cleanup.finishCommand) {
                 const { waitForPendingCliDisposers } = await import("./runtime-cleanup.js");
                 await waitForPendingCliDisposers();
                 if (cleanup.retirementFailure) {
@@ -170,15 +179,31 @@ export async function withCliCommandCleanup<T>(
                 const { confirmDefaultNativeBrokerRetired } =
                   await import("../infra/worker-native-lifecycle.js");
                 await confirmDefaultNativeBrokerRetired();
-              });
+              }
+            };
+            retirement = Promise.resolve().then(retire);
+            if (cleanup.finishCommand) {
+              const owned = retirement;
+              void owned.catch(() => {});
+              await cleanup.finishCommand(() => owned);
+            } else {
+              await retirement;
             }
           }
         }),
       ),
     );
   } finally {
-    releaseExitGate();
-    finished.resolve();
+    const release = () => {
+      releaseExitGate();
+      finished.resolve();
+    };
+    // A command can report its cleanup deadline while the actual owner is still closing.
+    if (retirement) {
+      void retirement.then(release, release);
+    } else {
+      release();
+    }
   }
 }
 

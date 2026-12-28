@@ -499,28 +499,33 @@ export async function prepareAgentExecCommand(
   );
   runCleanupStep(() => runtimePaths?.pinRuntimePaths());
   return async (joinCliResources) => {
+    if (joinCliResources) {
+      try {
+        const { createSubsystemLogger } = await import("../logging/subsystem.js");
+        await runtimeCleanup.run(() =>
+          runOwnedAgentCleanup({
+            sessionId,
+            runId: sessionId,
+            oneShotCliRun: true,
+            settlement: "required",
+            step: "CLI capture retirement",
+            cleanup: joinCliResources,
+            log: createSubsystemLogger("agent/exec"),
+          }),
+        );
+      } catch (error) {
+        cleanupError ??= error;
+      }
+    }
     if (temporaryStateDir && !cleanupError) {
       let removed = false;
       try {
-        if (joinCliResources) {
-          const { createSubsystemLogger } = await import("../logging/subsystem.js");
-          await runtimeCleanup.run(() =>
-            runOwnedAgentCleanup({
-              sessionId,
-              runId: sessionId,
-              oneShotCliRun: true,
-              settlement: "required",
-              step: "CLI capture retirement",
-              cleanup: joinCliResources,
-              log: createSubsystemLogger("agent/exec"),
-            }),
-          );
-        }
         const current = await fs.lstat(temporaryStateDir, { bigint: true });
         if (
           !temporaryIdentity?.isDirectory() ||
           !current.isDirectory() ||
           current.ino === 0n ||
+          (process.platform === "win32" && current.dev === 0n) ||
           temporaryIdentity.dev !== current.dev ||
           temporaryIdentity.ino !== current.ino ||
           temporaryIdentity.birthtimeNs !== current.birthtimeNs
