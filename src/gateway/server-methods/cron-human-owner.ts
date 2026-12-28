@@ -26,6 +26,7 @@ import {
 } from "../openclaw-id/tunnel-principal.js";
 import { CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
+import { decodeGatewayOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
@@ -141,10 +142,16 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
 export function cronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
-  const source = job.operatorSource?.source;
+  if (!human.canRecover(job) || job.operatorSource?.source?.kind !== "gateway") {
+    return undefined;
+  }
+  let source;
+  try {
+    source = decodeGatewayOperatorRecoverySource(job.operatorSource.source);
+  } catch {
+    return undefined;
+  }
   if (
-    !human.canRecover(job) ||
-    source?.kind !== "gateway" ||
     source.snapshot.profileId !== GATEWAY_OWNER_PROFILE_ID ||
     !source.snapshot.localOperator ||
     (source.snapshot.authPolicy?.authMethod !== "password" &&

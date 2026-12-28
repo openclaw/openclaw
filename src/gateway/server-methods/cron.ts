@@ -904,6 +904,9 @@ export const cronHandlers: GatewayRequestHandlers = {
                   ? currentJob.toolsAllowProvenance
                   : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
               return {
+                assertBeforeCommit: recoverAccount
+                  ? (latest: CronStoredJob) => assertCronOwnerRecovery(human, latest)
+                  : undefined,
                 async readDelivery(onChannelResolved) {
                   const nextJob = await validateUpdate(lockedJob);
                   if (updateOptions.sourceConversation) {

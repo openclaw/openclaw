@@ -142,6 +142,11 @@ export function normalizeCronUpdateRequest(params: unknown): {
   const rawParams = asOptionalObjectRecord(params);
   const rawPatch = rawParams?.patch;
   const patchFields = asOptionalObjectRecord(rawPatch);
+  if (rawParams?.executionAccount === "self" && patchFields && Object.keys(patchFields).length) {
+    throw new TypeError(
+      "Review the current automation in Automations and change only its account.",
+    );
+  }
   const rawDisplayName = patchFields?.displayName;
   if (typeof rawDisplayName === "string" && rawDisplayName.trim().length === 0) {
     throw new Error("displayName must not be blank");

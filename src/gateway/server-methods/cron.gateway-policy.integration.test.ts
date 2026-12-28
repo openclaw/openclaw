@@ -3211,6 +3211,17 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
           usesSharedGatewayAuth: true,
           authPolicy: { ...client.authPolicy!, authMethod: "trusted-proxy" },
         });
+        const malformed = structuredClone(before);
+        Reflect.deleteProperty(
+          expectDefined(malformed.operatorSource, "legacy source").source,
+          "snapshot",
+        );
+        expect(cronViewerAccess(optedIn, view, malformed)).not.toHaveProperty(
+          "recoverExecutionAccount",
+        );
+        await expect(
+          rpc(client, { ...request, patch: { sessionTarget: "unexpected" } }),
+        ).rejects.toThrow(/only its account/);
         const automatic: CronStoredJob = {
           ...before,
           trigger: undefined,
@@ -3250,6 +3261,30 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
         await expect(rpc(client, { ...request, patch: { enabled: true } })).rejects.toThrow(
           /only its account/,
         );
+        const update = cron.updateWithPrecondition.bind(cron);
+        vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce((id, patch, check, opts) =>
+          update(
+            id,
+            patch,
+            (job, now) => {
+              const validation = check(job, now);
+              if (!validation || !("readDelivery" in validation))
+                throw new Error("Expected delivery validation");
+              return {
+                ...validation,
+                async readDelivery(onResolved) {
+                  const channel = await validation.readDelivery(onResolved);
+                  await cron.update(id, { state: { queuedAtMs: now } });
+                  return channel;
+                },
+              };
+            },
+            opts,
+          ),
+        );
+        await expect(rpc(client, request)).rejects.toThrow(/finish/);
+        expect((await get()).operatorSource).toEqual(before.operatorSource);
+        await saveCronStore(context.cronStorePath, store);
         expect(await get()).toEqual(before);
       }
       await rpc(client, request);

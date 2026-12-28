@@ -464,6 +464,7 @@ async function prepareUpdate(params: {
       }
       let preconditionJob = precondition ? job : undefined;
       if (validation) {
+        validation.assertBeforeCommit?.(previousJob);
         const current = previousJob.state;
         const sameRun =
           current.runningReceiptId === job.state.runningReceiptId &&

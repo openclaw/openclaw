@@ -690,4 +690,7 @@ export type CronDeliveryReader = (
 export type CronUpdatePrecondition = (
   job: CronJob,
   nowMs: number,
-) => void | Promise<void> | { readDelivery: CronDeliveryReader };
+) =>
+  | void
+  | Promise<void>
+  | { readDelivery: CronDeliveryReader; assertBeforeCommit?: (job: CronStoredJob) => void };
