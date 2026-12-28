@@ -248,7 +248,7 @@ function boundedDetail(text: string, filter: boolean) {
 }
 
 export type ProxyDiagnostic = {
-  status: number;
+  status?: number;
   message?: string;
   code?: string;
   type?: string;
@@ -317,22 +317,28 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
         rejectionStatus(record),
         rejectionStatus(error),
       ]);
-      if (status && status >= 500 && !record.attempts && !error?.attempts) {
-        const message =
-          readStringField(error, "message") ??
-          readStringField(record, "message") ??
-          readStringField(record, "error");
+      if ((!status || status >= 500) && !record.attempts && !error?.attempts) {
         const code = readStringField(error, "code") ?? readStringField(record, "code");
         const type = readStringField(error, "type") ?? readStringField(record, "type");
-        candidates.add(
-          Object.freeze({
-            status,
-            message: message && boundedDetail(message, true),
-            code: code && truncateUtf16Safe(code, 256),
-            type: type && truncateUtf16Safe(type, 256),
-          }),
-        );
-        return;
+        // A separate error can declare an outage without an HTTP status.
+        // Keep its own labels and never borrow the selected attempt's status.
+        if (status || code || type) {
+          const message =
+            readStringField(error, "message") ??
+            readStringField(record, "message") ??
+            readStringField(record, "error");
+          candidates.add(
+            Object.freeze({
+              status,
+              message: message && boundedDetail(message, true),
+              code: code && truncateUtf16Safe(code, 256),
+              type: type && truncateUtf16Safe(type, 256),
+            }),
+          );
+          if (status) {
+            return;
+          }
+        }
       }
     }
     for (const field of fields) {
@@ -509,6 +515,7 @@ export type ApiRejection = {
   errorCode?: string;
   errorType?: string;
   proxy?: ProxyDiagnostic & {
+    status: number;
     details?: readonly (string | ProxyDiagnostic)[];
   };
   rejection?: {

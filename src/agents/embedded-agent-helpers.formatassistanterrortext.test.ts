@@ -964,6 +964,27 @@ describe("formatAssistantErrorText", () => {
         details: [
           {
             status: 503,
+            type: "invalid_request_error",
+            message: "Service temporarily unavailable.",
+          },
+        ],
+      },
+      {},
+      "overloaded",
+    ],
+    [
+      {},
+      { details: [{ type: "overloaded_error", message: "Dependency incident." }] },
+      {},
+      "overloaded",
+    ],
+    [{}, { details: [{ code: "overloaded_error" }] }, {}, "overloaded"],
+    [
+      {},
+      {
+        details: [
+          {
+            status: 503,
             type: "overloaded_error",
             message: "Invalid request: dependency unavailable",
           },

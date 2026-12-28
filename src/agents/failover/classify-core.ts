@@ -281,7 +281,9 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   const status =
     typeof raw === "string"
       ? extractErrorHttpStatus(text, "rejection")
-      : { code: raw.status, rest: raw.message ?? "" };
+      : raw.status === undefined
+        ? undefined
+        : { code: raw.status, rest: raw.message ?? "" };
   const body = status?.rest ?? text;
   const wrapper = typeof raw === "string" ? readDiagnostic(body) : raw;
   // A clipped JSON envelope can still contain a superseded attempt.
@@ -294,18 +296,23 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;
   const rejection = prose ? REJECTED_LABEL.exec(prose.trimStart()) : null;
   if (
-    !status ||
+    (!status && typeof raw === "string") ||
     info?.proxy ||
     (match && !serverStatus) ||
     (typeof raw !== "string" && (hasUnreadableLabel(raw.code) || hasUnreadableLabel(raw.type)))
   ) {
     return failoverReasonFromClassification(match);
   }
-  const label =
-    classifyFailoverReasonFromCode(info?.code) ??
-    classifyCoreFailoverReasonFromErrorType(info?.type, false);
-  if (label) {
-    return label;
+  const code = classifyFailoverReasonFromCode(info?.code);
+  const label = code ?? classifyCoreFailoverReasonFromErrorType(info?.type, false);
+  const reason = failoverReasonFromClassification(match);
+  // A generic type on an independent error cannot erase an explicit outage.
+  // A parameter code still identifies a rejection.
+  if (!code && label === "format" && isServerFailure(reason)) {
+    return reason;
+  }
+  if (label || !status) {
+    return label ?? reason;
   }
   if (rejection?.index === 0 || rejection?.[0].trimEnd().endsWith(":")) {
     return failoverReasonFromClassification(match);
