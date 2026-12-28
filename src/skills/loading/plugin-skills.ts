@@ -310,6 +310,7 @@ function resolveConfiguredPluginSkillRecords(
       config,
       undefined,
       projectPluginSkillPublication(pluginSkillRoots, pluginSkillsDir),
+      ownedOrders,
     );
     const owned = selected.filter((entry) => {
       if (entry.sourceOrder === undefined || !ownedOrders.has(entry.sourceOrder)) {

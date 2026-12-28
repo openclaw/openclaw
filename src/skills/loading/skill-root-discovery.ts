@@ -70,15 +70,17 @@ function listChildDirectories(
   dir: string,
   opts: {
     followSymlinks?: boolean;
+    captureEntryNames?: boolean;
     maxCandidateDirs?: number;
     budget?: SkillDiscoveryBudget;
     onDiagnostic?: SkillDiscoveryReporter;
   },
 ) {
   const { budget } = opts;
+  const observedNames = opts.captureEntryNames ? new Set<string>() : undefined;
   if (budget && (budget.remainingDirectoryScans <= 0 || budget.remainingRawEntries <= 0)) {
     budget.truncated = true;
-    return { dirs: [], scannedEntryCount: 0, truncated: false };
+    return { dirs: [], scannedEntryCount: 0, truncated: false, observedNames, unavailable: true };
   }
   if (budget) {
     budget.remainingDirectoryScans -= 1;
@@ -92,11 +94,16 @@ function listChildDirectories(
     maxEntries: budget
       ? Math.min(maxRawEntriesToScan ?? budget.remainingRawEntries, budget.remainingRawEntries)
       : maxRawEntriesToScan,
-    symlinks: opts.followSymlinks === false ? "skip" : "include",
-    include: (entry) =>
-      (entry.kind === "directory" || entry.kind === "symlink") &&
-      !entry.name.startsWith(".") &&
-      entry.name !== "node_modules",
+    symlinks: opts.followSymlinks === false && !opts.captureEntryNames ? "skip" : "include",
+    include: (entry) => {
+      observedNames?.add(entry.name);
+      return (
+        (entry.kind === "directory" ||
+          (opts.followSymlinks !== false && entry.kind === "symlink")) &&
+        !entry.name.startsWith(".") &&
+        entry.name !== "node_modules"
+      );
+    },
   });
   const dirs = scan.entries.flatMap((entry) => {
     try {
@@ -121,6 +128,8 @@ function listChildDirectories(
     dirs,
     scannedEntryCount: scan.scannedEntryCount,
     truncated: scan.truncated,
+    observedNames,
+    unavailable: scan.failedDirs.length > 0,
   };
 }
 
@@ -768,17 +777,29 @@ export function* discoverPluginSkills(
   if (!maxCandidatesPerRoot || !maxSkillsLoadedPerSource) {
     return;
   }
+  const childDirScan = listChildDirectories(rootDir, {
+    maxCandidateDirs: maxCandidatesPerRoot,
+    ...(params.publication ? { followSymlinks: false, captureEntryNames: true } : {}),
+  });
   const projectedEntries = params.publication
-    ? [...params.publication].slice(0, resolveRawEntryScanLimit(maxCandidatesPerRoot))
+    ? childDirScan.truncated && !childDirScan.unavailable
+      ? [...(childDirScan.observedNames ?? [])].flatMap((name) => {
+          const entry = params.publication?.get(name);
+          return entry ? [[name, entry] as const] : [];
+        })
+      : [...params.publication].slice(0, resolveRawEntryScanLimit(maxCandidatesPerRoot))
     : undefined;
-  const childDirScan = projectedEntries
-    ? {
-        dirs: projectedEntries.flatMap(([name, entry]) =>
+  if (projectedEntries) {
+    childDirScan.dirs = [
+      ...new Set([
+        ...(process.platform === "win32" ? [] : childDirScan.dirs),
+        ...projectedEntries.flatMap(([name, entry]) =>
           entry.directory && !name.startsWith(".") && name !== "node_modules" ? [name] : [],
         ),
-        truncated: params.publication!.size > projectedEntries.length,
-      }
-    : listChildDirectories(rootDir, { maxCandidateDirs: maxCandidatesPerRoot });
+      ]),
+    ];
+    childDirScan.truncated ||= params.publication!.size > projectedEntries.length;
+  }
   const childDirs = childDirScan.dirs.toSorted().slice(0, maxCandidatesPerRoot);
   const windowLength = childDirs.length;
   if (childDirScan.truncated || childDirScan.dirs.length > windowLength) {

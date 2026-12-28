@@ -428,6 +428,7 @@ type RankedPluginFile = {
 function selectPluginEntries(
   files: RankedPluginFile[],
   confirmedLinks?: ReadonlyMap<string, number>,
+  selectedOrders?: ReadonlySet<number>,
 ): SourceEntry[] {
   const unresolved = new Set<string>();
   const knownNames = new Map<string, string>();
@@ -450,6 +451,9 @@ function selectPluginEntries(
   );
   const entries: SourceEntry[] = [];
   for (const file of strongestFirst) {
+    if (selectedOrders && !selectedOrders.has(file.sourceOrder)) {
+      continue;
+    }
     if ("entry" in file) {
       unresolved.delete(file.entry.skill.name);
       entries.push(file.entry);
@@ -479,6 +483,7 @@ export function loadWorkspaceSkillSourceEntries(
   config?: OpenClawConfig,
   batch?: SkillSourceReadBatch,
   publication?: PluginSkillPublication,
+  selectedPluginOrders?: ReadonlySet<number>,
 ): WorkspaceSkillSources["entries"] {
   const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
@@ -601,7 +606,7 @@ export function loadWorkspaceSkillSourceEntries(
     addPluginRead(generated);
   }
   if (pluginFiles.length) {
-    const plugins = selectPluginEntries(pluginFiles, confirmedLinks);
+    const plugins = selectPluginEntries(pluginFiles, confirmedLinks, selectedPluginOrders);
     const extras = grouped.get("extra");
     grouped.set(
       "extra",
