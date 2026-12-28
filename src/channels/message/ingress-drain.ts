@@ -349,6 +349,7 @@ export function createChannelIngressDrainOwner<
     state: ActiveHandlerState<TPayload, TMetadata>,
   ): ChannelIngressDispatchLifecycle => {
     let dispatchRefused = false;
+    let adoption: Promise<void> | undefined;
     const onFailed = (error: unknown) =>
       isPreAdoptionState(state) ? settleFailure(state, error) : joinCancellation(state);
     return {
@@ -396,8 +397,8 @@ export function createChannelIngressDrainOwner<
         if (state.superseded) {
           throw new IngressAdoptionLostError("superseded");
         }
-        if (state.phase === "adopted") {
-          return state.settlement;
+        if (adoption) {
+          return adoption;
         }
         if (state.phase === "cancelled") {
           throw new IngressDispatchStoppedError("ingress dispatch stopped");
@@ -407,8 +408,37 @@ export function createChannelIngressDrainOwner<
         }
         state.phase = "adopted";
         clearStallTimer(state);
-        const lifetime = batch?.priorClaimAdopted ? batchLifetime : undefined;
-        await state.settleOnce(() => completeClaimWithRetry(state.claim, lifetime));
+        const lifetime = batch && "priorClaimAdopted" in batch ? batchLifetime : undefined;
+        let stopped: IngressDispatchStoppedError | undefined;
+        adoption = state
+          .settleOnce(async () => {
+            try {
+              await completeClaimWithRetry(state.claim, lifetime);
+            } catch (error) {
+              // Only an interrupted retry before the first commit can return a
+              // dispatch to pending. Keep the release inside the joined write.
+              if (
+                !(error instanceof IngressDispatchStoppedError) ||
+                !batch ||
+                !("beforeDispatch" in batch) ||
+                state.guillotined ||
+                state.superseded
+              ) {
+                throw error;
+              }
+              stopped = error;
+              state.phase = "cancelled";
+              await releaseClaim(state.claim, { recordAttempt: false });
+            }
+          })
+          .finally(() => {
+            // Disposal owns release errors. Every adopter and untouched peer
+            // still needs the original shutdown refusal, even on release failure.
+            if (stopped) {
+              throw stopped;
+            }
+          });
+        return adoption;
       },
       onDeferred: () => {
         if (state.phase !== "dispatching") {

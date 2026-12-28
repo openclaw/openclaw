@@ -305,8 +305,10 @@ export async function admitFollowupRunLifecycle(
     // once before dispatch, never after an action has already consumed input.
     if (intent === "dispatch") {
       source?.assertDispatchable?.();
+      await source?.onAdopted({ beforeDispatch: true });
+    } else {
+      await source?.onAdopted();
     }
-    await source?.onAdopted();
     state.adopted = true;
     state.failure = undefined;
     state.stopHeartbeat?.();

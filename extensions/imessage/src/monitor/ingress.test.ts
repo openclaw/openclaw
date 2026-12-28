@@ -222,6 +222,78 @@ describe("iMessage durable ingress", () => {
     }
   });
 
+  it("replays both GUIDs when watch loss interrupts the first pre-dispatch completion retry", async ({
+    signal,
+  }) => {
+    const watch = new AbortController();
+    const retry = deferred<void>();
+    const sources: IMessageIngressLifecycle[] = [];
+    const ingress = createIngress({
+      abortSignal: watch.signal,
+      runtime: {
+        error: vi.fn(),
+        log: (message) => {
+          if (String(message).includes("completion retry 1 scheduled")) {
+            retry.resolve();
+          }
+        },
+      },
+      dispatch: (_message, lifecycle) => {
+        sources.push(lifecycle);
+        return { kind: "deferred" };
+      },
+    });
+    const writes = vi
+      .spyOn(queue, "complete")
+      .mockRejectedValueOnce(new Error("transient completion failure"));
+    const rows = [rawRow(), rawRow({ id: 102, guid: "GUID-102" })];
+    ingress.start();
+    try {
+      for (const row of rows) {
+        await ingress.receive(row);
+      }
+      await ingress.waitForIdle();
+      expect(sources).toHaveLength(2);
+      const batch = fanInChannelIngressLifecycles(sources).lifecycle;
+      if (!batch) {
+        throw new Error("missing batch lifecycle");
+      }
+      batch.assertDispatchable?.();
+      const finished = Promise.allSettled([batch.onAdopted({ beforeDispatch: true })]);
+      await withinTest(retry.promise, signal);
+      watch.abort();
+      const [result] = await withinTest(finished, signal);
+      expect(result).toMatchObject({
+        status: "rejected",
+        reason: { message: "ingress drain stopped during claim write" },
+      });
+      await withinTest(ingress.stop(), signal);
+      expect(writes).toHaveBeenCalledOnce();
+      expect(await queue.listClaims()).toEqual([]);
+      const pending = await queue.listPending({ limit: "all" });
+      expect(pending.map(({ id }) => id).toSorted()).toEqual(["GUID-101", "GUID-102"]);
+      expect(pending.every((row) => row.attempts === 0 && !row.lastError)).toBe(true);
+    } finally {
+      watch.abort();
+      await Promise.allSettled(sources.map(async (source) => await source.onCancelled?.()));
+    }
+
+    closeOpenClawStateDatabaseForTest();
+    const dispatch = vi.fn<Parameters<typeof createIMessageDurableIngress>[0]["dispatch"]>();
+    const restarted = createIngress({ queue: createQueue(stateDir), dispatch });
+    restarted.start();
+    await restarted.waitForIdle();
+    expect(dispatch.mock.calls.map(([message]) => message.guid).toSorted()).toEqual([
+      "GUID-101",
+      "GUID-102",
+    ]);
+    for (const row of rows) {
+      await restarted.receive(row);
+    }
+    await restarted.waitForIdle();
+    expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("returns the same promise when stop is called twice", async () => {
     const ingress = createIngress();
     ingress.start();

@@ -1,4 +1,7 @@
-import type { FollowupQueueDisposition } from "../../auto-reply/get-reply-options.types.js";
+import type {
+  FollowupQueueDisposition,
+  TurnAdoptionLifecycle,
+} from "../../auto-reply/get-reply-options.types.js";
 import type { ChannelIngressQueueRecord } from "./ingress-queue.types.js";
 
 export type ChannelIngressDispatchLifecycle = {
@@ -7,8 +10,7 @@ export type ChannelIngressDispatchLifecycle = {
     includeRetryBackoff?: boolean;
   }) => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
   assertDispatchable?: () => void;
-  // Only fan-in knows a preceding claim has finished adoption for this same reply.
-  onAdopted: (batch?: { priorClaimAdopted: true }) => void | Promise<void>;
+  onAdopted: TurnAdoptionLifecycle["onAdopted"];
   onDeferred: () => void;
   onDeferredHeartbeat?: () => void;
   deferredHeartbeatIntervalMs?: number;

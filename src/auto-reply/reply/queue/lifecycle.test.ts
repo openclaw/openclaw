@@ -71,7 +71,7 @@ it("acknowledges an already consumed input after the watch stops", async () => {
   const onAdopted = vi.fn();
   run.turnAdoptionLifecycle = { ...watchSource(AbortSignal.abort()), onAdopted };
   await admit(run);
-  expect(onAdopted).toHaveBeenCalledOnce();
+  expect(onAdopted.mock.calls).toEqual([[]]);
 });
 
 it.each([false, true])(
@@ -93,7 +93,7 @@ it.each([false, true])(
     await release.entered;
     watch.abort();
     const concurrent = admit(run, "dispatch");
-    expect(onAdopted).toHaveBeenCalledTimes(2);
+    expect(onAdopted.mock.calls).toEqual([[], [{ beforeDispatch: true }]]);
     release.resolve();
     await Promise.all([retry, concurrent]);
     await admit(run, "dispatch");

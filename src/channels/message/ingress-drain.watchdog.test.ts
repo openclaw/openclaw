@@ -586,6 +586,90 @@ describe("channel ingress drain watchdog", () => {
     },
   );
 
+  it.each(["released", "unknown"] as const)(
+    "joins a pre-dispatch retry interruption through a %s release",
+    async (outcome) => {
+      await withTempState(async (stateDir) => {
+        const queue = createTestIngressQueue(stateDir);
+        const id = `interrupted-${outcome}`;
+        await queue.enqueue(id, { text: id });
+        const stop = new AbortController();
+        const sources: ChannelIngressDispatchLifecycle[] = [];
+        const owner = createChannelIngressDrainOwner<Payload>(
+          {
+            queue,
+            orderBy: "id",
+            abortSignal: stop.signal,
+            joinAdoptionWrites: true,
+            dispatchClaimedEvent: (_event, lifecycle) => {
+              sources.push(lifecycle);
+              return { kind: "deferred" };
+            },
+          },
+          true,
+        );
+        const unknown = new SqliteWorkerError("Synthetic lost release outcome", "outcome-unknown");
+        const complete = vi.spyOn(queue, "complete").mockRejectedValueOnce(new Error("busy"));
+        const resume = createDeferredCore();
+        const release = queue.release.bind(queue);
+        const attempts = vi.spyOn(queue, "release").mockImplementationOnce(async (...args) => {
+          await resume.promise;
+          if (outcome === "unknown") {
+            throw unknown;
+          }
+          return release(...args);
+        });
+        const joins: Promise<unknown>[] = [];
+        try {
+          await owner.drainOnce();
+          await owner.waitForIdle();
+          const source = expectDefined(sources[0], "deferred source");
+          const adopt = () => source.onAdopted({ beforeDispatch: true });
+          const results = Promise.allSettled([adopt(), adopt()]);
+          joins.push(results);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(complete).toHaveBeenCalledOnce();
+          const disposed = vi.fn();
+          stop.abort();
+          const disposal = Promise.allSettled([owner.dispose({ waitForSettlements: true })]).then(
+            (rows) => {
+              disposed();
+              return rows;
+            },
+          );
+          joins.push(disposal);
+          await vi.advanceTimersByTimeAsync(0);
+          expect(attempts).toHaveBeenCalledOnce();
+          expect(disposed).not.toHaveBeenCalled();
+          resume.resolve();
+          const [first, second] = await results;
+          expect(first).toMatchObject({
+            status: "rejected",
+            reason: { message: "ingress drain stopped during claim write" },
+          });
+          expect(second).toEqual(first);
+          const [result] = await disposal;
+          if (outcome === "unknown") {
+            expect(result).toMatchObject({ status: "rejected", reason: unknown });
+          } else {
+            expect(result.status).toBe("fulfilled");
+          }
+          expect(complete).toHaveBeenCalledOnce();
+          expect(attempts).toHaveBeenCalledOnce();
+          expect(await queue.listClaims()).toHaveLength(outcome === "unknown" ? 1 : 0);
+          expect(await queue.listPending()).toHaveLength(outcome === "unknown" ? 0 : 1);
+        } finally {
+          stop.abort();
+          resume.resolve();
+          await Promise.allSettled(joins);
+          complete.mockRestore();
+          attempts.mockRestore();
+          owner.dispose();
+        }
+      });
+    },
+  );
+
   it("ignores a missing token from a refresh that finishes after cancellation", async () => {
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir);
