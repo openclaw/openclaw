@@ -419,6 +419,7 @@ test.each([
   { details: { status: "skipped", deniedReason: "other" }, status: "blocked" },
   { details: { status: "approval-pending" }, status: "blocked" },
   { details: { status: "approval-unavailable" }, status: "blocked" },
+  { details: { status: "blocked" }, status: "blocked" },
   { details: { status: "error" }, status: "failed" },
 ])("preserves $details as $status in live and history activity", ({ details, status }) => {
   const result = toolResult("read-context", "read", { details, isError: true });

@@ -215,7 +215,7 @@ internal fun PreparedChatHistory.projectToolActivity(
             requestedCommand = tool.requestedCommand ?: childRequest,
             result =
               when {
-                saved == null -> call.result
+                saved == null -> call.result ?: call.liveOutput.takeUnless { settled || call.isComplete || tool.hasTerminalOutcome }
                 tool.isOmittedChildResult -> call.result ?: tool.result
                 else -> tool.result
               },

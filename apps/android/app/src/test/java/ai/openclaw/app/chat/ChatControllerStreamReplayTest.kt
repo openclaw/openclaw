@@ -1417,6 +1417,40 @@ class ChatControllerStreamReplayTest {
   }
 
   @Test
+  fun runningCommandUsesOnlyTheLatestVisiblePreviewUntilItsResultArrives() =
+    runTest {
+      val controller = loadSubscribedController()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+
+      fun update(
+        text: String,
+        visible: Boolean = true,
+      ) {
+        controller.handleGatewayEvent(
+          "session.tool",
+          """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"update","name":"exec","toolCallId":"call","display":$visible,"partialResult":{"content":[{"type":"text","text":"$text"}],"details":{"status":"running"}}}}""",
+        )
+      }
+      update("no start")
+      assertTrue(controller.attachedRows().isEmpty())
+      controller.attachedFrame("tool", """{"phase":"start","name":"exec","toolCallId":"call","args":{"command":"check report"}}""")
+      update("x".repeat(2100))
+      assertEquals("x".repeat(2000) + "…", controller.attachedRows().single().result)
+      controller.attachedFrame("tool", """{"phase":"update","name":"exec","toolCallId":"call","partialResult":{"text":"Checking report"}}""")
+      update("hidden", visible = false)
+      assertEquals("Checking report", completedToolResultPresentation(controller.attachedRows().single()).output)
+      assertFalse(
+        controller.pendingToolCalls.value
+          .single()
+          .isComplete,
+      )
+      controller.handleGatewayEvent("session.tool", remoteResult)
+      update("too late")
+      assertRemoteResult(controller)
+      assertEquals("refused", controller.attachedRows().single().result)
+    }
+
+  @Test
   fun attachedExecUsesBoundedAggregateOnlyWhenTextIsMissing() =
     runTest {
       val controller = loadSubscribedController()

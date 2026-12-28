@@ -121,7 +121,7 @@ export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivity
       ? "running"
       : skipped && details.deniedReason === "steering"
         ? "skipped"
-        : approval || skipped || details?.gated === true
+        : approval || skipped || details?.gated === true || details?.status === "blocked"
           ? "blocked"
           : tool.status === "unknown"
             ? undefined

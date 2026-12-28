@@ -212,7 +212,10 @@ export function immediateToolCallError(
 ): ImmediateToolCallOutcome {
   return {
     kind: "immediate",
-    result: createErrorToolResult(message),
+    result: createErrorToolResult(
+      message,
+      errorKind === "argument-validation" ? { status: "blocked" } : undefined,
+    ),
     isError: true,
     ...(errorKind ? { errorKind } : {}),
   };

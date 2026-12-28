@@ -484,6 +484,16 @@ class ChatUnifiedToolActivityTest {
     assertEquals(omitted, receipt(placeholder, dispatcher.copy(result = null)).result)
     assertEquals(omitted, receipt(placeholder, dispatcher.copy(name = "exec", dispatcher = false)).result)
     assertEquals("live preview", receipt(placeholder, dispatcher.copy(result = null), listOf(failed)).result)
+
+    fun replay(content: String): String? {
+      val block = Json.parseToJsonElement("""{"type":"toolResult","toolCallId":"dispatch","toolName":"dispatch_action","content":$content}""")
+      val saved = checkNotNull(parseChatMessageContent(block)?.toolActivity)
+      return receipt(placeholder, saved, listOf(failed)).result
+    }
+    assertEquals(omitted, replay("""[{"type":"text","text":""}]"""))
+    assertEquals(omitted, replay("""[{"type":"output_text","text":"  "},{"type":"text","text":""}]"""))
+    assertEquals("saved", replay("""[{"type":"text","text":""},{"type":"text","text":"saved"}]"""))
+    assertEquals("live preview", replay("""[{"type":"image"}]"""))
     val handoff = receipt(placeholder, live = listOf(failed))
     assertEquals("saved preview", handoff.result)
     assertTrue(handoff.hasFailedOutcome)

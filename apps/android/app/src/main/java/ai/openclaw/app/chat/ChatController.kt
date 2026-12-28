@@ -7808,6 +7808,13 @@ class ChatController internal constructor(
                 )
               }
 
+              phase == "update" -> {
+                if (existing == null || call.isComplete || !call.showsProgress || name != call.name || (name != "exec" && name != "bash")) return
+                val preview = boundedToolText(toolResultText(data["partialResult"]), CHAT_TOOL_RESULT_MAX_CHARS) ?: return
+                if (preview == call.liveOutput) return
+                call.copy(liveOutput = preview)
+              }
+
               phase == "input_delta" -> {
                 if (call.isComplete) return
                 call.copy(liveDiff = parseChatDiffStat(data["diff"]) ?: return)
@@ -9932,6 +9939,27 @@ private fun boundedToolText(
     if (text.length <= limit) text else text.take(limit).trimEnd() + "…"
   }
 
+private fun JsonElement.toolResultTextBlock(): JsonObject? {
+  val block = asObjectOrNull() ?: return null
+  return when (block["type"].asJsonStringOrNull()) {
+    null, "text", "input_text", "output_text" -> block
+    else -> null
+  }
+}
+
+private fun JsonElement?.isClearedToolOutput(): Boolean =
+  when (this) {
+    is JsonArray ->
+      all {
+        it
+          .toolResultTextBlock()
+          ?.get("text")
+          .asJsonStringOrNull()
+          ?.isBlank() == true
+      }
+    else -> asJsonStringOrNull()?.isBlank() == true
+  }
+
 private fun toolResultText(element: JsonElement?): String? =
   when (element) {
     is JsonPrimitive -> {
@@ -9942,10 +9970,7 @@ private fun toolResultText(element: JsonElement?): String? =
       buildString {
         // Keep ordered text blocks, but never materialize an unbounded result projection.
         for (item in element) {
-          val block = item.asObjectOrNull() ?: continue
-          val type = block["type"].asJsonStringOrNull()
-          if (type != null && type != "text" && type != "input_text" && type != "output_text") continue
-          val text = block.nonBlankString("text") ?: continue
+          val text = item.toolResultTextBlock().nonBlankString("text") ?: continue
           if (isNotEmpty()) append('\n')
           append(text.take((CHAT_TOOL_RESULT_MAX_CHARS + 1 - length).coerceAtLeast(0)))
           if (length > CHAT_TOOL_RESULT_MAX_CHARS) break
@@ -9966,7 +9991,7 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
   if (activity?.phase == "end" && activity.status != null) return activity
   val status =
     when (details.nonBlankString("status")) {
-      "approval-pending", "approval-unavailable" -> "blocked"
+      "approval-pending", "approval-unavailable", "blocked" -> "blocked"
       "skipped" -> if (details.nonBlankString("deniedReason") == "steering") "skipped" else "blocked"
       else -> return activity
     }
@@ -10098,8 +10123,8 @@ private fun parseToolActivityContent(
   val displayCall = unwrapToolCallForDisplay(name, args)
   val dispatcher = isToolDispatcher(name)
   val content = if (resultBlock) obj["content"] ?: obj["result"] ?: obj["text"] else null
-  val cleared = dispatcher && (content == JsonPrimitive("") || (content is JsonArray && content.isEmpty()))
-  val result = if (cleared) "" else boundedToolText(toolResultText(content), CHAT_TOOL_RESULT_MAX_CHARS)
+  val output = boundedToolText(toolResultText(content), CHAT_TOOL_RESULT_MAX_CHARS)
+  val result = output ?: if (dispatcher && content.isClearedToolOutput()) "" else null
   return ChatMessageContent(
     type = if (resultBlock) "toolResult" else "toolCall",
     toolActivity =

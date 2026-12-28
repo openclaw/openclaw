@@ -32,6 +32,16 @@ it.each(["parallel", "sequential"] as const)(
       ),
     );
     expect(executed).toEqual([]);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "message_end",
+        message: expect.objectContaining({
+          role: "toolResult",
+          isError: true,
+          details: { status: "blocked" },
+        }),
+      }),
+    );
     expect(events.find((event) => event.type === "tool_execution_end")).toMatchObject({
       executionStarted: false,
       isError: true,
