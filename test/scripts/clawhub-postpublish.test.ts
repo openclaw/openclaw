@@ -1964,9 +1964,8 @@ describe("ClawHub detached postpublish verification", () => {
     "verifies the Docker-only receipt after a parent retry (main: %s)",
     async (parentOnMain) => {
       const f = retryFixture({ parentOnMain, jobName: "record_docker_only_scope" });
-      const job = readWorkflow(parentWorkflow).jobs.record_docker_only_scope;
       const step = requiredWorkflowStep<WorkflowStep[]>(
-        job.steps,
+        readWorkflow(parentWorkflow).jobs.record_docker_only_scope.steps,
         "Record absence of ClawHub dispatch in Docker-only recovery",
       );
       const env = {
