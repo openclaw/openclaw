@@ -158,8 +158,7 @@ jobs:
 
       - name: Test Omarchy desktop handoff
         run: |
-          PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -m unittest discover \
-            -s apps/linux/omarchy -p 'test_*.py'
+          node --test apps/linux/omarchy/test-bridge.mjs
           bash apps/linux/omarchy/test-install.sh
 
       - name: Run Rust tests
