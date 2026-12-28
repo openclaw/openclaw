@@ -27,14 +27,16 @@ openclaw plugins search "notion"
 
 ## Installs and updates
 
-For explicit update requests, use the installed package's supported update
-command. Preserve settings and get user approval before granting new capabilities.
-If an update requires a reinstall, give the user the command to review and run.
+For requested updates, preserve settings and get approval for new capabilities.
+Update tracked skills with `openclaw skills update <skill-ref>`. Preview plugin
+updates with `openclaw plugins update <id> --dry-run`. If an update is available,
+have the operator stop the Gateway, rerun without `--dry-run`, then restart it.
+If the preview skips the source, check how that package supports updates.
 
-For new plugins and skills, offer a card so the user can review capabilities
-and install. Use the [exact handoff](#exact-handoff) for a specific release,
-an external install-only reference, or a skill shared by all agents, even at
-the latest version. For cards, use `message` without `channel` or `target`:
+For reinstalls, specific releases, external install-only references, and shared
+skill installs, use the [exact handoff](#exact-handoff). For other installs,
+offer a card with `message` so the user can review capabilities and install.
+Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.
@@ -45,8 +47,7 @@ the latest version. For cards, use `message` without `channel` or `target`:
   `clawhub: {skill: "@owner/slug"}` for an exact reference.
 
 Control UI chat shows cards. Other channels get Control UI links for an
-administrator to install. The result appears in chat. Reserve `message` text
-for additional context.
+administrator. The result appears in chat. Add `message` text only for context.
 
 Prefer official packages. Offer community packages only when the user names one
 or no official package matches. Ask the user to review them before installing.
@@ -76,25 +77,25 @@ openclaw skills verify @owner/my-skill --version 1.2.3
 
 ### Exact handoff
 
-A card doesn't pin a release. Keep the same registry, publisher, package,
-version and scope from verification through install. Before suggesting a CLI
-command, tell the operator to run it on the Gateway host using the Gateway's
-profile. Skill commands write to the local workspace or shared skills directory.
-Have the operator confirm their CLI uses the Gateway's ClawHub registry.
-Don't print private registry settings. If they can't confirm a match, stop.
-Give the user the matching command to review and run. For example:
+Keep the verified source, publisher, package, version and scope. For ClawHub,
+have the operator confirm the CLI and Gateway registries match without revealing
+private settings. Once confirmed, give them the exact command to review and run
+on the Gateway host with its profile.
+
+Before replacing an installed package, warn that `--force` can discard local
+edits. For an approved replacement, include `--force` in the user's command.
+For plugins, add `--no-enable` to preserve the current enablement.
 
 - After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
-- For all agents, use `--global` for both verification and the user-run install,
-  even without a version: `openclaw skills install @owner/my-skill --global`.
-  Never substitute an agent workspace for a shared request.
+- For shared skills, use `--global` for verification and installation, even
+  without a version: `openclaw skills install @owner/my-skill --global`.
 - For an install-only source, keep the entire reference, e.g.
   `openclaw skills install skills-sh:owner/repo/slug --agent research`. Don't
   substitute a native skill. Use the requesting agent ID for both commands,
   or `--global` instead of `--agent` only for an explicitly shared install.
-- For a pinned plugin, give the user `openclaw plugins install clawhub:@scope/name@1.2.3`
-  with the requested package and release. Don't substitute the latest version.
+- For a pinned plugin, use the requested package and release:
+  `openclaw plugins install clawhub:@scope/name@1.2.3`.
 
 Without a version, native skill verification defaults to the installed release
 if present, otherwise the latest release, which can change before installation.
