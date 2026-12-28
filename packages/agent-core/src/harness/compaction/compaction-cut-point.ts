@@ -284,43 +284,28 @@ export function findCutPoint(
     },
     !placements || !budget
       ? undefined
-      : (start) => {
-          const stored = constraints?.storedHistory;
-          const required = stored ? new Set<string>() : undefined;
+      : (start, cut) => {
           let tokens = 0;
+          let first = cut;
+          const payloads = new Set<string>();
           for (const selected of iterateSessionContextEntries(entries)) {
-            if (!selected.placement || (placements?.get(selected.placement) ?? -1) < start) {
+            const index = selected.placement && placements?.get(selected.placement);
+            if (index === undefined || index < start) {
               continue;
             }
-            required?.add(selected.entry.id);
+            first = Math.min(first, index);
+            payloads.add(selected.entry.id);
             const message = projectSessionContextMessage(selected);
             if (message) {
               tokens += budget.estimateTokens(message);
             }
           }
-          if (stored && required?.size) {
-            for (let i = start; i < endIndex; i++) {
-              const entry = entries[i];
-              if (!entry) {
-                return undefined;
-              }
-              required.add(entry.id);
-            }
-            if (required.size > stored.maxEvents) {
-              return undefined;
-            }
-            let bytes = 0;
-            for (const id of required) {
-              bytes += stored.entryBytes.get(id) ?? 0;
-              if (bytes > stored.maxBytes) {
-                return undefined;
-              }
-            }
-          }
-          return tokens;
+          return { tokens, first, payloads };
         },
   );
 }
+
+type PlacedResults = { tokens: number; first: number; payloads: Set<string> };
 
 export function findCutPointFromFacts(
   entries: readonly (CompactionCutEntryFact | undefined)[],
@@ -338,7 +323,7 @@ export function findCutPointFromFacts(
       }
     | undefined,
   estimateEntryTokens: (index: number) => number,
-  fitPlacedResults?: (start: number) => number | undefined,
+  measurePlacedResults?: (start: number, cut: number) => PlacedResults,
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
@@ -400,6 +385,7 @@ export function findCutPointFromFacts(
     }
   }
   cutIndex = Math.min(cutIndex, lastAllowedCut);
+  let placed: PlacedResults | undefined;
   if (retention) {
     let retainedTokens = 0;
     let fittingCut = endIndex;
@@ -407,16 +393,13 @@ export function findCutPointFromFacts(
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedTokens += entry?.hasMessage ? estimateEntryTokens(i) : 0;
-      if (i === promoted && fitPlacedResults && fittingCut !== endIndex) {
+      if (i === promoted && measurePlacedResults && fittingCut !== endIndex) {
         let start = i;
         while (start > startIndex && adjacentMetadata(entries[start - 1])) {
           start--;
         }
-        const tokens = fitPlacedResults(start);
-        if (tokens === undefined) {
-          break;
-        }
-        retainedTokens += tokens;
+        placed = measurePlacedResults(start, i);
+        retainedTokens += placed.tokens;
       }
       if (retainedTokens > tailLimit) {
         break;
@@ -433,6 +416,7 @@ export function findCutPointFromFacts(
     }
     cutIndex = fittingCut;
   }
+  let retainedStart: number | undefined;
   let storedTailBytes = 0;
   let storedTailEvents = 0;
   if (constraints?.storedHistory) {
@@ -440,15 +424,35 @@ export function findCutPointFromFacts(
     let retainedBytes = 0;
     let retainedEvents = 0;
     let fittingCut = endIndex;
-    for (let i = endIndex - 1; i >= cutIndex; i--) {
+    const group = cutIndex === promoted ? placed : undefined;
+    const first = group?.first ?? cutIndex;
+    for (let i = endIndex - 1; i >= first; i--) {
       const entry = entries[i];
-      retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
+      if (entry) {
+        retainedBytes += stored.entryBytes.get(entry.id) ?? 0;
+        group?.payloads.delete(entry.id);
+      }
       retainedEvents++;
+      if (i === first && group) {
+        for (const id of group.payloads) {
+          retainedBytes += stored.entryBytes.get(id) ?? 0;
+          retainedEvents++;
+        }
+      }
       if (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents) {
         break;
       }
-      if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
-        fittingCut = i;
+      if (i <= cutIndex && i !== first) {
+        continue;
+      }
+      const candidate = Math.max(i, cutIndex);
+      if (
+        candidate <= lastAllowedCut &&
+        entries[candidate]?.isCutPoint &&
+        resolveCutPoint(candidate) === candidate
+      ) {
+        fittingCut = candidate;
+        retainedStart = i;
         storedTailBytes = retainedBytes;
         storedTailEvents = retainedEvents;
       }
@@ -463,6 +467,7 @@ export function findCutPointFromFacts(
     throw new Error("compaction cut point does not reference a session entry");
   }
   const startsTurn = cutEntry.isTurnStart;
+  cutIndex = retainedStart ?? cutIndex;
   while (cutIndex > startIndex) {
     const prevEntry = entries[cutIndex - 1];
     if (!prevEntry || !adjacentMetadata(prevEntry)) {

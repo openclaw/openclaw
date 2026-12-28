@@ -383,6 +383,21 @@ describe("session-entry compaction budgeting", () => {
         expect(retained(bytes, 6)).toBe(2);
         expect.soft(retained(bytes - 1, 6)).toBe(6);
         expect.soft(retained(bytes, 5)).toBe(6);
+        const metadata: SessionTreeEntry = {
+          type: "thinking_level_change",
+          id: "optional",
+          parentId: "entry-1",
+          timestamp: new Date(2).toISOString(),
+          thinkingLevel: "low",
+        };
+        entries.splice(2, 0, metadata);
+        const marker = entries[3];
+        assert(marker?.type === "custom");
+        marker.parentId = metadata.id;
+        marker.data = { afterEntryId: metadata.id, resultEntryIds: ["entry-1"] };
+        entryBytes.set(metadata.id, Buffer.byteLength(JSON.stringify(metadata)) + 1);
+        entryBytes.set(marker.id, Buffer.byteLength(JSON.stringify(marker)) + 1);
+        expect(retained(Number.MAX_SAFE_INTEGER, 6)).toBe(3);
       }
     },
   );
