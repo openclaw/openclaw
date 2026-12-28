@@ -331,6 +331,8 @@ export type CronJobState = Omit<
     repairId?: string;
   }[];
   failureAlertIncident?: {
+    /** Identity of the current routed renewal, independent of the aggregate incident. */
+    renewalAlert?: { scope: CronFailureScope; signature: string; cooldownMs?: number };
     /** A condition can recover while the agent run still needs renewal. */
     renewalOutcomes?: Partial<
       Record<CronFailureScope, { id: string; atMs: number; signature: string }>

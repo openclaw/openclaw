@@ -151,7 +151,7 @@ export type CronRuntimeMutationInputs = {
     runAtMs: number | undefined;
     alertAtMs: number | undefined;
     notificationId: string | undefined;
-    ownerPost: boolean;
+    reserveRenewalAtMs?: number;
     outcome:
       | CronFailureNotificationDelivery
       | { rejectedRepairId: string }
@@ -307,7 +307,7 @@ export type CronRuntimeMutationContracts = {
   "cron.recordFailureAlertOutcome": {
     input: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"];
     snapshot: Record<string, never>;
-    outcome: { job?: CronJob };
+    outcome: { job?: CronJob; ownerPostSuppressed?: true };
   };
 };
 

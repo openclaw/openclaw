@@ -532,6 +532,7 @@ export function retargetFailureDelivery(
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
 type FailureAlertSignal = Required<Pick<FailureAlertIncident, "scope" | "signature">>;
+type RenewalAlert = NonNullable<FailureAlertIncident["renewalAlert"]>;
 
 const AGENT_SESSION_NOTICE: ResolvedFailureAlert = {
   channel: "last",
@@ -759,12 +760,53 @@ function inFailureAlertCooldown(
   return lastAlert !== undefined && lastAlert <= now && now - lastAlert < quietMs;
 }
 
+function renewalInCooldown(
+  incident: FailureAlertIncident | undefined,
+  notice: RenewalAlert,
+  now: number,
+) {
+  // Different failures share the configured interval. A matching scope and
+  // signature have a longer window. Terminal notices have no cooldown.
+  const { cooldownMs } = notice;
+  return (
+    cooldownMs !== undefined &&
+    Object.values(incident?.renewalOutcomes ?? {}).some((prior) =>
+      inFailureAlertCooldown(now, prior.atMs, prior.signature === notice.signature, cooldownMs),
+    )
+  );
+}
+
+export function reserveRenewalNotice(
+  incident: FailureAlertIncident,
+  notice: RenewalAlert,
+  id: string,
+  now: number,
+): boolean {
+  const prior = incident.renewalOutcomes?.[notice.scope];
+  // A refused inline write can still reach its owner through the same alert's fallback.
+  if (prior?.id === id) {
+    return true;
+  }
+  if (renewalInCooldown(incident, notice, now)) {
+    return false;
+  }
+  const outcomes = (incident.renewalOutcomes ??= {});
+  outcomes[notice.scope] = { id, atMs: now, signature: notice.signature };
+  return true;
+}
+
+export function resetFailureNotificationDelivery(job: CronJob): void {
+  job.state.lastFailureNotificationDelivered = undefined;
+  job.state.lastFailureNotificationDeliveryStatus = "not-requested";
+  job.state.lastFailureNotificationDeliveryError = undefined;
+}
+
 function requestFailureNotification(
   state: CronJobPolicyContext,
   job: CronJob,
   alertConfig: ResolvedFailureAlert,
   incident: FailureAlertSignal,
-  previousAlert?: CronFailureNotificationDelivery,
+  previousAlertNotDelivered = false,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
   const sameFailure =
@@ -772,16 +814,7 @@ function requestFailureNotification(
   if (
     inFailureAlertCooldown(now, job.state.lastFailureAlertAtMs, sameFailure, alertConfig.cooldownMs)
   ) {
-    if (!sameFailure) {
-      return false;
-    }
-    // A blocked renewal can finish again while the owner's post is still in flight.
-    // Keep its receipt only for the same incident and route, without starting a new one.
-    if (previousAlert?.status === "unknown") {
-      job.state.lastFailureNotificationDeliveryStatus = previousAlert.status;
-      job.state.lastFailureNotificationDeliveryError = previousAlert.error;
-    }
-    if (previousAlert?.status !== "not-delivered") {
+    if (!sameFailure || !previousAlertNotDelivered) {
       return false;
     }
     startFailureNotification(job);
@@ -995,7 +1028,7 @@ function maybeEmitFailureAlert(
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     hadPotentialSideEffects?: boolean;
-    previousAlert?: CronFailureNotificationDelivery;
+    previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
     eventPlan?: CronRunEventPlan;
   },
@@ -1018,25 +1051,16 @@ function maybeEmitFailureAlert(
     params.failureNotificationDetail?.kind === "missing-creator-channel";
   // A private run outcome shares the incident and reminder policy. It neither
   // starts a delivery receipt nor consumes a configured alert at its threshold.
-  const ownerIncident = missingCreatorChannel
-    ? failureIncident({ ...params, route: AGENT_SESSION_NOTICE })
-    : undefined;
   const prior = params.job.state.failureAlertIncident;
   const now = state.deps.nowMs();
   const cooldownMs = (alertConfig ?? AGENT_SESSION_NOTICE).cooldownMs;
-  const ownerNoticeInCooldown =
-    !terminal &&
-    ownerIncident !== undefined &&
-    // A different failure still observes the shared cooldown. Only a matching
-    // signature (which includes the scope) holds the longer reminder window.
-    Object.values(prior?.renewalOutcomes ?? {}).some((notice) =>
-      inFailureAlertCooldown(
-        now,
-        notice.atMs,
-        notice.signature === ownerIncident.signature,
-        cooldownMs,
-      ),
-    );
+  const ownerIncident = missingCreatorChannel
+    ? {
+        ...failureIncident({ ...params, route: AGENT_SESSION_NOTICE }),
+        cooldownMs: terminal ? undefined : cooldownMs,
+      }
+    : undefined;
+  const ownerNoticeInCooldown = ownerIncident && renewalInCooldown(prior, ownerIncident, now);
   if (
     !alertConfig ||
     (!terminal && params.consecutiveCount < alertConfig.after) ||
@@ -1049,14 +1073,14 @@ function maybeEmitFailureAlert(
         prior?.signature?.split("~")[0] === ownerIncident.signature,
         cooldownMs,
       );
-      if (!terminal && (ownerNoticeInCooldown || alertInCooldown)) {
+      if (!terminal && alertInCooldown) {
         return;
       }
       const incident = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
       const id = randomUUID();
-      const outcomes = (incident.renewalOutcomes ??= {});
-      outcomes[ownerIncident.scope] = { id, atMs: now, signature: ownerIncident.signature };
-      params.eventPlan.renewalOutcomeId = id;
+      if (reserveRenewalNotice(incident, ownerIncident, id, now)) {
+        params.eventPlan.renewalOutcomeId = id;
+      }
       return;
     }
     if (
@@ -1140,7 +1164,7 @@ function maybeEmitFailureAlert(
       params.job,
       alertConfig,
       incident,
-      params.previousAlert,
+      params.previousAlertNotDelivered,
     );
     if (!notification) {
       return;
@@ -1148,6 +1172,15 @@ function maybeEmitFailureAlert(
     transportOnly ||= notification === "retry" && !missingCreatorChannel;
   }
   const job = cronNotificationJob(params.job);
+  if (ownerIncident) {
+    const current = recordUnresolvedFailure(params.job, params.failureNotificationDetail);
+    current.renewalAlert = ownerIncident;
+    // Only direct owner posts are certain here. Routed alerts reserve a notice
+    // if delivery actually reaches the private conversation or needs a fallback.
+    if (ownerConversation && job.state.lastFailureNotificationId) {
+      reserveRenewalNotice(current, ownerIncident, job.state.lastFailureNotificationId, now);
+    }
+  }
   const sessionNotice: CronSessionNotice = missingCreatorChannel
     ? { noticeMode: "owner-post" }
     : params.hadPotentialSideEffects || transportOnly
@@ -1271,11 +1304,7 @@ export function finalizeCronFailureNotifications(
   if (params.replay) {
     return;
   }
-  const previousAlert =
-    params.previousAlert?.status === "not-delivered" ||
-    params.result.failureNotificationDetail?.kind === "missing-creator-channel"
-      ? params.previousAlert
-      : undefined;
+  const previousAlertNotDelivered = params.previousAlert?.status === "not-delivered";
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
     !params.pendingTransientRetry
@@ -1300,7 +1329,7 @@ export function finalizeCronFailureNotifications(
       ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
-      previousAlert,
+      previousAlertNotDelivered,
       deferredNotifications: params.deferredNotifications,
     });
   } else if (
@@ -1319,7 +1348,7 @@ export function finalizeCronFailureNotifications(
         errorReason: params.job.state.lastErrorReason,
         route: params.alertConfig,
       }),
-      previousAlert,
+      previousAlertNotDelivered,
     );
     if (!notification) {
       return;

@@ -564,7 +564,13 @@ function blockedRenewalRun() {
   } as const;
 }
 
-async function createRenewalAlertFixture(cronConfig?: CronServiceDeps["cronConfig"]) {
+async function createRenewalAlertFixture(
+  cronConfig?: CronServiceDeps["cronConfig"],
+  overrides?: Pick<
+    Partial<CronServiceDeps>,
+    "nowMs" | "evaluateCronTrigger" | "runIsolatedAgentJob"
+  >,
+) {
   const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
   const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>((params) =>
     sendGatewayCronFailureAlert({
@@ -574,17 +580,20 @@ async function createRenewalAlertFixture(cronConfig?: CronServiceDeps["cronConfi
       resolveCronAgent: () => ({ agentId: "main", cfg: getRuntimeConfigSnapshot()! }),
     }),
   );
-  const { context, job, resolver } = await createNoticeFixture({
+  const { context, job, resolver, read } = await createNoticeFixture({
     cronConfig,
-    runIsolatedAgentJob: async () => blockedRenewalRun(),
+    ...overrides,
+    runIsolatedAgentJob: overrides?.runIsolatedAgentJob ?? (async () => blockedRenewalRun()),
     enqueueSessionEvent: enqueue,
     sendCronFailureAlert: send,
   });
   enqueue.mockImplementation(resolver.enqueueSessionEvent);
-  return { context, job, resolver, enqueue, send };
+  return { context, job, resolver, enqueue, send, read };
 }
 
-async function createConditionalRenewalFixture(priorAlert = false) {
+async function createConditionalRenewalFixture(
+  route: boolean | "owner" | "webhook" | "last" = false,
+) {
   let now = Date.now();
   type Step = "failed" | "agent" | "condition" | "quiet" | "success";
   let step: Step = "failed";
@@ -601,31 +610,53 @@ async function createConditionalRenewalFixture(priorAlert = false) {
     }
     return step === "success" ? { status: "ok" } : { status: "error", error: "report failed" };
   });
-  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
-    await params.onDeliverySettled?.({ delivered: true, status: "delivered" });
-  });
-  const { context, job, read } = await createNoticeFixture({
+  const { context, job, read, send, enqueue } = await createRenewalAlertFixture(undefined, {
     nowMs: () => now,
     evaluateCronTrigger: trigger,
     runIsolatedAgentJob: runAgent,
-    sendCronFailureAlert: send,
   });
+  if (route === true) {
+    send.mockImplementation(async (params) => {
+      await params.onDeliverySettled({ delivered: true, status: "delivered" });
+    });
+  }
   await context.cron.update(job.id, {
     trigger: { script: "return { fire: true };" },
-    failureAlert: priorAlert
-      ? { after: 1, mode: "webhook", to: "https://example.invalid/alert" }
-      : false,
+    failureAlert:
+      route === false
+        ? false
+        : route === "last"
+          ? { after: 1, channel: "last" }
+          : route === "owner"
+            ? { after: 1 }
+            : { after: 1, mode: "webhook", to: "https://example.invalid/alert" },
   });
-  const run = async (next: Step, count: number, advance = 60_000) => {
+  const fire = async (next: Step, advance = 60_000) => {
     step = next;
     now += advance;
     expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+  };
+  const readState = async () =>
+    expectDefined((await read()).find((item) => item.id === job.id)?.state, "stored job");
+  const run = async (next: Step, count: number, advance?: number) => {
+    const postIndex = enqueue.mock.calls.length;
+    await fire(next, advance);
     await waitForGatewayRootWorkIdle({});
+    if (typeof route === "string") {
+      // The Gateway awaits transport settlement. A queued owner write has
+      // its own receipt and can still be pending when that work exits.
+      const post = enqueue.mock.results[postIndex];
+      if (post) {
+        await expect(post.value).resolves.toEqual({ ok: true });
+      }
+      await vi.waitFor(() =>
+        expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).not.toBe(
+          "unknown",
+        ),
+      );
+    }
     expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toHaveLength(count);
-    const state = expectDefined(
-      (await read()).find((item) => item.id === job.id)?.state,
-      "stored job",
-    );
+    const state = await readState();
     if (step !== "success") {
       expect(state.failureAlertIncident?.scope).toBe("run");
     }
@@ -633,6 +664,11 @@ async function createConditionalRenewalFixture(priorAlert = false) {
   };
   return {
     run,
+    fire,
+    readState,
+    context,
+    job,
+    enqueue,
     runAgent,
     trigger,
     send,
@@ -718,6 +754,128 @@ it.each(["quiet", "fired", "missed"] as const)(
     await run("agent", 5);
     expect(send).not.toHaveBeenCalled();
     await expectOnlyNextQuestion();
+  },
+);
+
+it.each(["webhook", "last", "owner", "delivered webhook"] as const)(
+  "keeps routed renewal notices separate from the %s receipt across scopes",
+  async (route) => {
+    const external = route === "webhook" || route === "delivered webhook";
+    const firstDelivered = route === "delivered webhook";
+    let attempts = 0;
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => ({
+      response: new Response(null, { status: ++attempts === 1 && firstDelivered ? 204 : 400 }),
+      finalUrl: "https://example.invalid/alert",
+      release: async () => {},
+    }));
+    const { run, send, enqueue } = await createConditionalRenewalFixture(
+      external ? "webhook" : route,
+    );
+    const hour = 3_600_000;
+    const agent = await run("agent", firstDelivered ? 0 : 1);
+    const condition = await run("condition", firstDelivered ? 1 : 2, hour);
+    const again = await run("agent", 2, hour);
+    expect(webhook).toHaveBeenCalledTimes(external ? 3 : 0);
+    expect(send).toHaveBeenCalledTimes(route === "owner" ? 0 : 3);
+    expect(enqueue).toHaveBeenCalledTimes(route === "last" ? 0 : 2);
+    if (external) {
+      expect(again.lastFailureNotificationId).not.toBe(condition.lastFailureNotificationId);
+      expect(again.lastFailureNotificationDeliveryStatus).toBe(
+        firstDelivered ? "delivered" : "not-delivered",
+      );
+      expect(again.lastFailureNotificationDeliveryError).toContain("HTTP 400");
+    } else if (route === "last") {
+      expect(agent.lastFailureNotificationDeliveryStatus).toBe("delivered");
+      expect(condition.lastFailureNotificationDeliveryStatus).toBe("delivered");
+      expect(again.lastFailureNotificationDeliveryStatus).toBe("not-requested");
+    }
+    expect(Boolean(agent.failureAlertIncident?.renewalOutcomes?.run)).toBe(!firstDelivered);
+    expect(condition.failureAlertIncident?.renewalOutcomes?.trigger?.id).toBeTruthy();
+    const current = again.failureAlertIncident?.renewalOutcomes;
+    expect(current?.trigger).toBeUndefined();
+    expect(current?.run?.id).toBeTruthy();
+    if (!firstDelivered) {
+      expect(current?.run).toEqual(agent.failureAlertIncident?.renewalOutcomes?.run);
+    }
+    await run("agent", 2, 60_000);
+    const { messages, question } = await contextWithNextQuestion();
+    expect(messages.at(-1)).toEqual(question);
+    expect(projectTranscriptForModel(messages.slice(0, -1))).toEqual([]);
+  },
+);
+
+it.each(["agent", "condition"] as const)(
+  "settles the pending routed renewal webhook only while its %s failure is active",
+  async (pending) => {
+    const release = Promise.withResolvers<void>();
+    using webhook = vi.spyOn(fetchGuard, "fetchWithSsrFGuard").mockImplementation(async () => {
+      await release.promise;
+      return {
+        response: new Response(null, { status: 400 }),
+        finalUrl: "https://example.invalid/alert",
+        release: async () => {},
+      };
+    });
+    const { fire, readState, send, enqueue, context, job } =
+      await createConditionalRenewalFixture("webhook");
+    const active = pending === "agent";
+    if (!active) {
+      await context.cron.update(job.id, { failureAlert: false });
+      await fire("agent");
+      await waitForGatewayRootWorkIdle({});
+      await context.cron.update(job.id, {
+        failureAlert: { after: 1, mode: "webhook", to: "https://example.invalid/alert" },
+      });
+    }
+    try {
+      await fire(pending, 3_600_000);
+      await vi.waitFor(() => expect(webhook).toHaveBeenCalledOnce());
+      const first = await readState();
+      expect(first.lastFailureNotificationDeliveryStatus).toBe("unknown");
+      await fire("condition");
+      const next = await readState();
+      expect(next.lastFailureNotificationId).toBe(first.lastFailureNotificationId);
+      expect(next.lastFailureAlertAtMs).toBe(first.lastFailureAlertAtMs);
+      expect(next.lastFailureNotificationDeliveryStatus).toBe("unknown");
+      const { entries } = readCronRunHistoryPageForTests({
+        storeKey: cronStoreKey(context.cronStorePath),
+        jobId: job.id,
+      });
+      const suppressed = expectDefined(
+        entries.find((entry) => entry.runAtMs === next.lastRunAtMs),
+        "suppressed condition",
+      );
+      expect(suppressed.failureNotificationDelivery).toBeUndefined();
+      await fire("quiet");
+      expect((await readState()).lastFailureNotificationDeliveryStatus).toBe(
+        active ? "unknown" : "not-requested",
+      );
+    } finally {
+      release.resolve();
+      await expect(send.mock.results[0]?.value).rejects.toThrow("HTTP 400");
+      await waitForGatewayRootWorkIdle({});
+    }
+    expect(send).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledTimes(active ? 1 : 0);
+    if (active) {
+      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+      await vi.waitFor(() =>
+        expect(context.cron.getJob(job.id)?.state.lastFailureNotificationDeliveryStatus).toBe(
+          "delivered",
+        ),
+      );
+    }
+    expect(await shownNoticeRoles(SESSION, "toolsAllowMode")).toEqual(["assistant"]);
+    const settled = await readState();
+    expect(settled.lastFailureNotificationDeliveryStatus).toBe(
+      active ? "delivered" : "not-requested",
+    );
+    if (active) {
+      expect(settled.lastFailureNotificationDeliveryError).toContain("HTTP 400");
+    }
+    const { messages, question } = await contextWithNextQuestion();
+    expect(messages.at(-1)).toEqual(question);
+    expect(projectTranscriptForModel(messages.slice(0, -1))).toEqual([]);
   },
 );
 

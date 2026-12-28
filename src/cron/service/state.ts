@@ -317,6 +317,7 @@ export type CronServiceDeps = {
   sendCronFailureAlert?: (params: {
     job: CronNotificationJob;
     displayOnly?: true;
+    beforeOwnerPost?: () => Promise<boolean>;
     routing: CronNotificationRouting;
     payload: ReplyPayload;
     runAtMs?: number;

@@ -3,6 +3,7 @@ import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-con
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { reserveRenewalNotice } from "../service/failure-alerts.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { loadedCronStoreFromRows, loadCronRows, updateCronRuntimeRow } from "./row-codec.js";
@@ -178,27 +179,15 @@ export function recordCronFailureAlertOutcomeInWorker(
           jobIds: repairJobIds,
         });
       }
-      if ("missedRenewalId" in input.outcome) {
-        // A later run can still be waiting on this post, or have replaced it after recovery.
-        // Release only the matching reminder, leaving any routed alert receipt untouched.
-        const outcomes = job?.state.failureAlertIncident?.renewalOutcomes;
-        const { missedRenewalId } = input.outcome;
-        const scope = (["run", "trigger"] as const).find(
-          (key) => outcomes?.[key]?.id === missedRenewalId,
-        );
-        if (!job || !outcomes || !scope) {
-          return { outcome: {} };
-        }
-        delete outcomes[scope];
-        updateCronRuntimeRow(db, input.storeKey, job);
-        return { outcome: { job } };
+      if (!job) {
+        return { outcome: {} };
       }
       if ("rejectedRepairId" in input.outcome) {
         const { rejectedRepairId } = input.outcome;
-        const rejected = job?.state.checkFailures?.filter(
+        const rejected = job.state.checkFailures?.filter(
           (check) => check.repairId === rejectedRepairId,
         );
-        if (!job || !rejected?.length) {
+        if (!rejected?.length) {
           return { outcome: {} };
         }
         for (const check of rejected) {
@@ -207,24 +196,58 @@ export function recordCronFailureAlertOutcomeInWorker(
         updateCronRuntimeRow(db, input.storeKey, job);
         return { outcome: { job } };
       }
+      const incident = job.state.failureAlertIncident;
+      const renewal = incident?.renewalAlert;
+      const { outcome, notificationId, reserveRenewalAtMs } = input;
+      // A late confirmed miss releases its own private reservation even when
+      // a different alert has since taken ownership of the routed receipt.
+      const missedId =
+        "missedRenewalId" in outcome
+          ? outcome.missedRenewalId
+          : outcome.status === "not-delivered" && reserveRenewalAtMs === undefined
+            ? notificationId
+            : undefined;
+      const outcomes = incident?.renewalOutcomes;
+      const missedScope =
+        missedId && (["run", "trigger"] as const).find((key) => outcomes?.[key]?.id === missedId);
+      if (outcomes && missedScope) {
+        delete outcomes[missedScope];
+      }
       const ownsCycle =
-        job !== undefined &&
         (job.state.lastRunAtMs === input.runAtMs ||
-          // A skip or a cooldown-suppressed renewal can advance the run without replacing its pending alert.
-          ((job.state.lastRunStatus === "skipped" ||
-            (input.ownerPost && job.state.lastRunStatus === "error")) &&
-            input.notificationId !== undefined &&
+          ((job.state.lastRunStatus === "skipped" || renewal !== undefined) &&
+            notificationId !== undefined &&
             input.alertAtMs !== undefined)) &&
         job.state.lastFailureAlertAtMs === input.alertAtMs &&
-        job.state.lastFailureNotificationId === input.notificationId &&
+        job.state.lastFailureNotificationId === notificationId &&
         job.state.lastFailureNotificationDeliveryStatus === "unknown";
-      if (job && row && ownsCycle) {
-        job.state.lastFailureNotificationDelivered = input.outcome.delivered;
-        job.state.lastFailureNotificationDeliveryStatus = input.outcome.status;
-        job.state.lastFailureNotificationDeliveryError = input.outcome.error;
+      if ("missedRenewalId" in outcome || !ownsCycle) {
+        if (!missedScope) {
+          return { outcome: {} };
+        }
         updateCronRuntimeRow(db, input.storeKey, job);
+        return { outcome: { job } };
       }
-      return { outcome: { job: ownsCycle ? job : undefined } };
+      // Reserve in the same transaction as the pending receipt. A private
+      // outcome may have arrived since the transport started.
+      const reserved =
+        reserveRenewalAtMs !== undefined &&
+        incident &&
+        renewal &&
+        notificationId &&
+        reserveRenewalNotice(incident, renewal, notificationId, reserveRenewalAtMs);
+      job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;
+      job.state.lastFailureNotificationDeliveryStatus = reserved ? "unknown" : outcome.status;
+      job.state.lastFailureNotificationDeliveryError = outcome.error;
+      updateCronRuntimeRow(db, input.storeKey, job);
+      return {
+        outcome: {
+          job,
+          ...(reserveRenewalAtMs !== undefined && !reserved
+            ? { ownerPostSuppressed: true as const }
+            : {}),
+        },
+      };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
     { operationLabel: "cron.failure-alert-outcome" },

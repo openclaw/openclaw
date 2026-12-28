@@ -590,6 +590,11 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           ) {
             throw resolved.error;
           }
+          // A last-route alert can resolve to either a channel or a private
+          // conversation. Reserve only after we know which write will happen.
+          if (params.beforeOwnerPost && !(await params.beforeOwnerPost())) {
+            return { status: "not-requested" as const };
+          }
           const committed = await commitCronConversationResult({
             config: runtimeConfig,
             agentId,
@@ -639,6 +644,9 @@ async function sendGatewayCronFailureAlertUnderAdmission(
         },
       },
     );
+    if (result.status === "not-requested") {
+      return { kind: "settled", outcome: { status: "not-requested" } };
+    }
     if (result.status === "sent") {
       return { kind: "settled", outcome: { delivered: true, status: "delivered" } };
     }

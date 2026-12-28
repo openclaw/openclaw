@@ -16,6 +16,7 @@ import type {
   CronRunStatus,
   CronTriggerEvalOutcome,
 } from "../types.js";
+import { resetFailureNotificationDelivery } from "./failure-alerts.js";
 import {
   DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
   errorBackoffMs,
@@ -47,7 +48,15 @@ export function applyTriggerEvaluationState(
   // A failed check also reports fired=false. Only a quiet check or a firing
   // proves the condition recovered, independently of an unresolved agent run.
   if (outcome === "quiet" || triggerEval.fired) {
-    delete job.state.failureAlertIncident?.renewalOutcomes?.trigger;
+    const incident = job.state.failureAlertIncident;
+    delete incident?.renewalOutcomes?.trigger;
+    // The underlying agent can still be blocked. A late trigger rejection
+    // must not post a reminder after the condition has recovered.
+    if (incident?.renewalAlert?.scope === "trigger") {
+      delete incident.renewalAlert;
+      job.state.lastFailureAlertAtMs = undefined;
+      resetFailureNotificationDelivery(job);
+    }
   }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;

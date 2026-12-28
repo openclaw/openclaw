@@ -25,6 +25,7 @@ import {
   finalizeAutomationChecks,
   failureNotificationDeliveryFromJobState,
   finalizeCronFailureNotifications,
+  resetFailureNotificationDelivery,
   resolveFailureIncident,
   resolveFailureAlert,
 } from "./failure-alerts.js";
@@ -195,14 +196,16 @@ export function applyJobResult(
       deliveryState.status,
       deliveryState.deliverySuppressionReason,
     );
-  const pendingAlertAcrossSkip = result.status === "skipped" && previousAlert?.status === "unknown";
+  // A later failure can be suppressed before alert selection (for example,
+  // below threshold). Only recovery or a new alert retires a pending renewal.
+  const pendingAlert =
+    previousAlert?.status === "unknown" &&
+    (result.status === "skipped" || job.state.failureAlertIncident?.renewalAlert !== undefined);
   if (
-    (previousAlert?.status !== "not-delivered" && !pendingAlertAcrossSkip) ||
+    (previousAlert?.status !== "not-delivered" && !pendingAlert) ||
     completionStatus === "succeeded"
   ) {
-    job.state.lastFailureNotificationDelivered = undefined;
-    job.state.lastFailureNotificationDeliveryStatus = "not-requested";
-    job.state.lastFailureNotificationDeliveryError = undefined;
+    resetFailureNotificationDelivery(job);
   }
 
   const runFailed =
