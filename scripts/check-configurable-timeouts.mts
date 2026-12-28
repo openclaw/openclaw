@@ -1467,6 +1467,7 @@ function fixedTimeouts(
     return latest?.right ?? declaration.name;
   }
   const reassigned = new Set<ts.Node>();
+  let promiseReplaced = false;
   const replacedResolverGroups = new Set<ts.Expression>();
   type FieldWrite = { node: ts.Expression; value?: ts.Expression };
   const writes = new Map<ts.Expression, Map<string, FieldWrite[]>>();
@@ -1498,6 +1499,7 @@ function fixedTimeouts(
       ts.isExpressionStatement(node.parent);
     const target = unwrapExpression(ts.isBinaryExpression(node) ? node.left : node.expression);
     if (ts.isIdentifier(target)) {
+      promiseReplaced ||= unboundName(target, "Promise");
       const declaration = checker.getSymbolAtLocation(target)?.valueDeclaration?.resolve();
       if (
         assigned &&
@@ -1539,6 +1541,10 @@ function fixedTimeouts(
     value?: ts.Expression,
   ) {
     const object = resolveObjectInitializer(owner);
+    if (key === undefined || key === "Promise") {
+      const target = reference(owner).value;
+      promiseReplaced ||= unboundName(target, "globalThis") || unboundName(target, "global");
+    }
     if (
       !key ||
       key === "signal" ||
@@ -2153,17 +2159,50 @@ function fixedTimeouts(
     return current;
   }
   const listeners = new Map<ts.Expression, ts.CallExpression[]>();
-  const suspensionPoints = new Map<ts.Node, number[]>();
+  const controlPoints = new Map<ts.Node, ts.Node[]>();
+  const suspends = (node: ts.Node) =>
+    ts.isAwaitExpression(node) ||
+    ts.isYieldExpression(node) ||
+    (ts.isForOfStatement(node) && node.awaitModifier);
   function boundValue(node: ts.Expression) {
     const value = unwrapExpression(node);
     return ts.isIdentifier(value) ? (resolveObjectInitializer(value) ?? value) : value;
   }
-  function globalPromise(node: ts.Expression) {
+  function unboundName(node: ts.Expression, name: string) {
     return (
       ts.isIdentifier(node) &&
-      node.text === "Promise" &&
+      node.text === name &&
       !checker.getSymbolAtLocation(node)?.declarations?.length
     );
+  }
+  function globalPromise(node: ts.Expression) {
+    const ctor = unwrapExpression(node);
+    return (
+      !promiseReplaced &&
+      (unboundName(ctor, "Promise") ||
+        (ts.isPropertyAccessExpression(ctor) &&
+          ctor.name.text === "Promise" &&
+          unboundName(ctor.expression, "globalThis")))
+    );
+  }
+  function inlinePromise(executor: ts.Node) {
+    if (
+      (!ts.isArrowFunction(executor) && !ts.isFunctionExpression(executor)) ||
+      executor.asteriskToken
+    ) {
+      return undefined;
+    }
+    let argument: ts.Node = executor;
+    while (ts.isParenthesizedExpression(argument.parent)) {
+      argument = argument.parent;
+    }
+    const call = argument.parent;
+    return ts.isNewExpression(call) &&
+      call.arguments?.length === 1 &&
+      call.arguments[0] === argument &&
+      globalPromise(call.expression)
+      ? { call, executor }
+      : undefined;
   }
   function promiseMethod(node: ts.Expression, method: string) {
     return (
@@ -2257,20 +2296,19 @@ function fixedTimeouts(
       }
     }
   }
+  function returnedWait(request: ts.Expression) {
+    const value = blockOf(request).statements.find(ts.isReturnStatement)?.expression;
+    return value && boundValue(ts.isAwaitExpression(value) ? value.expression : value);
+  }
   function settlementIntent(value: ts.Expression, onIdle: boolean, request?: ts.Expression) {
     const part = resolverPart(value);
     if (part) {
-      if (
-        request &&
-        !blockOf(request).statements.some((statement) => {
-          if (!ts.isReturnStatement(statement) || !statement.expression) {
-            return false;
-          }
-          const returned = resolverPart(boundValue(statement.expression));
-          return returned?.name === "promise" && returned.group === part.group;
-        })
-      ) {
-        return undefined;
+      if (request) {
+        const wait = returnedWait(request);
+        const returned = wait && resolverPart(wait);
+        if (returned?.name !== "promise" || returned.group !== part.group) {
+          return undefined;
+        }
       }
       return part.name === "reject" ||
         (part.name === "resolve" && (onIdle || raced.has(part.group)))
@@ -2283,16 +2321,13 @@ function fixedTimeouts(
       return undefined;
     }
     const executor = parameter.parent;
-    const call = executor.parent;
+    const promise = inlinePromise(executor);
     if (
-      (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) &&
-      ts.isNewExpression(call) &&
-      call.arguments?.[0] === executor &&
-      (!request || functionOwner(request) === executor) &&
-      globalPromise(call.expression)
+      promise &&
+      (!request || functionOwner(request) === executor || returnedWait(request) === promise.call)
     ) {
-      return parameter === executor.parameters[1] ||
-        (parameter === executor.parameters[0] && (onIdle || raced.has(call)))
+      return parameter === promise.executor.parameters[1] ||
+        (parameter === promise.executor.parameters[0] && (onIdle || raced.has(promise.call)))
         ? "deadline"
         : "delay";
     }
@@ -2434,6 +2469,33 @@ function fixedTimeouts(
     }
     return provesDeadline(handler.body) ? "deadline" : possible ? "possible" : "delay";
   }
+  function directStatement(call: ts.Expression) {
+    let parent = call.parent;
+    while (
+      ts.isParenthesizedExpression(parent) ||
+      ts.isAwaitExpression(parent) ||
+      (ts.isPropertyAccessExpression(parent) &&
+        ts.isCallExpression(parent.parent) &&
+        parent.parent.expression === parent)
+    ) {
+      parent = ts.isPropertyAccessExpression(parent) ? parent.parent.parent : parent.parent;
+    }
+    return ts.isVariableDeclaration(parent) ? parent.parent.parent : parent;
+  }
+  function inSequence(call: ts.Expression, body: ts.Node, after: number) {
+    const statement = directStatement(call);
+    return (
+      ((ts.isArrowFunction(statement) && statement.body === body) ||
+        ((ts.isBlock(body) || ts.isSourceFile(body)) &&
+          statement.parent === body &&
+          (ts.isExpressionStatement(statement) ||
+            ts.isReturnStatement(statement) ||
+            ts.isVariableStatement(statement)))) &&
+      !controlPoints
+        .get(functionOwner(call))
+        ?.some((point) => point.end >= after && point.end <= call.pos)
+    );
+  }
   function enforcesDeadline(
     node: ts.CallExpression | ts.NewExpression,
     receiver: ReturnType<typeof deadlineReceiver>,
@@ -2457,7 +2519,9 @@ function fixedTimeouts(
     let uncertain = false;
     const block = blockOf(node);
     const owner = functionOwner(node);
-    const suspension = suspensionPoints.get(owner)?.find((position) => position >= node.end);
+    const suspension = controlPoints
+      .get(owner)
+      ?.find((point) => suspends(point) && point.end >= node.end)?.end;
     const exit = block.statements.find(
       (statement) =>
         statement.pos >= node.end &&
@@ -2471,19 +2535,8 @@ function fixedTimeouts(
         continue;
       }
       const key = callbackIdentity(callback);
-      let parent = registration.parent;
-      while (ts.isPropertyAccessExpression(parent) && ts.isCallExpression(parent.parent)) {
-        parent = parent.parent.parent;
-      }
-      const statement = ts.isVariableDeclaration(parent) ? parent.parent.parent : parent;
-      const direct =
-        registration === node ||
-        (request && registration.pos <= node.pos && registration.end >= node.end) ||
-        ((ts.isExpressionStatement(statement) ||
-          (request && (ts.isVariableStatement(statement) || ts.isReturnStatement(statement)))) &&
-          (ts.isSourceFile(statement.parent) || ts.isBlock(statement.parent)) &&
-          statement.parent.pos <= block.pos &&
-          statement.parent.end >= block.end);
+      const replacesDuration =
+        request && method.name.text === "setTimeout" && registration.end > node.end;
       const duration = registration.arguments[0];
       const removal =
         /^(?:off|removeListener|removeAllListeners)$/u.test(method.name.text) ||
@@ -2492,6 +2545,27 @@ function fixedTimeouts(
           duration &&
           ts.isNumericLiteral(duration) &&
           Number(duration.text) === 0);
+      const listenerOwner = functionOwner(registration);
+      const container = listenerOwner.parent;
+      const promise =
+        request &&
+        listenerOwner !== owner &&
+        (inlinePromise(listenerOwner) ??
+          ((removal || replacesDuration) &&
+            container &&
+            ts.isCallExpression(container) &&
+            inlinePromise(functionOwner(container))));
+      const statement = directStatement(registration);
+      const direct = promise
+        ? inSequence(promise.call, block, node.end) &&
+          inSequence(registration, promise.executor.body, promise.executor.body.pos)
+        : registration === node ||
+          (request && registration.pos <= node.pos && registration.end >= node.end) ||
+          ((ts.isExpressionStatement(statement) ||
+            (request && (ts.isVariableStatement(statement) || ts.isReturnStatement(statement)))) &&
+            (ts.isSourceFile(statement.parent) || ts.isBlock(statement.parent)) &&
+            statement.parent.pos <= block.pos &&
+            statement.parent.end >= block.end);
       const scope = blockOf(registration);
       const cleanup =
         removal &&
@@ -2501,14 +2575,15 @@ function fixedTimeouts(
         ((scope.parent.pos <= node.pos && scope.parent.end >= node.end) ||
           (scope.parent.parent === block && (!exit || scope.parent.end <= exit.pos)));
       if (
-        functionOwner(registration) !== owner ||
+        (listenerOwner !== owner &&
+          (!promise || functionOwner(promise.call) !== owner || promise.call.pos < node.end)) ||
         (suspension !== undefined && registration.pos >= suspension) ||
         (!cleanup && exit && registration.pos >= exit.end)
       ) {
         uncertain = true;
         continue;
       }
-      if (request && method.name.text === "setTimeout" && registration.end > node.end) {
+      if (replacesDuration) {
         return false;
       }
       if (!direct && !cleanup) {
@@ -2637,11 +2712,11 @@ function fixedTimeouts(
     return [];
   }
   function collectWrites(node: ts.Node): void {
-    if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) {
+    if (suspends(node) || ts.isReturnStatement(node) || ts.isThrowStatement(node)) {
       const owner = functionOwner(node);
-      const points = suspensionPoints.get(owner) ?? [];
-      points.push(node.end);
-      suspensionPoints.set(owner, points);
+      const points = controlPoints.get(owner) ?? [];
+      points.push(node);
+      controlPoints.set(owner, points);
     }
     if (ts.isBinaryExpression(node)) {
       if (

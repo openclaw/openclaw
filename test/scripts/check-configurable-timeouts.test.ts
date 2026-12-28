@@ -3460,3 +3460,108 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "src/tuples.ts:3 fixed timeoutMs: 3900",
   ]);
 });
+
+it("tracks timeout listeners across synchronous native Promise executors", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const open = (signal = "") => `const r = https.get(url, { timeout: 5000${signal} });`;
+  const stop = 'r.once("timeout", () => r.destroy())';
+  const wait = (body: string) => "return new Promise((resolve, reject) => " + body + ");";
+  const cases = [
+    ["return", wait(`{ ${stop}; }`), true],
+    ["expression", wait(stop), true],
+    ["named-handler", wait('{ function stop() { r.destroy(); } r.once("timeout", stop); }'), true],
+    ["global-constructor", `return new globalThis.Promise((() => ${stop}));`, true],
+    ["awaited", `return await new Promise(() => ${stop});`, true],
+    ["assigned", `const pending = new Promise(function () { ${stop}; }); return pending;`, true],
+    ["before-await", `return new Promise(async () => { ${stop}; await ready(); });`, true],
+    ["bound-reject", wait('{ r.on("response", resolve); r.on("timeout", reject); }'), true],
+    [
+      "unobserved-promise",
+      'new Promise((_, reject) => r.on("timeout", reject)); return other;',
+      false,
+    ],
+    ["unrelated-reject", 'return new Promise((_, reject) => r.on("timeout", otherReject));', false],
+    ["observes", wait('r.once("timeout", notify)'), false],
+    ["wrong-event", wait('r.once("response", () => r.destroy()).on("timeout", notify)'), false],
+    [
+      "other-request",
+      wait('{ const second = https.get(url); r.once("timeout", () => second.destroy()); }'),
+      false,
+    ],
+    ["matched-controller", wait('r.once("timeout", () => c.abort())'), true, ", signal: c.signal"],
+    [
+      "other-controller",
+      wait('r.once("timeout", () => other.abort())'),
+      false,
+      ", signal: c.signal",
+    ],
+    ["branch", wait(`{ if (enabled) ${stop}; }`), false],
+    ["conditional-expression", wait(`enabled && ${stop}`), false],
+    ["conditional-executor", `if (enabled) { ${wait(stop)} }`, false],
+    ["conditional-constructor", `return enabled && new Promise(() => ${stop});`, false],
+    ["deferred-executor", `return () => new Promise(() => ${stop});`, false],
+    ["timer", wait(`{ setImmediate(() => ${stop}); }`), false],
+    ["microtask", wait(`{ queueMicrotask(() => ${stop}); }`), false],
+    ["referenced-executor", `const install = () => ${stop}; return new Promise(install);`, false],
+    ["non-native", `return new Deferred(() => ${stop});`, false],
+    ["shadowed", `const Promise = Deferred; ${wait(stop)}`, false],
+    ["reassigned", `Promise = Deferred; ${wait(stop)}`, false],
+    ["global-write", `globalThis.Promise = Deferred; ${wait(stop)}`, false],
+    ["node-global-write", `global.Promise = Deferred; ${wait(stop)}`, false],
+    [
+      "global-shadow",
+      `const globalThis = env; return new globalThis.Promise(() => ${stop});`,
+      false,
+    ],
+    ["generator", `return new Promise(function* () { ${stop}; });`, false],
+    ["later-executor", `await ready(); ${wait(stop)}`, false],
+    ["async-iteration", `for await (const part of chunks) notify(part); ${wait(stop)}`, false],
+    ["later-listener", `return new Promise(async () => { await ready(); ${stop}; });`, false],
+    ["argument-suspension", `return new Promise(() => ${stop}, await ready());`, false],
+    ["outer-exit", `if (done) return; ${wait(stop)}`, false],
+    ["inner-exit", wait(`{ if (done) return; ${stop}; }`), false],
+    ["removed", wait(`{ ${stop}; r.removeAllListeners("timeout"); }`), false],
+    [
+      "close-cleanup",
+      'const stop = () => r.destroy(); r.once("timeout", stop); r.once("close", () => r.off("timeout", stop));',
+      true,
+    ],
+    [
+      "uninvoked-cleanup",
+      'const stop = () => r.destroy(); r.once("timeout", stop); function cleanup() { r.off("timeout", stop); }',
+      true,
+    ],
+    ["remove-outer", `${stop}; ${wait('r.removeAllListeners("timeout")')}`, false],
+    [
+      "maybe-remove-outer",
+      `${stop}; ${wait('{ if (done) r.removeAllListeners("timeout"); }')}`,
+      false,
+    ],
+    ["other-removal", `${stop}; ${wait('r.off("timeout", notify)')}`, true],
+    [
+      "queued-removal",
+      wait(`{ ${stop}; queueMicrotask(() => r.removeAllListeners("timeout")); }`),
+      false,
+    ],
+    ["replaced-duration", wait(`{ ${stop}; r.setTimeout(configured); }`), false],
+    ["replaced-listener", `r.once = notify; ${wait(stop)}`, false],
+  ] as const;
+  for (const [name, body, , signal] of cases) {
+    write(
+      `src/${name}.ts`,
+      `import https from "node:https";\nasync function run() { const c = new AbortController(), other = new AbortController(); ${open(signal)} ${body} }`,
+    );
+  }
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const expected = (blocking: boolean) =>
+    cases
+      .filter((row) => row[2] === blocking)
+      .map(([name]) => `src/${name}.ts:2 fixed timeout: 5000`)
+      .toSorted();
+  expect.soft(findings.toSorted()).toEqual(expected(true));
+  expect(warnings.toSorted()).toEqual(expected(false));
+});
