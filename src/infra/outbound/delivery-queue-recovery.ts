@@ -646,6 +646,35 @@ async function drainQueuedEntry(
         : `Delivery entry ${entry.id} reconciled ${entry.recoveryState} as not sent; replaying`,
     );
   }
+  if (entry.expectedRouteKey !== undefined) {
+    let allowed: boolean | undefined;
+    try {
+      const { checkExecReportRoute } = await import("../../auto-reply/reply/exec-exit-delivery.js");
+      allowed =
+        entry.sessionGeneration &&
+        (await checkExecReportRoute(
+          entry.sessionGeneration,
+          entry.expectedRouteKey,
+          () => stateContext.workerContext.admission.assertCurrent(),
+          { cfg: opts.cfg, env: resolveDeliveryQueueStateEnv(opts.stateDir, stateContext) },
+        ));
+    } catch {
+      stateContext.workerContext.admission.assertCurrent();
+      opts.order?.defer(entry);
+      opts.log.warn(
+        `Delivery ${entry.id} deferred because its original conversation could not be checked.`,
+      );
+      return "deferred";
+    }
+    if (opts.shouldContinue?.() === false) {
+      return "stopped";
+    }
+    if (!allowed) {
+      const error = "The original conversation no longer accepts automatic replies.";
+      opts.onFailed?.(entry, error);
+      return settleQueuedFailure({ ...opts, error }, stateContext);
+    }
+  }
   const payloadOutcomes: OutboundPayloadDeliveryOutcome[] = [];
   const messageSentEvents: IndexedMessageSentEvent[] = [];
   let postSendState: QueuedPostSendState | undefined;
@@ -1123,24 +1152,7 @@ async function processQueuedRecovery(
   if (opts.shouldContinue?.() === false) {
     return "stop";
   }
-  let admission = resolveAdmission();
-  if (admission.status === "allowed" && entry.expectedRouteKey !== undefined) {
-    const { checkExecReportRoute } = await import("../../auto-reply/reply/exec-exit-delivery.js");
-    const allowed =
-      entry.sessionGeneration &&
-      (await checkExecReportRoute(
-        entry.sessionGeneration,
-        entry.expectedRouteKey,
-        () => stateContext.workerContext.admission.assertCurrent(),
-        { cfg: opts.cfg, env: resolveDeliveryQueueStateEnv(opts.stateDir, stateContext) },
-      ));
-    if (!allowed) {
-      admission = {
-        status: "permanent_rejection",
-        reason: "The original conversation no longer accepts automatic replies.",
-      };
-    }
-  }
+  const admission = resolveAdmission();
   if (admission.status !== "allowed") {
     const settled = await settleQueuedFailure({ ...opts, error: admission.reason }, stateContext);
     const logLabel = context.kind === "startup" ? "Recovery" : context.logLabel;

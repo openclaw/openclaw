@@ -68,7 +68,11 @@ export function captureExecExitDelivery(
     return { visibility: "private" };
   }
   const original = bindReportAccount(target.deliveryContext);
-  const routeKey = outboundRouteBinding(getSessionEventRuntimeConfig(), original);
+  const routeKey = outboundRouteBinding(
+    getSessionEventRuntimeConfig(),
+    original,
+    visibility === "parent",
+  );
   const reportRoute =
     original &&
     (!route || channelRouteDedupeKey(bindReportAccount(route)) === channelRouteDedupeKey(original))

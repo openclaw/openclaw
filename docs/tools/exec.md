@@ -80,7 +80,7 @@ On Linux, processes of the same user can read the service's environment with `sy
 </ParamField>
 
 <ParamField path="replyOnExit" type="boolean" default="false">
-Request the parent’s final answer for this command in the original chat when it exits in the background, even after a private worker handoff. A changed or missing route leaves it unsent.
+Request the parent’s final answer in the original chat on background exit. After a private worker handoff, delivery needs a verified sender (Telegram or Slack). A changed or missing route leaves it unsent.
 </ParamField>
 
 <ParamField path="timeoutSeconds" type="number" default="tools.exec.timeoutSeconds">

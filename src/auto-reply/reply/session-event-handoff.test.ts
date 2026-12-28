@@ -978,6 +978,15 @@ describe("session event target custody", () => {
         () => captureTarget("main", sessionKey, { env, replyOnExit: true }),
       );
     const parent = await capture();
+    using verified = vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead");
+    verified.mockReturnValue(createChannelTestPluginBase({ id: "telegram" }));
+    expect(captureExecExitDelivery(parent, route, true, false)?.reportRoute).toBeFalsy();
+    verified.mockReturnValue(
+      createChannelTestPluginBase({
+        id: "telegram",
+        config: { resolveOutboundSenderId: () => "poster" },
+      }),
+    );
     const marked = captureExecExitDelivery(parent, route, true, false);
     const options = {
       ...eventScope,

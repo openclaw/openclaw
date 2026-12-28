@@ -844,7 +844,10 @@ test("reports only the marked command after a private parent turn closes", async
   const sessionKey = "agent:main:telegram:group:-100001:topic:42";
   const runId = "parent-followup";
   vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
-    createChannelTestPluginBase({ id: "telegram" }),
+    createChannelTestPluginBase({
+      id: "telegram",
+      config: { resolveOutboundSenderId: () => "poster" },
+    }),
   );
   const scope = { agentId: "main", sessionKey };
   const route = { channel: "telegram", to: "-100001", threadId: "42", accountId: "default" };

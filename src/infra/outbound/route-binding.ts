@@ -9,6 +9,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 export function outboundRouteBinding(
   cfg: OpenClawConfig,
   route: DeliveryContext | undefined,
+  requireSender = false,
 ): string {
   if (
     !route?.channel ||
@@ -25,6 +26,9 @@ export function outboundRouteBinding(
   );
   const adapter = getLoadedChannelPluginForRead(route.channel)?.config;
   const binding = [channelRouteDedupeKey(route), sender];
+  if (requireSender && !adapter?.resolveOutboundSenderId) {
+    return "";
+  }
   if (adapter?.resolveOutboundSenderId) {
     try {
       const id = adapter.resolveOutboundSenderId(cfg, route.accountId);
