@@ -1881,13 +1881,14 @@ button.chat-reply-attribution__target:disabled {
       pointer-events: var(--chat-footer-disclosure-pointer-events);
     }
 
-    .chat-group-messages > .chat-bubble:hover + .chat-message-footer,
-    .chat-group-messages > .chat-message--reply:hover + .chat-message-footer,
     .chat-message-footer:hover,
     .chat-group-messages
-      > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed)
+      > :is(.chat-bubble, .chat-message--reply):is(
+        :hover,
+        :focus-within,
+        .chat-bubble--actions-revealed
+      )
       + .chat-message-footer,
-    .chat-group-messages > .chat-message--reply:focus-within + .chat-message-footer,
     .chat-group-messages
       > .chat-message--reply:has(> .chat-bubble--actions-revealed)
       + .chat-message-footer,
