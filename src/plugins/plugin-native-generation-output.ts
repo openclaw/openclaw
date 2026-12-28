@@ -126,18 +126,30 @@ export function retainedPluginGenerationOutputs(
     const match = recorded.find(([root]) => isPathInside(root, file));
     if (match) {
       const [root, facts] = match;
-      const physicalParent = fs.realpathSync.native(configured);
-      if (
-        !facts.some((fact) => fact.redirectedGeneration) &&
-        (path.relative(physicalParent, path.dirname(root)) ||
-          !path.relative(
-            physicalParent,
-            resolvePluginSourceCapturesDirectory(fs.realpathSync.native(stateDir)),
-          ))
-      ) {
-        return false;
+      const parent = path.dirname(root);
+      const matches = isConfiguredCaptureParent(configured, parent);
+      if (matches === undefined) {
+        throw new Error(unobservableParent);
       }
-      assertGeneration(root, facts, physicalParent, entries);
+      if (!facts.some((fact) => fact.redirectedGeneration)) {
+        if (!matches) {
+          return false;
+        }
+        let stateParent: string;
+        try {
+          stateParent = resolvePluginSourceCapturesDirectory(fs.realpathSync.native(stateDir));
+        } catch (cause) {
+          throw new Error(unobservableParent, { cause });
+        }
+        if (!path.relative(parent, stateParent)) {
+          return false;
+        }
+        throw new Error(relocation);
+      }
+      if (!matches) {
+        throw new Error(relocation);
+      }
+      assertGeneration(root, facts, entries);
       return true;
     }
     const relative = path.relative(boundary, file);
@@ -173,14 +185,8 @@ export function retainedPluginGenerationOutputs(
   };
 }
 
-function assertGeneration(
-  root: string,
-  facts: GenerationOutput[],
-  parent: string,
-  entries?: readonly string[],
-) {
+function assertGeneration(root: string, facts: GenerationOutput[], entries?: readonly string[]) {
   if (
-    path.relative(parent, path.dirname(root)) ||
     entries?.some(
       (file) => isPathInside(root, file) || isPathInside(root, fs.realpathSync.native(file)),
     )

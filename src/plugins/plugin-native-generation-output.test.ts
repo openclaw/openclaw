@@ -33,11 +33,15 @@ function denyCanonicalCaptureParent(configured: string) {
 
 it.each([
   "verified",
+  "verified parent with denied path",
   "selective sibling",
   "older receipt",
+  "older receipt with denied path",
   "replaced directory",
   "replaced token",
   "redirected parent",
+  "redirected parent with denied path",
+  "unknown parent with denied path",
   "mismatched binding",
   "unreadable token",
   "declared source",
@@ -58,15 +62,19 @@ it.each([
       plugins: [{ id: "fixture", rootDir: root }],
     });
     const record = index.plugins[0]!;
-    const capture = async (source: string, declared?: string) => {
+    const capture = async (
+      source: string,
+      declared?: string,
+      capturePlacement: "state" | "temporary" = "state",
+    ) => {
       await using resources = new AsyncDisposableStack();
-      const instance = retainPluginSourceCaptureInstance(fixture.stateDir, "state");
+      const instance = retainPluginSourceCaptureInstance(fixture.stateDir, capturePlacement);
       resources.defer(() => instance.releaseAsync());
       const directory = instance.createDirectory("probe-");
       const cache = createPluginCache();
       resources.use(cache);
       return await withPluginSourceCaptureStorage(
-        { stateDir: fixture.stateDir, placement: "state" },
+        { stateDir: fixture.stateDir, placement: capturePlacement },
         () =>
           withPluginCache(cache, async () => {
             preparePluginNativeAdmissions(index, cache);
@@ -155,10 +163,17 @@ it.each([
       }
       return;
     }
+    using observations = new DisposableStack();
     let declared: string | undefined;
-    let restoreObservation: (() => void) | undefined;
+    const deniedParent = mode.endsWith("with denied path");
+    const configured = path.join(fixture.stateDir, "tmp", "plugin-captures");
+    if (deniedParent) {
+      const lookup = denyCanonicalCaptureParent(configured);
+      observations.defer(() => lookup.mockRestore());
+    }
     switch (mode) {
       case "older receipt":
+      case "older receipt with denied path":
         delete persisted.redirectedGeneration;
         break;
       case "replaced directory": {
@@ -171,12 +186,23 @@ it.each([
         fs.renameSync(priorToken, fixture.path("prior-token"));
         fs.copyFileSync(fixture.path("prior-token"), priorToken);
         break;
-      case "redirected parent": {
-        const stored = path.join(fixture.stateDir, "tmp", "plugin-captures");
+      case "redirected parent":
+      case "redirected parent with denied path": {
         const other = fixture.path("another-capture-volume");
         fs.mkdirSync(other);
-        fs.unlinkSync(stored);
-        fs.symlinkSync(other, stored, "junction");
+        fs.unlinkSync(configured);
+        fs.symlinkSync(other, configured, "junction");
+        break;
+      }
+      case "unknown parent with denied path": {
+        const original = fs.statSync;
+        const observe = vi.spyOn(fs, "statSync").mockImplementation((...args) => {
+          if (args[0] === configured) {
+            throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+          }
+          return Reflect.apply(original, fs, args);
+        });
+        observations.defer(() => observe.mockRestore());
         break;
       }
       case "mismatched binding":
@@ -190,21 +216,20 @@ it.each([
           }
           return Reflect.apply(original, fs, args);
         });
-        restoreObservation = () => observe.mockRestore();
+        observations.defer(() => observe.mockRestore());
         break;
       }
       case "declared source":
         declared = firstArtifact.capturedPath;
         break;
     }
-    if (mode !== "verified") {
-      try {
-        await expect(capture(nextFile, declared)).rejects.toThrow(
-          "Reinstall the plugin from a clean source directory",
-        );
-      } finally {
-        restoreObservation?.();
-      }
+    const nextCapture = capture(nextFile, declared, deniedParent ? "temporary" : "state");
+    if (mode !== "verified" && mode !== "verified parent with denied path") {
+      await expect(nextCapture).rejects.toThrow(
+        mode === "unknown parent with denied path"
+          ? "could not compare the configured capture storage"
+          : "Reinstall the plugin from a clean source directory",
+      );
       expect(fs.readFileSync(notice, "utf8")).toBe("operator-supplied companion");
       expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
         "first synthetic native member",
@@ -232,7 +257,7 @@ it.each([
       );
       return;
     }
-    const next = await capture(nextFile);
+    const next = await nextCapture;
     expect(path.dirname(path.dirname(next.capturedRoot))).not.toBe(previousGeneration);
     const tokenMember = Object.values(next.members).some((m) => m.source === priorToken);
     const priorMember = Object.values(next.members).some(
@@ -248,6 +273,12 @@ it.each([
     );
     expect(tokenMember).toBe(false);
     expect(priorMember).toBe(false);
+    if (deniedParent) {
+      expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+        "first synthetic native member",
+      );
+      return;
+    }
     const thirdFile = path.join(root, "third.node");
     fs.writeFileSync(thirdFile, "third synthetic native member");
     const third = await capture(thirdFile);
