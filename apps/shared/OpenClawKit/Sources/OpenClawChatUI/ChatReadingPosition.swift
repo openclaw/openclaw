@@ -841,6 +841,10 @@ final class ChatReadingPosition {
 
     private var lastPull: CGFloat = 0
 
+    var viewportHeight: CGFloat? {
+        self.scroller?.bounds.height
+    }
+
     var mode: ScrollFollowTarget? {
         self.policy.mode
     }

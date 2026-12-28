@@ -241,6 +241,57 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(collection.indexPathsForVisibleItems.sorted(), visible)
     }
 
+    func testOpeningChatListsOlderRowsOnceItIsUncovered() async throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        defer { model.detachTransport() }
+        let text = String(repeating: "The river path stays open after rain. ", count: 40)
+        model.replaceMessages((0..<60).map { index in
+            OpenClawChatMessage(
+                role: index.isMultiple(of: 2) ? "user" : "assistant",
+                content: [.init(type: "text", text: "\(index) \(text)")],
+                timestamp: Double(index))
+        })
+        let cover = OpenClawChatCover()
+        let host = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, showsComposer: false)
+            .environment(\.openClawChatCover, cover))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 680))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        func find(in view: UIView) -> UICollectionView? {
+            if let collection = view as? UICollectionView { return collection }
+            return view.subviews.lazy.compactMap { find(in: $0) }.first
+        }
+        func settle() async throws {
+            for _ in 0..<15 {
+                host.view.layoutIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func rows(_ list: UICollectionView) -> Int {
+            (0..<list.numberOfSections).reduce(0) { $0 + list.numberOfItems(inSection: $1) }
+        }
+        func distanceFromEnd(_ list: UICollectionView) -> CGFloat {
+            list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.maxY
+        }
+        try await settle()
+        let list = try XCTUnwrap(find(in: host.view))
+        XCTAssertLessThan(rows(list), 12)
+        XCTAssertGreaterThan(list.contentSize.height, list.bounds.height)
+        XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)
+
+        cover.isCovered = false
+        try await settle()
+        XCTAssertGreaterThanOrEqual(rows(list), 60)
+        XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)
+
+        cover.isCovered = true
+        try await settle()
+        XCTAssertGreaterThanOrEqual(rows(list), 60)
+    }
+
     func testMountedReaderReleasesSupersededReplies() async throws {
         final class Detail {
             weak var value: NSString?

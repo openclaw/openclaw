@@ -664,6 +664,7 @@ extension OpenClawChatView {
                 .modifier(ChatWorkingLineExit(
                     self.showsWorkingIndicator,
                     answer: self.hasVisibleStreamingAssistantText))
+                .modifier(ChatFullListing(viewModel: self.viewModel, scroll: self.scroll))
                 .chatOlderHistoryTrigger(
                     self.olderHistory,
                     viewModel: self.viewModel,
@@ -1000,7 +1001,13 @@ extension OpenClawChatView {
         }
         let latestReply = cells.last { $0.part?.boundaryID == nil }?.id
         let previousReply = cells.last { $0.id != .live && $0.part?.boundaryID == nil }?.id
-        let shown = self.viewModel.showsLatestRowsOnly ? cells.latest(filling: ChatLaunchRows.height) : cells[...]
+        let shown = if self.viewModel.showsLatestRowsOnly {
+            cells.latest(filling: ChatLaunchRows.height)
+        } else if self.scroll.fullyListedSession != self.viewModel.currentSessionTarget, !self.isSearchPresented {
+            cells.latest(filling: self.scroll.readingPosition.viewportHeight ?? ChatLaunchRows.height)
+        } else {
+            cells[...]
+        }
         ForEach(shown.dropLast(ungroupedLiveCell == nil ? 0 : 1)) { cell in
             ChatDeferredContent {
                 VStack(alignment: .leading, spacing: 0) {

@@ -122,6 +122,7 @@ final class ChatScrollFollowState {
     var hasNewerContentBelow = false
     #if os(iOS)
     var isKeyboardTransitioning = false
+    var fullyListedSession: OpenClawChatSessionTarget?
     #endif
 
     init() {
