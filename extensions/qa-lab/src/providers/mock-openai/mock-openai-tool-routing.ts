@@ -365,10 +365,12 @@ export function buildPendingCodeModeWait(
 function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
+  recovering: boolean,
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
   const current = plan.matchedWait && findCurrentToolOutput(input);
+  const unseen = recovering && current ? new Set(calls.keys()) : undefined;
   // Repeated delivery of one pending receipt can start independent polls.
   // Only ancestors of the answered poll must themselves still be pending.
   const ancestors = new Set([plan.plannedToolCallId]);
@@ -390,7 +392,10 @@ function conflictsWithToolPlan(
       if (!prior) {
         return false;
       }
-      if (!matchesMockCall(id, prior.plannedToolCallId, prior.plannedToolItemId)) {
+      if (
+        unseen?.has(prior.plannedToolCallId) ||
+        !matchesMockCall(id, prior.plannedToolCallId, prior.plannedToolItemId)
+      ) {
         return true;
       }
       const target = readPendingTarget(call);
@@ -405,6 +410,7 @@ function conflictsWithToolPlan(
     ) {
       return false;
     }
+    unseen?.delete(call.call_id);
     const expected = calls.get(call.call_id);
     if (!expected) {
       return false;
@@ -601,7 +607,7 @@ export function readScenarioToolCompletion(
       changedTarget ||
       echoedWaits === null ||
       (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
-      (validationPlan && conflictsWithToolPlan(input, validationPlan)),
+      (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan)),
     ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,

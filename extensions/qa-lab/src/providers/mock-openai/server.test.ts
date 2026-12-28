@@ -1415,6 +1415,8 @@ describe("qa mock openai server", () => {
         [wrongTarget, stillPending],
         [wrongTarget, stillPending, pending],
         [wait, redirected, exec, rootAgain],
+        [resumed, wait],
+        [{ ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` }, wait],
         [wait, resumed],
         [wait, redirected],
         [wait, { ...stillPending, call_id: `${stillPending.call_id}|wrong-item` }],
