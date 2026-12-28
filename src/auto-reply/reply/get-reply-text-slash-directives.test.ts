@@ -36,13 +36,14 @@ async function resolveTextSlashDirective(
     native?: boolean;
     authorized?: boolean;
     admin?: boolean;
+    storePath?: string;
     selection?: { agentDir: string; workspaceDir: string; provider: string; model: string };
     operatorDefault?: { provider: string; model: string };
   } = {},
 ) {
   const { native = false, authorized = true, admin = true } = options;
   const surface = native ? "discord" : "webchat";
-  const storePath = path.join(tempDirs.make(), "sessions.json");
+  const storePath = options.storePath ?? path.join(tempDirs.make(), "sessions.json");
   const sessionKey = `agent:main:${surface}:direct:user-1`;
   const ctx = buildTestCtx({
     Body: body,
@@ -162,15 +163,24 @@ it("applies a saved account with or without an inline task", async () => {
         authProfileOverride: "google:work+team",
         authProfileOverrideSource: "user",
       });
+      const task = "Explain these examples: ` /model status ` and ` /current `.";
       const { result, read } = await resolveTextSlashDirective(
-        "/model @google:work summarize this",
+        `/model @google:work ${task}`,
         options,
       );
-      expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: "summarize this" } });
+      expect(result).toMatchObject({ kind: "continue", result: { cleanedBody: task } });
       expect(read()).toMatchObject({
         authProfileOverride: "google:work",
         authProfileOverrideSource: "user",
       });
+      const rejected = { ...options, storePath: path.join(tempDirs.make(), "sessions.json") };
+      const expectRejected = async (body: string) => {
+        const attempt = await resolveTextSlashDirective(body, rejected);
+        expect
+          .soft(attempt.result, body)
+          .toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect.soft(attempt.read(), body).toEqual(attempt.storedBefore);
+      };
       for (const selector of [
         "@google:missing",
         "@google:work!",
@@ -178,6 +188,8 @@ it("applies a saved account with or without an inline task", async () => {
         "google/gemini-4-neon@google:work+team -s",
         "google/gemini-4-neon@",
         'google/gemini-4-neon@"google:work',
+        String.raw`"google/\q"@"google:work"`,
+        '@"google:work',
         '"google/gemini-4-neon"@google:work+team',
         'google/gemini-4-neon@"google:work"!',
         'google/gemini-4-neon@"" -s',
@@ -196,33 +208,19 @@ it("applies a saved account with or without an inline task", async () => {
         '"google/gemini-4-neon"@"google:work" /current',
         "@google:work /default",
         "@google:work /current",
+        "@google:work ` /model status ` /model @google:key",
       ]) {
-        const invalid = await resolveTextSlashDirective(
-          `/model ${selector} summarize this`,
-          options,
-        );
-        expect
-          .soft(invalid.result, selector)
-          .toMatchObject({ kind: "reply", reply: { isError: true } });
-        expect.soft(invalid.read(), selector).toEqual(invalid.storedBefore);
+        await expectRejected(`/model ${selector} summarize this`);
       }
       for (const flag of ["--runtime", "runtime=", "harness=", "-s --runtime", "--runtime="]) {
-        const partial = await resolveTextSlashDirective(`/model @google:work ${flag}`, options);
-        expect
-          .soft(partial.result, flag)
-          .toMatchObject({ kind: "reply", reply: { isError: true } });
-        expect.soft(partial.read(), flag).toEqual(partial.storedBefore);
+        await expectRejected(`/model @google:work ${flag}`);
       }
       for (const conflictBody of [
         "/default /model @google:work",
         "/current /model @google:work",
         "/current /model google/gemini-4-neon@google:work",
       ]) {
-        const conflict = await resolveTextSlashDirective(`${conflictBody} summarize this`, options);
-        expect
-          .soft(conflict.result, conflictBody)
-          .toMatchObject({ kind: "reply", reply: { isError: true } });
-        expect.soft(conflict.read(), conflictBody).toEqual(conflict.storedBefore);
+        await expectRejected(`${conflictBody} summarize this`);
       }
       for (const selector of [
         "@google:work summarize this",

@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { shouldForwardModelCommandToServer } from "./commands-registry.shared.js";
 import { extractModelDirective } from "./model.js";
+import { isModelIndependentDirectiveCommand } from "./reply/directive-handling.parse.js";
+
+it.each([
+  ["@google:work", true, true],
+  ['@"google:account+work"', true, true],
+  ["@google:work summarize this", true, false],
+  ["google/gemini-4-neon", false, true],
+  ["google/gemini-4-neon -s", true, true],
+  ["google/gemini-4-neon explain this", true, false],
+] as const)("routes /model %s without consuming inline tasks", (args, forward, independent) => {
+  expect(shouldForwardModelCommandToServer(args)).toBe(forward);
+  expect(isModelIndependentDirectiveCommand("model", args)).toBe(independent);
+});
 
 describe("extractModelDirective", () => {
   it.each([

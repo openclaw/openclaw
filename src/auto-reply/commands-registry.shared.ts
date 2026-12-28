@@ -27,7 +27,9 @@ const BROWSER_SAFE_THINKING_LEVELS: ThinkLevel[] = [
 export function shouldForwardModelCommandToServer(rawArgs: string): boolean {
   const args = rawArgs.trim();
   const normalized = args.toLowerCase();
-  return ["default", "list", "status"].includes(normalized) || /\s/u.test(args);
+  return (
+    args.startsWith("@") || ["default", "list", "status"].includes(normalized) || /\s/u.test(args)
+  );
 }
 
 export function canRunWithoutModel(policy: ChatCommandDefinition["modelIndependent"], args = "") {

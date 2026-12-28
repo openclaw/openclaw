@@ -3,6 +3,7 @@ import { normalizeStringEntries } from "@openclaw/normalization-core/string-norm
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelSelectionScope } from "../config/types.agent-defaults.js";
 import { escapeRegExp } from "../shared/regexp.js";
+import { findCodeRegions, isInsideCode } from "../shared/text/code-ranges.js";
 import { removeDirectiveSpan, type DirectiveRemoval } from "./reply/directive-parsing.js";
 
 export type { ModelSelectionScope } from "../config/types.agent-defaults.js";
@@ -63,19 +64,35 @@ function profileSelectionKind(reference?: string) {
     : undefined;
 }
 
-function containsAccountSelection(text: string): boolean {
-  if (text.includes("@")) {
-    for (const match of text.matchAll(ALL_MODEL_DIRECTIVES)) {
-      if (profileSelectionKind(match[1])) {
-        return true;
-      }
+function containsDirective(text: string, pattern: RegExp, accountsOnly = false): boolean {
+  let code: ReturnType<typeof findCodeRegions> | undefined;
+  for (const match of text.matchAll(pattern)) {
+    if (accountsOnly && !profileSelectionKind(match[1])) {
+      continue;
+    }
+    if (!isInsideCode(match.index, (code ??= findCodeRegions(text)))) {
+      return true;
     }
   }
   return false;
 }
 
+export function scanModelDirective(body: string) {
+  const directive = MODEL_DIRECTIVE_PATTERN.exec(body);
+  const options =
+    directive && !directive[1] ? MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN.exec(body) : null;
+  const modelOptionsOnlyMatch = options?.index === directive?.index ? options : null;
+  const match = modelOptionsOnlyMatch ?? directive;
+  return {
+    cleaned: match ? removeDirectiveSpan(body, match.index, match.index + match[0].length) : body,
+    hasDirective: Boolean(match),
+    match,
+    modelOptionsOnlyMatch,
+  };
+}
+
 export function extractModelDirective(
-  body?: string,
+  body = "",
   options?: {
     aliases?: string[];
     isKnownInlineModel?: (raw: string) => boolean;
@@ -91,12 +108,9 @@ export function extractModelDirective(
   hasDirective: boolean;
   source?: "alias" | "model";
 } {
-  if (!body) {
-    return { cleaned: "", scopeConflict: false, hasDirective: false };
-  }
-
-  const modelDirectiveMatch = MODEL_DIRECTIVE_PATTERN.exec(body);
-  const modelReference = modelDirectiveMatch?.[1];
+  const scanned = scanModelDirective(body);
+  const { match: modelMatch, modelOptionsOnlyMatch } = scanned;
+  const modelReference = modelOptionsOnlyMatch ? undefined : modelMatch?.[1];
   const quotedModel = modelReference?.startsWith('"')
     ? QUOTED_MODEL_PREFIX_RE.exec(modelReference)?.[0]
     : undefined;
@@ -107,28 +121,33 @@ export function extractModelDirective(
   const decodedProfile = decodeQuotedAtom(quotedProfile);
   const profileSelection = profileSelectionKind(modelReference);
   const accountOnly = profileSelection === "account";
-  const tail = modelDirectiveMatch
-    ? body.slice(modelDirectiveMatch.index + modelDirectiveMatch[0].length)
-    : "";
+  const tail = modelMatch ? body.slice(modelMatch.index + modelMatch[0].length) : "";
+  const malformedQuotedModel =
+    !modelReference && !modelOptionsOnlyMatch && tail.trimStart().startsWith('"');
+  if (malformedQuotedModel && !tail.includes('@"')) {
+    return { cleaned: body, hasDirective: false, scopeConflict: false };
+  }
   const aliases = normalizeStringEntries(options?.aliases);
   const aliasPattern =
-    (modelDirectiveMatch && !profileSelection) || aliases.length === 0
+    (modelMatch && !profileSelection) || aliases.length === 0
       ? undefined
       : new RegExp(
           String.raw`(?<!\S)\/(${aliases.map(escapeRegExp).join("|")})(?=$|\s|:)(?:\s*:)?${MODEL_TRAILING_OPTIONS_PATTERN}`,
-          "i",
+          "gi",
         );
   const invalidReference =
+    malformedQuotedModel ||
     (quotedModel !== undefined && !decodedModel) ||
     (quotedProfile !== undefined && !decodedProfile) ||
     modelReference?.endsWith("@") ||
     (quotedModel && tail.startsWith("@")) ||
     (profileSelection && /^\S/.test(tail));
   const competingSelection = profileSelection
-    ? MODEL_DIRECTIVE_PATTERN.test(tail) ||
-      aliasPattern?.test(tail) ||
-      aliasPattern?.test(body.slice(0, modelDirectiveMatch?.index))
-    : containsAccountSelection(tail);
+    ? containsDirective(tail, ALL_MODEL_DIRECTIVES) ||
+      (aliasPattern &&
+        (containsDirective(tail, aliasPattern) ||
+          containsDirective(body.slice(0, modelMatch?.index), aliasPattern)))
+    : tail.includes("@") && containsDirective(tail, ALL_MODEL_DIRECTIVES, true);
   if (invalidReference || competingSelection) {
     return {
       cleaned: body,
@@ -139,26 +158,23 @@ export function extractModelDirective(
       scopeConflict: false,
     };
   }
-  if (!modelReference && tail.trimStart().startsWith('"')) {
+  const match = modelMatch ?? aliasPattern?.exec(body);
+  if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
-  const optionsMatch =
-    modelReference === undefined ? MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN.exec(body) : null;
-  const modelOptionsOnlyMatch =
-    optionsMatch?.index === modelDirectiveMatch?.index ? optionsMatch : null;
-  const modelMatch = modelOptionsOnlyMatch ?? modelDirectiveMatch;
-
-  const match = modelMatch ?? aliasPattern?.exec(body);
-  const raw = modelOptionsOnlyMatch ? undefined : match?.[1]?.trim();
+  const cleaned = modelMatch
+    ? scanned.cleaned
+    : removeDirectiveSpan(body, match.index, match.index + match[0].length);
+  const raw = modelOptionsOnlyMatch ? undefined : match[1]?.trim();
   const rawRuntime = (
     modelOptionsOnlyMatch
       ? (modelOptionsOnlyMatch[1] ?? modelOptionsOnlyMatch[4])
-      : (match?.[2] ?? match?.[5])
+      : (match[2] ?? match[5])
   )?.trim();
   const scope = MODEL_SCOPE_OPTIONS.get(
     (modelOptionsOnlyMatch
       ? (modelOptionsOnlyMatch[2] ?? modelOptionsOnlyMatch[3])
-      : (match?.[3] ?? match?.[4])
+      : (match[3] ?? match[4])
     )
       ?.trim()
       .toLowerCase() ?? "",
@@ -182,12 +198,9 @@ export function extractModelDirective(
     rawProfile = split.profile;
   }
 
-  const cleaned = match
-    ? removeDirectiveSpan(body, match.index, match.index + match[0].length)
-    : body;
-  const scopeConflict = match
-    ? ADDITIONAL_MODEL_SCOPE_PATTERN.test(body.slice(match.index + match[0].length))
-    : false;
+  const scopeConflict = ADDITIONAL_MODEL_SCOPE_PATTERN.test(
+    body.slice(match.index + match[0].length),
+  );
   if (
     modelMatch &&
     rawModel &&
@@ -206,7 +219,7 @@ export function extractModelDirective(
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }
 
-  if (match && options?.onRemove) {
+  if (options?.onRemove) {
     removeDirectiveSpan(body, match.index, match.index + match[0].length, options.onRemove);
   }
   return {
@@ -216,7 +229,7 @@ export function extractModelDirective(
     rawRuntime,
     scope: scope ?? (accountOnly ? "session" : undefined),
     scopeConflict,
-    hasDirective: Boolean(match),
-    ...(match ? { source: modelMatch ? ("model" as const) : ("alias" as const) } : {}),
+    hasDirective: true,
+    source: modelMatch ? "model" : "alias",
   };
 }
