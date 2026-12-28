@@ -77,7 +77,7 @@ function mountSessionPanel({
       },
       normalizeKey: (key: string) => key,
     },
-    navigation: { pageHref: () => "/plugin" },
+    navigation: { pageHref: () => "/plugin", openPage: vi.fn() },
     redact: (text: string) => text,
     request,
     onEvent,
@@ -86,7 +86,7 @@ function mountSessionPanel({
   } as unknown as ControlUiHost;
   registerSessionPanel(host);
   const context = {
-    host,
+    host: { ...host, navigation: { ...host.navigation, openPage: vi.fn() } },
     props: { sessionKey, agentId: agentId ?? undefined },
     signal: controller.signal,
     presented: true,
@@ -309,6 +309,26 @@ it("describes the failed activity read without prescribing a recovery action", a
       "OpenClaw couldn’t load the requested session activity.",
     ),
   );
+});
+
+it("opens the full record in the panel’s own view", async () => {
+  const { detail, context } = mountPanel();
+  await vi.waitFor(() => expect(cards()).toHaveLength(3));
+  cards()[0]!.click();
+  detail.resolve({
+    record: { title: "Field notes", body: "sample" },
+    content: { nextOffset: null },
+  });
+  const link = await vi.waitFor(() => {
+    const anchor = preview().querySelector("a");
+    expect(anchor).not.toBeNull();
+    return anchor!;
+  });
+  link.click();
+  expect(context.host.navigation.openPage).toHaveBeenCalledWith({
+    id: "overview",
+    params: { agent: "main", vault: "test", record: "notes" },
+  });
 });
 
 it("returns from an unavailable preview to the activity event that opened it, not the first matching record", async () => {

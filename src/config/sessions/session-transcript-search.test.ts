@@ -813,9 +813,16 @@ describe("searchSessionTranscripts", () => {
       search("needl", { match: "prefix", sessionKeys: ["agent:main:archive"], recentWindow }).hits,
     ).toEqual([expect.objectContaining({ messageId: "best" })]);
 
-    const substring = search("开会", { sessionKeys, recentWindow });
+    const substring = search("开会", {
+      sessionKeys: [...sessionKeys, "agent:main:empty"],
+      recentWindow,
+    });
     expect(substring.hits).toEqual([]);
     expect(substring.truncated).toBe(true);
+    expect(substring.metadataSessionKeys?.toSorted()).toEqual([
+      "agent:main:archive",
+      "agent:main:recent",
+    ]);
     expect(search("开会", { sessionKeys: ["agent:main:archive"], recentWindow }).hits).toEqual([
       expect.objectContaining({ messageId: "best" }),
     ]);
@@ -877,7 +884,12 @@ describe("searchSessionTranscripts", () => {
           content: [
             {
               type: "text",
-              text: index === SESSION_SEARCH_SCAN_WINDOW ? "京都駅で切符を 予約" : `予約 ${index}`,
+              text:
+                index === 0
+                  ? "京都駅で切符を予約しました"
+                  : index === SESSION_SEARCH_SCAN_WINDOW
+                    ? "京都駅で切符を 予約"
+                    : `予約 ${index}`,
             },
           ],
         }),
@@ -899,6 +911,7 @@ describe("searchSessionTranscripts", () => {
     const refined = search("京都駅 予約", { match: "prefix", sessionKeys, recentWindow });
     expect(refined.hits.map((hit) => hit.messageId).toSorted()).toEqual([
       "best",
+      "m0",
       `m${SESSION_SEARCH_SCAN_WINDOW}`,
     ]);
     for (const [query, maxLookups] of [

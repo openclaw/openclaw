@@ -11,6 +11,7 @@ import {
   resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
+import { unwritablePackageAdvice } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
@@ -127,7 +128,7 @@ export async function prepareUpdate(params: {
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
-  const { channel, sha } = params;
+  const { channel, sha, signal } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
@@ -421,7 +422,7 @@ export async function prepareUpdate(params: {
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
-          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+          `The global package at ${runningRoot} is not writable. ${await unwritablePackageAdvice(env, runningRoot, packageTarget?.spec, params.restart)}`,
         );
       }
       const onStep = (name: string, status: UpdateRunStep["status"], detail?: string) => {
@@ -566,8 +567,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = await publishStaging(staging);
-      staging = undefined;
+      releaseRoot = await publishStaging(staging, { deadlineAtMs: deadline, signal });
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
@@ -665,7 +665,7 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
+      const abandonedRoot = releaseRoot ?? staging?.releaseRoot;
       if (
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
@@ -677,7 +677,7 @@ export async function prepareUpdate(params: {
           ).catch(() => undefined);
         }
         await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+          .rm(path.dirname(abandonedRoot), { recursive: true, force: true })
           .catch(() => undefined);
       }
       try {
