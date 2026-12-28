@@ -232,6 +232,17 @@ function nextSlackTs(): string {
   return `1767225601.${String(traceState.tsCounter).padStart(6, "0")}`;
 }
 
+function noteHumanThreadReply() {
+  noteSlackDraftConversationMessage({
+    accountId: "default",
+    channelId: CHANNEL_ID,
+    threadTs: INBOUND_TS,
+    messageTs: nextSlackTs(),
+    userId: "U_SECOND",
+    botUserId: "UBOT",
+  });
+}
+
 function asWireString(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
@@ -1228,16 +1239,25 @@ describe("slack delivery trace goldens", () => {
     { row: "running", label: undefined },
     { row: "commentary", label: undefined },
     { row: "commentary", label: "Build checks" },
+    { row: "replacement", label: undefined },
     { row: "settled", label: "Build checks" },
     { row: "settled", label: "Stopped" },
   ])("ends the card on Slack Stop (row: $row, label: $label)", async ({ row, label }) => {
     let streamTs: string | undefined;
-    const commentary = row === "commentary";
+    let firstStreamTs: string | undefined;
+    const replacement = row === "replacement";
+    const commentary = row === "commentary" || replacement;
     const settled = row === "settled";
     const toolProgress = settled || row === "running";
     const extra: DeliveryTraceStep[] = [];
     if (commentary) {
       extra.push({ kind: "partial", text: "Checking the build." }, { kind: "advance", ms: 2000 });
+      if (replacement) {
+        extra.push(
+          { kind: "tool-progress", name: "read", phase: "start" },
+          { kind: "advance", ms: 2000 },
+        );
+      }
     } else if (settled) {
       extra.push(
         { kind: "tool-progress", name: "write", phase: "result" },
@@ -1262,9 +1282,13 @@ describe("slack delivery trace goldens", () => {
       record: (call) => {
         if (call.method === "chat.startStream") {
           streamTs = (call.result as { ts?: string })?.ts;
+          firstStreamTs ??= streamTs;
         }
       },
       beforeStep: (step) => {
+        if (replacement && step.kind === "tool-progress" && step.name === "read") {
+          noteHumanThreadReply();
+        }
         if (step.kind === "cancel") {
           expect(streamTs).toBeDefined();
           markSlackStreamsStopped(traceState.client as unknown as WebClient, CHANNEL_ID, [
@@ -1274,9 +1298,26 @@ describe("slack delivery trace goldens", () => {
       },
     });
     const outMethods = events.filter((event) => event.dir === "out").map((event) => event.kind);
-    expect(wirePayloads(events, "chat.startStream")).toHaveLength(1);
+    const starts = wirePayloads(events, "chat.startStream");
+    expect(starts).toHaveLength(replacement ? 2 : 1);
+    if (replacement) {
+      expect(streamTs).not.toBe(firstStreamTs);
+      expect(wirePayloads(events, "chat.appendStream")).not.toContainEqual(
+        expect.objectContaining({ ts: streamTs }),
+      );
+      expect(starts[1]).toMatchObject({
+        thread_ts: INBOUND_TS,
+        chunks: expect.arrayContaining([
+          expect.objectContaining({
+            id: "openclaw_summary",
+            title: "Checking the build.",
+            status: "in_progress",
+          }),
+        ]),
+      });
+    }
     if (label) {
-      expect(wirePayloads(events, "chat.startStream")[0]).toMatchObject({
+      expect(starts[0]).toMatchObject({
         chunks: expect.arrayContaining([{ type: "plan_update", title: label }]),
       });
     }
@@ -1292,6 +1333,7 @@ describe("slack delivery trace goldens", () => {
       });
     }
     expect(wirePayloads(events, "chat.stopStream")).toEqual([
+      ...(replacement ? [expect.objectContaining({ ts: firstStreamTs })] : []),
       {
         channel: CHANNEL_ID,
         ts: streamTs,
@@ -1354,15 +1396,7 @@ describe("slack delivery trace goldens", () => {
         if (step.kind === "tool-progress") {
           progressEvents += 1;
           if (progressEvents === 2) {
-            traceState.tsCounter += 1;
-            noteSlackDraftConversationMessage({
-              accountId: "default",
-              channelId: CHANNEL_ID,
-              threadTs: INBOUND_TS,
-              messageTs: `1767225601.${String(traceState.tsCounter).padStart(6, "0")}`,
-              userId: "U_SECOND",
-              botUserId: "UBOT",
-            });
+            noteHumanThreadReply();
           }
         }
       },

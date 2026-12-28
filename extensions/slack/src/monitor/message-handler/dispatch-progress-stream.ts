@@ -275,7 +275,24 @@ export function createSlackNativeProgressStream(params: {
     forgetCurrentMessage();
   };
 
+  const commitSnapshot = (
+    accepted: SlackNativeStreamSnapshot,
+    draft: ChannelProgressDraftCompositorSnapshot,
+  ) => {
+    const summaryIsCommentary =
+      summaryAliasTaskId !== undefined &&
+      accepted.tasks.has(SLACK_SUMMARY_TASK_ID) &&
+      draft.lines.some(
+        (line) =>
+          typeof line === "object" &&
+          line.id?.startsWith("commentary:") &&
+          resolveSlackNativeLineTaskId(line) === summaryAliasTaskId,
+      );
+    snapshot = summaryIsCommentary ? { ...accepted, summaryIsCommentary } : accepted;
+  };
+
   const openMessage = async (open: {
+    draft: ChannelProgressDraftCompositorSnapshot;
     chunks: AnyChunk[] | undefined;
     text?: string;
     reserveText?: string;
@@ -311,7 +328,7 @@ export function createSlackNativeProgressStream(params: {
     if (!retainedThreadTs) {
       replyPlan.markSent();
     }
-    snapshot = planned.snapshot;
+    commitSnapshot(planned.snapshot, open.draft);
     snapshotSession = delivery.streamSession;
     planSteps.onMessage = planned.planStepIds;
     return {
@@ -416,6 +433,7 @@ export function createSlackNativeProgressStream(params: {
       }
       if (params.rollover && !hadSession) {
         const opened = await openMessage({
+          draft,
           chunks: full,
           ...(text ? { text } : {}),
           reserveFor: pendingCardChunks(),
@@ -473,17 +491,7 @@ export function createSlackNativeProgressStream(params: {
         snapshotSession = delivery.streamSession;
         commitText();
         if (chunks?.length) {
-          snapshot = reconciled.snapshot;
-          if (
-            summaryAliasTaskId &&
-            draft.lines.some(
-              (line) =>
-                typeof line === "object" &&
-                resolveSlackNativeLineTaskId(line) === summaryAliasTaskId,
-            )
-          ) {
-            snapshot.summaryIsCommentary = true;
-          }
+          commitSnapshot(reconciled.snapshot, draft);
         }
         sent = true;
         if (!params.rollover || countOwedRows() === 0) {
@@ -542,6 +550,7 @@ export function createSlackNativeProgressStream(params: {
       return false;
     }
     const opened = await openMessage({
+      draft,
       chunks: buildRunningChunks(draft),
       reserveText,
       reserveFor: pendingCardChunks(),
@@ -577,6 +586,7 @@ export function createSlackNativeProgressStream(params: {
         resolveNativeProgressNarration(draft, { commentaryRows: params.summaryRow }),
       );
       const opened = await openMessage({
+        draft,
         chunks: buildCurrentMessageChunks({
           draft,
           completed: true,
@@ -629,9 +639,8 @@ export function createSlackNativeProgressStream(params: {
       ) {
         return;
       }
-      const opened = await openMessage({
-        chunks: buildRunningChunks({ ...draft, lines: [...draft.lines, ...lines] }),
-      });
+      const remainder = { ...draft, lines: [...draft.lines, ...lines] };
+      const opened = await openMessage({ draft: remainder, chunks: buildRunningChunks(remainder) });
       if (!opened.accepted) {
         return;
       }
