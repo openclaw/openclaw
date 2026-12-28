@@ -24,8 +24,14 @@ const FEISHU_USER_AGENT = `openclaw-feishu-builtin/${pluginVersion}/${process.pl
 const FEISHU_SDK_ORIGIN = "https://open.feishu.cn";
 
 const ignoreSdkLog = () => undefined;
-const silentHttpLogger = {
-  error: ignoreSdkLog,
+const sdkHttpLogger = {
+  error(args: unknown) {
+    const failure: unknown = Array.isArray(args) ? args[0] : args;
+    const response = isRecord(failure) && isRecord(failure.response) ? failure.response : undefined;
+    if (typeof response?.status === "number") {
+      console.log(`Feishu SDK request failed (HTTP ${response.status})`);
+    }
+  },
   warn: ignoreSdkLog,
   info: ignoreSdkLog,
   debug: ignoreSdkLog,
@@ -341,7 +347,12 @@ function createFeishuHttpInstance(
     try {
       return await request(authority);
     } catch (error) {
-      assertReadAuthority?.();
+      try {
+        assertReadAuthority?.();
+      } catch (readError) {
+        console.log("Feishu read authority closed");
+        throw readError;
+      }
       if (fenceFailure) {
         throw fenceFailure;
       }
@@ -425,7 +436,7 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
 
   const tokenCache = sameCredentials ? cached.tokens : createSdkTokenCache(appId);
   const client = new Lark.Client({
-    logger: silentHttpLogger,
+    logger: sdkHttpLogger,
     cache: tokenCache.cache,
     appId,
     appSecret,
