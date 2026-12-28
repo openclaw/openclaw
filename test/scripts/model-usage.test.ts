@@ -2,6 +2,11 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { evaluateRuntimeEligibility } from "../../src/shared/config-eval.js";
+import {
+  parseSkillFrontmatter,
+  resolveSkillManifestMetadata,
+} from "../../src/skills/loading/frontmatter.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
@@ -34,6 +39,27 @@ const report = {
 };
 
 describe("bundled model-usage helper", () => {
+  it.each([
+    { bins: ["codexbar", "node"], eligible: true },
+    { bins: ["codexbar", "bun"], eligible: true },
+    { bins: ["codexbar"], eligible: false },
+    { bins: ["node", "bun"], eligible: false },
+  ])("declares its runtime requirements for $bins", ({ bins, eligible }) => {
+    const available = new Set(bins);
+    const metadata = resolveSkillManifestMetadata(
+      parseSkillFrontmatter(fs.readFileSync("skills/model-usage/SKILL.md", "utf8")),
+    );
+    expect(metadata).toBeDefined();
+    expect(
+      evaluateRuntimeEligibility({
+        ...metadata,
+        platform: "darwin",
+        hasBin: (bin) => available.has(bin),
+        hasEnv: () => false,
+        isConfigPathTruthy: () => false,
+      }),
+    ).toBe(eligible);
+  });
   it("reviews a BOM-prefixed UTF-8 upload outside the source checkout with no external commands", () => {
     const result = run(
       ["--provider", "claude", "--input", "-", "--format", "json", "--pretty"],

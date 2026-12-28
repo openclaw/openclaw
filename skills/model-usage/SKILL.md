@@ -7,7 +7,7 @@ metadata:
       {
         "emoji": "📊",
         "os": ["darwin", "linux"],
-        "requires": { "bins": ["codexbar"] },
+        "requires": { "bins": ["codexbar"], "anyBins": ["node", "bun"] },
         "install":
           [
             {
@@ -28,17 +28,23 @@ metadata:
 
 Get per-model usage cost from CodexBar's local cost logs. Supports "current model" (most recent daily entry) or "all models" summaries for Codex or Claude.
 
-CodexBar ships CLI builds for macOS and Linux. When `codexbar` is on `PATH`, the skill reads local usage directly; the bundled Node.js helper also accepts exported CodexBar JSON through `--input` on any platform that runs OpenClaw.
+CodexBar ships CLI builds for macOS and Linux. The skill requires `codexbar` and either `node` or `bun` on `PATH`. Its JavaScript helper also accepts exported CodexBar JSON through `--input`. A standalone OpenClaw installation without either script runtime needs one before this skill is available.
 
 ## Quick start
 
 1. Fetch cost JSON via CodexBar CLI or pass a JSON file.
-2. Run the bundled script with Node.js.
+2. Run the bundled script with your installation's JavaScript runtime. The examples use Node.js:
 
 ```bash
 node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 node "{baseDir}/scripts/model_usage.mjs" --provider codex --mode all
 node "{baseDir}/scripts/model_usage.mjs" --provider claude --mode all --format json --pretty
+```
+
+For a Bun-only installation, replace `node` with `bun --no-install` in these examples and the file/stdin examples below:
+
+```bash
+bun --no-install "{baseDir}/scripts/model_usage.mjs" --provider codex --mode current
 ```
 
 ## Current model logic

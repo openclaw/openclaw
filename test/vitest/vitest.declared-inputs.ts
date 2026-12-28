@@ -110,6 +110,7 @@ export const vitestDeclaredInputs = [
   ],
   ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
   ["test/scripts/model-usage.test.ts", "skills/model-usage/scripts/model_usage.mjs"],
+  ["test/scripts/model-usage.test.ts", "skills/model-usage/SKILL.md"],
   [
     "test/scripts/openai-chat-tools-readiness.test.ts",
     "scripts/e2e/lib/openai-chat-tools/scenario.sh",
