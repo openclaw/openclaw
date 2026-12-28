@@ -120,9 +120,9 @@ for file in "${changed[@]}"; do
 done
 omarchy plugin validate "$plugin_dir"
 omarchy-shell shell rescanPlugins >/dev/null
-omarchy plugin enable "$plugin_id"
 if $legacy; then
   mv -T -- "$plugin_dir/bridge.py" "$stage/prior/bridge.py"
   installed+=(bridge.py)
 fi
-echo "Enabled OpenClaw. Open its monochrome icon in the Omarchy bar."
+# Enabling can change placement. Finish every fallible file operation first.
+omarchy plugin enable "$plugin_id"

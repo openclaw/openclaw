@@ -20,13 +20,18 @@ case "$1 $2" in
     if test -x "$3/openclaw-panel" && test -e "$HOME/reject-candidate"; then exit 4; fi
     if test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")" && test -e "$HOME/reject-live"; then exit 5; fi
     if test -n "$OMARCHY_TEST_VALIDATOR"; then exec "$OMARCHY_TEST_VALIDATOR" "$3"; fi ;;
-  'plugin enable') test "$3" = openclaw.desktop && test ! -e "$HOME/reject-enable" ;;
+  'plugin enable')
+    test "$3" = openclaw.desktop && test ! -e "$HOME/reject-enable" || exit 1
+    layout=$XDG_CONFIG_HOME/omarchy/shell.json
+    if jq -e '.enabled == false' "$layout" >/dev/null; then
+      jq -c '.enabled = true' "$layout" > "$layout.new" && mv -- "$layout.new" "$layout"
+    fi ;;
   *) exit 6 ;;
 esac
 SH
 printf '%s\n' '#!/bin/sh' 'test "$*" = "shell rescanPlugins"' > "$commands/omarchy-shell"
 chmod 755 "$commands/"*
-printf '%s\n' '{"operatorPlacement":"left"}' > "$config_dir/shell.json"
+printf '%s\n' '{"operatorPlacement":"left","enabled":true}' > "$config_dir/shell.json"
 cp -- "$config_dir/shell.json" "$scratch/layout"
 
 run_install() {
@@ -86,9 +91,23 @@ rm -- "$fixture_home/reject-candidate"
 touch "$fixture_home/reject-live"
 expect_failure live-validation
 rm -- "$fixture_home/reject-live"
-touch "$fixture_home/reject-enable"
-expect_failure enable
-rm -- "$fixture_home/reject-enable"
+cat > "$commands/mv" <<'SH'
+#!/bin/sh
+if test -e "$HOME/reject-retirement" && test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")/bridge.py"; then
+  exit 7
+fi
+exec /usr/bin/mv "$@"
+SH
+chmod 755 "$commands/mv"
+for enabled in false true; do
+  printf '{"operatorPlacement":"left","enabled":%s}\n' "$enabled" > "$config_dir/shell.json"
+  cp -- "$config_dir/shell.json" "$scratch/layout"
+  for step in retirement enable; do
+    touch "$fixture_home/reject-$step"
+    expect_failure "$step"
+    rm -- "$fixture_home/reject-$step"
+  done
+done
 
 # A script-based installation on a noexec mount must survive a refused upgrade.
 if [[ ,$(findmnt -n -o OPTIONS -T "$config_home"), == *,noexec,* ]]; then
