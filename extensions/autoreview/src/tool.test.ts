@@ -346,15 +346,18 @@ it.each(["installation", "authority"])("requires protected %s", (requirement) =>
   expect(createAutoReviewTool(context)).toBeNull();
 });
 it.each([
-  [null, undefined, undefined],
-  [900.25, undefined, 900_250],
-  [null, "host", undefined],
-  [undefined, "host", undefined],
-  [900.25, "host", 900_250],
-  [1e10, "host", 2_147_000_000],
-  [Number.MAX_VALUE, "host", 2_147_000_000],
-  [1e-12, "host", 1],
-] as const)("forwards per-pass timeout %s with owner %s", async (seconds, owner, timeoutMs) => {
+  [null, undefined, undefined, undefined],
+  [900.25, undefined, 900_250, "901"],
+  [1.000001, undefined, 1_000, "2"],
+  [1e-12, undefined, 1, "1"],
+  [Number.MAX_VALUE, undefined, 2_147_000_000, "2147000"],
+  [null, "host", undefined, undefined],
+  [undefined, "host", undefined, undefined],
+  [900.25, "host", 900_250, "0"],
+  [1e10, "host", 2_147_000_000, "0"],
+  [Number.MAX_VALUE, "host", 2_147_000_000, "0"],
+  [1e-12, "host", 1, "0"],
+] as const)("forwards %s seconds for owner %s", async (seconds, owner, timeoutMs, cliSeconds) => {
   const model = "fixture/new-default";
   Object.assign(request, {
     model,
@@ -363,28 +366,27 @@ it.each([
     engine_timeout_seconds: seconds,
     timeout_owner: owner,
   });
-  await execute({ ...params, maxPriority: "P2", passes: 12, timeoutSeconds: 900 });
+  await execute({ ...params, maxPriority: "P2", passes: 12 });
   expect(admitted.mock.calls[0]![0]).toEqual({ model, explicit: false });
   expect(helperArgv).toEqual(expect.arrayContaining(["--max-priority", "P2"]));
   expect(helperArgv).toEqual(expect.arrayContaining(["--max-review-passes", "12"]));
-  expect(helperArgv).toEqual(expect.arrayContaining(["--engine-timeout-seconds", "900"]));
+  expect(helperArgv).not.toContain("--engine-timeout-seconds");
   expect(command).toHaveBeenCalledTimes(2);
   for (const [argv, options] of command.mock.calls) {
     expect(argv).toContain("--thinking=extra high");
     const timeoutArgs = argv.filter((arg, i) => arg === "--timeout" || argv[i - 1] === "--timeout");
-    expect(timeoutArgs).toEqual(
-      seconds == null ? [] : ["--timeout", owner === "host" ? "0" : "901"],
-    );
+    expect(timeoutArgs).toEqual(cliSeconds === undefined ? [] : ["--timeout", cliSeconds]);
     expect(options).toMatchObject({ timeoutMs });
   }
   expect(response).toMatchObject({ pass: 2, status: "done" });
 });
 it.each([
-  [undefined, undefined],
-  [1.25, 1_250],
-  [1e10, 2_147_000_000],
-  [Number.MAX_VALUE, 2_147_000_000],
-] as const)("keeps the whole-call budget %s timer-safe and cancellable", async (seconds, delay) => {
+  [undefined, undefined, undefined],
+  [1.25025, 1_250, "1.25025"],
+  [1e10, 2_147_000_000, "2147000"],
+  [Number.MAX_VALUE, 2_147_000_000, "2147000"],
+] as const)("bounds call budget %s before dispatch", async (seconds, delay, guestSeconds) => {
+  guestKind = "native";
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const timer = vi.spyOn(globalThis, "setTimeout");
   const authority = new AbortController();
@@ -401,6 +403,9 @@ it.each([
   const rejected = expect(pending).rejects.toBe(abortError);
   try {
     const options = await started.promise;
+    const flag = "--engine-timeout-seconds";
+    const args = helperArgv!.filter((arg, i, argv) => arg === flag || argv[i - 1] === flag);
+    expect(args).toEqual(guestSeconds === undefined ? [] : [flag, guestSeconds]);
     if (delay === undefined) {
       expect(timer).not.toHaveBeenCalled();
     } else {
@@ -419,6 +424,38 @@ it.each([
     vi.useRealTimers();
   }
 });
+it("cancels a stalled first request without an explicit budget", async () => {
+  captureStall = true;
+  guestKind = "native";
+  const authority = new AbortController();
+  const rejected = expect(execute(params, authority.signal)).rejects.toBe(abortError);
+  try {
+    await vi.waitFor(() => expect(guestCommands.at(-1)?.[2]).toBe("request"));
+  } finally {
+    authority.abort(abortError);
+  }
+  await rejected;
+  expect(admitted).not.toHaveBeenCalled();
+});
+
+it("reports the effective ceiling when a capped budget expires", async () => {
+  captureStall = true;
+  guestKind = "native";
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const rejected = expect(
+      execute({ ...params, timeoutSeconds: Number.MAX_VALUE }),
+    ).rejects.toThrow(
+      "2147000 second timeoutSeconds budget while waiting for the helper to prepare pass 1. The stalled phase was aborted; retry with a smaller review scope.",
+    );
+    await vi.waitFor(() => expect(guestCommands.at(-1)?.[2]).toBe("request"));
+    await vi.advanceTimersByTimeAsync(2_147_000_000);
+    await rejected;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("binds an explicit reviewer model to its flag", async () => {
   request.model = "fixture/explicit";
   await execute({ ...params, model: "fixture/explicit" });
