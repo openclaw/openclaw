@@ -9,6 +9,7 @@ import {
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isAssistantInternalReasoningContentType } from "../../gateway/chat-display-projection.helpers.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -161,6 +162,12 @@ function sanitizeHistoryMessage(
         return block;
       }
       const content = { ...(block as Record<string, unknown>) };
+      if (isAssistantInternalReasoningContentType(content.type)) {
+        delete content.signature;
+        delete content.data;
+        delete content.thinkingSignature;
+        delete content.openclawReasoningReplay;
+      }
       const fields =
         content.type === "thinking" ? ["text", "thinking", "partialJson"] : ["text", "partialJson"];
       for (const field of fields) {

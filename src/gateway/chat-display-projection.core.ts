@@ -318,7 +318,7 @@ function isCompletedAssistantMessage(message: Record<string, unknown>): boolean 
 }
 
 /** Sanitized reasoning is display material without being a recovery-completing answer. */
-function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
+export function hasAssistantHistoryMaterial(message: Record<string, unknown>): boolean {
   return (
     hasVisibleAssistantReplyText(message) ||
     hasAssistantDisplayableNonTextContent(message) ||

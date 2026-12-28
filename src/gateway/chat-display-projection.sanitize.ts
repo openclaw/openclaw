@@ -29,6 +29,7 @@ import { projectAssistantCommentaryFallbacks } from "./chat-display-projection.c
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isProjectedForwardedMessage,
   shouldPreserveAssistantControlReplyText,
@@ -243,7 +244,10 @@ export function sanitizeChatHistoryContentBlock(
     changed ||= res.truncated;
     truncated ||= res.truncated;
   }
-  for (const field of ["thinkingSignature", "openclawReasoningReplay"]) {
+  const replayFields = isAssistantInternalReasoningContentType(entry.type)
+    ? ["signature", "data"]
+    : [];
+  for (const field of ["thinkingSignature", "openclawReasoningReplay", ...replayFields]) {
     if (field in entry) {
       delete entry[field];
       changed = true;

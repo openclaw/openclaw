@@ -549,6 +549,43 @@ it("paginates history with default filtering and explicit tool inclusion", async
   expect(withTools.nextOffset).toBe(7);
 });
 
+it("strips Claude replay fields without dropping visible or tool content", async () => {
+  const reasoning = { type: "thinking", thinking: "Check the result", signature: "signed" };
+  const answer = { type: "text", text: "The final reply" };
+  const imported = {
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "", signature: "opaque-signature" },
+      { type: "redacted_thinking", data: "opaque-redacted-data" },
+      { type: "toolcall", id: "claude-call", name: "Read", arguments: { file_path: "sample" } },
+      { type: "tool_result", tool_use_id: "claude-call", content: "sample contents" },
+      reasoning,
+      answer,
+    ],
+    __openclaw: { id: "claude-answer", importedFrom: "claude-cli" },
+  };
+  const { tool } = historyFixture({ messages: [imported] });
+
+  for (const params of [{}, { includeTools: false }, { includeTools: true }]) {
+    const { messages } = readHistoryDetails(
+      await tool.execute("claude-import", { sessionKey: "main", ...params }),
+    );
+    const shownReasoning = { type: "thinking", thinking: "Check the result" };
+    expect(messages).toEqual([
+      {
+        ...imported,
+        content: [
+          { type: "thinking", thinking: "" },
+          { type: "redacted_thinking" },
+          ...imported.content.slice(2, 4),
+          shownReasoning,
+          answer,
+        ],
+      },
+    ]);
+  }
+});
+
 it.each([
   {
     name: "projected siblings from the same row",
