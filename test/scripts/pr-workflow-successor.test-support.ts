@@ -9,63 +9,91 @@ export const bindingRef = "refs/openclaw/pr-workflow-bindings/42";
 export const lockRef = "refs/openclaw/pr-operation-locks/42";
 
 export function advanceSuccessorMain(
-  f: Pick<ReturnType<typeof createBaselineFixture>, "env" | "repo" | "root"> & { current: string },
+  f: Pick<ReturnType<typeof createBaselineFixture>, "env" | "repo" | "root" | "git"> & {
+    current: string;
+  },
   advanced: string,
   phase: "initial" | "tracking" | "handoff" | "qualification",
 ) {
-  const realGit = spawnSync("sh", ["-c", "command -v git"], {
+  const backend = spawnSync("sh", ["-c", 'command -v "${OPENCLAW_PR_GIT:-${GIT_EXEC:-git}}"'], {
+    cwd: f.repo,
     env: f.env,
     encoding: "utf8",
-  }).stdout.trim();
-  const handoff = join(f.root, "handoff-reached");
-  const fetched = join(f.root, "qualification-fetched");
+  });
+  expectExit(backend, 0);
+  const node = join(f.root, "bin/node");
+  const probe = join(f.root, "observe-qualification");
   if (phase === "initial") {
-    for (const ref of ["refs/remotes/origin/main", "refs/heads/main"]) {
-      const result = spawnSync(realGit, ["-C", f.repo, "update-ref", ref, advanced, f.current], {
-        env: f.env,
-        encoding: "utf8",
-      });
-      expectExit(result, 0);
-    }
-  } else if (phase !== "qualification") {
+    f.git(f.repo, "update-ref", "refs/heads/main", advanced, f.current);
+    f.git(f.repo, "update-ref", "refs/remotes/origin/main", advanced, f.current);
+  } else if (phase === "tracking" || phase === "handoff") {
     writeFileSync(
-      join(f.root, "bin/node"),
+      node,
       `#!/bin/sh
 set -e
-case " $* " in
-  *' workflow-context-read '*)
-    if [ ! -f '${handoff}' ]; then
-      '${realGit}' -C '${f.repo}' update-ref refs/remotes/origin/main '${advanced}' '${f.current}'
-      ${phase === "handoff" ? `'${realGit}' -C '${f.repo}' update-ref refs/heads/main '${advanced}' '${f.current}'` : ":"}
-      printf reached > '${handoff}'
-    fi ;;
-esac
-exec '${process.execPath}' "$@"
+if [ "$2" = - ] && [ "$4" = workflow-context-read ] && [ "$6" = 42 ] && [ ! -f "$0.handoff" ]; then
+  "$3" -C "$5" update-ref refs/remotes/origin/main ${advanced} ${f.current}
+  if [ "${phase}" = handoff ]; then
+    "$3" -C "$5" update-ref refs/heads/main ${advanced} ${f.current}
+  fi
+  "$3" -C "$5" rev-parse refs/heads/main refs/remotes/origin/main > "$0.handoff"
+fi
+exec "$FIXTURE_NODE" "$@"
 `,
       { mode: 0o700 },
     );
   }
-  const proxy = join(f.root, "qualification-git");
   writeFileSync(
-    proxy,
-    `#!/usr/bin/env node
-const fs = require('node:fs'), cp = require('node:child_process');
-const args = process.argv.slice(2);
-const target = args.find(arg => arg.includes(':refs/openclaw/pr-workflow-qualification/42/'));
-if (args.includes('fetch') && target && !fs.existsSync(${JSON.stringify(fetched)})) {
-  ${phase === "qualification" ? `cp.execFileSync(${JSON.stringify(realGit)}, ['-C', ${JSON.stringify(f.repo)}, 'update-ref', 'refs/heads/main', ${JSON.stringify(advanced)}, ${JSON.stringify(f.current)}]);` : ""}
+    probe,
+    `#!/bin/sh
+set -e
+qualification_fetch() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C|-c) [ "$#" -ge 2 ] || return 1; shift 2 ;;
+      --git-dir=*|--config-env=*|--no-lazy-fetch) shift ;;
+      *) break ;;
+    esac
+  done
+  [ "$1" = fetch ] || return 1
+  for arg do
+    case "$arg" in
+      +refs/heads/main:refs/openclaw/pr-workflow-qualification/42/?*) target="\${arg#*:}"; return 0 ;;
+    esac
+  done
+  return 1
 }
-const result = cp.spawnSync(${JSON.stringify(realGit)}, args, {stdio: 'inherit'});
+if [ -f "$0.fetched" ] || ! qualification_fetch "$@"; then
+  exec "$FIXTURE_GIT" "$@"
+fi
+if [ "${phase}" = qualification ]; then
+  "$FIXTURE_GIT" -C "$FIXTURE_REPO" update-ref refs/heads/main ${advanced} ${f.current}
+fi
+exec "$FIXTURE_NODE" -e '
+const { execFileSync, spawnSync } = require("node:child_process");
+const [receipt, ref, ...args] = process.argv.slice(1);
+const git = process.env.FIXTURE_GIT;
+const result = spawnSync(git, args, { stdio: "inherit" });
 if (result.error) throw result.error;
-if (result.status === 0 && target) {
-  fs.writeFileSync(${JSON.stringify(fetched)}, cp.execFileSync(${JSON.stringify(realGit)}, ['-C', ${JSON.stringify(f.repo)}, 'rev-parse', target.split(':')[1]]));
-}
 if (result.signal) process.kill(process.pid, result.signal);
-else process.exit(result.status ?? 1);
+else if (result.status !== 0) process.exit(result.status ?? 1);
+else {
+  const tip = execFileSync(git, ["-C", process.env.FIXTURE_REPO, "rev-parse", "--verify", ref]);
+  require("node:fs").writeFileSync(receipt, tip);
+}
+' -- "$0.fetched" "$target" "$@"
 `,
     { mode: 0o700 },
   );
-  return { handoff, fetched, extra: { OPENCLAW_PR_GIT: proxy } };
+  return {
+    fetched: probe + ".fetched",
+    handoff: node + ".handoff",
+    extra: {
+      OPENCLAW_PR_GIT: probe,
+      FIXTURE_GIT: backend.stdout.trim(),
+      FIXTURE_NODE: process.execPath,
+    },
+  };
 }
 
 export function expectExit(result: ReturnType<typeof spawnSync>, status: number) {
