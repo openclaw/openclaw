@@ -43,6 +43,7 @@ suite.define(() => {
         { page: "board", title: "Release checklist", detail: { cardIds: "a b" } },
         snapshot,
         { ...snapshot, page: "board", detail: { cardId: "legacy" } },
+        { page: "board", sessionKey, title: snapshot.title, detail: { cardId: "restored" } },
       ];
       await installMockGateway(page, {
         sessionKey: homeKey,
@@ -56,18 +57,21 @@ suite.define(() => {
         })),
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, homeKey));
-      await page.getByText("Reply 3", { exact: true }).first().waitFor();
+      await page.getByText("Reply 4", { exact: true }).first().waitFor();
       const labels = page.locator(".chat-context-attachment__summary");
       expect((await labels.allTextContents()).map((label) => label.trim())).toEqual([
         "Merge this change?",
         "Release checklist",
         "Context attached",
+        "Context attached",
       ]);
-      const technical = page.locator(".chat-context-attachment pre").last();
-      expect(JSON.parse((await technical.textContent())!)).toEqual({
-        page: "board",
-        detail: { cardId: "legacy" },
-      });
+      const technical = page.locator(".chat-context-attachment pre");
+      expect(
+        (await technical.allTextContents()).slice(-2).map((value) => JSON.parse(value)),
+      ).toEqual([
+        { page: "board", detail: { cardId: "legacy" } },
+        { page: "board", detail: { cardId: "restored" } },
+      ]);
     });
   });
 

@@ -16,11 +16,11 @@ export function visibleMessageContext(
   if (!context || !referencesOnly) {
     return context;
   }
-  const { page, title, detail, sessionKey, selection } = context.snapshot;
+  const { page, title, detail, sessionKey } = context.snapshot;
   if (!detail?.cardId?.trim() && !detail?.cardIds?.trim() && !detail?.questionId?.trim()) {
     return undefined;
   }
-  return { snapshot: { page, detail, title: sessionKey && selection ? undefined : title } };
+  return { snapshot: { page, detail, title: sessionKey ? undefined : title } };
 }
 
 export function MessageWorkContext(props: { message: unknown; referencesOnly?: boolean }) {

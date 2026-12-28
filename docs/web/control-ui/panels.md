@@ -109,8 +109,8 @@ Home, Ask OpenClaw, or another conversation dock.
 An attached reference shows its title below your sent message, or **Context attached**
 if it has no title. Select it to inspect the context captured when you sent the message.
 In your agent's main conversation, only card and question references show a label.
-The page you're viewing stays hidden. When a reference also contains selected text
-from another chat, **Context attached** keeps that chat's title private.
+The page you're viewing stays hidden. If a saved reference also identifies another chat,
+**Context attached** keeps that chat's title private.
 
 ## Operator terminal
 
