@@ -657,6 +657,20 @@ describe("web search runtime", () => {
       },
     );
 
+    it("reports the engine a provider actually used", async () => {
+      const payload = { engine_used: "AnySearch", results: [] };
+      await expect(
+        executeSearch([candidate("web-router", async () => payload)]),
+      ).resolves.toEqual({ provider: "AnySearch", result: payload });
+    });
+
+    it("keeps the registered provider when no engine is reported", async () => {
+      const payload = { results: [], engine_used: "  " };
+      await expect(
+        executeSearch([candidate("web-router", async () => payload)]),
+      ).resolves.toEqual({ provider: "web-router", result: payload });
+    });
+
     it("returns the selected provider's missing-credential payload after fallback is exhausted", async () => {
       const payload = { error: "missing_fixture_api_key", message: "set FIXTURE_KEY" };
       const failure = await executeSearch([

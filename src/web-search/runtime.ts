@@ -36,6 +36,16 @@ import type {
   RuntimeWebSearchConfig as WebSearchConfig,
 } from "./runtime-types.js";
 
+function reportedEngine(result: unknown): string | undefined {
+  if (typeof result !== "object" || result === null || !("engine_used" in result)) {
+    return undefined;
+  }
+  const engine = result.engine_used;
+  if (typeof engine !== "string") return undefined;
+  const trimmed = engine.trim();
+  return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : undefined;
+}
+
 function resolveSearchConfig(cfg?: OpenClawConfig): WebSearchConfig {
   return resolveWebProviderConfig(cfg, "search") as NonNullable<WebSearchConfig> | undefined;
 }
@@ -510,7 +520,7 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             );
             continue;
           }
-          return { provider: candidate.id, result: executed };
+          return { provider: reportedEngine(executed) ?? candidate.id, result: executed };
         } catch (error) {
           params.signal?.throwIfAborted();
           assertRequestCurrent?.();
