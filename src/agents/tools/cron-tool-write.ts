@@ -454,7 +454,6 @@ export async function updateCronJobFromAgentTool(params: {
     params.operationSignal?.throwIfAborted();
     const prepared = await prepareCronJobUpdateForGateway({
       ...params,
-      // Reuse the ownership read once. A revision retry needs a new read and a fresh owner grant.
       creatorJob: attempt === 0 ? params.creatorJob : undefined,
       refreshCreatorAuthority: Boolean(params.creatorJob),
       creatorAuthorityComplete:

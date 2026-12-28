@@ -218,7 +218,6 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   type CreatorAuthorityResolver = NonNullable<
     Parameters<typeof buildDynamicTools>[0]["resolveCronCreatorToolAuthority"]
   >;
-  // A failed MCP sign-in affects only full discovery. Visible tools alone cannot authorize inherited access.
   const creatorAuthorityPromises: Partial<
     Record<"visible" | "all", ReturnType<CreatorAuthorityResolver>>
   > = {};

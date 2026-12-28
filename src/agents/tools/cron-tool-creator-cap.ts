@@ -428,7 +428,6 @@ export function planCronJobUpdatePatch(params: {
     if (needsAdditionalTools) {
       return { kind: "needs-creator-authority" };
     }
-    // Existing app bindings need a fresh owner grant even when the chat already exposes every tool.
     if (params.refreshCreatorAuthority) {
       return { kind: "needs-creator-authority", toolScope: "visible" };
     }

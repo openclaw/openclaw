@@ -1340,19 +1340,77 @@ describe("CronService failure alerts", () => {
     "asks the creator to renew access before a %s script can start",
     (source) =>
       withAlerts(async ({ sendCronFailureAlert, runCronFailureRepair, addJob, runJob }) => {
-        const job = await addJob("scheduled report", { owner: { sessionKey: "agent:main:owner" } });
-        await runJob(job, 1, {
+        const job = await addJob("scheduled report", {
+          owner: { sessionKey: "agent:main:owner" },
+          failureAlert: { after: 2, cooldownMs: 60_000 },
+        });
+        await runJob(job, 0, {
           status: "error",
           error: privateError,
           ...cronScriptFailureMetadata(source, "creator_channel_missing"),
         });
+        await runJob(job, 1);
+        await runJob(job, 1);
         const text = alertCallArg(sendCronFailureAlert).text;
-        expect(text).toContain("save the same tool permissions again in the original chat");
+        expect(text).toContain("original chat");
+        expect(text).toContain('toolsAllowMode: "exact"');
+        expect(text).not.toContain("one-time");
         expect(text).not.toContain(privateError);
         expect(text).not.toContain("couldn't confirm whether");
         expect(runCronFailureRepair).not.toHaveBeenCalled();
       }),
   );
+
+  it.each(["not-delivered", "unknown", "delivered"] as const)(
+    "keeps creator recovery private when alert delivery is %s",
+    (status) =>
+      withAlerts(async ({ sendCronFailureAlert, enqueueSessionEvent, addJob, runJob }) => {
+        const sessionKey = "agent:main:owner";
+        const job = await addJob("scheduled report", {
+          agentId: "main",
+          sessionTarget: "isolated",
+          owner: { agentId: "main", sessionKey },
+          failureAlert: { after: 1, ...telegramRoute },
+        });
+        await runJob(job, 1, {
+          status: "error",
+          error: privateError,
+          ...cronScriptFailureMetadata("payload", "creator_channel_missing"),
+        });
+        const alert = alertCallArg(sendCronFailureAlert);
+        await alert.onDeliverySettled({
+          status,
+          delivered: status === "unknown" ? undefined : status === "delivered",
+        });
+        if (status === "not-delivered") {
+          await runJob(job, 2);
+          await alertCallArg(sendCronFailureAlert).onDeliverySettled({ status, delivered: false });
+          expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
+            alert.text,
+            expect.objectContaining({ sessionKey, deliver: false, plainOnly: true }),
+          );
+        } else {
+          await runJob(job, 1);
+          expect(enqueueSessionEvent).not.toHaveBeenCalled();
+        }
+      }),
+  );
+
+  it("explains how to restart a one-time job after restoring the creator channel", () =>
+    withAlerts(async ({ cron, sendCronFailureAlert, addJob, runJob }) => {
+      const job = await addJob("one reminder", {
+        schedule: { kind: "at", at: new Date(Date.now()).toISOString() },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: privateError,
+        ...cronScriptFailureMetadata("payload", "creator_channel_missing"),
+      });
+      expect(cron.getJob(job.id)?.enabled).toBe(false);
+      expect(alertCallArg(sendCronFailureAlert).text).toContain(
+        "This one-time run has ended. After restoring access, use Run Now or reschedule",
+      );
+    }));
 
   it.each([
     ["arbitrary permanent error", undefined, "Check automation history for details."],

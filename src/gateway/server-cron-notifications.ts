@@ -29,6 +29,7 @@ import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronFailureNotificationDelivery,
+  CronFailureNotificationDetail,
   CronJob,
   CronWebhookDeliveryOutcome,
 } from "../cron/types.js";
@@ -665,6 +666,7 @@ export function dispatchGatewayCronFinishedNotifications(params: {
   evt: CronEvent;
   job?: CronJob;
   runNotStarted?: boolean;
+  failureNotificationDetail?: CronFailureNotificationDetail;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   resolveCronAgent?: CronAgentResolver;
@@ -683,7 +685,9 @@ export function dispatchGatewayCronFinishedNotifications(params: {
         (params.evt.error === CRON_QUEUED_JOB_REMOVED ||
           params.evt.error === CRON_QUEUED_JOB_RESCHEDULED)
       )) ||
-      (params.evt.status === "error" && params.runNotStarted))
+      (params.evt.status === "error" &&
+        params.runNotStarted &&
+        params.failureNotificationDetail?.kind !== "creator-channel-missing"))
   ) {
     const job = params.job;
     const resolveCronAgent = params.resolveCronAgent;

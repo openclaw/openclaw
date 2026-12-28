@@ -224,6 +224,12 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       notice: false,
     },
     { name: "unstarted error", status: "error", quietTrigger: false, notice: true },
+    {
+      name: "missing creator channel",
+      status: "error",
+      failureNotificationDetail: { kind: "creator-channel-missing", source: "trigger" },
+      notice: false,
+    },
     { name: "active-hours", status: "skipped", deferred: "active-hours", notice: false },
     { name: "busy", status: "skipped", deferred: "busy", notice: false },
   ] as const)(
@@ -242,6 +248,9 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       dispatchCompletion(job, {
         evt,
         runNotStarted: true,
+        ...("failureNotificationDetail" in admission
+          ? { failureNotificationDetail: admission.failureNotificationDetail }
+          : {}),
         ...("deferred" in admission ? { admissionDeferredReason: admission.deferred } : admission),
         resolveCronAgent: () => ({ agentId: "main", cfg: {} }),
         logger,

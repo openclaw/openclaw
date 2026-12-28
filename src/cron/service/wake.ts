@@ -288,15 +288,21 @@ export async function enqueueCronNotification(
   if (!agentId) {
     throw new CronAgentSelectionRequiredError();
   }
+  const ownerFallback = kind === "failure-alert" && notification.plainFallback === "owner";
   const alertSession =
-    failureRoute && resolveCronFailureAlertSessionRoute(job, agentId, failureRoute);
+    failureRoute &&
+    resolveCronFailureAlertSessionRoute(job, agentId, ownerFallback ? undefined : failureRoute);
+  if (ownerFallback && !alertSession?.conversationKey) {
+    return;
+  }
   const sessionKey = alertSession ? alertSession.sessionKey : owner.sessionKey;
   const privateFallback =
-    options?.failedTransport &&
-    failureRoute &&
-    (Boolean(alertSession?.conversationKey) ||
-      failureRoute.target === "owner" ||
-      failureRoute.directPolicy === "block");
+    ownerFallback ||
+    (options?.failedTransport &&
+      failureRoute &&
+      (Boolean(alertSession?.conversationKey) ||
+        failureRoute.target === "owner" ||
+        failureRoute.directPolicy === "block"));
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
     : sessionKey || (kind === "auto-disabled" && agentId)

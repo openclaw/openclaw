@@ -618,7 +618,7 @@ function buildFailureAlertPayload(params: {
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
-  authRunEnded: boolean;
+  oneTimeRunEnded: boolean;
   localProviderUnavailable?: boolean;
   userTimezone?: string;
 }) {
@@ -655,7 +655,8 @@ function buildFailureAlertPayload(params: {
         })
       : undefined;
   const detailLines =
-    params.route.mode === "webhook"
+    params.route.mode === "webhook" &&
+    params.failureNotificationDetail?.kind !== "creator-channel-missing"
       ? [
           ...(errorReason || refusal ? [`Cause: ${errorReason ?? refusal}`] : []),
           ...(refusal ? [operatorRefusalGuidance(refusal)] : []),
@@ -678,6 +679,7 @@ function buildFailureAlertPayload(params: {
                 modelTarget,
                 latestRun: params.consecutiveErrors > 1 && modelTarget !== undefined,
                 nextRunShown: nextRunTimestamp !== undefined,
+                oneTimeRunEnded: params.oneTimeRunEnded,
                 legacySetupTimeout:
                   errorReason === "timeout" &&
                   params.job.state.lastDiagnostics?.entries.some(
@@ -691,7 +693,7 @@ function buildFailureAlertPayload(params: {
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
       : `Automation "${safeJobName}" ${statusVerb}`,
     ...detailLines,
-    ...(params.authRunEnded && !refusal && params.route.mode !== "webhook"
+    ...(params.oneTimeRunEnded && signInFailure && !refusal && params.route.mode !== "webhook"
       ? [ONE_TIME_RUN_ENDED]
       : []),
     ...(nextRunTimestamp ? [`Next run: ${nextRunTimestamp}`] : []),
@@ -991,8 +993,7 @@ function maybeEmitFailureAlert(
   }
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
-  const authRunEnded =
-    terminal && params.job.schedule.kind === "at" && isSignInFailure(params.errorReason);
+  const oneTimeRunEnded = terminal && params.job.schedule.kind === "at";
   const alertConfig = params.alertConfig;
   if (!alertConfig) {
     if (
@@ -1029,7 +1030,7 @@ function maybeEmitFailureAlert(
           ? [
               `⚠️ Automation "${params.job.name || params.job.id}" failed.`,
               ...cronFailureDetailLines("auth_permanent"),
-              ...(authRunEnded ? [ONE_TIME_RUN_ENDED] : []),
+              ...(oneTimeRunEnded ? [ONE_TIME_RUN_ENDED] : []),
               ...(accessHint ? [accessHint] : []),
             ]
           : [
@@ -1050,10 +1051,12 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  let plainOnly =
+  const creatorChannelMissing =
+    params.failureNotificationDetail?.kind === "creator-channel-missing";
+  const plainOnly =
     params.hadPotentialSideEffects === true ||
     params.failureNotificationDetail?.kind === "human-owner-unavailable" ||
-    params.failureNotificationDetail?.kind === "creator-channel-missing";
+    creatorChannelMissing;
   const ownerConversation =
     params.status === "error" &&
     !plainOnly &&
@@ -1067,6 +1070,7 @@ function maybeEmitFailureAlert(
   const incident = repair
     ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
     : failureIncident({ ...params, route: alertConfig });
+  let retry = false;
   if (terminal || (repairPending && !repair)) {
     startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
@@ -1080,14 +1084,18 @@ function maybeEmitFailureAlert(
     if (!notification) {
       return;
     }
-    plainOnly ||= notification === "retry";
+    retry = notification === "retry";
   }
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
-    ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(plainOnly || retry ? { plainOnly: true as const } : {}),
     ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
-    ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
+    ...(params.hadPotentialSideEffects
+      ? { plainFallback: "route" as const }
+      : creatorChannelMissing && !retry
+        ? { plainFallback: "owner" as const }
+        : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -1099,7 +1107,7 @@ function maybeEmitFailureAlert(
       delivery: params.delivery,
       route: alertConfig,
       status: params.status,
-      authRunEnded,
+      oneTimeRunEnded,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
     }),
@@ -1125,7 +1133,7 @@ function maybeEmitFailureAlert(
   if (params.hadPotentialSideEffects) {
     alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
   }
-  if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
+  if (ownerConversation && isSignInFailure(params.errorReason) && !retry) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
       skipRepairAfterPost: true,

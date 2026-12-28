@@ -101,6 +101,7 @@ export function cronFailureDetailLines(
     modelTarget?: "automation" | "conversation";
     nextRunShown?: boolean;
     legacySetupTimeout?: boolean;
+    oneTimeRunEnded?: boolean;
   } = {},
 ): readonly string[] {
   const schedulerDeadline = failureNotificationDetail?.kind === "scheduler-execution-deadline";
@@ -149,7 +150,10 @@ export function cronFailureDetailLines(
   if (failureNotificationDetail.kind === "creator-channel-missing") {
     return [
       "OpenClaw couldn’t start this automation because the creator’s channel wasn’t recorded.",
-      "Ask the creator to save the same tool permissions again in the original chat.",
+      'Ask the creator to save the same tool list in the original chat with toolsAllowMode: "exact".',
+      ...(options.oneTimeRunEnded
+        ? ["This one-time run has ended. After restoring access, use Run Now or reschedule it."]
+        : []),
     ];
   }
   if (failureNotificationDetail.kind === "human-owner-unavailable") {
