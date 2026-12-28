@@ -13,6 +13,8 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   input?: string;
   timeoutMs?: number;
+  // Optional same-host POSIX cap, paired with timeoutMs, including supervisor startup.
+  monotonicDeadlineNs?: bigint;
   check?: boolean;
 }
 
