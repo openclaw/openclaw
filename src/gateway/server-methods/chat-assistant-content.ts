@@ -215,8 +215,7 @@ export async function buildAssistantReplyContentFromInputs(
             payloadAssistantMessageIndex === undefined)));
     if (
       !preserveDeliveryCaption &&
-      (payloadMeta?.replyPayloadSendingTextEdited === true ||
-        sourceMeta?.replyPayloadSendingTextEdited === true)
+      (payloadMeta?.deliveryHookTextEdited === true || sourceMeta?.deliveryHookTextEdited === true)
     ) {
       deliveryCaptionEdited = true;
     }

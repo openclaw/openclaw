@@ -45,7 +45,7 @@ export async function runReplyPayloadSendingHook(
   }
   const payload = copyReplyPayloadMetadata(params.payload, result?.payload ?? params.payload);
   if (payload.text !== originalText) {
-    setReplyPayloadMetadata(payload, { replyPayloadSendingTextEdited: true });
+    setReplyPayloadMetadata(payload, { deliveryHookTextEdited: true });
   }
   const metadata = getReplyPayloadMetadata(params.payload);
   if (

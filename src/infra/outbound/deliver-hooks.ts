@@ -1,5 +1,8 @@
 import { getGroupThreadDispatchContext } from "../../auto-reply/group-thread-context.js";
-import { copyReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  copyReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { finalizeInboundContext } from "../../auto-reply/reply/inbound-context.js";
 import {
   markReplyDispatchBeforeDeliverDeadlineOwned,
@@ -96,9 +99,14 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
       if (result?.cancel) {
         return null;
       }
-      return result?.content == null
-        ? payload
-        : copyReplyPayloadMetadata(payload, { ...payload, text: result.content });
+      if (result?.content == null) {
+        return payload;
+      }
+      const updated = copyReplyPayloadMetadata(payload, { ...payload, text: result.content });
+      if (result.content !== payload.text) {
+        setReplyPayloadMetadata(updated, { deliveryHookTextEdited: true });
+      }
+      return updated;
     },
   );
 }
@@ -194,6 +202,13 @@ export async function applyMessageSendingHook(params: {
       ...params.payload,
       [spokenOnly ? "spokenText" : "text"]: sendingResult.content,
     });
+    if (
+      !spokenOnly &&
+      sendingResult.content !== params.payloadSummary.text &&
+      sendingResult.content !== params.payload.text
+    ) {
+      setReplyPayloadMetadata(payload, { deliveryHookTextEdited: true });
+    }
     return {
       cancelled: false,
       changed: true,

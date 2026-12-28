@@ -1530,3 +1530,95 @@ it.each([
     });
   },
 );
+
+it.each([
+  { label: "replacement", nextText: "Published caption", expectedText: "Published caption" },
+  { label: "redaction to empty", nextText: "", expectedText: "" },
+  { label: "whitespace redaction", nextText: "   ", expectedText: "" },
+])(
+  "honors projected message_sending caption $label alone on keyed WebChat CLI media replies without disclosing draft text",
+  async ({ label, nextText, expectedText }) => {
+    await withReplyTranscript(async ({ dispatch, scope, userTurnRecorder, append }, state) => {
+      const { buildProjectedInboundMessageSendingBeforeDeliver } =
+        await import("../../infra/outbound/deliver-hooks.js");
+      const filename = state.statePath("media", "draft-msg-hook.png");
+      await mkdir(path.dirname(filename), { recursive: true });
+      await writeFile(
+        filename,
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
+          "base64",
+        ),
+      );
+      const idempotencyKey = `cli-assistant:msg-sending-hook-${label.replaceAll(" ", "-")}`;
+      const hookSpy = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
+        createHookRunnerWithRegistry([
+          {
+            hookName: "message_sending",
+            handler: () => ({ content: nextText }),
+          },
+        ]).runner,
+      );
+      try {
+        const beforeDeliver = buildProjectedInboundMessageSendingBeforeDeliver({
+          Surface: "webchat",
+          Provider: "webchat",
+          SessionKey: scope.sessionKey,
+          From: "webchat:user",
+          To: "webchat:user",
+          Body: "Send the drafted media reply.",
+        });
+        await dispatch.runAgentMediaTranscript(admission, async () => {
+          dispatch.captureAgentTranscriptStart();
+          const capturePrompt = userTurnRecorder.captureModelPromptProjection;
+          assert(capturePrompt, "Expected the real user-turn prompt projection owner");
+          await capturePrompt("Send the drafted media reply.", () => {});
+          const dispatcher = createReplyDispatcher({
+            ...dispatch.dispatcherOptions,
+            beforeDeliver,
+          });
+          await append("cli-draft-msg-hook", {
+            ...answerMessage([textBlock(`Draft caption\n\nMEDIA:${filename}`)]),
+            api: "cli",
+            provider: "claude-cli",
+            idempotencyKey,
+          });
+          const payload = setReplyPayloadMetadata(
+            {
+              text: "Draft caption",
+              mediaUrl: filename,
+              mediaUrls: [filename],
+              trustedLocalMedia: true,
+            },
+            {
+              assistantTranscriptOwned: true,
+              assistantTranscriptIdempotencyKey: idempotencyKey,
+            },
+          );
+          dispatcher.sendFinalReply(payload);
+          dispatcher.markComplete();
+          await dispatcher.waitForIdle();
+        });
+      } finally {
+        hookSpy.mockRestore();
+      }
+
+      const assistants = loadTranscriptEventsSync(scope)
+        .map((event) => asOptionalRecord(asOptionalRecord(event)?.message))
+        .filter((message) => message?.role === "assistant");
+      expect(assistants).toHaveLength(1);
+      const display = projectChatDisplayMessage(assistants[0]);
+      const displayContent = Array.isArray(display?.content)
+        ? display.content.map(asOptionalRecord)
+        : [];
+      if (expectedText) {
+        expect(displayContent.map((block) => block?.type)).toEqual(["text", "image"]);
+        expect(displayContent[0]?.text).toBe(expectedText);
+      } else {
+        expect(displayContent.map((block) => block?.type)).toEqual(["image"]);
+      }
+      expect(JSON.stringify(display)).not.toContain("Draft caption");
+      expect(JSON.stringify(display)).not.toContain("MEDIA:");
+    });
+  },
+);

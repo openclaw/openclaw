@@ -544,6 +544,58 @@ describe("withReplyDispatcher", () => {
     expect(payload).toEqual({ text: "original [custom] [plugin]" });
     expect(payloadWithMetadata ? getReplyPayloadMetadata(payloadWithMetadata) : undefined).toEqual({
       assistantMessageIndex: 5,
+      deliveryHookTextEdited: true,
     });
+  });
+
+  it("marks deliveryHookTextEdited when projected message_sending replaces or clears caption text", async () => {
+    const { buildProjectedInboundMessageSendingBeforeDeliver } =
+      await import("../infra/outbound/deliver-hooks.js");
+    const runMessageSending = vi
+      .fn<(event: { content: string }) => Promise<{ content?: string } | undefined>>()
+      .mockResolvedValueOnce({ content: "Published caption" })
+      .mockResolvedValueOnce({ content: "" })
+      .mockResolvedValueOnce({ content: "   " })
+      .mockResolvedValueOnce({ content: "Draft caption" });
+    hoisted.getGlobalHookRunnerMock.mockReturnValue({
+      hasHooks: vi.fn((hookName?: string) => hookName === "message_sending"),
+      runMessageSending,
+      runReplyPayloadSending: vi.fn(async () => undefined),
+    });
+
+    const beforeDeliver = buildProjectedInboundMessageSendingBeforeDeliver(
+      buildTestCtx({ Surface: "webchat", Provider: "webchat", SessionKey: "agent:test:webchat" }),
+    );
+    const makeMediaPayload = () =>
+      setReplyPayloadMetadata(
+        { text: "Draft caption", mediaUrls: ["/tmp/proof.png"] },
+        { assistantTranscriptOwned: true, assistantTranscriptIdempotencyKey: "cli:msg-hook" },
+      );
+
+    const replaced = await beforeDeliver(makeMediaPayload(), { kind: "final" });
+    expect(replaced?.text).toBe("Published caption");
+    expect(replaced ? getReplyPayloadMetadata(replaced)?.deliveryHookTextEdited : undefined).toBe(
+      true,
+    );
+
+    const redacted = await beforeDeliver(makeMediaPayload(), { kind: "final" });
+    expect(redacted?.text).toBe("");
+    expect(redacted ? getReplyPayloadMetadata(redacted)?.deliveryHookTextEdited : undefined).toBe(
+      true,
+    );
+
+    const whitespaceRedacted = await beforeDeliver(makeMediaPayload(), { kind: "final" });
+    expect(whitespaceRedacted?.text).toBe("");
+    expect(
+      whitespaceRedacted
+        ? getReplyPayloadMetadata(whitespaceRedacted)?.deliveryHookTextEdited
+        : undefined,
+    ).toBe(true);
+
+    const echoed = await beforeDeliver(makeMediaPayload(), { kind: "final" });
+    expect(echoed?.text).toBe("Draft caption");
+    expect(echoed ? getReplyPayloadMetadata(echoed)?.deliveryHookTextEdited : undefined).toBe(
+      undefined,
+    );
   });
 });
