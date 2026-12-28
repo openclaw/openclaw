@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
+import { setSpeechRuntimeAvailabilityGuard } from "../../tts/runtime-availability.js";
 import * as ttsConfig from "../../tts/tts-config.js";
 import { maybeApplyTtsToPayloadCore } from "../../tts/tts-payload.js";
 import * as ttsProviderResolution from "../../tts/tts-provider-resolution.js";
@@ -125,5 +126,41 @@ it.each([true, false])(
     expect(delivered).toEqual([
       expect.objectContaining({ mediaUrl: audioPath, audioAsVoice: true }),
     ]);
+  },
+);
+
+it.each([
+  { kind: "block", tts: { auto: "tagged", mode: "final" }, text: undefined },
+  { kind: "block", tts: { auto: "tagged", mode: "all" }, text: speech },
+  { kind: "block", tts: { auto: "off", mode: "all" }, text: undefined },
+  { kind: "block", tts: { auto: "inbound", mode: "all" }, text: undefined },
+  {
+    kind: "block",
+    tts: { auto: "tagged", mode: "all", modelOverrides: { enabled: false } },
+    text: undefined,
+  },
+  { kind: "final", tts: { auto: "tagged", mode: "final" }, text: speech },
+] as const)(
+  "without a speech runtime, shows spoken-only text only where it would be spoken ($kind, $tts)",
+  async ({ kind, tts, text }) => {
+    setSpeechRuntimeAvailabilityGuard(() => {
+      throw new Error("tts capability unavailable");
+    });
+    try {
+      const apiKey = { source: "env", provider: "default", id: "UNRESOLVED_TTS_KEY" } as const;
+      const result = await maybeApplyTtsToPayloadCore(
+        {
+          payload: setReplyPayloadMetadata({}, { tts: { tagged: true, text: speech } }),
+          cfg: { tts: { provider: "openai", providers: { openai: { apiKey } }, ...tts } },
+          channel: "telegram",
+          kind,
+        },
+        async () => audioPath,
+      );
+      expect(result.text).toBe(text);
+      expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+    } finally {
+      setSpeechRuntimeAvailabilityGuard(undefined);
+    }
   },
 );

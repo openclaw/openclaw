@@ -112,7 +112,9 @@ export async function maybeApplyTtsToPayloadCore(
   },
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
-  if (!isSpeechRuntimeAvailable()) {
+  const speechAvailable = isSpeechRuntimeAvailable();
+  const isFinal = !params.kind || params.kind === "final";
+  if (!speechAvailable && (isFinal || !getReplyPayloadMetadata(params.payload)?.tts?.text)) {
     return applyExplicitSpeechVisibleFallback(params.payload, params.channel);
   }
   if (params.payload.isCompactionNotice) {
@@ -137,6 +139,18 @@ export async function maybeApplyTtsToPayloadCore(
   const explicitTts = ttsMetadata?.ttsExplicit === true;
   if (!explicitTts && (autoMode === "off" || ttsMetadata?.commandReply)) {
     return params.payload;
+  }
+  if (!speechAvailable) {
+    // Only an update these settings would have spoken falls back to visible text.
+    const { enabled, allowText } = config.modelOverrides;
+    const wouldSpeak =
+      config.mode !== "final" &&
+      enabled &&
+      allowText &&
+      (explicitTts || autoMode !== "inbound" || params.inboundAudio === true);
+    return wouldSpeak
+      ? applyExplicitSpeechVisibleFallback(params.payload, params.channel)
+      : params.payload;
   }
   const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
 
@@ -178,7 +192,7 @@ export async function maybeApplyTtsToPayloadCore(
   }
 
   const mode = config.mode;
-  if (mode === "final" && params.kind && params.kind !== "final") {
+  if (mode === "final" && !isFinal) {
     return nextPayload;
   }
 
