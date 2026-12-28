@@ -130,6 +130,7 @@ function hasValidWikiLinkTarget(
   const keys = wikiLinkLookupKeys(
     rawTarget,
     resolvedMarkdown,
+    index.pathTargets,
     index.foldedFilenames,
     index.aliasTargets,
   );

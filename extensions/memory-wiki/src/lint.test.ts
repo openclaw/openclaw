@@ -185,9 +185,11 @@ describe("lintMemoryWikiVault", () => {
     expect(await read("entities/task.md")).not.toContain("Indexer");
   });
 
-  it.skipIf(process.platform === "win32")(
-    "keeps a question mark in an exact wikilink filename",
-    async () => {
+  it
+    .skipIf(process.platform === "win32")
+    .each(["Roadmap? V2.md", "entities/Roadmap? V2.md", "entities/Roadmap? V2"])(
+    "keeps a question mark in the exact wikilink %s",
+    async (target) => {
       const { config, page, read } = await createLintVault();
       await page("entities/Roadmap.md", {
         pageType: "entity",
@@ -202,7 +204,7 @@ describe("lintMemoryWikiVault", () => {
       await page(
         "sources/indexer.md",
         { pageType: "source", id: "source.indexer", title: "Indexer" },
-        "# Indexer\n\n[[Roadmap? V2.md]]\n",
+        `# Indexer\n\n[[${target}]]\n`,
       );
       const result = await lintMemoryWikiVault(config);
       expect(issueCodesForPath(result, "sources/indexer.md")).not.toContain("broken-wikilink");

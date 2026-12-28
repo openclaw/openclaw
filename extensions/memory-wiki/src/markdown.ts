@@ -144,6 +144,7 @@ export function wikiFoldedFilenames(pages: WikiPageSummary[]) {
 export function wikiLinkLookupKeys(
   raw: string,
   resolvedMarkdown: boolean,
+  filenames: ReadonlySet<string>,
   foldedFilenames: ReadonlySet<string>,
   literalAliases: ReadonlySet<string>,
 ) {
@@ -151,12 +152,16 @@ export function wikiLinkLookupKeys(
     return { path: normalizeWikiFilename(raw), alias: "", slug: "" };
   }
   const target = (raw.trim().replace(/\\/g, "/").split("#")[0] ?? "").trim();
-  const pathPart = (target.split("?")[0] ?? "").trim();
-  const filename = normalizeWikiFilename(pathPart);
+  const literal = normalizeWikiFilename(target);
   const hasQuery = target.includes("?");
+  if (hasQuery && filenames.has(literal)) {
+    return { path: literal, alias: "", slug: "" };
+  }
+  const pathPart = (target.split("?")[0] ?? "").trim();
+  const filename = hasQuery ? normalizeWikiFilename(pathPart) : literal;
   const qualified = (hasQuery ? pathPart : filename).includes("/");
   const extension = /\.md$/i.test(filename);
-  let alias = filename.includes("/") ? "" : normalizeWikiFilename(target);
+  let alias = filename.includes("/") ? "" : literal;
   if (/\.md$/i.test(alias) && !alias.includes("/")) {
     const folded = normalizeLowercaseStringOrEmpty(alias);
     if (foldedFilenames.has(folded)) {

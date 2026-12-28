@@ -68,6 +68,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       const keys = wikiLinkLookupKeys(
         target,
         candidate.markdownLinkStart !== undefined && i >= candidate.markdownLinkStart,
+        filenames,
         foldedFilenames,
         literalAliases,
       );
