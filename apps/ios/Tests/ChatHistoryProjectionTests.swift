@@ -408,23 +408,33 @@ final class ChatHistoryProjectionTests: XCTestCase {
     }
 
     func testReturningToCLIRunKeepsSavedNotesOutOfLiveReply() throws {
-        let model = self.model()
-        defer { model.detachTransport() }
         let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data(#"""
         {"sessionKey":"main","messages":[
           {"role":"user","content":"Check the trip"},
-          {"role":"assistant","content":[{"type":"text","text":"Checking trains"}]},
+          {"role":"assistant","content":[{"type":"text","text":"Checking trains. "}]},
           {"role":"assistant","content":[{"type":"toolCall","id":"map","name":"read"}]},
           {"role":"assistant","content":"Reading the map"}
         ],"inFlightRun":{"runId":"route","text":"","textFromMessage":[1,3]}}
         """#.utf8))
-        model.applyInFlightRunSnapshot(history, for: model.beginHistoryRequest())
-        model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
-            "itemId": .init("cli-assistant:route"),
-            "text": .init("Checking trains\n\nReading the map\n\nArriving at noon"),
-        ])))
-        model.flushPendingStreamingAssistantDisplay()
-        XCTAssertEqual(model.displayedStreamingAssistantText, "Arriving at noon")
+        let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
+        for liveFirst in [false, true] {
+            let model = self.model()
+            defer { model.detachTransport() }
+            let request = model.beginHistoryRequest()
+            if liveFirst {
+                model.handleTransportEvent(.chat(.init(
+                    runId: "route", sessionKey: "main", state: "delta",
+                    message: .init(["role": "assistant", "content": text]), errorMessage: nil)))
+            } else {
+                model.applyInFlightRunSnapshot(history, for: request)
+            }
+            model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
+                "itemId": .init("cli-assistant:route"), "text": .init(text),
+            ])))
+            if liveFirst { model.applyInFlightRunSnapshot(history, for: request) }
+            model.flushPendingStreamingAssistantDisplay()
+            XCTAssertEqual(model.displayedStreamingAssistantText, "Arriving at noon")
+        }
     }
 
     func testStreamingWordsStayInTailUntilToolSealsNarration() throws {

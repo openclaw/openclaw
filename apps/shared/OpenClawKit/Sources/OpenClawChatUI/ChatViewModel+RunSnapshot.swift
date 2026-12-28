@@ -7,11 +7,33 @@ extension OpenClawChatViewModel {
         _ payload: OpenClawChatHistoryPayload,
         for request: HistoryRequest)
     {
-        guard request.runOwnershipGeneration == self.runOwnershipGeneration,
-              request.id >= self.latestAppliedRunSnapshotRequestID
-        else {
+        guard request.id >= self.latestAppliedRunSnapshotRequestID else { return }
+        let current = request.runOwnershipGeneration == self.runOwnershipGeneration
+        if current { self.applyCurrentRunSnapshot(payload, for: request) }
+
+        guard let snapshot = payload.inFlightRun, self.pendingRuns.contains(snapshot.runId),
+              self.liveRunStateByRunID[snapshot.runId]?.terminal != true,
+              let prefix = snapshot.savedPrefix(in: payload.messages)
+        else { return }
+
+        let runID = snapshot.runId
+        let text: String
+        if self.liveRunStateByRunID[runID]?.hasAgentAssistantText == true {
+            guard let stream = self.cliAssistantStream, stream.runID == runID,
+                  !stream.sealedPrefix.hasPrefix(prefix), stream.text.hasPrefix(prefix)
+            else { return }
+            text = stream.text
+        } else if !current, self.streamingAssistantRunID == runID, let live = self.streamingAssistantText {
+            text = live
+        } else {
+            self.cliAssistantStream = (runID, prefix + snapshot.text, prefix)
             return
         }
+        self.cliAssistantStream = (runID, text, prefix)
+        self.updateCLIAssistantText(text, runID: runID)
+    }
+
+    private func applyCurrentRunSnapshot(_ payload: OpenClawChatHistoryPayload, for request: HistoryRequest) {
         self.latestAppliedRunSnapshotRequestID = request.id
         if let sessionInfo = payload.sessionInfo {
             if let index = self.sessions.firstIndex(where: {
@@ -36,7 +58,7 @@ extension OpenClawChatViewModel {
         defer { self.isApplyingRunSnapshot = false }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
         let text = snapshot.text.isEmpty ? self.unsavedStreamingText(for: runId) : snapshot.text
-        self.adoptRun(runId: runId, bufferedText: text, savedPrefix: snapshot.savedPrefix(in: payload.messages))
+        self.adoptRun(runId: runId, bufferedText: text)
         // Reconstruct this snapshot separately, then merge once against newer live telemetry.
         // Buffered text has no agent sequence and must not erase a live retry on reconnect.
         var startup: ChatRunStartup? = text.isEmpty
@@ -170,7 +192,7 @@ extension OpenClawChatViewModel {
         if self.pendingRuns.isEmpty { self.adoptRun(runId: runID, bufferedText: "") }
     }
 
-    func adoptRun(runId: String, bufferedText: String, savedPrefix: String? = nil) {
+    func adoptRun(runId: String, bufferedText: String) {
         // A terminal ID stays retired until an authoritative session snapshot
         // explicitly removes it; late deltas/history cannot resurrect the run.
         guard self.liveRunStateByRunID[runId]?.terminal != true else { return }
@@ -190,9 +212,6 @@ extension OpenClawChatViewModel {
         }
         // Chat snapshots concatenate model turns; agent text owns the current item once observed.
         if self.liveRunStateByRunID[runId]?.hasAgentAssistantText != true {
-            if let savedPrefix {
-                self.cliAssistantStream = (runId, savedPrefix + bufferedText, savedPrefix)
-            }
             self.updateStreamingAssistantText(bufferedText.isEmpty ? nil : bufferedText, runID: runId)
         }
     }

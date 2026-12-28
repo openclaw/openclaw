@@ -1360,8 +1360,17 @@ public struct OpenClawChatInFlightRun: Codable, Sendable {
         var parts: [String] = []
         for reference in textFromMessage.arrayValue ?? [textFromMessage] {
             guard let index = reference.intValue, messages.indices.contains(index),
-                  let text = OpenClawChatEventText.assistantText(fromMessage: messages[index])
+                  let row = messages[index].dictionaryValue, row["role"]?.stringValue == "assistant",
+                  let content = row["text"] ?? row["content"]
             else { return nil }
+            let text = content.stringValue ?? content.arrayValue?.compactMap { block -> String? in
+                guard let part = block.dictionaryValue,
+                      ChatMessageVisibleText.isVisibleContentType(part["type"]?.stringValue, role: "assistant"),
+                      let value = part["text"]?.stringValue, ChatPayloadDecoding.trimmedNonEmptyString(value) != nil
+                else { return nil }
+                return value
+            }.joined(separator: "\n")
+            guard let text, !text.isEmpty else { return nil }
             parts.append(text)
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
