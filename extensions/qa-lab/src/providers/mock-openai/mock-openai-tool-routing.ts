@@ -205,38 +205,30 @@ function readWaitArguments(call: ResponsesInputItem) {
   return asWaitArguments(args?.cell_id, args?.runId);
 }
 
-function declaredWaitTarget(receipt: Record<string, unknown>) {
-  return asWaitArguments(receipt.cellId, receipt.runId);
+// Keep the declared target even on error. It still has to match its poll,
+// but a failed receipt cannot authorize another wait.
+function readWaitState(control: Record<string, unknown> | null, item?: ResponsesInputItem) {
+  if (control?.status !== "waiting") {
+    return undefined;
+  }
+  const target = asWaitArguments(control.cellId, control.runId);
+  const failed = hasReceiptError(control) || (item && hasReceiptError(item));
+  return { target, pending: failed ? undefined : target };
 }
 
-// Error flags settle a poll only after its run or cell identity matches.
-// A conflicting sibling receipt must not close a poll in this session.
+function readWaitReceipt(item: ResponsesInputItem) {
+  return readWaitState(
+    parseNativeCodeModeOutput(item.output) ??
+      parseCodeModeOutput(stringifyScenarioToolOutput(item.output)),
+    item,
+  );
+}
+
 function conflictsWithWaitTarget(
-  receipt: Record<string, unknown> | null,
+  wait: ReturnType<typeof readWaitState>,
   expected: Record<string, unknown> | undefined,
 ) {
-  return (
-    expected !== undefined &&
-    receipt?.status === "waiting" &&
-    !isDeepStrictEqual(declaredWaitTarget(receipt), expected)
-  );
-}
-
-function pendingWaitTarget(receipt: Record<string, unknown> | null) {
-  return receipt?.status === "waiting" && !hasReceiptError(receipt)
-    ? declaredWaitTarget(receipt)
-    : undefined;
-}
-
-function readControlReceipt(item: ResponsesInputItem) {
-  return (
-    parseNativeCodeModeOutput(item.output) ??
-    parseCodeModeOutput(stringifyScenarioToolOutput(item.output))
-  );
-}
-
-function readPendingTarget(item: ResponsesInputItem) {
-  return hasReceiptError(item) ? undefined : pendingWaitTarget(readControlReceipt(item));
+  return expected !== undefined && wait !== undefined && !isDeepStrictEqual(wait.target, expected);
 }
 
 function findGeneratedCodeModeWaitTarget(
@@ -257,7 +249,7 @@ function findGeneratedCodeModeWaitTarget(
     if (!item || !isResponsesToolCallOutput(item) || typeof item.call_id !== "string") {
       continue;
     }
-    if (isDeepStrictEqual(readPendingTarget(item), args)) {
+    if (isDeepStrictEqual(readWaitReceipt(item)?.pending, args)) {
       const target = findToolCallByCallId(input.slice(0, i), item.call_id);
       if (target && isGeneratedCodeModeExecCall(target)) {
         return { root: target, wait: toolCall, args };
@@ -378,7 +370,7 @@ export function buildPendingCodeModeWait(
   toolDeclarationBody: Record<string, unknown>,
   codeModeControlJson: ReturnType<typeof readScenarioToolCompletion>["codeModeControlJson"],
 ) {
-  const args = pendingWaitTarget(codeModeControlJson);
+  const args = readWaitState(codeModeControlJson)?.pending;
   return args && hasToolDefinition(toolDeclarationBody, "wait")
     ? buildRawToolCallEventsWithArgs("wait", args)
     : undefined;
@@ -491,11 +483,11 @@ function conflictsWithToolPlan(
     return conflict;
   }
   for (const [id, receipt] of receipts) {
-    const control = readControlReceipt(receipt);
-    if (conflictsWithWaitTarget(control, expected)) {
+    const wait = readWaitReceipt(receipt);
+    if (conflictsWithWaitTarget(wait, expected)) {
       return true;
     }
-    const pending = !hasReceiptError(receipt) && pendingWaitTarget(control);
+    const pending = wait?.pending;
     const mustWait = parents.has(id) || (parents.size > 0 && id === plan.plannedToolCallId);
     if (mustWait && !pending) {
       return true;
@@ -549,8 +541,8 @@ function readEchoedWaits(
         continue;
       }
       const sameWait = isDeepStrictEqual(readWaitArguments(call), chain.args);
-      const target = readPendingTarget(item);
-      if (target && sameWait !== isDeepStrictEqual(target, chain.args)) {
+      const wait = readWaitReceipt(item);
+      if (wait && sameWait !== isDeepStrictEqual(wait.target, chain.args)) {
         return null;
       }
       if (sameWait) {
@@ -559,7 +551,7 @@ function readEchoedWaits(
         }
         // A completed wait cannot authorize the next poll. Independent polls
         // share a pending receipt or receive it again before the next call.
-        toolOutputCallId = target ? id : undefined;
+        toolOutputCallId = wait?.pending ? id : undefined;
       }
       continue;
     }
@@ -666,8 +658,8 @@ export function readScenarioToolCompletion(
             : {}),
         }
       : undefined;
-  const pending = pendingWaitTarget(codeModeControlJson);
-  const replay = chain ?? (rootCall && pending && { root: rootCall, args: pending });
+  const wait = readWaitState(codeModeControlJson);
+  const replay = chain ?? (rootCall && wait?.pending && { root: rootCall, args: wait.pending });
   const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
   // Use the same validation for an in-memory plan and one rebuilt from a replay.
   const validationPlan =
@@ -689,7 +681,7 @@ export function readScenarioToolCompletion(
     echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
-      conflictsWithWaitTarget(codeModeControlJson, chain?.args) ||
+      conflictsWithWaitTarget(wait, chain?.args) ||
       recovered === null ||
       (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
       (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),

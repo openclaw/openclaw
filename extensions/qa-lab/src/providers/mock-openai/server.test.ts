@@ -1480,6 +1480,20 @@ describe("qa mock openai server", () => {
         expect(await openAiReply(server, [invalid, done], polling)).toBe("");
       }
       expect(await openAiReply(server, [redirected, done], polling)).toBe("");
+      for (const flag of ["isError", "is_error"]) {
+        const cold = options("flagged-sibling-" + flag);
+        const replay = [...running, wrongTarget, second];
+        const conflict = await respondOpenAi(
+          server,
+          [...replay, { ...stillPending, [flag]: true }, done],
+          cold,
+        );
+        expectNoTool(conflict);
+        expect(outputText(conflict)).toBe("");
+        expect(await openAiReply(server, [done], cold)).not.toBe(marker);
+        const unrelatedPoll = { ...redirected, [flag]: true };
+        expect(await openAiReply(server, [...replay, unrelatedPoll, done], cold)).toBe(marker);
+      }
       const restored = options("restored-chain");
       for (const earlier of [
         [wrongTarget, stillPending],
