@@ -557,6 +557,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
         toolsAllow: request.toolsAllow,
         operatorAuthority: operator?.authority,
       });
+      if (!runtime.isCurrent()) {
+        scheduledExecution.release();
+        throw new PluginInventoryRetiredError();
+      }
       if (
         scheduledExecution.result.status === "ready" &&
         scheduledExecution.result.facts.resources.sandbox.basis.some(

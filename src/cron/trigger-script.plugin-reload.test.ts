@@ -18,6 +18,7 @@ import {
 } from "../plugins/runtime.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
+import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
 import { resolveTransientCronRetryDecision } from "./service/timer-trigger.js";
 import { createCronScriptRuntimeFixture as createCronScriptRuntime } from "./trigger-script.test-helpers.js";
@@ -184,6 +185,39 @@ it.each([
     }
   },
 );
+
+it("restarts when a reload retires the plugins while the occurrence is authorized", async () => {
+  let preparations = 0;
+  const releases: number[] = [];
+  const runtime = createCronScriptRuntime({
+    config: {},
+    prepareRuntime: async () => preparePluginRuntime(++preparations).prepared,
+  });
+  await expect(
+    runtime.executePayload({
+      ...request,
+      occurrence: {
+        ...TEST_SCHEDULED_OCCURRENCE,
+        mint: async (run) => {
+          const attempt = preparations;
+          const minted = await TEST_SCHEDULED_OCCURRENCE.mint(run);
+          if (attempt === 1) {
+            markPluginRegistryRetired(registries[0]);
+          }
+          return {
+            ...minted,
+            release: () => {
+              releases.push(attempt);
+              minted.release();
+            },
+          };
+        },
+      },
+    }),
+  ).resolves.toMatchObject({ kind: "completed", state: { generation: 2 } });
+  expect(preparations).toBe(2);
+  expect(releases[0]).toBe(1);
+});
 
 it.each([
   ["interrupt every load", retireInventoryDuringLoad],
