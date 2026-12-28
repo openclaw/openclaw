@@ -55,7 +55,6 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
-    public var openNewChat: (@MainActor () -> Void)?
     /// Hosts with a local draft can settle the switch synchronously instead of posting a navigation request.
     public var openNewChatDraft: (@MainActor (_ focusComposer: Bool) -> Bool)?
     @ObservationIgnored var newChatCommandRevision: UInt64?

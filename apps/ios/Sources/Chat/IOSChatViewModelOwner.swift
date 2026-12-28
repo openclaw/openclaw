@@ -109,9 +109,18 @@ final class IOSChatViewModelOwner {
         {
             return true
         }
-        let message = appModel.canStartNewChat
-            ? String(localized: "Couldn’t start a new chat. Try again.")
-            : String(localized: "No agents available. Check the sidebar and try again.")
+        let message = if chat?.isAttachmentOwnerPinned == true {
+            String(
+                localized: "Remove attachments or wait for delivery to resolve before starting a new chat.")
+        } else if appModel.showsGatewayAgentRosterRetry {
+            String(localized: "Couldn’t load agents. Open the sidebar and retry.")
+        } else if appModel.hasEmptyGatewayAgentRoster {
+            String(localized: "No agents available. Ask your administrator for access.")
+        } else if appModel.operatorConnected, !appModel.canStartNewChat {
+            String(localized: "Agents are loading. Wait a moment and try again.")
+        } else {
+            String(localized: "Couldn’t start a new chat. Try again.")
+        }
         appModel.toasts.post(.failure(message))
         return false
     }

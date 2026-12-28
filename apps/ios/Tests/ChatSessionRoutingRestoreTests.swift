@@ -271,41 +271,7 @@ struct ChatSessionRoutingRestoreTests {
         _ = try await fixture.seed("main")
         await app.restoreChatSessionRoutingIdentityIfNeeded()
         #expect(app.canStartNewChat)
-        let requests = Mutex(0)
-        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
-            let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
-            guard method != "connect" else { return }
-            let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
-            let attempt = requests.withLock { count in
-                guard method == "agents.list" else { return 0 }
-                count += 1
-                return count
-            }
-            if attempt == 3 { await gate.didLoad() }
-            let payload = attempt < 2
-                ? #""ok":false,"error":{"code":"UNAVAILABLE","message":"Denied"}"#
-                : #""ok":true,"payload":{"scope":"per-sender","mainKey":"main","# +
-                #""defaultId":"alpha","agents":[{"id":"bravo"}]}"#
-            socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)",\#(payload)}"#))
-        }, receiveHook: { socket, index in
-            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
-            return .data(GatewayWebSocketTestSupport.connectOkData(
-                id: socket.snapshotConnectRequestID() ?? "connect",
-                methods: ["agents.list"],
-                scopes: ["operator.sessions.read", "operator.sessions.write"]))
-        })
-        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
-        options.allowStoredDeviceAuth = false
-        options.deviceAuthGatewayID = fixture.gatewayID
-        try await app.operatorSession.connect(
-            url: #require(URL(string: "ws://roster.invalid")),
-            credentials: .init(),
-            connectOptions: options,
-            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
-            onConnected: {},
-            onDisconnected: { _ in },
-            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
-        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        try await fixture.connectRoster(gate: gate)
         await app.refreshGatewayOverviewIfConnected()
         #expect(!app.canStartNewChat)
         #expect(app.showsGatewayAgentRosterRetry)
@@ -355,14 +321,66 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
-    @Test @MainActor func `Home keeps its editor after a failed refresh but not an empty list or another connection`()
-        async throws
+    @Test @MainActor func `a delayed then failed sidebar refresh keeps the current picker and draft`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let owner = app.chatPresentation
+        let gate = RoutingRestoreGate()
+        defer {
+            gate.release()
+            owner.viewModel?.detachTransport()
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: fixture.gatewayID, sessionKey: nil)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try await fixture.connectRoster(gate: gate, failRefresh: true)
+        await app.refreshGatewayOverviewIfConnected()
+        await app.refreshSidebarAgentRoster()
+        owner.sync(appModel: app, restoring: [])
+        let home = try #require(owner.viewModel)
+        try #require(app.startNewChatDraft(in: home))
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        let target = draft.currentSessionTarget
+        draft.input = "Still typing"
+        let sidebar = RootSidebarModel()
+        let refresh = Task { await sidebar.setSessionObserverVisibility(appModel: app, visible: true) }
+        await gate.waitUntilRead()
+        #expect(app.displayAgents.map(\.id) == ["bravo", "charlie"])
+        #expect(app.allowsChatSubmission(in: draft))
+        #expect(!app.startNewChatDraft(in: draft))
+        refresh.cancel()
+        gate.release()
+        await refresh.value
+        await sidebar.setSessionObserverVisibility(appModel: app, visible: false)
+        #expect(app.showsGatewayAgentRosterRetry)
+        #expect(app.displayAgents.map(\.id) == ["bravo", "charlie"])
+        #expect(app.allowsChatSubmission(in: draft))
+        #expect(!app.canStartNewChat)
+        draft.input += " after failure"
+        await app.refreshSidebarAgentRoster()
+        #expect(app.canStartNewChat)
+        #expect(owner.viewModel === draft)
+        #expect(draft.currentSessionTarget == target)
+        #expect(draft.input == "Still typing after failure")
+        #expect(app.chatDeliveryAgentId == "bravo")
+        app.gatewayAgents = [AgentSummary(id: "charlie")]
+        #expect(app.displayAgents.map(\.id) == ["charlie"])
+        #expect(!app.allowsChatSubmission(in: draft))
+        await app.operatorSession.disconnect()
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    @MainActor func `only the same profile can resume a verified Home after failed discovery`(
+        saved: Bool, changedProfile: Bool) async throws
     {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         let owner = app.chatPresentation
         defer {
             owner.viewModel?.detachTransport()
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: fixture.gatewayID, agentId: nil)
             fixture.close()
         }
         _ = try await fixture.seed("main")
@@ -371,6 +389,7 @@ struct ChatSessionRoutingRestoreTests {
         app.gatewayDefaultAgentId = "alpha"
         let bravo = AgentSummary(id: "bravo")
         app.gatewayAgents = [bravo]
+        if saved { app.setSelectedAgentId("bravo") }
         app.openChat(sessionKey: nil)
         owner.sync(appModel: app, restoring: [])
         let chat = try #require(owner.viewModel)
@@ -388,9 +407,20 @@ struct ChatSessionRoutingRestoreTests {
         app.gatewayAgents = [bravo]
         #expect(app.allowsChatSubmission(in: chat))
         app.apply(.dropped, to: .operator, route: nil)
-        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
+        owner.sync(appModel: app)
+        let info = GatewaySessionInfo(profileID: changedProfile ? "different" : nil)
+        app.apply(.connected(info), to: .operator, route: nil)
+        owner.sync(appModel: app)
+        #expect(!app.allowsChatSubmission(in: chat))
         await app.refreshGatewayOverviewIfConnected()
         #expect(app.showsGatewayAgentRosterRetry)
+        #expect(app.displayAgents.isEmpty)
+        #expect(!app.canStartNewChat)
+        #expect(owner.viewModel === chat)
+        #expect(chat.input == "Keep this reply")
+        #expect(app.chatDeliveryAgentId == "bravo")
+        #expect(app.allowsChatSubmission(in: chat) == !changedProfile)
+        app.gatewayAgents = []
         #expect(!app.allowsChatSubmission(in: chat))
     }
 
@@ -704,6 +734,45 @@ private final class RoutingRestoreFixture {
         let identity = try routingIdentity(key)
         await self.databases.store(gatewayID: gatewayID).storeSessionRoutingIdentity(identity)
         return identity
+    }
+
+    func connectRoster(gate: RoutingRestoreGate, failRefresh: Bool = false) async throws {
+        let app = self.model
+        let requests = Mutex(0)
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
+            guard method != "connect" else { return }
+            let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+            let attempt = requests.withLock { count in
+                guard method == "agents.list" else { return 0 }
+                count += 1
+                return count
+            }
+            if attempt == 3 { await gate.didLoad() }
+            let payload = attempt < 2 || (failRefresh && attempt == 3)
+                ? #""ok":false,"error":{"code":"UNAVAILABLE","message":"Denied"}"#
+                : #""ok":true,"payload":{"scope":"per-sender","mainKey":"main","# +
+                #""defaultId":"alpha","agents":[{"id":"bravo"},{"id":"charlie"}]}"#
+            socket.emitReceiveSuccess(.string(#"{"type":"res","id":"\#(id)",\#(payload)}"#))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                methods: ["agents.list"],
+                scopes: ["operator.sessions.read", "operator.sessions.write"]))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = self.gatewayID
+        try await app.operatorSession.connect(
+            url: #require(URL(string: "ws://roster.invalid")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
     }
 
     func close() {

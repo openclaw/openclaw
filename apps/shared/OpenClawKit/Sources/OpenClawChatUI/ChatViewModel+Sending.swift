@@ -684,13 +684,6 @@ extension OpenClawChatViewModel {
             self.recordLocalCommand(draft)
             return false
         }
-        if command == "/new", let openNewChat {
-            if input == draft.input { input = "" }
-            self.flushComposerDraftText()
-            self.recordLocalCommand(draft)
-            openNewChat()
-            return false
-        }
         if localSessionCommands.contains(command) {
             // Preserved presentations can retain healthy state after a silent disconnect.
             await pollHealthIfNeeded(force: true, sessionSnapshot: draft.session)

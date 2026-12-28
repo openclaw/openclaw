@@ -794,8 +794,6 @@ struct ChatProTab: View {
             let presentationID = owner.presentationID
             let allowsSubmission = self.appModel.allowsChatSubmission(in: viewModel)
             let allowsComposer = (self.gatewayConnected || self.canQueueOffline) && allowsSubmission
-            // Keep the current editor through hydration, but don't grant delivery or attachments
-            // based on a list that still belongs to an earlier connection.
             let awaitingAgent = self.gatewayConnected && owner.isCurrent(appModel: self.appModel) &&
                 !viewModel.isNewChatDraft && self.appModel.isVerifyingChatRoster
             let rosterStatus = allowsSubmission ? nil : self.agentRosterStatus

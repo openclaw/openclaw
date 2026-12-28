@@ -97,7 +97,7 @@ struct RootTabsPresentationTests {
 
         #expect(chat.sessionKey == source)
         #expect(chat.input == "/new")
-        #expect(app.toasts.current?.toast.text == "No agents available. Check the sidebar and try again.")
+        #expect(app.toasts.current?.toast.text == "No agents available. Ask your administrator for access.")
         #expect(!chat.recallPreviousInput(caretOnFirstLine: true))
 
         app.gatewayAgents = [AgentSummary(id: "bravo")]

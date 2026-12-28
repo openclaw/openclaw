@@ -85,19 +85,26 @@ struct RootSidebar: View {
 
     private var agentHeader: some View {
         let isGatewaySelected = self.selectedDestination == .gateway
+        let selectedAgent = self.selectedAgent
         return HStack(spacing: 8) {
+            if let selectedAgent {
+                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
+            }
             if self.appModel.showsGatewayAgentRosterRetry {
                 Button {
                     Task { await self.appModel.refreshSidebarAgentRoster() }
                 } label: {
-                    Label(String(localized: "Retry loading agents"), systemImage: "arrow.clockwise")
+                    let label = Label(String(localized: "Retry loading agents"), systemImage: "arrow.clockwise")
                         .font(OpenClawType.subheadSemiBold)
-                        .frame(minHeight: 44)
+                        .frame(minWidth: 44, minHeight: 44)
+                    if selectedAgent == nil {
+                        label
+                    } else {
+                        label.labelStyle(.iconOnly)
+                    }
                 }
                 .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
-            } else if let selectedAgent = self.selectedAgent {
-                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
-            } else {
+            } else if selectedAgent == nil {
                 Image("OpenClawHorizontal")
                     .resizable()
                     .scaledToFit()

@@ -614,8 +614,10 @@ final class NodeAppModel {
     @ObservationIgnored private var rosterRefreshGeneration: UInt64 = 0
     private var rosterAuthority: UInt64?
     private var rosterOwnerID: String?
+    private var warmHome: (presentationID: UUID, target: OpenClawChatSessionTarget)?
     var gatewayAgents: [AgentSummary] = [] {
         didSet {
+            if self.operatorConnected { self.warmHome = nil }
             self.rosterAuthority = self.operatorAuthorityGeneration
             self.rosterOwnerID = self.chatViewModelOwnerID
             self.agentRosterState = .ready
@@ -640,7 +642,7 @@ final class NodeAppModel {
     }
 
     var selectableGatewayAgents: [AgentSummary]? {
-        if self.operatorConnected, self.agentRosterState != .ready || !self.hasCurrentAgentRoster { return [] }
+        if self.operatorConnected, !self.hasCurrentAgentRoster { return [] }
         if !self.operatorConnected, self.gatewayAgents.isEmpty { return nil }
         return self.gatewayAgents.filter(\.isSelectableAgent)
     }
@@ -1169,7 +1171,8 @@ final class NodeAppModel {
     }
 
     var canStartNewChat: Bool {
-        self.operatorConnected ? !self.displayAgents.isEmpty : self.hasVerifiedChatOfflineRoutingIdentity
+        self.operatorConnected ? self.agentRosterState == .ready && !self.displayAgents.isEmpty :
+            self.hasVerifiedChatOfflineRoutingIdentity
     }
 
     private var chatSessionRoutingRestoreOwner: ChatSessionRoutingRestoreOwner? {
@@ -1633,6 +1636,7 @@ final class NodeAppModel {
             }
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
                 self.chatPresentation.viewModel?.resetSessionPullRequests()
+                self.warmHome = nil
                 self.sidebarProfileID = nil
                 // The restored route can arrive after the disk read on cold launch.
                 if self.cachedSidebarOwner != nil,
@@ -4035,10 +4039,12 @@ extension NodeAppModel {
             agent.map { key == "agent:\($0):main" || key == "agent:\($0):\(base)" } == true
         guard isHome || chat.isNewChatDraft else { return true }
         if agent == nil, !chat.isNewChatDraft, self.gatewayDefaultAgentId == nil { return self.canStartNewChat }
-        // Discovery gates new destinations. An established chat can use the last successful
-        // answer on this connection, including an authoritative empty answer.
-        guard self.hasCurrentAgentRoster, self.agentRosterState != .pending,
-              !chat.isNewChatDraft || self.agentRosterState == .ready else { return false }
+        guard self.hasCurrentAgentRoster else {
+            return !chat.isNewChatDraft && self.agentRosterState == .failed &&
+                self.warmHome?.presentationID == owner.presentationID &&
+                self.warmHome?.target == chat.currentSessionTarget
+        }
+        guard self.agentRosterState != .pending else { return false }
         return self.gatewayAgents.contains { $0.id == agent && $0.isSelectableAgent }
     }
 
@@ -5859,20 +5865,34 @@ extension NodeAppModel {
             deviceAuthGatewayID: deviceAuthGatewayID)
     }
 
+    /// On drop, the implicit route already resolves to the offline default. Keep the displayed
+    /// Home instead, without saving an agent choice or changing launch routing.
+    private func retainVerifiedHomeOnDrop() {
+        self.warmHome = nil
+        let owner = self.chatPresentation
+        guard owner.isCurrent(appModel: self), let chat = owner.viewModel,
+              !chat.isNewChatDraft, !chat.isQuestionAuthorityRetired,
+              let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey) ?? chat.currentSessionTarget.agentID,
+              chat.sessionKey == Self.mainSessionKey(
+                  baseKey: self.mainSessionBaseKey, selectedAgentID: agent, defaultAgentID: self.gatewayDefaultAgentId),
+              self.gatewayAgents.contains(where: { $0.id == agent && $0.isSelectableAgent })
+        else { return }
+        self.warmHome = (owner.presentationID, chat.currentSessionTarget)
+        if self.focusedChatSessionKey == nil, self.selectedAgentId == nil,
+           OpenClawChatSessionKey.agentID(from: chat.sessionKey) != nil
+        {
+            self.focusedChatSessionKey = chat.sessionKey
+        }
+    }
+
     /// Runs after every `connection` write; only an operator authority change has effects.
     private func operatorConnectionDidChange(from previous: GatewaySessionInfo?) {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
-        // Home may have opened automatically or from the drawer. Keep its displayed fallback
-        // in memory on a warm drop, without saving an agent choice or changing launch routing.
-        if current == nil, self.focusedChatSessionKey == nil, self.selectedAgentId == nil,
-           self.hasCurrentAgentRoster, self.chatPresentation.isCurrent(appModel: self),
-           let chat = self.chatPresentation.viewModel, !chat.isNewChatDraft, !chat.isQuestionAuthorityRetired,
-           let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey),
-           chat.sessionKey == Self.mainSessionKey(
-               baseKey: self.mainSessionBaseKey, selectedAgentID: agent, defaultAgentID: self.gatewayDefaultAgentId)
-        {
-            self.focusedChatSessionKey = chat.sessionKey
+        if current == nil, self.hasCurrentAgentRoster {
+            self.retainVerifiedHomeOnDrop()
+        } else if let current, self.sidebarProfileID != current.profileID {
+            self.warmHome = nil
         }
         self.operatorAuthorityGeneration &+= 1
         self.agentRosterState = .pending
