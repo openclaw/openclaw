@@ -979,6 +979,12 @@ describe("formatAssistantErrorText", () => {
     [{}, { detail: { status: 503, message: "Dependency incident." } }, {}, "server_error"],
     [
       {},
+      { detail: { status: 400, error: { status: 503, message: "Dependency incident." } } },
+      {},
+      "server_error",
+    ],
+    [
+      {},
       {},
       { body: { error: { statusCode: 503, message: "Dependency incident." } } },
       "server_error",
@@ -1110,6 +1116,33 @@ describe("formatAssistantErrorText", () => {
       }
     },
   );
+
+  it("reads the HTTP status and validation code before clipping an independent JSON detail", () => {
+    for (const rejected of [false, true]) {
+      const detail = {
+        error: {
+          padding: "x".repeat(1200),
+          message: "Dependency incident.",
+          ...(rejected && { code: "unknown_parameter" }),
+        },
+      };
+      const error = {
+        message: "Request rejected",
+        attempts: [
+          { status: 503, details: { error: { message: 'Invalid value for mode: "ordinary"' } } },
+        ],
+        detail: "HTTP 503: " + JSON.stringify(detail),
+      };
+      const assistant = makeAssistantMessageFixture(
+        projectProviderError({ status: 502, body: { error } }),
+      );
+      const signal = buildAssistantFailoverSignal(assistant);
+      const classification = classifyFailoverSignalCore(signal);
+      expect(classification).toMatchObject({ reason: rejected ? "format" : "server_error" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(!rejected);
+      expect(isRetryableAssistantError(assistant)).toBe(!rejected);
+    }
+  });
 
   it("projects a nested RetryInfo before clipping the body preview", () => {
     const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];

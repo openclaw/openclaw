@@ -271,13 +271,17 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
     : ["message", "param", "code", "type", "error", "detail", "body"];
   const candidates = new Set<string | ProxyDiagnostic>();
   const seen = new Set<object>();
-  function collect(value: unknown, independent = false): void {
+  function collect(value: unknown, independent = false, httpStatus?: number): void {
     if (candidates.size >= MAX_DETAIL_CANDIDATES) {
       return;
     }
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
       const text = String(value).trim();
-      const nested = proxy ? readDiagnostic(text) : safeParseJsonRecord(text);
+      // A nested HTTP response can exceed the preview limit. Read its status
+      // and JSON together before bounding the diagnostic.
+      const http = proxy && independent ? extractErrorHttpStatus(text, "rejection") : null;
+      const body = http && http.code >= 500 ? stripRetryTiming(http.rest) : text;
+      const nested = proxy ? readDiagnostic(body) : safeParseJsonRecord(text);
       // A display preview can include the JSON. Do not save an envelope
       // containing earlier attempts as independent evidence for a retry.
       if (!proxy || !nested) {
@@ -287,7 +291,7 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
         }
       }
       if (nested) {
-        collect(nested, independent);
+        collect(nested, independent, http?.code);
       }
       return;
     }
@@ -298,7 +302,11 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
     seen.add(record);
     if (proxy && independent && !values.includes(record)) {
       const error = asOptionalRecord(record.error);
-      const status = rejectionStatus(record) ?? rejectionStatus(error);
+      const status = selectFailureStatus([
+        httpStatus,
+        rejectionStatus(record),
+        rejectionStatus(error),
+      ]);
       if (status && status >= 500 && !record.attempts && !error?.attempts) {
         const message =
           readStringField(error, "message") ??
