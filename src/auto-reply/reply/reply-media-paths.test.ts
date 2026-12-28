@@ -329,10 +329,27 @@ it("drops media for host-read media type rejection", async () => {
   const result = await normalizeMedia(["./private_media_source/settings.toml"]);
   expectNoMedia(result);
   expect(result.text).toBe(
-    "⚠️ settings.toml: Rejected by the local attachment allowlist. Send a supported file type; for EPUB, re-export the book or attach another copy.",
+    "⚠️ settings.toml: Rejected by the local attachment allowlist. Send a supported file type.",
   );
   expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
     { code: "unsupported-format", label: "settings.toml" },
+  ]);
+  expect(logSpy).toHaveBeenCalledWith("dropping blocked reply media: reason=unsupported-format");
+  expect(JSON.stringify(logSpy.mock.calls)).not.toContain("private_media_");
+});
+
+it("preserves EPUB recovery guidance with the existing failure code", async () => {
+  const logSpy = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(
+    new HostReadMediaTypeError("private_media_error", "epub-invalid"),
+  );
+  const result = await normalizeMedia(["./book.epub"]);
+  expectNoMedia(result);
+  expect(result.text).toBe(
+    "⚠️ book.epub: EPUB attachment rejected. Re-export the book or attach another copy.",
+  );
+  expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toMatchObject([
+    { code: "unsupported-format", label: "book.epub", reason: "epub-invalid" },
   ]);
   expect(logSpy).toHaveBeenCalledWith("dropping blocked reply media: reason=unsupported-format");
   expect(JSON.stringify(logSpy.mock.calls)).not.toContain("private_media_");

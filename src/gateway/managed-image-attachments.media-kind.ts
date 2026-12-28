@@ -19,6 +19,7 @@ export function maxBytesForManagedMediaKind(
 const MANAGED_DOCUMENT_MIME_TYPES = new Set([
   "application/json",
   "application/msword",
+  "application/epub+zip",
   "application/pdf",
   "application/vnd.ms-excel",
   "application/vnd.ms-powerpoint",

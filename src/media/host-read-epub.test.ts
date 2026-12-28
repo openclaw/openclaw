@@ -21,6 +21,7 @@ function buildZip(
     localOffsetOverride?: number;
     localCompressedSizeOverride?: number;
     zip64?: boolean;
+    zip64LocalOffsets?: boolean;
   } = {},
 ): Buffer {
   const localParts: Buffer[] = [];
@@ -56,9 +57,19 @@ function buildZip(
     if (entry.unixMode !== undefined) {
       centralHeader.writeUInt32LE((entry.unixMode * 0x10000) >>> 0, 38);
     }
-    centralHeader.writeUInt32LE(entryLocalOffset, 42);
-    centralParts.push(centralHeader, centralName);
-    centralDirectorySize += centralHeader.length + centralName.length;
+    let centralExtra = Buffer.alloc(0);
+    if (options.zip64LocalOffsets) {
+      centralHeader.writeUInt32LE(0xffffffff, 42);
+      centralExtra = Buffer.alloc(12);
+      centralExtra.writeUInt16LE(0x0001, 0);
+      centralExtra.writeUInt16LE(8, 2);
+      centralExtra.writeBigUInt64LE(BigInt(entryLocalOffset), 4);
+      centralHeader.writeUInt16LE(centralExtra.length, 30);
+    } else {
+      centralHeader.writeUInt32LE(entryLocalOffset, 42);
+    }
+    centralParts.push(centralHeader, centralName, centralExtra);
+    centralDirectorySize += centralHeader.length + centralName.length + centralExtra.length;
   }
   const comment = Buffer.from(options.comment ?? "", "utf8");
   const eocd = Buffer.alloc(22);
@@ -105,9 +116,10 @@ describe("isAllowedHostReadEpub", () => {
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(true);
   });
 
-  it("accepts an in-limit ZIP64 EPUB", async () => {
+  it("accepts an in-limit ZIP64 EPUB with ZIP64 member offsets", async () => {
     const epub = buildZip([{ name: "mimetype", data: "application/epub+zip" }, CONTAINER_ENTRY], {
       zip64: true,
+      zip64LocalOffsets: true,
     });
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(true);
   });

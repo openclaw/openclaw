@@ -211,7 +211,7 @@ export function MessageAttachment(props: MessageAttachmentProps): SolidJSX.Eleme
           onFindWorkspaceFile={attachmentFileSearch(props.item, props.options)}
           reason={
             props.item.type === "attachment_error"
-              ? attachmentFailureReason(props.item.attachment.code)
+              ? attachmentFailureReason(props.item.attachment.code, props.item.attachment.reason)
               : undefined
           }
         />
@@ -643,7 +643,7 @@ export function MessageAttachmentAction(
         onFindWorkspaceFile: attachmentFileSearch(props.item, props.options),
         reason:
           props.item.type === "attachment_error"
-            ? attachmentFailureReason(props.item.attachment.code)
+            ? attachmentFailureReason(props.item.attachment.code, props.item.attachment.reason)
             : undefined,
       }))}
     >

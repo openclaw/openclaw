@@ -496,6 +496,7 @@ export type MessageContentItem =
         kind: Exclude<MediaKind, "sticker" | "unknown">;
         label: string;
         mimeType?: string;
+        reason?: "epub-invalid";
       };
     }
   | {

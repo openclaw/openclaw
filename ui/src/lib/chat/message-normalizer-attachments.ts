@@ -18,6 +18,7 @@ export function normalizeAttachmentContentBlock(
     return [];
   }
   const mimeType = typeof attachment.mimeType === "string" ? attachment.mimeType : undefined;
+  const reason = attachment.reason === "epub-invalid" ? "epub-invalid" : undefined;
   if (item.type === "attachment_error") {
     if (
       attachment.code !== "file-not-found" &&
@@ -36,6 +37,7 @@ export function normalizeAttachmentContentBlock(
           kind: attachment.kind,
           label: attachment.label,
           ...(mimeType !== undefined ? { mimeType } : {}),
+          ...(reason ? { reason } : {}),
         },
       },
     ];

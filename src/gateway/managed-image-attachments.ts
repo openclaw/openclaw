@@ -11,7 +11,10 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
-import type { ReplyMediaFailureCode } from "../auto-reply/reply-payload.js";
+import type {
+  ReplyMediaFailureCode,
+  ReplyMediaFailureReason,
+} from "../auto-reply/reply-payload.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
@@ -189,6 +192,7 @@ export function buildManagedMediaFailureBlock(params: {
   kind: ManagedMediaKind | "media";
   label: string;
   mimeType?: string;
+  reason?: ReplyMediaFailureReason;
 }): Record<string, unknown> {
   return {
     type: "attachment_error",
@@ -197,6 +201,7 @@ export function buildManagedMediaFailureBlock(params: {
       kind: params.kind === "media" ? "document" : params.kind,
       label: params.label,
       ...(params.mimeType ? { mimeType: params.mimeType } : {}),
+      ...(params.reason ? { reason: params.reason } : {}),
     },
   };
 }

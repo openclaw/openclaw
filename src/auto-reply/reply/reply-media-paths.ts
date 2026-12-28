@@ -100,14 +100,27 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
   return "delivery-failed";
 }
 
+function resolveReplyMediaFailureReason(error: unknown): ReplyMediaFailure["reason"] {
+  let current: unknown = error;
+  for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    if (current instanceof HostReadMediaTypeError && current.reason === "epub-invalid") {
+      return "epub-invalid";
+    }
+    current = current.cause;
+  }
+  return undefined;
+}
+
 function createReplyMediaFailure(media: string, index: number, error: unknown): ReplyMediaFailure {
   const mimeType = mimeTypeFromFilePath(media);
   const kind = mediaKindFromMime(mimeType);
+  const reason = resolveReplyMediaFailureReason(error);
   return {
     code: resolveReplyMediaFailureCode(error),
     kind: kind === "image" || kind === "audio" || kind === "video" ? kind : "document",
     label: resolveReplyMediaFailureLabel(media, index),
     ...(mimeType ? { mimeType } : {}),
+    ...(reason ? { reason } : {}),
   };
 }
 

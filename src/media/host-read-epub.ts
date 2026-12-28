@@ -118,9 +118,40 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
       return false;
     }
     if (buffer.subarray(nameStart, nameStart + filenameLength).equals(expectedName)) {
-      const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+      let localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+      if (localHeaderOffset === 0xffffffff) {
+        const extraStart = nameStart + filenameLength;
+        const extraEnd = extraStart + extraLength;
+        let zip64Extra: Buffer | undefined;
+        for (let pos = extraStart; pos + 4 <= extraEnd;) {
+          const fieldId = buffer.readUInt16LE(pos);
+          const fieldLength = buffer.readUInt16LE(pos + 2);
+          pos += 4;
+          if (pos + fieldLength > extraEnd) {
+            return false;
+          }
+          if (fieldId === 0x0001 && !zip64Extra) {
+            zip64Extra = buffer.subarray(pos, pos + fieldLength);
+          }
+          pos += fieldLength;
+        }
+        let fieldOffset = 0;
+        if (buffer.readUInt32LE(cursor + 24) === 0xffffffff) {
+          fieldOffset += 8;
+        }
+        if (buffer.readUInt32LE(cursor + 20) === 0xffffffff) {
+          fieldOffset += 8;
+        }
+        if (!zip64Extra || fieldOffset + 8 > zip64Extra.length) {
+          return false;
+        }
+        const resolved = readSafeUInt64LE(zip64Extra, fieldOffset);
+        if (resolved === undefined) {
+          return false;
+        }
+        localHeaderOffset = resolved;
+      }
       if (
-        localHeaderOffset === 0xffffffff ||
         localHeaderOffset + LOCAL_FILE_HEADER_BYTES > centralDirectoryOffset ||
         buffer.readUInt32LE(localHeaderOffset) !== LOCAL_FILE_HEADER_SIGNATURE
       ) {
