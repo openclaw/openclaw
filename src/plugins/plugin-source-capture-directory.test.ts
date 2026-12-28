@@ -132,9 +132,7 @@ it.each(["generation-first", "native-first"] as const)(
     expect(admission.directory.startsWith(managed + path.sep)).toBe(true);
     const instance = path.dirname(path.dirname(generation.directory));
     if (process.platform === "win32") {
-      expect(path.dirname(instance)).toBe(
-        fs.realpathSync(capturePlacement.resolvePluginGenerationDirectory(state)),
-      );
+      expect(path.dirname(instance)).toBe(managed);
       expect(path.basename(instance)).toMatch(/^[0-9a-z]{25}$/u);
       expect(path.basename(generation.directory)).toMatch(/^p[a-zA-Z0-9]{6}$/u);
     } else {
@@ -179,7 +177,7 @@ it("uses the ordinary canonical state parent when compact placement is redirecte
   cleanups.push(() => instance.releaseAsync());
   const capture = instance.createDirectory("p");
   const ordinary = fs.realpathSync.native(path.join(redirected, "plugin-captures"));
-  expect(instance.managedRoot).toBe(ordinary);
+  expect(instance.managedRoot).toBe(path.dirname(path.dirname(capture)));
   expect(path.dirname(path.dirname(path.dirname(capture)))).toBe(ordinary);
   expect(fs.existsSync(path.join(redirected, "pg"))).toBe(false);
   expect(
@@ -189,9 +187,8 @@ it("uses the ordinary canonical state parent when compact placement is redirecte
   expect(fs.existsSync(capture)).toBe(false);
 });
 
-it("excludes the owned generation fallback when both state parents are unavailable", async () => {
+it("excludes the owned generation fallback when state storage is unavailable", async () => {
   fs.mkdirSync(path.join(stateDir, "tmp"));
-  fs.writeFileSync(capturePlacement.resolvePluginGenerationDirectory(stateDir), "occupied");
   fs.writeFileSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir), "occupied");
   const instance = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
   cleanups.push(() => instance.releaseAsync());
@@ -208,7 +205,6 @@ it.each([
   ["ENOSPC", "Free space or select another TEMP volume"],
 ])("explains the final %s allocation failure without echoing its path", (code, action) => {
   fs.mkdirSync(path.join(stateDir, "tmp"));
-  fs.writeFileSync(capturePlacement.resolvePluginGenerationDirectory(stateDir), "occupied");
   fs.writeFileSync(capturePlacement.resolvePluginSourceCapturesDirectory(stateDir), "occupied");
   const refusal = Object.assign(new Error("private-temporary-location"), { code });
   vi.spyOn(capturePlacement, "mkdtempPluginCaptureSync").mockImplementation(() => {
@@ -226,33 +222,26 @@ it.each([
   expect((failure as Error).message).not.toContain(refusal.message);
 });
 
-it("continues ordinary cleanup when Windows generation discovery is denied", async () => {
-  const ordinary = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
-  const retired = path.join(ordinary, "retired");
-  fs.mkdirSync(path.join(retired, "captures"), { recursive: true });
+it("preserves unreserved sibling data while reclaiming an authenticated generation", async () => {
+  const parent = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
+  const retired = path.join(parent, "1".repeat(25));
+  fs.mkdirSync(capturePlacement.resolvePluginCaptureContentsDirectory(retired), {
+    recursive: true,
+  });
   acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
-  const roots = capturePlacement.managedPluginCaptureRoots;
-  vi.spyOn(capturePlacement, "managedPluginCaptureRoots").mockImplementation(
-    (state, _, onFailure) => {
-      vi.spyOn(fsPromises, "realpath").mockRejectedValueOnce(
-        Object.assign(new Error("Generation directory unavailable"), { code: "EACCES" }),
-      );
-      return roots(state, "win32", onFailure);
-    },
-  );
+  const durable = path.join(stateDir, "tmp", "pg", "1".repeat(25), "owner.sqlite");
+  fs.mkdirSync(path.dirname(durable), { recursive: true });
+  fs.writeFileSync(durable, "operator data");
   const result = await prunePluginNativeCaptureDirectories(stateDir, new Set(), () => {}, {
     startup: true,
   });
-  expect(result.warnings).toEqual(["Generation directory unavailable"]);
+  expect(result.warnings).toEqual([]);
   expect(fs.existsSync(retired)).toBe(false);
+  expect(fs.readFileSync(durable, "utf8")).toBe("operator data");
 });
 
 it("reclaims retired generation tokens from stable state after TEMP changes", async () => {
-  const roots = capturePlacement.managedPluginCaptureRoots;
-  vi.spyOn(capturePlacement, "managedPluginCaptureRoots").mockImplementation((state) =>
-    roots(state, "win32"),
-  );
-  const parent = capturePlacement.resolvePluginGenerationDirectory(stateDir);
+  const parent = capturePlacement.resolvePluginSourceCapturesDirectory(stateDir);
   fs.mkdirSync(parent, { recursive: true });
   const create = (name: string) => {
     const directory = path.join(parent, name);
@@ -261,10 +250,7 @@ it("reclaims retired generation tokens from stable state after TEMP changes", as
   };
   const retired = create("1".repeat(25));
   acquireSqliteStagingToken(retired, "create", { exclusiveCreate: true })(true);
-  const excluded = path.join(
-    capturePlacement.resolvePluginSourceCapturesDirectory(stateDir),
-    "unadmitted-root",
-  );
+  const excluded = path.join(stateDir, "tmp", "pg", "unadmitted-root");
   fs.mkdirSync(excluded, { recursive: true });
   acquireSqliteStagingToken(excluded, "create", { exclusiveCreate: true })(true);
   const live = create("2".repeat(25));

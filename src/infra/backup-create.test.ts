@@ -14,6 +14,7 @@ import {
 import { backupCreateCommand } from "../commands/backup.js";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
+import { retainPluginSourceCaptureInstance } from "../plugins/plugin-source-capture-directory.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import * as backupRunRecords from "../state/backup-run-records.js";
 import { registerOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
@@ -618,7 +619,7 @@ describe("createBackupArchive", () => {
             [
               ["regenerable", "state", "generated"],
               ["include", "state", "generated/protected"],
-              ["include", "state", "tmp/pg/vendor-state"],
+              ["include", "state", "tmp/pg"],
               ["regenerable", "state", "state/openclaw.sqlite"],
               ["regenerable", "agent", "openclaw-agent.sqlite"],
               ["regenerable", "agent", "codex-home/tmp/arg0"],
@@ -632,7 +633,17 @@ describe("createBackupArchive", () => {
         await fs.writeFile(path.join(root, "protected", "keep.txt"), "keep\n", "utf8");
       }
       await state.writeText("tmp/pg/vendor-state/payload.txt", "durable plugin state");
-      await state.writeText(`tmp/pg/${"1".repeat(25)}/captures/generated.js`, "disposable capture");
+      const durableGeneration = `tmp/pg/${"1".repeat(25)}/owner.sqlite.txt`;
+      await state.writeText(durableGeneration, "declared operator data");
+      await using captures = new AsyncDisposableStack();
+      const instance = retainPluginSourceCaptureInstance(
+        state.stateDir,
+        "state",
+        "compact-generation",
+      );
+      captures.defer(() => instance.releaseAsync());
+      const generation = instance.createDirectory("p");
+      await fs.writeFile(path.join(generation, "generated.js"), "disposable capture");
       for (const dirname of ["tmp/arg0-data", ".tmp-data"]) {
         await fs.writeFile(
           path.join(agentDir, "codex-home", dirname, "keep.txt"),
@@ -675,7 +686,9 @@ describe("createBackupArchive", () => {
         expectArchivePath(entries, suffix, true);
       }
       expectArchivePath(entries, "/unsafe.sqlite", false);
-      expectArchivePath(entries, "/captures/generated.js", false);
+      expectArchivePath(entries, `/state/${durableGeneration}`, true);
+      expectArchivePath(entries, "/generated.js", false);
+      expect(entries.some((entry) => entry.includes("/tmp/plugin-captures/"))).toBe(false);
       expectArchivePath(entries, "/unsafe-link", false);
       expect(result.skipped).toContainEqual(
         expect.objectContaining({ sourcePath: excludedAgentRoot, reason: "regenerable" }),

@@ -17,6 +17,7 @@ import {
   acquireSqliteStagingToken,
   SQLITE_STAGING_TOKEN_FILES,
 } from "../infra/sqlite-staging-token.js";
+import { resolvePluginCaptureContentsDirectory } from "./plugin-source-capture-path.js";
 
 export async function reclaimLegacyPluginCapture(candidate: PluginCaptureReclaimCandidate) {
   const current = fs.lstatSync(candidate.directory);
@@ -107,7 +108,7 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
       fs.lstatSync(path.join(directory, file), { throwIfNoEntry: false }),
     );
     const originalOwner = family[0];
-    const captures = path.join(directory, "captures");
+    const captures = resolvePluginCaptureContentsDirectory(directory);
     const captured = fs.lstatSync(captures, { throwIfNoEntry: false });
     if (
       (process.getuid && originalDirectory.uid !== process.getuid()) ||
@@ -209,7 +210,8 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
     candidate: PluginCaptureReclaimCandidate,
   ): (() => void) | undefined {
     const { directory } = candidate;
-    const deleted = candidate.kind === "managed" ? path.join(directory, "captures") : directory;
+    const deleted =
+      candidate.kind === "managed" ? resolvePluginCaptureContentsDirectory(directory) : directory;
     if (
       ownedRoots.has(directory) ||
       [...nativeLoadPaths].some((file) => isPathInside(directory, file)) ||

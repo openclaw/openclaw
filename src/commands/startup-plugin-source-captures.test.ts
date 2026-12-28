@@ -87,12 +87,7 @@ beforeEach(async () => {
 
 afterEach(restoreMocksAndEnvs);
 
-it("admits the owned compact root when the ordinary capture directory is redirected", async () => {
-  const roots = placement.managedPluginCaptureRoots;
-  vi.spyOn(placement, "managedPluginCaptureRoots").mockImplementation((state) =>
-    roots(state, "win32"),
-  );
-  const compact = placement.createPluginGenerationParent(stateDir);
+it("preserves a redirected capture directory outside the state maintenance lock", async () => {
   const ordinary = placement.resolvePluginSourceCapturesDirectory(stateDir);
   const separate = temp.make("startup-capture-redirected-");
   await fs.rmdir(ordinary);
@@ -106,20 +101,19 @@ it("admits the owned compact root when the ordinary capture directory is redirec
   expect(mocks.warning).toHaveBeenCalledWith(
     expect.stringContaining("symbolic-link path component"),
   );
-  expect(mocks.prune).toHaveBeenCalledWith(stateDir, expect.any(Function), expect.anything(), {
-    startup: true,
-    stateRoots: [compact],
-  });
+  expect(mocks.prune).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(separate, "kept"), "utf8")).toBe("independent state");
 });
 
-it("covers the readable generation root when ordinary capture discovery is denied", async () => {
-  const roots = placement.managedPluginCaptureRoots;
-  vi.spyOn(placement, "managedPluginCaptureRoots").mockImplementation((state) =>
-    roots(state, "win32"),
-  );
-  const compact = placement.createPluginGenerationParent(stateDir);
+it("leaves inaccessible state untouched and protects the independently selected TEMP fallback", async () => {
   const ordinary = placement.resolvePluginSourceCapturesDirectory(stateDir);
+  const temporary = temp.make("startup-capture-fallback-");
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    vi.stubEnv(key, temporary);
+  }
+  await fs.mkdtemp(
+    path.join(temporary, placement.resolvePluginSourceCaptureFallbackPrefix(stateDir)),
+  );
   const open = fs.opendir;
   vi.spyOn(fs, "opendir").mockImplementation((directory, options) =>
     directory === ordinary
@@ -130,12 +124,10 @@ it("covers the readable generation root when ordinary capture discovery is denie
   expect(mocks.warning).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining("ordinary unavailable"),
   );
-  expect(mocks.maintenance).toHaveBeenCalledWith(
-    expect.objectContaining({ protectedPaths: [compact] }),
-  );
+  expect(mocks.maintenance).toHaveBeenCalledWith(expect.objectContaining({ protectedPaths: [] }));
   expect(mocks.prune).toHaveBeenCalledWith(stateDir, expect.any(Function), expect.anything(), {
     startup: true,
-    stateRoots: [compact],
+    stateRoots: [],
   });
 });
 
