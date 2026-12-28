@@ -160,7 +160,7 @@ struct SidebarDrawerGesturePolicyTests {
             systemName: "line.3.horizontal",
             accessibilityLabel: .localized("Show Sidebar"),
             drawerPresentation: presentation,
-            staysShownBesideDrawer: staysShown,
+            sideRail: staysShown ? presentation : nil,
             action: {})
         #expect(action.isShown)
         #expect(action.currentAccessibilityLabel.text == Text("Show Sidebar"))

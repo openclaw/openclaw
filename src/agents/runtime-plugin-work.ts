@@ -31,6 +31,7 @@ export function retainRuntimePluginWork(
 export function createRuntimePluginWork(
   reason: PluginRetentionReason,
   onReplacementRequested?: (pluginId: string, yieldHold: () => void) => void,
+  canHandOver = onReplacementRequested && (() => true),
 ) {
   const instances = new Set<PluginInstanceHandle>();
   const releases: PluginWorkRelease[] = [];
@@ -51,7 +52,7 @@ export function createRuntimePluginWork(
       if (instances.has(instance)) {
         return;
       }
-      const close = instance.retainWork(reason);
+      const close = instance.retainWork(reason, canHandOver);
       releases.push(close);
       instances.add(instance);
       if (onReplacementRequested) {

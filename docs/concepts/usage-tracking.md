@@ -39,6 +39,10 @@ automatically. Use **Refresh** to update the readings. You don't need to run
 Organization costs cover the organization. Multiple saved keys can share the
 same billing account, so don't add their balances together.
 
+In chat, `/status` looks up quota for the saved account shown under **Auth**.
+Another account may have handled the last reply during failover. The **today**
+line totals this session's activity across models and accounts.
+
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
 account unknown**. Token-cost estimates stay hidden when the session provider has a

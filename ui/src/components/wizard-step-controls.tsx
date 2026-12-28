@@ -635,7 +635,7 @@ function ProgressStep(props: WizardStepControlsProps) {
     <>
       <Show when={!props.step.externalUrl && !props.step.deviceCode}>
         <div class="wizard-step__progress" role="status" aria-live="polite">
-          <span class="wizard-step__spinner" aria-hidden="true" />
+          <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
           <Message {...props} />
         </div>
       </Show>

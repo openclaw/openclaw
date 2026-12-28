@@ -406,7 +406,7 @@ describe("chat composer queue reordering", () => {
     expect(editor.selectionStart).toBe(editor.value.length);
     editor.value = "updated draft";
     editor.dispatchEvent(new Event("input", { bubbles: true }));
-    expect(change).toHaveBeenCalledWith("updated draft");
+    expect(change).toHaveBeenCalledWith("updated draft", []);
     const valueWrites = vi.spyOn(editor, "value", "set");
     publishDraft("updated draft");
     expect(find(container, "edit-input")).toBe(editor);

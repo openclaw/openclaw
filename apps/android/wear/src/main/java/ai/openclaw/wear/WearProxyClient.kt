@@ -92,6 +92,9 @@ internal class WearProxyClient(
   private val mutablePreferredPhoneChanges =
     MutableSharedFlow<String?>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
   val preferredPhoneChanges: SharedFlow<String?> = mutablePreferredPhoneChanges
+  private val mutableRouteInvalidations =
+    MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val routeInvalidations: SharedFlow<Unit> = mutableRouteInvalidations
 
   override suspend fun request(
     method: WearRpcMethod,
@@ -280,7 +283,7 @@ internal class WearProxyClient(
           false
         }
       }
-    if (invalidated) mutablePreferredPhoneChanges.tryEmit(null)
+    if (invalidated) mutableRouteInvalidations.tryEmit(Unit)
   }
 
   private fun confirmPreferredPhoneResponse(registration: PreferredPhoneRegistration?) {

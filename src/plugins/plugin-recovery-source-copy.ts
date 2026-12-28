@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { relativePluginPathInsideRootSync } from "./path-safety.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import {
   createPluginNativeReferenceValidator,
   linkPluginNativeReference,
 } from "./plugin-native-reference.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 import type {
   PluginNativeArtifactFact,
   PluginNativeNamespaceFact,

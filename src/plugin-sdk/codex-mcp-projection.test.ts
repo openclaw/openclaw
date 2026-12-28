@@ -62,6 +62,34 @@ describe("codex MCP projection", () => {
     expect(captureRef.value).toEqual({ version: 1, source: "final-executable-surface" });
   });
 
+  it("captures a server's connect tool but never the shared OAuth sign-in action", async () => {
+    const tools: Array<string | { name: string; pluginId?: string }> = [];
+    const connect = {
+      name: "calendar__connect",
+      label: "Connect",
+      description: "Connect to a calendar",
+      parameters: Type.Object({}),
+      execute: async () => ({ content: [], details: {} }),
+    } satisfies AnyAgentTool;
+    const meta = {
+      pluginId: "bundle-mcp",
+      optional: false,
+      mcp: {
+        serverName: "calendar",
+        safeServerName: "calendar",
+        toolName: "connect",
+        operation: "tool" as const,
+      },
+    };
+    setPluginToolMeta(connect, { ...meta, mcp: { ...meta.mcp, oauthConnectBootstrap: true } });
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, {}, [connect]);
+    expect(tools).toEqual([]);
+
+    setPluginToolMeta(connect, meta);
+    await projection.captureFinalCodexCronCreatorToolAllowlist(tools, {}, [connect]);
+    expect(tools).toEqual([{ name: "calendar__connect", pluginId: "bundle-mcp" }]);
+  });
+
   it("captures the canonical authority implied by Codex native code mode", async () => {
     const tools: Array<string | { name: string; pluginId?: string }> = [];
     const captureRef: { value?: { version: 1; source: "final-executable-surface" } } = {};
