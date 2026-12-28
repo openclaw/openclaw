@@ -37,10 +37,11 @@ it("refuses a retired Voice Call log before the update changes anything", async 
   expect(await checkRelease()).toMatchObject({
     ok: false,
     reason: expect.stringContaining(
-      `Voice Call JSONL call log uses a retired pre-July 2026 format: ${log}`,
+      `Voice Call JSONL call log: these files are from before July 2026 and are no longer used: ${log}. Nothing was changed. Move them to another folder, then try again.`,
     ),
   });
   expect(listDirectoryTreeStrictSync(root)).toEqual(before);
+  expect(await fs.readFile(log, "utf8")).toBe("{}\n");
 });
 
 it.each([
