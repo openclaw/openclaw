@@ -143,6 +143,7 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
   );
 
   it.each([
+    { exitCode: 0, yielded: false, clear: false, failAfterPoll: true },
     { exitCode: 0, yielded: true, clear: false },
     { exitCode: 1, yielded: true, clear: false },
     { exitCode: 0, yielded: false, clear: false },
@@ -150,8 +151,8 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
     { exitCode: 0, yielded: false, clear: true },
     { exitCode: 1, yielded: false, clear: true },
   ])(
-    "settles a background replacement before cron completes (exit $exitCode, yielded=$yielded, clear=$clear)",
-    async ({ exitCode, yielded, clear }) => {
+    "settles a background replacement before cron completes (exit $exitCode, yielded=$yielded, clear=$clear, failAfterPoll=$failAfterPoll)",
+    async ({ exitCode, yielded, clear, failAfterPoll = false }) => {
       harness.mockRunCronFallbackPassthrough();
       const session = createProcessSessionFixture({
         id: `cron-recovery-${exitCode}`,
@@ -190,7 +191,17 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
               aggregated: "",
               timedOut: false,
             },
-            notifyOnExit: (finished, status) => maybeNotifyOnExit(finished, status, false),
+            notifyOnExit: async (finished, status) => {
+              if (failAfterPoll) {
+                const tool = createProcessTool({ agentId, sessionKey, scopeKey: sessionKey });
+                const args = { action: "poll", sessionId: session.id };
+                const result = await tool.execute("early-poll", args);
+                expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+                observe({ toolName: "process", outcome: "success", arguments: args, result });
+                finished.finalizationFailed = true;
+              }
+              await maybeNotifyOnExit(finished, status, false);
+            },
             failureOutcome: (error) => {
               throw error;
             },
@@ -211,8 +222,8 @@ describe("runCronIsolatedAgentTurn — payload.fallbacks", () => {
       try {
         const result = await runJob({});
         expect(harness.runEmbeddedAgentMock).toHaveBeenCalledTimes(yielded ? 2 : 1);
-        expect(result.status).toBe(exitCode === 0 ? "ok" : "error");
-        if (exitCode !== 0) {
+        expect(result.status).toBe(exitCode === 0 && !failAfterPoll ? "ok" : "error");
+        if (exitCode !== 0 || failAfterPoll) {
           expect(result.error).toContain("allowlist miss");
         }
       } finally {

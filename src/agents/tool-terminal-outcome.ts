@@ -128,19 +128,13 @@ export function createToolTerminalObserver(
         const sessionId = typeof details?.sessionId === "string" ? details.sessionId : undefined;
         if (sameTool && details?.status === "running" && sessionId) {
           const exitReceipt = cronWork.trackCronExecExit?.(sessionId);
-          if (exitReceipt || !cronWork.trackCronExecExit) {
-            (cronWork.cronExecRecoverySessions ??= new Map()).set(sessionId, exitReceipt);
+          if (exitReceipt) {
+            (cronWork.cronExecRecoveryReceipts ??= new Set()).add(exitReceipt);
           }
         }
-        const matchingProcess =
-          name === "process" && sessionId && cronWork.cronExecRecoverySessions?.has(sessionId);
-        if (
-          (sameTool || matchingProcess) &&
-          details &&
-          isSuccessfulExecExit(details.status, details)
-        ) {
+        if (sameTool && details && isSuccessfulExecExit(details.status, details)) {
           cronWork.pendingCronExecDenial = undefined;
-          cronWork.cronExecRecoverySessions = undefined;
+          cronWork.cronExecRecoveryReceipts = undefined;
         }
       }
       if (requestId && (receipt?.state === undefined || receipt.state === "published")) {
@@ -186,7 +180,7 @@ export function createToolTerminalObserver(
         const denial = resolveCronExecDenial(failure);
         if (denial) {
           cronWork.pendingCronExecDenial = denial;
-          cronWork.cronExecRecoverySessions = undefined;
+          cronWork.cronExecRecoveryReceipts = undefined;
         }
       }
       if (conflicted) {

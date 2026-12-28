@@ -158,10 +158,10 @@ export function createCronPromptExecutor(
       sessionKey: params.runSessionKey,
     });
   const settleBackgroundRecovery = (work: RunModelWorkState) => {
-    for (const receipt of work.cronExecRecoverySessions?.values() ?? []) {
-      if (receipt?.succeeded) {
+    for (const receipt of work.cronExecRecoveryReceipts ?? []) {
+      if (receipt.succeeded) {
         work.pendingCronExecDenial = undefined;
-        work.cronExecRecoverySessions = undefined;
+        work.cronExecRecoveryReceipts = undefined;
         return;
       }
     }
@@ -319,7 +319,7 @@ export function createCronPromptExecutor(
         if (work && work !== modelWorkState && modelWorkState?.pendingCronExecDenial) {
           settleBackgroundRecovery(modelWorkState);
           work.pendingCronExecDenial = modelWorkState.pendingCronExecDenial;
-          work.cronExecRecoverySessions = modelWorkState.cronExecRecoverySessions;
+          work.cronExecRecoveryReceipts = modelWorkState.cronExecRecoveryReceipts;
         }
         if (work && trigger === "cron") {
           work.trackCronExecExit = trackCronExecExit;
