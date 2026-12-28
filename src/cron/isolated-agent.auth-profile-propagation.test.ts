@@ -489,6 +489,20 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ]);
   });
 
+  it("allows a keyless local backup when the saved grant has expired", async () => {
+    await saveProfiles({ [subscriptionId]: { ...oauth(), expires: 1, refreshExpiresAt: 1 } });
+    const cfg = config();
+    cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: ["ollama/local"] };
+    cfg.models = { providers: { ollama: { ...localProvider("local"), api: "ollama" } } };
+    const result = await runSubscriptionJob(cfg);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+      provider: "ollama",
+      model: "local",
+      authProfileId: undefined,
+    });
+  });
+
   it("continues after an unrelated provider fails to renew its automatic account", async () => {
     await saveProfiles({ [subscriptionId]: oauth(), [claudeProfile]: oauth("anthropic") });
     const cfg = config();

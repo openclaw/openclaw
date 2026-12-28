@@ -7,14 +7,22 @@ import {
 import { createSelectedAuthProfileUnavailableError } from "../../agents/auth-profiles/selection-error.js";
 import type { RunEntryModelResolve } from "../../agents/embedded-agent-runner/run-entry.types.js";
 import { FailoverError } from "../../agents/failover/error.js";
+import { isNonSecretApiKeyMarker } from "../../agents/model-auth-markers.js";
 import { isAuthModeAllowedForModel } from "../../agents/model-auth-policy.js";
+import {
+  hasSyntheticLocalProviderAuthConfig,
+  resolveConfigAwareEnvApiKey,
+  resolveUsableCustomProviderApiKey,
+} from "../../agents/model-auth-provider-config.js";
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import type { RunWithModelFallbackParams } from "../../agents/model-fallback-runner.types.js";
 import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
+import { isLocalGenerationModel } from "../../agents/model-provider-local.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { appendAuthProfileSuffix } from "../../agents/model-selection-config.js";
 import { resolveProviderModelAuthRoutes } from "../../agents/provider-model-route-fence.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import { resolveMergedModelProviderConfig } from "../../config/model-provider-config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { refuseMissingCronPinnedAccount } from "../../gateway/operator-refusal.js";
@@ -334,6 +342,25 @@ export function resolveCronFallbackPolicy(
               )
             : isAuthModeAllowedForModel(account);
         };
+        if (!saved) {
+          const { provider, model } = candidate;
+          const cfg = auth.cfg;
+          const config = resolveMergedModelProviderConfig(cfg, provider);
+          if (
+            config &&
+            isLocalGenerationModel({ provider, id: model, baseUrl: config.baseUrl }) &&
+            !resolveAuthProfileOrder({ ...auth, provider }).length &&
+            !resolveConfigAwareEnvApiKey(cfg, provider)
+          ) {
+            const key = resolveUsableCustomProviderApiKey({ cfg, provider });
+            if (
+              hasSyntheticLocalProviderAuthConfig({ cfg, provider }) ||
+              (key && isNonSecretApiKeyMarker(key.apiKey))
+            ) {
+              return undefined;
+            }
+          }
+        }
         nextSubscription = () =>
           resolveAuthProfileOrder({
             ...auth,
