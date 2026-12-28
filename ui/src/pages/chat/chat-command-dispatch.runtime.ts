@@ -88,7 +88,7 @@ export async function dispatchCapturedChatSlashCommand(
         setChatError(host, t("chat.commandResults.newUnavailable"));
         return "failed";
       }
-      return (await host.createChatSession()) ? "completed" : "cancelled";
+      return (await host.createChatSession(args.trim() || undefined)) ? "completed" : "cancelled";
     case "fork":
       if (!host.forkChatSession) {
         setChatError(host, t("chat.commandResults.forkUnavailable"));

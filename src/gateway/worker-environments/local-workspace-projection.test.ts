@@ -50,6 +50,7 @@ import {
   proveSharedSandboxCheckpoints,
   proveStagedInputCheckpointOwnership,
   proveWorkerOwnedIncrementalWorkspace,
+  proveLosslessRemovalKeepsPendingIntegration,
   proveWorkerOwnedArchive,
 } from "./local-workspace-incremental.test-support.js";
 import {
@@ -129,6 +130,9 @@ const archiveFixture = (provisionedPaths: string[] = []) =>
 const treePaths = (tree: string) => git(repo, "ls-tree", "-r", "--name-only", tree);
 
 it("keeps archive preparation worker-owned and lossless", () => proveWorkerOwnedArchive(owner));
+
+it("retains a worktree with a pending integration during lossless removal", () =>
+  proveLosslessRemovalKeepsPendingIntegration(owner));
 
 it("keeps projection-free settlement independent of runtime config", async () => {
   await archiveFixture();

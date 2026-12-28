@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import { resolveGatewayPort } from "../config/config.js";
 import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -580,6 +581,7 @@ export async function setupWizardCommand(
     }
   }
 
+  await assertNpxSetupReady(import.meta.url);
   let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup

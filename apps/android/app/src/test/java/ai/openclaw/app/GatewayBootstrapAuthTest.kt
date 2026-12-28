@@ -70,6 +70,7 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
@@ -79,6 +80,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -1089,9 +1091,9 @@ class GatewayBootstrapAuthTest {
       val prompt = waitForGatewayTrustPrompt(runtime)
       assertEquals("setup-bootstrap-token", prompt.auth.bootstrapToken)
 
-      runtime.acceptGatewayTrustPrompt(prompt)
+      val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(prompt) }
 
-      assertEquals("setup-bootstrap-token", waitForDesiredBootstrapToken(runtime, "nodeSession"))
+      assertEquals("setup-bootstrap-token", readField<String?>(desired, "bootstrapToken"))
       assertEquals("ab".repeat(32), prefs.loadGatewayTlsFingerprint(endpoint.stableId))
       assertEquals("ab".repeat(32), runtime.gatewayControlPage.value?.tlsFingerprintSha256)
       assertNull(desiredBootstrapToken(runtime, "operatorSession"))
@@ -1148,9 +1150,8 @@ class GatewayBootstrapAuthTest {
       val freshSelection = runtime.switchToGateway(endpoint.stableId) as GatewayTargetSelection.Selected
       assertTrue("A fresh explicit connection must be admitted after Decline", freshSelection.isCurrent())
       assertFalse(selection.isCurrent())
-      runtime.acceptGatewayTrustPrompt(freshPrompt)
 
-      val desired = waitForDesiredConnection(runtime, "nodeSession")
+      val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(freshPrompt) }
       val tls = readField<GatewayTlsParams>(desired, "tls")
       assertEquals(newFingerprint, tls.expectedFingerprint)
       assertEquals(basicProxy, tls.requireSystemTrust)
@@ -1179,8 +1180,7 @@ class GatewayBootstrapAuthTest {
       assertNull(desiredConnection(runtime, "operatorSession"))
       assertEquals(previouslyConnected, prompt.systemTrustLost)
       if (previouslyConnected) {
-        runtime.acceptGatewayTrustPrompt(prompt)
-        val desired = waitForDesiredConnection(runtime, "nodeSession")
+        val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(prompt) }
         assertEquals("bb".repeat(32), readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
         assertEquals("bb".repeat(32), prefs.loadGatewayTlsFingerprint(endpoint.stableId))
         assertEquals("test-token-placeholder", readField<String?>(desired, "token"))
@@ -1275,9 +1275,8 @@ class GatewayBootstrapAuthTest {
     val selection = runBlocking { runtime.switchToGateway(endpoint.stableId) } as GatewayTargetSelection.Selected
     assertTrue(selection.isCurrent())
 
-    runtime.useSystemGatewayTrustPrompt(prompt)
+    val desired = approveGatewayTrust(runtime) { runtime.useSystemGatewayTrustPrompt(prompt) }
 
-    val desired = waitForDesiredConnection(runtime, "nodeSession")
     val tls = readField<GatewayTlsParams>(desired, "tls")
     assertNull(tls.expectedFingerprint)
     assertEquals(basicProxy, tls.requireSystemTrust)
@@ -1502,20 +1501,15 @@ class GatewayBootstrapAuthTest {
       assertTrue(oldPrompt.systemTrustAvailable)
       val oldSelection = runtime.switchToGateway(oldEndpoint.stableId) as GatewayTargetSelection.Selected
       val switchMutex = readField<Mutex>(runtime, "gatewaySwitchMutex")
-      val scope = readField<CoroutineScope>(runtime, "scope")
       switchMutex.lock()
       val next = async(start = CoroutineStart.UNDISPATCHED) { runtime.switchToGateway(nextEndpoint.stableId) }
-      val beforeApproval =
-        scope.coroutineContext.job.children
-          .toSet()
       val approvalJobs: List<Job>
       try {
         assertFalse(next.isCompleted)
-        if (useSystemTrust) runtime.useSystemGatewayTrustPrompt(oldPrompt) else runtime.acceptGatewayTrustPrompt(oldPrompt)
         approvalJobs =
-          scope.coroutineContext.job.children
-            .filterNot(beforeApproval::contains)
-            .toList()
+          runtimeJobsStartedBy(runtime) {
+            if (useSystemTrust) runtime.useSystemGatewayTrustPrompt(oldPrompt) else runtime.acceptGatewayTrustPrompt(oldPrompt)
+          }
       } finally {
         switchMutex.unlock()
       }
@@ -1685,6 +1679,23 @@ class GatewayBootstrapAuthTest {
 
       assertTrue("Foreground reentry must preserve the accepted handshake still awaiting hello", selection.isCurrent())
       assertEquals(endpoint, readField<GatewayEndpoint>(waitForDesiredConnection(runtime, "nodeSession"), "endpoint"))
+    }
+
+  @Test
+  fun foregroundReentryChecksReadyConnections() =
+    runBlocking {
+      val (_, prefs, runtime) = gatewayFixture()
+      neutralizeColdStartAutoConnect(runtime)
+      runtime.setForeground(true)
+      prefs.setManualTls(false)
+      val checks = Channel<String>(Channel.UNLIMITED)
+      installControlPageGateway(authMethod = "device-token", onConnectionCheck = { checks.trySend(it) })
+      assertTrue(runtime.connectSwitchingGateway(gatewayEndpoint(), auth(token = "shared-token")))
+      withTimeout(5_000) { runtime.gatewayConnectionDisplay.first { it.isConnected && it.nodeConnected } }
+
+      runtime.setForeground(false)
+      runtime.setForeground(true)
+      assertEquals(setOf("operator", "node"), withTimeout(5_000) { setOf(checks.receive(), checks.receive()) })
     }
 
   @Test
@@ -2188,8 +2199,7 @@ class GatewayBootstrapAuthTest {
     assertEquals("Manual pin entry must not wait for another stalled probe", 1, probes.get())
 
     val manualFingerprint = "cd".repeat(32)
-    runtime.acceptGatewayTrustPrompt(prompt, manualFingerprint)
-    val desired = waitForDesiredConnection(runtime, "nodeSession")
+    val desired = approveGatewayTrust(runtime) { runtime.acceptGatewayTrustPrompt(prompt, manualFingerprint) }
     assertEquals(manualFingerprint, readField<GatewayTlsParams>(desired, "tls").expectedFingerprint)
     assertEquals(manualFingerprint, prefs.loadGatewayTlsFingerprint(endpoint.stableId))
   }
@@ -3239,6 +3249,28 @@ class GatewayBootstrapAuthTest {
     error("Expected pending gateway trust prompt")
   }
 
+  private fun approveGatewayTrust(
+    runtime: NodeRuntime,
+    approve: () -> Unit,
+  ): Any {
+    val switchMutex = readField<Mutex>(runtime, "gatewaySwitchMutex")
+    runBlocking {
+      val approvalJobs = switchMutex.withLock { runtimeJobsStartedBy(runtime, approve) }
+      withTimeout(5_000) { approvalJobs.joinAll() }
+    }
+    return checkNotNull(desiredConnection(runtime, "nodeSession")) { "Trust approval must connect the node session" }
+  }
+
+  private fun runtimeJobsStartedBy(
+    runtime: NodeRuntime,
+    action: () -> Unit,
+  ): List<Job> {
+    val runtimeJob = readField<CoroutineScope>(runtime, "scope").coroutineContext.job
+    val previousJobs = runtimeJob.children.toSet()
+    action()
+    return runtimeJob.children.filterNot(previousJobs::contains).toList()
+  }
+
   private fun createTestRuntime(app: android.app.Application): NodeRuntime = trackRuntime(NodeRuntime(app, testPrefs(app)))
 
   private fun createVoiceRuntime(
@@ -3301,6 +3333,7 @@ class GatewayBootstrapAuthTest {
   private fun installControlPageGateway(
     authMethod: String?,
     rejectSharedToken: Boolean = false,
+    onConnectionCheck: ((String) -> Unit)? = null,
     onOperatorConnect: (JsonObject) -> Unit = {},
   ) {
     gatewayServer.dispatcher =
@@ -3308,6 +3341,8 @@ class GatewayBootstrapAuthTest {
         override fun dispatch(request: RecordedRequest): MockResponse =
           MockResponse().withWebSocketUpgrade(
             object : WebSocketListener() {
+              private lateinit var role: String
+
               override fun onOpen(
                 webSocket: WebSocket,
                 response: Response,
@@ -3321,15 +3356,15 @@ class GatewayBootstrapAuthTest {
               ) {
                 val frame = Json.parseToJsonElement(text).jsonObject
                 val id = frame["id"]?.jsonPrimitive?.content ?: return
+                val method = frame["method"]?.jsonPrimitive?.content
+                if (onConnectionCheck != null && method != "connect" && method != "agents.list") {
+                  if (method == "health" && (frame["params"] as? JsonObject)?.get("probe") == JsonPrimitive(false)) onConnectionCheck(role)
+                  return
+                }
                 val payload =
-                  if (frame["method"]?.jsonPrimitive?.content == "connect") {
-                    val role =
-                      frame
-                        .getValue("params")
-                        .jsonObject
-                        .getValue("role")
-                        .jsonPrimitive.content
+                  if (method == "connect") {
                     val params = frame.getValue("params").jsonObject
+                    role = params.getValue("role").jsonPrimitive.content
                     if (role == "operator" && rejectSharedToken && params["auth"]?.jsonObject?.containsKey("deviceToken") != true) {
                       webSocket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"UNAUTHORIZED","message":"Shared token rejected","details":{"code":"AUTH_TOKEN_MISMATCH","canRetryWithDeviceToken":true}}}""")
                       return
@@ -3338,7 +3373,7 @@ class GatewayBootstrapAuthTest {
                     val methodField = authMethod?.let { "\"method\":\"$it\"," }.orEmpty()
                     val scopes = if (role == "operator") "[\"operator.read\"]" else "[]"
                     """{"auth":{$methodField"deviceToken":"native-$role-token","role":"$role","scopes":$scopes},"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}"""
-                  } else if (frame["method"]?.jsonPrimitive?.content == "agents.list") {
+                  } else if (method == "agents.list") {
                     """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
                   } else {
                     "{}"
@@ -3407,17 +3442,6 @@ class GatewayBootstrapAuthTest {
     value: Any?,
   ) {
     findTestField(target, name).set(target, value)
-  }
-
-  private fun waitForDesiredBootstrapToken(
-    runtime: NodeRuntime,
-    sessionFieldName: String,
-  ): String {
-    repeat(50) {
-      desiredBootstrapToken(runtime, sessionFieldName)?.let { return it }
-      Thread.sleep(10)
-    }
-    error("Expected desired bootstrap token for $sessionFieldName")
   }
 
   private fun <T> readField(

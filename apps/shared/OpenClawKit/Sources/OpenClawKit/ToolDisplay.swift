@@ -59,6 +59,26 @@ public enum ToolDisplayRegistry {
         return self.unwrapDispatcher(name: name, args: self.decodedArguments(args)).name
     }
 
+    /// OpenClaw's own progress tool, called directly or through tool search. Another server's tool
+    /// keeps its source in the name or catalog ID, so it never matches. Tool search reads the first
+    /// selector when arguments are nested, and rejects selectors that name different tools when they
+    /// are not (agent-core dispatch-call.ts).
+    package static func isProgressUpdate(name: String?, args: AnyCodable?) -> Bool {
+        let name = self.localName(name)
+        func isProgressTool(_ identity: String?) -> Bool {
+            ["progress_card", "openclaw:core:progress_card"]
+                .contains(identity?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+        }
+        guard self.isDispatcher(name) else { return isProgressTool(name) }
+        guard let request = self.decodedArguments(args)?.dictionaryValue else { return false }
+        let selectors = ["id", "toolId", "name"].compactMap { request[$0]?.stringValue }
+        let nested = [request["args"], request["input"]].compactMap(\.self).first { !($0.value is NSNull) }
+        guard nested == nil || nested?.dictionaryValue?.isEmpty == true else {
+            return isProgressTool(selectors.first)
+        }
+        return !selectors.isEmpty && selectors.allSatisfy(isProgressTool)
+    }
+
     private static func isDispatcher(_ name: String?) -> Bool {
         let key = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return key == "dispatch_action" || key == "tool_call"

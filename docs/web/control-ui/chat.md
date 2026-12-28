@@ -57,17 +57,17 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 
 Type `/` to open the command menu. `/help` lists **Available commands**.
 
-| Command                           | Effect                                                                                                                                                        |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                    |
-| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                        |
-| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                     |
-| `/clear`                          | Clears the conversation.                                                                                                                                      |
-| `/new`                            | Normally opens a separate chat, even from the main session. If you confirm **Reset conversation?**, the current conversation resets and your dashboard stays. |
-| `/reset`                          | Resets the current session in place.                                                                                                                          |
-| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                |
-| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                               |
-| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                           |
+| Command                           | Effect                                                                                                                                                         |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/steer <message>`                | Guides the current reply. An idle session starts a normal turn. See [Steer](/tools/steer).                                                                     |
+| `/redirect <message>`             | Restarts the reply with a new message.                                                                                                                         |
+| `/followup <message>`             | Requests a separate turn, for example when a shared chat rejects a steer.                                                                                      |
+| `/clear`                          | Clears the conversation.                                                                                                                                       |
+| `/new`                            | Opens a separate chat, even from the main session, and sends text after it. If you confirm **Reset conversation?**, this chat resets and keeps your dashboard. |
+| `/reset`                          | Resets the current session in place.                                                                                                                           |
+| `/stop`                           | Stops the current run (see [Stop and abort](#stop-and-abort)).                                                                                                 |
+| `/btw`, `/side`                   | Opens [Side chat](#side-chat); add a question to send it there.                                                                                                |
+| `/subagents list\|info\|log <id>` | Inspects child runs. See [Sub-agent slash command](/tools/subagents/slash-command).                                                                            |
 
 ### Attachments and media
 
@@ -149,15 +149,15 @@ cache**, such as `warm for 2:30` or `expired`. `/usage` reports the same.
 
 ### Send a recording
 
-In local workspaces, drop WAV/MP3 files into **Chat** or **New session**. Labs optional. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
+Local workspaces: drop WAV/MP3 into **Chat** or **New session** without Labs. Direct audio requires a compatible **Audio input** model, account and connection. Remote workspaces, worker inference and required cloud worker profiles block it.
 
 If shared Codex can’t verify your account, choose a verifiable ChatGPT account or run Codex locally. Switching models can redirect Gateway-queued clips to the new model and account without resending. Check both before choosing **Retry** for older browser clips without saved destinations.
 
 Start existing device folder chats without attachments. Later, attach only supported images. Reference recordings by path.
 
-Upload and provider limits apply. Above 16 MiB of recognized WAV/MP3 audio per message, Chat rejects messages containing microphone clips. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
+Upload and provider limits apply. Above 16 MiB of WAV/MP3 per message, Chat rejects microphone submissions. Uploads alone use [ordinary file handling](/nodes/audio) above that limit, for other formats or without direct audio.
 
-Admins control **Settings → Labs → Audio recordings** Gateway-wide (default off). Choose **Record audio**, allow microphone access, then **Send** while recording, stop to preview or **Escape** to discard.
+Admins enable microphone and [local recording reads](/tools#listen-to-a-local-recording) Gateway-wide in **Settings → Labs → Audio recordings** (default off). **Record audio**: allow access, **Send** while recording, stop to preview or **Escape** to discard.
 
 Models receive audio and optional text, not captions. Select a captioner in **Settings → Talk → Voice notes**. **Automatic** can transcribe locally.
 
@@ -245,8 +245,8 @@ When a reply fails, a card explains why and offers what you can do:
 ### Chat transcript layout
 
 Your messages appear on the right. Assistant replies and tool output appear on the left.
-Shared sessions show other participants' names and avatars. **Replying to** and
-**From** link to the original message or session.
+Shared chats show names and avatars. **Replying to** marks quotes and nonadjacent replies.
+**From** opens the source session.
 
 - Chat scrolls automatically near the bottom. Scroll up to pause. Select the down arrow (**Scroll to latest**) to resume.
 - In wide desktop panes, select a mark in the left margin to jump to its message.

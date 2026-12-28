@@ -80,6 +80,13 @@ function recordsContextHandoff(message: AgentMessage): boolean {
   return Boolean(handoff && typeof handoff === "object");
 }
 
+export function mayHoldPartialMeasurement(messages: readonly AgentMessage[], route: string) {
+  return messages.some((message) => {
+    const answeredBy = messageRoute(message);
+    return answeredBy !== undefined && (answeredBy !== route || recordsContextHandoff(message));
+  });
+}
+
 function recordsIdleHandoff(message: AgentMessage): boolean {
   const meta = "__openclaw" in message ? message["__openclaw"] : undefined;
   if (
