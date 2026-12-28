@@ -160,7 +160,7 @@ export function createDiscordMessageReactionRuntime(params: {
     try {
       await discordAdapter.setReaction("👍");
     } catch (err) {
-      logReactionFailure(sourceTarget, err);
+      logVerbose(`discord joined reaction failed target=${sourceTarget}: ${String(err)}`);
     }
   };
 
