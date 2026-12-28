@@ -150,6 +150,26 @@ it("requires a known deadline owner for native member assignments", async () => 
         ],
         ["val secure: SecureConnection = open(); secure.connectTimeout = 74", true],
         [
+          "val conn = url.openConnection() as java.net.HttpURLConnection; conn.connectTimeout = 5_000",
+          true,
+        ],
+        ["var channel = value as URLConnection; channel.readTimeout = 90", true],
+        ["channel = replacement; channel.readTimeout = 91", false],
+        ["val encrypted = open() as SecureConnection; encrypted.connectTimeout = 92", true],
+        [
+          "val maybe = value as? URLConnection; requireNotNull(maybe); maybe.readTimeout = 93",
+          false,
+        ],
+        [
+          "val chosen = if (ready) sample() else value as URLConnection; chosen.readTimeout = 94",
+          false,
+        ],
+        ["val backup = cached ?: value as URLConnection; backup.readTimeout = 95", false],
+        ["val sum = sample + value as URLConnection; sum.readTimeout = 96", false],
+        ["val nested = describe(value as URLConnection); nested.readTimeout = 97", false],
+        ["val detail = (value as URLConnection).describe(); detail.readTimeout = 98", false],
+        ["val metric = value as diagnostic.HttpURLConnection; metric.readTimeout = 99", false],
+        [
           'val tls: javax.net.ssl.HttpsURLConnection = open(); val note = "tls.readTimeout = 75;"; tls.readTimeout = 76',
           [
             ["readTimeout = 75", false],
@@ -170,6 +190,7 @@ it("requires a known deadline owner for native member assignments", async () => 
         ["import diagnostic.HttpsURLConnection", null],
         ["class HttpURLConnection { var readTimeout = 0 }", null],
         ["val local: HttpURLConnection = sample(); local.readTimeout = 81", false],
+        ["val shadow = value as HttpURLConnection; shadow.readTimeout = 100", false],
         ["val fake: HttpsURLConnection = sample(); fake.connectTimeout = 82", false],
         ["val real: java.net.HttpURLConnection = open(); real.readTimeout = 83", true],
         [

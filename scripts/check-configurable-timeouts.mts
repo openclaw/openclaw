@@ -390,6 +390,10 @@ function nativeDeadlineAssignments(code: string, language: keyof typeof nativeDe
         /^((?:Foundation\.)?URLSessionConfiguration)\.(?:default|ephemeral)$/u.exec(
           initializer!,
         )?.[1];
+    } else if (!type && language === "kotlin") {
+      type = /^\w+(?:\s*\??\.\s*\w+|\s*\((?:[^()]|\([^()]*\))*\))*\s+as\s+([\w.]+)$/u.exec(
+        initializer!,
+      )?.[1];
     }
     const root = type?.split(".")[0];
     const members =
