@@ -241,6 +241,25 @@ describe("registerDirectoryCli", () => {
     expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["peers", ""],
+    ["groups", "   "],
+  ])("rejects a blank %s query before setup or lookup", async (kind, query) => {
+    const lookup = vi.fn().mockResolvedValue([]);
+    installDirectory({ listPeers: lookup, listGroups: lookup });
+    const args = [kind, "list", "--channel", "demo-directory", "--query", query];
+    const message = "--query cannot be blank. Pass search text or omit --query.";
+    await expect(runDirectory([...args, "--json"])).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message,
+    });
+    await expect(runDirectory(args)).rejects.toThrow("exit:1");
+    expect(runtimeState.runtimeErrors).toEqual([theme.error(message)]);
+    expect(mocks.resolveInstallableChannelPlugin).not.toHaveBeenCalled();
+    expect(mocks.replaceConfigFile).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it("rejects blank group IDs before setup writes", async () => {
     await expect(
       runDirectory(["groups", "members", "--channel", "slack", "--group-id", "", "--json"]),

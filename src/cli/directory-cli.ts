@@ -182,6 +182,9 @@ export function registerDirectoryCli(program: Command) {
   ) => {
     const [title, emptyMessage, unsupported] = DIRECTORY_LIST_LABELS[action];
     const limit = parseOptionalPositiveInteger(opts.limit ?? undefined, "--limit", ".") ?? null;
+    if (opts.query !== undefined && !opts.query.trim()) {
+      throwExpectedCliError("--query cannot be blank. Pass search text or omit --query.");
+    }
     const groupId = normalizeStringifiedOptionalString(opts.groupId) ?? "";
     if (action === "listGroupMembers" && !groupId) {
       throwExpectedCliError("Missing --group-id");
