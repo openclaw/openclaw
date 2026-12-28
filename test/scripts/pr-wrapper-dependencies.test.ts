@@ -774,7 +774,10 @@ const fd = openSync(anchor, "r");
 const stdio = ["pipe", "pipe", "pipe", "ignore", "ignore", "ignore", "ignore", "ignore", "ignore", fd];
 const owner = join(anchor, "scripts/pr-lib/materialize-dependencies.mjs");
 const bootstrap = readFileSync(join(anchor, "scripts/pr"), "utf8").split("<<'EOF_TOOLING'\\n")[1].split("\\nEOF_TOOLING")[0];
-const installed = spawnSync(process.execPath, ["--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision, join(anchor, "scripts/pr-lib/cache-lifetime.mjs")], { input: bootstrap, encoding: "utf8", stdio });
+const installed = spawnSync(process.execPath, [
+  "--input-type=module", "-", owner, process.cwd(), join(anchor, "node_modules"), revision,
+  join(anchor, "scripts/pr-lib/cache-lifetime.mjs"), "bash", "-p", join(anchor, "scripts/pr-lib/export-tree.sh"),
+], { input: bootstrap, encoding: "utf8", stdio });
 if (installed.status !== 0) throw new Error(installed.stderr);
 const receiptPrefix = "Using frozen scripts/pr dependency installation: ";
 const installation = installed.stderr.split(String.fromCharCode(10)).find(line => line.startsWith(receiptPrefix))?.slice(receiptPrefix.length);
@@ -1063,6 +1066,9 @@ closeSync(fd);
             join(anchor, "node_modules"),
             revision,
             join(anchor, "scripts/pr-lib/cache-lifetime.mjs"),
+            "bash",
+            "-p",
+            join(anchor, "scripts/pr-lib/export-tree.sh"),
           ],
           bootstrap,
         );
