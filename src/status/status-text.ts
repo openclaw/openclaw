@@ -95,7 +95,7 @@ import {
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
 import type { StatusMessageParts } from "./status-message.js";
-import { createStatusModelResolver, shouldUseCodexStatusUsage } from "./status-model-auth.js";
+import { createStatusModelResolver, resolveCodexStatusUsage } from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
@@ -455,7 +455,8 @@ export async function buildStatusReplyParts(
   const selectedUsageCredentialType = resolveUsageCredentialType(selectedModelAuth);
   const useCodexSyntheticUsage =
     selectedUsageCredentialType !== "api_key" &&
-    shouldUseCodexStatusUsage(usageStatusProvider, effectiveHarness, sessionEntry);
+    resolveCodexStatusUsage({ cfg, sessionEntry }, usageStatusProvider, effectiveHarness) !==
+      undefined;
   const resolveCodexSyntheticUsageAuthProfileId = async (): Promise<string | undefined> => {
     const normalizedProfileId = sessionEntry?.authProfileOverride?.trim();
     if (!normalizedProfileId) {

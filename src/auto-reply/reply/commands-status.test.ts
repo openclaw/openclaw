@@ -452,31 +452,42 @@ describe("buildStatusReply subagent summary", () => {
     },
   );
 
-  it("uses the selected account after switching from native Codex to OpenClaw", async () => {
-    registerStatusCodexHarness();
-    mockSelectedProviderUsage();
-    await withTempHome(async (dir) => {
-      saveStatusTestAuthProfiles(dir, true);
-      const text = await renderStatus({
-        cfg: {
-          ...codexRuntimeConfig,
-          plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
-        },
-        sessionEntry: {
-          ...statusDefaults.sessionEntry,
-          agentHarnessId: "codex",
-          agentRuntimeOverride: "openclaw",
-          agentRuntimeOverrideSource: "user",
-          authProfileOverride: "openai:status",
-          authProfileOverrideSource: "user",
-        },
+  it.each(["explicit switch", "reset to default"])(
+    "uses the OpenClaw account after leaving native Codex via %s",
+    async (change) => {
+      const explicit = change === "explicit switch";
+      registerStatusCodexHarness();
+      mockSelectedProviderUsage();
+      await withTempHome(async (dir) => {
+        saveStatusTestAuthProfiles(dir, true);
+        const text = await renderStatus({
+          cfg: {
+            ...baseCfg,
+            agents: {
+              defaults: {
+                models: {
+                  "openai/gpt-5.5": { agentRuntime: { id: explicit ? "codex" : "openclaw" } },
+                },
+              },
+            },
+            plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
+          },
+          sessionEntry: {
+            ...statusDefaults.sessionEntry,
+            agentHarnessId: "codex",
+            agentRuntimeOverride: explicit ? "openclaw" : undefined,
+            agentRuntimeOverrideSource: explicit ? "user" : undefined,
+            authProfileOverride: "openai:status",
+            authProfileOverrideSource: "user",
+          },
+        });
+        expectText(text, ["oauth (openai:status)", "5h 91% left"], ["native (codex)"]);
+        const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls[0] ?? [];
+        expect(call?.auth).toBeUndefined();
+        expect(call?.requiredAuthProfileId).toBe("openai:status");
       });
-      expectText(text, ["oauth (openai:status)", "5h 91% left"], ["native (codex)"]);
-      const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls[0] ?? [];
-      expect(call?.auth).toBeUndefined();
-      expect(call?.requiredAuthProfileId).toBe("openai:status");
-    });
-  });
+    },
+  );
 
   it("does not query an unrelated Codex account for a missing manual selection", async () => {
     registerStatusCodexHarness();
