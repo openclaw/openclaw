@@ -96,7 +96,9 @@ export async function runSessionRowChurnPair(sandbox, argv) {
     const onSignal = (name) =>
       interrupt.abort(new Error(`pair interrupted by signal ${osConstants.signals[name]}`));
     // Detached workers survive a terminal hangup. Keep custody while draining them.
-    for (const signal of signals) process.on(signal, onSignal);
+    for (const signal of signals) {
+      process.on(signal, onSignal);
+    }
 
     function stdio(log, passLock = false) {
       const streams = ["inherit", log, log];
@@ -115,10 +117,14 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       return streams;
     }
 
-    async function launch(command, argv, { file, cwd, passLock } = {}) {
+    async function launch(command, commandArgs, { file, cwd, passLock } = {}) {
       const log = file ? openSync(file, "w") : "inherit";
       try {
-        const child = spawn(command, argv, { cwd, detached: true, stdio: stdio(log, passLock) });
+        const child = spawn(command, commandArgs, {
+          cwd,
+          detached: true,
+          stdio: stdio(log, passLock),
+        });
         await once(child, "spawn");
         return child;
       } finally {
@@ -283,7 +289,9 @@ export async function runSessionRowChurnPair(sandbox, argv) {
           },
         );
         const fields = result.stdout?.trim().split("\n") ?? [];
-        if (fields.includes("LoadState=not-found")) return false;
+        if (fields.includes("LoadState=not-found")) {
+          return false;
+        }
         assert(!result.error && result.status === 0, "Could not inspect systemd scope");
         return (
           fields.includes(`Description=${description}`) &&
@@ -370,12 +378,18 @@ export async function runSessionRowChurnPair(sandbox, argv) {
         failure = error;
       } finally {
         const cleanup = [
-          ...Array.from(children, ([side, child]) => [unit(side), stopSide(side, child)]),
-          ...monitors.map((child) => [basename(child.spawnfile), stopChild(child)]),
+          ...Array.from(children, ([side, child]) => ({
+            owner: unit(side),
+            completion: stopSide(side, child),
+          })),
+          ...monitors.map((child) => ({
+            owner: basename(child.spawnfile),
+            completion: stopChild(child),
+          })),
         ];
-        const stopped = await Promise.allSettled(cleanup.map(([, stop]) => stop));
+        const stopped = await Promise.allSettled(cleanup.map(({ completion }) => completion));
         const unverified = stopped.flatMap((result, i) =>
-          result.status === "rejected" ? [`${cleanup[i][0]}: ${result.reason.message}`] : [],
+          result.status === "rejected" ? [`${cleanup[i].owner}: ${result.reason.message}`] : [],
         );
         failure ??= interrupt.signal.reason;
         // A signal and a failed teardown can coincide. The operator needs every unresolved owner.
@@ -405,17 +419,24 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       await admit();
       await runPair();
     } finally {
-      for (const signal of signals) process.off(signal, onSignal);
+      for (const signal of signals) {
+        process.off(signal, onSignal);
+      }
       closeSync(discard);
     }
   } finally {
-    if (supplied === undefined) closeSync(lockFd);
+    if (supplied === undefined) {
+      closeSync(lockFd);
+    }
   }
 }
 
-if (import.meta.main)
-  runSessionRowChurnPair("/srv/perf-sandbox", process.argv.slice(2)).catch((error) => {
-    console.error(error.message);
-    console.error("[session-row-churn-pair] FAILED (exit 1)");
-    process.exitCode = 1;
-  });
+if (import.meta.main) {
+  runSessionRowChurnPair("/srv/perf-sandbox", process.argv.slice(2)).catch(
+    /** @param {unknown} error */ (error) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      console.error("[session-row-churn-pair] FAILED (exit 1)");
+      process.exitCode = 1;
+    },
+  );
+}
