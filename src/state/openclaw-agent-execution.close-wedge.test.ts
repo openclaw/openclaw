@@ -478,6 +478,47 @@ it("keeps retained reads valid while a host open is pending", async ({ signal })
   expect(cohort.databaseIdentity?.incarnation).toBe(claim.incarnation);
 });
 
+it("waits for a queued writer to replace an already lost worker", async ({ signal }) => {
+  await using cleanup = new AsyncDisposableStack();
+  const { session, execution, claim, reader } = await retainSessionReader(cleanup);
+  const worker = fault.ownerByGeneration.get(claim.authority.native);
+  assert.isDefined(worker);
+  await worker.terminate();
+  const read = () =>
+    reader.withRead(
+      { sessionKeys: [session.sessionKey] },
+      () => {},
+      (result) => result.databaseIdentity?.incarnation,
+    );
+  await expect(read()).rejects.toMatchObject({ code: "unavailable" });
+  expect(execution.capturePreparedGenerationClaim()).toBeUndefined();
+
+  const entered = createDeferred();
+  const release = createDeferred();
+  const writer = runOpenClawAgentWorkerWrite(session, async () => {
+    entered.resolve();
+    await release.promise;
+    return readEntries(execution, "recovered");
+  });
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, writer, "Recovery writer did not enter"),
+      signal,
+    );
+    const waiting = read();
+    release.resolve();
+    const [result, incarnation] = await Promise.all([writer, waiting]);
+    expect(result).toMatchObject({ entries: [] });
+    const replacement = execution.capturePreparedGenerationClaim();
+    expect(replacement?.identity).toBe(claim.identity);
+    expect(incarnation).not.toBe(claim.incarnation);
+    expect(incarnation).toBe(replacement?.incarnation);
+  } finally {
+    release.resolve();
+    await writer;
+  }
+});
+
 it("reopens a native generation lost between operations before dispatch", async () => {
   await using cleanup = new AsyncDisposableStack();
   const { session, execution, claim, admission, reader } = await retainSessionReader(cleanup);

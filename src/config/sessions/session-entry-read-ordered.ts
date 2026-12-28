@@ -127,7 +127,8 @@ export function createAdmittedSessionEntryCohortReader(params: {
       return { entry, source: read.source };
     },
     async withRead(request, assertCallerCurrent, consume) {
-      params.currentGeneration();
+      // A writer ahead of this read can still prepare the same-file successor.
+      params.execution.assertCurrent();
       assertCallerCurrent();
       const captured = structuredClone({
         ...request,
