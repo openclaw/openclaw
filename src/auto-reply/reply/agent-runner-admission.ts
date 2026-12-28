@@ -65,6 +65,7 @@ async function resolveScheduledRunConversation(
       sessionCtx: {
         Provider: observed.channel,
         To: observed.target,
+        NativeChannelId: observed.nativeChannelId,
         AccountId: observed.accountId,
         MessageThreadId: observed.threadId,
         ChatType: observed.kind,

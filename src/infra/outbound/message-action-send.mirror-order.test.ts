@@ -192,6 +192,18 @@ describe("confirmed outbound route and transcript ownership", () => {
       scope: "global" as const,
       saved: 1,
     },
+    {
+      name: "its own direct chat that the channel confirms by channel id",
+      to: "user:12345",
+      delivered: "D123",
+      saved: 1,
+    },
+    {
+      name: "another direct chat that the channel confirms by channel id",
+      to: "user:67890",
+      delivered: "D678",
+      saved: 0,
+    },
     { name: "another chat", to: "user:67890", saved: 0 },
     { name: "its own chat from another account", to: "user:12345", account: "other", saved: 0 },
     {
@@ -202,8 +214,8 @@ describe("confirmed outbound route and transcript ownership", () => {
     },
   ])(
     "saves a scheduled job's send to $name $saved times",
-    async ({ to, account, runSessionKey, scope, dmScope, saved }) => {
-      handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "job-answer" }));
+    async ({ to, account, delivered, runSessionKey, scope, dmScope, saved }) => {
+      handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "job-answer", channelId: delivered }));
       cfg = {
         ...cfg,
         session: {
@@ -230,7 +242,8 @@ describe("confirmed outbound route and transcript ownership", () => {
             accountId: account ?? "default",
             toolContext: {
               currentChannelProvider: "testchat",
-              currentChannelId: "user:12345",
+              currentChannelId: "D123",
+              currentMessagingTarget: "user:12345",
               currentChatType: "direct",
             },
           },

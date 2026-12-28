@@ -9,10 +9,16 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import type { ChannelThreadingContext } from "../../channels/plugins/types.core.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { makeCronReceiptJob } from "../../cron/store/run-receipt-store.test-support.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { prepareReplyTurnExecution, readRunReplyOrigin } from "./agent-runner-admission.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
@@ -93,6 +99,7 @@ const tempDirs = createTempDirTracker();
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  setActivePluginRegistry(createTestRegistry([]));
   await closeOpenClawAgentDatabasesAsync();
   tempDirs.cleanup();
 });
@@ -106,6 +113,7 @@ function createChatHistory(storePath: string) {
       options: {
         body?: string;
         chatType?: "group";
+        nativeChannelId?: string;
         pinnedToOwner?: boolean;
         threadId?: string;
       } = {},
@@ -122,6 +130,7 @@ function createChatHistory(storePath: string) {
           OriginatingTo: `telegram:${peer}`,
           From: `telegram:${peer}`,
           To: `telegram:${peer}`,
+          NativeChannelId: options.nativeChannelId,
           AccountId: "work",
           TransportThreadId: options.threadId,
           ConversationRoutePeerId: peer,
@@ -174,6 +183,14 @@ it.each<{
     name: "uses the chat that wrote to the session",
     arrange: (chat) => chat.inbound("1001"),
     source: "telegram:1001",
+  },
+  {
+    name: "keeps the chat's own channel id, which some channels report as the delivered chat",
+    arrange: async (chat) => {
+      await chat.inbound("1001", { nativeChannelId: "D123" });
+      await chat.report("1002");
+    },
+    source: "D123",
   },
   {
     name: "keeps that chat after a report to another chat replaced the last route",
@@ -259,6 +276,22 @@ it.each<{
     storePath,
   });
   expect(observed?.threadId).toBeUndefined();
+  setActivePluginRegistry(
+    createTestRegistry([
+      {
+        pluginId: "telegram",
+        source: "test",
+        plugin: {
+          ...createChannelTestPluginBase({ id: "telegram" }),
+          threading: {
+            buildToolContext: ({ context }: { context: ChannelThreadingContext }) => ({
+              currentChannelId: context.NativeChannelId ?? context.To,
+            }),
+          },
+        },
+      },
+    ]),
+  );
   const cfg = {};
   const scheduledToolPolicy = { version: 1, mode: "trusted" } as const;
   const job = {
