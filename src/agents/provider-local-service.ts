@@ -10,16 +10,18 @@ import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { toErrorObject } from "../infra/errors.js";
+import {
+  collectErrorGraphCandidates,
+  hasErrnoCode,
+  readErrorCauses,
+  toErrorObject,
+} from "../infra/errors.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
-import {
-  resolvePinnedHostnameWithPolicy,
-  ssrfPolicyFromHttpBaseUrlAllowedOrigin,
-} from "../infra/net/ssrf.js";
-import { probeTcpListener } from "../infra/ports-probe.js";
+import { dropBodyHeaders } from "../infra/net/redirect-headers.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -341,17 +343,8 @@ async function acquireProviderLocalService(
     }
     const apiUrl = new URL(target.baseUrl);
     const pending = URL.parse(target.pendingRequestUrl ?? "")?.origin === origin;
-    // The readiness server may authenticate before checking a stopped backend.
-    // Probe only the configured API port, without sending HTTP headers or a body.
-    if (!managed.process && pending) {
-      assertAuthCurrent?.();
-      const listener = await probeApiListener(apiUrl, probeSignal);
-      throwIfAborted(probeSignal);
-      assertAuthCurrent?.();
-      if (listener !== "unknown") {
-        return { ok: listener === "busy" };
-      }
-    }
+    throwIfAborted(probeSignal);
+    assertAuthCurrent?.();
     apiUrl.search = "";
     apiUrl.hash = "";
     apiUrl.pathname = apiUrl.pathname.replace(/\/+$/u, "") + "/models";
@@ -362,8 +355,15 @@ async function acquireProviderLocalService(
       assertAuthCurrent,
       0,
     );
-    // A newly spawned inference-only server can listen before loading completes.
-    // Wait through 503, but let the real request decide access if discovery is unavailable.
+    if (
+      pending &&
+      (fallback.refused ||
+        fallback.status === 502 ||
+        fallback.status === 503 ||
+        fallback.status === 504)
+    ) {
+      return { ok: false };
+    }
     const unavailable =
       fallback.status === 404 ||
       fallback.status === 405 ||
@@ -534,31 +534,6 @@ function buildHealthProbeHeaders(...inputs: (HeadersInit | undefined)[]): Header
   return [...headers].length > 0 ? headers : undefined;
 }
 
-async function probeApiListener(url: URL, signal?: AbortSignal | null) {
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    return "unknown";
-  }
-  const timeout = AbortSignal.timeout(DEFAULT_PROBE_TIMEOUT_MS);
-  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  try {
-    const { addresses } = await resolvePinnedHostnameWithPolicy(url.hostname, {
-      policy: { hostnameAllowlist: [url.hostname], allowPrivateNetwork: true },
-      signal: bounded,
-    });
-    const port = Number(url.port || (url.protocol === "https:" ? 443 : 80));
-    const states = await Promise.all(
-      addresses.map((address) => probeTcpListener(port, address, bounded)),
-    );
-    if (states.includes("busy")) {
-      return "busy";
-    }
-    return states.length && states.every((state) => state === "free") ? "free" : "unknown";
-  } catch {
-    throwIfAborted(signal);
-    return "unknown";
-  }
-}
-
 const HEALTH_BOUNDARY = "to check local model provider health";
 
 async function probeHealth(
@@ -567,9 +542,12 @@ async function probeHealth(
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
   maxRedirects = 20,
-): Promise<{ ok: boolean; status?: number }> {
+): Promise<{ ok: boolean; status?: number; refused?: boolean }> {
   throwIfAborted(signal);
-  const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(headers, HEALTH_BOUNDARY);
+  const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(
+    dropBodyHeaders(headers),
+    HEALTH_BOUNDARY,
+  );
   let guarded: GuardedFetchResult | undefined;
   let credentialRevoked = false;
   try {
@@ -600,7 +578,12 @@ async function probeHealth(
     if (signal?.aborted) {
       throw toAbortError(signal);
     }
-    return { ok: false };
+    return {
+      ok: false,
+      refused: collectErrorGraphCandidates(error, readErrorCauses).some((cause) =>
+        hasErrnoCode(cause, "ECONNREFUSED"),
+      ),
+    };
   } finally {
     await guarded?.release();
   }

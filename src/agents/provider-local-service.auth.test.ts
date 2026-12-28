@@ -483,7 +483,7 @@ describe("local service credential authority", () => {
         res.writeHead(req.headers.authorization === "Bearer legacy-key" ? 200 : denial).end();
       });
       const api = createServer((req, res) => {
-        requests.push([req.url, req.headers.authorization]);
+        requests.push([req.method + " " + req.url, req.headers.authorization]);
         if (req.url === "/v1/models") {
           res.writeHead(404).end();
           return;
@@ -555,8 +555,9 @@ describe("local service credential authority", () => {
           kind === "revoked"
             ? []
             : [
+                ["GET /v1/models", "Bearer legacy-key"],
                 [
-                  kind === "embeddings" ? "/v1/embeddings" : "/v1/chat/completions",
+                  kind === "embeddings" ? "POST /v1/embeddings" : "POST /v1/chat/completions",
                   "Bearer legacy-key",
                 ],
               ],
@@ -651,6 +652,119 @@ describe("local service credential authority", () => {
       }
     },
   );
+
+  it.each([
+    { kind: "chat", status: 502 },
+    { kind: "embeddings", status: 503 },
+    { kind: "chat", status: 504 },
+  ])("starts a backend behind a listening $status proxy for $kind", async ({ kind, status }) => {
+    const { model } = fixture;
+    let starts = 0;
+    let loading = true;
+    const checks: number[] = [];
+    const requests: string[] = [];
+    const healthHeaders: IncomingMessage["headers"][] = [];
+    const health = createServer((req, res) => {
+      if (req.url === "/started") {
+        starts++;
+        res.end();
+        return;
+      }
+      healthHeaders.push(req.headers);
+      res.writeHead(req.headers.authorization ? (starts ? 200 : 503) : 401).end();
+    });
+    const proxy = createServer((req, res) => {
+      if (req.headers.authorization !== "Bearer proxy-key") {
+        res.writeHead(401).end();
+        return;
+      }
+      if (req.method === "GET" && req.url === "/v1/models") {
+        const code = !starts ? status : loading ? 503 : 200;
+        checks.push(code);
+        if (starts) {
+          loading = false;
+        }
+        res.writeHead(code).end();
+        return;
+      }
+      requests.push(req.method + " " + req.url);
+      if (!starts || loading) {
+        res.writeHead(status).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          data: [{ index: 0, embedding: [0.6, 0.8] }],
+        }),
+      );
+    });
+    const healthUrl = await listenLoopback(health);
+    const baseUrl = (await listenLoopback(proxy)) + "/v1";
+    const localService = {
+      command: process.execPath,
+      readyTimeoutMs: 5000,
+      idleStopMs: 30000,
+      healthUrl,
+      args: [
+        "-e",
+        `require("node:http").get(${JSON.stringify(healthUrl + "/started")},r=>r.resume());setInterval(()=>{},1000);`,
+      ],
+    };
+    try {
+      const target = attachModelProviderLocalService({ ...model, baseUrl }, localService);
+      const chat = buildGuardedModelFetch(target);
+      const config = {
+        models: {
+          providers: {
+            [model.provider]: {
+              baseUrl,
+              localService,
+              api: "openai-completions" as const,
+              apiKey: "proxy-key",
+              models: [],
+            },
+          },
+        },
+      };
+      const send = async () => {
+        const response = await chat(baseUrl + "/chat/completions", {
+          method: "POST",
+          headers: { ...headers("proxy-key"), "content-length": "2" },
+          body: "{}",
+        });
+        await response.text();
+        expect(response.status).toBe(200);
+      };
+      if (kind === "embeddings") {
+        const { provider } = await openAICompatibleEmbeddingProviderAdapter.create({
+          config,
+          provider: model.provider,
+          model: "fixture-model",
+          acquireLocalService: createConfiguredProviderLocalServiceAcquirer(() => config),
+        });
+        expect(await provider?.embed("note")).toEqual([0.6, 0.8]);
+      } else {
+        await send();
+      }
+      const pid = currentPid();
+      expect(pid).toBeDefined();
+      await send();
+      expect(currentPid()).toBe(pid);
+      expect(starts).toBe(1);
+      expect(checks[0]).toBe(status);
+      expect(checks.slice(-3)).toEqual([503, 200, 200]);
+      expect(requests).toEqual([
+        kind === "chat" ? "POST /v1/chat/completions" : "POST /v1/embeddings",
+        "POST /v1/chat/completions",
+      ]);
+      expect(healthHeaders.length).toBeGreaterThan(1);
+      for (const probe of healthHeaders) {
+        expect(probe.authorization).toBeUndefined();
+      }
+    } finally {
+      await Promise.all([closeHttpServer(proxy), closeHttpServer(health)]);
+    }
+  });
 
   it.each([401, 403])(
     "explains withheld readiness auth on HTTP %i before spawning another service",

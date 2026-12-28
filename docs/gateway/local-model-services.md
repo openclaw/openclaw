@@ -71,7 +71,9 @@ If `healthUrl` needs the API key from `apiKey` or a saved profile, keep it on th
 
 If readiness must stay on another port or host, configure a limited credential in `models.providers.<id>.headers` or, for chat, `models.providers.<id>.request.headers` or `models.providers.<id>.request.auth` (custom header or explicit bearer). Both servers receive that header, so trust both endpoints. OpenClaw compares the final name and value against provider configuration at dispatch, including SecretRef values. It does not forward model-only headers, caller overrides, or implicit API keys to a separate origin.
 
-**Upgrading an existing service:** If the separate check returns HTTP 401 or 403 after OpenClaw withheld an implicit bearer or API key, OpenClaw checks whether the API is listening without sending credentials. If the connection is refused, it starts the service and waits through HTTP 503 responses. A running API can handle the pending chat or embedding request even without a `/models` endpoint. OpenClaw does not replay the request or send the key to the separate server. A standalone check without a pending request instead tries `/models` under `baseUrl` without redirects. This compatibility behavior does not apply to a rejected explicit Authorization or X-API-Key header or to HTTP 503.
+If a separate check returns HTTP 401 or 403 because OpenClaw withheld an implicit key, OpenClaw checks `/models` under `baseUrl` with that key, without following redirects. For a pending chat or embedding request, a refused connection or HTTP 502, 503 or 504 starts the service and waits for it to respond. An API without a models route can still handle inference. OpenClaw does not replay the inference request.
+
+If a proxy serves a static model list even when the backend is down, configure a backend-aware `healthUrl` on the API origin or use a limited readiness credential. A static response cannot establish backend health.
 
 ## Fields
 
