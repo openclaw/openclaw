@@ -1912,67 +1912,85 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     },
   );
 
-  it("keeps unavailable thread-root files visible beside hydrated media", async () => {
-    mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
-      (typeof input === "string" ? input : input instanceof URL ? input.href : input.url).includes(
-        "missing.pdf",
-      )
-        ? new Response("Not Found", { status: 404 })
-        : imageResponse(),
-    );
+  it.each(["channel", "im"] as const)(
+    "keeps unavailable root files for %s",
+    async (channelType) => {
+      mediaFetchMock.mockImplementation(async (input: RequestInfo | URL) =>
+        (typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url
+        ).includes("missing.pdf")
+          ? new Response("Not Found", { status: 404 })
+          : imageResponse(),
+      );
 
-    const rootMessage = {
-      text: `${"Root context. ".repeat(200)}Inspect both attachments`,
-      user: "U1",
-      ts: "760.000",
-      files: [
-        slackFile("available.png", "image/png", { id: "FAVAILABLE" }),
-        slackFile("missing.pdf", "application/pdf", { id: "FMISSING" }),
-      ],
-    };
-    const replies = vi.fn(async (params: { limit?: number }) =>
-      slackReply(
-        params.limit === 1
-          ? [rootMessage]
-          : Array.from({ length: 21 }, (_, index) => ({
-              text: `Prior reply ${index}`,
-              user: "U1",
-              ts: `760.${String(index + 100).padStart(3, "0")}`,
-            })),
-      ),
-    );
-    const slackCtx = createThreadSlackCtx({ replies, named: true });
-    slackCtx.historyLimit = 50;
+      const rootMessage = {
+        text: `${"Root context. ".repeat(200)}Inspect both attachments`,
+        user: "U1",
+        ts: "760.000",
+        files: [
+          slackFile("available.png", "image/png", { id: "FAVAILABLE" }),
+          slackFile("missing.pdf", "application/pdf", { id: "FMISSING" }),
+        ],
+      };
+      const replies = vi.fn(async (params: { limit?: number }) =>
+        slackReply(
+          params.limit === 1
+            ? [rootMessage]
+            : Array.from({ length: 21 }, (_, index) => ({
+                text: `Prior reply ${index}`,
+                user: "U1",
+                ts: `760.${String(index + 100).padStart(3, "0")}`,
+              })),
+        ),
+      );
+      const slackCtx = createThreadSlackCtx({ replies, named: true });
+      slackCtx.historyLimit = 50;
 
-    const prepared = await prepareThreadMessage(slackCtx, {
-      channel: "CROOTPARTIAL",
-      text: "Please use the files from the root",
-      ts: "761.000",
-      thread_ts: "760.000",
-    });
+      const prepared = await prepareThreadMessage(slackCtx, {
+        channel: channelType === "im" ? "DROOTPARTIAL" : "CROOTPARTIAL",
+        channel_type: channelType,
+        text: "Please use the files from the root",
+        ts: "761.000",
+        thread_ts: "760.000",
+      });
 
-    assert(prepared);
+      assert(prepared);
 
-    expect(prepared.ctxPayload.media).toHaveLength(1);
-    expect(prepared.ctxPayload.media?.[0]).toMatchObject({
-      contentType: "image/png",
-      fileName: "available.png",
-    });
-    expect(prepared.ctxPayload.ThreadStarterBody).toMatch(/^\[slack attachment unavailable\]/);
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain(
-      "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
-    );
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadStarterBody).toContain("Inspect both attachments");
-    expect(prepared.ctxPayload.ThreadStarterBody?.slice(0, 2_000)).toContain("missing.pdf");
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
-      "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
-    );
-    expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
-    expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
-    expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
-    expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
-  });
+      expect(prepared.ctxPayload.media).toHaveLength(1);
+      expect(prepared.ctxPayload.media?.[0]).toMatchObject({
+        contentType: "image/png",
+        fileName: "available.png",
+      });
+      const mediaContext =
+        channelType === "im"
+          ? prepared.ctxPayload.ThreadHistoryBody
+          : prepared.ctxPayload.ThreadStarterBody;
+      if (channelType === "channel") {
+        expect(mediaContext).toMatch(/^\[slack attachment unavailable\]/);
+      }
+      expect(mediaContext).toContain(
+        "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
+      );
+      expect(mediaContext).toContain("HTTP 404");
+      expect(mediaContext).toContain("Inspect both attachments");
+      expect(mediaContext?.slice(0, 2_000)).toContain("missing.pdf");
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain(
+        "missing.pdf (application/pdf, fileId: FMISSING) unavailable (",
+      );
+      expect(prepared.ctxPayload.ThreadHistoryBody).toContain("HTTP 404");
+      expect(prepared.ctxPayload.ThreadHistoryBody?.match(/\[slack message id:/g)).toHaveLength(20);
+      expect(prepared.ctxPayload.RawBody).not.toContain("missing.pdf");
+      expect(prepared.ctxPayload.CommandBody).toBe("Please use the files from the root");
+      if (channelType === "im") {
+        assert(prepared.readQueuedThreadStarter);
+        const latest = await prepared.readQueuedThreadStarter(new AbortController().signal);
+        expect(latest === undefined ? mediaContext : latest.body).toBe(mediaContext);
+      }
+    },
+  );
 
   it.each(["without runtime", "stale"] as const)(
     "recovers thread history according to %s session freshness",

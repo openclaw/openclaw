@@ -469,7 +469,11 @@ export async function resolveSlackThreadContextData(params: {
               (hasMedia || (await filterAnsweredHistory([{ ...historyMsg, text }])).length > 0);
             return (
               reusedHistoryParts
-                .toSpliced(index, retained ? 1 : 0, ...(include ? [format(text)] : []))
+                .toSpliced(
+                  index,
+                  retained ? 1 : 0,
+                  ...(include ? [text === historyMsg.text ? formatted : format(text)] : []),
+                )
                 .join("\n\n") || null
             );
           };
