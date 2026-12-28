@@ -191,6 +191,26 @@ describe("transcript paint classifier CLI", () => {
     },
   );
 
+  it.skipIf(process.platform !== "win32")("accepts same-drive relative input and output", () => {
+    withDirectory((directory) => {
+      const source = path.join(directory, "input");
+      fs.mkdirSync(source);
+      fs.writeFileSync(
+        path.join(source, "observations.jsonl"),
+        JSON.stringify({ artifactPrefix: "missing", status: "failed" }) + "\n",
+      );
+      const drive = path.parse(directory).root.slice(0, 2);
+      const result = spawnSync("node", [script, `${drive}input`, `${drive}output`], {
+        cwd: directory,
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(1);
+      expect(readJson(path.join(directory, "output", "summary.json"))).toMatchObject({
+        failures: [{ stem: "missing", error: "observation has no transcript layout audit" }],
+      });
+    });
+  });
+
   it.each(["missing", "missing/.."])(
     "retains native read failures through a missing input suffix: %s",
     (suffix) => {
@@ -266,7 +286,7 @@ describe("transcript paint classifier CLI", () => {
             const signature = /"sourceSignature":\s*\[\s*(\d+),\s*(\d+)\s*\]/.exec(text);
             expect(signature).not.toBeNull();
             expect(signature!.slice(1).map(BigInt)).toEqual([stat.size, stat.mtimeNs]);
-            expect(actual.source).toBe(fs.realpathSync(audit));
+            expect(actual.source).toBe(fs.realpathSync.native(audit));
             expect(withoutIdentity(actual)).toEqual(golden);
           }
         }
@@ -291,6 +311,41 @@ describe("transcript paint classifier CLI", () => {
           pairs: [expect.objectContaining({ complete: true, comparisons: [] })],
         });
       });
+    },
+    20_000,
+  );
+
+  it.skipIf(!nativeTools || process.platform === "win32").each([false, true])(
+    "reports the audit read through a symlink target with parent traversal (shadow: %s)",
+    (shadow) => {
+      withFixture(
+        (source, output) => {
+          const directory = path.dirname(source);
+          const target = path.join(directory, "runs", "current");
+          fs.mkdirSync(path.join(target, "child"), { recursive: true });
+          const audit = path.join(source, "marked-c.transcript-layout.json");
+          const actual = path.join(target, "audit.json");
+          fs.renameSync(audit, actual);
+          fs.symlinkSync(path.join(target, "child"), path.join(source, "link"));
+          fs.symlinkSync("link/../audit.json", audit);
+          if (shadow) {
+            fs.writeFileSync(path.join(source, "audit.json"), "{}");
+          }
+          const result = run(source, output, "--expected-bundles", "0");
+          expect(result.status, result.stderr).toBe(0);
+          const text = fs.readFileSync(path.join(output, "marked-c.json"), "utf8");
+          expect(JSON.parse(text).source).toBe(fs.realpathSync.native(actual));
+          const stat = fs.statSync(actual, { bigint: true });
+          const signature = /"sourceSignature":\s*\[\s*(\d+),\s*(\d+)\s*\]/.exec(text);
+          expect(signature?.slice(1).map(BigInt)).toEqual([stat.size, stat.mtimeNs]);
+          const summary = readJson(path.join(output, "summary.json"));
+          expect(summary.failures).toEqual([]);
+          expect(summary.observations).toEqual([
+            expect.objectContaining({ source: fs.realpathSync.native(actual) }),
+          ]);
+        },
+        ["marked-c"],
+      );
     },
     20_000,
   );

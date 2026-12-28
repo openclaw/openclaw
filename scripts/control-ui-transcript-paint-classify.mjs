@@ -141,7 +141,10 @@ function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-/** @param {Uint8Array} data */
+/**
+ * @param {Uint8Array} data
+ * @param {number | null} maxOffset
+ */
 function decodeRuler(data, conf, width, maxOffset = null) {
   let low = -Infinity,
     high = Infinity,
@@ -930,7 +933,7 @@ async function classify(source, metadata, classifierHash) {
     version: VERSION,
     classifierHash,
     sourceSignature: [stat.size, stat.mtimeNs],
-    source: fs.realpathSync(source),
+    source: fs.realpathSync.native(source),
     stem,
     metadata,
     valid: !reasons.length,
@@ -1071,7 +1074,12 @@ async function main() {
   if (!expected.has(baseline)) {
     throw new InputError("--baseline must be included in --expected-bundles");
   }
-  const absolute = (value) => (path.isAbsolute(value) ? value : process.cwd() + path.sep + value);
+  const absolute = (value) =>
+    process.platform === "win32"
+      ? path.resolve(value)
+      : path.isAbsolute(value)
+        ? value
+        : process.cwd() + path.sep + value;
   const sourceArgument = absolute(positionals[0]),
     outputArgument = absolute(positionals[1]);
   if (realPath(sourceArgument) === realPath(outputArgument)) {
