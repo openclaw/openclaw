@@ -448,6 +448,11 @@ revision used by both callers. Update that allowlist entry together with both
 caller pins. The watcher checks out the caller's pinned tooling and admitted
 verifier.
 
+After reconciling earlier attempts, the hosted recovery step checks the runner
+group against the workflow that defines the job. If GitHub cannot confirm access,
+the job stops before creating a VM. Check the group's repository access and
+the exact watcher revision or nightly branch before retrying.
+
 After a watcher fails, cleanup removes its runner. A selective Watch retry fails
 promptly on a hosted runner instead of queuing against that deleted allocation.
 Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
@@ -472,8 +477,9 @@ An in-place provisioning retry resumes the same immutable execution plan and its
 existing child checks. Cancelling the parent does not cancel independent child
 runs. Before abandoning it and starting a replacement parent, use
 `pnpm frv cancel --run <parent-run-id>` to settle the authenticated owned tree;
-reused or borrowed checks remain untouched. If automatic cancellation fails, use
-that same controller and confirm **Remove Boat watcher** finishes before retrying.
+reused or borrowed checks remain untouched. GitHub can accept a cancellation
+request while a watcher stays queued. If the run does not stop, use that same
+controller and confirm **Remove Boat watcher** finishes before retrying.
 
 Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
