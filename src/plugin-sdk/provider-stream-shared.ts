@@ -34,12 +34,7 @@ import {
   type GoogleThinkingInputLevel,
 } from "../llm/providers/stream-wrappers/google-thinking-payload.js";
 import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrappers/reasoning-effort-utils.js";
-import {
-  matchingConfiguredThinking,
-  prepareCopiedClear,
-  reasoningResponseOptions,
-  streamWithPayloadPatch,
-} from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
@@ -477,7 +472,10 @@ export function retainOpenAICompatibleReasoningOptions(
   payload: Record<string, unknown>,
   source: unknown = payload.reasoning,
 ) {
-  const options = reasoningResponseOptions(asOptionalRecord(source));
+  const options = { ...asOptionalRecord(source) };
+  delete options.enabled;
+  delete options.effort;
+  delete options.max_tokens;
   if (Object.keys(options).length) {
     payload.reasoning = options;
   } else {
@@ -556,10 +554,7 @@ export function resolveOpenAICompatibleEffortTiers<
     disabled,
     override,
     clearsEffort,
-    prepareCopiedClear,
     configuredThinking: body?.thinking,
-    matchingThinking: (payload: Record<string, unknown>, options: Parameters<StreamFn>[2]) =>
-      matchingConfiguredThinking(payload, body?.thinking, options),
     configuredSwitch,
     declared: efforts !== undefined,
     // A proxy may advertise its own identifiers. A native tier still has
@@ -767,10 +762,9 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
     | DeepSeekV4ThinkingLevel
     | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
+  preserveCopiedClear?: boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
-  // Stream families and generic fallbacks keep their own replacement policy.
-  preserveCopiedClear?: boolean;
 }): StreamFn | undefined {
   if (!params.baseStreamFn) {
     return undefined;
@@ -809,7 +803,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
         });
       },
       undefined,
-      { preserveCopiedClear: params.preserveCopiedClear === true },
+      params.preserveCopiedClear,
     );
   };
 }

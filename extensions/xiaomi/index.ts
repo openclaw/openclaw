@@ -141,9 +141,7 @@ function wrapMiMoStream({
       disabled,
       override,
       clearsEffort,
-      prepareCopiedClear,
       configuredThinking,
-      matchingThinking,
       configuredSwitch,
       acceptsEdit,
       applySwitch,
@@ -175,7 +173,7 @@ function wrapMiMoStream({
       context,
       options,
       (payload) => {
-        if (matchingThinking(payload, options) === undefined) {
+        if (configuredThinking === undefined || payload.thinking !== configuredThinking) {
           payload.thinking = { type: replayEnabled ? "enabled" : "disabled" };
         }
         normalizeOpenAICompatibleReasoningReplay(payload, { thinkingEnabled: replayEnabled });
@@ -193,11 +191,6 @@ function wrapMiMoStream({
         }
       },
       (payload, restore) => {
-        // A replacement already received the selected mode. Reapplying it
-        // would run a switch setter twice. In-place edits still need repair.
-        if (prepareCopiedClear(payload, options)) {
-          return;
-        }
         if (
           !enabled ||
           (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
@@ -207,7 +200,6 @@ function wrapMiMoStream({
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: true },
     );
   };
 }

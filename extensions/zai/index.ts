@@ -149,9 +149,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
       disabled,
       override,
       clearsEffort,
-      prepareCopiedClear,
       configuredThinking,
-      matchingThinking,
       configuredSwitch,
       acceptsEdit,
       applySwitch,
@@ -181,17 +179,16 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         !offTarget &&
         !effort &&
         (override === "none" || override === "off"));
-    // Without a native tier GLM uses a switch alone. A copy must not add
-    // even a null scalar where the provider deliberately omits the field.
-    const omitEffort = reasoningEffort !== undefined && !turnOff && !effort;
     return streamWithPayloadPatch(
       streamFn,
       model,
       context,
       options,
       (payload) => {
-        const thinking = matchingThinking(payload, options);
-        const keepThinking = thinking !== undefined;
+        // The managed payload policy installs the operator's exact object in
+        // place. Rechecking the scalar must not undo that explicit override.
+        const keepThinking =
+          configuredThinking !== undefined && payload.thinking === configuredThinking;
         const applied = override && payload.reasoning_effort === override ? override : undefined;
         if (turnOff) {
           // An off alias can reach the encoder as an enabled request. Keep
@@ -223,7 +220,8 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         if (reasoningEffort) {
           // Dropping an unsupported scalar must not add an enabled effort
           // alongside the operator's explicit disabled switch.
-          const keepDisabled = isRecord(thinking) && thinking.type === "disabled";
+          const keepDisabled =
+            keepThinking && isRecord(configuredThinking) && configuredThinking.type === "disabled";
           const selected =
             applied ?? (keepDisabled || configuredSwitch === false ? undefined : effort);
           if (selected) {
@@ -239,17 +237,7 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
               delete payload.thinking;
             }
           } else {
-            // A disabled thinking object alone leaves the configured clear
-            // in place. Only an explicit switch repair deletes and re-adds
-            // the key, which would otherwise change the serialized order.
-            if (
-              !effort ||
-              disabled ||
-              configuredSwitch === false ||
-              !prepareCopiedClear(payload, options)
-            ) {
-              delete payload.reasoning_effort;
-            }
+            delete payload.reasoning_effort;
             // A proxy that forbids scalar effort may read only its own switch.
             // Match it to the configured value even after a payload replacement.
             const enabled = configuredSwitch ?? !keepDisabled;
@@ -267,16 +255,17 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
         }
       },
       (payload, restore) => {
-        if (prepareCopiedClear(payload, options)) {
-          return;
-        }
         const scalar = payload.reasoning_effort;
         const admitted = acceptsEdit(scalar);
         const scalarOff = scalar === "off" || scalar === "none";
         // A hook can disable the generated switch directly or through a
         // scalar. Only optional routes can honor that edit.
         const switchOnly =
-          omitEffort && configuredSwitch === undefined && configuredThinking === undefined;
+          reasoningEffort &&
+          !turnOff &&
+          !effort &&
+          configuredSwitch === undefined &&
+          configuredThinking === undefined;
         const switchOff =
           switchOnly &&
           ((admitted && scalarOff) ||
@@ -303,7 +292,6 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: omitEffort ? "prepare-only" : true },
     );
   };
 }

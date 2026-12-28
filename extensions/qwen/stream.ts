@@ -87,7 +87,6 @@ function resolveQwenThinking(
       mapped,
       disabled: inferredOff,
       clearsEffort,
-      prepareCopiedClear,
       configuredSwitch,
       override,
       declared,
@@ -97,7 +96,7 @@ function resolveQwenThinking(
     // an explicit switch when a proxy omits the disabled scalar.
     const disabled = inferredOff && configuredSwitch !== true;
     return format
-      ? { level, enabled: enabled && !disabled, format, disabled, clearsEffort, prepareCopiedClear }
+      ? { level, enabled: enabled && !disabled, format, disabled, clearsEffort }
       : {
           level: mapped ?? level,
           enabled: enabled && !disabled,
@@ -105,7 +104,6 @@ function resolveQwenThinking(
           allowed,
           disabled,
           acceptsEdit,
-          prepareCopiedClear,
           // Only a declared proxy can use a raw value outside Qwen's tiers.
           override: declared || tiers.some((tier) => tier === override) ? override : undefined,
         };
@@ -260,8 +258,6 @@ function patchQwenEffortPayload(
       : effort === "xhigh" && allowed.includes(middle)
         ? middle
         : allowed[0];
-  // Validate after setting the switch. A hook setter may have changed
-  // the scalar, but an account with no admitted tier still omits it.
   if (selected) {
     payload.reasoning_effort = selected;
   } else {
@@ -442,19 +438,10 @@ export function createQwenThinkingWrapper(
               thinking_budget !== undefined ||
               !selection.acceptsEdit?.(reasoning_effort)))
         ) {
-          // The replacement patch already validated the explicit switch.
-          if (
-            selection.clearsEffort?.(reasoning_effort) &&
-            selection.prepareCopiedClear?.(payload, options)
-          ) {
-            return;
-          }
           restore();
           retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
-      // Switch-only models must omit the scalar, even when a hook copied a null.
-      { preserveCopiedClear: selection.prepareCopiedClear !== undefined },
     );
   };
 }
@@ -517,10 +504,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           (originalPayload, value) => {
             const payload = asPayloadRecord(value) ?? asPayloadRecord(originalPayload);
             if (payload) {
-              // Native Qwen skips the SDK patch wrapper. Prepare the same copy
-              // before applying its tool, budget and thinking constraints.
-              const retainedClear =
-                payload !== originalPayload && selection.prepareCopiedClear?.(payload, options);
               const payloadThinking =
                 selection.format === "qwen-chat-template"
                   ? asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking
@@ -597,13 +580,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               }
               delete payload.reasoningEffort;
               delete payload.reasoning;
-              // Reading a hook's tool choice may have replaced the data field.
-              if (
-                retainedClear &&
-                Object.getOwnPropertyDescriptor(payload, "reasoning_effort")?.writable
-              ) {
-                payload.reasoning_effort = null;
-              }
             }
             return value;
           },
@@ -613,8 +589,6 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               patchQwenThinkingPayload(payloadObj, selection, tokenPlanContract);
             }
           },
-          false,
-          selection.prepareCopiedClear ? options : undefined,
         ),
       });
     };
