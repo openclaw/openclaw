@@ -4893,11 +4893,16 @@ and 64 MiB of logical transcript text. Use the same explicit seed and reference
 time for both sides. The fixture is mutated during setup and cannot be reused
 for another timing sample.
 
-Before building each disposable baseline or candidate source tree, run:
+Run the instrumenter from inside each disposable baseline or candidate checkout.
+Use the helper from the tooling checkout when the target predates the Node port.
+Its anchors cover the original campaign revisions (`d242852b526f` and
+`274a86d02feb`). A missing or ambiguous anchor stops preparation before any
+source file is written.
 
 ```sh
-python3 scripts/perf/session-row-churn-instrument.py --check
-python3 scripts/perf/session-row-churn-instrument.py
+instrumenter=/path/to/tooling-checkout/scripts/perf/session-row-churn-instrument.mjs
+node "$instrumenter" --check
+node "$instrumenter"
 OUTPUT_SOURCE_MAPS=1 node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
 ```
 
@@ -4960,7 +4965,7 @@ Choose distinct ports outside the host's ephemeral range, such as 62669 and 6267
 on the campaign host.
 Use `--retention` with a fresh `retention-1` root for five-wave diagnostics.
 The coordinator preserves guard/start/load metadata and rejects failed pairs.
-`python3 scripts/perf/session-row-churn-summary.py /path/to/results` reports the
+`node scripts/perf/session-row-churn-summary.mjs /path/to/results` reports the
 paired means, signed absolute/relative deltas, raw sample counts and settled
 retention families. It does not decide the campaign's acceptance gates.
 

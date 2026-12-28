@@ -19,6 +19,7 @@ export type ScheduledExecutionContext = ScheduledExecutionFacts &
     requesterCeiling?: ScheduledRequesterCeiling;
     assertCurrent: () => void;
     assertOwnerCurrent?: () => void;
+    verifiedJobOwner?: boolean;
   }>;
 
 type ScheduledOccurrenceRun = {
