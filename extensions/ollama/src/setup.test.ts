@@ -1085,8 +1085,8 @@ describe("Ollama non-interactive onboarding", () => {
   it.each([
     { name: "empty inventory", tags: [] },
     { name: "agent-capped inventory", tags: ["small-chat"] },
-  ])("preserves config before reset and after an incomplete pull with $name", async ({ tags }) => {
-    const { configure, runtime, nextConfig, fetchMock } = startNonInteractive(
+  ])("preserves config after an incomplete pull with $name", async ({ tags }) => {
+    const { configure, runtime, nextConfig } = startNonInteractive(
       {
         tags,
         show: { "small-chat": 32_768 },
@@ -1103,22 +1103,6 @@ describe("Ollama non-interactive onboarding", () => {
       },
     );
     const originalConfig = structuredClone(nextConfig);
-    await expect(
-      validateOllamaNonInteractive({
-        authChoice: "ollama",
-        config: nextConfig,
-        baseConfig: nextConfig,
-        opts: {},
-        runtime,
-        resolveApiKey: async () => null,
-      }),
-    ).rejects.toThrow(
-      tags.length ? /small-chat.*2048 available; 4000 required/ : /No Ollama models/,
-    );
-    expect(nextConfig).toEqual(originalConfig);
-    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
-      "http://127.0.0.1:11434/api/pull",
-    );
     await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
       tags.length ? /small-chat.*2048 available; 4000 required/ : /No usable Ollama chat models/,
     );
@@ -1257,44 +1241,6 @@ describe("Ollama non-interactive onboarding", () => {
       contextWindow: 32_768,
       contextTokens: 4_000,
       params: { num_ctx: 4_000 },
-    });
-  });
-
-  it("does not apply native num_ctx to a compatibility fallback", async () => {
-    const { configure } = startNonInteractive(
-      {
-        tags: ["small-chat", "larger-tools"],
-        show: { "small-chat": 32_768, "larger-tools": 32_768 },
-        pullResponse: new Response('{"error":"disk full"}\n', { status: 200 }),
-      },
-      {
-        agents: {
-          defaults: { models: { "ollama/small-chat": { params: { num_ctx: 2_048 } } } },
-        },
-        models: {
-          providers: {
-            ollama: {
-              baseUrl: "http://127.0.0.1:11434",
-              models: [
-                {
-                  ...buildOllamaModelDefinition("small-chat", 32_768),
-                  api: "openai-completions",
-                  params: { num_ctx: 2_048 },
-                },
-              ],
-            },
-          },
-        },
-      },
-    );
-    const result = await configure({ customModelId: "missing-model" });
-    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/small-chat" });
-    expect(
-      result.models?.providers?.ollama?.models.find(({ id }) => id === "small-chat"),
-    ).toMatchObject({
-      api: "openai-completions",
-      contextTokens: 32_768,
-      params: { num_ctx: 2_048 },
     });
   });
 

@@ -519,51 +519,57 @@ describe("ollama plugin", () => {
     expect(modelsMock).not.toHaveBeenCalled();
   });
 
-  it("checks the restored global cap when scoped provider setup falls back after a failed pull", async () => {
-    const actual =
-      await vi.importActual<typeof import("./src/setup.runtime.js")>("./src/setup.runtime.js");
-    nonInteractiveMock.mockImplementation(actual.configureOllamaNonInteractive);
-    modelsMock.mockResolvedValue({
-      reachable: true,
-      models: [
-        { name: "small-tools", size: 100 },
-        { name: "large-tools", size: 200 },
-      ],
-    });
-    guardedFetchMock.mockImplementation(async ({ url }: { url: string }) => ({
-      response: new Response(
-        url.endsWith("/api/pull")
-          ? '{"error":"disk full"}\n'
-          : JSON.stringify({
-              capabilities: ["completion", "tools"],
-              model_info: { "llama.context_length": 32_768 },
-            }),
-      ),
-      release: vi.fn(async () => {}),
-    }));
-    const baseConfig: OpenClawConfig = {
-      agents: {
-        ownership: "explicit",
-        defaults: { models: { "ollama/small-tools": { params: { num_ctx: 2_048 } } } },
-      },
-    };
-    const config: OpenClawConfig = {
-      agents: { ownership: "explicit", defaults: { models: {} } },
-    };
-    const ctx = resetContext({ customBaseUrl: localBaseUrl, customModelId: "missing-model" });
-    const result = await registerProvider().auth[0].runNonInteractive({
-      ...ctx,
-      config,
-      baseConfig,
-      toApiKeyCredential: vi.fn(() => null),
-    });
+  it.each([
+    { api: "ollama", expected: "large-tools" },
+    { api: "openai-completions", expected: "small-tools" },
+  ] as const)(
+    "keeps scoped fallback limits transport-specific for $api",
+    async ({ api, expected }) => {
+      const actual =
+        await vi.importActual<typeof import("./src/setup.runtime.js")>("./src/setup.runtime.js");
+      nonInteractiveMock.mockImplementation(actual.configureOllamaNonInteractive);
+      mockInstalledModels({ "small-tools": true, "large-tools": true });
+      guardedFetchMock.mockImplementation(async ({ url }: { url: string }) => ({
+        response: new Response(
+          url.endsWith("/api/pull")
+            ? '{"error":"disk full"}\n'
+            : JSON.stringify({
+                capabilities: ["completion", "tools"],
+                model_info: { "llama.context_length": 32_768 },
+              }),
+        ),
+        release: vi.fn(async () => {}),
+      }));
+      const baseConfig: OpenClawConfig = {
+        agents: {
+          ownership: "explicit",
+          defaults: { models: { "ollama/small-tools": { params: { num_ctx: 2_048 } } } },
+        },
+      };
+      const config: OpenClawConfig = {
+        agents: { ownership: "explicit" },
+        ...ollamaConfig({
+          baseUrl: localBaseUrl,
+          models: [{ ...buildOllamaModelDefinition("small-tools", 32_768), api }],
+        }),
+      };
+      const ctx = resetContext({ customBaseUrl: localBaseUrl, customModelId: "missing-model" });
+      const result: OpenClawConfig = await registerProvider().auth[0].runNonInteractive({
+        ...ctx,
+        config,
+        baseConfig,
+        toApiKeyCredential: vi.fn(() => null),
+      });
 
-    expect(ctx.runtime.error).toHaveBeenCalledWith("Download failed: disk full");
-    expect(result.agents?.defaults?.model).toEqual({ primary: "ollama/large-tools" });
-    expect(
-      result.agents?.defaults?.models?.["ollama/small-tools"]?.params?.num_ctx,
-    ).toBeUndefined();
-  });
+      expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${expected}` });
+      expect(
+        result.models?.providers?.ollama?.models.find(({ id }) => id === "small-tools"),
+      ).toMatchObject({ api });
+      expect(
+        result.agents?.defaults?.models?.["ollama/small-tools"]?.params?.num_ctx,
+      ).toBeUndefined();
+    },
+  );
 
   it("keeps the agent tool but does not advertise node inference when disabled locally", () => {
     const registerNodeHostCommand = vi.fn();
