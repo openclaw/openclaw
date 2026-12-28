@@ -111,6 +111,10 @@ export class RealtimeTalkInputOwner {
     return this.media;
   }
 
+  get muted(): boolean {
+    return this.microphoneMuted;
+  }
+
   /** Disabled tracks send silence, so the call stays connected while muted. */
   setMuted(muted: boolean): void {
     this.microphoneMuted = muted;

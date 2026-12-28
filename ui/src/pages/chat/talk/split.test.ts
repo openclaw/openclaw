@@ -309,9 +309,9 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "only signals reply readiness after playback and while active (stop: %s)",
-  async (stop) => {
+it.each(["active", "muted", "stopped"] as const)(
+  "only signals reply readiness after playback and while the user can speak (%s)",
+  async (call) => {
     patchSettings({ talkChimeReply: true });
     const resumed = vi.spyOn(TalkChimes.prototype, "resumedSplitCapture");
     const h = harness();
@@ -323,14 +323,26 @@ it.each([false, true])(
     h.answer("Reply");
     await speechStarted.promise;
     expect(resumed).not.toHaveBeenCalled();
-    if (stop) {
+    expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("thinking");
+    if (call === "stopped") {
       await h.state.toggleRealtimeTalk();
+    } else if (call === "muted") {
+      h.state.toggleRealtimeTalkMicrophone();
     }
     audios[0]?.dispatchEvent(new Event("ended"));
-    if (stop) {
+    if (call === "stopped") {
       await vi.advanceTimersByTimeAsync(0);
       expect(resumed).not.toHaveBeenCalled();
       expect(tracks).toHaveLength(1);
+    } else if (call === "muted") {
+      await vi.waitFor(() =>
+        expect(h.state.realtimeTalk.snapshot.realtimeTalkStatus).toBe("listening"),
+      );
+      expect(tracks[1]).toHaveProperty("enabled", false);
+      h.state.toggleRealtimeTalkMicrophone();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tracks[1]).toHaveProperty("enabled", true);
+      expect(resumed).not.toHaveBeenCalled();
     } else {
       await vi.waitFor(() => expect(resumed).toHaveBeenCalledExactlyOnceWith(true));
       await h.state.toggleRealtimeTalk();

@@ -107,7 +107,9 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           this.callbacks.onStatus?.("listening");
           if (cuePending && !this.closed && this.capture === capture) {
             cuePending = false;
-            this.onReplyCaptureReady?.(capture.hasEchoCancellation());
+            if (!this.microphoneMuted) {
+              this.onReplyCaptureReady?.(capture.hasEchoCancellation());
+            }
           }
         },
         onError: (message) => this.fail(new Error(message)),

@@ -222,7 +222,7 @@ export class GatewayRelayRealtimeTalkTransport implements RealtimeTalkTransport 
       if (!abortController || abortController.signal.aborted || this.pendingOutputCancellations) {
         return;
       }
-      if (!this.audioInputBudget.reserve(frameMs)) {
+      if (!this.audioInputBudget.reserve(frameMs, this.input.muted)) {
         return;
       }
       this.pendingAudioAppends += 1;
