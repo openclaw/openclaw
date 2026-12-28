@@ -3040,6 +3040,13 @@ export function listRunnableVitestConfigTargets(): string[] {
   return [...RUNNABLE_VITEST_CONFIG_TARGETS];
 }
 
+export function listUnrunnableVitestConfigTargets(targetArgs: string[], cwd: string) {
+  return targetArgs
+    .map((target) => toRepoRelativeTarget(target, cwd))
+    .filter((target) => /(?:^|\/)vitest(?:\.[^/*]+)?\.config\.[cm]?[jt]s$/u.test(target))
+    .filter((target) => !isVitestConfigFileTarget(target) && isExistingFileTarget(target, cwd));
+}
+
 function isVitestConfigTargetForKind(kind: string, targetArg: string, cwd: string) {
   return resolveVitestConfigTargetKind(toRepoRelativeTarget(targetArg, cwd)) === kind;
 }
