@@ -44,7 +44,7 @@ export type SessionModelContextLimits = {
 };
 
 export type SessionTranscriptContextSelection =
-  | { maxBytes: number; maxEvents: number }
+  | { maxBytes: number; maxEvents: number; fromBoundary?: true }
   | { compaction: true; forkFrom?: "current" | "last-completed" };
 
 export type SessionTranscriptModelContext = {

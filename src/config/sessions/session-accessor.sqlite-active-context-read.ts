@@ -338,6 +338,10 @@ export function createSessionTranscriptActiveContextReader(
       window?.boundaryType === "compaction"
         ? (window.firstKeptActivePosition ?? window.boundaryActivePosition)
         : window?.boundaryActivePosition;
+    const boundedStart = limits?.fromBoundary
+      ? (window?.firstKeptActivePosition ?? window?.boundaryActivePosition)
+      : undefined;
+    const readPosition = limits ? boundedStart : startPosition;
     let boundary = covered
       ? undefined
       : executeSqliteQueryTakeFirstSync(
@@ -419,8 +423,8 @@ export function createSessionTranscriptActiveContextReader(
         .where((eb) => {
           const eligible = eb.and([
             ...(forkFrom ? [] : [eb("active.context_eligible", "=", 1)]),
-            ...(!limits && startPosition !== undefined
-              ? [eb("active.active_position", ">=", startPosition)]
+            ...(readPosition !== undefined
+              ? [eb("active.active_position", ">=", readPosition)]
               : []),
           ]);
           return retainedPositions.length > 0

@@ -406,6 +406,34 @@ it.each([
   },
 );
 
+it.each(["reset", "compaction"])("starts at the entries a %s kept when asked to", (type) => {
+  const events = [
+    message("old", null),
+    message("kept", "old"),
+    {
+      type,
+      id: "boundary",
+      parentId: "kept",
+      firstKeptEntryId: "kept",
+      reason: "new",
+      summary: "Earlier work.",
+      tokensBefore: 100,
+      timestamp,
+    },
+    message("next", "boundary"),
+  ].map((event, rawSeq) => ({ rawSeq, event, serializedBytes: 100 }));
+  const read = (limits: { fromBoundary?: true }) =>
+    readSessionActorBoundedHistory(
+      { hot: hotState(3), events },
+      { maxBytes: 4096, maxEvents: 10, ...limits },
+    ).snapshot;
+  expect(read({}).events).toEqual(events.map(({ event }) => event));
+  const snapshot = read({ fromBoundary: true });
+  expect(snapshot.events).toEqual(events.slice(1).map(({ event }) => event));
+  expect(snapshot).toMatchObject({ truncated: false, boundaryCount: 1, totalEvents: 4 });
+  expect(snapshot).not.toHaveProperty("completeActivePath");
+});
+
 it("keeps a summary-only checkpoint restored at the event limit", () => {
   const prompt = (id: string, parentId: string) => ({
     type: "custom",

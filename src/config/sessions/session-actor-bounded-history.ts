@@ -57,7 +57,7 @@ export function readSessionActorBoundedHistory(
     ({ event }) => isRecord(event) && (event.type === "reset" || event.type === "compaction"),
   );
   const boundary = boundaries.at(-1);
-  const boundaryEvent = !boundedLimits && boundary?.event;
+  const boundaryEvent = boundary?.event;
   const firstKept = isRecord(boundaryEvent)
     ? active.find((row) => row.node.id === boundaryEvent.firstKeptEntryId)
     : undefined;
@@ -66,7 +66,7 @@ export function readSessionActorBoundedHistory(
       ? firstKept.activePosition
       : (boundary?.activePosition ?? 0);
   const resetKept =
-    boundary && isRecord(boundaryEvent) && boundaryEvent.type === "reset"
+    !boundedLimits && boundary && isRecord(boundaryEvent) && boundaryEvent.type === "reset"
       ? new Set<unknown>(
           selectResetKeptEntries(
             active
@@ -86,7 +86,10 @@ export function readSessionActorBoundedHistory(
         ? resetKept.has(row.event)
         : row.activePosition >= contextStart && transcriptEventContextEligibility(row.event) === 1;
     }
-    return transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq);
+    return (
+      (!boundedLimits?.fromBoundary || row.activePosition >= contextStart) &&
+      (transcriptEventContextEligibility(row.event) === 1 || retained.has(row.rawSeq))
+    );
   });
   const selection = selectBoundedContextRows(
     eligible.toReversed(),

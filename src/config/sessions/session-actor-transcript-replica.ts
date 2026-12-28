@@ -16,7 +16,7 @@ import { freezeTranscriptSnapshot } from "./transcript-snapshot.js";
 import { isCanonicalSessionTranscriptEntry } from "./transcript-tree.js";
 
 type Bounded = Extract<PreparedSessionTranscriptHydration, { kind: "bounded" }>;
-type Limits = { maxBytes: number; maxEvents: number };
+type Limits = { maxBytes: number; maxEvents: number; fromBoundary?: true };
 type ContextWindow = {
   header?: SessionActorTranscriptRow;
   rows: SessionActorTranscriptRow[];
@@ -629,7 +629,8 @@ export function readSessionActorTranscriptContext(
     retained.sessionId !== hot.entry?.sessionId ||
     !sameSessionTranscriptContextVersion(retained.version, hot.transcript.version) ||
     context.limits.maxBytes !== limits.maxBytes ||
-    context.limits.maxEvents !== limits.maxEvents
+    context.limits.maxEvents !== limits.maxEvents ||
+    context.limits.fromBoundary !== limits.fromBoundary
   ) {
     return undefined;
   }

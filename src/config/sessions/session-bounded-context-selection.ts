@@ -25,6 +25,7 @@ export function normalizeBoundedContextLimits(selection: SessionTranscriptContex
           MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
           "maxEvents",
         ),
+        fromBoundary: selection.fromBoundary,
       };
 }
 
