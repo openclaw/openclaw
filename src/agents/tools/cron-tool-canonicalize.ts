@@ -6,7 +6,7 @@ import { parseOffsetlessIsoDateTimeInTimeZone } from "../../infra/format-time/pa
 import { isOffsetlessIsoDateTime } from "../../shared/iso-time.js";
 import { isRecord } from "../../utils.js";
 import { isStringOption } from "../../utils/string-readers.js";
-import { REMINDER_ADD_HINT } from "./cron-tool-add-hint.js";
+import { cronAddHint } from "./cron-tool-add-hint.js";
 
 const CRON_SCHEDULE_KINDS = ["at", "every", "cron", "on-exit", "stream", "event"] as const;
 const CRON_PAYLOAD_KINDS = ["systemEvent", "agentTurn", "script", "command"] as const;
@@ -455,28 +455,19 @@ export function prepareCronToolArguments(args: unknown): unknown {
   if (
     !isRecord(args) ||
     (args.action !== "add" && args.action !== "update") ||
-    args.job === undefined
+    args.job === undefined ||
+    isRecord(args.job)
   ) {
     return args;
   }
   const parsedJob = typeof args.job === "string" ? safeParseJsonRecord(args.job) : undefined;
-  const job = parsedJob ?? args.job;
-  if (isRecord(job)) {
-    if (args.action === "add") {
-      assertCronAddSchedule(job);
-    }
-    return parsedJob ? { ...args, job } : args;
+  if (parsedJob) {
+    return { ...args, job: parsedJob };
   }
   const prepared = { ...args };
   readCronToolJob(prepared, args.action);
   prepared.job = undefined;
   return prepared;
-}
-
-function assertCronAddSchedule(job: Record<string, unknown>): void {
-  if (job.schedule !== undefined && !isRecord(job.schedule)) {
-    throw new Error(`job.schedule must be an object. ${REMINDER_ADD_HINT}`);
-  }
 }
 
 export function readCronToolJob(params: Record<string, unknown>, action: "add" | "update") {
@@ -490,11 +481,11 @@ export function readCronToolJob(params: Record<string, unknown>, action: "add" |
   }
   if (!isRecord(params.job) || (action === "add" && Object.keys(params.job).length === 0)) {
     const message = "job required: provide an object or usable flat job fields";
-    throw new Error(action === "add" ? `${message}. ${REMINDER_ADD_HINT}` : message);
+    throw new Error(action === "add" ? `${message}. ${cronAddHint()}` : message);
   }
   const job = canonicalizeCronToolObject(params.job);
-  if (action === "add") {
-    assertCronAddSchedule(job);
+  if (action === "add" && job.schedule !== undefined && !isRecord(job.schedule)) {
+    throw new Error(`job.schedule must be an object. ${cronAddHint(job)}`);
   }
   return { job, recovered };
 }

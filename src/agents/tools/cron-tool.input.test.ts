@@ -85,11 +85,16 @@ it("shows the nested reminder fields and leaves the planned slot available for a
   const malformed = { name, schedule: "tomorrow at 9 am", text };
   const hint =
     /"schedule":\{"kind":"at".*"tz":.*"payload":\{"kind":"systemEvent".*position.*planId.*slotId/;
-  for (const input of [{ name }, { job: {} }, malformed, { job: malformed }]) {
+  for (const input of [{ name }, { job: {} }, { job: { name, schedule: malformed.schedule } }]) {
     await expect(tool.execute("invalid", { ...add, ...input })).rejects.toThrow(hint);
   }
+  for (const input of [malformed, { job: malformed }]) {
+    await expect(tool.execute("invalid", { ...add, ...input })).rejects.toThrow(
+      /job\.schedule.*keep the original payload.*"kind":"at".*position.*planId.*slotId/,
+    );
+  }
   for (const job of [malformed, JSON.stringify(malformed)]) {
-    expect(() => tool.prepareArguments?.({ ...add, job })).toThrow(hint);
+    expect(tool.prepareArguments?.({ ...add, job })).toEqual({ ...add, job: malformed });
   }
   expect(callGatewayMock).not.toHaveBeenCalled();
 

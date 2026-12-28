@@ -72,10 +72,17 @@ describe("automation invocation tools", () => {
   it("offers a reminder retry when dispatch rejects a nested schedule before execution", async () => {
     const tool = createTestCronTool({ requireCreationPlan: true });
     const dispatch = createDispatch(tool);
-    const job = { name: "Parcel", schedule: "tomorrow at 9 am" };
+    const job = {
+      name: "Parcel",
+      schedule: "0 9 * * *",
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "Check parcel status" },
+    };
     await expect(
       dispatch.execute("add", { id: tool.name, args: { action: "add", position: 1, job } }),
-    ).rejects.toThrow(/job\.schedule.*"kind":"at".*position.*planId.*slotId/);
+    ).rejects.toThrow(
+      /job\.schedule.*tool_describe.*keep.*payload.*target.*"kind":"cron".*position.*planId.*slotId/,
+    );
     await expect(
       dispatch.execute("update", { id: tool.name, args: { action: "update", jobId, job } }),
     ).rejects.toThrow(/job\.schedule.*tool_describe/);

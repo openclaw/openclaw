@@ -13,7 +13,7 @@ import { ToolInputError } from "./tool-input-error.js";
 import { compactToolInputHint } from "./tool-schema-hints.js";
 import type { UnknownToolErrorOptions } from "./tool-search-protocol.js";
 import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
-import { REMINDER_ADD_HINT } from "./tools/cron-tool-add-hint.js";
+import { cronAddHint } from "./tools/cron-tool-add-hint.js";
 
 function tokenizeLookupValue(input: string): Set<string> {
   return new Set(normalizeStringEntries(input.toLowerCase().split(/[^a-z0-9]+/u)));
@@ -183,6 +183,10 @@ export function createCatalogInputError(
     recoverySurface === "catalog"
       ? `Find ${JSON.stringify(entry.id)} with catalog.search, then call the tool handle's describe() for its input schema.`
       : `Use tool_describe with id ${JSON.stringify(entry.id)} for its input schema.`;
+  const guidance =
+    schemaText && schemaText.length <= MAX_INPUT_ERROR_SCHEMA_CHARS
+      ? ` Input schema: ${schemaText}`
+      : `${signature} ${recovery}`;
   const issue = errors[0];
   let location = "";
   let owner: unknown = schema;
@@ -201,16 +205,14 @@ export function createCatalogInputError(
     owner = owner.properties[key];
     supplied = isRecord(supplied) && Object.hasOwn(supplied, key) ? supplied[key] : undefined;
   }
-  const guidance =
+  const reminderHint =
     entry.id === "openclaw:core:automations" &&
     location === "job.schedule" &&
     isRecord(value) &&
     value.action === "add" &&
     !isRecord(supplied)
-      ? ` ${REMINDER_ADD_HINT}`
-      : schemaText && schemaText.length <= MAX_INPUT_ERROR_SCHEMA_CHARS
-        ? ` Input schema: ${schemaText}`
-        : `${signature} ${recovery}`;
+      ? ` ${cronAddHint(value.job)}`
+      : "";
   const choiceGuidance =
     issue?.allowedValues &&
     location === issue.valuePath?.join(".") &&
@@ -220,7 +222,7 @@ export function createCatalogInputError(
       : "";
   return markToolContractFailure(
     new ToolInputError(
-      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${choiceGuidance}${hint}${guidance}`,
+      `Invalid arguments for tool "${entry.id}": ${details.join("; ")}.${choiceGuidance}${hint}${guidance}${reminderHint}`,
     ),
     "input_contract",
     {
