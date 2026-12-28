@@ -152,14 +152,30 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
   expect(await quarantinePlan()).toBe("none");
   expect(await quarantinePlan("quick")).toBe("work");
 
+  const controller = new AbortController();
+  const interruption = new Error("Doctor interrupted by SIGTERM");
+  const verify = integrityWorker.assertSqliteIntegrityInWorker;
   let fullChecks = 0;
-  using _ = interceptStatements((database, sql) => {
-    if (database.location() !== databasePath || !/^PRAGMA\s+integrity_check;?$/iu.test(sql)) {
-      return;
-    }
-    fullChecks += 1;
-    if (fullChecks === 1) {
-      throw new Error("interrupted full check");
+  using _worker = vi
+    .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
+    .mockImplementation(async (...args) => {
+      if (args[0] !== databasePath || args[5]?.check !== "full") {
+        return verify(...args);
+      }
+      fullChecks += 1;
+      if (fullChecks === 1) {
+        throw new Error("failed full check");
+      }
+      await verify(...args);
+      // Deliver interruption after the worker succeeded, before Doctor can accept its result.
+      if (fullChecks === 2) {
+        controller.abort(interruption);
+      }
+    });
+  const hostChecks: string[] = [];
+  using _host = interceptStatements((database, sql) => {
+    if (database.location() === databasePath && /^PRAGMA\s+integrity_check\b/iu.test(sql)) {
+      hostChecks.push(sql);
     }
   });
 
@@ -169,11 +185,22 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
 
   const refused = await migrate({ env, integrityCheck: "quick" });
   expect(fullChecks).toBe(1);
-  expect(refused.warnings.join("\n")).toContain("interrupted full check");
+  expect(refused.warnings.join("\n")).toContain("failed full check");
   expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
 
+  await expect(
+    withSqliteReadOnlyWorkerScope(() => migrate({ env, integrityCheck: "quick" }), {
+      signal: controller.signal,
+      deadlineOwnedByCaller: false,
+    }),
+  ).rejects.toBe(interruption);
+  expect(fullChecks).toBe(2);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+  expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
+
   expect((await migrate({ env, integrityCheck: "quick" })).warnings).toEqual([]);
-  expect(fullChecks).toBeGreaterThan(1);
+  expect(fullChecks).toBe(3);
+  expect(hostChecks).toEqual([]);
   expect(readPersistedQuarantineRow(databasePath, { env })).toBeUndefined();
   expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
   expect(await quarantinePlan("quick")).toBe("none");

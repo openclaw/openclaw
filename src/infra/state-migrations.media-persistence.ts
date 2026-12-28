@@ -66,11 +66,7 @@ import {
 } from "./sqlite-index-recovery.js";
 import { repairCanonicalSqliteIndexes } from "./sqlite-index-schema.js";
 import { runSqliteIntegrityOperationInWorker } from "./sqlite-integrity-operation.js";
-import {
-  assertSqliteIntegrity,
-  isTerminalSqliteIntegrityError,
-  sqliteIntegrityCheckSteps,
-} from "./sqlite-integrity.js";
+import { isTerminalSqliteIntegrityError, sqliteIntegrityCheckSteps } from "./sqlite-integrity.js";
 import { configureSqliteMaintenanceCache } from "./sqlite-maintenance-cache.js";
 import { refreshSqlitePlannerStatistics } from "./sqlite-planner-statistics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
@@ -268,13 +264,17 @@ async function migrateAgentDatabase(params: {
         (agentDatabaseLifecycle.terminal.peek(params.pathname) ||
           hasOpenClawDatabaseQuarantineRecord(pathname, params.env)))
     ) {
+      if (integrityChanges.length === 0) {
+        // The lease excludes writers while the cancellable scan runs outside the transaction.
+        await runSchema(
+          sqliteIntegrityCheckSteps(database, pathname, undefined, { check: "full" }),
+        );
+      }
       runSqliteImmediateTransactionSync(
         database,
         () => {
-          if (integrityChanges.length === 0) {
-            assertSqliteIntegrity(database, params.pathname);
-          }
-          assertAgentDatabaseMaintenanceAuthority();
+          resolveSqliteInspectionSignal(params.maintenance.signal)?.throwIfAborted();
+          assertAgentDatabaseMaintenanceAuthority(params.maintenance);
           assertOpenClawAgentDatabaseOwner(database, params);
           if (!clearOpenClawAgentDatabaseOpenFailure(params.pathname, { env: params.env })) {
             throw new Error(
