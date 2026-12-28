@@ -18,7 +18,10 @@ import {
   type ModelCatalogReadScope,
 } from "../../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../../lib/model-catalog-reader.ts";
-import { resolveModelCatalogState } from "../../lib/model-catalog-store.ts";
+import {
+  modelCatalogUnavailableError,
+  resolveModelCatalogState,
+} from "../../lib/model-catalog-store.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import { requiresChatModelSetup } from "../chat/chat-model-setup.ts";
 import {
@@ -255,7 +258,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       ...this.metadataState,
       catalog: result.models,
       displayOnly,
-      ...resolveModelCatalogState(result),
+      ...resolveModelCatalogState(result, {
+        error: this.draftAccount ? modelCatalogUnavailableError(result) : null,
+      }),
     };
   }
 

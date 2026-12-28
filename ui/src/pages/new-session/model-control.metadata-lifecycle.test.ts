@@ -160,16 +160,27 @@ function retainedAccountDraft(mode?: "retire" | "permitted-default" | "provider-
   };
 }
 
-it.each(["configured", "restricted"])(
-  "restores Automatic when a %s personal preview fails",
-  async (kind) => {
+it.each([
+  ["configured", "rejected"],
+  ["configured", "empty"],
+  ["restricted", "rejected"],
+  ["restricted", "empty"],
+])(
+  "restores Automatic for a %s draft after a failed personal preview (%s)",
+  async (kind, failure) => {
     const f = retainedAccountDraft(kind === "restricted" ? "permitted-default" : undefined);
     const { completion } = await f.chooseAccount();
-    const failed = expect(completion).rejects.toThrow("Catalog unavailable");
-    f.preview.reject(new Error("Catalog unavailable"));
-    await failed;
+    if (failure === "rejected") {
+      const failed = expect(completion).rejects.toThrow("Catalog unavailable");
+      f.preview.reject(new Error("Catalog unavailable"));
+      await failed;
+    } else {
+      f.preview.resolve({ models: [], refreshFailed: true });
+      await completion;
+    }
     expect(f.ready()).toBe(false);
     expect(f.model()).toContain(f.account.authProfileId);
+    expect(f.draw().textContent).toContain("Models unavailable");
     expect(f.draw().textContent).not.toContain(f.account.label);
     const button = f.find("account-option", "automatic");
     expect(button?.textContent).toContain("Automatic");
