@@ -509,22 +509,25 @@ export function listUserProfileAuthLinksInDatabase(
   return raw === undefined ? [] : accountLinks(parseRecord(raw, linksSchema));
 }
 
-const userProfileAuthLinks = new Map<
-  string,
-  { links: UserProfileAuthLink[]; isCurrent: () => boolean }
->();
+type AuthLinkRead = { links: UserProfileAuthLink[]; isCurrent: () => boolean };
+type AuthLinkReadOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
+  context?: OpenClawStateWorkerContext;
+};
+const userProfileAuthLinks = new Map<string, AuthLinkRead>();
 
-export async function listUserProfileAuthLinksAsync(
+function copyAuthLinkRead({ links, isCurrent }: AuthLinkRead): AuthLinkRead {
+  return { links: links.map((link) => ({ ...link })), isCurrent };
+}
+
+export async function readUserProfileAuthLinksAsync(
   profileId: string,
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
-    context?: OpenClawStateWorkerContext;
-  } = {},
-): Promise<UserProfileAuthLink[]> {
+  options: AuthLinkReadOptions = {},
+): Promise<AuthLinkRead> {
   const context = options.context ?? captureOpenClawStateReadWorkerContext(options);
   const key = JSON.stringify([context.admission.databasePath, profileId]);
   const cached = userProfileAuthLinks.get(key);
   if (cached?.isCurrent()) {
-    return cached.links.map((link) => Object.assign({}, link));
+    return copyAuthLinkRead(cached);
   }
   const isCurrent = captureUserProfileModelAccountLinksAuthority(context.admission, profileId);
   const reply = await executeExistingOpenClawStateRead(
@@ -533,10 +536,17 @@ export async function listUserProfileAuthLinksAsync(
     { context, current: true, preferIndependentWarmRead: true },
   );
   context.admission.assertCurrent();
-  const links = reply?.links ?? [];
-  userProfileAuthLinks.set(key, { links, isCurrent });
+  const entry = { links: reply?.links ?? [], isCurrent };
+  userProfileAuthLinks.set(key, entry);
   pruneMapToMaxSize(userProfileAuthLinks, 512);
-  return links.map((link) => Object.assign({}, link));
+  return copyAuthLinkRead(entry);
+}
+
+export async function listUserProfileAuthLinksAsync(
+  profileId: string,
+  options: AuthLinkReadOptions = {},
+): Promise<UserProfileAuthLink[]> {
+  return (await readUserProfileAuthLinksAsync(profileId, options)).links;
 }
 
 export function renameUserProfileAuthLinks(
