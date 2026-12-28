@@ -3434,15 +3434,32 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     { served: "the selected model", provider: "anthropic", recorded: false },
     { served: "no model", provider: "openai", outcome: "exhausted", recorded: false },
     { served: "a run that never started", provider: "openai", started: false, recorded: false },
+    { served: "a fallback turn that failed", provider: "openai", failed: true, recorded: false },
   ])(
     "records the fallback runtime ($recorded) when $served answers",
-    async ({ provider, outcome = "completed", started, recorded }) => {
+    async ({ provider, outcome = "completed", started, failed, recorded }) => {
       setupStoredSession();
       const model = provider === "openai" ? "gpt-5.4" : "claude";
       const success = makeSuccessResult(provider, model);
       state.runAgentAttemptMock.mockResolvedValueOnce({
         ...success,
-        meta: { ...success.meta, providerStarted: started },
+        ...(failed
+          ? { payloads: [{ text: "Command may have changed state", isError: true }] }
+          : {}),
+        meta: {
+          ...success.meta,
+          providerStarted: started,
+          ...(failed
+            ? {
+                replayInvalid: true,
+                error: {
+                  kind: "incomplete_turn",
+                  message: "Command may have changed state",
+                  fallbackSafe: false,
+                },
+              }
+            : {}),
+        },
       });
       state.runWithModelFallbackMock.mockImplementationOnce(
         async (params: FallbackRunnerParams) => ({

@@ -5,6 +5,7 @@ import {
   unregisterAcpRuntimeBackend,
 } from "../../acp/runtime/registry.js";
 import { buildAcpDatabaseSessionKey } from "../../acp/runtime/session-meta-keys.js";
+import * as acpSessionStore from "../../acp/runtime/session-meta-store.js";
 import { writeAcpSessionMetaForMigration } from "../../acp/runtime/session-meta.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
@@ -185,9 +186,14 @@ it("admits a stored ACP session without a native model after its configured back
   };
   await state.writeConfig(cfg);
   setRuntimeConfigSnapshot(cfg);
+  const resolveAcpStorePath = vi.spyOn(acpSessionStore, "resolveSessionStorePathForAcp");
   const admitSession = async (
     name: string,
-    { placed, modelRun }: { placed: boolean; modelRun?: boolean },
+    {
+      placed,
+      modelRun,
+      acpSessionId = name,
+    }: { placed: boolean; modelRun?: boolean; acpSessionId?: string },
   ) => {
     const sessionKey = `agent:coder:dashboard:${name}`;
     const sessionEntry: SessionEntry = { sessionId: name, updatedAt: 1 };
@@ -195,7 +201,7 @@ it("admits a stored ACP session without a native model after its configured back
     if (placed) {
       writeAcpSessionMetaForMigration({
         sessionKey: buildAcpDatabaseSessionKey(sessionKey, "coder"),
-        sessionId: name,
+        sessionId: acpSessionId,
         env: state!.env,
         meta: {
           backend: "acpx",
@@ -232,6 +238,7 @@ it("admits a stored ACP session without a native model after its configured back
   for (const refused of [
     await admitSession("unplaced", { placed: false }),
     await admitSession("raw-model-run", { placed: true, modelRun: true }),
+    await admitSession("rebound", { placed: true, acpSessionId: "previous-session" }),
   ]) {
     expect(refused.admission).toBeUndefined();
     expect(refused.emitAcceptance).toHaveBeenCalledWith([
@@ -240,6 +247,8 @@ it("admits a stored ACP session without a native model after its configured back
       expect.objectContaining({ message: expect.stringContaining("No model is configured") }),
     ]);
   }
+  // Admission reuses the prepared session entry and does not resolve the store path again.
+  expect(resolveAcpStorePath).not.toHaveBeenCalled();
 });
 
 it("places only a configured ACP agent's session that still follows the configured default", async () => {

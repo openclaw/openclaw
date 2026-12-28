@@ -209,7 +209,11 @@ export async function finalizeEmbeddedAgentCommand(params: {
           fallbackExhausted ||
           servedByFallback ||
           params.preserveUserFacingSessionModelState,
-        recordFallbackRuntime: servedByFallback && providerStarted && !fallbackExhausted,
+        recordFallbackRuntime:
+          servedByFallback &&
+          providerStarted &&
+          !fallbackExhausted &&
+          terminal.outcome.status === "ok",
         preserveUserFacingSessionModelState: params.preserveUserFacingSessionModelState,
       });
       sessionEntry = sessionStore[sessionKey] ?? sessionEntry;
