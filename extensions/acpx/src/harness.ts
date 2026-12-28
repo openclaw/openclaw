@@ -244,9 +244,7 @@ export function createAcpAgentHarness(params: {
   const id = `acp-${params.agent}`;
   const generation = new AbortController();
   const contained = params.agent === "antigravity";
-  let agentRegistry: ReturnType<typeof createAcpxAgentRegistry> | undefined;
-  const inspectAgent = () =>
-    (agentRegistry ??= createAcpxAgentRegistry(params.api.pluginConfig)).inspect(params.agent);
+  const inspectAgent = () => createAcpxAgentRegistry(params.api.pluginConfig).inspect(params.agent);
   const runtimeFor = (workspaceDir?: string) =>
     params.getRuntime({
       config: params.api.config,
