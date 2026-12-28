@@ -385,6 +385,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     requesterAgentId,
   );
   let controllerInput: SessionControllerInput | undefined;
+  let taskWake: Disposable | undefined;
   try {
     const requester = await loadRequesterSessionEntry(requesterSessionKey, requesterAgentId);
     const requesterEntry = requester.entry;
@@ -724,7 +725,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
               : deliver(requesterCwd),
         );
       };
-      const taskWake = prepareSubagentTaskWake(
+      taskWake = prepareSubagentTaskWake(
         settledBatch,
         directIdempotencyKey,
         requesterSessionKey,
@@ -748,7 +749,6 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
             ),
         );
       } finally {
-        taskWake?.[Symbol.dispose]();
         await waitForRequesterDelivery?.();
       }
     } catch (error) {
@@ -797,13 +797,14 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     if (controllerInput) {
       settleRetiredSubagentControllerInput(controllerInput);
     }
-    if (controllerInput?.custody.rpcAdopted) {
-      void controllerInput.settlement.promise.then(
-        requesterCurrent.release,
-        requesterCurrent.release,
-      );
-    } else {
+    const release = () => {
+      taskWake?.[Symbol.dispose]();
       requesterCurrent.release();
+    };
+    if (controllerInput?.custody.rpcAdopted) {
+      void controllerInput.settlement.promise.then(release, release);
+    } else {
+      release();
     }
   }
 }
