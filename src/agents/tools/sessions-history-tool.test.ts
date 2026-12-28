@@ -192,6 +192,19 @@ it.each(["reset", "projected", "filtered", "empty"])(
           offset,
           cursor: requested,
         } = params as { limit: number; offset: number; cursor?: string };
+        if (mode === "filtered" && requested === cursor("new")) {
+          return {
+            sessionId: "same",
+            messages: [
+              {
+                role: "toolResult",
+                timestamp: 5,
+                content: "tail",
+                __openclaw: { id: "tail", seq: 5 },
+              },
+            ],
+          };
+        }
         expect(requested).toBeUndefined();
         if (mode === "empty") {
           return { sessionId: "same", totalMessages: 0, hasMore: false, messages: [] };
@@ -201,6 +214,7 @@ it.each(["reset", "projected", "filtered", "empty"])(
           totalMessages: 4,
           hasMore: offset === 0,
           ...(offset ? { newerCursor: cursor("anchor") } : { olderCursor: cursor("prior") }),
+          ...(mode === "filtered" ? { newerCursor: cursor("new"), totalMessages: 5 } : {}),
           messages: offset
             ? [messages[0], messages[2], messages[1]]
             : limit === 1

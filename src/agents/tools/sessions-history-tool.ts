@@ -203,7 +203,7 @@ const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
     ChatHistoryResponsePage,
-    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor" | "omission"
+    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
   > & { offset?: number; windowReset?: boolean; sessionId?: string };
 
 function sanitizeHistoryMessage(
@@ -822,6 +822,10 @@ export function createSessionsHistoryTool(opts?: {
             }
           };
           for (;;) {
+            if (segment) {
+              delete segment.next;
+              delete segment.through;
+            }
             let page = await readPage(segment?.from ? 1 : pageLimit, cursor);
             if (
               segment &&
@@ -853,7 +857,12 @@ export function createSessionsHistoryTool(opts?: {
                     readChatHistoryMessageSeq(message) === pos &&
                     readChatHistoryMessageId(message) === saved.messageId,
                 );
-                if (!matched && next.omission?.byteLimited && size > 1) {
+                if (
+                  !matched &&
+                  size > 1 &&
+                  next.messages.length > 0 &&
+                  next.messages.every((message) => (readChatHistoryMessageSeq(message) ?? 0) > pos)
+                ) {
                   pageLimit = Math.floor(size / 2);
                   continue;
                 }
@@ -896,7 +905,10 @@ export function createSessionsHistoryTool(opts?: {
                 }
                 skipped.add(next);
                 page = await readPage(size, next);
-                if (page.windowReset || page.totalMessages !== total) {
+                if (
+                  page.windowReset ||
+                  (page.totalMessages !== undefined && page.totalMessages !== total)
+                ) {
                   throw new Error("Current window moved; replan");
                 }
               }
