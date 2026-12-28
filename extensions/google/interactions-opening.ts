@@ -12,7 +12,12 @@ export async function openGoogleInteraction(
   if (!first.done && first.value.type === "error") {
     if (!perUserQuota) {
       await iterator.return?.();
-      throw new Error(first.value.error.errorMessage ?? "Google Interactions request failed");
+      const failure = new Error(
+        first.value.error.errorMessage ?? "Google Interactions request failed",
+      );
+      throw first.value.error.errorCode === "openclaw.provider_headers_timeout"
+        ? Object.assign(failure, { code: Symbol.for("openclaw.provider_headers_timeout") })
+        : failure;
     }
     annotateGooglePlanAuthError(first.value.error);
   }

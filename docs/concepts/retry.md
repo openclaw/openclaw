@@ -114,6 +114,8 @@ This is a `settings.json` setting, not an `openclaw.json` key. OpenClaw merges a
 
 Native harnesses prepare this count from their admitted Gateway-local execution directory before tools or inference. Remote/container execution, ACP, Agents API, and external harnesses that do not report a local settings scope retain their existing retry count/default; OpenClaw does not read remote paths as local settings directories.
 
+In the built-in runtime, `retry.provider.timeoutMs` bounds the wait for response headers on OpenAI Chat and Responses, Anthropic, and Google Gemini requests, excluding Vertex AI and ChatGPT subscription models. Streaming stalls use the model idle timeout.
+
 Only the retry count is shared. `retry.provider.maxRetryDelayMs` and `timeoutMs` retain their embedded-runtime scope; native harness request retries, delays, and timeouts remain native-owned. Disabling continuation retries does not disable the separate tool-free finalizer for completed work. Automatic recovery requires no new configuration.
 
 ## Notes

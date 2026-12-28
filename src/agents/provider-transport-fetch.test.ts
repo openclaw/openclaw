@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { Stream } from "openai/streaming";
@@ -6,7 +7,9 @@ import { describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../packages/ai/src/transports/model-request-body.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
+import type { GuardedFetchOptions } from "../infra/net/fetch-guard.js";
 import { SsrFBlockedError } from "../infra/net/ssrf.js";
+import { withModelTransportContext } from "../llm/model-transport-context.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { testApi as loggerTestApi } from "../logging/logger.test-support.js";
 import { resetSecretRedactionRegistryForTest } from "../logging/secret-redaction-registry.test-support.js";
@@ -14,6 +17,7 @@ import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagno
 import { mintSecretSentinel } from "../secrets/sentinel.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { createLocalServiceLease } from "./provider-local-service-diagnostics.js";
 import {
   buildGuardedModelFetch,
   buildProviderRequestDispatcherPolicyMock,
@@ -106,6 +110,159 @@ async function parseSse(response: Response) {
 
 describe("buildGuardedModelFetch", () => {
   installProviderTransportFetchTestHooks();
+
+  it.each([
+    { stderrTail: "", callerTimeoutMs: undefined, source: "retry.provider.timeoutMs" },
+    {
+      stderrTail: "fixture service stderr",
+      callerTimeoutMs: undefined,
+      source: "retry.provider.timeoutMs",
+    },
+    { stderrTail: "", callerTimeoutMs: 2000, source: "timeoutMs request option" },
+  ])(
+    "ends only the header wait and preserves its $source reason ($stderrTail)",
+    async ({ stderrTail, callerTimeoutMs, source }) => {
+      ensureModelProviderLocalServiceMock.mockResolvedValue(
+        createLocalServiceLease(() => {}, {
+          serverName: "fixture",
+          healthUrl: "http://127.0.0.1:18000",
+          stderrTail,
+        }),
+      );
+      vi.useFakeTimers();
+      const caller = new AbortController();
+      let pending: Promise<unknown> | undefined;
+      let failure: unknown;
+      try {
+        fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
+          params.beforeRequest?.();
+          const signal = params.signal;
+          if (!signal) {
+            throw new Error("Request signal missing");
+          }
+          await once(signal, "abort");
+          signal.throwIfAborted();
+        });
+        const fetcher = buildGuardedModelFetch(model);
+        pending = withModelTransportContext(
+          { requestId: "headers", headersTimeoutMs: 2000, timeoutMs: callerTimeoutMs },
+          () => fetcher(`${model.baseUrl}/responses`, { ...streaming, signal: caller.signal }),
+        ).catch((error: unknown) => {
+          failure = error;
+        });
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(failure).toMatchObject({
+          message: `Model response headers timed out after 2000ms (${source}).`,
+        });
+      } finally {
+        caller.abort();
+        await pending;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("uses one header budget across redirect hops", async () => {
+    vi.useFakeTimers();
+    const caller = new AbortController();
+    let pending: Promise<unknown> | undefined;
+    let failure: unknown;
+    try {
+      const dispatched = createDeferredCore<GuardedFetchOptions>();
+      fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
+        params.beforeRequest?.();
+        const signal = params.signal;
+        if (!signal) {
+          throw new Error("Request signal missing");
+        }
+        dispatched.resolve(params);
+        await once(signal, "abort");
+        signal.throwIfAborted();
+      });
+      pending = withModelTransportContext({ requestId: "redirect", headersTimeoutMs: 2000 }, () =>
+        buildGuardedModelFetch(model)(`${model.baseUrl}/responses`, {
+          ...streaming,
+          signal: caller.signal,
+        }),
+      ).catch((error: unknown) => {
+        failure = error;
+      });
+      const params = await dispatched.promise;
+      await vi.advanceTimersByTimeAsync(1500);
+      params.onResponse?.(302);
+      params.beforeRequest?.();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(failure).toMatchObject({
+        message: "Model response headers timed out after 2000ms (retry.provider.timeoutMs).",
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      caller.abort();
+      await pending;
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])(
+    "clears the header deadline before a healthy long body (redirect: %s)",
+    async (redirect) => {
+      vi.useFakeTimers();
+      try {
+        let signal: AbortSignal | undefined;
+        const body = responseStream(["data: fixture\n\n"], { open: true });
+        fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
+          params.beforeRequest?.();
+          signal = params.signal;
+          if (redirect) {
+            params.onResponse?.(302);
+            params.beforeRequest?.();
+          }
+          params.onResponse?.(200);
+          return {
+            response: new Response(body.stream, {
+              headers: { "content-type": "text/event-stream" },
+            }),
+            finalUrl: model.baseUrl,
+            release: async () => {},
+          };
+        });
+        const response = await withModelTransportContext(
+          { requestId: "body", headersTimeoutMs: 2000 },
+          () => buildGuardedModelFetch(model)(`${model.baseUrl}/responses`, streaming),
+        );
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(signal?.aborted).toBe(false);
+        body.close();
+        expect(await response.text()).toBe("data: fixture\n\n");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps caller cancellation distinct from the header deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const caller = new AbortController();
+      const cancellation = new Error("caller cancelled");
+      fetchWithSsrFGuardMock.mockImplementation(async (params: GuardedFetchOptions) => {
+        params.beforeRequest?.();
+        caller.abort(cancellation);
+        throw params.signal?.reason;
+      });
+      await expect(
+        withModelTransportContext({ requestId: "cancel", headersTimeoutMs: 2000 }, () =>
+          buildGuardedModelFetch(model)(`${model.baseUrl}/responses`, {
+            ...streaming,
+            signal: caller.signal,
+          }),
+        ),
+      ).rejects.toBe(cancellation);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("waits for local reconciliation and releases its lease after consuming the body", async () => {
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "1");

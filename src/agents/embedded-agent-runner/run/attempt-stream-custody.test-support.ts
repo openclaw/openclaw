@@ -22,6 +22,7 @@ import {
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
 
@@ -130,7 +131,7 @@ export async function createStreamCustodyFixture(
     runAbortController: controller,
     prepared: {
       sessionRuntime: {
-        agentSession: { activeSession },
+        agentSession: { activeSession, settingsManager: SettingsManager.inMemory() },
         sessionManager: manager,
         contextGuards: { checkMidTurnPrecheck: () => {}, recordCacheTouch: () => {} },
         isOpenAIResponsesApi: !options.thinkingRecovery && !options.anthropicCompaction,

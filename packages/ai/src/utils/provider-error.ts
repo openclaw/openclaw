@@ -137,7 +137,20 @@ export function projectProviderError(
     // Capture only the safe timing scalar before that lossy boundary, including
     // RetryInfo that body truncation would cut off.
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
-    const localSnapshot = projectDiagnosticValue(error);
+    let localSnapshot = projectDiagnosticValue(error);
+    const timeoutCode = "openclaw.provider_headers_timeout";
+    let timedOut = false;
+    for (
+      let cause = asOptionalRecord(localSnapshot);
+      cause;
+      cause = asOptionalRecord(cause.cause)
+    ) {
+      if (cause.code === Symbol.for(timeoutCode)) {
+        localSnapshot = cause.message;
+        timedOut = true;
+        break;
+      }
+    }
     let snapshot = localSnapshot;
     try {
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
@@ -145,6 +158,11 @@ export function projectProviderError(
       // Package projection is independently safe when embedding-host strengthening fails.
     }
     const projection = buildProjection(snapshot, signal);
+    if (timedOut) {
+      projection.errorCode = timeoutCode;
+    } else if (projection.errorCode === timeoutCode) {
+      projection.errorCode = "provider_error";
+    }
     if (retryAfterSeconds !== undefined) {
       const retryAfterMs = Math.ceil(retryAfterSeconds * 1000);
       if (Number.isSafeInteger(retryAfterMs)) {

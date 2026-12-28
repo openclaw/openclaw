@@ -101,6 +101,9 @@ export function isTransientProviderHttpStatus(status: number): boolean {
 }
 
 function isTransientProviderOperationError(error: unknown, message: string): boolean {
+  if (asOptionalObjectRecord(error)?.code === Symbol.for("openclaw.provider_headers_timeout")) {
+    return false;
+  }
   const status = readErrorStatus(error);
   if (status !== undefined) {
     return isTransientProviderHttpStatus(status);

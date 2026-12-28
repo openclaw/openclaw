@@ -6,6 +6,8 @@ type ModelTransportContext = {
   requestId: string;
   priority?: "interactive" | "background";
   onRateLimitWait?: (retryAt: number) => () => void;
+  timeoutMs?: number;
+  headersTimeoutMs?: number;
 };
 
 // Retained process-wide transport hosts must read context entered by later SDK module copies.
