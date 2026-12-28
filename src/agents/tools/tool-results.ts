@@ -1,7 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
-import { boundJsonToolErrorText } from "../tool-error-text.js";
+import { boundJsonToolError } from "../tool-error-text.js";
 
 const encodedToolResultText = new WeakMap<object, string>();
 
@@ -17,10 +17,10 @@ export function textResult<TDetails>(text: string, details: TDetails): AgentTool
 }
 
 function boundErrorPayload(payload: unknown): unknown {
-  if (!isRecord(payload) || payload.status !== "error" || typeof payload.error !== "string") {
+  if (!isRecord(payload) || payload.status !== "error") {
     return payload;
   }
-  const error = boundJsonToolErrorText(payload.error);
+  const error = boundJsonToolError(payload.error);
   return error === payload.error ? payload : { ...payload, error };
 }
 
