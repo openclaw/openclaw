@@ -437,7 +437,7 @@ export function createQwenThinkingWrapper(
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       (payload, restore, source) => {
         const nativeBudget =
-          selection.format === undefined && payload.thinking_budget !== undefined;
+          (selection.format ?? "qwen") === "qwen" && payload.thinking_budget !== undefined;
         if (nativeBudget && payload.reasoning_effort === null) {
           delete payload.reasoning_effort;
         }

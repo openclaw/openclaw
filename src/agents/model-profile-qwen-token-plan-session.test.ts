@@ -290,6 +290,7 @@ const highAndMax = { supportedReasoningEfforts: ["high", "max"] };
 const noEfforts = { supportedReasoningEfforts: [] };
 const disabledMax = { ...maxOnly, supportsReasoningEffort: false };
 const disabledSwitch = { thinking: { type: "disabled" } };
+const nativeSwitch = { thinkingFormat: "qwen" as const };
 const binaryTemplate = {
   thinkingFormat: "qwen-chat-template" as const,
   supportsReasoningEffort: false,
@@ -818,6 +819,7 @@ it.each([
     undefined,
   ],
   ["qwen", "qwen3.7-plus", "high", {}, budgetWithClear, budget, undefined],
+  ["qwen", "qwen3.7-plus", "high", nativeSwitch, budgetWithClear, budget, undefined],
   ["qwen", "qwen3.8-flash", "high", {}, budgetWithClear, budget, undefined],
   ["qwen", "qwen4-max", "high", binaryTemplate, budgetWithClear, budgetWithClear, null],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
@@ -1198,6 +1200,7 @@ it.each([
   ],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
   ["qwen", "qwen3.7-plus", "high", "extra_body", {}, budgetWithClear, undefined, budget],
+  ["qwen", "qwen3.7-plus", "high", "extra_body", nativeSwitch, budgetWithClear, undefined, budget],
   ["qwen-token-plan", "qwen4-max", "high", "extraBody", binaryTemplate, budgetWithClear],
   ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
   [
@@ -1278,8 +1281,12 @@ it.each([
     if ("reasoning_effort" in body && body.reasoning_effort === null) {
       assert(payload && typeof payload === "object");
       expect(await completion.sendCopies(stream)).toEqual({ ...payload, ...copyOverrides });
-      if ("thinking_budget" in body && compat === binaryTemplate) {
-        expect(payload).toHaveProperty("reasoning_effort", null);
+      if ("thinking_budget" in body) {
+        if (compat === binaryTemplate) {
+          expect(payload).toHaveProperty("reasoning_effort", null);
+        } else {
+          expect(payload).not.toHaveProperty("reasoning_effort");
+        }
       }
       if ((providerId === "deepseek" || providerId === "opencode-go") && reasoning === "high") {
         for (const [options, expectedEffort] of [
