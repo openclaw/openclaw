@@ -1009,8 +1009,7 @@ function maybeEmitFailureAlert(
     savedSubscription &&
     (signInFailure ||
       missingSubscription ||
-      (params.errorReason === "route_unavailable" &&
-        params.error?.includes(SAVED_ACCOUNT_ROUTE_UNAVAILABLE)) ||
+      params.error?.includes(SAVED_ACCOUNT_ROUTE_UNAVAILABLE) ||
       Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
   const missingCreatorChannel =
     params.failureNotificationDetail?.kind === "missing-creator-channel";

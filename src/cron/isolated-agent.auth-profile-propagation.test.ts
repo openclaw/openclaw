@@ -794,6 +794,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     );
     const result = await runSubscriptionJob(cfg);
     expect(result.error).toContain("Busy");
+    expect(result.error).toContain("This model is unavailable with your saved accounts.");
     expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
