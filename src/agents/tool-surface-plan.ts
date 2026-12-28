@@ -149,7 +149,7 @@ const routineKnowledgeTools = new Set([
   "knowledge_status",
 ]);
 
-export function isRoutineKnowledgeTool(tool: Pick<CatalogTool, "name">): boolean {
+function isRoutineKnowledgeTool(tool: Pick<CatalogTool, "name">): boolean {
   const meta = getPluginToolMeta(tool);
   return (
     meta?.pluginId === "knowledge" &&

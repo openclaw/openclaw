@@ -4,7 +4,6 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool
 import { isLocalModelLeanEnabled } from "../agents/local-model-lean.js";
 import { withLegacySessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store-legacy.js";
 import { createRuntimeToolMatcher } from "../agents/tool-policy-match.js";
-import { isRoutineKnowledgeTool } from "../agents/tool-surface-plan.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import {
   createExactToolMatcher,
@@ -206,17 +205,21 @@ function projectToolSurfaceRuntime(
         "hookContext" | "localModelLeanApplied"
       > = {},
     ) => {
-      const { tools: compacted, promptToolPolicy } = withCapabilityRead(() =>
+      const {
+        tools: compacted,
+        promptToolPolicy,
+        catalog: placement,
+      } = withCapabilityRead(() =>
         runtime.compactTools(exact ? applyEmbeddedToolGrant(tools, exact) : tools, {
           hookContext,
           localModelLeanApplied,
         }),
       );
-      const preloadToolNames = compacted.filter(isRoutineKnowledgeTool).map((tool) => tool.name);
+      const preloadToolNames = placement.promotedToolNames;
       return {
         tools: compacted,
         promptToolPolicy,
-        ...(preloadToolNames.length ? { preloadToolNames } : {}),
+        ...(preloadToolNames ? { preloadToolNames } : {}),
       };
     },
   };
