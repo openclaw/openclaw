@@ -32,7 +32,6 @@ export type ChatEffortPickerParams = {
   onFastModeSelect: (value: ChatFastModeSelectValue, sessionKey: string) => Promise<unknown>;
   onThinkingSelect: (value: string, sessionKey: string) => Promise<unknown>;
   reserved?: boolean;
-  keepReservedSlot?: boolean;
 };
 
 export function formatEffortLabel(label: string): string {
@@ -106,15 +105,11 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
     };
   });
-  const hasControls = () =>
-    view().showReasoning || props.fastMode.supported || props.accessProgram !== undefined;
-  const kept = createMemo<boolean>((previous) =>
-    props.reserved
-      ? props.keepReservedSlot === true || previous === true
-      : previous === true && !hasControls(),
-  );
-  const reserved = () => props.reserved === true || kept();
-  const visible = () => reserved() || hasControls();
+  const visible = () =>
+    props.reserved ||
+    view().showReasoning ||
+    props.fastMode.supported ||
+    props.accessProgram !== undefined;
   return (
     <Show when={visible()}>
       {(_visible) => {
@@ -128,11 +123,11 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
             class={[
               "chat-controls__inline-select chat-controls__effort-picker",
               {
-                "chat-controls__effort-picker--reserved": reserved(),
+                "chat-controls__effort-picker--reserved": props.reserved,
               },
             ]}
-            aria-hidden={reserved() ? "true" : "false"}
-            inert={reserved()}
+            aria-hidden={props.reserved === true ? "true" : "false"}
+            inert={props.reserved === true}
           >
             <summary
               ref={pickerOverlay.trigger}

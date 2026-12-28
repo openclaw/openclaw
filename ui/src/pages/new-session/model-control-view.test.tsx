@@ -341,27 +341,17 @@ it("releases the reserved effort slot only after empty model discovery finishes"
   }
 });
 
-it("keeps the reserved effort slot when a failed catalog recovers without effort", async () => {
-  const state = contextWith([]);
-  state.request.mockRejectedValue(new Error("Fixture metadata unavailable"));
-  const agent = { id: "main", model: { primary: "example/plain" } };
+it("places Effort before the model so its changes cannot move the model trigger", async () => {
+  const state = contextWith([{ provider: "example", id: "current", name: "Current model" }]);
+  const agent = { id: "main", model: { primary: "example/current" } };
   const control = new NewSessionModelControl(() => undefined);
   const options = { agent, agentId: "main", context: state.context, sending: false };
   control.load(state.context, "main", true, { agent });
   const view = mountSolid(() => <NewSessionModelControlView control={control} options={options} />);
-  const reserved = () => view.container.querySelector(".chat-controls__effort-picker--reserved");
   try {
     await waitForSolid(() => {
-      expect(control.renderProps(options).modelCatalogState.status).toBe("error");
-      expect(reserved()).not.toBeNull();
-    });
-    state.request.mockResolvedValue({
-      models: [{ provider: "example", id: "plain", name: "Plain" }],
-    });
-    state.emitCatalogChanged();
-    await waitForSolid(() => {
-      expect(control.renderProps(options).modelCatalogState.status).toBe("ready");
-      expect(reserved()).not.toBeNull();
+      const row = view.container.querySelector(".chat-controls__model-settings");
+      expect(row?.firstElementChild?.classList).toContain("chat-controls__effort-picker");
     });
   } finally {
     view.unmount();

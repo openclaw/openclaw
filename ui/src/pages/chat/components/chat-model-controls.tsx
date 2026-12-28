@@ -1,4 +1,4 @@
-import { createMemo, type Accessor } from "solid-js";
+import { createMemo, type Accessor, Show } from "solid-js";
 import { resolveModelRuntimeRoute } from "../../../../../src/shared/model-runtime-route.js";
 import { modelMakerIconHint } from "../../../components/provider-icon-data.ts";
 import { t as translate } from "../../../i18n/index.ts";
@@ -62,6 +62,7 @@ function resolveCatalogTriggerStatus(
 
 type ModelControlsViewProps = ChatModelControlsProps & {
   showEffort?: boolean;
+  effortFirst?: boolean;
   initialDefaultsPending?: boolean;
 };
 
@@ -661,7 +662,6 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
         onThinkingSelect: async (next, targetSessionKey) =>
           props.onThinkingSelect?.(next, targetSessionKey),
         reserved: !hasResolvableModel && !showPendingSessionEffort,
-        keepReservedSlot: catalogState.status === "error",
       },
     };
   });
@@ -669,6 +669,7 @@ function createChatModelControls(props: ModelControlsViewProps): Accessor<{
 
 export function ChatModelControls(props: ModelControlsViewProps) {
   const controls = createChatModelControls(props);
+  const hasEffort = () => props.showEffort !== false && controls().showEffort;
   return (
     <div
       class="chat-controls__session chat-controls__model chat-controls__model-settings"
@@ -676,10 +677,13 @@ export function ChatModelControls(props: ModelControlsViewProps) {
         !(controls().model.triggerStatusLabel ?? controls().model.triggerModelLabel) || undefined
       }
     >
-      <ChatModelPicker {...controls().model} />
-      {props.showEffort !== false && controls().showEffort ? (
+      <Show when={props.effortFirst && hasEffort()}>
         <ChatEffortPicker {...controls().effort} />
-      ) : undefined}
+      </Show>
+      <ChatModelPicker {...controls().model} />
+      <Show when={!props.effortFirst && hasEffort()}>
+        <ChatEffortPicker {...controls().effort} />
+      </Show>
     </div>
   );
 }
