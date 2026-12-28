@@ -706,13 +706,26 @@ it.each([
     delivered: [["Build green.", 0]],
   },
   {
+    name: "a final-only turn keeps earlier answers internal after NO_REPLY",
+    expectation: "result-required" as const,
+    finalOnly: true,
+    output: {
+      text: "Internal check.\nMEDIA:https://example.test/private.png\nNO_REPLY",
+      textParts: ["Internal check.\nMEDIA:https://example.test/private.png", "NO_REPLY"],
+      answerTextParts: [0],
+      rawFinalText: "NO_REPLY",
+    },
+    delivered: [],
+  },
+  {
     name: "narration in the NO_REPLY result stays silent",
     expectation: "optional" as const,
     output: { text: "Checking now\nNO_REPLY", rawFinalText: "NO_REPLY" },
     delivered: [],
   },
-])("$name", async ({ expectation, output, delivered }) => {
+])("$name", async ({ expectation, finalOnly, output, delivered }) => {
   const context = replyContext(expectation);
+  context.params.finalAnswerOnly = finalOnly;
   context.params.messageChannel = "webchat";
   const result = testRunResult({
     context,
@@ -728,7 +741,9 @@ it.each([
       getReplyPayloadMetadata(payload)?.assistantMessageIndex,
     ]),
   ).toEqual(delivered);
-  expect(result.meta.terminalReply?.disposition).toBe(delivered.length ? "visible" : "silent");
+  expect(result.meta.terminalReply?.disposition).toBe(
+    delivered.length ? "visible" : finalOnly ? "empty" : "silent",
+  );
 });
 
 it.each([

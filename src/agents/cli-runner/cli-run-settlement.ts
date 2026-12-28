@@ -552,8 +552,8 @@ export function buildCliRunResult(params: {
   ) {
     textParts = textParts.with(textParts.length - 1, preparedReply.finalMessageText);
   }
-  if (runParams.finalAnswerOnly && preparedReply.finalMessageText !== undefined) {
-    textParts = textParts.map(() => "").with(textParts.length - 1, preparedReply.finalMessageText);
+  if (runParams.finalAnswerOnly) {
+    textParts = [...textParts.slice(0, -1).map(() => ""), preparedReply.finalMessageText ?? ""];
   }
   const payloads =
     sourceReplyMirror.payloads.length > 0
