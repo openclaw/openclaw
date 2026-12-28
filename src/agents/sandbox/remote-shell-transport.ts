@@ -185,6 +185,8 @@ export function createRemoteShellSandboxSession(
   };
 }
 
+export class RemoteStorageFullError extends Error {}
+
 async function uploadDirectoryToRemoteCommand(
   params: RemoteShellUploadParams,
   options: RemoteShellSessionOptions,
@@ -193,7 +195,7 @@ async function uploadDirectoryToRemoteCommand(
   const remoteCommand = buildRemoteCommand([
     "/bin/sh",
     "-c",
-    `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1" && cat >/dev/null`,
+    `trap 'cat >/dev/null' EXIT\n[ -z "\${LC_ALL:-}" ] || export LC_CTYPE="$LC_ALL"\nunset LC_ALL\nexport LC_MESSAGES=C\n${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1"`,
     "openclaw-sandbox-upload",
     params.remoteDir,
     params.remoteRootDir ?? params.remoteDir,
@@ -238,16 +240,18 @@ async function uploadDirectoryToRemoteCommand(
     child.stdout?.on("error", fail);
     return new Promise<Error | undefined>((resolve) => {
       child.on("close", (code, signal) => {
-        resolve(
-          code === 0
-            ? undefined
-            : new Error(
-                code === null
-                  ? `${name} exited from signal ${signal ?? "unknown"}`
-                  : Buffer.concat(stderr).toString("utf8").trim() ||
-                      `${name} exited with code ${code}`,
-              ),
-        );
+        if (code === 0) {
+          resolve(undefined);
+          return;
+        }
+        const output = Buffer.concat(stderr).toString("utf8").trim();
+        const storageFull =
+          child === remote && /: (?:No space left on device|Disk quota exceeded)\s*$/m.test(output);
+        const message =
+          code === null
+            ? `${name} exited from signal ${signal ?? "unknown"}`
+            : output || `${name} exited with code ${code}`;
+        resolve(storageFull ? new RemoteStorageFullError(message) : new Error(message));
       });
     });
   };

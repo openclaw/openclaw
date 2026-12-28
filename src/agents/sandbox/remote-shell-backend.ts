@@ -18,6 +18,8 @@ import {
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_SKILLS_STAGE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
+  CLEAR_REMOTE_SKILLS,
+  VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
 import {
   buildRemoteCommand,
@@ -25,7 +27,11 @@ import {
   buildValidatedExecRemoteCommand,
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
-import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
+import {
+  RemoteStorageFullError,
+  type RemoteShellSandboxSession,
+} from "./remote-shell-transport.js";
+import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
@@ -344,15 +350,41 @@ class RemoteShellSandboxBackendImpl {
         const stageName = `upload-${randomUUID()}`;
         const stagingDir = path.posix.join(remoteSkillsWorkspaceDir, ".staging", stageName);
         const scriptArgs = [runtimeRootDir, remoteSkillsWorkspaceDir, stageName];
+        const expected = hasSkills ? await describeSkillsWorkspace(skillsWorkspaceDir, signal) : {};
+        const runScript = (script: string, stdin?: string) =>
+          session.runCommand({
+            remoteCommand: buildRemoteCommand(["python3", "-c", script, ...scriptArgs]),
+            stdin,
+            signal,
+          });
+        const checkCurrent = () => {
+          signal?.throwIfAborted();
+          this.params.createParams.assertRuntimeCurrent?.();
+        };
+        const upload = async (remoteDir: string) => {
+          await session.uploadDirectory({
+            localDir: skillsWorkspaceDir,
+            remoteDir,
+            remoteRootDir: runtimeRootDir,
+            signal,
+          });
+        };
+        const verification = await runScript(VERIFY_REMOTE_SKILLS, JSON.stringify(expected));
+        if (verification.stdout.toString("utf8").trim() === "unchanged") {
+          return;
+        }
+        checkCurrent();
         if (hasSkills) {
           try {
-            await session.uploadDirectory({
-              localDir: skillsWorkspaceDir,
-              remoteDir: stagingDir,
-              remoteRootDir: runtimeRootDir,
-              signal,
-            });
+            await upload(stagingDir);
           } catch (error) {
+            if (error instanceof RemoteStorageFullError) {
+              checkCurrent();
+              await runScript(CLEAR_REMOTE_SKILLS);
+              checkCurrent();
+              await upload(remoteSkillsWorkspaceDir);
+              return;
+            }
             await this.cleanupRemoteStage(
               session,
               CLEANUP_REMOTE_SKILLS_STAGE,
