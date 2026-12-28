@@ -6127,6 +6127,7 @@
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.80332a0d16c9e9f7","source":"File changes"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.4dd1c2fa8698bb6e","source":"File reads"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.e8ebf32f0d4e3563","source":"No output — tool failed."},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.d4ccd3dacdca66e4","source":"Outcome unknown"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.451af64875d66f3f","source":"Page fetches"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.80ac22e183ea3319","source":"Progress cleared"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ToolActivityPresentation.kt","kind":"ui-call","surface":"android","id":"native.android.8bbe59b01a1c9b49","source":"Progress note updated"},

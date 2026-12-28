@@ -508,6 +508,73 @@ class ChatCompletedWorkLayoutTest {
         }
       }
     }
+
+    for ((argument, value) in listOf("command" to "42", "cmd" to "false")) {
+      resetLiveTools()
+      showToolResults(emptyList())
+      val id = "live-strict-$argument"
+      val rawName = "mcp_openclaw_tool_call"
+      val outer = Json.parseToJsonElement("""{"id":"exec","args":{"$argument":$value}}""").jsonObject
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"start","name":"$rawName","toolCallId":"$id","args":$outer}}""")
+      }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatPendingToolCalls.value
+            .singleOrNull()
+            ?.toolCallId == id
+        }
+      }
+      composeRule.runOnIdle {
+        assertEquals(
+          outer,
+          model.chatPendingToolCalls.value
+            .single()
+            .args,
+        )
+      }
+      val liveGroup = toolGroup().assertIsDisplayed()
+      liveGroup.performClick()
+      capture("live-$argument-primitive")
+      assertions.checkSucceeds { composeRule.onNodeWithText(value).assertDoesNotExist() }
+      assertions.checkSucceeds { composeRule.onNodeWithText("Exec").assertIsDisplayed() }
+      composeRule.runOnIdle {
+        controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","stream":"tool","data":{"phase":"result","name":"$rawName","toolCallId":"$id","isError":true}}""")
+      }
+      composeRule.waitUntil {
+        composeRule.runOnIdle {
+          model.chatToolActivities.value
+            .singleOrNull()
+            ?.let { it.toolCallId == id && it.isComplete } == true
+        }
+      }
+      composeRule.runOnIdle {
+        assertEquals(
+          outer,
+          model.chatToolActivities.value
+            .single()
+            .args,
+        )
+      }
+      showToolResults(listOf(toolCall(id, rawName, outer.toString()), toolResult("$id-result", rawName, "Live failure output retained.", true, toolCallId = id)))
+      composeRule.runOnIdle {
+        val tool =
+          model.chatMessages.value
+            .first()
+            .content
+            .single()
+            .toolActivity!!
+        assertEquals("exec", tool.name)
+        assertEquals(null, tool.arguments)
+      }
+      capture("live-$argument-result-preview")
+      assertions.checkSucceeds { composeRule.onNodeWithText(value).assertDoesNotExist() }
+      assertions.checkSucceeds { composeRule.onNodeWithText("Exec").assertIsDisplayed() }
+      val outputRow = composeRule.onNode((hasText(value) or hasText("Exec")) and hasClickAction())
+      outputRow.performClick()
+      composeRule.onNodeWithText("Live failure output retained.").assertIsDisplayed()
+      capture("live-$argument-result-output")
+    }
     resetLiveTools()
     showToolResults(emptyList())
     composeRule.runOnIdle {
@@ -741,6 +808,44 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNode(hasText(COMMAND) and hasClickAction()).performClick()
     composeRule.onNodeWithText(failure).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
+
+    val call = Json.parseToJsonElement("""{"role":"assistant","content":[{"type":"toolCall","id":"unresolved-command","name":"exec","arguments":{"command":"printf outcome-check"}}],"timestamp":1783555002000,"__openclaw":{"id":"unresolved-command-start","runId":"outcome-run"}}""").jsonObject
+    val answer = Json.parseToJsonElement("""{"role":"assistant","content":"The check is complete.","phase":"final_answer","timestamp":1783555004000,"__openclaw":{"id":"unresolved-command-answer","runId":"outcome-run"}}""").jsonObject
+    val unpaired = Json.parseToJsonElement("""[{"messageId":"unresolved-command-start","items":[{"itemId":"tool:unresolved-command","toolCallId":"unresolved-command","name":"exec","kind":"tool","phase":"end","title":"Exec","meta":"print text, `printf outcome-check`","commandBearing":true,"unpairedCall":true}]}]""").jsonArray
+    showToolResults(listOf(call), unpaired)
+    toolGroup().assert(hasText("Commands"))
+    composeRule.onNodeWithText(nativeString("Outcome unknown"), substring = true).assertDoesNotExist()
+    showToolResults(listOf(call, answer), unpaired)
+    composeRule.runOnIdle {
+      val fact =
+        model.chatMessages.value
+          .first()
+          .activity!!
+          .single()
+      assertTrue(fact.unpairedCall)
+      assertEquals(null, fact.status)
+      assertEquals(null, fact.summary)
+      assertEquals(0, model.pendingRunCount.value)
+      assertTrue(model.chatPendingToolCalls.value.isEmpty())
+      assertEquals(null, model.chatStreamingAssistant.value)
+      val prepared = prepareChatHistory(model.chatMessages.value, SESSION, "main")
+      assertEquals(1, prepared.workSpans.sumOf { it.outcomes[WorkedToolOutcome.Unknown] ?: 0 })
+    }
+    val direct = toolGroup().assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Worked"), substring = true) and hasClickAction()).assertDoesNotExist()
+    capture("completed-unpaired-collapsed")
+    assertions.checkSucceeds { direct.assert(hasText(nativeString("Outcome unknown"), substring = true)) }
+    direct.performClick()
+    val missingResult = composeRule.onNode(hasText("printf outcome-check") and hasClickAction())
+    assertions.checkSucceeds { missingResult.assert(hasText(nativeString("Outcome unknown"))) }
+    missingResult.performClick()
+    capture("completed-unpaired-open")
+    showToolResults(listOf(call, answer, Json.parseToJsonElement("""{"role":"toolResult","toolCallId":"unresolved-command","toolName":"exec","content":"Late result retained.","isError":false,"timestamp":1783555004500,"__openclaw":{"id":"unresolved-command-result","runId":"outcome-run"}}""").jsonObject), Json.parseToJsonElement("""[{"messageId":"unresolved-command-start","items":[{"itemId":"tool:unresolved-command","toolCallId":"unresolved-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"print text, `printf outcome-check`","commandBearing":true}]},{"messageId":"unresolved-command-result","items":[{"itemId":"tool:unresolved-command","toolCallId":"unresolved-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"print text, `printf outcome-check`","commandBearing":true}]}]""").jsonArray)
+    composeRule.onNodeWithText(nativeString("Outcome unknown"), substring = true).assertDoesNotExist()
+    direct.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
+    missingResult.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Expanded")))
+    composeRule.onNodeWithText("Late result retained.").assertIsDisplayed()
+    capture("late-unpaired-result-output")
   }
 
   @Test

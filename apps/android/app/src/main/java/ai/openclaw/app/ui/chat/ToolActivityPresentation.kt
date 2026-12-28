@@ -184,6 +184,9 @@ internal fun completedToolGroupSummary(
         }
       (titles ?: linkedSetOf<String>().also { titles = it }).add(named)
     }
+    if (entry.completedOutcome == WorkedToolOutcome.Unknown) {
+      (titles ?: linkedSetOf<String>().also { titles = it }).add(nativeString("Outcome unknown"))
+    }
   }
 
   for (entry in tools) {
@@ -193,7 +196,7 @@ internal fun completedToolGroupSummary(
     val kind = summaryToolKind(tool, name)
     val visible =
       when (kind) {
-        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && !(it.status == null && it.unpairedCall) } ?: tool.isError
+        CompletedToolKind.Progress -> tool.activity?.let { it.status != "completed" && it.status != "running" && (!(it.status == null && it.unpairedCall) || (entry.completedOutcome == WorkedToolOutcome.Unknown && hasProgressContent(tool))) } ?: tool.isError
         CompletedToolKind.Other -> tool.activity != null || tool.isError
         else -> true
       }
@@ -277,8 +280,14 @@ internal fun completedCommandText(
   singleLine: Boolean = true,
 ): String? {
   val raw =
-    tool.arguments.nonBlankString("command")
-      ?: tool.arguments.nonBlankString("cmd")
+    tool.arguments
+      ?.get("command")
+      .asJsonStringOrNull()
+      ?.takeIf { it.isNotBlank() }
+      ?: tool.arguments
+        ?.get("cmd")
+        .asJsonStringOrNull()
+        ?.takeIf { it.isNotBlank() }
       ?: tool.detail?.substringAfter(": ", tool.detail)
   var command = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
   command = command.replace(Regex("^(?:/bin/)?(?:bash|zsh|sh)\\s+-lc\\s+"), "").trim()
@@ -306,7 +315,10 @@ internal data class CompletedToolResultPresentation(
 internal val ChatToolActivity.hasFailedOutcome: Boolean
   get() = if (activity != null || activityPrepared) activity?.status == "failed" else isError
 
-internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedToolResultPresentation {
+internal fun completedToolResultPresentation(
+  tool: ChatToolActivity,
+  completedOutcome: WorkedToolOutcome? = null,
+): CompletedToolResultPresentation {
   val result = tool.result?.takeIf { it.isNotBlank() }
   val isError = tool.hasFailedOutcome
   return CompletedToolResultPresentation(
@@ -324,6 +336,7 @@ internal fun completedToolResultPresentation(tool: ChatToolActivity): CompletedT
         tool.activity?.status == "skipped" -> nativeString("Skipped")
         tool.activity?.status == "blocked" -> nativeString("Blocked")
         isError -> nativeString("Failed")
+        completedOutcome == WorkedToolOutcome.Unknown -> nativeString("Outcome unknown")
         else -> null
       },
   )

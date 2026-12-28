@@ -320,19 +320,22 @@ private fun workedToolOutcomes(
   // Prepared outcomes supersede raw error flags, including cleared or hidden facts.
   // Keep invocation identity scoped: different runs may reuse a tool call ID.
   return tools.values
-    .mapNotNull { tool ->
-      val activity = tool.activity
-      if (activity == null) return@mapNotNull if (!tool.activityPrepared && tool.isError) WorkedToolOutcome.Failed else null
-      if (!activity.isVisible) return@mapNotNull null
-      when (activity.status) {
-        "failed" -> WorkedToolOutcome.Failed
-        "blocked" -> WorkedToolOutcome.Blocked
-        "skipped" -> WorkedToolOutcome.Skipped
-        null -> WorkedToolOutcome.Unknown
-        else -> null
-      }
-    }.groupingBy { it }
+    .mapNotNull(::workedToolOutcome)
+    .groupingBy { it }
     .eachCount()
+}
+
+internal fun workedToolOutcome(tool: ChatToolActivity): WorkedToolOutcome? {
+  val activity = tool.activity
+  if (activity == null) return if (!tool.activityPrepared && tool.isError) WorkedToolOutcome.Failed else null
+  if (!activity.isVisible) return null
+  return when (activity.status) {
+    "failed" -> WorkedToolOutcome.Failed
+    "blocked" -> WorkedToolOutcome.Blocked
+    "skipped" -> WorkedToolOutcome.Skipped
+    null -> WorkedToolOutcome.Unknown
+    else -> null
+  }
 }
 
 private fun workedToolOutcomeLabel(

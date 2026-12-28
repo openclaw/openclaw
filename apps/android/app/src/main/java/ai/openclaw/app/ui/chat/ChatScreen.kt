@@ -2975,6 +2975,7 @@ private fun ToolActivityDisclosure(
               liveDiff = live?.liveDiff,
               saveableKey = rowKey,
               parentStableKey = stableKey,
+              completedOutcome = entry.completedOutcome,
             )
           }
         }
@@ -3016,12 +3017,13 @@ private fun ToolActivityItem(
   liveDiff: ChatDiffStat?,
   saveableKey: Pair<String, String?>,
   parentStableKey: String,
+  completedOutcome: WorkedToolOutcome?,
 ) {
   val kind = completedToolKind(tool.name)
-  val resultPresentation = completedToolResultPresentation(tool)
-  val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
+  val resultPresentation = completedToolResultPresentation(tool, completedOutcome)
+  val routineProgress = completedOutcome != WorkedToolOutcome.Unknown && (tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome)
   if ((kind == CompletedToolKind.Progress || (kind == CompletedToolKind.Other && normalizedToolName(tool.name) == "progress_card")) && (routineProgress || !resultPresentation.expandable)) {
-    ProgressToolReceipt(tool)
+    ProgressToolReceipt(tool, resultPresentation.outcome)
     return
   }
   val context = LocalContext.current
@@ -3112,7 +3114,7 @@ private fun ToolActivityItem(
       }
     }
     if (expanded && kind == CompletedToolKind.Command) {
-      CompletedCommandOutput(tool)
+      CompletedCommandOutput(tool, resultPresentation)
     } else if (expanded) {
       tool.detail?.let { detail ->
         Text(
@@ -3155,8 +3157,10 @@ private fun ToolActivityItem(
 }
 
 @Composable
-private fun CompletedCommandOutput(tool: ChatToolActivity) {
-  val resultPresentation = completedToolResultPresentation(tool)
+private fun CompletedCommandOutput(
+  tool: ChatToolActivity,
+  resultPresentation: CompletedToolResultPresentation,
+) {
   val shellShape = RoundedCornerShape(14.dp)
   Column(
     modifier =
@@ -3204,7 +3208,10 @@ private fun CompletedCommandOutput(tool: ChatToolActivity) {
 }
 
 @Composable
-private fun ProgressToolReceipt(tool: ChatToolActivity) {
+private fun ProgressToolReceipt(
+  tool: ChatToolActivity,
+  outcome: String?,
+) {
   Row(
     modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(vertical = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3217,7 +3224,7 @@ private fun ProgressToolReceipt(tool: ChatToolActivity) {
       tint = ClawTheme.colors.textMuted,
     )
     Text(
-      text = progressReceiptLabel(tool),
+      text = outcome ?: progressReceiptLabel(tool),
       modifier = Modifier.weight(1f),
       style = ClawTheme.type.caption.copy(fontWeight = FontWeight.Normal),
       color = ClawTheme.colors.textMuted,

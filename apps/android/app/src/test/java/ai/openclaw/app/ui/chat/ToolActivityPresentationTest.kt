@@ -211,6 +211,16 @@ class ToolActivityPresentationTest {
       }
     assertEquals(null, completedCommandText(tool("bash", arguments)))
     assertEquals("Progress cleared", progressReceiptLabel(tool("progress_card", arguments)))
+    for (key in listOf("command", "cmd")) {
+      for (value in listOf(JsonPrimitive(42), JsonPrimitive(false))) {
+        assertEquals(null, completedCommandText(tool("exec", JsonObject(mapOf(key to value)))))
+      }
+      for (value in listOf("42", "false")) {
+        assertEquals(value, completedCommandText(tool("exec", buildJsonObject { put(key, value) })))
+      }
+    }
+    assertEquals("42", completedCommandText(tool("exec").copy(detail = "command: 42")))
+    assertEquals("false", completedCommandText(tool("exec").copy(detail = "cmd: false")))
   }
 
   @Test

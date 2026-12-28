@@ -58,6 +58,23 @@ class ChatUnifiedToolActivityTest {
     assertEquals("printf ready", completedCommandText(tool))
     assertEquals("ready", tool.result)
     assertEquals(call.copy(isComplete = true), group.liveTools.values.single())
+
+    val raw = Json.parseToJsonElement("""{"id":"exec","args":{"command":42,"cmd":false}}""").jsonObject
+    val invalid = call.copy(name = "mcp_openclaw_tool_call", args = raw)
+    val rejected = history.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("read", "exec", null, "Live failure output retained.", true))))
+    val overlaid =
+      timeline(listOf(user, rejected), listOf(invalid))
+        .items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .single()
+        .tools
+        .single()
+        .activity
+    assertEquals(raw["args"], overlaid.arguments)
+    assertEquals(null, completedCommandText(overlaid))
+    assertEquals("Live failure output retained.", overlaid.result)
+    assertTrue(overlaid.hasFailedOutcome)
+    assertEquals(raw, invalid.args)
   }
 
   @Test fun liveDispatcherDiscardsNonObjectInnerArguments() {
@@ -516,6 +533,39 @@ class ChatUnifiedToolActivityTest {
     val tools = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().flatMap { it.tools }
     assertEquals(2, tools.map { it.identity }.distinct().size)
     assertTrue(tools.all { it.activity.hasFailedOutcome && it.activity.result == "failed" })
+
+    val unknownCalls =
+      calls.map { (id, run) ->
+        ChatMessage(
+          "unknown-$id",
+          "assistant",
+          listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity(id, "exec", null, null, false))),
+          1,
+          runId = run,
+          activity = listOf(ChatAgentActivity("tool:$id", "tool", "end", "Exec", toolCallId = id, name = "exec", unpairedCall = true, commandBearing = true)),
+        )
+      }
+    val answers = calls.map { (_, run) -> ChatMessage("unknown-answer-$run", "assistant", listOf(ChatMessageContent(text = "Done")), 4, runId = run, phase = "final_answer") }
+    val unresolved = prepareChatHistory(listOf(user) + unknownCalls + answers, "main", "main")
+    val closed = unresolved.buildTimeline(0, emptyList(), null)
+    assertEquals(2, unresolved.workSpans.sumOf { it.outcomes[WorkedToolOutcome.Unknown] ?: 0 })
+    assertTrue(closed.items.none { it is ChatTimelineItem.WorkedSummary })
+    assertTrue(closed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().all { "Outcome unknown" in toolActivitySummary(it) })
+    for (active in listOf(unresolved.buildTimeline(1, emptyList(), null), unresolved.buildTimeline(0, emptyList(), "Still working"), unresolved.buildTimeline(0, emptyList(), null, activeRunId = "a"))) {
+      assertTrue(active.items.filterIsInstance<ChatTimelineItem.ToolActivity>().all { "Outcome unknown" !in toolActivitySummary(it) })
+    }
+    val late = result("c", "a:b", "settled").copy(timestampMs = 5)
+    val arrived = prepareChatHistory(listOf(user) + unknownCalls + answers + late, "main", "main").buildTimeline(0, emptyList(), null)
+    assertTrue(arrived.items.filterIsInstance<ChatTimelineItem.ToolActivity>().all { "Outcome unknown" in toolActivitySummary(it) })
+    val authoritative = unknownCalls.map { call -> if (call.runId == "a:b") call.copy(activity = call.activity!!.map { it.copy(status = "completed", unpairedCall = false) }) else call }
+    val refreshed = prepareChatHistory(listOf(user) + authoritative + answers + late, "main", "main").buildTimeline(0, emptyList(), null)
+    val captions =
+      refreshed.items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .flatMap { row -> row.tools.map { it.identity to toolActivitySummary(row.copy(tools = listOf(it))) } }
+        .toMap()
+    assertEquals("Ran commands", captions["a:b:c" to "c"])
+    assertEquals("Commands, Outcome unknown", captions["a:b:c" to "b:c"])
   }
 
   @Test fun bridgeKeepsDistinctCallsWithMatchingPresentationIds() {
