@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -70,8 +70,33 @@ it.skipIf(!ffmpeg || !ffprobe)(
     expect(first.metadata).toMatchObject({ cursor: 2 });
     expect(first.audio).toBeUndefined();
     const next = await read({ cursor: 2, end: 3 });
-    // This fragmented MP4 stores that picture at 2.024063 s, after the AAC priming offset.
-    expect(next.frames.map((frame) => frame.time)).toEqual([2.024063]);
+    // AAC priming can shift the first video frame off the sampling grid.
+    const probe = JSON.parse(
+      execFileSync(
+        ffprobe!,
+        [
+          "-v",
+          "error",
+          "-select_streams",
+          "v:0",
+          "-show_entries",
+          "stream=time_base:frame=pts",
+          "-of",
+          "json",
+          "pipe:0",
+        ],
+        { input: stdout, encoding: "utf8", timeout: 10000 },
+      ),
+    ) as {
+      streams: { time_base: string }[];
+      frames: { pts: number }[];
+    };
+    const [num, den] = probe.streams[0]!.time_base.split("/").map(Number);
+    const firstPts = probe.frames.find(({ pts }) => pts * num! >= 2 * den!)!.pts;
+    expect(firstPts * num!).toBeLessThan(3 * den!);
+    expect(next.frames.map((frame) => frame.time)).toEqual([
+      Math.round((firstPts * num! * 1e6) / den!) / 1e6,
+    ]);
     expect(next.audio?.toString("ascii", 0, 4)).toBe("RIFF");
     const tail = await read({ start: 4, end: 5 });
     expect(tail.frames).toHaveLength(1);
