@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   emitSessionTitleChanged: vi.fn(),
   generateTitle: vi.fn<typeof import("../dashboard-session-title.js").maybeGenerateSessionTitle>(),
   getProvider: vi.fn(),
-  loadSessionTarget: vi.fn(),
+  loadSessionEntry: vi.fn<() => Promise<{ sessionId?: string; label?: string } | undefined>>(),
+  warn: vi.fn(),
 }));
 
 vi.mock("../../plugins/session-discussion-registry.js", () => ({
@@ -38,13 +39,13 @@ vi.mock("../session-utils-store-lookup.js", () => ({
     _params: unknown,
     consume: (target: unknown) => unknown,
   ) => {
-    const selected = mocks.loadSessionTarget();
+    const entry = await mocks.loadSessionEntry();
     return consume({
-      ...selected.target,
-      canonicalKey: selected.canonicalKey,
-      storePath: selected.storePath,
-      storeKeys: [selected.canonicalKey],
-      store: selected.entry ? { [selected.canonicalKey]: selected.entry } : {},
+      agentId: "main",
+      canonicalKey: sessionKey,
+      storePath,
+      storeKeys: [sessionKey],
+      store: entry ? { [sessionKey]: { ...entry, updatedAt: 1 } } : {},
     });
   },
 }));
@@ -67,18 +68,9 @@ async function invoke(
     client: null,
     isWebchatConnect: () => false,
     respond: (ok, payload, error) => calls.push({ ok, payload, error }),
-    context: { getRuntimeConfig: () => runtimeConfig } as never,
+    context: { getRuntimeConfig: () => runtimeConfig, logGateway: { warn: mocks.warn } } as never,
   });
   return calls[0];
-}
-
-function mockSession(sessionId?: string): void {
-  mocks.loadSessionTarget.mockReturnValue({
-    canonicalKey: sessionKey,
-    entry: sessionId ? { sessionId, updatedAt: 1 } : undefined,
-    storePath,
-    target: { agentId: "main" },
-  });
 }
 
 function provider() {
@@ -99,18 +91,25 @@ describe("session discussion gateway methods", () => {
       mock.mockReset();
     }
     mocks.generateTitle.mockResolvedValue(true);
-    mockSession(undefined);
+    mocks.loadSessionEntry.mockResolvedValue(undefined);
   });
 
   afterEach(() => vi.useRealTimers());
 
-  it("returns none when open has no provider", async () => {
+  it("skips naming when there is no provider or only info is requested", async () => {
     expect(await invoke()).toMatchObject({ ok: true, payload: { state: "none" } });
+    const registered = provider();
+    expect(await invoke("session.discussion.info")).toMatchObject({
+      ok: true,
+      payload: { state: "open" },
+    });
+    expect(registered.info).toHaveBeenCalledExactlyOnceWith({ sessionKey, agentId: "main" });
+    expect(mocks.loadSessionEntry).not.toHaveBeenCalled();
   });
 
   it("admits bare fixed-store keys only through their persisted owner", async () => {
     const registered = provider();
-    mockSession("session-ops-global");
+    mocks.loadSessionEntry.mockResolvedValue({ sessionId: "session-ops-global" });
     const ownedConfig: OpenClawConfig = fixedStoreOwnershipConfig("/tmp/shared-sessions.sqlite");
 
     expect(
@@ -133,7 +132,7 @@ describe("session discussion gateway methods", () => {
   });
 
   it("delegates title generation to the canonical session and publishes its title event", async () => {
-    mockSession("session-1");
+    mocks.loadSessionEntry.mockResolvedValue({ sessionId: "session-1" });
     const identity = { sessionKey, sessionId: "session-1", agentId: "main" };
     mocks.generateTitle.mockImplementation(async ({ onTitleStateChanged }) => {
       onTitleStateChanged?.();
@@ -161,54 +160,101 @@ describe("session discussion gateway methods", () => {
     );
   });
 
+  const shortWait = { "session-title": 90_000, "gateway.discussion-title-wait": 500 };
   it.each([
-    ["defaults", {}, 10_000],
-    ["90s session title", { "session-title": 90_000 }, 10_000],
-    [
-      "short discussion override",
-      { "session-title": 90_000, "gateway.discussion-title-wait": 500 },
-      500,
-    ],
-    ["long discussion override", { "gateway.discussion-title-wait": 65_000 }, 65_000],
+    ["defaults", {}, 0, 75_000, 10_000],
+    ["90s session title", { "session-title": 90_000 }, 0, 75_000, 10_000],
+    ["short discussion override", shortWait, 0, 75_000, 500],
+    ["long discussion override", { "gateway.discussion-title-wait": 65_000 }, 0, 75_000, 65_000],
+    ["slow lookup", shortWait, 2_000, 0, 500],
+    ["lookup and model share the wait", shortWait, 300, 400, 500],
+    ["title ready before cutoff", shortWait, 100, 200, 300],
   ] as const)(
-    "opens at the optional wait cutoff and publishes the later title: %s",
-    async (_case, timeouts, waitMs) => {
+    "opens on time and publishes the title: %s",
+    async (_case, timeouts, lookupMs, modelMs, openAtMs) => {
       vi.useFakeTimers();
-      mockSession("session-timeout");
-      const started = createDeferredCore();
-      mocks.generateTitle.mockImplementation(async ({ onTitleStateChanged }) => {
-        started.resolve();
-        await new Promise<void>((resolve) => {
-          setTimeout(resolve, 75_000);
+      const delay = (ms: number) =>
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, ms);
         });
+      const sessionId = "session-timeout";
+      mocks.loadSessionEntry.mockImplementation(async () => {
+        if (lookupMs) {
+          await delay(lookupMs);
+        }
+        return { sessionId };
+      });
+      mocks.generateTitle.mockImplementation(async ({ onTitleStateChanged }) => {
+        if (modelMs) {
+          await delay(modelMs);
+        }
         onTitleStateChanged?.();
         return true;
       });
       const registered = provider();
       const reply = vi.fn();
       const request = invoke("session.discussion.open", { sessionKey }, { timeouts }).then(reply);
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(waitMs - 1);
+      await vi.advanceTimersByTimeAsync(openAtMs - 1);
       expect(registered.open).not.toHaveBeenCalled();
       expect(reply).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
+      expect(registered.open).toHaveBeenCalledExactlyOnceWith({ sessionKey, agentId: "main" });
       expect(reply).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          ok: true,
-          payload: { state: "available" },
-        }),
+        expect.objectContaining({ ok: true, payload: { state: "available" } }),
       );
       await request;
-      expect(mocks.emitSessionTitleChanged).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(75_000 - waitMs);
+
+      const titleAtMs = lookupMs + modelMs;
+      if (titleAtMs > openAtMs) {
+        expect(mocks.emitSessionTitleChanged).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(titleAtMs - openAtMs);
+      }
       expect(mocks.emitSessionTitleChanged).toHaveBeenCalledExactlyOnceWith(
         expect.anything(),
-        expect.objectContaining({ sessionKey, sessionId: "session-timeout" }),
+        expect.objectContaining({ sessionKey, sessionId }),
       );
-      expect(registered.open).toHaveBeenCalledOnce();
+      expect(mocks.loadSessionEntry).toHaveBeenCalledOnce();
       expect(mocks.generateTitle).toHaveBeenCalledOnce();
+      expect(registered.open).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    ["missing row", undefined],
+    ["missing session ID", {}],
+    ["manual title", { sessionId: "manually-named", label: "Keep this title" }],
+  ] as const)("opens without generating a title for a %s", async (_case, entry) => {
+    mocks.loadSessionEntry.mockResolvedValue(entry);
+    const registered = provider();
+    expect(await invoke()).toMatchObject({ ok: true, payload: { state: "available" } });
+    expect(registered.open).toHaveBeenCalledOnce();
+    expect(mocks.generateTitle).not.toHaveBeenCalled();
+    expect(mocks.emitSessionTitleChanged).not.toHaveBeenCalled();
+    expect(mocks.warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["lookup", "generation"] as const)("observes a late %s failure once", async (stage) => {
+    vi.useFakeTimers();
+    const failed = createDeferredCore<never>();
+    if (stage === "lookup") {
+      mocks.loadSessionEntry.mockReturnValue(failed.promise);
+    } else {
+      mocks.loadSessionEntry.mockResolvedValue({ sessionId: "session-failure" });
+      mocks.generateTitle.mockReturnValue(failed.promise);
+    }
+    const registered = provider();
+    const request = invoke("session.discussion.open", { sessionKey }, { timeouts: shortWait });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(registered.open).toHaveBeenCalledOnce();
+    expect(await request).toMatchObject({ ok: true, payload: { state: "available" } });
+    failed.reject(new Error("optional naming failed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("optional naming failed"),
+    );
+    expect(mocks.emitSessionTitleChanged).not.toHaveBeenCalled();
+    expect(registered.open).toHaveBeenCalledOnce();
+  });
 
   it("returns a retryable error when the provider throws from open", async () => {
     const registered = provider();

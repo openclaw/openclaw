@@ -43,7 +43,11 @@ import {
 } from "../shared/monotonic-time.js";
 import { isThinTitleOpening } from "../shared/session-title-opening.js";
 import type { SkillCommandSpec } from "../skills/types.js";
-import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
+import {
+  ABSOLUTE_DEADLINE_EXPIRED,
+  awaitWithinDeadline,
+  scheduleAbsoluteDeadline,
+} from "../utils/absolute-deadline.js";
 import type { ChatAttachment } from "./chat-attachments.js";
 import { sessionLog } from "./session-log.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
@@ -813,10 +817,15 @@ async function requestSessionTitle(
       if (!sessionKind && budget.expired) {
         return false;
       }
-      const stored = await persistTitle(entry, title);
-      return stored === "expired" && sessionKind
-        ? (await persistTitle(entry, null, getAsyncWorkSignal())) === "title"
-        : stored === "title";
+      const attempt = await persistTitle(entry, title);
+      const stored =
+        attempt === "expired" && sessionKind
+          ? await persistTitle(entry, null, getAsyncWorkSignal())
+          : attempt;
+      if (stored === "fallback" && !sessionTitleRequests.isPending(requestTarget)) {
+        params.onTitleStateChanged?.();
+      }
+      return stored === "title";
     };
     const finishExpired = (commands?: SkillCommandSpec[], transcriptText?: string) =>
       canFallBack(entry, commands, transcriptText) ? finish(null) : false;
@@ -937,5 +946,21 @@ async function requestSessionTitle(
       { cancelOnError: true },
     );
   };
-  return await sessionTitleRequests.run(requestTarget, run, params.onTitleStateChanged);
+  return await sessionTitleRequests.run(
+    requestTarget,
+    async (markStarted) => {
+      if (deadline === undefined) {
+        return await run(markStarted);
+      }
+      const cancel = scheduleAbsoluteDeadline(deadline, () => markStarted(false), monotonicNow, {
+        unref: true,
+      });
+      try {
+        return await run((started = true) => markStarted(started && !budget.expired));
+      } finally {
+        cancel();
+      }
+    },
+    params.onTitleStateChanged,
+  );
 }

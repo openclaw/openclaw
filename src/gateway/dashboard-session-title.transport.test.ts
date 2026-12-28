@@ -3,13 +3,17 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
-import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { isCrustaceanSlug } from "../agents/session-slug.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
-import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
-import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import * as labels from "../auto-reply/reply/conversation-label-generator.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as sqliteAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -26,10 +30,14 @@ import {
   modelRef,
 } from "./dashboard-session-title.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { createTestProjection } from "./session-row-projection.read-fixture.test-support.js";
+import { appendProjectionMessages } from "./session-row-projection.test-support.js";
 import { sessionTitleRequests } from "./session-title-state.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
 import { appendTalkClientTranscript } from "./talk/client-transcript.js";
 
+const { generateConversationLabel } = labels;
+const { loadSessionEntry, replaceSessionEntry } = sessionAccessor;
 const { appendRelayVoiceTranscript, createOrResumeClientVoiceSession } = clientVoice;
 
 describe("generated titles over the real OpenAI-compatible transport", () => {
@@ -590,69 +598,120 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
   ] as const)(
     "prepares %s at 999 ms and admits at %i ms: %s",
     async (suffix, admitAt, expected) => {
-      await withTitleProvider(
-        () => {
+      const modelTitle = "Invoice follow-up";
+      await withTitleProvider(modelTitle, async ({ cfg, storePath, requests }) => {
+        const generate = labels.generateConversationLabelWithFallback;
+        using delivered = vi.spyOn(labels, "generateConversationLabelWithFallback");
+        delivered.mockImplementation(async (params) => {
+          const title = await generate(params);
           vi.advanceTimersByTime(999);
-          return "Invoice follow-up";
-        },
-        async ({ cfg, storePath, requests }) => {
-          const scope = { agentId: "main", sessionKey: `agent:main:${suffix}`, storePath };
-          const entry = { sessionId: "invoice", updatedAt: 1 };
-          await replaceSessionEntry(scope, entry);
-          vi.useFakeTimers({ toFake: ["performance"] });
-          const validations: number[] = [];
-          const commits: number[] = [];
-          const create = sqliteAdmission.createSqliteWorkerOperationAdmission;
-          using probe = vi.spyOn(sqliteAdmission, "createSqliteWorkerOperationAdmission");
-          probe.mockImplementation((admit, attachment, prepare) =>
-            create(
-              (request, grant) => {
-                const publication = isRecord(request.facts) ? request.facts.publication : undefined;
-                if (isRecord(publication) && publication.kind === "session-entry-patch-validated") {
-                  if (!validations.length) {
-                    expect(performance.now()).toBe(999);
-                    vi.advanceTimersByTime(admitAt - 999);
-                  }
-                  validations.push(performance.now());
-                }
-                admit(request, grant);
-                if (isRecord(publication) && publication.kind === "session-entry-patch-validated") {
-                  vi.advanceTimersByTime(1_010 - performance.now());
-                }
-                if (isRecord(publication) && publication.kind === "session-entry-patch-committed") {
-                  commits.push(performance.now());
-                }
-              },
-              attachment,
-              prepare,
-            ),
-          );
-          try {
-            const result = await maybeGenerateDashboardSessionTitle({
-              ...scope,
-              cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
-              sessionId: entry.sessionId,
-              userMessage: "Please review the invoice",
-            });
-            const saved = loadSessionEntry(scope);
-            expect(requests).toHaveLength(1);
-            expect(saved?.updatedAt).toBe(1);
-            expect(saved?.titleFallbackReady).toBe(expected === "excerpt" ? true : undefined);
-            if (expected === "slug") {
-              expect(isCrustaceanSlug(saved?.displayName ?? "")).toBe(true);
-            } else {
-              expect(saved?.displayName).toBe(
-                expected === "model" ? "Invoice follow-up" : undefined,
-              );
+          return title;
+        });
+        const scope = { agentId: "main", sessionKey: `agent:main:${suffix}`, storePath };
+        const entry = { sessionId: "invoice", updatedAt: 1 };
+        await replaceSessionEntry(scope, entry);
+        const userMessage = "Please review the invoice";
+        await appendProjectionMessages(
+          { ...scope, sessionId: entry.sessionId },
+          {
+            role: "user",
+            content: userMessage,
+          },
+        );
+        using projection = await createTestProjection({ cfg });
+        await projection.ensureMaterialized();
+        const query = { agentId: scope.agentId, key: scope.sessionKey };
+        const snapshot = () => projection.snapshot(query, { includeDerivedTitles: true }).row;
+        const target = {
+          ...scope,
+          storePath: projection.capture(query)!.storeTarget.storePath,
+          sessionId: entry.sessionId,
+        };
+        const notify = vi.fn(() => sessionTitleRequests.isPending(target));
+        const held = createDeferred();
+        const release = createDeferred();
+        const validations: number[] = [];
+        const commits: number[] = [];
+        const waitFor =
+          admitAt === 999 ? "session-entry-patch-committed" : "session-entry-patch-validated";
+        using patch = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+        const create = sqliteAdmission.createSqliteWorkerOperationAdmission;
+        using probe = vi.spyOn(sqliteAdmission, "createSqliteWorkerOperationAdmission");
+        probe.mockImplementation((admit, attachment, prepare) =>
+          create(admit, attachment, async (request) => {
+            await prepare?.(request);
+            const publication = isRecord(request.facts) ? request.facts.publication : undefined;
+            if (!isRecord(publication)) {
+              return;
             }
-            expect(result).toBe(expected !== "excerpt");
-            expect(validations).toEqual(expected === "model" ? [999] : [1_010, 1_010]);
-            expect(commits).toEqual([1_010]);
-          } finally {
-            vi.useRealTimers();
+            if (publication.kind === waitFor) {
+              held.resolve();
+              await release.promise;
+            }
+            if (publication.kind === "session-entry-patch-validated") {
+              validations.push(performance.now());
+            } else if (publication.kind === "session-entry-patch-committed") {
+              commits.push(performance.now());
+            }
+          }),
+        );
+        vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+        const naming = maybeGenerateDashboardSessionTitle({
+          ...target,
+          cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+          userMessage,
+          onTitleStateChanged: notify,
+        });
+        try {
+          await awaitGateBeforeSettlement(held.promise, naming, "title never reached writer");
+          expect(performance.now()).toBe(999);
+          expect(delivered.mock.settledResults).toEqual([{ type: "fulfilled", value: modelTitle }]);
+          const owner = sessionTitleRequests.get(target);
+          expect(owner).toBeDefined();
+          for (const at of [999, 1_000, 1_010]) {
+            vi.advanceTimersByTime(at - performance.now());
+            const row = snapshot();
+            expect(row, `at ${at} ms`).toMatchObject({
+              sessionId: entry.sessionId,
+              titlePending: at < 1_000,
+            });
+            expect(row?.derivedTitle).toBeUndefined();
+            expect(sessionTitleRequests.get(target)).toBe(owner);
+            expect(notify.mock.results.map(({ value }) => value)).toEqual(
+              at < 1_000 ? [true] : [true, false],
+            );
+            expect(patch).toHaveBeenCalledTimes(1);
+            expect(validations).toEqual(expected === "model" ? [999] : []);
+            expect(commits).toEqual([]);
           }
-        },
-      );
+          release.resolve();
+          const result = await naming;
+          await projection.ensureMaterialized();
+          const saved = loadSessionEntry(scope);
+          expect(requests).toHaveLength(1);
+          expect(saved?.updatedAt).toBe(1);
+          expect(saved?.titleFallbackReady).toBe(expected === "excerpt" ? true : undefined);
+          if (expected === "slug") {
+            expect(isCrustaceanSlug(saved?.displayName ?? "")).toBe(true);
+          } else {
+            expect(saved?.displayName).toBe(expected === "model" ? "Invoice follow-up" : undefined);
+          }
+          expect(result).toBe(expected !== "excerpt");
+          expect(patch).toHaveBeenCalledTimes(expected === "model" ? 1 : 2);
+          expect(notify.mock.results.map(({ value }) => value)).toEqual([true, false, false]);
+          expect(sessionTitleRequests.get(target)).toBeUndefined();
+          expect(snapshot()).toMatchObject({
+            titlePending: false,
+            derivedTitle: expected === "excerpt" ? userMessage : saved?.displayName,
+          });
+          expect(validations).toEqual(expected === "model" ? [999] : [1_010, 1_010]);
+          expect(commits).toEqual([1_010]);
+        } finally {
+          release.resolve();
+          await naming.catch(() => {});
+          vi.useRealTimers();
+        }
+      });
     },
   );
 

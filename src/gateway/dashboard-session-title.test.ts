@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
+import * as labelGenerator from "../auto-reply/reply/conversation-label-generator.js";
 
 const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
@@ -19,10 +20,6 @@ vi.mock("../agents/utility-model.js", () => ({
     const modelRef: string | undefined = mocks.utility(params);
     return modelRef ? { modelRef, source: "config" } : { disabled: "config" };
   },
-}));
-// mock-isolation: Controlled label results exercise title lifecycle without live model requests.
-vi.mock("../auto-reply/reply/conversation-label-generator.js", () => ({
-  generateConversationLabelWithFallback: mocks.generate,
 }));
 // mock-isolation: Title orchestration writes synthetic entry state instead of acquiring a persistence owner.
 vi.mock("../config/sessions/session-accessor.js", () => ({
@@ -63,6 +60,13 @@ import {
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
 import { sessionLog } from "./session-log.js";
 import { sessionTitleRequests } from "./session-title-state.js";
+
+beforeAll(() => {
+  const generate = vi
+    .spyOn(labelGenerator, "generateConversationLabelWithFallback")
+    .mockImplementation(mocks.generate);
+  return () => generate.mockRestore();
+});
 
 const cfg: OpenClawConfig = {
   agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
@@ -974,13 +978,19 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       vi.useFakeTimers();
       const started = createDeferredCore();
       const late = createDeferredCore<string>();
-      if (stage === "cold import") {
-        vi.doMock("../auto-reply/reply/conversation-label-generator.js", async () => {
-          started.resolve();
-          await late.promise;
-          return { generateConversationLabelWithFallback: mocks.generate };
-        });
-      } else {
+      using coldImport =
+        stage === "cold import"
+          ? vi.doMock(
+              import("../auto-reply/reply/conversation-label-generator.js"),
+              async (importOriginal) => {
+                const actual = await importOriginal();
+                started.resolve();
+                await late.promise;
+                return { ...actual, generateConversationLabelWithFallback: mocks.generate };
+              },
+            )
+          : undefined;
+      if (!coldImport) {
         mocks.generate.mockImplementationOnce(() => {
           started.resolve();
           return late.promise;
@@ -1012,11 +1022,6 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         }
         await naming;
         await nextTurn();
-        if (stage === "cold import") {
-          vi.doMock("../auto-reply/reply/conversation-label-generator.js", () => ({
-            generateConversationLabelWithFallback: mocks.generate,
-          }));
-        }
       }
       expectCalls(stage === "cold import" ? 0 : 1, mocks.generate);
       expectCalls(1, mocks.patch, fallback);
@@ -1024,25 +1029,45 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
-  it.each(["unknown receipt", "after commit"] as const)(
-    "does not turn a late %s error into a fallback write",
-    async (stage) => {
+  it.each([
+    ["unknown receipt", 1_000],
+    ["after commit", 1_000],
+    ["unknown receipt", undefined],
+    ["unknown receipt", 0],
+  ] as const)(
+    "keeps ownership without retrying a late %s error (budget: %s)",
+    async (stage, timeout) => {
       vi.useFakeTimers();
       const failure = new Error(stage);
+      const held = createDeferredCore();
+      const receipt = createDeferredCore();
       const patch = mocks.patch.getMockImplementation()!;
       mocks.patch.mockImplementationOnce(async (...args) => {
         if (stage === "after commit") {
           await patch(...args);
         }
-        vi.advanceTimersByTime(1_010);
+        held.resolve();
+        await receipt.promise;
         throw failure;
       });
-      await expect(
-        maybeGenerateDashboardSessionTitle({
-          ...titleParams(),
-          cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
-        }),
-      ).rejects.toBe(failure);
+      const params = titleParams();
+      const request = maybeGenerateDashboardSessionTitle({
+        ...params,
+        cfg: { ...cfg, timeouts: timeout === undefined ? undefined : { "session-title": timeout } },
+      });
+      const failed = expect(request).rejects.toBe(failure);
+      try {
+        await awaitGateBeforeSettlement(held.promise, request, "title did not reach persistence");
+        const owner = sessionTitleRequests.get(params);
+        expect(owner).toBeDefined();
+        await vi.advanceTimersByTimeAsync(1_010);
+        expect(sessionTitleRequests.get(params)).toBe(owner);
+        expect(sessionTitleRequests.isPending(params)).toBe(!timeout);
+        expectCalls(1, mocks.generate, mocks.patch);
+      } finally {
+        receipt.resolve();
+        await failed;
+      }
       expectCalls(1, mocks.generate, mocks.patch);
       expect(mocks.load()).toEqual(
         stage === "after commit" ? { ...baseEntry, displayName: "Release Planning" } : baseEntry,
@@ -1374,6 +1399,10 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         ...params,
         sessionKey: backgroundFirst ? "dashboard:chat-1" : params.sessionKey,
       });
+      onTitleStateChanged.mockImplementation(() => ({
+        pending: sessionTitleRequests.isPending(params),
+        excerpt: mocks.load().titleFallbackReady === true,
+      }));
       const background = original ?? maybeGenerateDashboardSessionTitle(params);
 
       await naming.started;
@@ -1406,7 +1435,15 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       if (outcome === "fallback") {
         expect(mocks.load().titleFallbackReady).toBe(true);
       }
-      expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
+      expect(onTitleStateChanged.mock.results.map(({ value }) => value)).toEqual(
+        backgroundFirst
+          ? []
+          : [
+              { pending: true, excerpt: false },
+              { pending: false, excerpt: false },
+              ...(outcome === "fallback" ? [{ pending: false, excerpt: true }] : []),
+            ],
+      );
       expectCalls(1, mocks.patch);
       expectCalls(1, mocks.generate);
     },
@@ -1454,6 +1491,8 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         expect(sessionTitleRequests.isPending(params)).toBe(true);
         expect(settled).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
+        expect(sessionTitleRequests.isPending(params)).toBe(false);
+        expect(sessionTitleRequests.get(params)).toBeDefined();
         waiters
           .find(({ waitMs }) => waitMs === 700)
           ?.checkout.reject(new Error("Checkout is busy"));
@@ -1606,6 +1645,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         openingReply: opening.promise,
       });
       const shared = sessionTitleRequests.get(params);
+      const retry = pendingLabel(true);
       let joined: Promise<boolean> | undefined;
       try {
         await vi.advanceTimersByTimeAsync(200);
@@ -1622,10 +1662,20 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         expect(mocks.generate).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(sessionTitleRequests.get(params)).toBeUndefined();
+        expect(sessionTitleRequests.get(params)).not.toBe(shared);
         await expect(owner).resolves.toBe(false);
         const retried = joinDeadline > 1_000;
+        if (retried) {
+          await awaitGateBeforeSettlement(retry.started, joined, "expected a fresh title owner");
+          expect(sessionTitleRequests.get(params)).toBeDefined();
+          expect(sessionTitleRequests.get(params)).not.toBe(shared);
+          expect(sessionTitleRequests.isPending(params)).toBe(true);
+          retry.resolve("Release Planning");
+        } else {
+          expect(sessionTitleRequests.get(params)).toBeUndefined();
+        }
         await expect(joined).resolves.toBe(retried);
+        expect(sessionTitleRequests.get(params)).toBeUndefined();
         opening.resolve("Late opening reply");
         await vi.advanceTimersByTimeAsync(0);
         if (retried) {
@@ -1642,6 +1692,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
           expect(mocks.load()).toEqual({ ...baseEntry, titleFallbackReady: true });
         }
       } finally {
+        retry.resolve("Release Planning");
         opening.resolve("Late opening reply");
         await Promise.allSettled([owner, joined]);
       }
