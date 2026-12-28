@@ -1,5 +1,6 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -7,15 +8,18 @@ import {
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
 import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
 import {
+  readDiagnostic,
   readProviderFailure,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
 import {
+  extractErrorHttpStatus,
   extractLeadingHttpStatus,
   isGenericProviderInternalError,
   parseApiErrorInfo,
   readPrimaryApiErrorCode,
+  stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import { classifyOAuthRefreshFailure } from "../auth-profiles/oauth-refresh-failure.js";
 import {
@@ -260,15 +264,38 @@ function hasIndependentTransientMessage(
   );
 }
 
-function selectedProxyServerStatus(signal: FailoverSignal): number | undefined {
-  const captured = readProviderFailure(signal, signal.message ?? "");
+function classifySelectedProxyFailure(
+  input: FailoverSignal,
+  signal: FailoverSignal,
+): FailoverClassification | null {
+  const captured = readProviderFailure(input, input.message ?? "");
   const selected = captured?.proxy
     ? { ...captured.rejection, proxy: captured.proxy }
-    : [signal.message, ...(signal.details ?? [])]
+    : [input.message, ...(input.details ?? [])]
         .map((text) => parseApiErrorInfo(text, "rejection"))
         .find((info) => info?.proxy);
   if (!selected?.proxy || selected.proxy.status < 500) {
-    return undefined;
+    return null;
+  }
+  // A proxy's generic error type can hide an outage. Check the cleaned wrapper
+  // message separately so neither that type nor a superseded attempt decides it.
+  if (signal.message) {
+    const text = stripRetryTiming(
+      extractErrorHttpStatus(signal.message, "rejection")?.rest ?? signal.message,
+    );
+    const wrapper = readDiagnostic(text);
+    const prose = wrapper
+      ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
+        readStringField(wrapper, "message"))
+      : text;
+    if (
+      prose &&
+      failoverReasonFromClassification(
+        classifyFailoverClassificationFromMessage(prose, signal.provider),
+      ) === "format"
+    ) {
+      return toReasonClassification("format");
+    }
   }
   if (selected.message) {
     const text = withoutRejectedInput(selected.message);
@@ -277,7 +304,7 @@ function selectedProxyServerStatus(signal: FailoverSignal): number | undefined {
       ? failoverReasonFromClassification(classification) === "format"
       : text !== selected.message;
     if (validation) {
-      return undefined;
+      return toReasonClassification("format");
     }
   }
   const labels = [
@@ -287,14 +314,21 @@ function selectedProxyServerStatus(signal: FailoverSignal): number | undefined {
     selected.type,
     ...(selected.additionalLabels ?? []),
   ];
-  return labels.some(
-    (label) =>
-      label !== undefined &&
-      (readTransportDiagnosticLabel(label) === undefined ||
-        classifyFailoverReasonFromCode(label) === "format"),
-  )
-    ? undefined
-    : selected.proxy.status;
+  if (labels.some((label) => classifyFailoverReasonFromCode(label) === "format")) {
+    return toReasonClassification("format");
+  }
+  if (
+    labels.some((label) => label !== undefined && readTransportDiagnosticLabel(label) === undefined)
+  ) {
+    return null;
+  }
+  return classifyFailoverClassificationFromHttpStatus(
+    selected.proxy.status,
+    signal.message,
+    null,
+    signal.status,
+    signal.provider,
+  );
 }
 
 export function classifyFailoverSignalCore(
@@ -426,21 +460,25 @@ export function classifyFailoverSignalCore(
   if (codeReason === "auth_permanent") {
     return toReasonClassification(codeReason);
   }
-  const proxyStatus =
+  const reason = failoverReasonFromClassification(effectiveMessageClassification);
+  if (
     rejectedInput &&
     !providerPluginReason &&
     codeReason !== "format" &&
-    effectiveMessageClassification?.kind === "reason" &&
-    effectiveMessageClassification.reason === "format" &&
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
-    inferredStatus < 600
-      ? selectedProxyServerStatus(input)
-      : undefined;
+    inferredStatus < 600 &&
+    (!reason || reason === "format" || reason === "server_error" || reason === "timeout")
+  ) {
+    const selected = classifySelectedProxyFailure(input, signal);
+    if (selected) {
+      return selected;
+    }
+  }
   const statusClassification = classifyFailoverClassificationFromHttpStatus(
-    proxyStatus ?? inferredStatus,
+    inferredStatus,
     signal.message,
-    proxyStatus === undefined ? effectiveMessageClassification : null,
+    effectiveMessageClassification,
     signal.status,
     signal.provider,
     {

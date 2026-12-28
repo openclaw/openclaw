@@ -814,6 +814,46 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each([
+    [
+      'Conversation must end with a user message. Invalid value for mode: "ordinary"',
+      "Request rejected",
+      "format",
+    ],
+    [
+      'Invalid value for other_mode: "invalid request format"',
+      'Invalid value for mode: "unsupported"',
+      "format",
+    ],
+    ['Invalid value for other_mode: "invalid request format"', "Request rejected", "server_error"],
+  ] as const)(
+    "distinguishes wrapper validation from an echoed value in %s with final message %s",
+    (message, final, reason) => {
+      for (const clipped of [false, true]) {
+        const error = {
+          message,
+          attempts: [
+            {
+              status: 400,
+              details: clipped ? "x".repeat(800) : { message: "Invalid request format" },
+            },
+            { status: 503, details: { error: { message: final } } },
+          ],
+        };
+        const projected = projectProviderError({ status: 502, message, error });
+        expect(projected.errorBody?.endsWith("[truncated]")).toBe(clipped);
+        const assistant = makeAssistantMessageFixture(projected);
+        const signal = buildAssistantFailoverSignal(assistant);
+        const classification = classifyFailoverSignalCore(signal);
+        expect(classification).toMatchObject({ reason });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(
+          reason === "server_error",
+        );
+        expect(isRetryableAssistantError(assistant)).toBe(reason === "server_error");
+      }
+    },
+  );
+
   it.each([false, true])(
     "retains independent RetryInfo (%s) beside a rejected delay",
     (withInfo) => {
