@@ -1,6 +1,7 @@
 import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import type { AgentRunContext } from "../../../infra/agent-run-registry.types.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
@@ -24,6 +25,7 @@ import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import {
   classifyRateLimitWindow,
+  hasSharedRateLimitEvidence,
   readErrorRetrySignal,
   resolveRetryAfterMs,
 } from "../../failover/retry-evidence.js";
@@ -62,6 +64,7 @@ import {
 import { buildErrorAgentMeta } from "./helpers.js";
 import {
   canContinueSettledTranscript,
+  settledReplyStopReason,
   isEmptyLengthStop,
   resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
@@ -82,7 +85,11 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
-export type SettledToolContinuation = "same_model" | "model_fallback";
+export type SettledToolContinuation =
+  | "finish"
+  | "same_model"
+  | "profile_then_model"
+  | "model_fallback";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
 type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>;
@@ -104,6 +111,9 @@ export async function recoverEmbeddedRunAttempt(input: {
   normalizedAttempt: NormalizedEmbeddedRunAttempt;
   runtimePlan: Dispatch["runtimePlan"];
   sessionPromptState: SessionPromptState;
+  onTranscriptContinuation: (
+    continuation: NonNullable<AgentRunContext["transcriptContinuation"]>,
+  ) => void;
   failoverRetryController: FailoverRetryController;
   compactionRuntime: CompactionRuntime;
   contextEngine: EmbeddedRunCompactionRecoveryInput["contextEngine"];
@@ -176,7 +186,10 @@ export async function recoverEmbeddedRunAttempt(input: {
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   const boundaryCompacted =
     promptErrorSource === "precheck" && attempt.requestBoundaryCompacted === true;
-  const settledEvidence = resolveSettledToolBatchEvidence(attempt, { midTurn: boundaryCompacted });
+  const settledEvidence = resolveSettledToolBatchEvidence(attempt, {
+    midTurn: boundaryCompacted,
+    run: params,
+  });
   const recordRecoveryDecision = (
     decision: "accepted" | "rejected",
     reason:
@@ -650,6 +663,18 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.fallbackConfigured &&
     runContext !== undefined &&
     (params.isFinalFallbackAttempt === false || (await params.modelWorkState?.offline) === true);
+  if (
+    settledRunTools &&
+    !promptError &&
+    attemptAssistant?.stopReason === "error" &&
+    (failureReason === "rate_limit" || attempt.answerSegments?.length)
+  ) {
+    const stop = settledReplyStopReason(attempt, params.replyOperation);
+    if (stop) {
+      recordRecoveryDecision("rejected", stop);
+      return { action: "proceed", settledToolContinuation: "finish" };
+    }
+  }
   const failoverRefusal =
     canFallback &&
     !promptError &&
@@ -762,6 +787,8 @@ export async function recoverEmbeddedRunAttempt(input: {
   if (
     canRecoverSupersededPreparedRuntimeAttempt({
       terminal: attempt.terminal,
+      reply: attempt,
+      replyOperation: params.replyOperation,
       terminalInterrupted,
       signalOwnedInterruption,
       attemptAssistant,
@@ -880,13 +907,22 @@ export async function recoverEmbeddedRunAttempt(input: {
     };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
+      input.onTranscriptContinuation(continuation);
     }
     if (refusalHandoff) {
       recordRecoveryDecision("accepted", "settled_tools_fallback");
       return { action: "proceed", providerRefusalHandoff: true };
     }
+    const rotateProfile =
+      canFallback &&
+      failureReason === "rate_limit" &&
+      rejectedWithoutOutput &&
+      assistantSignal?.errorType === "usage_limit_reached" &&
+      !hasSharedRateLimitEvidence(assistantSignal.message) &&
+      !assistantSignal.details?.some(hasSharedRateLimitEvidence) &&
+      !failoverRetryController.rateLimitProfileRotationExhausted();
     if (
-      (failureReason !== "rate_limit" || Boolean(promptError)) &&
+      (failureReason !== "rate_limit" || Boolean(promptError) || rotateProfile) &&
       (!canRepairCurrentStep || !sessionPromptState.activePrompt.internal)
     ) {
       sessionPromptState.markOwnedTranscriptRetry();
@@ -899,7 +935,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
-        settledToolContinuation: canFallback ? "model_fallback" : "same_model",
+        settledToolContinuation: rotateProfile
+          ? "profile_then_model"
+          : canFallback
+            ? "model_fallback"
+            : "same_model",
       };
     }
     keepPromptFailureOnModel = runInput.fallbackConfigured && !canFallback;

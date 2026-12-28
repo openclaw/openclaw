@@ -57,6 +57,7 @@ const CHAT_ABORT_DIAGNOSTIC_REASONS = [
   "talk",
   "interrupt",
   "watchdog",
+  "workspace-preparation",
   "external_signal",
 ] as const;
 export type ChatAbortDiagnosticReason = (typeof CHAT_ABORT_DIAGNOSTIC_REASONS)[number];

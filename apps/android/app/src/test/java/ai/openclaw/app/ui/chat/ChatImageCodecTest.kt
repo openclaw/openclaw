@@ -1,5 +1,8 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.SharedAttachment
+import ai.openclaw.app.SharedAttachmentKind
+import ai.openclaw.app.UnsupportedSharedAttachmentException
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.CHAT_IMAGE_MAX_BASE64_CHARS
 import ai.openclaw.app.ui.image.imageSampleSize
@@ -41,11 +44,11 @@ import java.io.OutputStream
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ChatImageCodecTest {
-  private val temporaryImages = mutableListOf<File>()
+  private val temporaryFiles = mutableListOf<File>()
 
   @After
-  fun deleteTemporaryImages() {
-    temporaryImages.forEach(File::delete)
+  fun deleteTemporaryFiles() {
+    temporaryFiles.forEach(File::delete)
   }
 
   @Test
@@ -254,19 +257,58 @@ class ChatImageCodecTest {
     failQuery: Boolean = false,
   ): PendingAttachment {
     val image = createTaggedImage(ExifInterface.ORIENTATION_NORMAL)
+    val uri = registerProviderFile(image, displayName, "image/jpeg", failQuery)
+    return loadPickedMediaOrDocumentAttachment(RuntimeEnvironment.getApplication().contentResolver, uri)
+  }
+
+  @Test
+  fun pickerCanonicalizesCsvAndRejectsDisallowedProviderTypes() {
+    val resolver = RuntimeEnvironment.getApplication().contentResolver
+    val file = File.createTempFile("chat-document", ".csv", RuntimeEnvironment.getApplication().cacheDir)
+    temporaryFiles += file
+    file.writeText("a,b")
+    for (type in listOf("text/x-csv", "text/comma-separated-values", "application/octet-stream", "*/*", "text/*", null)) {
+      val uri = registerProviderFile(file, "sheet.CSV", type)
+      val attachment = loadPickedMediaOrDocumentAttachment(resolver, uri)
+      assertEquals("text/csv", attachment.mimeType)
+      assertEquals("sheet.CSV", attachment.fileName)
+      assertEquals("YSxi", attachment.base64)
+      val shared = loadSharedAttachment(resolver, SharedAttachment(uri, SharedAttachmentKind.Document, "text/csv"))
+      assertEquals(attachment.mimeType, shared.mimeType)
+      assertEquals(attachment.base64, shared.base64)
+    }
+
+    val rejected =
+      listOf(
+        "application/json" to "sheet.csv",
+        "text/plain" to "sheet.csv",
+        "application/octet-stream" to "note.txt",
+        "application/*" to "sheet.csv",
+        "text/*" to "report.pdf",
+      )
+    for ((type, name) in rejected) {
+      val uri = registerProviderFile(file, name, type)
+      assertThrows(UnsupportedSharedAttachmentException::class.java) { loadPickedMediaOrDocumentAttachment(resolver, uri) }
+      assertThrows(UnsupportedSharedAttachmentException::class.java) { loadSharedAttachment(resolver, SharedAttachment(uri, SharedAttachmentKind.Document, "text/csv")) }
+    }
+  }
+
+  private fun registerProviderFile(
+    file: File,
+    displayName: String,
+    mimeType: String?,
+    failQuery: Boolean = false,
+  ): Uri {
     val authority = "ai.openclaw.app.image-proof"
-    val provider = TestImageContentProvider(image, displayName, failQuery)
+    val provider = TestAttachmentContentProvider(file, displayName, mimeType, failQuery)
     provider.attachInfo(RuntimeEnvironment.getApplication(), ProviderInfo().apply { this.authority = authority })
     ShadowContentResolver.registerProviderInternal(authority, provider)
-    return loadPickedMediaOrDocumentAttachment(
-      RuntimeEnvironment.getApplication().contentResolver,
-      Uri.parse("content://$authority/images/42"),
-    )
+    return Uri.parse("content://$authority/images/42")
   }
 
   private fun createTaggedImage(orientation: Int): File {
     val image = File.createTempFile("chat-image-orientation-", ".jpg", RuntimeEnvironment.getApplication().cacheDir)
-    temporaryImages += image
+    temporaryFiles += image
     val bitmap = createAsymmetricBitmap()
     image.outputStream().use { output -> assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 100, output)) }
     bitmap.recycle()
@@ -364,9 +406,10 @@ class AttachmentEncodingBitmap : ShadowNativeBitmap() {
   }
 }
 
-private class TestImageContentProvider(
+private class TestAttachmentContentProvider(
   private val image: File,
   private val displayName: String,
+  private val mimeType: String?,
   private val failQuery: Boolean,
 ) : ContentProvider() {
   override fun onCreate(): Boolean = true
@@ -387,7 +430,7 @@ private class TestImageContentProvider(
     mode: String,
   ): ParcelFileDescriptor = ParcelFileDescriptor.open(image, ParcelFileDescriptor.MODE_READ_ONLY)
 
-  override fun getType(uri: Uri): String = "image/jpeg"
+  override fun getType(uri: Uri): String? = mimeType
 
   override fun insert(
     uri: Uri,

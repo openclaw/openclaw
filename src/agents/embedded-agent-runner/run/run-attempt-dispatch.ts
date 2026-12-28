@@ -525,6 +525,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ...resolveHarnessWorkspace(workspaceDir, params, pluginWorkspace, pluginSandbox),
     bootstrapWorkspaceDir,
     permissionMode: params.permissionMode,
+    fullAccessConsentSessionId:
+      pluginWorkspace?.sessionPermissionPolicy?.fullAccessConsentSessionId,
     requireWorkspaceOnly: params.requireWorkspaceOnly,
     agentDir,
     preparedModelRuntime: runInput.preparedModelRuntime,
@@ -576,6 +578,8 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     images: promptMedia.images,
     imageOrder: promptMedia.imageOrder,
     media: promptMedia.media,
+    clientConversation:
+      runtime.pluginHarnessOwnsTransport || fallbackActive ? undefined : params.clientConversation,
     clientTools: params.clientTools,
     disableTools: params.disableTools,
     provider,
@@ -691,6 +695,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     messageToolFinalByDefault: params.messageToolFinalByDefault,
     silentReplyPromptMode: params.silentReplyPromptMode,
     taskSuggestionDeliveryMode: params.taskSuggestionDeliveryMode,
+    typedInChatWindow: params.typedInChatWindow,
     inputProvenance: params.inputProvenance,
     trustedInternalHandoff: params.trustedInternalHandoff,
     scheduledToolPolicy: params.scheduledToolPolicy,

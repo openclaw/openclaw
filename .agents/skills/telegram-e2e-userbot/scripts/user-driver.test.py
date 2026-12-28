@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import itertools
 import sys
 import tempfile
 import unittest
@@ -43,9 +44,30 @@ def native_message(content, chat_id=-1001, message_id=42 << 20, sender_id=101):
     }
 
 
+def td_error(code, message):
+    return driver.TdRequestError(f"create failed ({code}): {message}", tdlib_code=code, tdlib_message=message)
+
+
+class CreationRefusedTest(unittest.TestCase):
+    def test_only_final_telegram_answers_count_as_refusals(self):
+        for error, refused in (
+            (td_error(429, "Too Many Requests: retry after 60"), True),
+            # TDLib's own backoff after repeated 5xx answers or lost connections.
+            (td_error(429, "Too Many Requests: retry after 32"), False),
+            (td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN"), True),
+            (td_error(400, "Bad Request: chat is not a forum"), True),
+            (td_error(400, "Invalid result received"), False),
+            (td_error(400, "RANDOM_ID_DUPLICATE"), False),
+            (td_error(500, "Request aborted"), False),
+            (driver.DriverError("Timed out", tdlib_timed_out=True), False),
+        ):
+            with self.subTest(str(error)):
+                self.assertEqual(driver.creation_refused(error), refused)
+
+
 class DmTopicTest(unittest.TestCase):
     def instance(self, *, fail_create=False, fail_delete=False):
-        def request(payload):
+        def request(payload, timeout=20):
             kind = payload["@type"]
             if kind == "getMe":
                 return {"id": 123}
@@ -54,8 +76,8 @@ class DmTopicTest(unittest.TestCase):
             if kind == "getUserFullInfo":
                 return {"@type": "userFullInfo"}
             if kind == "createForumTopic":
-                if fail_create == "rejected":
-                    raise driver.TdRequestError("Creation rejected", tdlib_code=400)
+                if isinstance(fail_create, Exception):
+                    raise fail_create
                 if fail_create:
                     raise driver.DriverError("Timed out after creation")
                 return {"forum_topic_id": 777}
@@ -87,12 +109,13 @@ class DmTopicTest(unittest.TestCase):
                     self.assertEqual(url_file.read_text(), secret_url)
                     self.assertNotIn(secret_url, argv)
                     return SimpleNamespace(
-                        returncode=code, stdout='{"before":false,"after":true}', stderr=secret_url,
+                        returncode=code, stdout='{"before":false,"after":true}',
+                        stderr=f"{secret_url}\nBotFather Threaded Mode could not be confirmed.\n",
                     )
                 with patch.dict(driver.os.environ, {"TMPDIR": root}), \
                      patch.object(driver.subprocess, "run", side_effect=browser):
                     if code:
-                        with self.assertRaisesRegex(driver.DriverError, "^BotFather Threaded Mode action failed\\.$"):
+                        with self.assertRaisesRegex(driver.DriverError, "^BotFather Threaded Mode could not be confirmed\\.$"):
                             driver.set_bot_threaded_mode(instance, {"sutUsername": "leased_bot"}, True)
                     else:
                         self.assertTrue(driver.set_bot_threaded_mode(instance, {"sutUsername": "leased_bot"}, True)["after"])
@@ -131,7 +154,7 @@ class DmTopicTest(unittest.TestCase):
             before = threaded
             threaded = enabled
             return {"before": before, "after": threaded}
-        def request(payload):
+        def request(payload, timeout=20):
             nonlocal first_delete
             if payload["@type"] == "deleteForumTopic":
                 if not threaded:
@@ -177,19 +200,120 @@ class DmTopicTest(unittest.TestCase):
             self.assertEqual(len(deletes), 1)
 
     def test_definite_creation_rejection_restores_mode_without_searching_for_a_nonexistent_topic(self):
-        instance = self.instance(fail_create="rejected")
+        for refusal in (td_error(400, "Bad Request: chat is not a forum"),):
+            instance = self.instance(fail_create=refusal)
+            mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
+            with self.subTest(str(refusal)), tempfile.TemporaryDirectory() as root, \
+                 patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
+                 patch.object(driver, "set_bot_threaded_mode", mode):
+                manifest = Path(root) / "dm-topic.json"
+                with self.assertRaisesRegex(driver.TdRequestError, refusal.tdlib_message):
+                    driver.prepare_dm_topic(instance, manifest)
+                cleaned = driver.cleanup_dm_topic(instance, manifest)
+                self.assertEqual((cleaned["ok"], cleaned["status"]), (True, "restored"))
+                self.assertEqual(cleaned["creationError"], str(refusal))
+                methods = [call.args[0]["@type"] for call in instance.client.request.call_args_list]
+                self.assertNotIn("getForumTopics", methods)
+                self.assertNotIn("deleteForumTopic", methods)
+                self.assertFalse(mode.call_args.args[2])
+
+    def test_refused_topic_is_looked_up_before_it_counts_as_not_created(self):
+        for created, refusal in itertools.product((False, True), (
+            td_error(429, "Too Many Requests: retry after 60"),
+            td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN"),
+        )):
+            instance = self.instance(fail_create=refusal)
+            native_request = instance.client.request.side_effect
+
+            def request(payload, timeout=20):
+                if payload["@type"] == "getForumTopics":
+                    info = {"name": payload["query"], "forum_topic_id": 777}
+                    return {"topics": [{"info": info}] if created else []}
+                return native_request(payload, timeout)
+
+            instance.client.request.side_effect = request
+            mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
+            with self.subTest(created=created, refusal=str(refusal)), tempfile.TemporaryDirectory() as root, \
+                 patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
+                 patch.object(driver, "set_bot_threaded_mode", mode):
+                manifest = Path(root) / "dm-topic.json"
+                with self.assertRaisesRegex(driver.TdRequestError, refusal.tdlib_message):
+                    driver.prepare_dm_topic(instance, manifest)
+                self.assertEqual(driver.cleanup_dm_topic(instance, manifest)["status"], "restored")
+                methods = [call.args[0]["@type"] for call in instance.client.request.call_args_list]
+                self.assertEqual(methods.count("getForumTopics"), 1)
+                self.assertEqual(methods.count("deleteForumTopic"), int(created))
+
+    def test_topic_found_after_a_rate_limit_outlives_a_later_empty_lookup(self):
+        for ids in ([777], [777, 778]):
+            instance = self.instance(fail_create=td_error(429, "Too Many Requests: retry after 60"))
+            native_request = instance.client.request.side_effect
+            lookups = [ids, []]
+            fail_delete = True
+
+            def request(payload, timeout=20):
+                if payload["@type"] == "getForumTopics":
+                    return {"topics": [{"info": {"name": payload["query"], "forum_topic_id": topic}}
+                                       for topic in lookups.pop(0)]}
+                if payload["@type"] == "deleteForumTopic" and fail_delete:
+                    raise driver.DriverError("Delete failed")
+                return native_request(payload, timeout)
+
+            instance.client.request.side_effect = request
+            mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
+            with self.subTest(ids=ids), tempfile.TemporaryDirectory() as root, \
+                 patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
+                 patch.object(driver, "set_bot_threaded_mode", mode):
+                manifest = Path(root) / "dm-topic.json"
+                with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                    driver.prepare_dm_topic(instance, manifest)
+                for _ in range(2):
+                    with self.assertRaisesRegex(driver.DriverError, "Delete failed|remains uncertain"):
+                        driver.cleanup_dm_topic(instance, manifest)
+                fail_delete = False
+                if len(ids) == 1:
+                    self.assertEqual(driver.cleanup_dm_topic(instance, manifest)["status"], "restored")
+                    deleted = [call.args[0]["forum_topic_id"] for call in instance.client.request.call_args_list
+                               if call.args[0]["@type"] == "deleteForumTopic"]
+                    self.assertEqual(deleted, [777, 777, 777])
+
+    def test_failed_topic_lookup_after_a_refusal_does_not_release(self):
+        instance = self.instance(fail_create=td_error(403, "Forbidden: BOT_FORUM_CREATE_FORBIDDEN"))
+        native_request = instance.client.request.side_effect
+
+        def request(payload, timeout=20):
+            if payload["@type"] == "getForumTopics":
+                raise driver.DriverError("Lookup failed")
+            return native_request(payload, timeout)
+
+        instance.client.request.side_effect = request
         mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
         with tempfile.TemporaryDirectory() as root, \
              patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
              patch.object(driver, "set_bot_threaded_mode", mode):
             manifest = Path(root) / "dm-topic.json"
-            with self.assertRaisesRegex(driver.TdRequestError, "Creation rejected"):
+            with self.assertRaisesRegex(driver.TdRequestError, "BOT_FORUM_CREATE_FORBIDDEN"):
                 driver.prepare_dm_topic(instance, manifest)
-            self.assertEqual(driver.cleanup_dm_topic(instance, manifest)["status"], "restored")
-            methods = [call.args[0]["@type"] for call in instance.client.request.call_args_list]
-            self.assertNotIn("getForumTopics", methods)
-            self.assertNotIn("deleteForumTopic", methods)
-            self.assertFalse(mode.call_args.args[2])
+            for _ in range(2):
+                with self.assertRaisesRegex(driver.DriverError, "Lookup failed"):
+                    driver.cleanup_dm_topic(instance, manifest)
+                self.assertNotIn("creationRejected", driver.read_json(manifest))
+
+    def test_ambiguous_creation_answer_keeps_the_topic_uncertain(self):
+        instance = self.instance(fail_create=td_error(500, "Request aborted"))
+        native_request = instance.client.request.side_effect
+        instance.client.request.side_effect = lambda payload, timeout=20: (
+            {"topics": []} if payload["@type"] == "getForumTopics" else native_request(payload, timeout))
+        mode = Mock(side_effect=lambda _driver, _identity, enabled: {"before": not enabled, "after": enabled})
+        with tempfile.TemporaryDirectory() as root, \
+             patch.object(driver, "resolve_sut", return_value={"id": "42", "username": "leased_bot"}), \
+             patch.object(driver, "set_bot_threaded_mode", mode):
+            manifest = Path(root) / "dm-topic.json"
+            with self.assertRaisesRegex(driver.TdRequestError, "Request aborted"):
+                driver.prepare_dm_topic(instance, manifest)
+            for _ in range(2):
+                with self.assertRaisesRegex(driver.DriverError, "remains uncertain.*500.*Request aborted"):
+                    driver.cleanup_dm_topic(instance, manifest)
 
     def test_uncertain_creation_reconciles_only_its_recorded_topic(self):
         instance = self.instance(fail_create=True)
@@ -482,6 +606,33 @@ class OwnedGroupTest(unittest.TestCase):
                     self.assertEqual(retried["deletion"], result["deletion"])
                     self.assertEqual(sum(p["@type"] == "deleteChat" for p in instance.client.requests), 1)
 
+    def test_refused_forum_creation_is_released_and_an_ambiguous_one_is_kept(self):
+        for error, released in ((td_error(429, "Too Many Requests: retry after 60"), True),
+                                (td_error(400, "CHANNELS_TOO_MUCH"), True),
+                                (td_error(500, "Request aborted"), False)):
+            instance = self.forum_fixture(True)
+            original = instance.client.request
+
+            def request(payload, timeout=20):
+                if payload["@type"] == "createNewBasicGroupChat":
+                    raise error
+                if payload["@type"] == "searchChatsOnServer":
+                    return {"chat_ids": []}
+                return original(payload, timeout)
+
+            instance.client.request = request
+            with self.subTest(str(error)), tempfile.TemporaryDirectory() as root:
+                manifest = Path(root) / "owned-test-forum.json"
+                with self.assertRaisesRegex(driver.TdRequestError, error.tdlib_message):
+                    driver.prepare_forum(instance, manifest, True)
+                for _ in range(2):
+                    result = driver.cleanup_forum(instance, manifest, True)
+                    self.assertEqual((result["ok"], result["status"]),
+                                     (True, "not-created") if released else (False, "uncertain-creation"))
+                    self.assertEqual(result["creationError"], str(error))
+                if not released:
+                    self.assertIn(str(error), result["error"])
+
     def test_forum_commands_refuse_the_other_environment(self):
         for test_server in (True, False):
             instance = self.forum_fixture(test_server=not test_server)
@@ -559,9 +710,144 @@ class OwnedGroupTest(unittest.TestCase):
             self.assertEqual(driver.cleanup_owned_group(instance, manifest)["status"], "not-created")
         self.assertEqual(instance.client.members, {123, 42, 777})
 
-    def test_uncertain_creation_is_not_retried_or_released_as_clean(self):
+    def test_refused_group_is_released_only_when_the_server_has_no_such_chat(self):
+        for created, refusal in itertools.product((False, True), (
+            td_error(429, "Too Many Requests: retry after 60"), td_error(400, "CHANNELS_TOO_MUCH"),
+        )):
+            instance = self.fixture()
+            instance.client.creation_error = refusal
+            original = instance.client.request
+            with self.subTest(created=created, refusal=str(refusal)), tempfile.TemporaryDirectory() as root:
+                manifest = Path(root) / "group.json"
+                with self.assertRaisesRegex(driver.TdRequestError, refusal.tdlib_message):
+                    driver.prepare_owned_group(instance, manifest)
+                title = driver.read_json(manifest)["title"]
+
+                def request(payload, timeout=20):
+                    if payload["@type"] == "searchChatsOnServer":
+                        return {"chat_ids": [-7] if created else []}
+                    if payload["@type"] == "getChat" and payload["chat_id"] == -7:
+                        return {"id": -7, "title": title}
+                    return original(payload, timeout)
+
+                instance.client.request = request
+                if created:
+                    with self.assertRaisesRegex(driver.DriverError, f"unconfirmed.*{refusal.tdlib_message}"):
+                        driver.cleanup_owned_group(instance, manifest)
+                    created = False
+                    with self.assertRaisesRegex(driver.DriverError, f"unconfirmed.*{refusal.tdlib_message}"):
+                        driver.cleanup_owned_group(instance, manifest)
+                else:
+                    self.assertTrue(driver.cleanup_owned_group(instance, manifest)["ok"])
+
+    def test_failed_search_after_a_rate_limit_keeps_the_group_lease(self):
         instance = self.fixture()
-        instance.client.creation_error = driver.DriverError("Timed out")
+        instance.client.creation_error = td_error(429, "Too Many Requests: retry after 60")
+        original = instance.client.request
+
+        def request(payload, timeout=20):
+            if payload["@type"] == "searchChatsOnServer":
+                raise driver.DriverError("Search failed")
+            return original(payload, timeout)
+
+        instance.client.request = request
+        with tempfile.TemporaryDirectory() as root:
+            manifest = Path(root) / "group.json"
+            with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                driver.prepare_owned_group(instance, manifest)
+            for _ in range(2):
+                with self.assertRaisesRegex(driver.DriverError, "Search failed"):
+                    driver.cleanup_owned_group(instance, manifest)
+                self.assertEqual(driver.read_json(manifest)["status"], "create-refused")
+
+    def test_unfinished_search_after_a_rate_limit_outlives_a_later_empty_search(self):
+        # -7 has the run's title; -9 cannot be read.
+        for ids in ([-7, -9], [-9]):
+            for forum in (True, False):
+                instance = self.forum_fixture(True) if forum else self.fixture()
+                original = instance.client.request
+
+                def request(payload, timeout=20):
+                    if payload["@type"] == "createNewBasicGroupChat":
+                        raise td_error(429, "Too Many Requests: retry after 60")
+                    if payload["@type"] == "searchChatsOnServer":
+                        return {"chat_ids": found}
+                    if payload["@type"] == "getChat" and payload["chat_id"] == -7:
+                        return {"id": -7, "title": title}
+                    if payload["@type"] == "getChat" and payload["chat_id"] == -9:
+                        raise driver.DriverError("Read failed")
+                    return original(payload, timeout)
+
+                instance.client.request = request
+                with self.subTest(ids=ids, forum=forum), tempfile.TemporaryDirectory() as root:
+                    manifest = Path(root) / "record.json"
+                    with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                        if forum:
+                            driver.prepare_forum(instance, manifest, True)
+                        else:
+                            driver.prepare_owned_group(instance, manifest)
+                    title = driver.read_json(manifest)["title"]
+                    for found in (ids, []):
+                        if forum:
+                            result = driver.cleanup_forum(instance, manifest, True)
+                            self.assertEqual((result["ok"], result["status"]), (False, "uncertain-creation"))
+                        else:
+                            with self.assertRaises(driver.DriverError):
+                                driver.cleanup_owned_group(instance, manifest)
+
+    def test_forum_matches_after_a_rate_limit_outlive_a_later_empty_search(self):
+        instance = self.forum_fixture(True)
+        original = instance.client.request
+        found = [-7, -8]
+
+        def request(payload, timeout=20):
+            if payload["@type"] == "createNewBasicGroupChat":
+                raise td_error(429, "Too Many Requests: retry after 60")
+            if payload["@type"] == "searchChatsOnServer":
+                return {"chat_ids": found}
+            if payload["@type"] == "getChat" and payload["chat_id"] in (-7, -8):
+                return {"id": payload["chat_id"], "title": title}
+            return original(payload, timeout)
+
+        instance.client.request = request
+        with tempfile.TemporaryDirectory() as root:
+            manifest = Path(root) / "owned-test-forum.json"
+            with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                driver.prepare_forum(instance, manifest, True)
+            title = driver.read_json(manifest)["title"]
+            for found in ([-7, -8], []):
+                result = driver.cleanup_forum(instance, manifest, True)
+                self.assertEqual((result["ok"], result["status"]), (False, "uncertain-creation"))
+
+    def test_failed_search_after_a_rate_limit_keeps_the_forum_uncertain(self):
+        instance = self.forum_fixture(True)
+        original = instance.client.request
+
+        def request(payload, timeout=20):
+            if payload["@type"] == "createNewBasicGroupChat":
+                raise td_error(429, "Too Many Requests: retry after 60")
+            if payload["@type"] == "searchChatsOnServer":
+                raise driver.DriverError("Search failed")
+            return original(payload, timeout)
+
+        instance.client.request = request
+        with tempfile.TemporaryDirectory() as root:
+            manifest = Path(root) / "owned-test-forum.json"
+            with self.assertRaisesRegex(driver.TdRequestError, "retry after 60"):
+                driver.prepare_forum(instance, manifest, True)
+            for _ in range(2):
+                result = driver.cleanup_forum(instance, manifest, True)
+                self.assertEqual((result["ok"], result["status"]), (False, "uncertain-creation"))
+                self.assertIn("Search failed", result["error"])
+
+    def test_uncertain_creation_is_not_retried_or_released_as_clean(self):
+        for error in (driver.DriverError("Timed out"), td_error(500, "Timed out")):
+            with self.subTest(str(error)):
+                self.assert_uncertain_group_is_retained(error)
+
+    def assert_uncertain_group_is_retained(self, error):
+        instance = self.fixture()
+        instance.client.creation_error = error
         with tempfile.TemporaryDirectory() as root:
             manifest = Path(root) / "group.json"
             with self.assertRaisesRegex(driver.DriverError, "Timed out"):
