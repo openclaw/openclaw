@@ -2338,6 +2338,8 @@ it.each(
         "seed syntax revised",
         "seed syntax shared",
         "spaced complete",
+        "range key",
+        "range value",
         "middle exact",
         "middle formatted",
         "middle shared",
@@ -2377,17 +2379,19 @@ it.each(
       ...(mode !== "ordinary" ? { async: true as const } : {}),
       id: mode === "replaced" ? "other" : "call",
       name: mode === "renamed" ? "different" : tool.name,
-      arguments: mode.startsWith("seed syntax ")
-        ? { page: 1, q: mode.endsWith(" shared") ? "read later" : "new" }
-        : mode.endsWith(" shared")
-          ? { q: "read later" }
-          : mode === "nested revised"
-            ? { status: "open" }
-            : mode === "nested retained"
-              ? { filters: { status: "open" } }
-              : mode.endsWith("revised")
-                ? { q: "final" }
-                : tool.arguments,
+      arguments: mode.startsWith("range ")
+        ? { a: 1, b: 2, c: "new" }
+        : mode.startsWith("seed syntax ")
+          ? { page: 1, q: mode.endsWith(" shared") ? "read later" : "new" }
+          : mode.endsWith(" shared")
+            ? { q: "read later" }
+            : mode === "nested revised"
+              ? { status: "open" }
+              : mode === "nested retained"
+                ? { filters: { status: "open" } }
+                : mode.endsWith("revised")
+                  ? { q: "final" }
+                  : tool.arguments,
       ...(mode.startsWith("signature ")
         ? { argumentsSignature: { value: JSON.stringify(tool.arguments), raw: '{"q": "ready"}' } }
         : {}),
@@ -2434,8 +2438,13 @@ it.each(
     const backdated = mode.startsWith("backdated ");
     const heldText = mode.startsWith("backdated buffered ");
     const middle = mode.startsWith("middle ");
-    const fragments =
-      middle || mode === "tail shared"
+    const fragments = mode.startsWith("range ")
+      ? [
+          '{"a":1,"b":2',
+          mode === "range key" ? ',"c":' : ',"c":"n',
+          mode === "range key" ? '"old"}' : 'ow"}',
+        ]
+      : middle || mode === "tail shared"
         ? ['{"q":"r', "ea", "dy", mode === "middle formatted" ? '" }' : '"}']
         : mode === "spaced complete"
           ? ['{"q":"', "ready", '" }']
@@ -2473,7 +2482,9 @@ it.each(
       for (const delta of fragments) {
         source.push(
           { type: "toolcall_delta", contentIndex: 0, partial, delta },
-          (middle && delta === "ea") || (mode === "tail shared" && delta === "dy")
+          (mode.startsWith("range ") && delta === fragments[1]) ||
+            (middle && delta === "ea") ||
+            (mode === "tail shared" && delta === "dy")
             ? { snapshotAt: start + 40 }
             : mode.startsWith("timedDelta ")
               ? { snapshotAt: start + 55, provisional: true }
@@ -2562,7 +2573,8 @@ it.each(
       mode === "snapshot earlier" ||
       mode === "snapshot only retained" ||
       (backdated && mode.endsWith(" retained")) ||
-      (middle && mode !== "middle revised");
+      (middle && mode !== "middle revised") ||
+      mode === "range value";
     const first =
       snapshot || heldText
         ? undefined
@@ -2581,6 +2593,7 @@ it.each(
                     "split retained",
                     "spaced complete",
                     "tail shared",
+                    "range key",
                     "formatted",
                     "ended retained",
                     "prefix retained",

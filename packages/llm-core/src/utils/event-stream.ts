@@ -432,13 +432,14 @@ function confirmRetainedValues(preview: ToolPreview, text: string) {
       if (!part || part.end > common) {
         return;
       }
+      const previousEnd = fragments[index - 1]?.end ?? preview.prefix.length;
+      if (previousEnd >= end) {
+        break;
+      }
       if (part.end > start) {
         part.decision.confirmed = true;
       }
       index++;
-      if (part.end >= end) {
-        break;
-      }
     }
   }
 }
