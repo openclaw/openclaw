@@ -83,6 +83,41 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
     }
   });
 
+  it("keeps deferred batches cancellable until adoption starts", async () => {
+    const stop = new AbortController();
+    const sources = [createLifecycle(), { ...createLifecycle(), abortSignal: stop.signal }];
+    const { lifecycle } = fanInChannelIngressLifecycles(sources);
+    lifecycle?.onDeferred();
+    lifecycle?.onAdoptionFinalizing();
+    const reason = new Error("watch stopped");
+    stop.abort(reason);
+    expect(lifecycle?.abortSignal.reason).toBe(reason);
+
+    // A transport can settle a completed side effect after its watch stopped.
+    const late = fanInChannelIngressLifecycles(sources);
+    await late.settle();
+    expect(late.lifecycle?.abortSignal.reason).toBe(reason);
+    for (const source of sources) {
+      expect(source.onAdopted).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("stops forwarding claim cancellation after a failed release", async () => {
+    const stop = new AbortController();
+    const source = {
+      ...createLifecycle(),
+      abortSignal: stop.signal,
+      onAbandoned: async () => {
+        throw new Error("release failed");
+      },
+    };
+    const batch = fanInChannelIngressLifecycles([createLifecycle(), source]);
+
+    await expect(batch.abandon()).rejects.toThrow("release failed");
+    stop.abort();
+    expect(batch.lifecycle?.abortSignal.aborted).toBe(false);
+  });
+
   it("settles or abandons claims that no reply lane adopted", async () => {
     const lifecycle = { ...createLifecycle(), onFailed: vi.fn(async () => {}) };
 

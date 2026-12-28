@@ -215,6 +215,21 @@ export function fanInChannelIngressLifecycles(
     };
   }
 
+  let abortSignal = first.abortSignal;
+  let retireClaimCancellation: (() => void) | undefined;
+  if (lifecycles.length > 1) {
+    const claims = AbortSignal.any(lifecycles.map((source) => source.abortSignal));
+    const batch = new AbortController();
+    const cancel = () => batch.abort(claims.reason);
+    if (claims.aborted) {
+      cancel();
+    } else {
+      claims.addEventListener("abort", cancel, { once: true });
+      retireClaimCancellation = () => claims.removeEventListener("abort", cancel);
+    }
+    abortSignal = batch.signal;
+  }
+
   let handedOff = false;
   let settledAll = false;
   const settleOnce = async (run: () => Promise<void>) => {
@@ -222,7 +237,11 @@ export function fanInChannelIngressLifecycles(
       return;
     }
     settledAll = true;
-    await run();
+    try {
+      await run();
+    } finally {
+      retireClaimCancellation?.();
+    }
   };
   const fanOut = async (
     invoke: (lifecycle: ChannelIngressLifecycle) => void | Promise<void>,
@@ -246,6 +265,9 @@ export function fanInChannelIngressLifecycles(
     );
   const failAll = (error: unknown) => settleOnce(() => failEach(lifecycles, error));
   const adoptAll = async () => {
+    // One reply takes custody of the whole batch. Keep the writes ordered,
+    // but don't let shutdown of a later claim cancel an already adopted turn.
+    retireClaimCancellation?.();
     for (const [index, lifecycle] of lifecycles.entries()) {
       try {
         await lifecycle.onAdopted();
@@ -271,10 +293,7 @@ export function fanInChannelIngressLifecycles(
     );
   return {
     lifecycle: {
-      abortSignal:
-        lifecycles.length === 1
-          ? first.abortSignal
-          : AbortSignal.any(lifecycles.map((lifecycle) => lifecycle.abortSignal)),
+      abortSignal,
       onAdopted: async () => {
         handedOff = true;
         await adoptAll();

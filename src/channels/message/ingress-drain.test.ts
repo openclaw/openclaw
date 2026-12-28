@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { fanInChannelIngressLifecycles } from "../../plugin-sdk/channel-ingress-runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.js";
@@ -287,6 +288,49 @@ describe("channel ingress drain", () => {
       expect(await queue.listClaims()).toEqual([]);
       expect(await queue.listPending()).toHaveLength(1);
       drain.dispose();
+    });
+  });
+
+  it("keeps one adopted reply alive when the watch stops between claim writes", async () => {
+    await withTempState(async (stateDir) => {
+      const queue = createTestIngressQueue(stateDir);
+      const watch = new AbortController();
+      const sources: ChannelIngressDispatchLifecycle[] = [];
+      const ids = ["first", "second"];
+      for (const id of ids) {
+        await queue.enqueue(id, { text: id }, { laneKey: id });
+      }
+      const drain = createChannelIngressDrain<Payload>({
+        abortSignal: watch.signal,
+        orderBy: "id",
+        queue: {
+          ...queue,
+          complete: async (...args) => {
+            const committed = await queue.complete(...args);
+            watch.abort();
+            return committed;
+          },
+        },
+        dispatchClaimedEvent: (_event, source) => {
+          sources.push(source);
+          return { kind: "deferred" };
+        },
+      });
+      try {
+        expect(await drain.drainOnce()).toEqual({ started: 2 });
+        await drain.waitForIdle();
+        const lifecycle = expectDefined(fanInChannelIngressLifecycles(sources).lifecycle, "batch");
+        await lifecycle.onAdopted();
+        expect(sources.map((source) => source.abortSignal.aborted)).toEqual([false, true]);
+        expect(await queue.listClaims()).toEqual([]);
+        expect(await queue.listPending()).toEqual([]);
+        for (const id of ids) {
+          expect((await queue.enqueue(id, { text: id })).kind).toBe("completed");
+        }
+        expect(lifecycle.abortSignal.aborted).toBe(false);
+      } finally {
+        drain.dispose();
+      }
     });
   });
 
