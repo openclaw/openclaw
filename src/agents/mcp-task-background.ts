@@ -41,6 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
+import { presentToolErrorResult, presentToolErrors, shortenToolStatus } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -52,8 +53,15 @@ const MAX_RESULT_CHARS = 800_000;
 
 type McpTaskResult = Awaited<ReturnType<McpTaskFollower>>;
 
-async function renderResult(result: McpTaskResult, session: ProcessSession): Promise<string> {
-  const { content } = projectMcpCallToolResult(result, {});
+async function renderResult(
+  result: McpTaskResult,
+  session: ProcessSession,
+  call: { serverName: string; toolName: string },
+): Promise<string> {
+  const { content } = presentToolErrorResult(
+    projectMcpCallToolResult(result, { mcpServer: call.serverName }),
+    { toolName: `${call.serverName}/${call.toolName}` },
+  );
   const rendered = await Promise.all(
     content.map(async (block) => {
       if (block.type === "text") {
@@ -189,6 +197,12 @@ export async function followMcpTask(
       exitReason,
     };
   };
+  let finalStatus: string | undefined;
+  const describeFailure = (reason: string) =>
+    presentToolErrors(
+      { toolName: `${call.serverName}/${call.toolName}` },
+      finalStatus ? [finalStatus, reason] : [reason],
+    );
   const settled = createDeferredCore<McpTaskResult>();
   void settled.promise.catch(() => undefined);
   await prepareExecExitNotification(
@@ -198,11 +212,24 @@ export async function followMcpTask(
     defaults.sessionKey,
   );
   const complete = async (result: McpTaskResult) => {
-    const text = session.backgrounded ? await renderResult(result, session) : "";
+    const reported =
+      result.isError && finalStatus
+        ? {
+            ...result,
+            content: [
+              { type: "text" as const, text: shortenToolStatus(finalStatus) },
+              ...result.content,
+            ],
+          }
+        : result;
+    const text = session.backgrounded ? await renderResult(reported, session, call) : "";
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
     if (result.isError) {
       await finish(failure(text));
       return;
+    }
+    if (finalStatus) {
+      appendOutput(session, "stdout", `${finalStatus}\n`);
     }
     appendOutput(session, "stdout", `\n${text}`);
     await finish({
@@ -219,7 +246,13 @@ export async function followMcpTask(
     try {
       const result = await task.settle({
         signal: stopController.signal,
-        onStatus: (message) => appendOutput(session, "stdout", `${message}\n`),
+        onStatus: (message, status) => {
+          if (status !== undefined && status !== "working") {
+            finalStatus = message;
+          } else {
+            appendOutput(session, "stdout", `${message}\n`);
+          }
+        },
       });
       if (!session.backgrounded) {
         settled.resolve(result);
@@ -234,7 +267,7 @@ export async function followMcpTask(
           result = await task.cancel();
         } catch (cancelError) {
           session.cleanupUncertain = true;
-          await finish(failure(describeUnconfirmedMcpStop(cancelError)));
+          await finish(failure(describeFailure(describeUnconfirmedMcpStop(cancelError))));
           return;
         }
         if (
@@ -252,7 +285,7 @@ export async function followMcpTask(
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();
       } else {
-        await finish(failure(redactMcpDiagnosticError(error)));
+        await finish(failure(describeFailure(redactMcpDiagnosticError(error))));
       }
     } finally {
       requestSignal?.removeEventListener("abort", onRequestAbort);
