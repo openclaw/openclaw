@@ -5,6 +5,7 @@ import {
   type MockOpenAiCodeModeExecSurface,
   type FindMockToolPlan,
   type MockToolPlan,
+  MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
   matchesMockCall,
   type ResponsesInputItem,
   type StreamEvent,
@@ -226,8 +227,10 @@ function findGeneratedCodeModeWaitTarget(
         ("runId" in parsed && parsed.runId === waitId))
     ) {
       const target = findToolCallByCallId(input.slice(0, i), item.call_id);
-      if (isGeneratedCodeModeExecCall(target)) {
-        return target;
+      if (target && isGeneratedCodeModeExecCall(target)) {
+        // Only waits after this pending exec and through the answered call
+        // belong to this replay. A pending result can be polled repeatedly.
+        return { root: target, first: i + 1, last: input.lastIndexOf(toolCall), args };
       }
     }
   }
@@ -400,6 +403,34 @@ function conflictsWithToolPlan(
   });
 }
 
+function readEchoedWaits(
+  input: ResponsesInputItem[],
+  chain: NonNullable<ReturnType<typeof findGeneratedCodeModeWaitTarget>>,
+) {
+  const waits: MockToolPlan[] = [];
+  for (
+    let i = chain.last;
+    i >= chain.first && waits.length < MOCK_OPENAI_DEBUG_REQUEST_LIMIT;
+    i--
+  ) {
+    const call = input[i];
+    if (
+      call?.type === "function_call" &&
+      call.name === "wait" &&
+      typeof call.call_id === "string" &&
+      isDeepStrictEqual(readWaitArguments(call), chain.args)
+    ) {
+      waits.push({
+        plannedToolCallId: call.call_id,
+        plannedToolName: "wait",
+        plannedToolArgs: chain.args,
+        ...(typeof call.id === "string" ? { plannedToolItemId: call.id } : {}),
+      });
+    }
+  }
+  return waits.reverse();
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -417,7 +448,8 @@ export function readScenarioToolCompletion(
     input,
     wire?.plannedToolCallId ?? toolOutputCallId,
   );
-  const waitTarget = completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall);
+  const chain = completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall);
+  const waitTarget = chain?.root;
   const rootCall = waitTarget ?? completedToolCall;
   const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : toolOutputCallId;
   const completedTool = readScenarioCompletedTool(rootCall);
@@ -479,17 +511,7 @@ export function readScenarioToolCompletion(
     toolOutput,
     completedToolName,
     echoedPlan,
-    echoedWait:
-      waitTarget && typeof completedToolCall?.call_id === "string"
-        ? {
-            plannedToolCallId: completedToolCall.call_id,
-            plannedToolName: "wait",
-            plannedToolArgs: readWaitArguments(completedToolCall),
-            ...(typeof completedToolCall.id === "string"
-              ? { plannedToolItemId: completedToolCall.id }
-              : {}),
-          }
-        : undefined,
+    echoedWaits: !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
       plan &&

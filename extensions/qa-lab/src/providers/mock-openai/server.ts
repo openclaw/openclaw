@@ -1947,8 +1947,8 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
     if (recovering && root) {
       task.started = true;
-      if (completion.echoedWait) {
-        task.waits.push({ ...completion.echoedWait, root });
+      for (const wait of completion.echoedWaits) {
+        task.waits.push({ ...wait, root });
       }
     }
     const rawByteLength = Buffer.byteLength(request.raw);

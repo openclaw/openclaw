@@ -1361,6 +1361,13 @@ describe("qa mock openai server", () => {
         expect(await openAiReply(server, replay, options("waiting"))).toBe("");
         expect(await openAiReply(server, [invalid, done], options("waiting"))).toBe("");
       }
+      const restored = options("restored-chain");
+      expect(await openAiReply(server, [...chain, second, done], restored)).toBe(marker);
+      for (const invalid of [wrongTarget, otherWait]) {
+        expect(await openAiReply(server, [invalid, done], restored)).toBe("");
+      }
+      expect(await openAiReply(server, [resumed], restored)).toBe(marker);
+      expect(await openAiReply(server, [done], restored)).toBe(marker);
       expect(await openAiReply(server, [...chain, second, done], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [done], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
