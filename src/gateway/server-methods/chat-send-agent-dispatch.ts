@@ -43,6 +43,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
@@ -500,7 +501,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               !p.queueMode &&
               input.steer?.timing === "after-tool" &&
               input.policy.mode === "steer" &&
-              hasEarlierWaitingInput(input);
+              hasEarlierWaitingInput(input, isPersonInput(ctx));
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,
