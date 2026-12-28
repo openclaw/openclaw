@@ -37,11 +37,11 @@ function inlineCodeSpans(markdown: string) {
 
 describe("chunkDiscordText", () => {
   it.each([
-    { maxLines: Number.MAX_SAFE_INTEGER, messages: 4, searches: 0, join: "" },
-    { maxLines: 17, messages: 59, searches: 1000, join: "\n" },
+    { maxLines: Number.MAX_SAFE_INTEGER, lengths: [2000, 2000, 2000, 999], searches: 0, join: "" },
+    { maxLines: 17, lengths: [...Array<number>(58).fill(118), 97], searches: 1000, join: "\n" },
   ])(
     "bounds line searches for a report with maxLines=$maxLines",
-    ({ maxLines, messages, searches, join }) => {
+    ({ maxLines, lengths, searches, join }) => {
       const text = Array<string>(1000).fill("row-01").join("\n");
       const search = vi.spyOn(String.prototype, "indexOf");
       let chunks: string[];
@@ -52,7 +52,7 @@ describe("chunkDiscordText", () => {
       } finally {
         search.mockRestore();
       }
-      expect(chunks).toHaveLength(messages);
+      expect(chunks.map((chunk) => chunk.length)).toEqual(lengths);
       expect(chunks.join(join)).toBe(text);
       expect(lineSearches).toBeLessThanOrEqual(searches);
     },
