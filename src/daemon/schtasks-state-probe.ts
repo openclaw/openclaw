@@ -267,31 +267,12 @@ export function probeScheduledTaskState(
       };
 }
 
-export async function isScheduledTaskDefinitionAbsent({
-  taskName,
-  resolveDefinitionPaths,
-  deadline,
-  onFound,
-}: {
-  taskName: string;
-  resolveDefinitionPaths: () => readonly string[];
-  deadline?: number;
-  onFound?: (task: ScheduledTaskSnapshot) => void;
-}): Promise<boolean> {
-  const remainingTimeout = () =>
-    deadline === undefined ? undefined : deadline - performance.now();
+export async function areScheduledTaskDefinitionPathsAbsent(
+  resolveDefinitionPaths: () => readonly string[],
+  deadline?: number,
+): Promise<boolean> {
   const expired = () => deadline !== undefined && performance.now() >= deadline;
   if (expired()) {
-    return false;
-  }
-  const probe = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
-  if (probe.status === "unknown") {
-    throw new ScheduledTaskInspectionError(probe);
-  }
-  if (probe.status === "found") {
-    onFound?.(probe);
-  }
-  if (probe.status !== "missing" || expired()) {
     return false;
   }
   for (const pathname of resolveDefinitionPaths()) {
@@ -317,17 +298,36 @@ export async function isScheduledTaskDefinitionAbsent({
       return false;
     }
   }
-  if (expired()) {
+  return !expired();
+}
+
+export async function isScheduledTaskDefinitionAbsent({
+  taskName,
+  resolveDefinitionPaths,
+  deadline,
+}: {
+  taskName: string;
+  resolveDefinitionPaths: () => readonly string[];
+  deadline?: number;
+}): Promise<boolean> {
+  const probe = () => {
+    const remaining = deadline === undefined ? undefined : deadline - performance.now();
+    const result = probeScheduledTaskState(taskName, remaining, deadline);
+    if (result.status === "unknown") {
+      throw new ScheduledTaskInspectionError(result);
+    }
+    return result;
+  };
+  const expired = () => deadline !== undefined && performance.now() >= deadline;
+  if (
+    expired() ||
+    probe().status !== "missing" ||
+    !(await areScheduledTaskDefinitionPathsAbsent(resolveDefinitionPaths, deadline)) ||
+    expired()
+  ) {
     return false;
   }
-  const current = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
-  if (current.status === "unknown") {
-    throw new ScheduledTaskInspectionError(current);
-  }
-  if (current.status === "found") {
-    onFound?.(current);
-  }
-  return current.status === "missing" && !expired();
+  return probe().status === "missing" && !expired();
 }
 
 export function listScheduledTasks(

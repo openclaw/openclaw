@@ -49,7 +49,8 @@ export async function readManagedGatewayBindingState(
     );
   }
   if (verifyInvoking && timeoutMs !== undefined) {
-    const deadline = performance.now() + timeoutMs;
+    const started = performance.now();
+    const deadline = started + timeoutMs;
     const { env } = binding;
     const observed = await inspectWindowsInvokingTaskDefinition(env, deadline);
     assertTaskInspectionDeadline(deadline);
@@ -78,7 +79,10 @@ export async function readManagedGatewayBindingState(
       };
     }
     readObservedWindowsCommand = observed.readObservedCommand;
-    timeoutMs = deadline - performance.now();
+    // The finite proof budget brackets the named definition. Installed load and
+    // runtime reads retain their native budgets unless the caller bounded the whole read.
+    timeoutMs =
+      options.timeoutMs === undefined ? undefined : started + options.timeoutMs - performance.now();
   }
   const state = await readGatewayServiceState(resolveGatewayService(), {
     env: binding.env,

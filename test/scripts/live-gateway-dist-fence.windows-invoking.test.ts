@@ -5,8 +5,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import * as inventory from "../../src/daemon/inspect.js";
 import { readManagedGatewayBindingState } from "../../src/daemon/managed-gateway-bindings.js";
+import * as definitionSession from "../../src/daemon/schtasks-definition-session.js";
 import { resolveStartupEntryPath } from "../../src/daemon/schtasks-layout.js";
 import * as taskProcess from "../../src/daemon/schtasks-process.js";
+import type { ScheduledTaskSnapshot } from "../../src/daemon/schtasks-state-probe.js";
 import * as service from "../../src/daemon/service.js";
 import * as lock from "../../src/infra/gateway-lock.js";
 import * as roots from "../../src/infra/windows-install-roots.js";
@@ -28,6 +30,15 @@ const nativeResult = (status: number, stdout: string) => ({
   output: [null, stdout, ""],
   signal: null,
 });
+
+function namedSession(opening: ScheduledTaskSnapshot[], closing = opening) {
+  const readClosing = vi.fn(async () => closing);
+  const connection = { tasks: opening, readClosing, [Symbol.asyncDispose]: vi.fn(async () => {}) };
+  const open = vi
+    .spyOn(definitionSession, "openScheduledTaskDefinitionSession")
+    .mockResolvedValue(connection);
+  return { open, readClosing, connection };
+}
 
 it.each([
   "absent",
@@ -68,15 +79,12 @@ it.each([
       [startupCmd, path.join(directory, "login.cmd")],
       [startupVbs, path.join(directory, "login.vbs")],
     ]);
-    const native = vi.mocked(spawnSync);
-    native.mockReset();
-    native.mockReturnValue(nativeResult(1, "-2147024894"));
+    const lookup = namedSession(
+      [],
+      scenario === "task appeared" ? [{ taskPath: selected, state: 2 }] : [],
+    );
     if (scenario === "task denied") {
-      native.mockReturnValueOnce(nativeResult(1, "-2147024891"));
-    } else if (scenario === "task appeared") {
-      native
-        .mockReturnValueOnce(nativeResult(1, "-2147024894"))
-        .mockReturnValueOnce(nativeResult(0, JSON.stringify({ taskPath: selected, state: 2 })));
+      lookup.open.mockRejectedValue(new Error("Task definition access denied."));
     }
     vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
     const lstat = fs.lstat.bind(fs);
@@ -146,21 +154,14 @@ it.each([
       return resolveLiveManagedGatewayDistFence(directory, { env, requireVerified: true });
     });
     expect(result.refuse).toBe(scenario !== "absent");
-    expect(
-      native.mock.calls.every(([, argv]) =>
-        Buffer.from(String(argv?.at(-1)), "base64")
-          .toString("utf16le")
-          .includes(Buffer.from(selected).toString("base64")),
-      ),
-    ).toBe(true);
+    expect(lookup.open).toHaveBeenCalledExactlyOnceWith(expect.any(Number), selected);
     const firstReadOnly =
       scenario === "task denied" ||
       scenario === "launcher denied" ||
       scenario === "drive-root relative" ||
       scenario === "incomplete UNC" ||
-      scenario === "nonliteral script" ||
-      Boolean(orphan);
-    expect(native).toHaveBeenCalledTimes(firstReadOnly ? 1 : 2);
+      scenario === "nonliteral script";
+    expect(lookup.readClosing).toHaveBeenCalledTimes(firstReadOnly ? 0 : 1);
     if (scenario === "absent") {
       expect(paths.mock.calls.map(([pathname]) => pathname)).toEqual(
         expect.arrayContaining([env.OPENCLAW_TASK_SCRIPT, startupCmd, startupVbs]),
@@ -181,27 +182,19 @@ it.each([
 });
 
 it.each(["selected", "different"] as const)(
-  "uses the first named Scheduler observation for a %s installed command",
+  "uses the fresh named Scheduler observation for a %s installed command",
   async (registration) => {
     await withMockedPlatform("win32", async () => {
       const name = "Primary Gateway";
       const exe = "C:\\Other\\openclaw.exe";
       const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
-      const query = vi.mocked(spawnSync);
-      query.mockReset();
-      query.mockReturnValueOnce(
-        nativeResult(
-          0,
-          JSON.stringify({
-            taskPath: registration === "selected" ? name : "Another Task",
-            state: 3,
-            actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
-          }),
-        ),
-      );
-      query.mockImplementation(() => {
-        throw new Error("Duplicate selected task lookup");
-      });
+      const lookup = namedSession([
+        {
+          taskPath: registration === "selected" ? name : "Another Task",
+          state: 3,
+          actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
+        },
+      ]);
       vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
       const installed = vi.fn(async () => true);
       const loaded = vi.fn(async () => true);
@@ -230,31 +223,40 @@ it.each(["selected", "different"] as const)(
           expect(operation).not.toHaveBeenCalled();
         }
       }
-      expect(query).toHaveBeenCalledOnce();
+      expect(lookup.open).toHaveBeenCalledExactlyOnceWith(expect.any(Number), name);
+      expect(lookup.readClosing).toHaveBeenCalledOnce();
     });
   },
 );
 
-it.each([1, 31_000])(
-  "reads installed invoking load and runtime with %i ms native connections",
-  async (latency) => {
+it.each([
+  { latency: 1, budget: undefined },
+  { latency: 31_000, budget: undefined },
+  { latency: 31_000, budget: 60_000 },
+  { latency: 31_000, budget: 120_000 },
+])(
+  "reads installed invoking load and runtime with $latency ms native connections and budget $budget",
+  async ({ latency, budget }) => {
     await withMockedPlatform("win32", async () => {
       const name = "Primary Gateway";
       const exe = "C:\\Other\\openclaw.exe";
       const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
       const query = vi.mocked(spawnSync);
       query.mockReset();
-      const registration = nativeResult(
-        0,
-        JSON.stringify({
-          taskPath: name,
-          state: 3,
-          actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
-        }),
-      );
+      const row = {
+        taskPath: name,
+        state: 3,
+        actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
+      };
+      const registration = nativeResult(0, JSON.stringify(row));
+      const lookup = namedSession([row]);
       const reads: string[] = [];
       let elapsed = performance.now();
       vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+      lookup.open.mockImplementation(async () => {
+        elapsed += latency;
+        return lookup.connection;
+      });
       query.mockImplementation((_exe, argv, opts) => {
         const script = Buffer.from(String(argv?.at(-1)), "base64").toString("utf16le");
         if (
@@ -280,10 +282,14 @@ it.each([1, 31_000])(
           pid: null,
         });
       const owner = vi.spyOn(lock, "readActiveGatewayLockIdentity").mockResolvedValue(undefined);
-      const state = readManagedGatewayBindingState({ env }, { verifyWindowsInvokingAbsence: true });
-      if (latency === 31_000) {
+      const state = readManagedGatewayBindingState(
+        { env },
+        { verifyWindowsInvokingAbsence: true, timeoutMs: budget },
+      );
+      if (budget === 60_000) {
         await expect(state).rejects.toThrow();
-        expect(reads).toEqual([name, name]);
+        expect(lookup.open).toHaveBeenCalledOnce();
+        expect(reads).toEqual([name]);
         expect(processRead).not.toHaveBeenCalled();
         return;
       }
@@ -293,14 +299,70 @@ it.each([1, 31_000])(
         command: { programArguments: [exe, "gateway", "run"] },
         runtime: { status: "stopped", state: "Ready" },
       });
-      expect(reads).toEqual([name, name, name]);
+      expect(lookup.open).toHaveBeenCalledOnce();
+      expect(lookup.readClosing).toHaveBeenCalledOnce();
+      expect(reads).toEqual([name, name]);
       expect(processRead).toHaveBeenCalledOnce();
       expect(owner).toHaveBeenCalledOnce();
     });
   },
 );
 
+it.each(["separate", "overlapping"] as const)(
+  "allows only the physically separate checkout when the selected task is queued: %s",
+  async (layout) => {
+    await withTestDir({ prefix: "gateway-selected-layout-" }, async (root) => {
+      const serving = path.join(root, "installed");
+      const candidate = layout === "separate" ? path.join(root, "checkout") : serving;
+      for (const dir of new Set([serving, candidate])) {
+        await fs.mkdir(path.join(dir, "dist"), { recursive: true });
+        await fs.writeFile(path.join(dir, "package.json"), '{"name":"openclaw"}');
+      }
+      const entry = path.join(serving, "dist", "index.js");
+      await fs.writeFile(entry, "");
+      const name = "Selected Gateway";
+      const exe = "C:\\Synthetic\\node.exe";
+      const row = {
+        taskPath: name,
+        state: 2,
+        actions: [
+          { type: 0, path: exe, arguments: `"${entry}" gateway run`, workingDirectory: "" },
+        ],
+      };
+      const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
+      await withMockedPlatform("win32", async () => {
+        vi.spyOn(inventory, "listManagedOpenClawGatewayServices").mockResolvedValue({
+          services: [],
+          errors: [],
+        });
+        namedSession([row]);
+        vi.mocked(spawnSync)
+          .mockReset()
+          .mockReturnValue(nativeResult(0, JSON.stringify(row)));
+        vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+        vi.spyOn(taskProcess, "readBoundedScheduledTaskProcess").mockResolvedValue({
+          command: { programArguments: [exe, entry, "gateway", "run"] },
+          port: 18789,
+          pid: null,
+        });
+        vi.spyOn(lock, "readActiveGatewayLockIdentity").mockResolvedValue(undefined);
+        const result = await resolveLiveManagedGatewayDistFence(candidate, {
+          env,
+          requireVerified: true,
+        });
+        expect(result.refuse).toBe(layout === "overlapping");
+        if (layout === "overlapping") {
+          expect(result).toMatchObject({
+            message: expect.stringContaining("still using overlapping build outputs"),
+          });
+        }
+      });
+    });
+  },
+);
+
 it("keeps an expired invoking proof closed before starting Task Scheduler", async () => {
+  const lookup = namedSession([]);
   vi.mocked(spawnSync).mockClear();
   await withMockedPlatform("win32", async () => {
     await expect(
@@ -314,4 +376,5 @@ it("keeps an expired invoking proof closed before starting Task Scheduler", asyn
     ).rejects.toThrow("timed out");
   });
   expect(spawnSync).not.toHaveBeenCalled();
+  expect(lookup.open).not.toHaveBeenCalled();
 });

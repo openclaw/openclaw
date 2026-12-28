@@ -26,6 +26,7 @@ import {
 import { resolveGatewayTaskScriptPath as resolveTaskScriptPath } from "./paths.js";
 import { assertTaskInspectionDeadline, readTaskFile } from "./schtasks-inspection-deadline.js";
 import {
+  areScheduledTaskDefinitionPathsAbsent,
   isScheduledTaskDefinitionAbsent,
   type ScheduledTaskSnapshot,
   probeScheduledTaskState,
@@ -257,17 +258,24 @@ export async function inspectWindowsInvokingTaskDefinition(
   env: GatewayServiceEnv,
   deadline: number,
 ) {
-  let readObservedCommand: GatewayService["readCommand"] | undefined;
-  const absent = await isScheduledTaskDefinitionAbsent({
-    taskName: resolveTaskName(env),
-    resolveDefinitionPaths: () => resolveLiteralScheduledTaskDefinitionPaths(env),
-    deadline,
-    onFound: (task) => {
-      readObservedCommand = (current, options) =>
-        readSelectedTaskCommand(current, { ...options, deadline }, task);
-    },
-  });
-  return { absent, readObservedCommand };
+  assertTaskInspectionDeadline(deadline);
+  const { openScheduledTaskDefinitionSession } = await import("./schtasks-definition-session.js");
+  await using session = await openScheduledTaskDefinitionSession(deadline, resolveTaskName(env));
+  const opening = session.tasks[0];
+  const missingPaths =
+    !opening &&
+    (await areScheduledTaskDefinitionPathsAbsent(
+      () => resolveLiteralScheduledTaskDefinitionPaths(env),
+      deadline,
+    ));
+  const [current] = await session.readClosing();
+  if (opening && !current) {
+    throw new Error("Scheduled Task registration disappeared during inspection.");
+  }
+  const readObservedCommand: GatewayService["readCommand"] | undefined = current
+    ? (selected, options) => readSelectedTaskCommand(selected, { ...options, deadline }, current)
+    : undefined;
+  return { absent: !current && missingPaths, readObservedCommand };
 }
 
 async function readSelectedTaskCommand(
