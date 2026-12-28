@@ -713,6 +713,49 @@ describe("formatAssistantErrorText", () => {
     ).toBe(true);
   });
 
+  it("keeps a rejected value with its own proxy diagnostic", () => {
+    const message = "Request rejected";
+    const quote = 'Invalid value: "Service temporarily unavailable"';
+    const type = "invalid_request_error";
+    const field = { type, param: "mode", message: quote };
+    for (const padding of ["", "x".repeat(800)]) {
+      for (const [detail, reason] of [
+        [{ status: 503, ...field }, "format"],
+        [{ status: 503, error: field }, "format"],
+        [
+          { status: 503, message: quote, param: "mode", error: { type, message: "Other error" } },
+          "format",
+        ],
+        [field, "format"],
+        [{ status: 503, param: "mode", error: { type, message: quote } }, "overloaded"],
+        [{ status: 503, ...field, error: "Service temporarily unavailable" }, "overloaded"],
+        [
+          { status: 503, ...field, message: quote + ". Service temporarily unavailable" },
+          "overloaded",
+        ],
+      ] as const) {
+        const attempts = [
+          {
+            status: 503,
+            details: { error: { message: 'Invalid value for mode: "ordinary"' }, padding },
+          },
+        ];
+        const projected = projectProviderError({
+          status: 502,
+          message,
+          type,
+          body: { error: { message, attempts, detail } },
+        });
+        const assistant = makeAssistantMessageFixture(projected);
+        const signal = buildAssistantFailoverSignal(assistant);
+        const classification = classifyFailoverSignalCore(signal);
+        expect(classification).toMatchObject({ reason });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "overloaded");
+        expect(isRetryableAssistantError(assistant)).toBe(reason === "overloaded");
+      }
+    }
+  });
+
   it("binds an unnamed quoted value only to the matching parameter diagnostic", () => {
     const message = 'Invalid value: "too many requests"';
     for (const padding of ["", "x".repeat(800), "x".repeat(5200)]) {

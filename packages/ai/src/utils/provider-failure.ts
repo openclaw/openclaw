@@ -55,6 +55,12 @@ function matchesSelectedMessage(raw: string, selected: ApiRejection["rejection"]
   );
 }
 
+function messageParam(owner: Record<string, unknown> | undefined, key: string) {
+  return key === "message" || (key === "error" && !owner?.message)
+    ? readStringField(owner, "param")
+    : undefined;
+}
+
 function cleanDiagnostic(
   json: string,
   depth: number,
@@ -99,11 +105,7 @@ function cleanDiagnostic(
       if (!["message", "details", "detail", "body", "error"].includes(key)) {
         return field;
       }
-      const owner = asOptionalRecord(this);
-      const param =
-        key === "message" || (key === "error" && !owner?.message)
-          ? readStringField(owner, "param")
-          : undefined;
+      const param = messageParam(asOptionalRecord(this), key);
       return Array.isArray(field) ? field.map((item) => cleanText(item)) : cleanText(field, param);
     });
     return changed ? cleaned : json;
@@ -312,8 +314,11 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
 const MAX_DETAIL_CANDIDATES = 12;
 const MAX_DETAIL_CHARS = 1_000;
 
-function boundedDetail(text: string, filter: boolean) {
-  return truncateUtf16Safe(filter ? withoutRejectedInput(text) : text, MAX_DETAIL_CHARS);
+function boundedDetail(text: string, filter: boolean, param?: string) {
+  return truncateUtf16Safe(
+    filter || param ? withoutRejectedInput(text, { param }) : text,
+    MAX_DETAIL_CHARS,
+  );
 }
 
 export type ProxyDiagnostic = {
@@ -342,7 +347,7 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
     : ["message", "param", "code", "type", "error", "detail", "body"];
   const candidates = new Set<string | ProxyDiagnostic>();
   const seen = new Set<object>();
-  function collect(value: unknown, independent = false, httpStatus?: number): void {
+  function collect(value: unknown, independent = false, httpStatus?: number, param?: string): void {
     if (candidates.size >= MAX_DETAIL_CANDIDATES) {
       return;
     }
@@ -366,7 +371,7 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
       // A display preview can include the JSON. Do not save an envelope
       // containing earlier attempts as independent evidence for a retry.
       if (!proxy || !nested) {
-        const detail = boundedDetail(text, proxy || text.length > MAX_DETAIL_CHARS);
+        const detail = boundedDetail(text, proxy || text.length > MAX_DETAIL_CHARS, param);
         if (detail) {
           candidates.add(detail);
         }
@@ -402,7 +407,9 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
             ...((readStringField(error, "param") ?? readStringField(record, "param")) && {
               hasParam: true,
             }),
-            message: message && boundedDetail(message, true),
+            message:
+              message &&
+              boundedDetail(message, true, readStringField(nested ? error : record, "param")),
             code: code && truncateUtf16Safe(code, 256),
             type: type && truncateUtf16Safe(type, 256),
           });
@@ -414,7 +421,11 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
                 Object.freeze({
                   ...diagnostic,
                   status: undefined,
-                  message: boundedDetail(other, true),
+                  message: boundedDetail(
+                    other,
+                    true,
+                    nested ? readStringField(record, "param") : undefined,
+                  ),
                 }),
               );
             }
@@ -437,7 +448,12 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
           collect(item, true);
         }
       } else {
-        collect(detail, field === "detail" || field === "details" || field === "body");
+        collect(
+          detail,
+          field === "detail" || field === "details" || field === "body",
+          undefined,
+          messageParam(record, field),
+        );
       }
       if (candidates.size >= MAX_DETAIL_CANDIDATES) {
         break;
