@@ -237,6 +237,8 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
+  private skillsPublicationRecoveryPromise: Promise<void> | null = null;
+  private skillsPublicationRecoveryError: unknown;
 
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
     return openShellSkillsPublicationStates.get(
@@ -253,6 +255,38 @@ class OpenShellSandboxBackendImpl {
     } else {
       openShellSkillsPublicationStates.set(key, value);
     }
+  }
+
+  private startSkillsWorkspacePublicationRecovery(): void {
+    if (
+      this.params.createParams.cfg.workspaceAccess !== "rw" ||
+      !this.params.createParams.skillsWorkspaceDir ||
+      this.getSkillsWorkspacePublication() !== undefined ||
+      this.skillsPublicationRecoveryPromise
+    ) {
+      return;
+    }
+    this.skillsPublicationRecoveryPromise = this.runWorkspaceOperation(async () => {
+      await this.ensureSandboxExists();
+      if (this.getSkillsWorkspacePublication() === undefined) {
+        await this.syncSkillsWorkspaceToRemote();
+      }
+    }).then(
+      () => undefined,
+      (error: unknown) => {
+        this.skillsPublicationRecoveryError = error;
+        if (this.getSkillsWorkspacePublication() === undefined) {
+          this.setSkillsWorkspacePublication("incomplete");
+        }
+      },
+    );
+  }
+
+  private async awaitSkillsWorkspacePublicationRecovery(): Promise<unknown> {
+    if (this.skillsPublicationRecoveryPromise) {
+      await this.skillsPublicationRecoveryPromise;
+    }
+    return this.skillsPublicationRecoveryError;
   }
 
   constructor(
@@ -315,10 +349,11 @@ class OpenShellSandboxBackendImpl {
   }
 
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
+    this.startSkillsWorkspacePublicationRecovery();
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
-      recoverSkillsWorkspacePublication: () => this.syncSkillsWorkspaceToRemote(),
+      awaitSkillsWorkspacePublicationRecovery: () => this.awaitSkillsWorkspacePublicationRecovery(),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
@@ -945,21 +980,23 @@ class OpenShellSandboxBackendImpl {
   }
 
   private async resetRemoteUploadRoot(remote: string, containingRoot?: string): Promise<void> {
-    await this.runRemoteShellScriptInternal({
-      script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
-      args: [remote, containingRoot ?? remote, containingRoot ? "1" : "0"],
-    });
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
       this.params.remoteWorkspaceDir,
     );
     const normalizedRemote = normalizeRemotePath(remote);
     const normalizedRemoteSkills = normalizeRemotePath(remoteSkillsWorkspaceDir);
-    if (
+    const affectsSkills =
       this.params.createParams.cfg.workspaceAccess === "rw" &&
-      this.params.createParams.skillsWorkspaceDir &&
-      normalizedRemote !== normalizedRemoteSkills &&
-      isOpenShellRemotePathInside(normalizedRemote, normalizedRemoteSkills)
-    ) {
+      Boolean(this.params.createParams.skillsWorkspaceDir) &&
+      isOpenShellRemotePathInside(normalizedRemote, normalizedRemoteSkills);
+    if (affectsSkills) {
+      this.setSkillsWorkspacePublication("incomplete");
+    }
+    await this.runRemoteShellScriptInternal({
+      script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
+      args: [remote, containingRoot ?? remote, containingRoot ? "1" : "0"],
+    });
+    if (affectsSkills && normalizedRemote !== normalizedRemoteSkills) {
       this.setSkillsWorkspacePublication("absent");
     }
   }

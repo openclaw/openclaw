@@ -208,7 +208,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async resolveCopySourcePolicyPaths(
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
-    await this.ensureMirrorSkillsWorkspacePublication();
+    const rawTarget = this.resolveTarget(params);
+    await this.awaitMirrorSkillsWorkspaceRecoveryFor(rawTarget.containerPath);
     const target = this.resolveCopySourceTarget(params);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
@@ -410,7 +411,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (published !== undefined) {
       return published;
     }
-    if (this.backend.recoverSkillsWorkspacePublication) {
+    if (this.backend.awaitSkillsWorkspacePublicationRecovery) {
       return "incomplete";
     }
     if (!this.sandbox.skillsWorkspaceDir) {
@@ -424,14 +425,14 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     }
   }
 
-  private async ensureMirrorSkillsWorkspacePublication(): Promise<void> {
-    if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
+  private async awaitMirrorSkillsWorkspaceRecoveryFor(containerPath: string): Promise<void> {
+    if (!this.mirrorSkillsPublicationAffectsPath(containerPath)) {
       return;
     }
-    if (this.backend.skillsWorkspacePublication?.() !== undefined) {
-      return;
+    const recoveryError = await this.backend.awaitSkillsWorkspacePublicationRecovery?.();
+    if (recoveryError !== undefined) {
+      throw this.mirrorSkillsPublicationRecoveryError(containerPath, recoveryError);
     }
-    await this.backend.recoverSkillsWorkspacePublication?.();
   }
 
   private mirrorMaterializedSkillsRemotePath(): string {
@@ -442,11 +443,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
-  private mirrorSkillsPublicationIncompleteFor(containerPath: string): boolean {
+  private mirrorSkillsPublicationAffectsPath(containerPath: string): boolean {
     if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
-      return false;
-    }
-    if (this.mirrorSkillsWorkspacePublicationState() !== "incomplete") {
       return false;
     }
     const skillsRemote = this.mirrorMaterializedSkillsRemotePath();
@@ -456,9 +454,23 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
+  private mirrorSkillsPublicationIncompleteFor(containerPath: string): boolean {
+    return (
+      this.mirrorSkillsPublicationAffectsPath(containerPath) &&
+      this.mirrorSkillsWorkspacePublicationState() === "incomplete"
+    );
+  }
+
   private mirrorSkillsPublicationIncompleteError(containerPath: string): Error {
     return new Error(
       `Sandbox copy stopped because mirror skills publication is incomplete; wait for mirror recovery or retry sync: ${containerPath}`,
+    );
+  }
+
+  private mirrorSkillsPublicationRecoveryError(containerPath: string, cause: unknown): Error {
+    return new Error(
+      `Sandbox copy stopped because mirror skills publication recovery failed; wait for mirror sync recovery and retry: ${containerPath}`,
+      { cause },
     );
   }
 
@@ -908,7 +920,8 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   async statCopySource(
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
-    await this.ensureMirrorSkillsWorkspacePublication();
+    const rawTarget = this.resolveTarget(params);
+    await this.awaitMirrorSkillsWorkspaceRecoveryFor(rawTarget.containerPath);
     const target = this.resolveCopySourceTarget(params);
     if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);

@@ -848,6 +848,7 @@ it("keeps the last settled skills publication through failed staging and upload"
         workspaceAccess: "rw",
       },
     });
+    const uploadsBeforeOtherRuntime = seedUploadCalls().length;
     const otherRuntimeBridge = expectDefined(
       otherRuntimeBackend.createFsBridge?.({ sandbox: otherRuntimeSandbox }),
       "other runtime skills publication state bridge",
@@ -856,7 +857,6 @@ it("keeps the last settled skills publication through failed staging and upload"
       otherRuntimeBridge.copySourceAdmission,
       "other runtime copy source admission",
     );
-    const uploadsBeforeOtherRuntime = seedUploadCalls().length;
     await expect(
       otherRuntimeAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
@@ -888,6 +888,99 @@ it("keeps the last settled skills publication through failed staging and upload"
       { name: "skills", isDirectory: true, isFile: false },
       { name: "zeta.txt", isDirectory: false, isFile: true },
     ]);
+    const defaultSshImplementation = sdkMocks.runSshSandboxCommand.getMockImplementation();
+    if (!defaultSshImplementation) {
+      throw new Error("ssh mock implementation is required");
+    }
+    sdkMocks.runSshSandboxCommand.mockImplementation(async (params) => {
+      const command = String(params.remoteCommand);
+      if (
+        command.includes('find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +') &&
+        !command.includes(".openclaw/sandbox-skills")
+      ) {
+        throw new Error("workspace clear failed");
+      }
+      return await defaultSshImplementation(params);
+    });
+    try {
+      await expect(prepare(backend)).rejects.toThrow("workspace clear failed");
+    } finally {
+      sdkMocks.runSshSandboxCommand.mockImplementation(defaultSshImplementation);
+    }
+    await expect(statCopySource({ filePath: rootPath })).rejects.toThrow(
+      "publication is incomplete",
+    );
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).rejects.toThrow("publication is incomplete");
+  } finally {
+    cliMocks.runOpenShellCli.mockImplementation(
+      defaultCliImplementation ?? (async () => cliResult()),
+    );
+  }
+});
+
+it("sanitizes failed skills recovery and keeps ordinary copies independent", async () => {
+  const workspaceDir = await createWorkspace();
+  await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
+  const skillsWorkspaceDir = await createWorkspace("skills-recovery-failure");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
+  const backend = await createBackend("agent:skills-recovery-failure", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "recovery-failure",
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "upload" && args.some((arg) => arg.includes(".openclaw/sandbox-skills"))) {
+      throw Object.assign(
+        new Error("EACCES: permission denied, open '/gateway/host/secret/skills'"),
+        { code: "EACCES" },
+      );
+    }
+    return cliResult();
+  });
+  try {
+    const bridge = expectDefined(
+      backend.createFsBridge?.({ sandbox }),
+      "skills recovery failure bridge",
+    );
+    const admission = expectDefined(bridge.copySourceAdmission, "recovery failure admission");
+    const statCopySource = (params: Parameters<NonNullable<typeof bridge.statCopySource>>[0]) => {
+      const result = bridge.statCopySource?.(params);
+      if (!result) {
+        throw new Error("copy source stat is required");
+      }
+      return result;
+    };
+    const ordinaryPath = "/sandbox/workspace-note.txt";
+    await expect(statCopySource({ filePath: ordinaryPath })).resolves.toMatchObject({
+      type: "file",
+    });
+    await expect(
+      bridge.readFile({ filePath: ordinaryPath, expectedPolicyPath: ordinaryPath }),
+    ).resolves.toEqual(Buffer.from("note"));
+    const rootPath = "/sandbox/.openclaw/sandbox-skills";
+    let error: Error | undefined;
+    try {
+      await admission.resolvePolicyPaths({ filePath: rootPath });
+    } catch (caught) {
+      error = caught instanceof Error ? caught : new Error(String(caught));
+    }
+    expect(error?.message).toContain("mirror skills publication recovery failed");
+    expect(error?.message).toContain(rootPath);
+    expect(error?.message).not.toContain("/gateway/host/secret");
   } finally {
     cliMocks.runOpenShellCli.mockImplementation(
       defaultCliImplementation ?? (async () => cliResult()),
