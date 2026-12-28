@@ -127,7 +127,6 @@ export async function startCodexAttemptThread(params: {
   sandboxExecServerEnabled: boolean;
   sandbox: CodexSandboxContext;
   contextEngineProjection: CodexContextEngineThreadBootstrapProjection | undefined;
-  readCompleteHistory?: Parameters<typeof startOrResumeThread>[0]["readCompleteHistory"];
   historyBootstrapItems?: Parameters<typeof startOrResumeThread>[0]["historyBootstrapItems"];
   historyDeltaItems?: Parameters<typeof startOrResumeThread>[0]["historyDeltaItems"];
   startupTimeoutMs: number;
@@ -487,7 +486,6 @@ export async function startCodexAttemptThread(params: {
                 environmentSelection: startupEnvironmentSelection,
                 appServerRuntimeFingerprint,
                 contextEngineProjection: params.contextEngineProjection,
-                readCompleteHistory: params.readCompleteHistory,
                 historyBootstrapItems: params.historyBootstrapItems,
                 historyDeltaItems: params.historyDeltaItems,
                 signal,

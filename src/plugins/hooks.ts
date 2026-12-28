@@ -443,6 +443,7 @@ export function createHookRunner(
     const selection = new HookDispatchSelection(hooks, () =>
       getHooksForName(registry, hookName, undefined, matcherToolName),
     );
+    let bounded: HookEvent<K> | undefined;
     const promises = hooks.map(async (hook) => {
       for (let registration = selection.current(hook); registration;) {
         const current = registration;
@@ -456,10 +457,10 @@ export function createHookRunner(
         try {
           const invoke = () => {
             const input = projected?.event ?? event;
-            const handlerEvent = boundAgentHookHistoryEvent(
-              hookName,
-              hookName === "agent_end" || hookName === "llm_input" ? { ...input } : input,
-            );
+            const handlerEvent =
+              hookName === "agent_end" || hookName === "llm_input"
+                ? { ...(bounded ??= boundAgentHookHistoryEvent(hookName, input)) }
+                : input;
             observeHookHistoryRead(hookName, current.pluginId, handlerEvent);
             return (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
               handlerEvent,
@@ -503,13 +504,17 @@ export function createHookRunner(
 
   const bindConversationMessagesHook =
     <K extends "before_compaction" | "before_reset">(hookName: K) =>
-    (event: HookEvent<K>, ctx: HookContext<K>) =>
-      runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
+    (event: HookEvent<K>, ctx: HookContext<K>) => {
+      let bounded: HookEvent<K> | undefined;
+      return runVoidHook(hookName, event, ctx, {}, undefined, (hook, context) => ({
         context: { ...context },
         event:
-          hook.conversationAccessAllowed === true ? { ...event } : omitConversationMessages(event),
+          hook.conversationAccessAllowed === true
+            ? { ...(bounded ??= boundAgentHookHistoryEvent(hookName, event)) }
+            : omitConversationMessages(event),
         dispose() {},
       }));
+    };
 
   const bindModifyingHook =
     <K extends PluginHookName>(hookName: K, policy: ModifyingHookPolicy<K> = {}) =>

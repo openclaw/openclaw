@@ -276,7 +276,6 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
   contextEngineActive?: boolean;
   projectedTurnTokens?: number;
   expectedSessionRuntimeOwnership?: EmbeddedRunAttemptParams["expectedSessionRuntimeOwnership"];
-  beforeClear?: () => Promise<unknown>;
 }): Promise<{
   binding: CodexAppServerThreadBinding | undefined;
   startupContextTokens?: number;
@@ -342,7 +341,6 @@ export async function rotateOversizedCodexAppServerStartupBinding(params: {
         projectedTurnTokens: params.projectedTurnTokens,
       },
     );
-    await params.beforeClear?.();
     return await clearBinding();
   }
   return {

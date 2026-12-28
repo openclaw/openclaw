@@ -2,7 +2,6 @@ import type { AgentMessage } from "@openclaw/agent-core";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
-  readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
@@ -256,42 +255,21 @@ export function readModelContextNavigationRevision(
     : undefined;
 }
 
-const TAIL_BOUNDARY_TYPES = new Set(["leaf", "compaction", "reset", "branch_summary"]);
-
-export function readModelContextNavigationTail(rows: Iterable<ModelContextNavigationRow>) {
-  const tail = new Map<number, ModelContextNavigationRow>();
-  const ids = new Set<string | null>();
-  for (const row of rows) {
-    const { entry } = row;
-    if (
-      (tail.size > 0 && Object.hasOwn(entry, "parentId") && !ids.has(entry.parentId)) ||
-      TAIL_BOUNDARY_TYPES.has(entry.type) ||
-      readBackgroundResultPlacement(entry)?.resultEntryIds.some((id) => !ids.has(id))
-    ) {
-      return undefined;
-    }
-    tail.set(entry.seq, row);
-    ids.add(entry.id);
-  }
-  const { entries } = selectNavigationBranch(tail);
-  const [start] = tail.keys();
-  return start !== undefined && entries[0]?.seq === start
-    ? { rows: tail, entries, anchorFound: true, prepared: undefined }
-    : undefined;
-}
-
-function selectNavigationBranch(
-  rows: ReadonlyMap<number, ModelContextNavigationRow>,
-  anchorId?: string,
-) {
-  const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
-  const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
-    ({ entry, parentId }) => {
-      entry.parentId = parentId;
-      return entry;
+function preparedNavigation(snapshot: NavigationSnapshot) {
+  return {
+    rows: snapshot.rows,
+    entries: snapshot.entries,
+    anchorFound: true,
+    prepared: {
+      requests: snapshot.requests,
+      prefix: {
+        count: snapshot.prefixCount,
+        bytes: snapshot.prefixBytes,
+        hasUser: snapshot.prefixHasUser,
+        pairing: snapshot.pairing.read(),
+      },
     },
-  );
-  return { tree, entries: normalizeSessionContextEntryBoundaries(branch, tree.nodes) };
+  };
 }
 
 export function readModelContextNavigationPages(params: {
@@ -322,6 +300,7 @@ export function readModelContextNavigationPages(params: {
     maxEvents,
     readRows,
   } = params;
+  const batchSize = Math.max(MODEL_CONTEXT_PAGE_SIZE, maxEvents ?? Infinity);
   const cache = navigationCache(database);
   const existing = cache.peek(sessionId);
   // Page receipts are live while SQL rows are pinned. Cache them together only
@@ -348,6 +327,7 @@ export function readModelContextNavigationPages(params: {
     snapshot.anchorId !== anchorId ||
     (navigationWriteRevision === "version-only" && (snapshot.through !== through || !unchanged)) ||
     through < snapshot.through ||
+    through - snapshot.through > batchSize ||
     (anchorId !== undefined && anchorId !== snapshot.leafId)
   ) {
     snapshot = undefined;
@@ -426,45 +406,36 @@ export function readModelContextNavigationPages(params: {
       snapshot.version = { ...version };
       snapshot.through = through;
       cache.set(sessionId, snapshot);
-      return {
-        rows: snapshot.rows,
-        entries: snapshot.entries,
-        anchorFound: true,
-        prepared: {
-          requests: snapshot.requests,
-          prefix: {
-            count: snapshot.prefixCount,
-            bytes: snapshot.prefixBytes,
-            hasUser: snapshot.prefixHasUser,
-            pairing: snapshot.pairing.read(),
-          },
-        },
-      };
+      return preparedNavigation(snapshot);
     }
   }
-  const compacted = params.readCompacted?.();
-  const rows = compacted?.rows ?? new Map<number, ModelContextNavigationRow>();
-  let entries: ContextEntry[];
-  let leafId: string | null;
-  let appendParentId: string | null;
-  let anchorFound: boolean;
-  if (compacted) {
-    entries = compacted.entries;
-    leafId = entries.at(-1)?.id ?? null;
-    appendParentId = compacted.appendParentId === undefined ? leafId : compacted.appendParentId;
-    anchorFound = true;
-  } else {
-    for (const row of readRows(-1, through)) {
+  const readBranch = (end: number) => {
+    const rows = new Map<number, ModelContextNavigationRow>();
+    for (const row of readRows(-1, end)) {
       rows.set(row.entry.seq, row);
     }
-    const selected = selectNavigationBranch(rows, anchorId);
-    const { tree } = selected;
-    entries = selected.entries;
-    leafId = tree.leafId;
-    appendParentId = tree.appendParentId;
-    anchorFound = anchorId === undefined || tree.byId.has(anchorId);
-  }
-  if (cacheable && anchorFound) {
+    const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
+    const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
+      ({ entry, parentId }) => {
+        entry.parentId = parentId;
+        return entry;
+      },
+    );
+    return {
+      rows,
+      entries: normalizeSessionContextEntryBoundaries(branch, tree.nodes),
+      leafId: tree.leafId,
+      appendParentId: tree.appendParentId,
+      anchorFound: anchorId === undefined || tree.byId.has(anchorId),
+      prepared: undefined,
+    };
+  };
+  const compacted = params.readCompacted?.();
+  const end = compacted || anchorId !== undefined ? through : Math.min(through, batchSize - 1);
+  const { rows, entries, leafId, appendParentId, anchorFound } = compacted
+    ? { ...compacted, leafId: compacted.entries.at(-1)?.id ?? null, anchorFound: true }
+    : readBranch(end);
+  if (maxEvents !== undefined && anchorFound && (cacheable || end < through)) {
     const pages = new Map<number, NavigationPage>();
     for (const seq of compacted?.observedSeqs ?? rows.keys()) {
       rememberPage(pages, seq);
@@ -481,7 +452,7 @@ export function readModelContextNavigationPages(params: {
       maxEvents,
       anchorId,
       leafId: anchorId ?? leafId,
-      appendParentId,
+      appendParentId: appendParentId === undefined ? leafId : appendParentId,
       compacted: compacted !== undefined,
       pages,
       rows: new Map(),
@@ -496,8 +467,29 @@ export function readModelContextNavigationPages(params: {
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
     trimRequests(snapshot, entries, rows);
-    if (receiptsMatchSnapshot()) {
+    if (end < through) {
+      const batch: ModelContextNavigationRow[] = [];
+      let linear = true;
+      for (const row of readRows(end, through)) {
+        rememberPage(pages, row.entry.seq);
+        batch.push(row);
+        if (batch.length === batchSize) {
+          linear = appendRows(snapshot, batch);
+          if (!linear) {
+            break;
+          }
+          batch.length = 0;
+        }
+      }
+      if (!linear || !appendRows(snapshot, batch)) {
+        return readBranch(through);
+      }
+    }
+    if (cacheable && receiptsMatchSnapshot()) {
       cache.set(sessionId, snapshot);
+    }
+    if (end < through) {
+      return preparedNavigation(snapshot);
     }
   }
   return { rows, entries, anchorFound, prepared: undefined };

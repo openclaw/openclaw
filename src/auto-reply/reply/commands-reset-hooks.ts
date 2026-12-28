@@ -1,7 +1,7 @@
 import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
-import { readAgentHookHistoryTail } from "../../gateway/agent-hook-history-reader.js";
+import { readCommandResetMessages } from "../../gateway/agent-hook-history-reader.js";
 import { logVerbose } from "../../globals.js";
 import { createInternalHookEvent, triggerInternalHook } from "../../hooks/internal-hooks.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
@@ -22,13 +22,12 @@ export async function readBeforeResetMessages(params: {
     return [];
   }
   try {
-    const tail = await readAgentHookHistoryTail({
+    return await readCommandResetMessages({
       ...(params.agentId ? { agentId: params.agentId } : {}),
       sessionId,
       sessionKey,
       storePath,
     });
-    return tail.messages;
   } catch (err: unknown) {
     logVerbose(
       `before_reset: failed to read transcript identity ${params.sessionKey}/${params.sessionId}; firing hook with empty messages (${String(err)})`,

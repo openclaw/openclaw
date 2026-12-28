@@ -174,18 +174,13 @@ compaction summary and the newest available message even if they exceed that
 size. For `agent_end`, the whole current turn is extra, including steering and
 late attachments.
 
-On a resumed Codex thread with at least 131,072 transcript entries, OpenClaw
-can use the recent window before loading older messages. This count includes
-entries such as tool activity and compaction markers.
-
 When OpenClaw shortens the history for `before_prompt_build`, the event can
 include `contextStartTimestamp` in milliseconds since the Unix epoch. It marks
 the start of the original prompt context, including any leading compaction summary.
 
 On a Gateway reset, `before_reset` keeps transcript positions and can include
-a placeholder for an oversized message. For oversized chats, the command reset
-and compaction readers can skip messages that don’t fit in an 8 MiB page,
-even the newest one, and include earlier messages that fit.
+a placeholder for an oversized message. On a command reset, a message larger
+than the 8 MiB fallback page can be skipped, even if it’s the newest one.
 
 To read older messages, check `ctx.history?.available` while your handler runs.
 The reader needs conversation access and a stored chat. Incognito sessions,

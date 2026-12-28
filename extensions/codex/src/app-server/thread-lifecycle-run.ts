@@ -1,9 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  AgentHarnessPreflightError,
-  embeddedAgentLog,
-  formatErrorMessage,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { closeCodexStartupClientBestEffort } from "./attempt-client-cleanup.js";
 import {
@@ -685,18 +681,6 @@ export async function startOrResumeThread(
     }
 
     assertReplacementAllowed("starting a fresh native thread");
-    if (params.readCompleteHistory) {
-      try {
-        await params.readCompleteHistory();
-      } catch (cause) {
-        throwIfAborted();
-        if (cause instanceof AgentHarnessPreflightError) {
-          throw cause;
-        }
-        throw new AgentHarnessPreflightError(formatErrorMessage(cause), { cause });
-      }
-      assert();
-    }
     const requestContext = await prepareRequestContext();
     if (
       initialBoundThreadId &&

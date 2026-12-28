@@ -101,18 +101,7 @@ function startsTurn(message: unknown): boolean {
   );
 }
 
-type HistoryCut = { hookName: string; length: number; keepFirst: boolean; from: number };
-const historyCuts = new WeakMap<readonly unknown[], HistoryCut>();
-
-function cutAgentHookHistory(
-  hookName: string,
-  messages: readonly unknown[],
-  recentOnly: boolean,
-): HistoryCut {
-  const cached = recentOnly ? undefined : historyCuts.get(messages);
-  if (cached?.hookName === hookName && cached.length === messages.length) {
-    return cached;
-  }
+function cutAgentHookHistory(hookName: string, messages: readonly unknown[], recentOnly: boolean) {
   const lastUser = hookName === "agent_end" ? messages.findLastIndex(startsTurn) : -1;
   const currentTurnStart = lastUser < 0 ? messages.length : lastUser;
   if (!recentOnly && currentTurnStart <= maxEvents) {
@@ -121,9 +110,7 @@ function cutAgentHookHistory(
       bytes += jsonBytes(messages[index]);
     }
     if (bytes <= maxBytes) {
-      const cut = { hookName, length: messages.length, keepFirst: false, from: 0 };
-      historyCuts.set(messages, cut);
-      return cut;
+      return { keepFirst: false, from: 0 };
     }
   }
   const first = messages[0];
@@ -142,11 +129,7 @@ function cutAgentHookHistory(
     bytes += size;
     from -= 1;
   }
-  const cut = { hookName, length: messages.length, keepFirst, from };
-  if (!recentOnly) {
-    historyCuts.set(messages, cut);
-  }
-  return cut;
+  return { keepFirst, from };
 }
 
 export function boundAgentHookHistoryEvent<T>(hookName: string, event: T, recentOnly = false): T {

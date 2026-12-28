@@ -1,4 +1,3 @@
-import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { sql } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
@@ -30,28 +29,16 @@ import {
   selectActiveTranscriptIdentityRows,
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
-import {
-  readLatestActiveBoundaryMetadata,
-  resolveTranscriptBoundaryWindow,
-} from "./session-accessor.sqlite-reset-window.js";
+import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
-import type { SessionHistoryReadLimits } from "./session-history-read.types.js";
 import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
-import {
-  collectSessionModelContextRequests,
-  collectSessionPendingBackgroundResultRequests,
-  isModelContextSource,
-} from "./session-model-context-read.js";
-import {
-  selectBoundedModelRequests,
-  type ContextEntry,
-  type ModelContextRequest,
-} from "./session-model-context-window.js";
+import { isModelContextSource } from "./session-model-context-read.js";
+import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
@@ -129,210 +116,6 @@ function readCompactedModelContextPageSequences(
     .where("seq", "is not", null)
     .select((eb) => eb.ref("seq").$notNull().as("seq"));
   return Array.from(iterateSqliteQuerySync(database.db, pages), (row) => row.seq);
-}
-
-export function readSecondNewestMarkerSeq(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  marker: NonNullable<SessionHistoryReadLimits["startAtSecondNewest"]>,
-  lastSeq: number,
-): number | undefined {
-  const rows = iterateSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_event_identities")
-      .select("seq")
-      .where("session_id", "=", sessionId)
-      .where("event_id", ">=", marker.idPrefix)
-      .where("event_id", "<", `${marker.idPrefix}\uffff`)
-      .where("created_at", "<=", marker.recordedBy)
-      .where("seq", "<=", lastSeq),
-  );
-  const startSeq = Array.from(rows, (row) => row.seq).toSorted((left, right) => right - left)[1];
-  if (startSeq === undefined) {
-    return undefined;
-  }
-  const boundary = executeSqliteQueryTakeFirstSync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("transcript_event_identities")
-      .select("seq")
-      .where("session_id", "=", sessionId)
-      .where("event_type", "in", ["compaction", "reset"])
-      .where("seq", ">", startSeq)
-      .where("seq", "<=", lastSeq)
-      .limit(1),
-  );
-  return boundary ? undefined : startSeq;
-}
-
-export function readHistoryTailStart(
-  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
-  resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
-  lastSeq: number,
-  limits: SessionHistoryReadLimits,
-  readRows: (
-    after: number,
-    end: number,
-    sequences?: number[],
-  ) => Iterable<ModelContextNavigationRow>,
-  navigation: Map<number, ModelContextNavigationRow>,
-  readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
-) {
-  const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-    const boundary = readLatestActiveBoundaryMetadata(projection, "context", lastSeq + 1);
-    if (boundary?.event_type === "compaction") {
-      const [row] = readRows(boundary.seq - 1, boundary.seq);
-      return parseDateFirstTimestampMs(row?.entry.timestamp);
-    }
-    const reset = boundary && resolveTranscriptBoundaryWindow(projection, "context", lastSeq + 1);
-    const db = getActiveTranscriptKysely(database);
-    const active = db
-      .selectFrom("session_transcript_active_events as active")
-      .where("active.session_id", "=", resolved.sessionId)
-      .where("active.event_seq", "<=", lastSeq)
-      .select(["active.active_position", "active.event_seq"]);
-    function* loadRows(events: Iterable<{ event_seq: number }>) {
-      const load = (sequences: number[]) => {
-        const missing = sequences.filter((seq) => !navigation.has(seq));
-        const rows = new Map<number, ModelContextNavigationRow>();
-        if (missing.length) {
-          for (const row of readRows(-1, lastSeq, missing)) {
-            rows.set(row.entry.seq, row);
-          }
-        }
-        return sequences.map((seq) => (navigation.get(seq) ?? rows.get(seq))!);
-      };
-      const batch: number[] = [];
-      for (const { event_seq: seq } of events) {
-        batch.push(seq);
-        if (batch.length === MODEL_CONTEXT_PAYLOAD_BATCH_SIZE) {
-          yield* load(batch);
-          batch.length = 0;
-        }
-      }
-      yield* load(batch);
-    }
-    const deferred = new Map<string, ContextEntry>();
-    const excluded = active
-      .where("active.context_eligible", "=", 0)
-      .leftJoin("session_transcript_active_event_facts as facts", (join) =>
-        join
-          .onRef("facts.session_id", "=", "active.session_id")
-          .onRef("facts.seq", "=", "active.event_seq"),
-      )
-      .where((eb) =>
-        eb.or([eb("facts.seq", "is", null), eb("facts.dependency_navigation_json", "!=", "{}")]),
-      );
-    for (const row of loadRows(iterateSqliteQuerySync(database.db, excluded))) {
-      const { entry } = row;
-      if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
-        navigation.set(entry.seq, row);
-        deferred.set(entry.id, entry);
-      }
-    }
-    const dependencies = [...deferred.values()];
-    if (dependencies.length) {
-      const controls = selectActiveTranscriptIdentityRows(database)
-        .select("active.event_seq")
-        .where("identity.session_id", "=", resolved.sessionId)
-        .where("identity.seq", "<=", lastSeq)
-        .where("identity.event_type", "in", ["custom", "reset", "branch_summary"]);
-      for (const row of loadRows(iterateSqliteQuerySync(database.db, controls))) {
-        if (row.entry.type !== "custom" || readBackgroundResultPlacement(row.entry)) {
-          dependencies.push(row.entry);
-        }
-      }
-    }
-    const pending = collectSessionPendingBackgroundResultRequests(
-      dependencies.toSorted((a, b) => a.seq - b.seq),
-    );
-    const requestsFor = (events: Iterable<{ event_seq: number }>) => {
-      const rows = Array.from(loadRows(events));
-      const entries = rows.map((row) => row.entry);
-      const sources: ContextEntry[] = [];
-      for (const entry of entries) {
-        for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
-          const source = deferred.get(id);
-          if (source && !entries.includes(source)) {
-            sources.push(source);
-          }
-        }
-      }
-      const bySeq = new Map(rows.map((row) => [row.entry.seq, row]));
-      return collectSessionModelContextRequests([...sources, ...entries]).map((request) => ({
-        request,
-        row: (navigation.get(request.entry.seq) ?? bySeq.get(request.entry.seq))!,
-      }));
-    };
-    const candidates = active
-      .where("active.active_position", ">", reset?.boundaryActivePosition ?? -1)
-      .orderBy("active.active_position", "desc");
-    const readPage = (before: number) => {
-      const recent = Array.from(
-        iterateSqliteQuerySync(
-          database.db,
-          candidates.where("active.active_position", "<", before).limit(MODEL_CONTEXT_PAGE_SIZE),
-        ),
-      );
-      return {
-        nextBefore: recent.at(-1)?.active_position ?? 0,
-        batch: requestsFor(recent.toReversed()),
-      };
-    };
-    const kept = reset
-      ? iterateSqliteQuerySync(
-          database.db,
-          active
-            .where(
-              "active.active_position",
-              ">=",
-              reset.firstKeptActivePosition ?? reset.boundaryActivePosition,
-            )
-            .where("active.active_position", "<=", reset.boundaryActivePosition)
-            .orderBy("active.active_position", "asc"),
-        )
-      : [];
-    const requests: ModelContextRequest[] = [];
-    const appendNewestFirst = (batch: ReturnType<typeof requestsFor>) => {
-      for (const { request, row } of batch.toReversed()) {
-        navigation.set(request.entry.seq, row);
-        requests.push(request);
-      }
-    };
-    let before = projection.state.activeEventCount;
-    while (before > 0 && requests.length <= limits.maxEvents) {
-      const page = readPage(before);
-      appendNewestFirst(page.batch);
-      before = page.nextBefore;
-    }
-    appendNewestFirst(requestsFor(kept));
-    const prefix = {
-      get bytes() {
-        let bytes = 0;
-        while (before > 0) {
-          const page = readPage(before);
-          for (const { request, row } of page.batch) {
-            bytes += request.omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
-          }
-          before = page.nextBefore;
-        }
-        return bytes;
-      },
-    };
-    const selected = selectBoundedModelRequests(
-      requests.toReversed(),
-      readSizes,
-      limits,
-      prefix,
-      pending,
-    );
-    const entry = selected.find((request) => request.entry.type !== "reset")?.entry;
-    return parseDateFirstTimestampMs(
-      entry?.type === "message" ? entry.message.timestamp : entry?.timestamp,
-    );
-  });
-  return { contextStartTimestamp: result.kind === "value" ? result.value : undefined };
 }
 
 export function readCompactedModelContextNavigation(

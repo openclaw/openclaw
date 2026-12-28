@@ -9,12 +9,12 @@ import type {
 const hookRunnerMocks = vi.hoisted(() => ({
   hasHooks: vi.fn<HookRunner["hasHooks"]>(),
   runBeforeReset: vi.fn<HookRunner["runBeforeReset"]>(),
-  readAgentHookHistoryTail: vi.fn<() => Promise<{ messages: unknown[]; totalMessages: number }>>(),
+  readCommandResetMessages: vi.fn<() => Promise<unknown[]>>(),
 }));
 
 vi.mock("../../gateway/agent-hook-history-reader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/agent-hook-history-reader.js")>()),
-  readAgentHookHistoryTail: hookRunnerMocks.readAgentHookHistoryTail,
+  readCommandResetMessages: hookRunnerMocks.readCommandResetMessages,
 }));
 
 vi.mock("../../plugins/hook-runner-global.js", () => ({
@@ -74,10 +74,10 @@ describe("emitResetCommandHooks", () => {
   beforeEach(() => {
     hookRunnerMocks.hasHooks.mockReset();
     hookRunnerMocks.runBeforeReset.mockReset();
-    hookRunnerMocks.readAgentHookHistoryTail.mockReset();
+    hookRunnerMocks.readCommandResetMessages.mockReset();
     hookRunnerMocks.hasHooks.mockImplementation((hookName) => hookName === "before_reset");
     hookRunnerMocks.runBeforeReset.mockResolvedValue(undefined);
-    hookRunnerMocks.readAgentHookHistoryTail.mockResolvedValue({ messages: [], totalMessages: 0 });
+    hookRunnerMocks.readCommandResetMessages.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -95,10 +95,9 @@ describe("emitResetCommandHooks", () => {
   });
 
   it("reads the recent before_reset messages by session identity", async () => {
-    hookRunnerMocks.readAgentHookHistoryTail.mockResolvedValueOnce({
-      messages: [{ role: "user", content: "Recovered from archive" }],
-      totalMessages: 600_000,
-    });
+    hookRunnerMocks.readCommandResetMessages.mockResolvedValueOnce([
+      { role: "user", content: "Recovered from archive" },
+    ]);
     const command = {
       surface: "telegram",
       senderId: "vac",
@@ -124,7 +123,7 @@ describe("emitResetCommandHooks", () => {
 
     await vi.waitFor(() => expect(hookRunnerMocks.runBeforeReset).toHaveBeenCalledTimes(1));
     const [event, ctx] = firstBeforeResetCall();
-    expect(hookRunnerMocks.readAgentHookHistoryTail).toHaveBeenCalledWith({
+    expect(hookRunnerMocks.readCommandResetMessages).toHaveBeenCalledWith({
       agentId: "main",
       sessionId: "prev-session",
       sessionKey: "agent:main:telegram:group:-1003826723328:topic:8428",

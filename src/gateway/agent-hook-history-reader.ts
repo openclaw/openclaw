@@ -5,7 +5,6 @@ import {
 } from "../config/sessions/session-accessor.js";
 import type { SessionTranscriptBoundedMessageTailOptions } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
-  MAX_HOOK_NAVIGATION_ENTRIES,
   MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
   normalizeVisibleMessageLimit,
 } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
@@ -127,52 +126,21 @@ export function agentHookHistoryContextField(
   );
 }
 
-export async function canReadAgentHookModelContext(
-  target: AgentHookHistoryTarget,
-  signal?: AbortSignal,
-): Promise<boolean> {
+export async function readCommandResetMessages(target: AgentHookHistoryTarget): Promise<unknown[]> {
   const resolved = resolveTarget(target);
   if (!resolved) {
-    return !target.storePath && !parseSqliteSessionFileMarker(target.sessionFile);
+    return [];
   }
-  const page = await readHistoryWindow(
-    resolved,
-    { maxMessages: 0, maxBytes: 0, offset: 0 },
-    signal,
-  );
-  return page !== undefined && page.snapshot.indexedSeq < MAX_HOOK_NAVIGATION_ENTRIES;
-}
-
-export async function readAgentHookHistoryTail(
-  target: AgentHookHistoryTarget,
-  signal?: AbortSignal,
-  maxMessages?: number,
-): Promise<{ messages: unknown[]; totalMessages: number }> {
-  const resolved = resolveTarget(target);
-  if (!resolved) {
-    return { messages: [], totalMessages: -1 };
-  }
-  const page = await readHistoryWindow(
-    resolved,
-    maxMessages === undefined
-      ? {
-          ...AGENT_HOOK_HISTORY_LIMITS,
-          offset: 0,
-          fallback: {
-            maxMessages: MAX_AGENT_HOOK_HISTORY_MESSAGES,
-            maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
-          },
-        }
-      : { maxMessages, maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES, offset: 0 },
-    signal,
-  );
+  const page = await readHistoryWindow(resolved, {
+    ...AGENT_HOOK_HISTORY_LIMITS,
+    offset: 0,
+    fallback: {
+      maxMessages: MAX_AGENT_HOOK_HISTORY_MESSAGES,
+      maxBytes: AGENT_HOOK_HISTORY_PAGE_MAX_BYTES,
+    },
+  });
   const messages = page?.events.map(readMessage) ?? [];
-  const totalMessages = page?.totalMessages ?? 0;
-  return {
-    messages:
-      messages.length < totalMessages
-        ? boundAgentHookHistoryEvent("before_reset", { messages }, true).messages
-        : messages,
-    totalMessages,
-  };
+  return page && messages.length < page.totalMessages
+    ? boundAgentHookHistoryEvent("before_reset", { messages }, true).messages
+    : messages;
 }

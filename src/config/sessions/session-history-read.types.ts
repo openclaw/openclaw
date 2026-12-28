@@ -43,16 +43,11 @@ export type SessionModelContextLimits = {
   toolResultOverflow?: "omit";
 };
 
-export type SessionHistoryReadLimits = SessionModelContextLimits & {
-  startAtSecondNewest?: { idPrefix: string; recordedBy: number; hasPromptHooks?: boolean };
-};
-
 export type SessionTranscriptContextSelection =
   | { maxBytes: number; maxEvents: number }
   | { compaction: true; forkFrom?: "current" | "last-completed" };
 
 export type SessionTranscriptModelContext = {
-  historyTail?: { contextStartTimestamp?: number };
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
   forkFacts?: SessionModelContextForkFacts;

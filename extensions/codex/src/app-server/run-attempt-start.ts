@@ -141,7 +141,6 @@ export async function startCodexAttemptRuntime(resources: CodexAttemptResources)
       sandboxExecServerEnabled,
       sandbox,
       contextEngineProjection: promptState.contextEngineProjection,
-      readCompleteHistory: context.historyState.complete ? undefined : context.readCompleteHistory,
       historyBootstrapItems: promptState.historyBootstrapItems,
       historyDeltaItems: promptState.historyDeltaItems,
       startupTimeoutMs,

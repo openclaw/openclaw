@@ -20,17 +20,7 @@ import * as bashProcessDurable from "../bash-process-durable.js";
 import { forgetPromptBuildDrainCacheForRun } from "../plugin-turn-context.js";
 import { withAgentPromptProjects } from "../prompt-projects.js";
 import { awaitAgentHarnessAgentEndHook } from "./lifecycle-hook-helpers.js";
-import {
-  resolveAgentHarnessBeforePromptBuildResult as buildBase,
-  runAgentHarnessAfterCompactionHook,
-  runAgentHarnessBeforeCompactionHook,
-} from "./prompt-compaction-hook-helpers.js";
-
-const historyTail = vi.hoisted(() => vi.fn());
-vi.mock("../../gateway/agent-hook-history-reader.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../gateway/agent-hook-history-reader.js")>()),
-  readAgentHookHistoryTail: historyTail,
-}));
+import { resolveAgentHarnessBeforePromptBuildResult as buildBase } from "./prompt-compaction-hook-helpers.js";
 
 function buildPrompt(overrides: Partial<Parameters<typeof buildBase>[0]>) {
   return buildBase({
@@ -382,73 +372,5 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       scheduleSpy.mockRestore();
       durableSpy.mockRestore();
     }
-  });
-});
-
-describe("compaction hooks without caller messages", () => {
-  const historyTarget = { agentId: "main", sessionId: "s", sessionKey: "agent:main:main" };
-
-  it("read only the bounded tail, and only when a hook is registered", async () => {
-    historyTail.mockResolvedValue({
-      messages: [{ role: "user", content: "last" }],
-      totalMessages: 600_000,
-    });
-    await runAgentHarnessBeforeCompactionHook({ sessionFile: "f", ctx: { historyTarget } });
-    expect(historyTail).not.toHaveBeenCalled();
-
-    const before = vi.fn();
-    const after = vi.fn();
-    installHooks(
-      { hookName: "before_compaction", handler: before, conversationAccessAllowed: true },
-      { hookName: "after_compaction", handler: after },
-    );
-    await runAgentHarnessBeforeCompactionHook({ sessionFile: "f", ctx: { historyTarget } });
-    await runAgentHarnessAfterCompactionHook({
-      sessionFile: "f",
-      compactedCount: -1,
-      ctx: { historyTarget },
-    });
-
-    expect(historyTail).toHaveBeenCalledTimes(2);
-    expect(historyTail.mock.calls).toEqual([
-      [historyTarget, undefined, undefined],
-      [historyTarget, undefined, 1],
-    ]);
-    expect(before.mock.calls[0]?.[0]).toMatchObject({
-      messageCount: 600_000,
-      messages: [{ role: "user", content: "last" }],
-    });
-    expect(after.mock.calls[0]?.[0]).toMatchObject({ messageCount: 600_000 });
-  });
-
-  it("skips the hook when its owner ends during the history read", async () => {
-    let release!: () => void;
-    historyTail.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve({ messages: [{ role: "user" }], totalMessages: 5 });
-        }),
-    );
-    const before = vi.fn();
-    installHooks({
-      hookName: "before_compaction",
-      handler: before,
-      conversationAccessAllowed: true,
-    });
-    const owner = new AbortController();
-    let active = true;
-    const run = runAgentHarnessBeforeCompactionHook({
-      sessionFile: "f",
-      ctx: { historyTarget },
-      signal: owner.signal,
-      isActive: () => active,
-    });
-    await vi.waitFor(() =>
-      expect(historyTail).toHaveBeenCalledWith(historyTarget, owner.signal, undefined),
-    );
-    active = false;
-    release();
-    await run;
-    expect(before).not.toHaveBeenCalled();
   });
 });

@@ -32,7 +32,6 @@ import {
 } from "./attempt-workspace-context.js";
 import type { CodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import type { CodexAgentsMdSnapshot, CodexNativeModelContext } from "./client-workspace-state.js";
-import type { codexCompactedHistoryStart } from "./context-compaction-activity.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import type { CodexDynamicToolFunctionSpec, CodexDynamicToolSpec, JsonValue } from "./protocol.js";
 import { flattenCodexDynamicToolFunctions, isJsonObject } from "./protocol.js";
@@ -86,16 +85,14 @@ export async function readMirroredSessionHistoryMessages(
   params: CodexMirroredSessionHistoryTarget & {
     admission?: TranscriptTurnAdmission;
     signal?: AbortSignal;
-    startAtSecondNewest?: ReturnType<typeof codexCompactedHistoryStart>;
   },
 ): Promise<AgentMessage[] | undefined> {
-  const { admission, signal, startAtSecondNewest, ...target } = params;
+  const { admission, signal, ...target } = params;
   const messages = await readCodexMirroredSessionHistoryMessages(
     target,
     admission,
     signal,
     "prompt",
-    startAtSecondNewest,
   );
   if (!messages) {
     embeddedAgentLog.warn("failed to read mirrored session history for codex harness hooks", {

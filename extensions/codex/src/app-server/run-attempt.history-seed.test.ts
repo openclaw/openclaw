@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
@@ -9,9 +8,7 @@ import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
-import { persistCodexContextCompactionActivity } from "./context-compaction-activity.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
-import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
@@ -28,10 +25,7 @@ import {
   runCodexAppServerAttempt,
   writeCodexAppServerBinding,
 } from "./run-attempt.context-engine.test-support.js";
-import {
-  readCodexAppServerBinding,
-  testCodexAppServerBindingStore,
-} from "./session-binding.test-helpers.js";
+import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
 import {
   attachSqliteSessionTarget,
   appendSqliteHistoryMessage,
@@ -39,22 +33,6 @@ import {
 } from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
 import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
-
-const fullRead = vi.hoisted(() => ({ fails: false }));
-vi.mock("./attempt-context.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./attempt-context.js")>();
-  return {
-    ...actual,
-    readMirroredSessionHistoryMessages: async (
-      params: Parameters<typeof actual.readMirroredSessionHistoryMessages>[0],
-    ) => {
-      if (fullRead.fails && !params.startAtSecondNewest) {
-        throw new Error("FULL_READ_FAILED");
-      }
-      return await actual.readMirroredSessionHistoryMessages(params);
-    },
-  };
-});
 
 setupRunAttemptTestHooks();
 
@@ -327,8 +305,9 @@ it.each([
     expect(
       harness.requests.slice(offset).filter(({ method }) => method === "turn/start"),
     ).toHaveLength(1);
-    const failed = harness.requests.slice(offset);
-    expect(failed.some(({ method }) => method === "thread/start")).toBe(false);
+    expect(harness.requests.slice(offset).some(({ method }) => method === "thread/start")).toBe(
+      false,
+    );
     expect((await fs.readFile(params.sessionFile, "utf8")).startsWith(transcriptBefore)).toBe(true);
     await expect(readCodexAppServerBinding(params.sessionFile)).resolves.toBeUndefined();
     const next = await runTurn(
@@ -572,189 +551,6 @@ it("delivers turns another model answered to a reused host-seeded thread", async
   const delivered = JSON.stringify(selectedItems(resumed));
   expect(delivered).toContain("OFF_THREAD_QUESTION");
   expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
-});
-
-it("reuses ordinary history on replacement when only one compaction exists", async () => {
-  const { params } = hostSeedParams();
-  params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed: undefined };
-  await attachSqliteSessionTarget(params, path.join(tempDir, "single.sqlite"), params.sessionId);
-  await appendSqliteHistoryMessage(params, userMessage("ORIGINAL_GOAL", 1));
-  const harness = selectedHarness();
-  await runTurn(params, harness, "first");
-  await persistCodexContextCompactionActivity({
-    sessionTarget: params.sessionTarget,
-    threadId: "thread-selected-1",
-    turnId: "turn-1",
-    itemId: "first",
-    timestamp: 3,
-  });
-  await runTurn(params, harness, "compacted");
-  const binding = await readCodexAppServerBinding(params.sessionFile);
-  await writeCodexAppServerBinding(params.sessionFile, {
-    ...binding!,
-    networkProxyConfigFingerprint: "retired-proxy",
-  });
-  fullRead.fails = true;
-  try {
-    const sent = await runTurn(params, harness, "replace", "thread-selected-2");
-    expect(JSON.stringify(sent)).toContain("ORIGINAL_GOAL");
-  } finally {
-    fullRead.fails = false;
-  }
-});
-
-it.each([
-  { setup: "default", hostSeed: false, why: "for new tools", by: "tools", readFails: false },
-  { setup: "host-seeded", hostSeed: true, why: "for new tools", by: "tools", readFails: false },
-  {
-    setup: "default",
-    hostSeed: false,
-    why: "when the next message fills it",
-    by: "full",
-    readFails: false,
-  },
-  {
-    setup: "default",
-    hostSeed: false,
-    why: "for a new proxy after a failed read",
-    by: "proxy",
-    readFails: true,
-  },
-  {
-    setup: "default",
-    hostSeed: false,
-    why: "when full after a failed read",
-    by: "full",
-    readFails: true,
-  },
-])("preserves hook history across a $setup thread replacement $why", async (row) => {
-  const { hostSeed, by, readFails } = row;
-  const { params, previous } = hostSeedParams();
-  params.contextTokenBudget = 200_000;
-  if (!hostSeed) {
-    params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed: undefined };
-  }
-  await attachSqliteSessionTarget(params, path.join(tempDir, "compacted.sqlite"), params.sessionId);
-  let replacing = false;
-  const beforePromptBuild = vi.fn(async (event: unknown) =>
-    replacing && JSON.stringify(event).includes("ORIGINAL_GOAL")
-      ? { appendSystemContext: "HOOK_SAW_GOAL" }
-      : undefined,
-  );
-  initializeGlobalHookRunner(
-    createMockPluginRegistry([{ hookName: "before_prompt_build", handler: beforePromptBuild }]),
-  );
-  await appendSqliteHistoryMessage(params, userMessage("ORIGINAL_GOAL", 1));
-  await appendSqliteHistoryMessage(params, previous("FIRST_ANSWER", 2));
-  await appendSqliteHistoryMessage(params, userMessage("界".repeat(30_000), 2));
-  await appendSqliteHistoryMessage(params, previous("SECOND_ANSWER", 2));
-  const harness = selectedHarness();
-  await runTurn(params, harness, "codex-first");
-  for (const [itemId, text] of [
-    ["first", "SECOND_WINDOW"],
-    ["second", "THIRD_WINDOW"],
-  ] as const) {
-    await persistCodexContextCompactionActivity({
-      sessionTarget: params.sessionTarget,
-      threadId: "thread-selected-1",
-      turnId: "turn-1",
-      itemId,
-      timestamp: 3,
-    });
-    await appendSqliteHistoryMessage(params, userMessage(text, 4));
-  }
-  await runTurn(params, harness, "codex-compacted");
-  beforePromptBuild.mockClear();
-  const later = Date.now() + 60_000;
-  await appendSqliteHistoryMessage(params, userMessage("OFF_THREAD_QUESTION", later));
-  await appendSqliteHistoryMessage(params, previous("OFF_THREAD_ANSWER", later + 1));
-  const resumed = await runTurn(params, harness, "codex-healthy");
-  expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
-  expect(JSON.stringify(resumed)).toContain("OFF_THREAD_ANSWER");
-  expect(JSON.stringify(resumed)).not.toContain("ORIGINAL_GOAL");
-  const hookInput = JSON.stringify(beforePromptBuild.mock.calls[0]?.[0]);
-  expect(hookInput).toContain("SECOND_WINDOW");
-  expect(hookInput).toContain("ORIGINAL_GOAL");
-
-  const muchLater = later + 120_000;
-  await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));
-  await appendSqliteHistoryMessage(params, previous("LATER_ANSWER", muchLater + 1));
-  if (by === "full") {
-    const rollout = path.join(
-      params.agentDir!,
-      "codex-home",
-      "sessions",
-      "rollout-thread-selected-1.jsonl",
-    );
-    await fs.mkdir(path.dirname(rollout), { recursive: true });
-    const usage = { total_token_usage: { total_tokens: 479_000 }, model_context_window: 500_000 };
-    await fs.writeFile(
-      rollout,
-      JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: usage } }),
-    );
-  } else {
-    const binding = await readCodexAppServerBinding(params.sessionFile);
-    await writeCodexAppServerBinding(
-      params.sessionFile,
-      by === "proxy"
-        ? { ...binding!, networkProxyConfigFingerprint: "retired-proxy" }
-        : { ...binding!, dynamicToolsFingerprint: JSON.stringify([{ name: "retired-tool" }]) },
-    );
-  }
-  replacing = true;
-  params.prompt = `LATER_PROMPT ${"y".repeat(40_000)}`;
-  if (readFails) {
-    const binding = await readCodexAppServerBinding(params.sessionFile);
-    assert(binding);
-    const identity = {
-      kind: "session" as const,
-      agentId: "main",
-      sessionKey: params.sessionKey,
-      sessionId: params.sessionId,
-    };
-    const owner = createCodexNativeSubagentHistoryOwner({
-      sessionId: params.sessionId,
-      parentThreadId: binding.threadId,
-      binding,
-    });
-    assert(owner);
-    const receipt = {
-      parentTurnId: "parent-turn",
-      callId: "call-one",
-      childThreadId: "child-thread",
-      submissionId: "child-turn-b",
-      predecessorRunId: "codex-thread:child-thread:turn:child-turn-a",
-      predecessorNativeTurnId: "child-turn-a",
-    };
-    const store = testCodexAppServerBindingStore;
-    const assertCurrent = () => expect(store.read(identity)?.threadId).toBe(binding.threadId);
-    const mutation = { kind: "record-native-subagent-submission", owner, receipt } as const;
-    await expect(store.mutate(identity, mutation, assertCurrent)).resolves.toBe(true);
-    const offset = harness.requests.length;
-    initializeGlobalHookRunner(createMockPluginRegistry([]));
-    fullRead.fails = true;
-    try {
-      await expect(
-        runCodexAppServerAttempt({ ...params, runId: "codex-read-fails" }),
-      ).rejects.toThrow("FULL_READ_FAILED");
-    } finally {
-      fullRead.fails = false;
-      initializeGlobalHookRunner(
-        createMockPluginRegistry([{ hookName: "before_prompt_build", handler: beforePromptBuild }]),
-      );
-    }
-    expect(await store.readNativeSubagentSubmissions(identity, owner)).toEqual([receipt]);
-    const failed = harness.requests.slice(offset);
-    expect(failed.some(({ method }) => method === "thread/start")).toBe(false);
-  }
-  const replaced = await runTurn(params, harness, "codex-replaced", "thread-selected-2");
-  const threadStart = replaced.find(({ method }) => method === "thread/start");
-  expect(threadStart).toBeDefined();
-  expect(JSON.stringify(replaced)).toContain("ORIGINAL_GOAL");
-  expect(JSON.stringify(replaced)).toContain("LATER_ANSWER");
-  if (by === "full") {
-    expect(JSON.stringify(threadStart)).toContain("HOOK_SAW_GOAL");
-  }
 });
 
 it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {

@@ -11,12 +11,6 @@ import { codexCompactionContextUsage } from "./event-projector-usage.js";
 
 const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
-const CONTEXT_COMPACTION_ID_PREFIX = "codex-context-compaction:";
-
-export function codexCompactedHistoryStart(recordedBy: number, hasPromptHooks = false) {
-  return { idPrefix: CONTEXT_COMPACTION_ID_PREFIX, recordedBy, hasPromptHooks };
-}
-
 export async function persistCodexContextCompactionActivity(params: {
   sessionTarget?: EmbeddedRunAttemptParams["sessionTarget"];
   config?: EmbeddedRunAttemptParams["config"];
@@ -34,7 +28,7 @@ export async function persistCodexContextCompactionActivity(params: {
   if (!target?.sessionId || !target.sessionKey || !target.storePath) {
     return;
   }
-  const activityId = `${CONTEXT_COMPACTION_ID_PREFIX}${params.threadId}:${params.turnId}:${params.itemId}`;
+  const activityId = `codex-context-compaction:${params.threadId}:${params.turnId}:${params.itemId}`;
   const message = {
     role: "custom" as const,
     customType: CONTEXT_COMPACTION_CUSTOM_TYPE,

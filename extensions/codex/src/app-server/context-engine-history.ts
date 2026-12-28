@@ -95,7 +95,6 @@ export async function prepareCodexContextEngineHistory(params: {
   recordSwitch?: (record: ContextHandoffRecord | undefined) => void;
   /** Rows recorded outside the reused native thread since its last covered turn. */
   missedHistory?: (messages: AgentMessage[]) => AgentMessage[] | undefined;
-  readCompleteHistory?: () => Promise<AgentMessage[]>;
   baseDeveloperInstructions: string;
   assertCurrent: () => void;
 }) {
@@ -108,10 +107,10 @@ export async function prepareCodexContextEngineHistory(params: {
       projectionParams.currentUserTurnIdempotencyKey &&
       Reflect.get(message, "idempotencyKey") === projectionParams.currentUserTurnIdempotencyKey
     );
-  const projectMessages = (history: readonly AgentMessage[]) =>
-    projectCodexModelHistory(history, projectionParams.currentUserMessage).filter(includeMessage);
   const transcript = [...assembled.messages, ...(params.continuationMessages ?? [])];
-  const messages = projectMessages(transcript);
+  const messages = projectCodexModelHistory(transcript, projectionParams.currentUserMessage).filter(
+    includeMessage,
+  );
   const configured = params.historyTokenBudget !== undefined;
   const selection =
     configured && !prepareSeed
@@ -186,21 +185,18 @@ export async function prepareCodexContextEngineHistory(params: {
     : prepareSeed
       ? async (assertSeedCurrent: () => void) => {
           params.recordSwitch?.(undefined);
-          const switched = await buildSwitchSeed(
-            params.readCompleteHistory
-              ? projectMessages(await params.readCompleteHistory())
-              : messages,
-          );
+          const switched = await buildSwitchSeed(messages);
           const items =
             switched ??
             (await buildSeed(
-              projectMessages(
+              projectCodexModelHistory(
                 await prepareSeed({
                   assertCurrent: assertSeedCurrent,
                   signal: params.runtimeParams.abortSignal,
                   tokenBudget: params.historyTokenBudget,
                 }),
-              ),
+                projectionParams.currentUserMessage,
+              ).filter(includeMessage),
             ));
           assertSeedCurrent();
           return items;

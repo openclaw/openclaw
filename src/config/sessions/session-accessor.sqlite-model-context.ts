@@ -39,8 +39,6 @@ import type {
 import {
   MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
   readCompactedModelContextNavigation,
-  readHistoryTailStart,
-  readSecondNewestMarkerSeq,
 } from "./session-accessor.sqlite-model-context-navigation.js";
 import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
@@ -50,18 +48,16 @@ import {
   type TranscriptSourceAuthority,
 } from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
-import { MAX_HOOK_NAVIGATION_ENTRIES } from "./session-accessor.sqlite-visible-cursor.js";
 import { readSessionContextSeed } from "./session-context-seed.js";
 import type {
   SessionContextSeedRequest,
-  SessionHistoryReadLimits,
+  SessionModelContextLimits,
   SessionTranscriptContextSnapshot,
   SessionTranscriptModelContext,
 } from "./session-history-read.types.js";
 import {
   readModelContextNavigationPages,
   readModelContextNavigationRevision,
-  readModelContextNavigationTail,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
 import {
@@ -100,7 +96,6 @@ import {
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
-  historyTail?: SessionTranscriptModelContext["historyTail"];
   prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
   header: TranscriptEvent;
   entries: ContextEntry[];
@@ -416,7 +411,7 @@ function modelContextBatchSql(
 export function readSessionTranscriptModelContext(
   scope: SessionTranscriptReadScope,
   through?: TranscriptEntryAnchor,
-  limits?: SessionHistoryReadLimits,
+  limits?: SessionModelContextLimits,
   kind: "model" | "fork" = "model",
 ): SessionTranscriptModelContext {
   if (
@@ -430,12 +425,11 @@ export function readSessionTranscriptModelContext(
   }
   const result = withTranscriptContextSnapshot(
     scope,
-    (snapshot) => {
-      const context = projectSessionModelContext(snapshot, limits);
-      if (snapshot.historyTail) {
-        context.historyTail = snapshot.historyTail;
-      }
-      return context;
+    ({ header, entries, readModelEntries, readModelEntrySizes, version, prepared }) => {
+      return projectSessionModelContext(
+        { header, entries, readModelEntries, readModelEntrySizes, version, prepared },
+        limits,
+      );
     },
     { kind, through, limits },
   );
@@ -545,7 +539,7 @@ function withTranscriptContextSnapshot<T>(
     | {
         kind: "model" | "fork";
         through?: TranscriptEntryAnchor;
-        limits?: SessionHistoryReadLimits;
+        limits?: SessionModelContextLimits;
       }
     | { kind: "messages"; seed?: SessionContextSeedRequest },
 ): { found: true; value: T } | { found: false } {
@@ -645,36 +639,23 @@ function withTranscriptContextSnapshot<T>(
               };
             }
           }
-          const lastSeq = Math.min(
-            version.rawSeq ?? -1,
-            fence ? fence.beforeRawSeq - 1 : Infinity,
-            through?.rawSeq ?? Infinity,
-          );
-          const marker = through ? undefined : limits?.startAtSecondNewest;
-          const preservePromptWindow =
-            marker?.hasPromptHooks && lastSeq < MAX_HOOK_NAVIGATION_ENTRIES;
-          const startSeq =
-            marker && !preservePromptWindow
-              ? readSecondNewestMarkerSeq(database, resolved.sessionId, marker, lastSeq)
-              : undefined;
-          const tail =
-            startSeq === undefined
-              ? undefined
-              : readModelContextNavigationTail(readRows(startSeq - 1, lastSeq));
           const {
             rows: navigation,
             entries,
             anchorFound,
             prepared,
-          } = tail ??
-          readModelContextNavigationPages({
+          } = readModelContextNavigationPages({
             database: database.db,
             navigationWriteRevision,
             sessionId: resolved.sessionId,
             version,
             anchorId: through?.entryId,
             maxEvents: limits?.maxEvents,
-            through: lastSeq,
+            through: Math.min(
+              version.rawSeq ?? -1,
+              fence ? fence.beforeRawSeq - 1 : Infinity,
+              through?.rawSeq ?? Infinity,
+            ),
             readRows,
             readCompacted:
               compactedReader &&
@@ -790,7 +771,7 @@ function withTranscriptContextSnapshot<T>(
             );
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
-          const snapshot: TranscriptContextSnapshot = {
+          return read({
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,
             entries,
@@ -943,19 +924,7 @@ function withTranscriptContextSnapshot<T>(
               }
               return payloads;
             },
-          };
-          if (tail && limits) {
-            snapshot.historyTail = readHistoryTailStart(
-              database,
-              resolved,
-              lastSeq,
-              limits,
-              readRows,
-              navigation,
-              snapshot.readModelEntrySizes,
-            );
-          }
-          return read(snapshot);
+          });
         },
       ),
     toDatabaseOptions(resolved),

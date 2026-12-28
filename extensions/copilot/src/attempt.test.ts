@@ -973,8 +973,8 @@ describe("runCopilotAttempt", () => {
     installHooks({ before_compaction: beforeCompaction, after_compaction: afterCompaction });
     const { sdk, run } = makeCompactingAttempt({ validated: true });
 
-    const onDeferredCompaction = vi.fn<NonNullable<CopilotAttemptDeps["onDeferredCompaction"]>>();
-    await run({ agentAccountId: "account-a" }, { onDeferredCompaction });
+    const attempt = run({ agentAccountId: "account-a" });
+    await vi.waitFor(() => expect(requireSession(sdk).sendAndWait).toHaveBeenCalled());
     const activeSession = requireSession(sdk);
     expect(computerContextEpoch?.value).toBe(0);
     if (!computerContextEpoch) {
@@ -985,8 +985,8 @@ describe("runCopilotAttempt", () => {
     expect(activeSession.disconnect).not.toHaveBeenCalled();
     activeSession.emit("session.compaction_complete", { messagesRemoved: 4, success: true });
     expect(computerContextEpoch).toEqual({ value: 1 });
-    activeSession.emit("session.idle", {});
-    await expect(onDeferredCompaction.mock.calls[0]?.[0].cleanup).resolves.toBe("completed");
+
+    await attempt;
 
     const context = { accountId: "account-a", runId: "run-1", sessionId: "session-1" };
     expectHook(beforeCompaction, { messageCount: -1, sessionFile: "session.json" }, context);

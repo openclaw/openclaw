@@ -438,14 +438,16 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
         return;
       }
+      const messages = await this.toolTranscriptProjection.readMirroredSessionMessages(
+        this.options.runAbortSignal,
+      );
+      if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
+        return;
+      }
       await runAgentHarnessBeforeCompactionHook({
-        readModelContext: () =>
-          this.toolTranscriptProjection.readMirroredSessionMessages(this.options.runAbortSignal),
         sessionFile: this.params.sessionFile,
+        messages,
         ctx: this.options.agentHookContext ?? { historyTarget: this.params.sessionTarget },
-        signal: this.options.runAbortSignal,
-        isActive: () =>
-          this.isCompactionProjectionActive() && this.activeCompactionItemIds.has(itemId),
       });
       if (!this.isCompactionProjectionActive() || !this.activeCompactionItemIds.has(itemId)) {
         return;
@@ -514,14 +516,17 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
       if (!this.isCompactionProjectionActive()) {
         return;
       }
+      const messages = await this.toolTranscriptProjection.readMirroredSessionMessages(
+        this.options.runAbortSignal,
+      );
+      if (!this.isCompactionProjectionActive()) {
+        return;
+      }
       await runAgentHarnessAfterCompactionHook({
-        readModelContext: () =>
-          this.toolTranscriptProjection.readMirroredSessionMessages(this.options.runAbortSignal),
         sessionFile: this.params.sessionFile,
+        messages,
         compactedCount: -1,
-        ctx: this.options.agentHookContext ?? { historyTarget: this.params.sessionTarget },
-        signal: this.options.runAbortSignal,
-        isActive: () => this.isCompactionProjectionActive(),
+        ctx: this.options.agentHookContext ?? {},
       });
       if (!this.isCompactionProjectionActive()) {
         return;

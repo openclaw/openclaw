@@ -20,21 +20,8 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
   onTestFinished(() => {
     warn.mockRestore();
   });
-  const seen: Array<{ count: number; first: unknown; last: unknown; history: unknown }> = [];
   const pages: unknown[] = [];
   let kept: PluginHookAgentContext["history"];
-  const record = (event: unknown, ctx: unknown) => {
-    const list: unknown = Reflect.get(Object(event), "messages");
-    const items = Array.isArray(list) ? list : [];
-    const history: unknown = Reflect.get(Object(ctx), "history");
-    seen.push({
-      count: items.length,
-      first: items[0],
-      last: items.at(-1),
-      history: Reflect.get(Object(history), "available"),
-    });
-    return history;
-  };
   const runner = createHookRunner(
     createMockPluginRegistry([
       {
@@ -42,7 +29,8 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
         pluginId: "granted",
         conversationAccessAllowed: true,
         handler: async (event, ctx) => {
-          const history = record(event, ctx);
+          expect(event).toMatchObject({ messages });
+          const history: unknown = Reflect.get(Object(ctx), "history");
           kept = isHistory(history) ? history : undefined;
           if (kept?.available) {
             pages.push(...(await kept.readPage({ maxMessages: 10, maxBytes: 4096 })).messages);
@@ -53,7 +41,6 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
         hookName: "before_compaction",
         pluginId: "ungranted",
         handler: (event, ctx) => {
-          record(event, ctx);
           expect(event).not.toHaveProperty("messages");
           expect(Object.getOwnPropertySymbols(ctx)).toEqual([]);
           const history: unknown = Reflect.get(Object(ctx), "history");
@@ -63,19 +50,8 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
       },
       {
         hookName: "before_reset",
-        pluginId: "granted",
-        conversationAccessAllowed: true,
-        handler: (event, ctx) => {
-          record(event, ctx);
-        },
-      },
-      {
-        hookName: "before_reset",
         pluginId: "ungranted",
-        handler: (event, ctx) => {
-          record(event, ctx);
-          expect(event).not.toHaveProperty("messages");
-        },
+        handler: (event) => expect(event).not.toHaveProperty("messages"),
       },
       {
         hookName: "before_prompt_build",
@@ -88,9 +64,7 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
       {
         hookName: "before_prompt_build",
         pluginId: "array-reader",
-        handler: (event, ctx) => {
-          record(event, ctx);
-        },
+        handler: (event) => expect(event).toMatchObject({ messages }),
       },
       {
         hookName: "llm_output",
@@ -120,10 +94,6 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
     ctx,
   );
 
-  expect(seen[0]).toEqual({ count: 251, first: messages[0], last: messages.at(-1), history: true });
-  expect(seen[1]).toMatchObject({ count: 0, history: false });
-  expect(seen[2]).toMatchObject({ count: 251, first: messages[0], last: messages.at(-1) });
-  expect(seen[3]).toMatchObject({ count: 0 });
   expect(pages).toEqual(["page"]);
   expect(source.readPage).toHaveBeenCalledOnce();
   await expect(

@@ -32,6 +32,7 @@ import {
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { expectForkTurn, forkTurnCases } from "./session-fork-turn.test-support.js";
+import * as transcriptTree from "./transcript-tree.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -43,44 +44,6 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   await upsertSessionEntryCore(scope, { sessionId, updatedAt: 1 });
   return scope;
 }
-
-it("keeps the model window cutoff when reading only the recent history", () =>
-  withOpenClawTestState({ label: "model-context-cutoff" }, async (state) => {
-    const scope = await seedScope(state, "cutoff");
-    const entries = ["/status", "a".repeat(4096), "second", "third", "fourth", "latest"];
-    await replaceTranscriptEvents(scope, [
-      { type: "session", id: scope.sessionId, version: 3 },
-      ...entries.map((content, index) => ({
-        type: "message",
-        id: `entry-${index}`,
-        parentId: index ? `entry-${index - 1}` : null,
-        message: { role: "user", content, timestamp: index, excludeFromContext: index === 0 },
-      })),
-    ]);
-    const cutoff = (maxEvents: number, maxBytes: number) =>
-      readSessionTranscriptModelContext(scope, undefined, {
-        maxEvents,
-        maxBytes,
-        startAtSecondNewest: { idPrefix: "entry-", recordedBy: Date.now() },
-      }).historyTail?.contextStartTimestamp;
-    expect(cutoff(10, 8192)).toBe(1);
-    expect(cutoff(3, 8192)).toBe(3);
-    expect(cutoff(10, 2048)).toBe(2);
-    await appendTranscriptMessage(scope, {
-      eventId: "pending",
-      message: {
-        ...makeAgentAssistantMessage({
-          provider: "openclaw",
-          model: "automation-result",
-          content: [{ type: "text", text: "x".repeat(5000) }],
-        }),
-        excludeFromContext: true,
-        openclawModelPlacement: "pending",
-      },
-    });
-    await waitForSessionTranscriptProjection(scope);
-    expect(cutoff(10, 8192)).toBe(2);
-  }));
 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
@@ -99,6 +62,16 @@ it("streams long full-fidelity contexts and closes early readers", () =>
         message,
       })),
     ]);
+    {
+      using scans = vi.spyOn(transcriptTree, "scanSessionTranscriptTree");
+      const context = readSessionTranscriptModelContext(scope, undefined, {
+        maxBytes: 8192,
+        maxEvents: 2,
+      });
+      expect(context.events.slice(1)).toMatchObject([{ id: "entry-818" }, { id: "entry-819" }]);
+      const sizes = scans.mock.calls.map(([entries]) => Array.from(entries).length);
+      expect(Math.max(...sizes)).toBeLessThan(messages.length);
+    }
     expect(readSessionTranscriptContextMessages(scope, (context) => [...context])).toEqual(
       messages,
     );
@@ -109,6 +82,9 @@ it("streams long full-fidelity contexts and closes early readers", () =>
       customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
       data: { afterEntryId: "entry-819", resultEntryIds: ["missing-result"] },
     });
+    expect(() =>
+      readSessionTranscriptModelContext(scope, undefined, { maxBytes: 8192, maxEvents: 2 }),
+    ).toThrow("Background result placement payload is unavailable");
     let retained: Iterator<unknown> | undefined;
     readSessionTranscriptContextMessages(scope, (context) => {
       retained = context[Symbol.iterator]();
@@ -139,7 +115,6 @@ it("retains accepted background artifacts across bounded placement and compactio
     const resultId = await manager.appendMessageAsync(pending);
     assert(resultId);
     const signed = makeAgentAssistantMessage({
-      timestamp: 1,
       content: [{ type: "text", text: "Provider output" }],
     });
     const afterEntryId = await manager.appendMessageAsync(signed);
@@ -198,12 +173,6 @@ it("retains accepted background artifacts across bounded placement and compactio
     ]) {
       expect((await read()).buildSessionContext().messages).toEqual([placed, next]);
     }
-    await manager.appendCustomEntryAsync("recovery-checkpoint", {});
-    const shortened = readSessionTranscriptModelContext(scope, undefined, {
-      ...tail,
-      startAtSecondNewest: { idPrefix: "", recordedBy: Date.now() },
-    });
-    expect(shortened.historyTail?.contextStartTimestamp).toBe(placed.timestamp);
     await manager.appendCompactionAsync("Earlier conversation", marker, 100);
     const compacted = (await SessionManager.openModelContextAsync(scope)).buildSessionContext()
       .messages;

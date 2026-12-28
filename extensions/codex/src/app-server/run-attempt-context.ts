@@ -16,7 +16,6 @@ import {
   renderCodexSkillsInstructions,
 } from "./attempt-context.js";
 import { buildCodexWorkspaceBootstrapContext } from "./attempt-workspace-context.js";
-import { codexCompactedHistoryStart } from "./context-compaction-activity.js";
 import {
   resolveCodexContextEngineProjectionMaxChars,
   resolveCodexContinuityProjectionMaxChars,
@@ -69,20 +68,12 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionTarget: params.sessionTarget,
   };
-  const hookRunner = getAgentHarnessHookRunner();
-  let historyTail: { contextStartTimestamp?: number } | undefined;
-  const readFencedHistory = async (
-    startAtSecondNewest?: ReturnType<typeof codexCompactedHistoryStart>,
-  ) => {
+  const readFencedHistory = async () => {
     const transcriptReadFence = params.userTurnTranscriptRecorder?.getAdmissionReceipt();
     const messages = await readMirroredSessionHistoryMessages({
       ...activeTranscriptTarget,
       signal: connection.runAbortController.signal,
       ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
-      ...(startAtSecondNewest ? { startAtSecondNewest } : {}),
-      onHistoryTail: (contextStartTimestamp) => {
-        historyTail = { contextStartTimestamp };
-      },
     });
     connection.runAbortController.signal.throwIfAborted();
     return await connection.withCurrent(() => {
@@ -90,41 +81,11 @@ export async function prepareCodexAttemptContext(
       return messages;
     });
   };
-  const { startupBinding: resumedBinding } = connection.mutable;
-  const coveredThrough = Date.parse(resumedBinding?.historyCoveredThrough ?? "");
-  const resumesCompactedThread =
-    resumedBinding?.threadId &&
-    Number.isFinite(coveredThrough) &&
-    (!params.hostCapabilities.prepareBoundedSeed || effectiveContextTokenBudget) &&
-    !activeContextEngine &&
-    !usesSupervisionConnection &&
-    !params.continuation &&
-    !params.pluginRuntimeRefreshMessages;
-  const skipHistory = !activeContextEngine && initialStartupBindingHadInactiveThreadBootstrap;
-  const messages = skipHistory
-    ? []
-    : ((await readFencedHistory(
-        resumesCompactedThread
-          ? codexCompactedHistoryStart(
-              coveredThrough,
-              Boolean(
-                hookRunner?.hasHooks("before_prompt_build") ||
-                hookRunner?.hasHooks("agent_turn_prepare"),
-              ),
-            )
-          : undefined,
-      )) ?? []);
   const historyState = {
-    complete: skipHistory ? !resumesCompactedThread : !historyTail,
-    ...historyTail,
-    messages,
-  };
-  const readCompleteHistory = async () => {
-    if (!historyState.complete) {
-      historyState.messages = (await readFencedHistory()) ?? historyState.messages;
-      historyState.complete = true;
-    }
-    return historyState.messages;
+    messages:
+      !activeContextEngine && initialStartupBindingHadInactiveThreadBootstrap
+        ? []
+        : ((await readFencedHistory()) ?? []),
   };
   const hadSessionTranscriptState = historyState.messages.length > 0;
   const hookContextWindowFields = {
@@ -141,8 +102,8 @@ export async function prepareCodexAttemptContext(
       : {}),
   };
   const hookContext = {
-    runId: params.runId,
     historyTarget: params.sessionTarget,
+    runId: params.runId,
     config: params.config,
     agentId: sessionAgentId,
     sessionKey: contextSessionKey,
@@ -173,6 +134,7 @@ export async function prepareCodexAttemptContext(
       connection.appServer.sandbox === "read-only",
     ...hookContextWindowFields,
   };
+  const hookRunner = getAgentHarnessHookRunner();
   const buildActiveContextEngineRuntimeContext = () =>
     buildHarnessContextEngineRuntimeContext({
       attempt: { ...runtimeParams },
@@ -313,7 +275,6 @@ export async function prepareCodexAttemptContext(
     attemptTools,
     activeTranscriptTarget,
     historyState,
-    readCompleteHistory,
     hookContext,
     hookContextWindowFields,
     hookRunner,

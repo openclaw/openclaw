@@ -58,7 +58,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     runtime,
     attemptTools,
     historyState,
-    readCompleteHistory,
     hookContext,
     workspaceBootstrapContext,
     buildActiveContextEngineRuntimeContext,
@@ -341,7 +340,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
                   { toolResults: true },
                 )
             : undefined,
-        ...(historyState.complete ? {} : { readCompleteHistory }),
         baseDeveloperInstructions,
         assertCurrent: assertProjectionCurrent,
       });
@@ -430,8 +428,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         },
       },
       messages: historyState.messages,
-      recentHistoryOnly: !historyState.complete,
-      contextStartTimestamp: historyState.complete ? undefined : historyState.contextStartTimestamp,
       ctx: hookContext,
       bootstrapContextRunKind: params.bootstrapContextRunKind,
       toolAuthority: {
@@ -676,7 +672,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       config: params.config,
       contextEngineActive: Boolean(activeContextEngine),
       expectedSessionRuntimeOwnership: params.expectedSessionRuntimeOwnership,
-      beforeClear: readCompleteHistory,
       projectedTurnTokens: estimateCodexAppServerProjectedTurnTokens({
         prompt: turnState.codexTurnPromptText,
         developerInstructions: buildRenderedCodexDeveloperInstructions(),
