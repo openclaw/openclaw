@@ -24,6 +24,7 @@ export function watchCodexNativeCompactionCompletion(params: {
   interruptGraceMs: number;
   retireUnconfirmed: () => Promise<void>;
   onCompactionTurn?: (turnId: string) => void;
+  onCheckpoint?: (tokensAfter: number | undefined) => void;
 }) {
   const runOutsideBindingLease = AsyncLocalStorage.snapshot();
   let settled = false;
@@ -179,8 +180,17 @@ export function watchCodexNativeCompactionCompletion(params: {
         requestInterrupt();
         return;
       }
-      if (notification.method === "item/completed" && compactionItemId === item.id) {
+      if (
+        notification.method === "item/completed" &&
+        compactionTurnId &&
+        compactionItemId &&
+        compactionItemId === item.id &&
+        !compactionItemCompleted
+      ) {
         compactionItemCompleted = true;
+        if (!admissionFailure && !abortRequested) {
+          params.onCheckpoint?.(tokensAfter);
+        }
         return;
       }
     }

@@ -38,6 +38,7 @@ export type SqliteSessionEntryPatchOptions = SessionEntryPatchOptions & {
   workerGuard?: SessionEntryPatchGuard;
   prepareIf?: { kind: "live-model-switch-pending" };
   shouldCommit?: () => boolean;
+  onCommitGranted?: (settled: Promise<unknown>) => void;
   onCommitted?: SessionEntryPatchCommitObserver;
   onCommittedSource?: (source: CapturedSessionEntryReadSource, entry: SessionEntry) => void;
 };

@@ -148,6 +148,7 @@ export type NativePendingChild = {
 
 export type ParentRegistrationHandle = {
   ready: Promise<void>;
+  readonly modelExecutionCancelled: boolean;
   observeSubmissionAcknowledgement: (
     receipt: CodexNativeSubagentSubmissionAcknowledgement,
     assertCurrent: () => void,

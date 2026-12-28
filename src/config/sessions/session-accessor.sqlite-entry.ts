@@ -474,6 +474,7 @@ async function patchSqliteSessionEntrySnapshot(
               ensureIdentitySource,
             },
       prepare,
+      onCommitGranted: options.onCommitGranted,
       onCommitted: options.onCommitted,
       onCommittedSource: options.onCommittedSource,
     }).then((result) => {

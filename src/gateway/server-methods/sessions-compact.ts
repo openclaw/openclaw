@@ -9,6 +9,7 @@ import {
   compactionDeadlineAt,
   resolveCompactionTimeoutMs,
   runCompactionStage,
+  runCompactionWriteStage,
 } from "../../agents/embedded-agent-runner/compaction-safety-timeout.js";
 import type { PreparedCompactionSession } from "../../agents/embedded-agent-runner/run/compaction-accounting-bridge.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
@@ -34,7 +35,6 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -86,7 +86,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
     const stoppedReason = "Stopped before compaction finished.";
     let stoppedKey = key;
     let committed = false;
-    let trimSettlement: Promise<unknown> | undefined;
+    let finalizing = false;
     const assertRequestCurrent = () => requestAuthority.assertCurrent();
     try {
       const target = await resolveGatewaySessionStoreTargetInWorker({
@@ -201,6 +201,9 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
       const timeoutMs = resolveCompactionTimeoutMs(cfg);
       let deadlineAt: number;
       let cancelDeadline: (() => void) | undefined;
+      const onCommitGranted = () => {
+        finalizing = true;
+      };
       const freezeAbort = () => {
         committed = true;
       };
@@ -210,7 +213,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           requester,
           initiatingPersonalOperator: capturedOperator?.authority,
           resolveGatewayContext: context.resolveGatewayContext,
-          isAbortFrozen: () => committed || trimSettlement !== undefined,
+          isAbortFrozen: () => committed || finalizing,
         },
         diagnosticLabel: "compact",
         target: captureSessionTarget({
@@ -351,41 +354,29 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               compacted,
             });
           if (maxLines !== undefined) {
-            const receipt = createDeferredCore();
-            let committedTrim:
-              | Awaited<ReturnType<typeof trimSessionTranscriptForManualCompact>>
-              | undefined;
-            const trimResult = await runCompactionStage(stages, (stage, reset) =>
-              trimSessionTranscriptForManualCompact(transcriptScope, {
-                maxLines,
-                authority: {
-                  source:
-                    options.sessionMutationAuthorization?.assertCurrent ??
-                    requestAuthority.assertCurrent,
-                  assertHostCurrent: () => stage?.throwIfAborted(),
-                  onCommitGranted: (settled) => {
-                    trimSettlement = Promise.race([settled, receipt.promise]);
+            const trimResult = await runCompactionWriteStage<
+              Awaited<ReturnType<typeof trimSessionTranscriptForManualCompact>>
+            >(
+              stages,
+              (stage, observer) =>
+                trimSessionTranscriptForManualCompact(transcriptScope, {
+                  maxLines,
+                  authority: {
+                    ...observer,
+                    source:
+                      options.sessionMutationAuthorization?.assertCurrent ??
+                      requestAuthority.assertCurrent,
+                    assertHostCurrent: () => stage?.throwIfAborted(),
+                    expectedLifecycleRevision: lifecycleRevision,
+                    expectedSource: target.capturedReadSource,
                   },
-                  onCommitted: (result) => {
-                    committedTrim = result;
-                    freezeAbort();
-                    receipt.resolve();
-                    reset();
-                  },
-                  expectedLifecycleRevision: lifecycleRevision,
-                  expectedSource: target.capturedReadSource,
-                },
-              }),
-            ).catch(async (error: unknown) => {
-              if (!committedTrim && trimSettlement) {
-                await trimSettlement;
-              }
-              if (!committedTrim) {
-                throw error;
-              }
-              reportAfterCommit("trim cleanup", error);
-              return committedTrim;
-            });
+                }),
+              {
+                onCommitGranted,
+                onCommitted: freezeAbort,
+                onCleanupFailure: (error) => reportAfterCommit("trim cleanup", error),
+              },
+            );
             if (trimResult.compacted) {
               await record(sessionId);
             }
@@ -483,6 +474,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                     : undefined,
                 sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
                 requester,
+                onCommitGranted,
                 onTranscriptCommitted: acceptSummary,
                 onCommitted: (accepted) => {
                   acceptSummary();
@@ -507,29 +499,43 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               result.compacted &&
               (!persisted || boundaryTokensAfter !== result.result?.tokensAfter)
             ) {
-              const persistedEntry = await runCompactionStage(stages, (stage) =>
-                applySessionEntryOperation(
-                  transcriptScope,
-                  {
-                    kind: "compaction-accounting",
-                    expected: {
-                      sessionId: expectedEntry.sessionId,
-                      lifecycleRevision: expectedEntry.lifecycleRevision,
-                      activeWriterRunId: expectedEntry.activeWriterRunId,
+              const accounting = committedSummary
+                ? {
+                    config: cfg,
+                    abortSignal: requestSignal,
+                    compactionDeadlineAt: Date.now() + timeoutMs,
+                  }
+                : stages;
+              const persistedEntry = await runCompactionWriteStage<InternalSessionEntry | null>(
+                accounting,
+                (stage, observer) =>
+                  applySessionEntryOperation(
+                    transcriptScope,
+                    {
+                      kind: "compaction-accounting",
+                      expected: {
+                        sessionId: expectedEntry.sessionId,
+                        lifecycleRevision: expectedEntry.lifecycleRevision,
+                        activeWriterRunId: expectedEntry.activeWriterRunId,
+                      },
+                      accounting: {
+                        compactionKind: result.compactionKind,
+                        amount: persisted ? 0 : undefined,
+                        tokensAfter: result.result?.tokensAfter ?? (persisted ? null : undefined),
+                        transcriptByteCompactionLatch:
+                          result.compactionKind === "native-harness" ? undefined : null,
+                      },
                     },
-                    accounting: {
-                      compactionKind: result.compactionKind,
-                      amount: persisted ? 0 : undefined,
-                      tokensAfter: result.result?.tokensAfter ?? (persisted ? null : undefined),
-                      transcriptByteCompactionLatch:
-                        result.compactionKind === "native-harness" ? undefined : null,
+                    {
+                      ...observer,
+                      skipMaintenance: true,
+                      assertCommitAllowed: () => {
+                        stage?.throwIfAborted();
+                        assertRequestCurrent();
+                      },
                     },
-                  },
-                  {
-                    skipMaintenance: true,
-                    assertCommitAllowed: guard(stage),
-                  },
-                ),
+                  ),
+                { onCleanupFailure: (error) => reportAfterCommit("accounting cleanup", error) },
               );
               persisted =
                 persistedEntry !== null &&

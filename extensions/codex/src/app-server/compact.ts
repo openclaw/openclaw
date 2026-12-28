@@ -322,7 +322,34 @@ export async function maybeCompactCodexAppServerSession(
                 `Codex compaction thread subscription could not be released: ${threadId}`,
               );
             };
+            const checkpointResult = (tokensAfter: number | undefined) => {
+              const details: JsonObject = {
+                backend: "codex-app-server",
+                threadId: binding.threadId,
+                signal: "thread/compact/start",
+                pending: false,
+                completed: true,
+                ...(options.allowNonManualNativeRequest
+                  ? {
+                      request: options.nativeCompactionRequest ?? "after_context_engine",
+                      trigger: attempt.trigger ?? "unknown",
+                    }
+                  : {}),
+              };
+              return codexNativeCompactionResult(attempt, {
+                compacted: true,
+                tokensAfter,
+                details,
+              });
+            };
             const completionWatch = watchCodexNativeCompactionCompletion({
+              onCheckpoint(tokensAfter) {
+                if (modelOwner?.modelExecutionCancelled) {
+                  return;
+                }
+                committed = checkpointResult(tokensAfter);
+                attempt.onCompactionCommitted?.(committed);
+              },
               client,
               threadId: binding.threadId,
               signal: attempt.abortSignal,
@@ -582,28 +609,22 @@ export async function maybeCompactCodexAppServerSession(
               const completion = await completionWatch.completion;
               nativeRequestNeedsSettlement = false;
               if (!completion.completed) {
+                if (committed) {
+                  embeddedAgentLog.warn(
+                    "codex compaction checkpoint confirmed before turn cleanup failed",
+                    { reason: completion.reason },
+                  );
+                  return committed;
+                }
                 throw new Error(completion.reason);
               }
               const { tokensAfter } = completion;
-              const details: JsonObject = {
-                backend: "codex-app-server",
-                threadId: binding.threadId,
-                signal: "thread/compact/start",
-                pending: false,
-                completed: true,
-                ...(options.allowNonManualNativeRequest
-                  ? {
-                      request: options.nativeCompactionRequest ?? "after_context_engine",
-                      trigger: attempt.trigger ?? "unknown",
-                    }
-                  : {}),
-              };
-              committed = codexNativeCompactionResult(attempt, {
-                compacted: true,
-                tokensAfter,
-                details,
-              });
-              attempt.onCompactionCommitted?.(committed);
+              if (!committed && modelOwner?.modelExecutionCancelled) {
+                throw new Error("Codex native model execution was cancelled");
+              }
+              if (!committed || committed.result?.tokensAfter !== tokensAfter) {
+                committed = checkpointResult(tokensAfter);
+              }
               await settlementAuthority.withCurrent(assertSettlementCurrent);
               if (completion.turnId && completion.itemId) {
                 await persistCodexContextCompactionActivity({

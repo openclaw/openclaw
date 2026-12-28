@@ -59,7 +59,11 @@ import type {
 } from "./compact.types.js";
 import { resolveEmbeddedCompactionTarget } from "./compaction-runtime-context.js";
 import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
-import { runCompactionStage, resolveCompactionTimeoutMs } from "./compaction-safety-timeout.js";
+import {
+  runCompactionStage,
+  runCompactionWriteStage,
+  resolveCompactionTimeoutMs,
+} from "./compaction-safety-timeout.js";
 import {
   hydratePersistedCompactionSkillsSnapshot,
   type PreparedCompactEmbeddedAgentSessionParams,
@@ -75,6 +79,8 @@ type Route = { provider: string; model: string };
 
 export async function compactNativeCliSession(params: {
   replyOperation?: ReplyOperation;
+  onCommitGranted?: () => void;
+  onTranscriptCommitted?: () => void;
   runtime: string | undefined;
   compactParams: CompactEmbeddedAgentSessionParams;
   runControlOperation?: (run: (entry?: InternalSessionEntry) => Promise<void>) => Promise<void>;
@@ -187,7 +193,14 @@ export async function compactNativeCliSession(params: {
   );
   let compactedMeta: EmbeddedAgentMeta | undefined;
   try {
-    const dispatch = async (entry: InternalSessionEntry | undefined, abortSignal?: AbortSignal) => {
+    const dispatch = async (
+      entry: InternalSessionEntry | undefined,
+      abortSignal: AbortSignal | undefined,
+      observer: Pick<
+        Parameters<typeof persistCliCompactionCheckpoint>[0],
+        "onCommitGranted" | "onCommitted"
+      >,
+    ) => {
       const target = params.compactParams.sessionTarget;
       const forkOnResume = cliSessionBinding?.forkNextResume === true;
       const skillsSnapshot = await hydratePersistedCompactionSkillsSnapshot(
@@ -257,6 +270,7 @@ export async function compactNativeCliSession(params: {
       }
       if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
         await persistCliCompactionCheckpoint({
+          ...observer,
           agentId: sessionAgentId,
           provider: runtime,
           storePath: target.storePath,
@@ -268,7 +282,14 @@ export async function compactNativeCliSession(params: {
       }
     };
     const runControlOperation = (entry?: InternalSessionEntry) =>
-      runCompactionStage(params.compactParams, (signal) => dispatch(entry, signal));
+      runCompactionWriteStage<void>(
+        params.compactParams,
+        (signal, observer) => dispatch(entry, signal, observer),
+        {
+          onCommitGranted: params.onCommitGranted,
+          onCommitted: params.onTranscriptCommitted,
+        },
+      );
     await (params.runControlOperation
       ? params.runControlOperation(runControlOperation)
       : runControlOperation());

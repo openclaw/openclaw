@@ -40,6 +40,7 @@ import { runPostCompactionSideEffects } from "./compaction-hooks.js";
 import {
   compactContextEngineWithSafetyTimeout,
   runCompactionStage,
+  runCompactionWriteStage,
   resolveCompactionTimeoutMs,
 } from "./compaction-safety-timeout.js";
 import {
@@ -409,20 +410,32 @@ export async function executeQueuedContextEngineCompaction(input: {
                   sessionTarget: runtimeTarget,
                   entry: host.preparedSession.entry,
                 }
-              : await runCompactionStage(params, (signal) =>
-                  acceptCompactionSuccessor({
-                    config: params.config,
-                    currentSessionFile: params.sessionFile,
-                    currentTarget: runtimeTarget,
-                    expectedEntry,
-                    assertActive: composeSessionSourceAssertion(
-                      [assertCallerActive],
-                      (assertSource) => {
-                        signal?.throwIfAborted();
-                        assertSource();
-                      },
-                    ),
-                    result,
+              : await runCompactionWriteStage<AcceptedCompactionSuccessor>(
+                  params,
+                  (signal, observer) =>
+                    acceptCompactionSuccessor({
+                      ...observer,
+                      config: params.config,
+                      currentSessionFile: params.sessionFile,
+                      currentTarget: runtimeTarget,
+                      expectedEntry,
+                      assertActive: composeSessionSourceAssertion(
+                        [assertCallerActive],
+                        (assertSource) => {
+                          signal?.throwIfAborted();
+                          assertSource();
+                        },
+                      ),
+                      result,
+                    }),
+                  {
+                    onCommitGranted: host.onCommitGranted,
+                    onCleanupFailure: (error) => {
+                      closed = true;
+                      log.warn("compaction successor committed before cleanup finished", {
+                        errorMessage: formatErrorMessage(error),
+                      });
+                    },
                     onCommitted: (accepted) => {
                       expected = {
                         sessionId: accepted.entry.sessionId,
@@ -431,7 +444,7 @@ export async function executeQueuedContextEngineCompaction(input: {
                       };
                       host.onCommitted?.(accepted);
                     },
-                  }),
+                  },
                 );
           tokensAfter = result.result?.tokensAfter;
           if (!committedCompaction) {

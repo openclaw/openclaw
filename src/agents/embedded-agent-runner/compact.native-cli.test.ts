@@ -1,6 +1,8 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { holdEntryPatchReply } from "../../config/sessions/session-execution-delivery.test-support.js";
 import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import {
@@ -172,6 +174,61 @@ it("leaves a backend's unexplained compaction skip without a cause", async () =>
   });
   expect(result).toMatchObject({ ok: true, compacted: false });
   expect(result?.reason).toBeUndefined();
+});
+
+it("retains the CLI checkpoint while the entry patch reply is held", async () => {
+  await withTempSessionStore(async ({ storePath }) => {
+    const sessionKey = "agent:main:main";
+    const sessionId = "openclaw-session";
+    const binding = { sessionId: "native-session", resumeCheckpointId: "before" };
+    const entry = { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } };
+    await seedSessionStore(storePath, { [sessionKey]: entry });
+    runCliAgentMock.mockResolvedValueOnce({
+      meta: {
+        durationMs: 1,
+        agentMeta: {
+          sessionId: binding.sessionId,
+          provider: "claude-cli",
+          model: "opus",
+          compactionCount: 1,
+          compactionTokensBefore: 120,
+          compactionTokensAfter: 40,
+          cliSessionBinding: { ...binding, resumeCheckpointId: "after" },
+        },
+      },
+    });
+    const reply = await holdEntryPatchReply();
+    const controller = new AbortController();
+    const onTranscriptCommitted = vi.fn();
+    const pending = compactNativeCliSession({
+      runtime: "claude-cli",
+      runControlOperation: (run) => run(entry),
+      onTranscriptCommitted,
+      compactParams: compactParams({
+        sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
+        cliSessionBinding: binding,
+        abortSignal: controller.signal,
+        compactionDeadlineAt: Date.now() + 60_000,
+      }),
+    });
+    try {
+      await awaitGateBeforeSettlement(reply.entered, pending, "CLI checkpoint skipped");
+      expect(onTranscriptCommitted).toHaveBeenCalledOnce();
+      controller.abort(new Error("cleanup expired"));
+      await expect(pending).resolves.toMatchObject({
+        ok: true,
+        compacted: true,
+        result: { tokensBefore: 120, tokensAfter: 40 },
+      });
+    } finally {
+      reply.release();
+      await pending.catch(() => undefined);
+    }
+    expect(
+      loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.["claude-cli"]
+        ?.resumeCheckpointId,
+    ).toBe("after");
+  });
 });
 
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {

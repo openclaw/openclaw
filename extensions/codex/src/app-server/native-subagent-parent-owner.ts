@@ -307,6 +307,9 @@ export async function registerNativeSubagentParent(
   let settlement: Promise<void> | undefined;
   return {
     ready,
+    get modelExecutionCancelled() {
+      return owner.modelExecutionCancelled === true;
+    },
     observeSubmissionAcknowledgement: async (receipt, assertCurrent) => {
       assertCurrent();
       if (!registered || !isCurrent() || registeredState.owners.get(ownerKey) !== owner) {

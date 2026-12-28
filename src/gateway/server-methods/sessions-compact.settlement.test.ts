@@ -11,6 +11,7 @@ import {
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
+  loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
@@ -41,6 +42,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import * as deadlines from "../../utils/absolute-deadline.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
@@ -420,6 +422,60 @@ it("fences a trim that resumes after Stop acknowledged cancellation", () =>
     );
     expect(await loadTranscriptEvents(scope)).toEqual(before);
   }));
+
+it.each([false, true])(
+  "accounts for a confirmed native result after the cleanup deadline (replaced=%s)",
+  (replaced) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { scope, context } = await prepareTranscript(state, "native-cleanup");
+      const entry = {
+        sessionId: scope.sessionId,
+        updatedAt: 1,
+        compactionCount: 2,
+        totalTokens: 120,
+      };
+      await replaceSessionEntry(scope, entry);
+      let expire: (() => void) | undefined;
+      const schedule = deadlines.scheduleAbsoluteDeadline;
+      vi.spyOn(deadlines, "scheduleAbsoluteDeadline").mockImplementation(
+        (at, callback, now, options) => {
+          if (options?.unref && !expire) {
+            expire = callback;
+          }
+          return schedule(at, callback, now, options);
+        },
+      );
+      vi.spyOn(runner, "prepareGatewaySessionCompaction").mockResolvedValue({ entry });
+      vi.spyOn(runner, "runGatewaySessionCompaction").mockImplementation(async (params, host) => {
+        host?.onTranscriptCommitted?.();
+        if (replaced) {
+          await replaceSessionEntry(scope, { ...entry, lifecycleRevision: "next" });
+        }
+        expire?.();
+        expect(params.abortSignal?.aborted).toBe(true);
+        return {
+          ok: true,
+          compacted: true,
+          compactionKind: "native-harness",
+          result: { tokensBefore: 120, tokensAfter: 40 },
+        };
+      });
+      const { pending, respond } = mutate("compact", scope.sessionKey, context, true, true);
+      await pending;
+      expectRpcResult(
+        respond,
+        expect.objectContaining({
+          compacted: true,
+          result: { tokensBefore: 120, tokensAfter: 40 },
+        }),
+      );
+      expect(loadSessionEntry({ ...scope, readConsistency: "latest" })).toMatchObject(
+        replaced
+          ? { lifecycleRevision: "next", compactionCount: 2, totalTokens: 120 }
+          : { compactionCount: 3, totalTokens: 40, totalTokensFresh: true },
+      );
+    }),
+);
 
 it.each(["prepare", "record"] as const)("bounds a stalled %s inside the lifecycle lock", (phase) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -409,7 +409,7 @@ export async function maybeCompactAgentHarnessSession(
         ),
       ),
     );
-    return committed ?? result;
+    return result?.ok && result.compacted ? result : (committed ?? result);
   } catch (error) {
     if (!committed) {
       throw error;

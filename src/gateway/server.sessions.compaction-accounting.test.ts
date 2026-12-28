@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { QueuedCompactionHostOptions } from "../agents/embedded-agent-runner/compact.types.js";
 import { createSessionCompactionEntry } from "../agents/sessions/session-compaction-persistence.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions.js";
@@ -9,6 +9,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
+import * as deadlines from "../utils/absolute-deadline.js";
 import { isCompactOperationEvent } from "./server.sessions.compaction-fixtures.test-support.js";
 import { embeddedRunMock, onceMessage, rpcReq } from "./test-helpers.js";
 import {
@@ -42,8 +43,10 @@ test.each([
       ...scope,
       contents: ["Retained first message", "Retained second message"],
     });
+    const schedule = deadlines.scheduleAbsoluteDeadline;
+    const timers = vi.spyOn(deadlines, "scheduleAbsoluteDeadline").mockImplementation(schedule);
     embeddedRunMock.compactEmbeddedAgentSession.mockImplementationOnce(
-      async (_params, hostInput) => {
+      async (params, hostInput) => {
         const host = hostInput as QueuedCompactionHostOptions;
         const keptEvent = (await loadTranscriptEvents(scope)).find(
           (event) => isRecord(event) && event.type === "message",
@@ -76,6 +79,14 @@ test.each([
         expect(readEntry()).toMatchObject(committed);
         if (cleanupFailed) {
           throw new Error("Summary cleanup failed after commit");
+        }
+        if (tokensAfter === 55) {
+          if (!isRecord(params) || !(params.abortSignal instanceof AbortSignal)) {
+            throw new Error("Expected the Gateway compaction signal");
+          }
+          const expire = timers.mock.calls.find(([at]) => at === params.compactionDeadlineAt)?.[1];
+          expire?.();
+          expect(params.abortSignal.aborted).toBe(true);
         }
         return {
           ok: true,
@@ -120,6 +131,7 @@ test.each([
         { type: "compaction" },
       ]);
     } finally {
+      timers.mockRestore();
       ws.close();
     }
   },

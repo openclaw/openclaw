@@ -380,6 +380,36 @@ it.each([
   },
 );
 
+it("retains the successor while the entry patch reply is held", async () => {
+  const { holdEntryPatchReply } =
+    await import("../../config/sessions/session-execution-delivery.test-support.js");
+  const reply = await holdEntryPatchReply();
+  const controller = new AbortController();
+  const onCommitted = vi.fn();
+  const pending = compact(
+    {
+      ...backendCompactParams(controller.signal),
+      trigger: "manual",
+      compactionDeadlineAt: Date.now() + 60_000,
+    },
+    { onCommitted },
+  );
+  try {
+    await waitForCheckpoint(reply.entered, pending);
+    expect(stopCompactionTurn()).toBe(false);
+    expect(onCommitted).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: "successor" }),
+    );
+    controller.abort(new Error("cleanup expired"));
+    await expect(pending).resolves.toMatchObject(completed());
+  } finally {
+    reply.release();
+    await pending.catch(() => undefined);
+  }
+  expect(latestEntry()).toMatchObject(successor);
+  expect(onCommitted).toHaveBeenCalledOnce();
+});
+
 it("preserves a committed successor when secondary native dispatch never returns", async () => {
   const registry = await import("../harness/registry.js");
   const harness = await import("../harness/compaction.js");

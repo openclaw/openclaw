@@ -5,6 +5,7 @@ import type { CompactResult, ContextEngine } from "../../context-engine/types.js
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { runAbortableTimeout } from "../../node-host/with-timeout.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 
 const EMBEDDED_COMPACTION_TIMEOUT_MS = 180_000;
 const COMPACTION_CEILING_WINDOWS = 10;
@@ -54,6 +55,51 @@ export async function runCompactionStage<T>(
       void pending.then(releaseLate).catch(() => {});
     }
     throw error;
+  }
+}
+
+export async function runCompactionWriteStage<T>(
+  params: Parameters<typeof runCompactionStage>[0],
+  work: (
+    signal: AbortSignal | undefined,
+    observer: {
+      onCommitGranted: (settled: Promise<unknown>) => void;
+      onCommitted: (value: T) => void;
+    },
+  ) => Promise<T>,
+  options: {
+    onCommitGranted?: () => void;
+    onCommitted?: (value: T) => void;
+    onCleanupFailure?: (error: unknown) => void;
+  } = {},
+): Promise<T> {
+  const receipt = createDeferredCore();
+  let settlement: Promise<unknown> | undefined;
+  let confirmed: { value: T } | undefined;
+  try {
+    return await runCompactionStage(params, (signal, reset) =>
+      work(signal, {
+        onCommitGranted(settled) {
+          settlement = Promise.race([settled, receipt.promise]);
+          options.onCommitGranted?.();
+        },
+        onCommitted(value) {
+          confirmed = { value };
+          receipt.resolve();
+          reset();
+          options.onCommitted?.(value);
+        },
+      }),
+    );
+  } catch (error) {
+    if (!confirmed && settlement) {
+      await settlement;
+    }
+    if (!confirmed) {
+      throw error;
+    }
+    options.onCleanupFailure?.(error);
+    return confirmed.value;
   }
 }
 

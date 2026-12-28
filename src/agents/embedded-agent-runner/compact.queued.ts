@@ -176,6 +176,12 @@ export async function compactQueuedEmbeddedAgentSession(
         },
         async (operation, operationSignal, onSettled) => {
           host.replyOperation = operation;
+          host.onCommitGranted = () => {
+            options.onCommitGranted?.();
+            if (!sourceOperation) {
+              operation?.freezeAbort();
+            }
+          };
           host.onTranscriptCommitted = () => {
             options.onTranscriptCommitted?.();
             if (!sourceOperation) {
@@ -330,6 +336,8 @@ async function compactEmbeddedAgentSessionImpl(
     const runtimeSelection = resolveCompactionRuntimeSelection(requestedSelection);
     const nativeCliResult = await compactNativeCliSession({
       runtime: runtimeSelection.selectedHarnessRuntime,
+      onCommitGranted: host.onCommitGranted,
+      onTranscriptCommitted: host.onTranscriptCommitted,
       replyOperation: host.replyOperation,
       compactParams: {
         ...inputParams,

@@ -773,12 +773,24 @@ describe("maybeCompactCodexAppServerSession", () => {
         params: { threadId: "thread-1", turnId: "turn-1", tokenUsage: { last: { totalTokens } } },
       });
     }
-    fake.emit(compactionItemEvent("item/completed", "turn-1"));
-    await flushAsyncTasks();
-    expect(settled).toBe(false);
+    fake.emit(compactionItemEvent("item/completed", "turn-1", "other-item"));
+    fake.emit(compactionItemEvent("item/completed", "other-turn"));
     expect(committed).not.toHaveBeenCalled();
-    emitTurn(fake, "turn-1", "completed");
+    fake.emit(compactionItemEvent("item/completed", "turn-1"));
     try {
+      expect(committed).toHaveBeenCalledOnce();
+      await flushAsyncTasks();
+      expect(settled).toBe(false);
+      fake.emit(compactionItemEvent("item/completed", "turn-1"));
+      fake.emit({
+        method: "thread/tokenUsage/updated",
+        params: {
+          threadId: "thread-1",
+          turnId: "turn-1",
+          tokenUsage: { last: { totalTokens: 222 } },
+        },
+      });
+      emitTurn(fake, "turn-1", "completed");
       await Promise.race([entered.promise, pendingResult]);
       expect(settled).toBe(false);
       expect(committed).toHaveBeenCalledExactlyOnceWith(
@@ -789,6 +801,9 @@ describe("maybeCompactCodexAppServerSession", () => {
         }),
       );
     } finally {
+      if (!settled && !persist.mock.calls.length) {
+        emitTurn(fake, "turn-1", "completed");
+      }
       release.resolve();
       persist.mockRestore();
       await pendingResult;
@@ -796,7 +811,7 @@ describe("maybeCompactCodexAppServerSession", () => {
     const result = requireCompactResult(await pendingResult);
 
     expect(result).toMatchObject({ ok: true, compacted: true });
-    expect(result.result?.tokensAfter).toBe(321);
+    expect(result.result?.tokensAfter).toBe(222);
   });
 
   it.each(["early abort", "already-terminal interrupt"] as const)(

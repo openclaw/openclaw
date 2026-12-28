@@ -84,6 +84,7 @@ export async function patchSessionEntryInWorker(params: {
   preparedSource?: PreparedSessionSourceAuthority;
   reduction?: SessionEntryPatchReduction;
   prepare(snapshot: SqliteLifecycleTargetSnapshot): Promise<SessionEntryPatchCommit | undefined>;
+  onCommitGranted?: (settled: Promise<unknown>) => void;
   onCommitted?: SessionEntryPatchCommitObserver;
   onCommittedSource?: (source: CapturedSessionEntryReadSource, entry: SessionEntry) => void;
 }): Promise<SessionEntryPatchResult> {
@@ -101,6 +102,24 @@ export async function patchSessionEntryInWorker(params: {
   let committing = false;
   let retainedEntry: SessionEntry | undefined;
   let standaloneCensus: ReturnType<typeof registerSessionPatchEntry>;
+  let notified = false;
+  const notifyCommitted = (committed: SessionEntryPatchCommitted) => {
+    if (notified || !committed.applied || !committed.entry) {
+      return;
+    }
+    notified = true;
+    if (committed.lifecycleEffects) {
+      params.onCommitted?.(
+        committed.entry,
+        committed.transcriptPredicate,
+        committed.lifecycleEffects,
+      );
+    } else if (committed.transcriptPredicate) {
+      params.onCommitted?.(committed.entry, committed.transcriptPredicate);
+    } else {
+      params.onCommitted?.(committed.entry);
+    }
+  };
   const operation = runSessionEntryWorkerOperation<
     SessionEntryPatchCommitted,
     SessionEntryPatchResult
@@ -110,6 +129,16 @@ export async function patchSessionEntryInWorker(params: {
     readCustody: source?.readCustody,
     releaseSource,
     candidateKind: "session-entry-patch",
+    commitObserver: params.onCommitGranted
+      ? {
+          granted(candidate, settled) {
+            if (candidate.applied && candidate.entry) {
+              params.onCommitGranted?.(settled);
+            }
+          },
+          committed: notifyCommitted,
+        }
+      : undefined,
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
@@ -333,19 +362,7 @@ export async function patchSessionEntryInWorker(params: {
     },
     async onCommitted(committed, published, identity, _context, fileIdentity) {
       try {
-        if (committed.applied && committed.entry) {
-          if (committed.lifecycleEffects) {
-            params.onCommitted?.(
-              committed.entry,
-              committed.transcriptPredicate,
-              committed.lifecycleEffects,
-            );
-          } else if (committed.transcriptPredicate) {
-            params.onCommitted?.(committed.entry, committed.transcriptPredicate);
-          } else {
-            params.onCommitted?.(committed.entry);
-          }
-        }
+        notifyCommitted(committed);
       } finally {
         if (published) {
           publishCommittedSessionIdentity(

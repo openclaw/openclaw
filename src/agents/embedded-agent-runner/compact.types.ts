@@ -143,6 +143,7 @@ export type QueuedCompactionHostOptions = CompactionRequestConstraints & {
   preparedSession?: PreparedCompactionSession;
   withCompactionPersistenceAsync?: CompactionAppendPersistenceAsync;
   onCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
+  onCommitGranted?: () => void;
   onTranscriptCommitted?: () => void;
   onHostCompactionCommitted?: (commit: QueuedCompactionHostCommit) => Promise<void> | void;
 };

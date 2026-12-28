@@ -100,6 +100,7 @@ it.each([
       },
     });
     const started = createDeferred<void>();
+    const committed = vi.fn();
     const harness = createClientHarness({
       onWrite(line, send) {
         const { id, method } = JSON.parse(line) as { id: number; method: string };
@@ -194,6 +195,7 @@ it.each([
             params: buildCodexRuntimeModelParams(selectedModel, nativeModel),
           },
           trigger: "manual",
+          onCompactionCommitted: committed,
           hostCapabilities: {
             kind: host.capabilities.kind,
             version: host.capabilities.version,
@@ -238,6 +240,7 @@ it.each([
       expect(transport.fetch).toHaveBeenCalledTimes(allowed ? 1 : 0);
       expect(finalBarrierReached).toBe(allowed);
       harness.send(itemEvent("item/completed"));
+      expect(committed).toHaveBeenCalledTimes(forwarded ? 1 : 0);
       harness.send(turnEvent("turn/completed", forwarded ? "completed" : "interrupted", true));
       await expect(pending).resolves.toMatchObject({ ok: forwarded, compacted: forwarded });
     } finally {

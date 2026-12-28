@@ -48,6 +48,7 @@ async function patchCliSessionBindingInStore(
     skipMaintenance?: boolean;
     assertCommitAllowed?: SessionSourceAssertion;
     update: (entry: SessionEntry) => boolean;
+    onCommitGranted?: (settled: Promise<unknown>) => void;
     onCommitted?: () => void;
   },
 ): Promise<SessionEntry | undefined> {
@@ -78,6 +79,7 @@ async function patchCliSessionBindingInStore(
       ...sessionEntryCommitGuardOptions(params.assertCommitAllowed),
       preserveActivity: params.preserveActivity,
       skipMaintenance: params.skipMaintenance,
+      onCommitGranted: params.onCommitGranted,
       onCommitted: (entry) => {
         committed = entry;
         params.onCommitted?.();
@@ -224,6 +226,8 @@ export async function persistCliCompactionCheckpoint(
     expectedSession: InternalSessionEntry;
     binding: CliSessionBinding;
     assertCommitAllowed?: SessionSourceAssertion;
+    onCommitGranted?: (settled: Promise<unknown>) => void;
+    onCommitted?: () => void;
   },
 ): Promise<void> {
   const checkpointId = params.binding.resumeCheckpointId;

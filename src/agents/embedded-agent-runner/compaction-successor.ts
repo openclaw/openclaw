@@ -196,6 +196,7 @@ export async function acceptCompactionSuccessor(params: {
   expectedEntry: CompactionWriterClaim;
   assertActive: SessionSourceAssertion;
   config?: OpenClawConfig;
+  onCommitGranted?: (settled: Promise<unknown>) => void;
   onCommitted?: (accepted: AcceptedCompactionSuccessor) => void;
 }): Promise<AcceptedCompactionSuccessor> {
   const currentTarget = { ...params.currentTarget };
@@ -247,6 +248,7 @@ export async function acceptCompactionSuccessor(params: {
       {
         skipMaintenance: true,
         ...sessionEntryCommitGuardOptions(assertCommitAllowed),
+        onCommitGranted: params.onCommitGranted,
         onCommitted: (entry) => {
           committed = {
             ...successor,
