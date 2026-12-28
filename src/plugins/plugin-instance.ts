@@ -354,15 +354,6 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
-  waitForHandover(signal: AbortSignal): Promise<void> {
-    const settled = () => this.pinnedWorkCount === 0;
-    return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
-  }
-
-  wakeWaiters(): void {
-    this.waiters.forEach((wake) => wake());
-  }
-
   waitForCurrentWork(signal: AbortSignal): Promise<void> {
     const pending = () => [
       ...this.retainedWork,

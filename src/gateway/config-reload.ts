@@ -619,7 +619,6 @@ export function startGatewayConfigReloader(
           .filter((instance) => !instance.retainedWorkCount && !instance.ordinaryCallCount)
           .map((instance) => instance.pluginId);
         deferredPluginApplication = { snapshot: sourceSnapshot, error };
-        drainedPluginInstances = plan.drainedPluginInstances;
         if (
           !independent &&
           !retirements.length &&
@@ -916,7 +915,7 @@ export function startGatewayConfigReloader(
           retry: pluginDrainRetry,
           signal: lifecycle.signal,
           onIdle: retryDeferredPlugins,
-          drained: drainedPluginInstances,
+          automatic: true,
           log: opts.log,
         });
       }
@@ -1135,7 +1134,6 @@ export function startGatewayConfigReloader(
             retry: pluginDrainRetry,
             signal: lifecycle.signal,
             onIdle: retryDeferredPlugins,
-            drained: drainedPluginInstances,
             log: opts.log,
           });
         } else {

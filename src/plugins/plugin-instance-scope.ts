@@ -63,8 +63,6 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   ): Promise<void>;
   waitForIdle(signal: AbortSignal): Promise<void>;
   waitForCurrentWork(signal: AbortSignal): Promise<void>;
-  waitForHandover(signal: AbortSignal): Promise<void>;
-  wakeWaiters(): void;
   reserveReplacement(operation?: PluginReplacementOperation): () => void;
   retainConsumer(
     invoke?: <T>(run: () => T) => T,

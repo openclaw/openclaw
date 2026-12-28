@@ -18,7 +18,10 @@ import type {
   GatewayConfigReloadCandidate,
   GatewayConfigReloaderOptions,
 } from "./config-reload.types.js";
-import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
+import {
+  PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
+} from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
 
 export function isConfigReloadSuperseded(error: unknown): boolean {
@@ -69,16 +72,19 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
+const MAX_HELD_RETRIES = 3;
+const heldRetries = new WeakMap<PluginInstanceHandle, number>();
+
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
   retry: AbortController | undefined;
   signal: AbortSignal;
   onIdle: (instances: readonly PluginInstanceHandle[]) => void;
-  drained?: ReadonlySet<PluginInstanceHandle>;
+  automatic?: boolean;
   log: GatewayConfigReloaderOptions["log"];
 }): AbortController | undefined {
-  const { error, candidate, retry, signal, onIdle, drained, log } = params;
+  const { error, candidate, retry, signal, onIdle, automatic, log } = params;
   const deferred = isDeferredPluginApplication(error) ? error.cause : undefined;
   if (!deferred) {
     settleCandidateApplications(candidate, "failed");
@@ -94,18 +100,26 @@ export function reportConfigReloadFailure(params: {
   if (retry) {
     return retry;
   }
+  const held = automatic && deferred instanceof PluginAdmittedWorkTimeoutError;
+  for (const instance of held ? deferred.instances : []) {
+    const holds = (heldRetries.get(instance) ?? 0) + 1;
+    heldRetries.set(instance, holds);
+    if (holds === MAX_HELD_RETRIES) {
+      log.warn(`plugin ${instance.pluginId} stayed busy; its update now waits until it is unused`);
+    }
+  }
+  const handsOver = (instance: PluginInstanceHandle) =>
+    pluginHandsOverTurns(instance.owner?.record) &&
+    (heldRetries.get(instance) ?? 0) < MAX_HELD_RETRIES;
   const observation = new AbortController();
   const retrySignal = AbortSignal.any([signal, observation.signal]);
   const busy = deferred.instances.filter(
-    (instance) =>
-      drained?.has(instance) || instance.retainedWorkCount || instance.ordinaryCallCount,
+    (instance) => handsOver(instance) && (instance.retainedWorkCount || instance.ordinaryCallCount),
   );
   void Promise.all([
     ...deferred.instances.map((instance) =>
-      pluginHandsOverTurns(instance.owner?.record)
-        ? drained?.has(instance)
-          ? instance.waitForHandover(retrySignal)
-          : instance.waitForCurrentWork(retrySignal)
+      handsOver(instance)
+        ? instance.waitForCurrentWork(retrySignal)
         : instance.waitForIdle(retrySignal),
     ),
     ...deferred.retirements.map((retirement) =>

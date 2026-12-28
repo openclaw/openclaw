@@ -169,18 +169,20 @@ async function startChat(agentId: string, instance: PluginInstance) {
   await loadDispatch({ agentId, onRuntimeLease: (acquired) => (lease = acquired) });
   const turn = createAgentPluginRuntimeRefresh();
   const finish = createDeferred();
-  let attemptIsCurrent = true;
+  let streaming = false;
   lease!.run(() => instance.run(() => {}));
   return {
     reachModelLoop: () =>
       lease!.run(() =>
         turn.run(() => {
-          captureAgentPluginRuntimeRefresh().bindConsumer(() => attemptIsCurrent);
+          captureAgentPluginRuntimeRefresh().bindConsumer(() => streaming);
+          expect(instance.pinnedWorkCount).toBeGreaterThan(0);
+          streaming = true;
           return instance.run(() => finish.promise);
         }),
       ),
     async [Symbol.asyncDispose]() {
-      attemptIsCurrent = false;
+      streaming = false;
       finish.resolve();
       turn.close();
       await lease![Symbol.asyncDispose]();
@@ -197,9 +199,7 @@ it("lets overlapping chat turns hand over once the turn that delayed the reload 
   await using second = await startChat(agentId!, instance);
   expect(instance.pinnedWorkCount).toBeGreaterThan(0);
 
-  const handover = instance.waitForHandover(AbortSignal.timeout(5_000));
   const secondCall = second.reachModelLoop();
-  await handover;
   expect(instance.pinnedWorkCount).toBe(0);
 
   await first[Symbol.asyncDispose]();
@@ -218,20 +218,38 @@ it.each([
   const lease = await acquireLease(await publishConfigured());
   const finish = createDeferred();
   const call = lease.run(() => instance.run(() => finish.promise));
-  let settled = false;
-  const handover = instance.waitForHandover(AbortSignal.timeout(5_000)).then(() => {
-    settled = true;
-  });
   try {
-    await Promise.resolve();
-    expect(settled).toBe(false);
     expect(instance.pinnedWorkCount).toBeGreaterThan(0);
   } finally {
     finish.resolve();
     await call;
     await lease[Symbol.asyncDispose]();
   }
-  await handover;
+  expect(instance.pinnedWorkCount).toBe(0);
+});
+
+it("keeps held runs in order and lets Stop cancel one while a plugin drains", async () => {
+  const input = await publishConfigured();
+  const stop = new AbortController();
+  const admitted: string[] = [];
+  const start = async (name: string, abortSignal?: AbortSignal) => {
+    const lease = await acquire(input, { abortSignal });
+    admitted.push(name);
+    await lease[Symbol.asyncDispose]();
+  };
+  const drain = beginDrain();
+  const first = start("first");
+  const stopped = start("stopped", stop.signal);
+  const last = start("last");
+  try {
+    stop.abort();
+    await expect(stopped).rejects.toThrow("Operation aborted");
+    expect(admitted).toEqual([]);
+  } finally {
+    drain.release();
+    await Promise.allSettled([first, stopped, last]);
+  }
+  expect(admitted).toEqual(["first", "last"]);
 });
 
 it.each(["call", "consumer"] as const)(

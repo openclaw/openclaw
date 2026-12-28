@@ -24,21 +24,12 @@ function canHandOver(owner: Refresh | undefined): boolean {
   return owner?.active === true && owner.holds === 0 && owner.consumer?.() === true;
 }
 
-function announceHandover(owner: Refresh): void {
-  if (canHandOver(owner)) {
-    pluginInvocationContext
-      .getStore()
-      ?.retainedInstances?.forEach((instance) => instance.wakeWaiters());
-  }
-}
-
 export function captureAgentPluginRuntimeRefresh() {
   const owner = refreshScope.getStore();
   return {
     bindConsumer: (isCurrent: () => boolean) => {
       if (owner?.active) {
         owner.consumer = isCurrent;
-        announceHandover(owner);
       }
     },
     request: (
@@ -88,7 +79,6 @@ export function captureAgentPluginRuntimeRefresh() {
         if (!released) {
           released = true;
           owner.holds -= 1;
-          announceHandover(owner);
         }
       };
     },
