@@ -223,17 +223,28 @@ describe("MemoryDB agent isolation", () => {
     }
   });
 
-  test("leaves stored [System] turns out of a saved-memory import", async () => {
-    await db.store("alpha", entry("[System] Your previous turn was interrupted by a restart."));
-    const own = await db.store("alpha", entry("I prefer window seats."));
-    await expect(
-      readMemoryImportPage({
-        ...migrationParams(),
-        resolvePath: resolveUserPath,
-        agentId: "alpha",
-      }),
-    ).resolves.toMatchObject({ entries: [{ id: own.id, text: own.text }] });
-    await expect(db.list("alpha")).resolves.toHaveLength(2);
+  test("saved-memory import skips only reply retries", async () => {
+    const retries = [
+      '[System] Your previous reply was not delivered to the conversation because you did not call message(action=send). Your reply text was:\n\n"I\'ll remember that.\n\nAnything else?"\n\nPlease deliver this reply now by calling message(action=send). Do not add any extra commentary; just deliver the original reply.',
+      '[System] Your previous reply was not delivered because you did not call message(action=send). Your reply text was: "I\'ll remember that.". If the user should see a reply, send it now with message(action=send). If no reply is needed, answer exactly NO_REPLY.',
+    ];
+    const own = [
+      "[System] Remember that my gym locker is number 42.",
+      "[System] Your previous reply was not delivered because the VPN was down. Remember to check it.",
+    ];
+    for (const text of [...retries, ...own]) {
+      await db.store("alpha", entry(text));
+    }
+    const page = await readMemoryImportPage({
+      ...migrationParams(),
+      resolvePath: resolveUserPath,
+      agentId: "alpha",
+    });
+    expect(page).toHaveProperty("entries.length", own.length);
+    expect(page).toEqual({
+      entries: expect.arrayContaining(own.map((text) => expect.objectContaining({ text }))),
+    });
+    await expect(db.list("alpha")).resolves.toHaveLength(4);
   });
 
   test("scopes store, search, list, query, delete, and restart reads", async () => {

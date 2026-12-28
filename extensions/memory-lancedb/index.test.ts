@@ -1297,23 +1297,6 @@ describe("memory plugin e2e", () => {
     },
   );
 
-  test("auto-capture skips a turn that opens with a [System] note", async () => {
-    const harness = await setupAutoCaptureCursorHarness();
-    const context = { agentId: "main", sessionKey: "session-system-note" };
-    const request = "Remember that the deploy window is Tuesdays.";
-    const noted = makeUserMessage(
-      `[System] For this request, tools are limited to what Read only allows.\n\n${request}`,
-      1,
-    );
-
-    await harness.capture([noted], context);
-    expectNoMemoryIO(harness.embeddingsCreate, harness.loadLanceDbModule, harness.add);
-
-    await harness.capture([noted, makeUserMessage(request, 2)], context);
-    expect(harness.add).toHaveBeenCalledTimes(1);
-    expect(firstAddedMemory(harness.add).text).toBe(request);
-  });
-
   test("auto-capture stores clean replacement for contaminated legacy duplicate", async () => {
     const cleanText = "I prefer Helix for editing code every day.";
     const harness = await setupAutoCaptureCursorHarness({

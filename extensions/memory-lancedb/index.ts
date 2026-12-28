@@ -32,7 +32,7 @@ import {
   MemoryRecallEmbeddingError,
 } from "./embeddings.js";
 import { MemoryDB, type MemoryEntry } from "./lancedb-store.js";
-import { dropMediaNoteLines } from "./memory-capture-sanitization.js";
+import { dropMediaNoteLines, sanitizeForMemoryCapture } from "./memory-capture-sanitization.js";
 import { registerMemoryCli } from "./memory-cli.js";
 import { MEMORY_CATEGORIES } from "./memory-policy-data.js";
 import {
@@ -49,7 +49,6 @@ import {
   prepareAutoCaptureMessages,
   projectMemorySearchResult,
   shouldCapture,
-  userTextForCapture,
 } from "./memory-policy.js";
 import {
   createEmbeddingHealthTracker,
@@ -298,6 +297,7 @@ export default definePluginEntry({
           search: (vector, timeoutMs) =>
             db.search(agentId, vector, limit + DEFAULT_TOOL_RECALL_OVERFETCH_EXTRA, 0.1, {
               timeoutMs,
+              omitReplyRetries: true,
             }),
         });
         let recall: Awaited<typeof recallOperation.result>;
@@ -534,7 +534,10 @@ export default definePluginEntry({
               embeddings.embed(agentId, recallQuery, currentCfg.embedding, timeoutMs()),
             beforeSearch: () => toolAuthority.assertActive(),
             search: (vector, timeoutMs) =>
-              db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, { timeoutMs }),
+              db.search(agentId, vector, AUTO_RECALL_OVERFETCH_LIMIT, 0.3, {
+                timeoutMs,
+                omitReplyRetries: true,
+              }),
           });
           const recall = await recallOperation.result;
           toolAuthority.assertActive();
@@ -628,7 +631,7 @@ export default definePluginEntry({
                 continue;
               }
               for (const text of extractUserTextContent(message)) {
-                const sanitized = userTextForCapture(text);
+                const sanitized = sanitizeForMemoryCapture(text);
                 if (
                   !sanitized ||
                   !shouldCapture(sanitized, {

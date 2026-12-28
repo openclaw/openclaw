@@ -5,11 +5,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeHtml, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { MemoryDB, MemorySearchResult } from "./lancedb-store.js";
-import {
-  looksLikeEnvelopeSludge,
-  sanitizeForMemoryCapture,
-  stripLeadingTimestampPrefix,
-} from "./memory-capture-sanitization.js";
+import { looksLikeEnvelopeSludge } from "./memory-capture-sanitization.js";
 import {
   DEFAULT_CAPTURE_MAX_CHARS,
   DEFAULT_RECALL_MAX_CHARS,
@@ -174,14 +170,8 @@ export function looksLikePromptInjection(text: string): boolean {
   return PROMPT_INJECTION_PATTERNS.some((pattern) => pattern.test(normalized));
 }
 
-const SYSTEM_TURN_PROMPT_PREFIX = "[System]";
-
-function isSystemTurnPromptText(text: string): boolean {
-  return stripLeadingTimestampPrefix(text.trimStart()).startsWith(SYSTEM_TURN_PROMPT_PREFIX);
-}
-
 export function isRecallableMemoryText(text: string): boolean {
-  return text.trim().length > 0 && !looksLikeEnvelopeSludge(text) && !isSystemTurnPromptText(text);
+  return text.trim().length > 0 && !looksLikeEnvelopeSludge(text);
 }
 
 function normalizeStoredMemoryText(text: string): string {
@@ -248,18 +238,11 @@ function matchesCustomTrigger(text: string, customTriggers?: string[]): boolean 
   return customTriggers.some((trigger) => lower.includes(trigger.toLocaleLowerCase()));
 }
 
-export function userTextForCapture(text: string): string | undefined {
-  if (isSystemTurnPromptText(text)) {
-    return undefined;
-  }
-  return sanitizeForMemoryCapture(text) || undefined;
-}
-
 export function shouldCapture(
   text: string,
   options?: { customTriggers?: string[]; maxChars?: number },
 ): boolean {
-  if (looksLikeEnvelopeSludge(text) || isSystemTurnPromptText(text)) {
+  if (looksLikeEnvelopeSludge(text)) {
     return false;
   }
   const maxChars = options?.maxChars ?? DEFAULT_CAPTURE_MAX_CHARS;
