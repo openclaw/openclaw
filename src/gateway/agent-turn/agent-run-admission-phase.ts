@@ -185,12 +185,12 @@ export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
 ): Promise<PreparedAgentRunDispatch | undefined> {
   const assertRequesterCurrent = captureAgentTurnRequesterAuthority(params);
-  const trackTaskLaunches =
-    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined;
   const privateConversationWork =
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
   const parentResume = readInProcessSubagentResume(params.client?.internal);
+  const trackTaskLaunches =
+    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined;
   const preRegistrationAbort = readGatewayDedupeEntry({
     dedupe: params.context.dedupe,
     keys: params.agentDedupeKeys,
