@@ -11,6 +11,7 @@ import {
   type WizardPrompter,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
+import { inspectTelegramAccount } from "./account-inspect.js";
 import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
 import { isNumericTelegramSenderUserId, normalizeTelegramAllowFromEntry } from "./allow-from.js";
 import { namedAccountPromotionKeys, singleAccountKeysToMove } from "./setup-contract.js";
@@ -128,6 +129,13 @@ export const telegramSetupAdapter: ChannelSetupAdapter = {
         : input.token
           ? { botToken: input.token }
           : {},
+    secret: {
+      sources: { botToken: "config", tokenFile: "tokenFile" },
+      readSource: (cfg, accountId) => {
+        const { config, tokenSource } = inspectTelegramAccount({ cfg, accountId });
+        return tokenSource === "env" && config.botToken ? "config" : tokenSource;
+      },
+    },
   }),
   singleAccountKeysToMove,
   namedAccountPromotionKeys,

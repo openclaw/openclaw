@@ -197,6 +197,116 @@ describe("nextcloud talk setup", () => {
     expect(await prepare({ password: "legacy-secret" })).toMatchObject({ secret: "legacy-secret" });
   });
 
+  const workAccount = { baseUrl: "https://cloud.example.com", botSecret: "work-secret" };
+  it.each([
+    ["alone", {}, ""],
+    ["other accounts have their own", { accounts: { work: workAccount } }, ""],
+    [
+      "one account shares it",
+      { accounts: { alerts: {}, work: workAccount } },
+      "config set channels.nextcloud-talk.accounts.alerts.botSecretFile <path>",
+    ],
+    [
+      "other accounts share it",
+      { accounts: { alerts: {}, ops: {}, work: workAccount } },
+      "is also used by: alerts, ops. Give each its own first",
+    ],
+  ])("switches the default account to the environment: %s", (_name, section, error) => {
+    vi.stubEnv("NEXTCLOUD_TALK_BOT_SECRET", "env-secret");
+    const run = () =>
+      apply({ useEnv: true, baseUrl }, talkConfig({ botSecret: "shared", ...section }));
+    if (!error) {
+      expect(resolveNextcloudTalkAccount({ cfg: run() as CoreConfig }).secretSource).toBe("env");
+    } else {
+      expect(run).toThrow(error);
+    }
+    vi.unstubAllEnvs();
+  });
+
+  it("lets a new shared file win over an account's own text secret", () => {
+    const secretFile = path.join(directory, "shared-secret");
+    fs.writeFileSync(secretFile, "new-shared-secret");
+    const next = apply(
+      { baseUrl, secretFile },
+      talkConfig({ botSecret: "old", accounts: { work: workAccount } }),
+    ) as CoreConfig;
+    expect(next.channels?.["nextcloud-talk"]?.accounts?.work?.botSecret).toBe("work-secret");
+    expect(resolveNextcloudTalkAccount({ cfg: next, accountId: "work" }).secret).toBe(
+      "new-shared-secret",
+    );
+  });
+
+  it("accepts an account file next to a shared stored reference", () => {
+    const secretFile = path.join(directory, "work-secret");
+    fs.writeFileSync(secretFile, "work-secret");
+    const shared = { botSecret: secretRef("SHARED_REF"), accounts: { work: {} } };
+    const next = apply({ baseUrl, secretFile }, talkConfig(shared as never), "work");
+    expect(next.channels?.["nextcloud-talk"]?.accounts?.work?.botSecretFile).toBe(secretFile);
+  });
+
+  it.each([
+    ["file to text", { botSecretFile: "old" }, "default", "text"],
+    ["reference to file", { botSecret: secretRef("OLD_REF") }, "default", "file"],
+    [
+      "accounts.default text to text",
+      { accounts: { default: { botSecret: "old" }, work: workAccount } },
+      "default",
+      "text",
+    ],
+    [
+      "accounts.default text to file",
+      { accounts: { default: { botSecret: "old" }, work: workAccount } },
+      "default",
+      "file",
+    ],
+    [
+      "accounts.default file to file",
+      { accounts: { default: { botSecretFile: "old" }, work: workAccount } },
+      "default",
+      "file",
+    ],
+    [
+      "named account file to text",
+      { accounts: { default: { botSecret: "main" }, work: { botSecretFile: "old" } } },
+      "work",
+      "text",
+    ],
+  ] as const)(
+    "uses the newly entered secret and keeps other accounts: %s",
+    (_name, section, accountId, kind) => {
+      const secretFile = path.join(directory, "new-secret");
+      fs.writeFileSync(secretFile, "new-secret");
+      const cfg = talkConfig(section as never);
+      const next = apply(
+        { baseUrl, ...(kind === "file" ? { secretFile } : { secret: "new-secret" }) },
+        cfg,
+        accountId,
+      ) as CoreConfig;
+      expect(resolveNextcloudTalkAccount({ cfg: next, accountId }).secret).toBe("new-secret");
+      if ("accounts" in section) {
+        const other = accountId === "work" ? "default" : "work";
+        expect(resolveNextcloudTalkAccount({ cfg: next, accountId: other }).secret).toBe(
+          resolveNextcloudTalkAccount({ cfg, accountId: other }).secret,
+        );
+      }
+    },
+  );
+
+  it.each([
+    [
+      "",
+      { botSecretFile: "shared", accounts: { work: {} } },
+      "work",
+      "shared credential in channels.nextcloud-talk",
+    ],
+    ["env-secret", {}, "default", "NEXTCLOUD_TALK_BOT_SECRET is set"],
+  ])("refuses a secret that would not be used (env %j)", (env, section, accountId, message) => {
+    vi.stubEnv("NEXTCLOUD_TALK_BOT_SECRET", env);
+    expect(() =>
+      apply({ baseUrl, secret: "new-secret" }, talkConfig(section as never), accountId),
+    ).toThrow(message);
+  });
+
   it("clears stored bot secret fields when the wizard switches to env", async () => {
     const credential = expectDefined(credentials[0], "Nextcloud Talk credential");
     const next = await credential.applyUseEnv?.({

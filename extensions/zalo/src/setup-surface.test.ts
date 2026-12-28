@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 import { zaloPlugin } from "./channel.js";
 import { zaloDmPolicy } from "./setup-core.js";
 import { zaloSetupAdapter, zaloSetupWizard } from "./setup-surface.js";
+import { resolveZaloToken } from "./token.js";
 import type { ZaloConfig } from "./types.js";
 
 const config = (zalo: ZaloConfig): OpenClawConfig => ({ channels: { zalo } });
@@ -90,6 +91,21 @@ describe("zalo setup wizard", () => {
         defaultAccount: { rootAllowFrom: ["123456789"] },
       },
     ],
+  });
+
+  it("uses a new token instead of the file saved under accounts.default", async () => {
+    const { prompter } = createQueuedWizardPrompter({
+      confirmValues: [false],
+      textValues: ["new-token"],
+    });
+    const result = await runSetupWizardFinalize({
+      finalize: zaloSetupWizard.finalize,
+      cfg: config({ accounts: { default: { tokenFile: "/tmp/old-zalo-token" } } }),
+      accountId: "default",
+      prompter,
+      options: { secretInputMode: "plaintext" as const },
+    });
+    expect(resolveZaloToken(result?.cfg?.channels?.zalo, "default").token).toBe("new-token");
   });
 
   it("uses configured defaultAccount for omitted setup configured state", async () => {

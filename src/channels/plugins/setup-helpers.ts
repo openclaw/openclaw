@@ -13,6 +13,12 @@ import {
 import type { ChannelSetupAdapter } from "./types.adapters.js";
 import type { ChannelSetupInput } from "./types.core.js";
 
+type ChannelSecretReplacement = {
+  sources: Readonly<Record<string, string>>;
+  envVar?: string;
+  readSource: (cfg: OpenClawConfig, accountId: string) => string;
+};
+
 type ChannelSectionBase = Record<string, unknown> & {
   name?: string;
   defaultAccount?: string;
@@ -135,6 +141,7 @@ export function createPatchedAccountSetupAdapter<
   ensureAccountEnabled?: boolean;
   validateInput?: ChannelSetupAdapter<Input>["validateInput"];
   buildPatch: (input: Input) => Record<string, unknown>;
+  secret?: ChannelSecretReplacement;
 }): ChannelSetupAdapter<Input> {
   return {
     accountKeyPolicy: params.accountKeyPolicy,
@@ -169,6 +176,9 @@ export function createPatchedAccountSetupAdapter<
         ensureChannelEnabled: params.ensureChannelEnabled ?? !params.alwaysUseAccounts,
         ensureAccountEnabled: params.ensureAccountEnabled ?? true,
         scopeDefaultToAccounts: params.alwaysUseAccounts,
+        secret: params.secret,
+        // SAFETY: Channel setup inputs define useEnv as a boolean; Input only guarantees name.
+        useEnv: (input as ChannelSetupInput).useEnv,
       });
     },
   };
@@ -239,8 +249,44 @@ export function patchScopedAccountConfig(params: {
   ensureChannelEnabled?: boolean;
   ensureAccountEnabled?: boolean;
   scopeDefaultToAccounts?: boolean;
+  secret?: ChannelSecretReplacement;
+  useEnv?: boolean;
 }): OpenClawConfig {
   const accountId = normalizeAccountId(params.accountId);
+  const { secret, useEnv, ...rest } = params;
+  const fields = Object.keys(secret?.sources ?? {});
+  const entered = fields.find((field) => hasConfiguredAccountValue(params.patch[field]));
+  if (secret && (entered || useEnv)) {
+    const accounts = readChannelConfigSection(params.cfg, params.channelKey)?.accounts;
+    const stored = accounts?.[resolveSetupAccountKey(accounts, DEFAULT_ACCOUNT_ID, params)];
+    const next = patchScopedAccountConfig({
+      ...rest,
+      clearFields: [...(params.clearFields ?? []), ...fields],
+      scopeDefaultToAccounts:
+        params.scopeDefaultToAccounts ||
+        fields.some((field) => hasConfiguredAccountValue(stored?.[field])),
+    });
+    const has = (cfg: OpenClawConfig, id: string) => secret.readSource(cfg, id) !== "none";
+    const edited = resolveSetupAccountKey(accounts, accountId, params);
+    const sharers = Object.keys(accounts ?? {}).filter(
+      (id) => id !== edited && has(params.cfg, id) && !has(next, id),
+    );
+    if (sharers.length) {
+      const fileField = fields.find((field) => field.endsWith("File"));
+      throw new Error(
+        `The shared credential in channels.${params.channelKey} is also used by: ${sharers.join(", ")}. Give each its own first, for example with "openclaw config set channels.${params.channelKey}.accounts.${sharers[0]}.${fileField} <path>", then run this again. Nothing was changed.`,
+      );
+    }
+    const used = secret.readSource(next, accountId);
+    if (used !== (entered ? secret.sources[entered] : "env") && used !== "none") {
+      throw new Error(
+        used === "env"
+          ? `${secret.envVar ?? "An environment variable"} is set and would win over the new secret for account "${accountId}". Remove it here and from the Gateway's environment, then run this again, or keep it and use --use-env. Nothing was changed.`
+          : `The shared credential in channels.${params.channelKey} would win over the new secret for account "${accountId}". Move it to the account that uses it first (accounts.default for the main account). Nothing was changed.`,
+      );
+    }
+    return next;
+  }
   const base = readChannelConfigSection(params.cfg, params.channelKey);
   const ensureChannelEnabled = params.ensureChannelEnabled ?? true;
   const ensureAccountEnabled = params.ensureAccountEnabled ?? ensureChannelEnabled;

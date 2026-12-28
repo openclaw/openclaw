@@ -9,13 +9,21 @@ import {
   createSetupTranslator,
   setSetupChannelEnabled,
   type ChannelSetupWizard,
+  type OpenClawConfig,
 } from "openclaw/plugin-sdk/setup";
 import { resolveDefaultZaloAccountId, resolveZaloAccount } from "./accounts.js";
 import { promptZaloAllowFrom } from "./setup-allow-from.js";
+import { resolveZaloToken } from "./token.js";
 
 const t = createSetupTranslator();
 
 const channel = "zalo" as const;
+
+export const zaloSecret = {
+  sources: { botToken: "config", tokenFile: "configFile" },
+  readSource: (cfg: OpenClawConfig, accountId: string) =>
+    resolveZaloToken(cfg.channels?.zalo, accountId, { mode: "inspect" }).source,
+};
 
 export const zaloSetupAdapter = {
   ...createPatchedAccountSetupAdapter({
@@ -37,6 +45,7 @@ export const zaloSetupAdapter = {
           : input.token
             ? { botToken: input.token }
             : {},
+    secret: zaloSecret,
   }),
   singleAccountKeysToMove: ["webhookSecret", "tokenFile"],
 };

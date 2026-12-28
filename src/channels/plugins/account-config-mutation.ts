@@ -60,8 +60,8 @@ function resolveMissingSetupEnvMessage(
     return undefined;
   }
   return envVarMode === "any"
-    ? `Set one of these environment variables before using --use-env: ${missing.join(", ")}.`
-    : `Set these environment variables before using --use-env: ${missing.join(", ")}.`;
+    ? `Set one of these environment variables before using --use-env: ${missing.join(", ")}. Nothing was changed.`
+    : `Set these environment variables before using --use-env: ${missing.join(", ")}. Nothing was changed.`;
 }
 
 export async function prepareChannelAccountConfiguration(params: {

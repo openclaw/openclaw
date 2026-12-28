@@ -14,7 +14,7 @@ import {
 } from "openclaw/plugin-sdk/setup";
 import { inspectZaloAccount } from "./accounts.js";
 import { noteZaloTokenHelp, promptZaloAllowFrom } from "./setup-allow-from.js";
-import { zaloDmPolicy } from "./setup-core.js";
+import { zaloDmPolicy, zaloSecret } from "./setup-core.js";
 
 const t = createSetupTranslator();
 
@@ -103,6 +103,7 @@ export const zaloSetupWizard: ChannelSetupWizard = {
           accountId,
           patch: { botToken: value },
           accountPatch: { enabled: true, botToken: value },
+          secret: zaloSecret,
         }),
     });
     next = tokenStep.cfg;

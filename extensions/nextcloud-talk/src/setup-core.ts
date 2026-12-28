@@ -54,6 +54,7 @@ export function setNextcloudTalkAccountConfig(
   accountId: string,
   updates: Record<string, unknown>,
   clearFields?: readonly string[],
+  useEnv?: boolean,
 ): CoreConfig {
   return patchScopedAccountConfig({
     cfg,
@@ -61,6 +62,17 @@ export function setNextcloudTalkAccountConfig(
     accountId,
     patch: updates,
     ...(clearFields ? { clearFields } : {}),
+    useEnv,
+    secret: {
+      sources: { botSecret: "config", botSecretFile: "secretFile" },
+      envVar: "NEXTCLOUD_TALK_BOT_SECRET",
+      readSource: (next, id) => {
+        const account = resolveNextcloudTalkAccount({ cfg: next, accountId: id });
+        return account.secretSource === "config" && account.config.botSecretFile
+          ? "secretFile"
+          : account.secretSource;
+      },
+    },
   }) as CoreConfig;
 }
 
@@ -176,7 +188,8 @@ const nextcloudTalkSetupAdapter: ChannelSetupAdapter = {
       namedConfig as CoreConfig,
       accountId,
       patch,
-      setupInput.useEnv ? ["botSecret", "botSecretFile"] : undefined,
+      undefined,
+      setupInput.useEnv,
     );
   },
 };
