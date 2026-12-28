@@ -1153,7 +1153,7 @@ it("restores a settled empty skills root for a fresh handle without guest work",
   expect(seedUploadCalls()).toHaveLength(uploadsBeforeFreshHandle);
 });
 
-it("reconciles legacy publication through the mirror lifecycle for a registered runtime", async () => {
+it("inspects legacy publication through a read-only guest probe for a registered runtime", async () => {
   const workspaceDir = await createWorkspace();
   const skillsWorkspaceDir = await createWorkspace("skills-legacy");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Legacy\n" });
@@ -1163,8 +1163,16 @@ it("reconciles legacy publication through the mirror lifecycle for a registered 
     workspaceAccess: "rw",
     gateway: "legacy-upgrade",
   });
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("ls -A --") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult("uploaded\n");
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
   const publicationStore = createMemoryPublicationStore();
-  const uploadsBeforeReconcile = seedUploadCalls().length;
+  const uploadsBeforeInspect = seedUploadCalls().length;
+  const clearsBeforeInspect = sshCalls("rm -rf").length;
   const upgradedBackend = await createBackend(scopeKey, workspaceDir, {
     skillsWorkspaceDir,
     workspaceAccess: "rw",
@@ -1172,8 +1180,9 @@ it("reconciles legacy publication through the mirror lifecycle for a registered 
     publicationStore,
     registeredRuntimeIds: [legacyBackend.runtimeId],
   });
-  expect(seedUploadCalls().length).toBeGreaterThan(uploadsBeforeReconcile);
-  const uploadsAfterReconcile = seedUploadCalls().length;
+  expect(seedUploadCalls()).toHaveLength(uploadsBeforeInspect);
+  expect(sshCalls("rm -rf")).toHaveLength(clearsBeforeInspect);
+  const uploadsAfterInspect = seedUploadCalls().length;
   const sandbox = createSandboxTestContext({
     overrides: {
       backendId: "openshell",
@@ -1202,7 +1211,76 @@ it("reconciles legacy publication through the mirror lifecycle for a registered 
   ).resolves.toEqual(Buffer.from("# Legacy\n"));
   expect(publicationStore.values.size).toBe(1);
   expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
-  expect(seedUploadCalls()).toHaveLength(uploadsAfterReconcile);
+  expect(seedUploadCalls()).toHaveLength(uploadsAfterInspect);
+});
+
+it("retries legacy publication inspection on the next attachment after a transient failure", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy-retry");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Retry\n" });
+  const scopeKey = "agent:skills-legacy-retry";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-retry",
+  });
+  const publicationStore = createMemoryPublicationStore();
+  let failProbe = true;
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("ls -A --") && command.includes(".openclaw/sandbox-skills")) {
+      if (failProbe) {
+        throw new Error("temporary ssh failure");
+      }
+      return sshResult("uploaded\n");
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
+  const failedAttachment = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-retry",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  expect(failedAttachment.runtimeId).toBe(legacyBackend.runtimeId);
+  expect(publicationStore.values.size).toBe(0);
+  failProbe = false;
+  await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-retry",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  expect(publicationStore.values.size).toBe(1);
+  expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+});
+
+it("skips legacy publication inspection for read-only mirrors", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy-ro");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Readonly\n" });
+  const scopeKey = "agent:skills-legacy-ro";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "ro",
+    gateway: "legacy-ro",
+  });
+  const publicationStore = createMemoryPublicationStore();
+  const roBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "ro",
+    gateway: "legacy-ro",
+    publicationStore,
+    registeredRuntimeIds: [legacyBackend.runtimeId],
+  });
+  expect(roBackend.runtimeId).toBe(legacyBackend.runtimeId);
+  expect(publicationStore.lookupAttempts).toBe(0);
+  expect(publicationStore.registerAttempts).toBe(0);
+  expect(publicationStore.deleteAttempts).toBe(0);
+  expect(cliMocks.runOpenShellCli).not.toHaveBeenCalled();
+  expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
 });
 
 it("allows recursive copy admission of a workspace ancestor before first skills publication", async () => {
@@ -1258,6 +1336,13 @@ it("clears stale publication metadata when a runtime is not registered", async (
     gateway: "stale-state",
   });
   const publicationStore = createMemoryPublicationStore();
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("ls -A --") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult("uploaded\n");
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
   const registeredBackend = await createBackend(scopeKey, workspaceDir, {
     skillsWorkspaceDir,
     workspaceAccess: "rw",
