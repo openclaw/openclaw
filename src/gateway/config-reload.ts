@@ -619,6 +619,7 @@ export function startGatewayConfigReloader(
           .filter((instance) => !instance.retainedWorkCount && !instance.ordinaryCallCount)
           .map((instance) => instance.pluginId);
         deferredPluginApplication = { snapshot: sourceSnapshot, error };
+        drainedPluginInstances = plan.drainedPluginInstances;
         if (
           !independent &&
           !retirements.length &&
