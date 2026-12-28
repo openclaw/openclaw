@@ -11,6 +11,7 @@ import {
 } from "../config/model-provider-config.js";
 import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { coerceSecretRef } from "../config/types.secrets.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
@@ -23,7 +24,9 @@ import {
 } from "./auth-profiles/published-credential.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import { fingerprintResolvedProviderAuth } from "./execution-auth-binding.js";
 import type { AgentHarnessPreparedAuthSupport, AgentHarnessRouteSupport } from "./harness/types.js";
+import { isSecretRefHeaderValueMarker } from "./model-auth-markers.js";
 import type { SelectedModelCredential } from "./model-auth-selected-credential.js";
 import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
@@ -67,6 +70,13 @@ function providerInputResolver(cfg: OpenClawConfig | undefined, provider: string
       baseUrl: normalized?.baseUrl ?? baseUrl,
       modalities: model?.input,
       ogg: model?.mediaInput?.audio?.ogg,
+      // Besides the key, these can authenticate a request.
+      authOverrides: [
+        providerConfig?.headers,
+        providerConfig?.request,
+        providerConfig?.authHeader,
+        model?.headers,
+      ],
       authoredInput: model?.input !== undefined && !hasDefaultedInput(model),
     };
   };
@@ -256,16 +266,49 @@ export function recordingDestinationRevision(target: Parameters<typeof recording
   return recordingDestination(target).revision;
 }
 
-export async function captureConfiguredRecordingRevision(target: {
+function hasUnresolvedSecret(value: unknown): boolean {
+  if (typeof value === "string") {
+    return isSecretRefHeaderValueMarker(value) || coerceSecretRef(value) !== null;
+  }
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  return coerceSecretRef(value) !== null || Object.values(value).some(hasUnresolvedSecret);
+}
+
+/**
+ * What authenticates a request to this model, comparable only inside this process.
+ * Undefined when the key or a configured override cannot be established.
+ */
+export function recordingCredentialBinding(target: {
+  config: OpenClawConfig | undefined;
+  provider: string;
+  modelId: string;
+  apiKey: string | undefined;
+}): string | undefined {
+  const { config, provider, modelId, apiKey } = target;
+  const key = fingerprintResolvedProviderAuth(
+    apiKey?.trim() ? { apiKey, mode: "api-key", source: "recording" } : undefined,
+  );
+  const { authOverrides } = configuredInput({ cfg: config, provider, modelId });
+  return key && !hasUnresolvedSecret(authOverrides)
+    ? sha256Hex(JSON.stringify([key, authOverrides]))
+    : undefined;
+}
+
+/**
+ * Who receives an original recording: the configured route, account, and the credential the model
+ * auth owner resolves for it. Undefined when any of them cannot be established.
+ */
+export async function captureConfiguredRecordingDestination(target: {
   config: OpenClawConfig;
   agentId: string;
   agentDir: string;
   provider: string;
   model: string;
-  runtime: string;
   profileId?: string;
 }) {
-  const { config, agentId, agentDir, provider, model, runtime, profileId } = target;
+  const { config, agentId, agentDir, provider, model, profileId } = target;
   const { api, baseUrl } = configuredInput({ cfg: config, provider, modelId: model });
   if (!api || !baseUrl) {
     return undefined;
@@ -275,16 +318,36 @@ export async function captureConfiguredRecordingRevision(target: {
     const { ensureAuthProfileStoreAsync } = await import("./auth-profiles/store-runtime.js");
     authStore = await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false });
   }
-  return recordingDestinationRevision({
+  const { resolveApiKeyForProviderCore } = await import("./model-auth.js");
+  const auth = await resolveApiKeyForProviderCore({
+    provider,
+    cfg: config,
+    agentDir,
+    profileId,
+    store: authStore,
+    modelId: model,
+    modelApi: api,
+    modelBaseUrl: baseUrl,
+  });
+  // A profile the turn did not select is another account.
+  const credential =
+    auth.profileId === profileId
+      ? recordingCredentialBinding({ config, provider, modelId: model, apiKey: auth.apiKey })
+      : undefined;
+  if (!credential) {
+    return undefined;
+  }
+  const revision = recordingDestinationRevision({
     agentId,
     provider,
     model,
-    runtime,
+    runtime: OPENCLAW_AGENT_RUNTIME_ID,
     profileId,
     auth: { authStore, cfg: config, agentDir },
     api,
     baseUrl,
   });
+  return { revision, credential };
 }
 
 export async function captureQueuedRecordingRevision(target: {

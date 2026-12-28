@@ -67,6 +67,8 @@ type Options = {
   script?: string;
   /** Collects one entry per transcriber run. */
   runs?: string[];
+  /** Collects the Authorization header of every provider request. */
+  authorizations?: string[];
   /** An earlier turn takes the session while the voice note is preprocessed. */
   busy?: "steer" | "collect";
   /** The operator changes the config while the voice note waits in the queue. */
@@ -113,6 +115,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             request.on("data", (chunk: Buffer) => chunks.push(chunk));
             request.on("end", () => {
               bodies.push(`${request.url}\n${Buffer.concat(chunks).toString("utf8")}`);
+              options.authorizations?.push(request.headers.authorization ?? "");
               if (options.fallback && request.url?.startsWith("/optin/")) {
                 reply.writeHead(401, { "content-type": "application/json" });
                 reply.end(JSON.stringify({ error: { message: "invalid api key" } }));
@@ -533,6 +536,27 @@ describe("channel voice notes from the reply entry to the provider request", () 
         },
       });
       expect(voice).toMatch(/^\/moved\//);
+      expect(originals(voice!)).toEqual([]);
+      const queued = voice!.slice(voice!.lastIndexOf("listen to this"));
+      expect(queued.split("spoken words")).toHaveLength(2);
+    },
+  );
+
+  it.each(["original", "with-transcript"] as const)(
+    "keeps a queued %s note away from a replaced credential on the same endpoint",
+    async (mode) => {
+      const authorizations: string[] = [];
+      const [, voice] = await converse([{ text: "hello" }, ...note.slice(0, 1)], {
+        busy: "steer",
+        mode,
+        authorizations,
+        revoke: (cfg) => {
+          cfg.models!.providers!.optin!.apiKey = "synthetic-replacement";
+        },
+      });
+      expect(voice).toMatch(/^\/optin\//);
+      // The queued note went out under the replacement identity.
+      expect(authorizations.at(-1)).toBe("Bearer synthetic-replacement");
       expect(originals(voice!)).toEqual([]);
       const queued = voice!.slice(voice!.lastIndexOf("listen to this"));
       expect(queued.split("spoken words")).toHaveLength(2);

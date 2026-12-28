@@ -61,7 +61,7 @@ In both modes:
 - Only the reply model and account that started the turn receive it. A fallback model or account gets a transcript instead when `"original"` skipped one.
 - The audio [attachment policy](/nodes/media-understanding#attachment-policy) chooses which clips are sent.
 - Quoted voice notes, `tools.media.audio.enabled: false`, and a denying `scope` send nothing.
-- The recording goes only to the configured `baseUrl` and account that were current when the note was accepted. If either changes before the request, or your config does not set `baseUrl`, the recording is not sent.
+- The recording goes only to the configured `baseUrl`, account, and key that were current when the note was accepted. It is not sent if any of them or a configured auth header changes before the request, such as a replaced key under the same provider or profile name or a refreshed OAuth token. It is also not sent if OpenClaw cannot establish them: no configured `baseUrl`, no key it can resolve, or a provider that exchanges tokens at send time. Without a configured `baseUrl` or key, `"original"` keeps the normal transcription path.
 - If a queued note moves to a CLI or plugin runtime and `"original"` skipped its transcript, that runtime receives the transcript.
 - When a queued turn starts, OpenClaw checks forwarding permission again. It can withdraw permission, not grant it retroactively. Changing modes does not rerun preprocessing. A note queued as `"original"` can still arrive without a transcript after a switch to `"with-transcript"`.
 

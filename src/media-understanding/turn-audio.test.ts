@@ -1,7 +1,12 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
+import { deferTranscriptionForOriginalAudio } from "../auto-reply/reply/get-reply-turn-audio.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
+import { attachProviderRequestAuth } from "../plugins/provider-auth-authority.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { mediaModels } from "./media-config.test-support.js";
 import { grantTurnAudio, resolveApprovedTurnAudio, resolveTurnAudio } from "./turn-audio.js";
 
@@ -13,8 +18,15 @@ function config(ogg: "original" | "with-transcript" = "with-transcript"): OpenCl
   return { models };
 }
 
+function createRecorder() {
+  return createUserTurnTranscriptRecorder({
+    input: { text: "listen", timestamp: 1 },
+    target: () => undefined,
+  });
+}
+
 function grant(ctx: MsgContext, cfg = config()) {
-  const recorder = {} as UserTurnTranscriptRecorder;
+  const recorder = createRecorder();
   grantTurnAudio(recorder, {
     cfg,
     ctx,
@@ -41,7 +53,7 @@ it("keeps a permission to its turn, reply model, and first account", () => {
   expect(resolve({ provider: "other" })).toBeUndefined();
   expect(resolve({ modelId: "other" })).toBeUndefined();
   expect(resolve({ model: { api: "openai-completions" } })).toBeUndefined();
-  expect(resolve({ userTurnTranscriptRecorder: {} as UserTurnTranscriptRecorder })).toBeUndefined();
+  expect(resolve({ userTurnTranscriptRecorder: createRecorder() })).toBeUndefined();
 });
 
 it("asks for a transcript wherever a skipped one cannot be replaced by the recording", () => {
@@ -74,39 +86,152 @@ it("grants nothing without the operator's model opt-in", () => {
   expect(grant({ media: [clip] }, cfg)()).toBeUndefined();
 });
 
-it.each([
-  { name: "the accepted destination", sent: 1 },
-  { name: "another endpoint", baseUrl: "https://moved.example/v1", sent: 0 },
-  { name: "another account profile", authProfileId: "optin:second", sent: 0 },
-  { name: "an endpoint config never named", configured: false, sent: 0 },
-])("decides whether the original leaves for $name", async (change) => {
-  const approved = "https://approved.example/v1";
+const approved = "https://approved.example/v1";
+
+function approvedConfig(apiKey = "synthetic-first") {
   const cfg = config("original");
-  cfg.models!.providers!.optin!.baseUrl = change.configured === false ? "" : approved;
-  const recorder = {
-    message: { __openclaw: {} },
-    isBlocked: () => false,
-  } as unknown as UserTurnTranscriptRecorder;
+  Object.assign(cfg.models!.providers!.optin!, { baseUrl: approved, apiKey });
+  return cfg;
+}
+
+type Attempt = Parameters<typeof resolveApprovedTurnAudio>[0];
+
+const attemptModel: Attempt["model"] = {
+  id: "voice",
+  name: "voice",
+  api: "openai-responses",
+  provider: "optin",
+  baseUrl: approved,
+  reasoning: false,
+  input: ["text"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 128_000,
+  maxTokens: 1024,
+};
+
+/** The built-in attempt that would carry a note granted under `cfg`. */
+function grantAttempt(
+  cfg: OpenClawConfig,
+  options: { agentDir?: string; profileId?: string } = {},
+) {
+  const recorder = createRecorder();
+  const agentDir = options.agentDir ?? "/agent";
   grantTurnAudio(recorder, {
     cfg,
     ctx: { media: [clip] },
     agentId: "main",
-    agentDir: "/agent",
+    agentDir,
     provider: "optin",
     model: "voice",
+    authProfileId: options.profileId,
   });
-  const audio = await resolveApprovedTurnAudio(
-    {
-      userTurnTranscriptRecorder: recorder,
-      provider: "optin",
-      modelId: "voice",
-      authProfileId: change.authProfileId,
-      model: { api: "openai-responses", baseUrl: change.baseUrl ?? approved },
-      config: cfg,
-    } as Parameters<typeof resolveApprovedTurnAudio>[0],
-    "main",
-  );
-  expect(audio?.send).toHaveLength(change.sent);
+  return {
+    userTurnTranscriptRecorder: recorder,
+    provider: "optin",
+    modelId: "voice",
+    authProfileId: options.profileId,
+    model: attemptModel,
+    config: cfg,
+    agentDir,
+    resolvedApiKey: "synthetic-first",
+  } satisfies Attempt;
+}
+
+async function expectOriginals(attempt: Attempt, sent: number) {
+  const audio = await resolveApprovedTurnAudio(attempt, "main");
+  expect(audio?.send).toHaveLength(sent);
   // A withheld original never drops the words.
   expect(audio?.transcribe).toHaveLength(1);
+}
+
+it.each<{ name: string; sent: number; change: (attempt: Attempt) => Partial<Attempt> }>([
+  { name: "the accepted destination", sent: 1, change: () => ({}) },
+  {
+    name: "another endpoint",
+    sent: 0,
+    change: ({ model }) => ({ model: { ...model, baseUrl: "https://moved.example/v1" } }),
+  },
+  { name: "another account profile", sent: 0, change: () => ({ authProfileId: "optin:second" }) },
+  {
+    name: "a replaced key under the same provider name",
+    sent: 0,
+    change: () => ({
+      config: approvedConfig("synthetic-second"),
+      resolvedApiKey: "synthetic-second",
+    }),
+  },
+  { name: "a key the attempt cannot name", sent: 0, change: () => ({ resolvedApiKey: undefined }) },
+  {
+    name: "a token exchanged at send time",
+    sent: 0,
+    change: ({ model }) => ({
+      model: attachProviderRequestAuth(model, {
+        version: 1,
+        resolve: async () => ({ apiKey: "synthetic-first", assertCurrent: () => {} }),
+      }),
+    }),
+  },
+  {
+    name: "a replaced authorization header",
+    sent: 0,
+    change: () => {
+      const next = approvedConfig();
+      next.models!.providers!.optin!.headers = { Authorization: "Bearer synthetic-other" };
+      return { config: next };
+    },
+  },
+])("decides whether the original leaves for $name", async ({ sent, change }) => {
+  const attempt = grantAttempt(approvedConfig());
+  await expectOriginals({ ...attempt, ...change(attempt) }, sent);
+});
+
+it("withholds the original when config never named the endpoint", async () => {
+  const cfg = approvedConfig();
+  cfg.models!.providers!.optin!.baseUrl = "";
+  await expectOriginals(grantAttempt(cfg), 0);
+});
+
+it("withholds the original after a profile keeps its name and changes its key", async () => {
+  await withOpenClawTestState({ label: "turn-audio-profile" }, async (state) => {
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: {
+        "optin:default": { type: "api_key", provider: "optin", key: "synthetic-first" },
+      },
+    });
+    const attempt = grantAttempt(approvedConfig(), {
+      agentDir: state.agentDir(),
+      profileId: "optin:default",
+    });
+    await expectOriginals(attempt, 1);
+    await expectOriginals({ ...attempt, resolvedApiKey: "synthetic-second" }, 0);
+  });
+});
+
+it.each([
+  { name: "a named endpoint and key", baseUrl: approved, apiKey: "synthetic-first", skip: true },
+  { name: "no configured endpoint", baseUrl: "", apiKey: "synthetic-first", skip: false },
+  { name: "no resolvable credential", baseUrl: approved, apiKey: "", skip: false },
+])("skips early transcription only with $name", async ({ baseUrl, apiKey, skip }) => {
+  await withOpenClawTestState({ label: "turn-audio-defer" }, async (state) => {
+    const file = path.join(state.root, "note.ogg");
+    await fs.writeFile(file, "OggS");
+    const cfg = approvedConfig(apiKey);
+    Object.assign(cfg.models!.providers!.optin!, { baseUrl, agentRuntime: { id: "openclaw" } });
+    await expect(
+      deferTranscriptionForOriginalAudio({
+        cfg,
+        ctx: { media: [{ ...clip, path: file, workspaceDir: state.root }] },
+        agentId: "main",
+        agentDir: state.agentDir(),
+        sessionKey: "agent:main:main",
+        sessionEntry: undefined,
+        provider: "optin",
+        model: "voice",
+        defaultProvider: "optin",
+        aliasIndex: { byAlias: new Map(), byKey: new Map() },
+        opts: undefined,
+      }),
+    ).resolves.toBe(skip);
+  });
 });

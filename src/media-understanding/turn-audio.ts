@@ -1,13 +1,14 @@
 import { normalizeMimeType } from "@openclaw/media-core/mime";
-import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
 import {
-  captureConfiguredRecordingRevision,
+  captureConfiguredRecordingDestination,
+  recordingCredentialBinding,
   recordingMatchesAttempt,
   resolveConfiguredOggMode,
 } from "../agents/model-input.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
+import { getProviderRequestAuth } from "../plugins/provider-auth-authority.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { selectAttachments } from "./attachments.select.js";
 import { resolveScopeDecision } from "./resolve.js";
@@ -24,7 +25,7 @@ type TurnAudioGrant = TurnAudio & {
   ctx: MsgContext;
   provider: string;
   model: string;
-  destination: Promise<string | undefined>;
+  destination: ReturnType<typeof captureConfiguredRecordingDestination>;
   /** The first account that may receive the recordings. */
   account?: { authProfileId: string | undefined };
 };
@@ -116,13 +117,12 @@ export function grantTurnAudio(
       : [];
   if (send.length || transcribe.length) {
     const destination = send.length
-      ? captureConfiguredRecordingRevision({
+      ? captureConfiguredRecordingDestination({
           config: cfg,
           agentId,
           agentDir,
           provider,
           model,
-          runtime: OPENCLAW_AGENT_RUNTIME_ID,
           profileId: authProfileId,
         }).catch(() => undefined)
       : Promise.resolve(undefined);
@@ -188,6 +188,7 @@ export function resolveTurnAudio(attempt: {
 export async function resolveApprovedTurnAudio(
   attempt: Parameters<typeof recordingMatchesAttempt>[1] & {
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
+    resolvedApiKey?: string;
   },
   agentId: string,
 ): Promise<TurnAudio | undefined> {
@@ -196,11 +197,20 @@ export async function resolveApprovedTurnAudio(
   if (!recorder || !audio?.send.length) {
     return audio;
   }
-  const revision = await grants.get(recorder)?.destination;
+  const destination = await grants.get(recorder)?.destination;
   const approved =
-    revision !== undefined &&
+    destination !== undefined &&
+    // A runtime token exchange picks the key after this check.
+    !getProviderRequestAuth(attempt.model) &&
+    destination.credential ===
+      recordingCredentialBinding({
+        config: attempt.config,
+        provider: attempt.provider,
+        modelId: attempt.modelId,
+        apiKey: attempt.resolvedApiKey,
+      }) &&
     (await recordingMatchesAttempt(
-      { recorder, revision, queuedRevision: undefined, submitted: false },
+      { recorder, revision: destination.revision, queuedRevision: undefined, submitted: false },
       attempt,
       agentId,
     ));

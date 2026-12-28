@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { isEmbeddedAgentRunHandleActive } from "../../agents/embedded-agent-runner/runs.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
+import { captureConfiguredRecordingDestination } from "../../agents/model-input.js";
 import { resolveModelRefFromString, type ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -21,6 +22,7 @@ export async function deferTranscriptionForOriginalAudio(params: {
   cfg: OpenClawConfig;
   ctx: MsgContext;
   agentId: string;
+  agentDir: string;
   sessionKey: string | undefined;
   sessionEntry: SessionEntry | undefined;
   provider: string;
@@ -100,6 +102,18 @@ export async function deferTranscriptionForOriginalAudio(params: {
     bytes += stat.size;
   }
   if (bytes > MAX_AUDIO_BYTES) {
+    return false;
+  }
+  // Skip only for a recipient the grant can bind; otherwise the words are needed before commands.
+  const destination = await captureConfiguredRecordingDestination({
+    config: cfg,
+    agentId,
+    agentDir: params.agentDir,
+    provider,
+    model,
+    profileId: sessionEntry?.authProfileOverride,
+  }).catch(() => undefined);
+  if (!destination) {
     return false;
   }
   deferTurnTranscription(ctx, { provider, model });

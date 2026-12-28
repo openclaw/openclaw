@@ -422,6 +422,7 @@ async function resolveReplyFromConfig(
         cfg,
         ctx: finalized,
         agentId,
+        agentDir,
         sessionKey: preprocessingState?.sessionKey,
         sessionEntry: preprocessingState?.sessionEntry,
         provider,
