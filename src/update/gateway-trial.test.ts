@@ -575,39 +575,94 @@ it.each([false, true])(
   },
 );
 
-it("logs consent advice when boot maintenance has no update history", async () => {
-  await useState("openclaw-boot-plugin-consent-");
-  vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
-    stdout: JSON.stringify(
-      createPostCorePluginUpdateResult({
-        status: "error",
-        npm: {
-          changed: false,
-          outcomes: [
-            {
-              pluginId: "linear",
-              status: "error",
-              code: PLUGIN_CAPABILITY_CONSENT_REQUIRED,
-              message: "Plugin linear requires capability consent.",
-            },
-          ],
-        },
-      }),
-    ),
-    stderr: "",
-    code: 1,
-    signal: null,
-    killed: false,
-    termination: "exit",
-  });
+it.each(["no history", "pending plugin step", "prior load warning"])(
+  "reports consent advice once with %s",
+  async (history) => {
+    await useState("openclaw-boot-plugin-consent-");
+    const run =
+      history !== "no history"
+        ? await writes.createUpdateRunAsync({ trigger: "cli" })
+        : undefined;
+    if (run) {
+      if (history === "prior load warning") {
+        await writes.recordUpdateRunStepAsync(run.runId, {
+          step: "plugins",
+          status: "failed",
+          loadWarningOnly: true,
+          failureFacts: [createPluginMaintenanceRetry("load", ["previous"]).fact],
+          detail: "Plugins not loaded: previous.",
+        });
+      } else {
+        await writes.recordUpdateRunStepAsync(run.runId, {
+          step: "plugins",
+          status: "pending",
+          detail: "Waiting for plugin maintenance.",
+        });
+      }
+      await writes.finishUpdateRunAsync(run.runId, {
+        status: "succeeded",
+        after: { version: VERSION },
+      });
+    }
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(
+        createPostCorePluginUpdateResult({
+          status: "error",
+          npm: {
+            changed: false,
+            outcomes: [
+              {
+                pluginId: "linear",
+                status: "error",
+                code: PLUGIN_CAPABILITY_CONSENT_REQUIRED,
+                message: "Plugin linear requires capability consent.",
+              },
+            ],
+          },
+        }),
+      ),
+      stderr: "",
+      code: 1,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
 
-  await bootReady();
-  await Promise.all(backgroundWork);
+    await bootReady();
+    await Promise.all(backgroundWork);
 
-  expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(
-    "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.",
-  );
-});
+    const advice =
+      "linear wants new permissions. Stop the Gateway, run `openclaw plugins update linear` to review and approve, then start the Gateway again, even if the update fails.";
+    if (!run) {
+      expect(maintenanceWarning).toHaveBeenCalledExactlyOnceWith(advice);
+      return;
+    }
+    const saved = await getUpdateRunAsync(run.runId);
+    expect(saved?.status).toBe("succeeded");
+    const plugins = saved?.steps.find((step) => step.step === "plugins");
+    expect(plugins?.status).toBe("failed");
+    expect(plugins?.failureFacts?.map((fact) => fact.message)).toEqual([advice]);
+    expect(plugins?.detail).toBeUndefined();
+    expect(maintenanceWarning).not.toHaveBeenCalled();
+
+    vi.mocked(runCommandWithTimeout).mockResolvedValueOnce({
+      stdout: JSON.stringify(createPostCorePluginUpdateResult({ status: "ok" })),
+      stderr: "",
+      code: 0,
+      signal: null,
+      killed: false,
+      termination: "exit",
+    });
+    await bootReady();
+    await Promise.all(backgroundWork);
+    const recovered = (await getUpdateRunAsync(run.runId))?.steps.find(
+      (step) => step.step === "plugins",
+    );
+    expect(recovered?.status).toBe("completed");
+    expect(recovered?.failureFacts).toEqual([]);
+    expect(recovered?.detail).toBeUndefined();
+  },
+);
 
 it.each([
   { serving: "a plugin that failed to load", status: "error", activated: true, failed: true },
