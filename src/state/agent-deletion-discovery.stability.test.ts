@@ -17,7 +17,7 @@ describe("freeze: deleted agent databases", () => {
   it("holds nothing when the journal is present and empty (holds steady)", () => {
     const classify = createAgentDatabaseDeletionClassifier({
       env,
-      retainedDeletions: { status: "present", entries: [], held: [] } as never,
+      retainedDeletions: { status: "present", entries: [], held: [] },
       configuredAgentDatabaseTargets: [],
       registeredAgentDatabases: [],
     });
@@ -25,10 +25,15 @@ describe("freeze: deleted agent databases", () => {
   });
 
   it("returns the deletion record for the deleted agent (holds steady)", () => {
-    const entry = { agentId: "old", databasePaths: [database], agentDir: path.dirname(database) };
+    const entry = {
+      agentId: "old",
+      databasePaths: [database],
+      agentDir: path.dirname(database),
+      cleanupCompleted: false,
+    };
     const classify = createAgentDatabaseDeletionClassifier({
       env,
-      retainedDeletions: { status: "present", entries: [entry], held: [] } as never,
+      retainedDeletions: { status: "present", entries: [entry], held: [] },
       configuredAgentDatabaseTargets: [],
       registeredAgentDatabases: [],
     });
@@ -42,7 +47,7 @@ describe("freeze: deleted agent databases", () => {
         status: "present",
         entries: [],
         held: [{ agentId: "old", path: database }],
-      } as never,
+      },
       configuredAgentDatabaseTargets: [],
       registeredAgentDatabases: [],
     });

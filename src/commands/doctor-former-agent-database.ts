@@ -587,12 +587,9 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       const target = candidate.interrupted ?? createArchiveVersion(candidate);
       if (!resumed) {
         await writeManifest(target, { ...manifest, state: "moving" });
-        for (let parent = target; parent !== resolveStateDir(env);) {
-          requireDirectorySync(await syncDirectoryIfSupported(parent), parent);
-          parent = path.dirname(parent);
+        for (const directory of [target, path.dirname(target), agentRoot]) {
+          requireDirectorySync(await syncDirectoryIfSupported(directory), directory);
         }
-        const stateDir = resolveStateDir(env);
-        requireDirectorySync(await syncDirectoryIfSupported(stateDir), stateDir);
       }
       for (const name of ARCHIVED_DIRECTORIES) {
         moveDirectory(path.join(agentRoot, name), path.join(target, name));

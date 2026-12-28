@@ -8,6 +8,7 @@ import { seedClaim } from "../config/sessions/legacy-main-session-migration.test
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runDoctorHealthFlow } from "../flows/doctor-health.js";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { AGENT_MEDIA_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { listOpenClawRegisteredAgentDatabases } from "../state/openclaw-agent-db-registry-listing.js";
 import {
@@ -399,13 +400,12 @@ it("does not change the archive when Doctor runs again", async () => {
     await repair();
     const root = path.join(stateDir, "agents", "former");
     const snapshot = () =>
-      fs
-        .readdirSync(root, { recursive: true, encoding: "utf8" })
-        .toSorted()
-        .map((name) => {
-          const stats = fs.statSync(path.join(root, name));
-          return `${name} ${stats.isFile() ? `${stats.size} ${stats.mtimeMs}` : ""}`;
-        });
+      listDirectoryTreeStrictSync(root)
+        .map(({ relativePath }) => {
+          const stats = fs.statSync(path.join(root, relativePath));
+          return `${relativePath} ${stats.isFile() ? `${stats.size} ${stats.mtimeMs}` : ""}`;
+        })
+        .toSorted();
     const before = snapshot();
     await repair();
     await repair();
@@ -413,6 +413,24 @@ it("does not change the archive when Doctor runs again", async () => {
     expect(registeredPaths()).toEqual([current]);
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "archives a database registered through a link to the state folder",
+  async () => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      await closeOpenClawAgentDatabasesAsync();
+      const alias = `${stateDir}-alias`;
+      fs.symlinkSync(stateDir, alias);
+      const registeredAs = databaseAt(alias, "former");
+      unregisterOpenClawAgentDatabase({ agentId: "scribe", path: former });
+      registerOpenClawAgentDatabase({ agentId: "scribe", path: registeredAs });
+      const result = await archive(config({ scribe: {} }));
+      expect(result.warnings).toEqual([]);
+      expect(fs.existsSync(former)).toBe(false);
+      expect(registeredPaths()).not.toContain(registeredAs);
+    });
+  },
+);
 
 it("finishes an interrupted archive on the next run", async () => {
   await withFormerStore(async ({ stateDir, current, former }) => {
