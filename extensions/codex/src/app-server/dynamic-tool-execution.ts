@@ -369,9 +369,10 @@ export function toCodexDynamicToolProgressResponse(
   const transcriptDetails = isJsonObject(response.transcriptDetails)
     ? response.transcriptDetails
     : undefined;
-  const mcpAppPreview = isJsonObject(transcriptDetails?.mcpAppPreview)
-    ? transcriptDetails.mcpAppPreview
-    : undefined;
+  const target = toolName === "dispatch_action" ? transcriptDetails?.result : undefined;
+  const details =
+    isJsonObject(target) && isJsonObject(target.details) ? target.details : transcriptDetails;
+  const mcpAppPreview = isJsonObject(details?.mcpAppPreview) ? details.mcpAppPreview : undefined;
   const automationCreation =
     protocolResponse.success && !response.asyncStarted
       ? readAutomationToolCreation(toolName, transcriptDetails)

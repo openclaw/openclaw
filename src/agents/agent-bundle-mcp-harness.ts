@@ -46,12 +46,14 @@ import type { AnyAgentTool } from "./tools/common.js";
 
 type RequesterScopedHarnessMcpTools = {
   tools: AnyAgentTool[];
+  toolDenylist?: string[];
   advertisedTools: AnyAgentTool[];
   dispose: () => Promise<void>;
 };
 
 type StaticHarnessMcpTools = {
   tools: AnyAgentTool[];
+  toolDenylist?: string[];
   interactiveToolNames?: ReadonlySet<string>;
   diagnosticNotice?: string;
   dispose: () => Promise<void>;
@@ -343,6 +345,7 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         : undefined;
     return {
       tools: allowed,
+      toolDenylist: conversationCapabilityProfile?.policy.explicitToolDenylist,
       ...(interactiveToolNames.size ? { interactiveToolNames } : {}),
       ...(diagnosticNotice ? { diagnosticNotice } : {}),
       dispose: liveRuntime.dispose,
@@ -450,6 +453,7 @@ export async function materializeRequesterScopedMcpToolsForHarnessRunCore(
 
     return {
       tools: executableTools,
+      toolDenylist: policyParams.conversationCapabilityProfile?.policy.explicitToolDenylist,
       advertisedTools: filteredAdvertised,
       dispose: async () => {
         closed = true;

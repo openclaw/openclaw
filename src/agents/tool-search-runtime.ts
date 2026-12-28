@@ -636,7 +636,9 @@ export class ToolSearchRuntime {
           isError: failureKind !== undefined,
         };
         const guestBefore =
-          entry.source === "mcp" ? peekMcpCodeModeGuestResult(rawResult) : undefined;
+          entry.source === "mcp" && options.mcpNamespaceGuest
+            ? peekMcpCodeModeGuestResult(rawResult)
+            : undefined;
         const update = await this.applyToolResultMiddleware({
           ...middlewareEvent,
           result: candidate,

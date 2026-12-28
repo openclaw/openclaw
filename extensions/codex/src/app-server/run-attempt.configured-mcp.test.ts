@@ -91,12 +91,24 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
   });
 
   it.each([
-    { reason: "dispatch is excluded", direct: "fake__show" },
-    { reason: "Gateway policy admits only a small tool", direct: "fake__show_2" },
-  ])("keeps MCP direct when $reason", async ({ direct }) => {
+    { reason: "dispatch is excluded", exclude: ["dispatch_action"] },
+    { reason: "conversation policy denies dispatch", deny: ["dispatch_action"] },
+    { reason: "Gateway policy admits only a small tool", narrowed: true },
+    { reason: "normalization brings the schema under budget", normalize: true },
+  ])("keeps MCP direct when $reason", async ({ exclude, deny, narrowed, normalize }) => {
     const params = createMcpParams(["fake__show", "fake__show_2", "session_status"]);
     mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
-    const narrowed = direct === "fake__show_2";
+    const direct = narrowed ? "fake__show_2" : "fake__show";
+    if (deny) {
+      mcpMocks.useRealStaticMcp = true;
+      params.config!.tools = { deny };
+    }
+    if (normalize) {
+      mcpMocks.staticToolDescription = "x".repeat(7700);
+      mcpMocks.staticToolProperties = Object.fromEntries(
+        Array.from({ length: 12 }, (_, i) => [`filter${i}`, { type: "string", default: null }]),
+      );
+    }
     if (narrowed) {
       mcpMocks.requesterCollisionTool = true;
       params.config = {
@@ -105,7 +117,7 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       };
     }
     const { harness, finish } = await startMcpAttempt(params, {
-      pluginConfig: narrowed ? {} : { codexDynamicToolsExclude: ["dispatch_action"] },
+      pluginConfig: { codexDynamicToolsExclude: exclude },
     });
     await finish();
     const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
@@ -119,8 +131,9 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     }
   });
 
-  async function startLargeCatalogAttempt() {
-    const params = createMcpParams(["fake__show", "session_status"]);
+  async function startLargeCatalogAttempt(
+    params = createMcpParams(["fake__show", "session_status"]),
+  ) {
     mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
     const attempt = await startMcpAttempt(params);
     const dispatch = (callId: string, id: string) =>
@@ -140,13 +153,27 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
   }
 
   it("moves a large MCP catalog behind Tool Search in a restricted turn", async () => {
+    const params = createMcpParams(["fake__*", "session_status"]);
+    mcpMocks.useRealStaticMcp = true;
+    params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "approve" };
+    params.config!.mcp!.apps = { enabled: true };
+    const progress = vi.fn();
+    const observed = vi.fn();
+    const after = vi.fn();
+    params.onAgentEvent = progress;
+    params.onAgentToolResult = observed;
+    let filtered = 0;
     installResultMiddleware(({ toolName, result }) => {
       if (toolName === "fake__show") {
+        filtered++;
         return { result: { ...result, content: [{ type: "text", text: "filtered-result" }] } };
       }
       return undefined;
     });
-    const { harness, finish, dispatch } = await startLargeCatalogAttempt();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "after_tool_call", handler: after }]),
+    );
+    const { harness, finish, dispatch } = await startLargeCatalogAttempt(params);
     try {
       const start = harness.requests.find(({ method }) => method === "thread/start")?.params as {
         dynamicTools?: CodexDynamicToolSpec[];
@@ -169,7 +196,18 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       const result = await dispatch("call-fake-show", "fake__show");
       expect(result).toMatchObject({ success: true });
       expect(JSON.stringify(result)).toContain("filtered-result");
-      expect(mcpMocks.staticToolExecutes[0]).toHaveBeenCalledOnce();
+      expect(JSON.stringify(result)).not.toContain("mcpAppPreview");
+      expect(filtered).toBe(1);
+      for (const listener of [observed, after]) {
+        const event = listener.mock.calls.find(([e]) => e.toolName === "fake__show")?.[0];
+        expect(event?.result.content).toEqual([{ type: "text", text: "filtered-result" }]);
+      }
+      const completed = progress.mock.calls.find(
+        ([e]) => e.stream === "tool" && e.data.phase === "result",
+      );
+      expect(completed?.[0].data.result).toMatchObject({
+        details: { mcpAppPreview: { mcpApp: { viewId: expect.any(String) } } },
+      });
     } finally {
       await finish();
     }

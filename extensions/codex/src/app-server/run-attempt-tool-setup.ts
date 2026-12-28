@@ -576,6 +576,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? await deferCodexMcpTools({
             params,
             tools: scopedExecutable,
+            deny: configuredMcp?.toolDenylist ?? scopedMcpTools?.toolDenylist,
             excluded: pluginConfig.codexDynamicToolsExclude,
             matchesSavedDirectCatalog: () => {
               const binding = mutable.startupBinding;
