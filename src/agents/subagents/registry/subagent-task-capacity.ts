@@ -2,7 +2,7 @@ import type { SubagentTaskCapacity } from "../../../process/command-queue.types.
 import { SUBAGENT_LANE_PREFIX } from "../../../process/lanes.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
-import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
+import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   getSubagentRunRuntimeKey,
@@ -73,6 +73,7 @@ export function prepareSubagentTaskLaunch(
   let closed = false;
   let pending: Disposable | undefined;
   return {
+    callerUsesTaskSlot: parent.parent !== undefined,
     bind(runId: string, sessionKey: string, sessionId?: string) {
       if (closed || pending) {
         throw new Error("Subagent launch is no longer available.");
@@ -175,29 +176,4 @@ export function resolveSubagentTaskExecution(
   return member.parent
     ? { lane: SUBAGENT_LANE_PREFIX + member.parent.sessionKey, capacity: member.capacity }
     : undefined;
-}
-
-export function wouldWaitOnSubagentTask(
-  instance: OperationalRunInstanceRef | undefined,
-  target: string,
-  agentId: string,
-) {
-  const member = instance && turns.get(instance);
-  if (!member?.parent) {
-    return false;
-  }
-  for (const entry of getSubagentRunsForChildSession(target, agentId)) {
-    if (
-      entry.execution.endedAt === undefined &&
-      members.get(getSubagentRunRuntimeKey(entry))?.capacity === member.capacity
-    ) {
-      return true;
-    }
-  }
-  for (const launch of launching.values()) {
-    if (launch.member.sessionKey === target && launch.member.capacity === member.capacity) {
-      return true;
-    }
-  }
-  return false;
 }

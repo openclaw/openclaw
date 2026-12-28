@@ -39,11 +39,19 @@ the same chat starts a new task. Use [sessions_yield](/tools/subagents/tool-refe
 to wait for child results: the turn ends, releasing its slot, and its continuation
 queues again under the same task.
 
-A sub-agent with `sessions_send` can steer a running child in place without
-using another slot. A new turn for its persistent child needs a slot in the same
-task, even if the child is idle. If the send would wait for a reply from a run
-sharing that limit, OpenClaw refuses it before starting the run. Use
-`timeoutSeconds: 0`, then `sessions_yield` for pending child results.
+A sub-agent with `sessions_send` can steer a running child in place. It can also
+wait for a new turn in an authorized sibling session, even if that sibling's
+current turn shares its limit. A new turn for its own child needs a slot in the
+same task. OpenClaw refuses a synchronous wait for that turn before sending.
+
+Use `timeoutSeconds: 0` and check how the result will arrive:
+
+- `delivery.status: "pending"`: use `sessions_yield` for pending child results.
+- `delivery.status: "skipped"`: there is no automatic reply to wait for. If the
+  child can use `sessions_send`, ask it in the original message to send its result
+  back to your session. End your turn to free the slot. If you already sent the
+  request, don't repeat it. Read the child's answer later with `sessions_history`
+  only if you have access.
 
 The limit applies within one running Gateway process. It doesn't coordinate
 separate processes or carry task budgets across restarts. ACP runs, Swarm

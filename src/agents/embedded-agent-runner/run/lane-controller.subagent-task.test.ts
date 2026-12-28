@@ -27,7 +27,6 @@ import {
   registerSubagentTask,
   resolveSubagentTaskExecution,
   transferSubagentTask,
-  wouldWaitOnSubagentTask,
 } from "../../subagents/registry/subagent-task-capacity.js";
 import { resolveGlobalLane } from "../lanes.js";
 import { outsideExecutionCapacity } from "./execution-capacity.js";
@@ -64,7 +63,7 @@ function spawn(parent: Turn, id: string, cap: number | undefined, visible = fals
   };
   subagentRuns.set(id, entry);
   registerSubagentTask(entry);
-  return { ...child, entry, visible };
+  return { ...child, entry, visible, callerUsesTaskSlot: launch?.callerUsesTaskSlot };
 }
 type Child = ReturnType<typeof spawn>;
 function run(
@@ -244,9 +243,8 @@ it.each([false, true])(
           { queued: submitted.resolve },
         );
         await submitted.promise;
-        expect(
-          wouldWaitOnSubagentTask(parent.operationalRunInstance, grandchild.sessionKey, "main"),
-        ).toBe(true);
+        expect(parent.callerUsesTaskSlot).toBe(false);
+        expect(grandchild.callerUsesTaskSlot).toBe(true);
         await outsideExecutionCapacity(() => child);
         order.push("resume");
       },

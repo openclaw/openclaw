@@ -149,6 +149,30 @@ function execute(
 function putSession(sessionKey: string, entry: Parameters<typeof replaceSessionEntry>[1]) {
   return replaceSessionEntry({ agentId: "main", sessionKey }, entry);
 }
+function prepareTaskSender(maxConcurrentPerTask: number) {
+  const root = {
+    sessionKey: "agent:main:dashboard:root",
+    operationalRunInstance: { runId: "root", instanceId: "root" },
+  };
+  const caller = {
+    ...createSessionsSendTestCaller(requesterSessionKey),
+    operationalRunInstance: { runId: "parent", instanceId: "parent" },
+  };
+  using admission = prepareSubagentTaskLaunch(maxConcurrentPerTask, root.sessionKey, root);
+  admission?.bind("parent", requesterSessionKey, "requester-session");
+  expect(
+    resolveSubagentTaskExecution(
+      caller.operationalRunInstance,
+      requesterSessionKey,
+      "requester-session",
+    ),
+  ).toBeDefined();
+  const cfg = {
+    ...config,
+    agents: { ...config.agents, defaults: { subagents: { maxConcurrentPerTask } } },
+  };
+  return { cfg, root, caller };
+}
 function interceptGateway(callGateway: AgentToolGatewayRequestCaller) {
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
@@ -332,10 +356,7 @@ describe("sessions_send dispatch admission", () => {
   ] as const)(
     "routes positive-timeout task sends once (mode=$mode, injection=$available)",
     async ({ mode, available, expected }) => {
-      const cfg = {
-        ...config,
-        agents: { ...config.agents, defaults: { subagents: { maxConcurrentPerTask: 2 } } },
-      };
+      const { cfg, caller } = prepareTaskSender(2);
       await putSession(targetSessionKey, {
         sessionId: "target-session",
         updatedAt: Date.now(),
@@ -343,22 +364,6 @@ describe("sessions_send dispatch admission", () => {
         parentSessionId: "requester-session",
         spawnDepth: 1,
       });
-      const root = {
-        sessionKey: "agent:main:dashboard:root",
-        operationalRunInstance: { runId: "root", instanceId: "root" },
-      };
-      const caller = {
-        ...createSessionsSendTestCaller(requesterSessionKey),
-        operationalRunInstance: { runId: "parent", instanceId: "parent" },
-      };
-      using parent = prepareSubagentTaskLaunch(2, root.sessionKey, root);
-      parent?.bind("parent", requesterSessionKey, "requester-session");
-      const owner = resolveSubagentTaskExecution(
-        caller.operationalRunInstance,
-        requesterSessionKey,
-        "requester-session",
-      );
-      expect(owner).toBeDefined();
       const pinned = available === "idle-pinned";
       using child = pinned ? undefined : prepareSubagentTaskLaunch(2, requesterSessionKey, caller);
       child?.bind("active-child", targetSessionKey, "target-session");
@@ -406,34 +411,95 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
+  it.each([
+    { relation: "sibling", title: "waits for the new sibling turn, not the running sibling" },
+    {
+      relation: "child",
+      title: "gives a pinned caller a supported way to request a return message",
+    },
+  ] as const)("$title", async ({ relation }) => {
+    const { root, caller, cfg } = prepareTaskSender(2);
+    const sibling = relation === "sibling";
+    const parent = sibling ? root.sessionKey : requesterSessionKey;
+    await putSession(root.sessionKey, { sessionId: "origin-session", updatedAt: Date.now() });
+    await putSession(requesterSessionKey, {
+      sessionId: "requester-session",
+      updatedAt: Date.now(),
+      spawnedBy: root.sessionKey,
+      parentSessionKey: root.sessionKey,
+      parentSessionId: "origin-session",
+      spawnDepth: 1,
+    });
+    await putSession(targetSessionKey, {
+      sessionId: "target-session",
+      updatedAt: Date.now(),
+      spawnedBy: parent,
+      parentSessionKey: parent,
+      parentSessionId: sibling ? "origin-session" : "requester-session",
+      spawnDepth: sibling ? 1 : 2,
+    });
+    using incumbent = sibling ? prepareSubagentTaskLaunch(2, root.sessionKey, root) : undefined;
+    incumbent?.bind("earlier-run", targetSessionKey, "target-session");
+    const callGateway = mockGateway(async (request) => {
+      if (request.method === "agent") {
+        return { runId, status: "accepted" };
+      }
+      if (request.method === "agent.wait") {
+        return { status: "ok", terminalReply: { disposition: "visible", text: "new reply" } };
+      }
+      return unexpectedRequest(request);
+    });
+    const tool = createTool({
+      config: cfg,
+      callGateway,
+      completionOwner: "caller",
+      expectedTargetSessionId: "target-session",
+    });
+    const result = await withGatewayToolCallerIdentity(caller, () =>
+      execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
+    );
+    if (sibling) {
+      if (isRecord(result.details) && typeof result.details.error === "string") {
+        throw new Error(result.details.error);
+      }
+      expect(result.details).toMatchObject({
+        status: "ok",
+        runId,
+        reply: "new reply",
+        delivery: { status: "skipped" },
+      });
+      expect(requestParams(callGateway, "agent")).toMatchObject([
+        { idempotencyKey: runId, expectedExistingSessionId: "target-session" },
+      ]);
+      expect(requestParams(callGateway, "agent.wait")).toMatchObject([{ runId }]);
+    } else {
+      expect(result.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("timeoutSeconds: 0"),
+      });
+      expect(result.details).toMatchObject({ error: expect.stringContaining("sessions_send") });
+      expect(result.details).not.toMatchObject({
+        error: expect.stringContaining("sessions_yield"),
+      });
+      expect(requestParams(callGateway, "agent")).toHaveLength(0);
+      expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
+    }
+  });
+
   it("refuses a blocking send inside a shared task before dispatch but allows zero-wait delivery", async () => {
-    const parent = {
-      sessionKey: "agent:main:dashboard:root",
-      operationalRunInstance: { runId: "root", instanceId: "one" },
-    };
-    const caller = {
-      agentId: "main",
-      sessionKey: requesterSessionKey,
-      operationalRunInstance: { runId: "requester", instanceId: "two" },
-    };
-    using first = prepareSubagentTaskLaunch(1, parent.sessionKey, parent);
-    first?.bind("requester", requesterSessionKey, "requester-session");
-    expect(
-      resolveSubagentTaskExecution(
-        caller.operationalRunInstance,
-        requesterSessionKey,
-        "requester-session",
-      ),
-    ).toBeDefined();
-    using second = prepareSubagentTaskLaunch(1, requesterSessionKey, caller);
-    second?.bind("target", targetSessionKey, "target-session");
+    const { cfg, caller } = prepareTaskSender(1);
+    await putSession(targetSessionKey, {
+      sessionId: "target-session",
+      updatedAt: Date.now(),
+      spawnedBy: requesterSessionKey,
+      parentSessionId: "requester-session",
+      spawnDepth: 2,
+    });
     const callGateway = mockAgentGateway(async () => ({ runId }));
     const tool = createTool({
       callGateway,
-      config: {
-        ...config,
-        agents: { ...config.agents, defaults: { subagents: { maxConcurrentPerTask: 1 } } },
-      },
+      completionOwner: "caller",
+      config: cfg,
     });
     await withGatewayToolCallerIdentity(caller, async () => {
       const denied = await execute(tool, "blocking", { timeoutSeconds: 2 });

@@ -4,10 +4,7 @@ import { mergeAcceptedSessionSpawnsForRun } from "../accepted-session-spawn.js";
 import { withFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
-import {
-  prepareSubagentTaskLaunch,
-  wouldWaitOnSubagentTask,
-} from "../subagents/registry/subagent-task-capacity.js";
+import { prepareSubagentTaskLaunch } from "../subagents/registry/subagent-task-capacity.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   getInProcessGatewayToolContext,
@@ -133,19 +130,18 @@ export async function dispatchSessionsSendFollowup(
           options.requesterTurnRunId,
         )
       : undefined;
-  launch?.bind(params.runId, target.canonicalKey, params.preparedTargetSessionId);
-  if (
-    options.waitForReply &&
-    limit &&
-    wouldWaitOnSubagentTask(instance, target.canonicalKey, target.agentId)
-  ) {
+  const completionTurn = isCronRequester ? undefined : registryTurn;
+  if (options.waitForReply && launch?.callerUsesTaskSlot) {
+    const guidance = completionTurn
+      ? "Send with timeoutSeconds: 0 and use sessions_yield for pending child results."
+      : "No automatic reply is scheduled. If the child can use sessions_send, retry with timeoutSeconds: 0 and ask it to send the result back to this session with sessions_send. End this turn to free the slot.";
     return {
       start: {
         ok: false as const,
         selfHeld: undefined,
         result: sendFailure(
           "forbidden",
-          "Cannot wait synchronously for a subagent sharing this task's execution limit. Send with timeoutSeconds: 0 and use sessions_yield for pending child results.",
+          `Cannot wait synchronously for a child turn sharing this task's execution limit. Nothing was sent. ${guidance}`,
           replyContext.displayKey,
           params.runId,
         ),
@@ -154,7 +150,7 @@ export async function dispatchSessionsSendFollowup(
       registryCompletion: false,
     };
   }
-  const completionTurn = isCronRequester ? undefined : registryTurn;
+  launch?.bind(params.runId, target.canonicalKey, params.preparedTargetSessionId);
   const ownSessionCompletion =
     replyContext.replyMode === "self" &&
     options.requesterSessionKey === target.canonicalKey &&
