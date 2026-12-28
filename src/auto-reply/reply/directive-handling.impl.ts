@@ -526,7 +526,7 @@ export async function handleDirectiveOnly(
         allowPrivilegedPersistence,
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
-    if (selected) {
+    if (modelSelection) {
       delete sessionEntry.modelFallback;
       touchedSessionFields.push("modelFallback");
     } else if (touchedSessionFields.includes("thinkingLevel")) {

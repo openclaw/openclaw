@@ -1427,7 +1427,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     ["/model openai/gpt-4o /think off", "gpt-4o"],
     ["/model @anthropic:work", "anthropic:work"],
   ] as const)(
-    "keeps the user's selection after an older agent patch fails: %s",
+    "cancels rollback only for an explicit model choice after an agent patch: %s",
     async (body, selection) => {
       setAuthProfiles({
         "anthropic:work": { type: "api_key", provider: "anthropic", key: "test-key" },
@@ -1465,14 +1465,24 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
         kind: "reply",
         reply: { text: expect.stringContaining(selection) },
       });
+      const accountOnly = selection === "anthropic:work";
+      if (accountOnly) {
+        expect(loadSessionEntry(scope)).toMatchObject({
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-6",
+          authProfileOverride: selection,
+          authProfileOverrideSource: "user",
+          modelFallback: { source: "agent-patch", prevModel: "gpt-5.4" },
+        });
+      }
       await guard.fail(new Error("Model unavailable"), "model_not_found");
       const saved = loadSessionEntry(scope);
       expect(saved).toMatchObject(
-        selection === "anthropic:work"
+        accountOnly
           ? {
-              providerOverride: "anthropic",
-              modelOverride: "claude-opus-4-6",
-              authProfileOverride: selection,
+              modelProvider: "openai",
+              model: "gpt-5.4",
+              authProfileOverride: "openai:previous",
               authProfileOverrideSource: "user",
             }
           : { providerOverride: "openai", modelOverride: selection },
