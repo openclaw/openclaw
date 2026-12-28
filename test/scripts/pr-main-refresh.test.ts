@@ -1,11 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
-  closeSync,
-  constants,
-  createReadStream,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -14,7 +10,6 @@ import {
   statSync,
   symlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -56,23 +51,9 @@ function fixture() {
   return f;
 }
 
-function recoverFixtureLock(f: ReturnType<typeof fixture>, oid: string) {
-  const pgid = Number(/^pgid=(\d+)$/m.exec(f.git(f.canonical, "cat-file", "blob", oid))?.[1]);
-  expect(pgid).toBeGreaterThan(1);
-  assertFixtureProcessGroupStopped(pgid);
-  const result = f.run(["lock-recover", "42", oid, "--confirmed-no-running-tools"]);
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  expect(
-    f.git(
-      f.canonical,
-      "for-each-ref",
-      "--format=%(refname)",
-      "refs/openclaw/pr-operation-locks/42",
-    ),
-  ).toBe("");
-}
+type MainFixture = ReturnType<typeof fixture>;
 
-function expectWorkflowBinding(f: ReturnType<typeof fixture>, source: string) {
+function expectWorkflowBinding(f: MainFixture, source: string) {
   const ref = "refs/openclaw/pr-workflow-bindings/42";
   const binding = f.git(f.canonical, "rev-parse", ref);
   expect(JSON.parse(f.git(f.canonical, "show", `${ref}:binding.json`))).toEqual({
@@ -92,6 +73,140 @@ function expectWorkflowBinding(f: ReturnType<typeof fixture>, source: string) {
     ),
   ).toBe("");
   return binding;
+}
+
+const coldPhases = ["qualification", "bootstrap", "private"] as const;
+type ColdPhase = (typeof coldPhases)[number];
+const lockRefs = "refs/openclaw/pr-operation-locks";
+
+function coldCheckout() {
+  const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-cold-"), {
+    precreateWorktree: false,
+  });
+  f.git(f.canonical, "update-ref", "-d", "refs/remotes/origin/main");
+  return f;
+}
+
+function targetColdFetch(f: MainFixture, phase: ColdPhase, main: string) {
+  const before = f.events();
+  const preceding = coldPhases.indexOf(phase);
+  const priorFetches = before.filter((event) => event.kind === "main-fetch").length;
+  f.configure({ pauseFetchAt: priorFetches + preceding + 1 });
+  return () => {
+    const events = f.events().slice(before.length);
+    const fetches = events.filter((event) => event.kind === "main-fetch");
+    expect(
+      fetches.map((event) => event.args?.at(-1)),
+      phase,
+    ).toEqual(
+      [
+        expect.stringMatching(
+          /^\+refs\/heads\/main:refs\/openclaw\/pr-workflow-qualification\/42\/[a-f0-9]{40}$/,
+        ),
+        "+refs/heads/main:refs/heads/temp/pr-42",
+        "refs/heads/main",
+      ].slice(0, preceding + 1),
+    );
+    expect(
+      events.filter((event) => event.kind === "fetched").map((event) => event.sha),
+      phase,
+    ).toEqual(Array.from({ length: preceding }, () => main));
+    if (phase === "qualification") {
+      expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-workflow-bindings"), phase).toBe(
+        "",
+      );
+    }
+    if (phase !== "private") {
+      expect(existsSync(f.worktree), phase).toBe(false);
+      expect(existsSync(join(f.canonical, ".git/worktrees/pr-42/index")), phase).toBe(false);
+      expect(f.git(f.canonical, "for-each-ref", "refs/heads/temp/pr-42"), phase).toBe("");
+      return;
+    }
+    f.assertPrivateHandoffVerified();
+    const gitDir = f.git(f.worktree, "rev-parse", "--absolute-git-dir");
+    expect(fetches.at(-1)?.args, phase).toContain(`--git-dir=${gitDir}`);
+    expect(statSync(join(gitDir, "index")).isFile(), phase).toBe(true);
+    expect(f.git(f.worktree, "symbolic-ref", "HEAD"), phase).toBe("refs/heads/temp/pr-42");
+    expect(f.git(f.worktree, "rev-parse", "HEAD"), phase).toBe(main);
+    expect(f.git(f.worktree, "write-tree"), phase).toBe(
+      f.git(f.origin, "rev-parse", `${main}^{tree}`),
+    );
+    expect(f.git(f.worktree, "status", "--porcelain"), phase).toBe("");
+  };
+}
+
+function finishColdCheckout(f: MainFixture, main: string, canonical: string) {
+  f.configure({ pauseFetchAt: 0 });
+  const before = f.events().length;
+  const result = f.run("review-checkout-main");
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(
+    f
+      .events()
+      .slice(before)
+      .filter((event) => event.kind === "fetched")
+      .map((event) => event.sha),
+  ).toEqual([main, main]);
+  expect(f.git(f.worktree, "rev-parse", "FETCH_HEAD")).toBe(main);
+  expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(main);
+  expect(f.git(f.worktree, "status", "--porcelain")).toBe("");
+  expect(f.git(f.canonical, "rev-parse", "HEAD")).toBe(canonical);
+  expect(f.git(f.canonical, "for-each-ref", lockRefs, "refs/remotes/origin/main")).toBe("");
+  f.assertPrivateHandoffVerified();
+}
+
+async function interruptColdFetch(
+  f: MainFixture,
+  phase: ColdPhase,
+  signal: AbortSignal,
+  whileBlocked: () => void,
+) {
+  const controller = spawn("bash", ["scripts/pr", "review-checkout-main", "42"], {
+    cwd: f.canonical,
+    env: f.env,
+    stdio: ["ignore", "ignore", "pipe"],
+    signal,
+  });
+  const ready = Promise.withResolvers<number>();
+  let stderr = "";
+  controller.on("error", ready.reject);
+  controller.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+    const match = /upload-ready=(\d+)\n/.exec(stderr);
+    if (match) {
+      ready.resolve(Number(match[1]));
+    }
+  });
+  const closed = new Promise<void>((resolve) => {
+    controller.once("close", (code) => {
+      ready.reject(new Error(`${phase} exited before upload readiness (${code}): ${stderr}`));
+      resolve();
+    });
+  });
+  const lockRef = `${lockRefs}/42`;
+  let oid: string;
+  let pgid: number;
+  try {
+    const pid = await ready.promise;
+    expect(pid, phase).toBeGreaterThan(1);
+    pgid = Number(execFileSync("ps", ["-p", String(pid), "-o", "pgid="], { encoding: "utf8" }));
+    expect(pgid, phase).toBeGreaterThan(1);
+    oid = f.git(f.canonical, "rev-parse", lockRef);
+    const owner = f.git(f.canonical, "cat-file", "blob", oid).split("\n");
+    expect(owner, phase).toContain(`pgid=${pgid}`);
+    expect(owner, phase).toContain(`supervisor_pid=${controller.pid}`);
+    whileBlocked();
+  } finally {
+    controller.kill("SIGTERM");
+    await closed;
+  }
+  expect(controller.exitCode, `${phase}: ${stderr}`).toBe(143);
+  expect(f.git(f.canonical, "rev-parse", lockRef), phase).toBe(oid);
+  expect(stderr, phase).toContain(`scripts/pr lock-recover 42 ${oid} --confirmed-no-running-tools`);
+  assertFixtureProcessGroupStopped(pgid);
+  const result = f.run(["lock-recover", "42", oid, "--confirmed-no-running-tools"]);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(f.git(f.canonical, "for-each-ref", lockRefs), phase).toBe("");
 }
 
 describePosix("native PR main refresh boundaries", () => {
@@ -1329,46 +1444,80 @@ echo UNEXPECTED_SUCCESS
     expect(f.git(f.canonical, "for-each-ref", "refs/remotes/origin/main")).toBe("");
   });
 
-  it.each([
-    { phase: "qualification", fetchNumber: 1 },
-    { phase: "bootstrap", fetchNumber: 2 },
-    { phase: "private", fetchNumber: 3 },
-  ])(
-    "provisions without a local main anchor and retries cold $phase fetch failure",
-    ({ fetchNumber }) => {
-      const f = fixture();
-      f.git(f.canonical, "worktree", "remove", "--force", f.worktree);
-      f.git(f.canonical, "update-ref", "-d", "refs/remotes/origin/main");
-      f.configure({ failFetchAt: fetchNumber });
+  it("retries cold qualification, bootstrap and private fetch failures without replacing the workflow binding", () => {
+    const f = coldCheckout();
+    let binding: string | undefined;
+    for (const phase of coldPhases) {
+      const expectCheckpoint = targetColdFetch(f, phase, f.main);
+      const fault = `fatal: injected main fetch failure at ${phase}`;
+      writeFileSync(
+        join(f.root, "hold-upload-pack"),
+        `#!/bin/sh\necho '${fault}' >&2\nexit 128\n`,
+        { mode: 0o755 },
+      );
       const failed = f.run("review-checkout-main");
-      const diagnostic = `stdout:\n${failed.stdout.slice(-4000)}\nstderr:\n${failed.stderr.slice(-4000)}`;
-      expect(failed.status, diagnostic).not.toBe(0);
-      expect(failed.stderr, diagnostic).toContain("fatal: injected main fetch failure");
-      expect(existsSync(f.worktree), diagnostic).toBe(fetchNumber === 3);
-      const admitted = fetchNumber > 1 ? expectWorkflowBinding(f, f.main) : undefined;
-      if (fetchNumber === 3) {
-        f.assertPrivateHandoffVerified();
-        expect(f.git(f.worktree, "symbolic-ref", "HEAD")).toBe("refs/heads/temp/pr-42");
-        expect(f.git(f.canonical, "rev-parse", "refs/heads/temp/pr-42")).toBe(f.main);
-        expect(f.git(f.worktree, "write-tree")).toBe(
-          f.git(f.canonical, "rev-parse", `${f.main}^{tree}`),
-        );
-        expect(f.git(f.worktree, "status", "--porcelain")).toBe("");
+      expect(failed.status, `${phase}: ${failed.stderr}`).toBe(1);
+      expect(failed.stderr, phase).toContain(fault);
+      expect(failed.stderr, phase).toContain(
+        "Released the operation lock for PR #42 after exit code 1",
+      );
+      expect(f.git(f.canonical, "for-each-ref", lockRefs), phase).toBe("");
+      expect(f.git(f.canonical, "rev-parse", "HEAD"), phase).toBe(f.main);
+      expectCheckpoint();
+      if (phase === "bootstrap") {
+        binding = expectWorkflowBinding(f, f.main);
+      } else if (phase === "private") {
+        expect(expectWorkflowBinding(f, f.main), phase).toBe(binding);
       }
-      expect(failed.stderr).toContain("Released the operation lock for PR #42");
-      expect(f.git(f.canonical, "for-each-ref", "refs/openclaw/pr-operation-locks")).toBe("");
-      f.configure({ failFetchAt: 0 });
-      const result = f.run("review-checkout-main");
-      expect(result.status, result.stdout + result.stderr).toBe(0);
-      f.assertPrivateHandoffVerified();
-      expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.main);
-      expect(f.git(f.canonical, "rev-parse", "HEAD")).toBe(f.main);
-      const binding = expectWorkflowBinding(f, f.main);
-      if (admitted) {
-        expect(binding).toBe(admitted);
-      }
-    },
-  );
+    }
+    finishColdCheckout(f, f.main, f.main);
+    expect(expectWorkflowBinding(f, f.main)).toBe(binding);
+  });
+
+  it("recovers cold qualification, bootstrap and private fetch interruptions through each exact owner", async ({
+    signal,
+  }) => {
+    const f = coldCheckout();
+    f.git(f.canonical, "checkout", "--detach", f.head);
+    f.git(f.canonical, "branch", "origin/main", f.sameTreeHead);
+    const latest = f.git(
+      f.origin,
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit-tree",
+      `${f.main}^{tree}`,
+      "-p",
+      f.gateMain,
+      "-m",
+      "test: remote-only main after provisioning",
+    );
+    const advance = { qualification: f.movedMain, bootstrap: f.gateMain, private: latest };
+    writeFileSync(
+      join(f.root, "hold-upload-pack"),
+      `#!${process.execPath}
+import { spawn } from 'node:child_process';
+const upload = spawn(${JSON.stringify(f.realGit)}, ['upload-pack', ...process.argv.slice(2)], {
+  stdio: ['pipe', 'pipe', 'inherit'],
+});
+upload.stdout.once('data', () => console.error('upload-ready=' + upload.pid));
+`,
+      { mode: 0o755 },
+    );
+    let main = f.main;
+    for (const phase of coldPhases) {
+      const expectCheckpoint = targetColdFetch(f, phase, main);
+      await interruptColdFetch(f, phase, signal, () => {
+        expectCheckpoint();
+        f.git(f.origin, "update-ref", "refs/heads/main", advance[phase], main);
+      });
+      expect(f.git(f.canonical, "rev-parse", "HEAD"), phase).toBe(f.head);
+      main = advance[phase];
+    }
+    finishColdCheckout(f, latest, f.head);
+    expectWorkflowBinding(f, f.movedMain);
+  });
 
   it("qualifies an existing cold worktree without replacing it and reuses its binding", () => {
     const f = fixture();
@@ -1482,126 +1631,6 @@ printf 'replacement=%s\\n' "$PR_MAIN_SHA"
       f.git(f.canonical, "for-each-ref", "--format=%(refname)", "refs/openclaw/pr-operation-locks"),
     ).toBe("");
   });
-
-  it.each([
-    { phase: "qualification", fetchNumber: 1 },
-    { phase: "bootstrap", fetchNumber: 2 },
-    { phase: "private", fetchNumber: 3 },
-  ])(
-    "recovers cold $phase fetch interruption through the native exact owner",
-    async ({ fetchNumber }) => {
-      const f = fixture();
-      f.git(f.canonical, "worktree", "remove", "--force", f.worktree);
-      f.git(f.canonical, "checkout", "--detach", f.head);
-      f.git(f.canonical, "update-ref", "-d", "refs/remotes/origin/main");
-      f.git(f.canonical, "update-ref", "refs/heads/origin/main", f.head);
-      const readyPath = join(f.root, "fetch-ready.fifo");
-      const holdPath = join(f.root, "fetch-hold.fifo");
-      execFileSync("mkfifo", [readyPath, holdPath]);
-      f.env.OPENCLAW_TEST_FETCH_READY = readyPath;
-      f.env.OPENCLAW_TEST_FETCH_HOLD = holdPath;
-      writeFileSync(
-        join(f.root, "hold-upload-pack"),
-        `#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\\t%s\\n' "$$" "$(ps -o pgid= -p "$$")" > "$OPENCLAW_TEST_FETCH_READY"
-read -r release < "$OPENCLAW_TEST_FETCH_HOLD"
-`,
-        { mode: 0o755 },
-      );
-      f.configure({ pauseFetchAt: fetchNumber });
-      const reader = createReadStream(readyPath, { encoding: "utf8" });
-      const ready = new Promise<string>((resolve, reject) => {
-        let data = "";
-        reader.on("data", (chunk) => {
-          data += chunk.toString();
-          const newline = data.indexOf("\n");
-          if (newline >= 0) {
-            resolve(data.slice(0, newline));
-          }
-        });
-        reader.once("error", reject);
-      });
-      const controller = spawn(
-        "bash",
-        [join(f.canonical, "scripts/pr"), "review-checkout-main", "42"],
-        {
-          cwd: f.canonical,
-          env: f.env,
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      );
-      let stdout = "",
-        stderr = "";
-      controller.stdout.on("data", (chunk) => {
-        stdout += chunk;
-      });
-      controller.stderr.on("data", (chunk) => {
-        stderr += chunk;
-      });
-      const exited = new Promise<number | null>((resolve, reject) => {
-        controller.once("error", reject);
-        controller.once("close", resolve);
-      });
-      const lockRef = "refs/openclaw/pr-operation-locks/42";
-      const ownerFields = (oid: string) =>
-        Object.fromEntries(
-          f
-            .git(f.canonical, "cat-file", "blob", oid)
-            .split("\n")
-            .map((line) => line.split("=")),
-        );
-      try {
-        const handshake = await Promise.race([
-          ready,
-          exited.then((code) => {
-            throw new Error(`Exited before fetch readiness: ${code}\n${stdout}${stderr}`);
-          }),
-        ]);
-        const [uploadPid, uploadPgid] = handshake.split("\t").map(Number);
-        const owner = f.git(f.canonical, "rev-parse", lockRef);
-        const fields = ownerFields(owner);
-        expect(uploadPid).toBeGreaterThan(1);
-        expect(Number(fields.supervisor_pid)).toBe(controller.pid);
-        expect(Number(fields.pgid)).toBe(uploadPgid);
-        const initializedTree = existsSync(f.worktree)
-          ? f.git(f.worktree, "write-tree")
-          : undefined;
-        const indexExists =
-          existsSync(f.worktree) &&
-          existsSync(join(f.git(f.worktree, "rev-parse", "--absolute-git-dir"), "index"));
-        f.git(f.origin, "update-ref", "refs/heads/main", f.movedMain);
-        controller.kill("SIGTERM");
-        expect(await exited, stdout + stderr).toBe(143);
-        expect(f.git(f.canonical, "rev-parse", lockRef)).toBe(owner);
-        expect(stderr).toContain(`lock-recover 42 ${owner} --confirmed-no-running-tools`);
-        recoverFixtureLock(f, owner);
-        f.configure({ pauseFetchAt: 0 });
-        const retry = f.run("review-checkout-main");
-        const retryOwner = f.git(f.canonical, "for-each-ref", "--format=%(objectname)", lockRef);
-        if (retryOwner) {
-          recoverFixtureLock(f, retryOwner);
-        }
-        expect(retry.status, retry.stdout + retry.stderr).toBe(0);
-        expect(initializedTree).toBe(
-          fetchNumber < 3 ? undefined : f.git(f.canonical, "rev-parse", `${f.main}^{tree}`),
-        );
-        expect(indexExists).toBe(fetchNumber === 3);
-        expect(f.git(f.worktree, "rev-parse", "HEAD")).toBe(f.movedMain);
-        expect(f.git(f.worktree, "status", "--porcelain")).toBe("");
-        expect(f.git(f.canonical, "rev-parse", "HEAD")).toBe(f.head);
-      } finally {
-        if (controller.exitCode === null && controller.signalCode === null) {
-          controller.kill("SIGTERM");
-        }
-        await exited;
-        const fd = openSync(readyPath, constants.O_RDWR);
-        writeSync(fd, "\n");
-        closeSync(fd);
-        reader.destroy();
-      }
-    },
-  );
 
   it.each(["metadata", "fetched", "branch"] as const)(
     "rejects changed exact PR identity at %s before preparation stamps",
