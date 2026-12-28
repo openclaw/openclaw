@@ -94,8 +94,13 @@ function listArchiveVersions(env: NodeJS.ProcessEnv): string[] {
   const agentsDir = path.join(resolveStateDir(env), "agents");
   return listDirectories(agentsDir).flatMap((directory) => {
     const root = path.join(agentsDir, directory, ARCHIVE_DIRECTORY);
-    const linked = fs.lstatSync(root, { throwIfNoEntry: false })?.isSymbolicLink();
-    return linked ? [] : listDirectories(root).map((version) => path.join(root, version));
+    try {
+      return fs.lstatSync(root).isSymbolicLink()
+        ? []
+        : listDirectories(root).map((version) => path.join(root, version));
+    } catch {
+      return [];
+    }
   });
 }
 
@@ -324,9 +329,9 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
       return undefined;
     }
     const record = path.join(candidate.interrupted, MANIFEST_NAME);
-    return database === candidate.path
+    return database === candidate.path && !fs.existsSync(movedDatabase(candidate.interrupted))
       ? `it is not the database recorded in ${record}; delete that file to archive it`
-      : `${database} is not the database recorded in ${record}; keep that file and put the recorded database back`;
+      : `${database} does not match the move recorded in ${record}; keep that file and check the database at both places`;
   } catch (error) {
     return formatErrorMessage(error);
   }

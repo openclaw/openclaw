@@ -610,7 +610,8 @@ it("does not archive a database put back over an interrupted move", async () => 
     fs.renameSync(path.dirname(former), path.join(target, "agent"));
     seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:scribe:other" });
     const result = await archive(config({ scribe: {} }));
-    expect(result.warnings.join("\n")).toContain("not the database recorded");
+    expect(result.warnings.join("\n")).toContain("keep that file");
+    expect(result.warnings.join("\n")).not.toContain("delete that file");
     expect(fs.existsSync(former)).toBe(true);
     expect(registeredPaths()).toContain(former);
   });
@@ -879,6 +880,22 @@ it.skipIf(process.platform === "win32")("leaves an archive reached through a lin
     expect(schemaVersion(database)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
   });
 });
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "carries on past an agent folder that cannot be read",
+  async () => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const closed = path.join(stateDir, "agents", "closed");
+      fs.mkdirSync(closed, { mode: 0o000 });
+      try {
+        await archive(config({ scribe: {} }));
+        expect(fs.existsSync(former)).toBe(false);
+      } finally {
+        fs.chmodSync(closed, 0o700);
+      }
+    });
+  },
+);
 
 it("reports an outdated archived database as pending work outside updates", async () => {
   await withFormerStore(async ({ stateDir }) => {
