@@ -463,10 +463,12 @@ export function createModelObserver(params: {
       ) {
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {
-        state.timeToFirstTokenMs = timing?.liveAppend
-          ? Math.max(0, timing.liveAppend.first - startedAt)
-          : elapsed;
-        state.snapshotsAtFirstLive = timing?.liveAppend?.snapshotsSeen ?? timing?.snapshotsSeen;
+        let live = timing?.liveAppend;
+        while (live?.previous) {
+          live = live.previous;
+        }
+        state.timeToFirstTokenMs = live ? Math.max(0, live.first - startedAt) : elapsed;
+        state.snapshotsAtFirstLive = live?.snapshotsSeen ?? timing?.snapshotsSeen;
         if (
           timing?.provisional &&
           timing.snapshotsSeen === undefined &&

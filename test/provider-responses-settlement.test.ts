@@ -1085,7 +1085,18 @@ it.each(
 });
 
 const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
-  (["removed", "retained", "replaced", "erase both", "rewrite both", "regex both"] as const)
+  (
+    [
+      "removed",
+      "retained",
+      "replaced",
+      "erase both",
+      "rewrite both",
+      "regex both",
+      "first live removed",
+      "two live removed",
+    ] as const
+  )
     .filter((prefix) => schedule === "queued" || !prefix.endsWith("both"))
     .flatMap((prefix) =>
       (["item", "terminal"] as const).map((boundary) => ({ schedule, prefix, boundary })),
@@ -1110,8 +1121,11 @@ it.each(replaySchedules)(
       options = request;
       return source;
     };
+    const hiddenLive =
+      prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const output = [
       { from: "DRAFTy", to: "" },
+      ...(hiddenLive ? [{ from: /[XY]/g, to: "" }] : []),
       ...(prefix === "removed" ? [{ from: "DRAFTx", to: "" }] : []),
       ...(prefix.endsWith("both")
         ? [
@@ -1155,7 +1169,7 @@ it.each(replaySchedules)(
       content: value ? [{ type: "output_text", text: value, annotations: [] }] : [],
     });
     const prior = item("prior", "DRAFTy");
-    const final = item("next", prefix === "replaced" ? "Ready" : "DRAFTxReady");
+    const final = item("next", prefix === "replaced" || hiddenLive ? "Ready" : "DRAFTxReady");
     async function* wire() {
       now = start + 20;
       yield { type: "response.output_item.added", output_index: 0, item: item("prior", "") };
@@ -1164,7 +1178,8 @@ it.each(replaySchedules)(
       for (const [at, delta] of [
         [40, "DRAFT"],
         [50, "x"],
-        [60, "Ready"],
+        ...Array.from(hiddenLive, (char, index) => [60 + index * 5, char] as const),
+        [hiddenLive ? 70 : 60, "Ready"],
       ] as const) {
         now = start + at;
         yield {
@@ -1174,7 +1189,7 @@ it.each(replaySchedules)(
           item_id: "next",
           delta,
         };
-        if (schedule === "immediate" && at === 50) {
+        if (schedule === "immediate" && at >= 50) {
           expect(await readThroughDelta()).toBe(true);
         }
       }
@@ -1204,6 +1219,10 @@ it.each(replaySchedules)(
       { type: "text", text: combined ?? (prefix === "retained" ? "DRAFTxReady" : "Ready") },
     ]);
     const timing = await exportedTiming();
+    if (hiddenLive) {
+      expect(timing).toEqual({ bound: undefined, first: 70, generation: 30 });
+      return;
+    }
     if (combined !== undefined) {
       expect(timing).toEqual({
         bound: combined ? 60 : undefined,

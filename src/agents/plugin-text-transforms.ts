@@ -258,13 +258,21 @@ function transformAssistantEventText(
   if (next.type === "text_delta" && typeof next.delta === "string") {
     const timing = getAssistantEventTimes(next);
     const length = timing?.firstTextLength;
-    const end = timing?.liveAppend?.end;
-    const prefix = length
-      ? {
-          length,
-          liveRange: end === undefined ? undefined : [length, length, end, end, next.delta.length],
-        }
-      : undefined;
+    let liveRange: number[] | undefined;
+    if (timing?.liveAppend && length !== undefined) {
+      liveRange = [];
+      for (
+        let append: typeof timing.liveAppend | undefined = timing.liveAppend;
+        append;
+        append = append.previous
+      ) {
+        liveRange.push(append.end, append.end);
+      }
+      liveRange.push(length, length);
+      liveRange.reverse();
+      liveRange.push(next.delta.length);
+    }
+    const prefix = length !== undefined ? { length, liveRange } : undefined;
     next.delta = applyPluginTextReplacements(next.delta, replacements, undefined, prefix);
     if (prefix) {
       updateAssistantTextPrefix(next, prefix.length, prefix.liveRange);

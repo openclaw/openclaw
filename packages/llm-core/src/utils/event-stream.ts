@@ -25,11 +25,18 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
+type LiveAppend = {
+  first: number;
+  end: number;
+  snapshotsSeen?: number;
+  previous?: LiveAppend;
+};
+
 type AssistantEventTiming = {
   first: number;
   last: number;
   firstTextLength?: number;
-  liveAppend?: { first: number; end: number; snapshotsSeen?: number };
+  liveAppend?: LiveAppend;
   snapshotAt?: number;
   snapshotsSeen?: number;
   trailingSnapshotAt?: number;
@@ -94,27 +101,37 @@ export function updateAssistantTextPrefix(
     return;
   }
   if (times.liveAppend && liveRange) {
-    const [start, latestStart, end] = liveRange;
-    if (start !== undefined && start === latestStart && end !== undefined && end > start) {
-      if (start === 0) {
-        delete event.buffered;
-        assistantEventTimes.set(event, {
-          first: times.liveAppend.first,
-          last: times.last,
-          firstTextLength: end,
-          snapshotsSeen: times.liveAppend.snapshotsSeen,
-        });
-      } else {
-        assistantEventTimes.set(event, {
-          ...times,
-          firstTextLength: start,
-          liveAppend: { ...times.liveAppend, end },
-        });
+    const arrivals: LiveAppend[] = [];
+    for (let next: LiveAppend | undefined = times.liveAppend; next; next = next.previous) {
+      arrivals.push(next);
+    }
+    let live: LiveAppend | undefined;
+    let offset = 0;
+    for (let i = arrivals.length - 1; i >= 0; i--) {
+      const part = arrivals[i];
+      const start = liveRange[offset];
+      const latestStart = liveRange[offset + 1];
+      const end = liveRange[offset + 2];
+      offset += 2;
+      if (!part || start === undefined || start !== latestStart || end === undefined) {
+        break;
       }
-    } else if (length === 0) {
+      if (end > start) {
+        live = { first: part.first, snapshotsSeen: part.snapshotsSeen, end, previous: live };
+      }
+    }
+    if (length === 0 && !live) {
       assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
     } else {
-      assistantEventTimes.set(event, { ...times, firstTextLength: length, liveAppend: undefined });
+      if (length === 0 && live) {
+        delete event.buffered;
+      }
+      assistantEventTimes.set(event, {
+        ...times,
+        pendingOutput: length ? times.pendingOutput : undefined,
+        firstTextLength: length,
+        liveAppend: live,
+      });
     }
     return;
   }
@@ -323,10 +340,14 @@ export class AssistantMessageEventStream
         }
         if (start && end) {
           const liveAppend =
-            start.liveAppend ??
-            (start.pendingOutput === "text" && !end.pendingOutput && !event.buffered && event.delta
-              ? { first: end.first, end: combined.delta.length, snapshotsSeen: end.snapshotsSeen }
-              : undefined);
+            start.pendingOutput === "text" && !end.pendingOutput && !event.buffered && event.delta
+              ? {
+                  first: end.first,
+                  end: combined.delta.length,
+                  snapshotsSeen: end.snapshotsSeen,
+                  previous: start.liveAppend,
+                }
+              : start.liveAppend;
           assistantEventTimes.set(combined, {
             first: start.first,
             last: end.last,
