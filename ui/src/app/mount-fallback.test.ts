@@ -50,8 +50,14 @@ function installShell(window: TestWindow, marker = "openclaw-mount-fallback"): v
   if (!script?.textContent) {
     throw new Error(`Expected inline ${marker} script in index.html`);
   }
-  window.eval(script.textContent);
+  // A test window can't navigate, so tests that need it count the calls.
+  const navigate = "window.location.replace(";
+  const counted = "(window.testNavigations ??= []).push(";
+  window.eval(script.textContent.replace(navigate, counted));
 }
+
+const navigations = (win: TestWindow) =>
+  (win as { testNavigations?: string[] }).testNavigations ?? [];
 
 function fallbackElement(win: TestWindow) {
   const element = win.document.getElementById("openclaw-mount-fallback");
@@ -366,7 +372,7 @@ describe("Control UI mount fallback", () => {
     expect(fallbackElement(win).hidden).toBe(false);
   });
 
-  it.each(["arrive", "stall"])("reloads once its fresh files %s", async (outcome) => {
+  it.each(["arrive", "stall"])("reloads exactly once when its fresh files %s", async (outcome) => {
     const file = Promise.withResolvers<Response>();
     const fetch = vi.fn((url: string, _init?: RequestInit) =>
       url.includes("openclaw_mount_recovery=")
@@ -378,18 +384,18 @@ describe("Control UI mount fallback", () => {
       new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
     );
     await vi.advanceTimersByTimeAsync(0);
-    // The page aborts what it still waits for when it leaves, which is how a test can see it go.
-    const status = () =>
-      win.document.getElementById("openclaw-mount-fallback-summary")!.textContent;
+    expect(navigations(win)).toEqual([]);
     const before = fetch.mock.calls.length;
-    if (outcome === "arrive") {
-      file.resolve(new Response("fresh"));
-      await vi.advanceTimersByTimeAsync(0);
-    } else {
+    if (outcome === "stall") {
       await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+      expect(navigations(win)).toHaveLength(1);
     }
-    expect(status()).not.toContain("Couldn’t reach OpenClaw");
+    file.resolve(new Response("fresh"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
+    // A slow navigation isn't started again.
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(navigations(win)).toHaveLength(1);
     expect(fetch.mock.calls.length).toBe(before);
   });
 

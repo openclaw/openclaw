@@ -1836,7 +1836,10 @@
           var controller = new AbortController();
           recoveryController = controller;
           function navigate() {
-            if (recoveryController === controller) window.location.replace(documentUrl.href);
+            if (recoveryController !== controller || controller.signal.aborted) return;
+            window.clearTimeout(recoveryTimer);
+            controller.abort();
+            window.location.replace(documentUrl.href);
           }
           var documentUrl = new URL(window.location.href);
           documentUrl.searchParams.set("openclaw_mount_recovery", String(recoveryNavigation + 1));
