@@ -666,7 +666,11 @@ describe("applyAgentToolSurfaceCatalog", () => {
 
   it("splits the always-loaded budget fairly across plugins and keeps the rest searchable", () => {
     const pluginTool = (pluginId: string, name: string, descriptionChars: number, rank = 0) => {
-      const tool = { ...createStubTool(name), description: "x".repeat(descriptionChars) };
+      const tool = {
+        ...createStubTool(name),
+        description: "x".repeat(descriptionChars),
+        catalogMode: "direct-and-searchable" as const,
+      };
       setPluginToolMeta(tool, { pluginId, optional: false, alwaysLoadedRank: rank });
       return tool;
     };
@@ -714,14 +718,19 @@ describe("applyAgentToolSurfaceCatalog", () => {
     const catalogRef = createToolSearchCatalogRef();
     onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
     const tool = { ...createStubTool("routine"), catalogMode: "direct-and-searchable" as const };
+    setPluginToolMeta(tool, { pluginId: "fixture", optional: false, alwaysLoadedRank: 0 });
+    const ordinary = createStubTool("ordinary");
+    setPluginToolMeta(ordinary, { pluginId: "other", optional: false, alwaysLoadedRank: 0 });
     const apply = () =>
       applyAgentToolSurfaceCatalog({
         config,
         catalogRef,
         ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
-        tools: [...createToolSearchTools({ config, catalogRef, executeTool }), tool],
+        tools: [...createToolSearchTools({ config, catalogRef, executeTool }), tool, ordinary],
       }).tools;
-    expect(apply()).toContain(tool);
+    const fresh = apply();
+    expect(fresh).toContain(tool);
+    expect(fresh).not.toContain(ordinary);
     catalogRef.hasSessionToolListing = true;
     catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
     expect(apply()).not.toContain(tool);

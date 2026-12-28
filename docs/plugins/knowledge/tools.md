@@ -15,11 +15,12 @@ Every tool acts on the calling agent's store and partition; no tool takes a stor
 agent, or scope argument. The built-in `coding` and `full` tool profiles include
 these tools. Explicit tool denies and narrower policies still apply.
 
-With [Tool Search](/tools/tool-search), the model gets the full definitions for
-`knowledge_grep`, `knowledge_lookup`, `knowledge_record`, `knowledge_remember`,
-and `knowledge_status` up front in new chats when allowed. These tools stay
-searchable and available to Code Mode. Existing chats keep their saved tool
-list and can still use `dispatch_action` for previously deferred tools.
+In new chats, [Tool Search](/tools/tool-search#plugin-tools-that-stay-loaded)
+prioritizes `knowledge_grep`, `knowledge_lookup`, `knowledge_record`,
+`knowledge_remember`, and `knowledge_status` within the shared plugin budget,
+even when `exclude` keeps another tool loaded. Explicit `include` rules still
+control deferral. Tools kept direct by `exclude` are outside the search catalog.
+Existing chats keep their saved tool list.
 
 ## Agent response shapes
 

@@ -188,10 +188,13 @@ export function applyAgentToolSurfaceCatalog({
   }
   if (
     !catalogParams.catalogRef?.sessionPinnedToolNames &&
-    (codeModeControlsEnabled ||
-      (toolSearchConfig.enabled && !deferOptional && !toolSearchConfig.exclude))
+    (codeModeControlsEnabled || (toolSearchConfig.enabled && !deferOptional))
   ) {
-    directToolNames.push(...selectAlwaysLoadedPluginToolNames(catalogParams.tools));
+    const candidates =
+      !codeModeControlsEnabled && toolSearchConfig.exclude
+        ? catalogParams.tools.filter((tool) => tool.catalogMode === "direct-and-searchable")
+        : catalogParams.tools;
+    directToolNames.push(...selectAlwaysLoadedPluginToolNames(candidates));
   }
   return applyCatalog({
     ...catalogParams,

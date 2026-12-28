@@ -733,7 +733,7 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
-      const defaultDirect = tool.catalogMode === "direct-and-searchable" || isDirectVisible(tool);
+      const defaultDirect = isDirectVisible(tool);
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&

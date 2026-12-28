@@ -123,7 +123,12 @@ This applies to the plugin's own servers, not an operator-configured replacement
 Marked tools from all plugins share a 13,000-byte budget. A tool that does not fit stays
 deferred, and the Gateway log names it.
 
-When `tools.toolSearch` sets `include` or `exclude`, plugin hints are ignored.
+An explicit `include` takes precedence over plugin hints. With only `exclude`,
+ordinary hints are ignored, but tools marked both `loading: "always"` and
+`catalogMode: "direct-and-searchable"` still compete for the shared budget.
+For example, keeping an unrelated tool loaded does not suppress the
+[routine Knowledge tools](/plugins/knowledge/tools). Tools that match `exclude`
+stay direct and are not searchable.
 
 ## MCP tool directory
 
