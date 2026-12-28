@@ -100,11 +100,10 @@ If a job needs fresh authorization, `openclaw automations status` shows a `reaut
 
 Jobs follow chat account order and fallbacks unless they have a saved subscription. Main-session events use that session's model. Tool and delivery accounts stay separate.
 
-To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
+- If the provider refuses to renew an automatically selected subscription, the job retries the same model on another eligible subscription, never an API key. The saved account stays unchanged.
+- If you pinned the account, the job stops and asks you to sign in again. It stays enabled. Isolated jobs honor named backups.
 
-- If renewal fails for an automatically selected subscription, the job tries another eligible subscription on the same model. It keeps the saved account and never switches to an API key for this retry. If you pinned an account, the job stops and asks you to sign in again.
-- Isolated jobs with saved subscriptions honor named backups. If the pinned account disappears, choose another or unpin with `--model <provider/model>`.
-- If no account can run the job, the run fails with the provider's sign-in error and the job stays enabled.
+List accounts with `openclaw gateway call models.authStatus`. Pin one with `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"` or use `anthropic/<model>@anthropic:claude-cli` for Claude CLI. Unpin with `--model <provider/model>`.
 
 Model precedence for isolated jobs, highest first:
 
