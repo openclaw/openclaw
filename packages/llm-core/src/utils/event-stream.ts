@@ -457,7 +457,8 @@ export class AssistantMessageEventStream
           markBuffered(combined);
         }
         if (start && end) {
-          const firstTracked = start.trackTextAppends && previous.delta;
+          const firstTracked =
+            previous.delta && (start.trackTextAppends || (end.liveAppend && !start.pendingOutput));
           let liveAppend = start.liveAppend;
           if (
             (start.pendingOutput === "text" ||

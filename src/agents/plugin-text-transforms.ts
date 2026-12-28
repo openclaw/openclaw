@@ -145,9 +145,17 @@ function replacementWidth(
   return { retained, partial: false, prefixEnd, suffixStart, copied, pendingStart, pendingEnd };
 }
 
-function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
+function rewrittenPrefixLength(
+  text: string,
+  length: number,
+  from: string | RegExp,
+  to: string,
+  context?: string,
+) {
   const initial =
-    typeof from === "string" ? undefined : replacementOffsets(text.slice(0, length), from);
+    typeof from === "string"
+      ? undefined
+      : replacementOffsets(context ?? text.slice(0, length), from);
   let cursor = 0;
   let retained = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -181,6 +189,7 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
 
 type QueuedPrefix = {
   length: number;
+  standalone?: string;
   liveRange?: number[];
   sourceStart?: number;
   pending?: [number, number];
@@ -196,12 +205,20 @@ export function applyPluginTextReplacements(
     return text;
   }
   let next = text;
+  const independent = queuedPrefix?.standalone ? copyReplacementState(replacements) : undefined;
+  let index = 0;
   for (const { from, to } of replacements) {
     if (queuedPrefix?.liveRange) {
       mapSnapshotRanges(next, queuedPrefix.liveRange, from, to);
       queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
     } else if (queuedPrefix?.length) {
-      queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
+      queuedPrefix.length = rewrittenPrefixLength(
+        next,
+        queuedPrefix.length,
+        from,
+        to,
+        queuedPrefix.standalone,
+      );
       if (queuedPrefix.sourceStart || queuedPrefix.pending) {
         const start = queuedPrefix.sourceStart ?? 0;
         const bounds = [start, start, ...(queuedPrefix.pending ?? []), next.length];
@@ -215,6 +232,10 @@ export function applyPluginTextReplacements(
           queuedPrefix.pending = copied;
         }
       }
+    }
+    if (independent && queuedPrefix?.standalone !== undefined) {
+      const step = independent[index++]!;
+      queuedPrefix.standalone = queuedPrefix.standalone.replace(step.from, step.to);
     }
     if (!dataRanges?.length || to.includes("$")) {
       const rewritten = next.replace(from, to);
@@ -347,7 +368,7 @@ function transformAssistantEventText(
         prefix.liveRange,
         initial
           ? (sourceEnd, outputStart, sourceStart, standalone) => {
-              const proven: QueuedPrefix = { length: sourceEnd, sourceStart };
+              const proven: QueuedPrefix = { length: sourceEnd, sourceStart, standalone };
               if (liveRange) {
                 applyPluginTextReplacements(
                   source,
@@ -363,12 +384,13 @@ function transformAssistantEventText(
                 }
               }
               const early =
-                standalone === undefined && sourceEnd === source.length
+                proven.standalone ??
+                (sourceEnd === source.length
                   ? rewritten
                   : applyPluginTextReplacements(
-                      standalone ?? source.slice(0, sourceEnd),
+                      source.slice(0, sourceEnd),
                       copyReplacementState(initial),
-                    );
+                    ));
               const limit = Math.min(
                 early.length,
                 rewritten.length,

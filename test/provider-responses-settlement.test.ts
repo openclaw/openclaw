@@ -2747,6 +2747,60 @@ it.each([
     bound: 90,
   },
   {
+    name: "untracked leading text alone erased",
+    leading: "ready",
+    releaseOnly: true,
+    inner: { from: "missing", to: "" },
+    outer: { from: /^ready$/u, to: "" },
+    expected: "ready<this>",
+    bound: 70,
+  },
+  {
+    name: "untracked leading text requeued",
+    leading: "ready",
+    releaseOnly: true,
+    requeue: true,
+    inner: { from: "missing", to: "" },
+    outer: { from: "absent", to: "" },
+    expected: "ready<this>",
+    first: 20,
+  },
+  {
+    name: "untracked leading text discarded",
+    leading: "ready",
+    releaseOnly: true,
+    requeue: true,
+    inner: { from: "missing", to: "" },
+    outer: { from: "ready<", to: "" },
+    expected: "this>",
+    first: 70,
+  },
+  {
+    name: "standalone shared lookahead",
+    noMiddleChunk: true,
+    inner: { from: /this>(?=!)/u, to: "Z>" },
+    outer: { from: /^<(?=[A-Za-z]+>)/u, to: "X" },
+    expected: "XZ>!",
+    bound: 70,
+  },
+  {
+    name: "standalone missing lookahead",
+    noMiddleChunk: true,
+    inner: { from: /this>(?=!)/u, to: "Z>" },
+    outer: { from: /^<(?=Z>)/u, to: "X" },
+    expected: "XZ>!",
+    bound: 90,
+  },
+  {
+    name: "standalone lookahead after cleanup",
+    noMiddleChunk: true,
+    requeue: true,
+    inner: { from: /this>(?=!)/u, to: "Z>" },
+    outer: { from: /^<(?=[A-Za-z]+>)/u, to: "X" },
+    expected: "XZ>!",
+    bound: 70,
+  },
+  {
     name: "standalone retained",
     noMiddleChunk: true,
     inner: { from: /this>(?=!)/u, to: "Z>" },
@@ -2788,7 +2842,18 @@ it.each([
   },
 ])(
   "projected parser release: $name",
-  async ({ inner, middle, outer, expected, first, bound, requeue, noMiddleChunk }) => {
+  async ({
+    inner,
+    middle,
+    outer,
+    expected,
+    first,
+    bound,
+    requeue,
+    noMiddleChunk,
+    leading,
+    releaseOnly,
+  }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     const model = makeCompletionsModel();
@@ -2814,8 +2879,12 @@ it.each([
     )(model, { messages: [] });
     const delta = (text: string) => ({ type: "text_delta" as const, contentIndex: 0, delta: text });
     if (requeue) {
-      clock.mockReturnValue(start + 20);
+      clock.mockReturnValue(start + 10);
       queue.push(delta("DRAFT"), requeue === "plain" ? undefined : { trackTextAppends: true });
+    }
+    if (leading) {
+      clock.mockReturnValue(start + 20);
+      source.push(delta(leading));
     }
     clock.mockReturnValue(start + 70);
     const release = { ...delta("<this>"), buffered: true as const };
@@ -2824,12 +2893,14 @@ it.each([
       length: 6,
     });
     source.push(release);
-    if (!noMiddleChunk) {
+    if (!releaseOnly && !noMiddleChunk) {
       clock.mockReturnValue(start + 80);
       source.push(delta("ok"), { trackTextAppends: true });
     }
-    clock.mockReturnValue(start + 90);
-    source.push(delta("!"), { trackTextAppends: true });
+    if (!releaseOnly) {
+      clock.mockReturnValue(start + 90);
+      source.push(delta("!"), { trackTextAppends: true });
+    }
     const event = await wrapped[Symbol.asyncIterator]().next();
     if (event.done || event.value.type !== "text_delta") {
       throw new Error("missing transformed release");
