@@ -315,7 +315,7 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
   return {
     reclaimInstance,
     reclaimPluginCaptureSweep,
-    inspectRetentionForTest(directory: string) {
+    inspectRetentionForTest(this: void, directory: string) {
       let pinnedReferences = 0;
       for (const [filename, count] of nativeReferences) {
         if (isPathInside(directory, filename)) {
