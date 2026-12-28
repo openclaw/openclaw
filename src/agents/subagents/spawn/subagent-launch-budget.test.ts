@@ -10,6 +10,8 @@ import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/age
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { bindLaunchTurn, reserveTaskLaunch } from "./subagent-launch-budget.js";
 
 const dirs = createTempDirTracker();
@@ -280,4 +282,46 @@ it("keeps a fresh root's first launch available after unrelated history was prun
   expect(await reserveTaskLaunch({ ...request, requestId: "second" })).toEqual({
     error: expect.stringContaining("maxLaunchesPerTask"),
   });
+});
+
+it("retains the original budget while a nested descendant is still active", async () => {
+  await replaceSessionEntry(parent, {
+    sessionId: parent.sessionId,
+    updatedAt: 1,
+    subagentTaskLaunches: Array.from({ length: 32 }, (_, i) => ({
+      taskId: String(i),
+      updatedAt: 0,
+      requests: ["used"],
+    })),
+  });
+  const origin = { ...parent, taskId: "0" };
+  const leaf = createSubagentRunRecord({
+    runId: "active-leaf",
+    createdAt: Date.now(),
+    requesterSessionKey: "agent:main:subagent:middle",
+    childAgentId: "main",
+    childSessionKey: "agent:main:subagent:leaf",
+    childSessionIdentity: { sessionId: "leaf" },
+    launchOrigin: origin,
+    execution: { status: "running", startedAt: Date.now() },
+  });
+  subagentRuns.set(leaf.runId, leaf);
+  try {
+    const other = await launch(parent, "new-turn", "fresh");
+    assert("origin" in other);
+    const request = {
+      agentId: "main",
+      sessionKey: leaf.childSessionKey,
+      entry: { sessionId: "leaf" },
+      turnId: leaf.runId,
+      limit: 2,
+    };
+    const nested = await reserveTaskLaunch({ ...request, requestId: "next" });
+    expect(nested).toMatchObject({ origin });
+    expect(await reserveTaskLaunch({ ...request, requestId: "extra" })).toEqual({
+      error: expect.stringContaining("maxLaunchesPerTask"),
+    });
+  } finally {
+    subagentRuns.delete(leaf.runId);
+  }
 });

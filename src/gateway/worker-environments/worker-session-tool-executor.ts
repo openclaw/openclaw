@@ -379,13 +379,6 @@ export function createWorkerSessionToolExecutor(
             assertSource();
             await assertChild();
             const childRunId = operationKey(operation.operationSeed, "initial-task");
-            await options?.bindSubagentLaunch?.({
-              agentId: targetAgentId,
-              storePath: loaded.storePath,
-              sessionKey: operation.childSessionKey,
-              sessionId: childSessionId,
-              runId: `worker-session-spawn:${childRunId}`,
-            });
             const sessionSpawnContext = collectExecutionIdentity
               ? buildSubagentExecutionSessionSpawnContext({
                   enabled: true,
@@ -406,6 +399,15 @@ export function createWorkerSessionToolExecutor(
             const run = await executeWorkerSessionToolWithReplay(async () => {
               assertSource();
               await assertChild();
+              if (options?.bindSubagentLaunch) {
+                await options.bindSubagentLaunch({
+                  agentId: targetAgentId,
+                  storePath: loaded.storePath,
+                  sessionKey: operation.childSessionKey,
+                  sessionId: childSessionId,
+                  runId: `worker-session-spawn:${childRunId}`,
+                });
+              }
               assertSource();
               assertActiveChildPlacement();
               return callGateway(

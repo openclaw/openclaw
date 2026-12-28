@@ -519,9 +519,6 @@ export async function maybeSpawnVisibleSession(
                 ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
               }),
       };
-      if (params.options?.callGateway && !remote) {
-        taskLaunch?.dispatch();
-      }
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         remote
           ? createGatewayCall("sessions.create", createParams, {

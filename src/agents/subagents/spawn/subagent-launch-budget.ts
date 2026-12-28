@@ -4,19 +4,29 @@ import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../../config
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { resolveTaskLaunchAdmission } from "../../child-admission.js";
+import { hasOutstandingSubagentCompletion } from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import {
+  isRetainedUnendedSubagentRun,
+  isYieldedSubagentRun,
+} from "../registry/subagent-run-liveness.js";
 
 const RECENT_TASKS = 32;
 const historyFull =
   "sessions_spawn cannot safely track another task while older launches can still replay. Wait for those tasks to settle, then retry.";
 
-function retainReplayable<T extends { updatedAt: number }>(rows: T[], runId: (row: T) => string) {
+function retainReplayable<T extends { updatedAt: number }>(
+  rows: T[],
+  runId: (row: T) => string,
+  retained?: (id: string) => boolean,
+) {
   const cutoff = Date.now() - DEDUPE_TTL_MS;
   return rows.filter(
     (row, index) =>
       index >= rows.length - RECENT_TASKS + 1 ||
       row.updatedAt >= cutoff ||
-      hasLiveAgentRunContext(runId(row)),
+      hasLiveAgentRunContext(runId(row)) ||
+      retained?.(runId(row)),
   );
 }
 const missingTask =
@@ -49,13 +59,45 @@ function inheritedOrigin(
     : undefined;
 }
 
+function activeTaskIds(entry: InternalSessionEntry, owner: SubagentLaunchOrigin) {
+  const active = new Set<string>();
+  const belongs = (origin: SubagentLaunchOrigin) =>
+    origin.agentId === owner.agentId &&
+    origin.sessionKey === owner.sessionKey &&
+    origin.sessionId === owner.sessionId;
+  for (const turn of entry.subagentLaunchTurns ?? []) {
+    if (belongs(turn.origin) && hasLiveAgentRunContext(turn.runId)) {
+      active.add(turn.origin.taskId);
+    }
+  }
+  for (const child of subagentRuns.values()) {
+    const origin = child.launchOrigin;
+    if (
+      origin &&
+      belongs(origin) &&
+      (isRetainedUnendedSubagentRun(child) ||
+        isYieldedSubagentRun(child) ||
+        hasOutstandingSubagentCompletion(child))
+    ) {
+      active.add(origin.taskId);
+    }
+  }
+  return active;
+}
+
 function taskHistoryPatch(
-  tasks: NonNullable<InternalSessionEntry["subagentTaskLaunches"]>,
-  taskId: string,
+  entry: InternalSessionEntry,
+  owner: SubagentLaunchOrigin,
   requests: string[],
 ) {
-  const others = tasks.filter((row) => row.taskId !== taskId);
-  const next = retainReplayable(others, (row) => row.taskId);
+  const taskId = owner.taskId;
+  const others = (entry.subagentTaskLaunches ?? []).filter((row) => row.taskId !== taskId);
+  let active: Set<string> | undefined;
+  const next = retainReplayable(
+    others,
+    (row) => row.taskId,
+    (id) => (active ??= activeTaskIds(entry, owner)).has(id),
+  );
   if (next.length >= DEDUPE_MAX) {
     return null;
   }
@@ -85,7 +127,16 @@ export async function prepareLaunchTurn(
       ) {
         return null;
       }
-      return taskHistoryPatch(tasks, turn.runId, []);
+      return taskHistoryPatch(
+        entry,
+        {
+          agentId: turn.agentId,
+          sessionKey: turn.sessionKey,
+          sessionId: turn.sessionId,
+          taskId: turn.runId,
+        },
+        [],
+      );
     },
     writeOptions,
   );
@@ -207,7 +258,7 @@ export async function reserveTaskLaunch(params: {
         denial = admission.error;
         return null;
       }
-      const patch = taskHistoryPatch(tasks, origin.taskId, [...requests, request]);
+      const patch = taskHistoryPatch(current, origin, [...requests, request]);
       denial = patch ? undefined : historyFull;
       return patch;
     },

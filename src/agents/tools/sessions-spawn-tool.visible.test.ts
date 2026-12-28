@@ -312,6 +312,19 @@ describe("sessions_spawn visible work receipts", () => {
         });
         return (await tool.execute("same-call", { task: "review", visible: true })).details;
       };
+      const setupFailure = createSessionsSpawnTool({
+        agentSessionKey: parent,
+        requesterTurnRunId: "root",
+        config,
+        registerRun,
+        countActiveRuns: () => 0,
+        callGateway: async () => {
+          throw new Error("worker setup failed before launch");
+        },
+      });
+      await expect(
+        setupFailure.execute("same-call", { task: "review", visible: true }),
+      ).rejects.toThrow("worker setup failed before launch");
       expect(await launch(parent, "root")).toMatchObject({ status: "accepted" });
       expect(await launch(child, "initial")).toMatchObject({
         status: "forbidden",
@@ -325,6 +338,29 @@ describe("sessions_spawn visible work receipts", () => {
         runId: "later-run",
       });
       expect(await launch(child, "user")).toMatchObject({ status: "accepted" });
+      const uncertain = createSessionsSpawnTool({
+        agentSessionKey: parent,
+        requesterTurnRunId: "other",
+        config,
+        registerRun,
+        countActiveRuns: () => 0,
+        callGateway: async (_method, _request, options) => {
+          await options?.bindSubagentLaunch?.({
+            agentId: "main",
+            sessionKey: child,
+            sessionId: "child",
+            runId: "other-child",
+          });
+          throw new Error("worker acknowledgement lost");
+        },
+      });
+      await expect(uncertain.execute("sent", { task: "review", visible: true })).rejects.toThrow(
+        "worker acknowledgement lost",
+      );
+      expect(await launch(parent, "other")).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask"),
+      });
     });
   });
 
