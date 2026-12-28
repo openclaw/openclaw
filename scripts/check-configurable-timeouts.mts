@@ -733,7 +733,7 @@ function envCommand(words: ShellWord[], from: number): number {
       /^["']/u.test(arg.value) &&
       arg.value.at(-1) === arg.value[0];
     const literal = quoted ? arg.value.slice(1, -1) : arg.value;
-    if (!/^[ \t]*[\w./+][\w./+-]*(?:[ \t]+[-\w./:@%+=]+)*[ \t]*$/u.test(literal)) {
+    if (!/^[ \t]*[-\w./:@%+=]+(?:[ \t]+[-\w./:@%+=]+)*[ \t]*$/u.test(literal)) {
       break;
     }
     const expanded = Array.from(literal.matchAll(/\S+/gu), (word) => ({
@@ -741,7 +741,6 @@ function envCommand(words: ShellWord[], from: number): number {
       start: arg.start + Number(quoted) + word.index,
     }));
     words.splice(index + 1, 0, ...expanded);
-    return index + 1;
   }
   return words.length;
 }
@@ -3303,20 +3302,41 @@ function fixedTimeouts(
           !ts.isIdentifier(value) && checker.getTypeAtLocation(input).flags & TypeFlags.Any
             ? standardTypes()
             : checker;
-        const type = types.getTypeAtLocation(input);
-        if (!(type.flags & TypeFlags.Any)) {
-          return [types.isTypeAssignableTo(type, types.getStringType()) ? 1 : 0];
-        }
-        if (ts.isIdentifier(value)) {
-          const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
-          if (
-            !declaration ||
-            (ts.isParameterDeclaration(declaration) &&
-              !declaration.type &&
-              !declaration.initializer)
-          ) {
-            return [1];
+        let url = input;
+        const seen = new Set<ts.Expression>();
+        while (!seen.has(url)) {
+          seen.add(url);
+          const type = types.getTypeAtLocation(url);
+          if (!(type.flags & TypeFlags.Any)) {
+            return [types.isTypeAssignableTo(type, types.getStringType()) ? 1 : 0];
           }
+          const part = boundValue(url);
+          if (ts.isIdentifier(part)) {
+            const declaration = checker.getSymbolAtLocation(part)?.valueDeclaration?.resolve();
+            if (
+              !declaration ||
+              (ts.isParameterDeclaration(declaration) &&
+                !declaration.type &&
+                !declaration.initializer)
+            ) {
+              return [1];
+            }
+          }
+          if (
+            !ts.isBinaryExpression(part) ||
+            (part.operatorToken.kind !== ts.SyntaxKind.BarBarToken &&
+              part.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken)
+          ) {
+            break;
+          }
+          const left = types.getTypeAtLocation(part.left).getNonNullableType();
+          if (
+            left.flags & TypeFlags.Any ||
+            !types.isTypeAssignableTo(left, types.getStringType())
+          ) {
+            break;
+          }
+          url = part.right;
         }
         return [0];
       }
@@ -3570,6 +3590,41 @@ function fixedTimeouts(
     node.forEachChild(collectWrites);
   }
   collectWrites(source);
+  const consumedRequests = new Set<ts.NewExpression>();
+  function consumeRequestInput(first: ts.Expression) {
+    const pending = [first];
+    while (pending.length) {
+      const { value } = reference(pending.pop()!, true, true);
+      if (ts.isIdentifier(value)) {
+        continue;
+      }
+      for (const part of spreadResults(value)) {
+        if (
+          !part ||
+          typeof part !== "object" ||
+          !ts.isNewExpression(part) ||
+          consumedRequests.has(part) ||
+          !globalBuiltin(part.expression, "Request") ||
+          !part.arguments?.[0] ||
+          part.arguments.some(ts.isSpreadElement)
+        ) {
+          continue;
+        }
+        consumedRequests.add(part);
+        const claimed = new Map<string, OptionClaim>();
+        if (part.arguments[1]) {
+          collectOptions(part.arguments[1], claimed, new Set(), {
+            possible: ["signal"],
+            blocking: () => false,
+            candidates: new Map(),
+          });
+        }
+        if (consumeSignalClaim(claimed.get("signal"))) {
+          pending.push(part.arguments[0]);
+        }
+      }
+    }
+  }
   const requestOptions: [ts.CallExpression | ts.NewExpression, ts.Node][] = [];
   function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
@@ -3640,26 +3695,8 @@ function fixedTimeouts(
       if (subprocess) {
         consumeChildOptions(signalSlot, childArgs);
       }
-      const input =
-        inheritsSignal && node.arguments?.[0] && reference(node.arguments[0], true, true).value;
-      for (const part of input && !ts.isIdentifier(input) ? spreadResults(input) : []) {
-        if (
-          !part ||
-          typeof part !== "object" ||
-          !ts.isNewExpression(part) ||
-          !globalBuiltin(part.expression, "Request") ||
-          !part.arguments?.[1] ||
-          part.arguments.some(ts.isSpreadElement)
-        ) {
-          continue;
-        }
-        const claimed = new Map<string, OptionClaim>();
-        collectOptions(part.arguments[1], claimed, new Set(), {
-          possible: ["signal"],
-          blocking: () => false,
-          candidates: new Map(),
-        });
-        consumeSignalClaim(claimed.get("signal"));
+      if (inheritsSignal && node.arguments?.[0]) {
+        consumeRequestInput(node.arguments[0]);
       }
     }
     node.forEachChild(collectRequestObjects);
@@ -3851,6 +3888,7 @@ export async function findNewFixedTimeouts(
   using resources = new DisposableStack();
   let compiler: API | undefined;
   let playwrightDeclarations: string | undefined;
+  let processTypes: (readonly [string, string])[] | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
   async function scan(file: string, source: string): Promise<TimeoutHit[]> {
     const js = jsSource.test(file);
@@ -3897,56 +3935,69 @@ export async function findNewFixedTimeouts(
       throw new Error(`Native TypeScript did not parse ${fileName}`);
     }
     const checker = program.getProject().checker;
-    if (
-      !parsed.imports.some(
-        (name) => ts.isStringLiteral(name) && /^(?:playwright|playwright-core)$/u.test(name.text),
-      )
-    ) {
-      using library = new DisposableStack();
-      let standard: Checker | undefined;
-      return fixedTimeouts(parsed, checker, file, () => {
-        if (!standard) {
-          const typed = library.use(
-            snapshot.update({
-              fileSystem: createFileSystemWithLib([input]),
-              createPrograms: [
-                {
-                  rootFiles: [fileName],
-                  compilerOptions: { ...compilerOptions, lib: ["lib.es5.d.ts"] },
-                },
-              ],
-            }),
+    const usePlaywright = parsed.imports.some(
+      (name) => ts.isStringLiteral(name) && /^(?:playwright|playwright-core)$/u.test(name.text),
+    );
+    using library = new DisposableStack();
+    let typed: ReturnType<typeof snapshot.update> | undefined;
+    function standardProgram() {
+      if (!typed) {
+        const definitions = (processTypes ??= ["globals", "process"].map((name) => {
+          const path = join(
+            dirname(createRequire(import.meta.url).resolve("@types/node/package.json")),
+            name + ".d.ts",
           );
-          standard = typed.operation.createdPrograms[0]!.getProject().checker;
+          return [path, readFileSync(path, "utf8")] as const;
+        }));
+        const sources = [input, ...definitions];
+        if (usePlaywright) {
+          sources.push([
+            playwrightTypesPath,
+            (playwrightDeclarations ??= readFileSync(playwrightTypesPath, "utf8")),
+          ]);
         }
-        return standard;
-      });
+        typed = library.use(
+          snapshot.update({
+            fileSystem: createFileSystemWithLib(sources),
+            createPrograms: [
+              {
+                rootFiles: sources.map(([path]) => path),
+                compilerOptions: {
+                  ...compilerOptions,
+                  lib: ["lib.es5.d.ts"],
+                  paths: usePlaywright
+                    ? {
+                        playwright: [playwrightTypesPath],
+                        "playwright-core": [playwrightTypesPath],
+                      }
+                    : undefined,
+                },
+              },
+            ],
+          }),
+        );
+      }
+      const standard = typed.operation.createdPrograms?.[0];
+      if (!standard) {
+        throw new Error(
+          `Native TypeScript did not create the standard type program for ${fileName}`,
+        );
+      }
+      return standard;
     }
-    using typed = snapshot.update({
-      fileSystem: createFileSystemWithLib([
-        input,
-        [
-          playwrightTypesPath,
-          (playwrightDeclarations ??= readFileSync(playwrightTypesPath, "utf8")),
-        ],
-      ]),
-      createPrograms: [
-        {
-          rootFiles: [fileName, playwrightTypesPath],
-          compilerOptions: {
-            ...compilerOptions,
-            lib: ["lib.es5.d.ts"],
-            paths: { playwright: [playwrightTypesPath], "playwright-core": [playwrightTypesPath] },
-          },
-        },
-      ],
-    });
-    const [browser] = typed.operation.createdPrograms;
-    const browserTypes = browser.getProject().checker;
-    return fixedTimeouts(parsed, checker, file, () => browserTypes, {
-      checker: browserTypes,
-      declarations: browser.getSourceFile(playwrightTypesPath)!,
-    });
+    const standardTypes = () => standardProgram().getProject().checker;
+    return fixedTimeouts(
+      parsed,
+      checker,
+      file,
+      standardTypes,
+      usePlaywright
+        ? {
+            checker: standardTypes(),
+            declarations: standardProgram().getSourceFile(playwrightTypesPath)!,
+          }
+        : undefined,
+    );
   }
   for (const [file, previous] of files) {
     const path = join(root, file);
