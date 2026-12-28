@@ -28,7 +28,7 @@ export async function prepareRuntimeSkillEntries(params: RuntimeSkillsPromptPara
     eligibility: inputs.skillsEligibility,
     skillsSnapshot: inputs.skillsSnapshot,
     workspaceOnly: inputs.workspaceOnly,
-    selectedSkillPaths: inputs.selectedSkillPaths,
+    selectedSkills: inputs.selectedSkills,
     skillOverrides: inputs.skillOverrides,
   });
   return {

@@ -23,7 +23,7 @@ export async function resolveEmbeddedRunSkillEntries(params: {
   eligibility?: SkillEligibilityContext;
   skillsSnapshot?: SkillSnapshot;
   workspaceOnly?: boolean;
-  selectedSkillPaths?: string[];
+  selectedSkills?: Pick<SkillEntry["skill"], "name" | "filePath">[];
   skillOverrides?: SkillSnapshot["skillOverrides"];
   assertCurrent?: () => void;
 }): Promise<{
@@ -53,7 +53,9 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         },
   );
   let cachedSkillEntries: SkillEntry[] | undefined;
-  const selectedPaths = params.selectedSkillPaths && new Set(params.selectedSkillPaths);
+  const selectedSkills =
+    params.selectedSkills &&
+    new Map(params.selectedSkills.map((skill) => [skill.filePath, skill.name]));
   const loadSkillEntries = async (): Promise<SkillEntry[]> => {
     if (cachedSkillEntries) {
       return cachedSkillEntries;
@@ -74,9 +76,14 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         : {}),
       skillOverrides: params.skillOverrides ?? params.skillsSnapshot?.skillOverrides,
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
-      ...(selectedPaths
+      ...(selectedSkills
         ? {
-            matchesSnapshotSkill: (skill: SkillEntry["skill"]) => selectedPaths.has(skill.filePath),
+            // Remote reload uses this matcher to recover collision-resolved names;
+            // local materialized copies retain their existing path-only selection.
+            matchesSnapshotSkill: (skill: SkillEntry["skill"]) =>
+              selectedSkills.has(skill.filePath) &&
+              (!skill.filePath.startsWith("node://") ||
+                selectedSkills.get(skill.filePath) === skill.name),
           }
         : {}),
     };

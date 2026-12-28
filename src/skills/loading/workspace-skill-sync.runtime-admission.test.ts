@@ -181,6 +181,79 @@ it.each([true, false])(
   },
 );
 
+it.each(["runtime", "embedded"] as const)(
+  "preserves collision-resolved node names in the %s bound prompt",
+  async (builder) => {
+    const f = await createFixture();
+    const nodes = ["node-a", "node-b"];
+    const selectedNames = ["demo", ...nodes.map((node) => `${node}-report`)];
+    f.config.agents = { defaults: { skills: selectedNames } };
+    for (const nodeId of nodes) {
+      recordRemoteSkillNodeInfo({ nodeId, connId: "bound-connection", commands: ["system.run"] });
+      replaceRemoteNodeSkills({
+        nodeId,
+        skills: [
+          {
+            name: "report",
+            description: `Report from ${nodeId}`,
+            content: `---\nname: report\ndescription: Report from ${nodeId}\n---\n# Report`,
+          },
+        ],
+      });
+    }
+    try {
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      const eligibility = { nodeSkills: { canExec: true } };
+      const usage = await f.sync(selectedNames, eligibility);
+      expect(usage.map((entry) => entry.skillName).toSorted()).toEqual(selectedNames);
+      const sandbox = {
+        ...createAgentToolsSandboxContext({
+          workspaceDir: f.workspace,
+          skillsWorkspaceDir: f.target,
+        }),
+        skillsSelectionBound: true,
+        skillsEligibility: eligibility,
+        skillUsagePaths: usage,
+      };
+      const prompt =
+        builder === "runtime"
+          ? (
+              await resolveRuntimeSkillsPrompt({
+                sandbox,
+                skillsAnchorWorkspace: f.workspace,
+                config: f.config,
+                agentId: "main",
+              })
+            ).prompt
+          : (
+              await prepareEmbeddedSkills({
+                attempt: { config: f.config },
+                effectiveWorkspace: f.workspace,
+                sandbox,
+                sessionAgentId: "main",
+                includeCodeModeSkills: false,
+                resolveSkillEnvironment: false,
+              })
+            ).skillsPrompt;
+      expect(prompt).toContain("Packaged helper");
+      for (const node of nodes) {
+        expect(prompt).toContain(`${node}-report`);
+        expect(prompt).toContain(`node://${node}/skills/report/SKILL.md`);
+      }
+    } finally {
+      for (const node of nodes) {
+        removeRemoteNodeSkills(node);
+      }
+    }
+  },
+);
+
 it("keeps an unbound legacy helper untouched and publishes only after guest admission", async () => {
   const f = await createFixture();
   const legacy = path.join(f.target, "skills", "demo");
