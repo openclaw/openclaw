@@ -379,7 +379,7 @@ it("checks cold source and native walks between token acquisition and payload cr
     resources.defer(() => earlier.releaseAsync());
     const physical = fs.realpathSync.native(vendor);
     let observed = false;
-    let observationFailure: unknown;
+    let observationFailure: Error | undefined;
     const original = fs.mkdirSync;
     const observe = vi.spyOn(fs, "mkdirSync").mockImplementation((...args) => {
       const [payload] = args;
@@ -420,7 +420,10 @@ it("checks cold source and native walks between token acquisition and payload cr
           expect(fs.readFileSync(notice, "utf8")).toBe("operator companion");
           expect(fs.lstatSync(token).isFile()).toBe(true);
         } catch (error) {
-          observationFailure = error;
+          observationFailure =
+            error instanceof Error
+              ? error
+              : new Error("Capture observation failed", { cause: error });
         }
       }
       return Reflect.apply(original, fs, args);
