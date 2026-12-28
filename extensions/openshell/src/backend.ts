@@ -694,7 +694,11 @@ class OpenShellSandboxBackendImpl {
 
   async syncLocalPathToRemote(localPath: string, remotePath: string): Promise<void> {
     await this.ensureSandboxExists();
-    await this.maybeSeedRemoteWorkspace();
+    try {
+      await this.maybeSeedRemoteWorkspace();
+    } catch (error) {
+      throw originalStartupFailure(error);
+    }
     const target = this.resolveRemoteTarget(remotePath);
     const stats = await lstatIfExists(localPath, "ENOENT");
     if (!stats || stats.isSymbolicLink()) {

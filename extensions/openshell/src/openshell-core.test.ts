@@ -628,6 +628,36 @@ describe("openshell backend manager", () => {
       );
     },
   );
+  it("preserves SSH setup ENOSPC during first mirror write publication", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "mirror",
+    });
+    const sandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir: workspace.dir,
+        agentWorkspaceDir: workspace.dir,
+        containerWorkdir: "/sandbox",
+      },
+    });
+    const bridge = backend.createFsBridge!({ sandbox });
+    cliMocks.runOpenShellCli.mockResolvedValueOnce({
+      code: 1,
+      stdout: "",
+      stderr: "sandbox not found",
+    });
+    const error = Object.assign(new Error("ENOSPC /private/config"), { code: "ENOSPC" });
+    cliMocks.createOpenShellSshSession.mockRejectedValueOnce(error);
+    await expect(bridge.writeFile({ filePath: "first.txt", data: "saved" })).rejects.toBe(error);
+    expect(await fs.readFile(path.join(workspace.dir, "first.txt"), "utf8")).toBe("saved");
+  });
   it("keeps original ENOSPC on ordinary setup", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

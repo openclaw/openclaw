@@ -295,6 +295,17 @@ describe("ssh sandbox backend", () => {
     expect(commandAt().remoteCommand).toContain("/remote/openclaw/openclaw-ssh-agent-worker");
   });
 
+  it("keeps endpoint details on SSH runtime status failures", async () => {
+    const failure = Object.assign(
+      new Error("ssh: connect to host private.example port 2222: Connection refused"),
+      { code: 255 },
+    );
+    sshMocks.runSshSandboxCommand.mockRejectedValueOnce(failure);
+    await expect(
+      sshSandboxBackendManager.describeRuntime({ entry: runtimeEntry(), config: createConfig() }),
+    ).rejects.toBe(failure);
+    expect(commandAt()).not.toMatchObject({ diagnoseTransport: true });
+  });
   it("rejects a cold agent owner before opening an SSH management session", async () => {
     markCold("worker", "agents.defaults.sandbox.ssh.identityData", "MISSING_SSH_IDENTITY");
 

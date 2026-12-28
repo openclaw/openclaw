@@ -36,7 +36,6 @@ async function runSshRuntimeManagement(
   const session = await createSshSandboxSessionFromSettings({ ...cfg.ssh, target: cfg.ssh.target });
   try {
     const result = await runSshSandboxCommand({
-      diagnoseTransport: true,
       session,
       remoteCommand: buildRemoteCommand([
         "/bin/sh",
