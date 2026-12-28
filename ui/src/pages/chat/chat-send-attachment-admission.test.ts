@@ -1678,6 +1678,91 @@ it.each([
   expect(host.request).not.toHaveBeenCalled();
 });
 
+it.each(["missing", "committed", "recovery copy"] as const)(
+  "keeps the durable PDF through an unverified same-tab edit: %s",
+  async (outcome) => {
+    const { host, attachments, dataUrls, wire } = stopFileFixture("Original PDF");
+    let waiting = true;
+    host.hasPendingInitialTurn = () => waiting;
+    host.chatAttachments = [attachments[1]!];
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    expect(await handleSendChat(host)).toBe(true);
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    const original = expectDefined(stored()[0], "durable PDF");
+    const source = expectDefined(original.attachmentPayload, "source payload");
+    const shared = outcome === "recovery copy";
+    if (shared) {
+      const target = storageTargetForComposer(host);
+      const store = readStoredOutboxStore(sessionStorage, target);
+      const sourceScopeKey = Object.keys(store.sessions)[0]!;
+      store.recovery.retained = {
+        sourceVersion: 4,
+        sourceScopeKey,
+        session: store.sessions[sourceScopeKey]!,
+      };
+      sessionStorage.setItem(target.key, JSON.stringify(store));
+    }
+    handleChatDraftChange(host, "Newer draft");
+    expect(beginQueuedMessageEdit(host, original.id)).toBe("started");
+    const correction = "Corrected PDF";
+    expect(updateQueuedMessageEdit(host, correction)).toBe(true);
+    const edit = expectDefined(activeQueuedMessageEdit(host), "PDF editor");
+    const submit = () =>
+      handleSendChat(host, edit.draftText, {
+        attachmentsOverride: [...edit.attachments],
+        resumeQueuedMessageEditId: edit.id,
+      });
+    const cleanup = vi.spyOn(outboxPayloadStore, "removeOutboxPayloads");
+    const settleCleanup = () => Promise.all(cleanup.mock.results.map(({ value }) => value));
+    const missing = outcome === "missing";
+    const recover = interruptQueueReadback(host, correction, missing);
+    expect(await submit()).toBe(false);
+    expect(activeQueuedMessageEdit(host)).toBe(edit);
+    expect(await submit()).toBe(false);
+    expect(wire()).toEqual([]);
+    await settleCleanup();
+    await expectPayload(host, original, [dataUrls[1]!]);
+    recover();
+    const beforeRetry = expectDefined(stored()[0], "saved input");
+    expect(beforeRetry.text).toBe(missing ? original.text : correction);
+    if (missing) {
+      expect(beforeRetry.attachmentPayload).toEqual(source);
+    }
+    await expectPayload(host, beforeRetry, [dataUrls[1]!]);
+    expect(await submit()).toBe(missing);
+    expect(activeQueuedMessageEdit(host)).toBeNull();
+    expect(stored()).toMatchObject([{ text: correction }]);
+    const saved = expectDefined(stored()[0], "saved correction");
+    expect(expectDefined(saved.attachmentPayload, "replacement payload").key).not.toBe(source.key);
+    if (!missing) {
+      expect(saved.sendRunId).toBe(beforeRetry.sendRunId);
+    }
+    await settleCleanup();
+    if (shared) {
+      await expectPayload(host, original, [dataUrls[1]!]);
+    } else {
+      expect(await prepareOutboxPayload(host, original)).toEqual({
+        status: "failed",
+        reason: "missing",
+      });
+    }
+    await expectPayload(host, saved, [dataUrls[1]!]);
+    waiting = false;
+    host.chatRunId = null;
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    expect(wire()).toMatchObject([
+      {
+        message: correction,
+        idempotencyKey: saved.sendRunId,
+        attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      },
+    ]);
+    expect(host.chatMessage).toBe("Newer draft");
+    expect(stored()).toEqual([]);
+  },
+);
+
 async function failedTextEdit(missing = false) {
   const { host, wire } = stopFileFixture("Missing upload", false);
   let followUp: ReturnType<typeof handleSendChat> | undefined;

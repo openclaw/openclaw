@@ -1000,7 +1000,12 @@ async function submitChat(
             return "unverified";
           }
           const target = custody?.resolveOwner() ?? host;
-          const result = verifyStoredChatQueueItem(host, admission.scope, queued);
+          const result = verifyStoredChatQueueItem(
+            host,
+            admission.scope,
+            queued,
+            inlineEdit?.sourceWasDurable ? inlineEdit.source.attachmentPayload : undefined,
+          );
           if (result === "unverified") {
             return result;
           }

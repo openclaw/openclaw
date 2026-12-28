@@ -697,6 +697,7 @@ export function writeStoredOutboxStore(
     requiredSessionKey?: string;
     beforeCommit?: () => void;
     afterCommit?: () => void;
+    deferPayloadRetirement?: boolean;
   } = {},
 ): void {
   if (target.unavailable) {
@@ -802,7 +803,9 @@ export function writeStoredOutboxStore(
     }
   }
   pendingLegacyTransfers.delete(store);
-  retireRemovedOutboxPayloads(storage, target, previous, retainedStore);
+  if (!options.deferPayloadRetirement) {
+    retireRemovedOutboxPayloads(storage, target, previous, retainedStore);
+  }
 }
 
 export function applyStoredChatOutboxScope(

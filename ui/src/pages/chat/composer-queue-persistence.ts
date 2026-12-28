@@ -7,10 +7,12 @@ import {
   sameQueuedDeliveryVersion,
   type StoredComposerSession,
 } from "../../lib/chat/outbox-store-codec.ts";
+import { retireRemovedOutboxPayloads } from "../../lib/chat/outbox-store-payload-retirement.ts";
 import {
   outboxPayloadMatchesOwner,
   outboxStorageScope,
   storedChatOutboxScopeKey,
+  type ComposerStorageTarget,
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import {
@@ -125,34 +127,54 @@ export type ChatQueueAdmissionResult =
   | "storage-failed"
   | "unverified";
 
+function readAdmission(
+  storage: Storage,
+  target: ComposerStorageTarget,
+  scope: StoredChatOutboxScope,
+  expected: ChatQueueItem,
+  replacedPayload?: ChatQueueItem["attachmentPayload"],
+): "admitted" | "missing" | "unverified" {
+  const store = readStore(storage, target);
+  const row = store.sessions[storedChatOutboxScopeKey(scope)]?.queue?.find(
+    (entry) => entry.id === expected.id,
+  );
+  if (!row) {
+    const payload = expected.attachmentPayload?.key;
+    const retained = [
+      ...Object.values(store.sessions),
+      ...Object.values(store.recovery).map((entry) => entry.session),
+    ].some((session) =>
+      session.queue?.some(
+        (entry) =>
+          entry.id === expected.id || (payload && entry.attachmentPayload?.key === payload),
+      ),
+    );
+    return retained ? "unverified" : "missing";
+  }
+  if (!queueItemsEqual(row, expected, scope)) {
+    return "unverified";
+  }
+  if (replacedPayload) {
+    retireRemovedOutboxPayloads(storage, target, replacedPayload, store);
+  }
+  return "admitted";
+}
+
 export function verifyStoredChatQueueItem(
   state: ChatComposerScope,
   scope: StoredChatOutboxScope,
   item: ChatQueueItem,
+  replacedPayload?: ChatQueueItem["attachmentPayload"],
 ): "admitted" | "missing" | "unverified" {
   const storage = getSafeSessionStorage();
   if (!storage || !outboxPayloadMatchesOwner(state, item)) {
     return "unverified";
   }
   try {
-    const store = readStore(storage, storageTargetForComposer(state));
-    const row = store.sessions[storedChatOutboxScopeKey(scope)]?.queue?.find(
-      (entry) => entry.id === item.id,
-    );
-    if (!row) {
-      const payload = item.attachmentPayload?.key;
-      const retained = [
-        ...Object.values(store.sessions),
-        ...Object.values(store.recovery).map((entry) => entry.session),
-      ].some((session) =>
-        session.queue?.some(
-          (entry) => entry.id === item.id || (payload && entry.attachmentPayload?.key === payload),
-        ),
-      );
-      return retained ? "unverified" : "missing";
-    }
     const expected = serializeQueueItemForScope(item, scope);
-    return expected && queueItemsEqual(row, expected, scope) ? "admitted" : "unverified";
+    return expected
+      ? readAdmission(storage, storageTargetForComposer(state), scope, expected, replacedPayload)
+      : "unverified";
   } catch {
     return "unverified";
   }
@@ -228,13 +250,14 @@ export function admitStoredChatComposerQueueItemResult(
     if (captured.awaitingDefaults) {
       store.sessions[storeSessionKey]!.awaitingDefaults = true;
     }
-    writeStore(storage, target, store, { afterCommit: observedDurable });
-    const persisted = readStore(storage, target).sessions[storeSessionKey]?.queue?.find(
-      (entry) => entry.id === serialized.id,
-    );
-    const admitted = Boolean(persisted && queueItemsEqual(persisted, serialized, scope));
+    const replacedPayload = replaces?.expected.attachmentPayload;
+    writeStore(storage, target, store, {
+      afterCommit: observedDurable,
+      deferPayloadRetirement: Boolean(replacedPayload),
+    });
+    const result = readAdmission(storage, target, scope, serialized, replacedPayload);
     notifyStoredChatOutboxChanges();
-    return admitted ? "admitted" : "unverified";
+    return result === "admitted" ? result : "unverified";
   } catch {
     return durable ? "unverified" : "storage-failed";
   }
