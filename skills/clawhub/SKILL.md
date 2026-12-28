@@ -27,16 +27,18 @@ openclaw plugins search "notion"
 
 ## Installs and updates
 
-For requested updates, preserve settings and get approval for new capabilities.
-Update [tracked skills](#manage-installed-skills) in their original scope.
-Preview plugin updates with `openclaw plugins update <id> --dry-run`. If an
-update is available, have the operator stop the Gateway, rerun without
-`--dry-run`, then restart it. For skipped sources, check the package's updater.
+Use the target Gateway host and profile for previews, updates and handoffs.
+Preserve settings and get approval for new capabilities.
 
-For reinstalls, specific releases, external install-only references, and shared
-skill installs, use the [exact handoff](#exact-handoff). For other installs,
-offer a card with `message` so the user can review capabilities and install.
-Omit `channel` and `target`:
+For requested updates, keep [skills](#manage-installed-skills) in their original
+scope. Preview plugins with `openclaw plugins update <id> --dry-run`. If it would
+apply an update, have the operator stop that Gateway, rerun without `--dry-run`,
+then restart it. Ask before changing a pin. For skipped sources, check the
+package's updater and use the [exact handoff](#exact-handoff) if it reinstalls.
+
+Use the same handoff for specific releases, external install-only references,
+and shared skill installs. Otherwise, offer a card with `message` for the user
+to review and install. Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.
@@ -46,8 +48,8 @@ Omit `channel` and `target`:
 - A skill: `clawhub: {query: "postgres backups", kind: "skill"}`, or
   `clawhub: {skill: "@owner/slug"}` for an exact reference.
 
-Control UI chat shows cards. Other channels get Control UI links for an
-administrator. The result appears in chat. Add `message` text only for context.
+Control UI chat shows cards and results. Other channels get Control UI links
+for an administrator. Add `message` text only for context.
 
 Prefer official packages. Offer community packages only when the user names one
 or no official package matches. Ask the user to review them before installing.
@@ -77,19 +79,17 @@ openclaw skills verify @owner/my-skill --version 1.2.3
 
 ### Exact handoff
 
-Keep the verified source, publisher, package, version and scope. For ClawHub,
-have the operator confirm the CLI and Gateway registries match without revealing
-private settings. Once confirmed, give them the exact command to review and run
-on the Gateway host with its profile.
+Have the operator privately confirm the CLI and Gateway registries match for
+ClawHub. Give them the command to review and run with the verified source,
+publisher, package, version and scope.
 
-Before replacing an installed package, warn that `--force` can discard local
-edits. For an approved replacement, include `--force` in the user's command.
-For plugins, add `--no-enable` to preserve the current enablement.
+Warn that `--force` can discard local edits. For approved replacements, include
+`--force` and, for plugins, `--no-enable` to preserve enablement.
 
 - After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
-- For shared skills, use `--global` for verification and installation, even
-  without a version: `openclaw skills install @owner/my-skill --global`.
+- For shared skills, use `--global` for both commands. Pin the verified release
+  on reinstall: `openclaw skills install @owner/my-skill --version 1.2.3 --global --force`.
 - For an install-only source, keep the entire reference, e.g.
   `openclaw skills install skills-sh:owner/repo/slug --agent research`. Don't
   substitute a native skill. Use the requesting agent ID for both commands,
@@ -97,8 +97,8 @@ For plugins, add `--no-enable` to preserve the current enablement.
 - For a pinned plugin, use the requested package and release:
   `openclaw plugins install clawhub:@scope/name@1.2.3`.
 
-Without a version, native skill verification defaults to the installed release
-if present, otherwise the latest release, which can change before installation.
+Unversioned verification checks the installed release if present. An unpinned
+install resolves the latest release.
 
 ## Discover and add Templates
 
