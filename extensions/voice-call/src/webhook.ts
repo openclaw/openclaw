@@ -891,23 +891,35 @@ export class VoiceCallWebhookServer {
       this.manager.pauseAutoResponse(call);
     }
     let delivered = false;
-    const speakResponse = async (text: string): Promise<boolean> => {
-      this.logger.info(`AI response queued ${callId} chars=${text.length}`);
-      while (response.isCurrent()) {
-        const isCurrent = await response.waitForPlayback();
-        if (!isCurrent) {
-          break;
-        }
-        const result = await this.manager.speak(callId, text, {
-          listenAfterPlayback: true,
-          isCurrent,
-        });
-        delivered ||= result.success;
-        if (result.success || isCurrent()) {
-          return result.success;
-        }
+    let offeredSpeech: { text: string } | undefined;
+    let delivery: Promise<boolean> | undefined;
+    const speakResponse = (text: string): Promise<boolean> => {
+      if (delivered) {
+        return Promise.resolve(response.isCurrent());
       }
-      return false;
+      offeredSpeech = { text };
+      delivery ??= (async () => {
+        while (response.isCurrent()) {
+          const isCurrent = await response.waitForPlayback();
+          const speech: { text: string } | undefined = offeredSpeech;
+          if (!isCurrent || !speech) {
+            break;
+          }
+          this.logger.info(`AI response queued ${callId} chars=${speech.text.length}`);
+          const result = await this.manager.speak(callId, speech.text, {
+            listenAfterPlayback: true,
+            isCurrent,
+          });
+          delivered ||= result.success;
+          if (result.success || (isCurrent() && speech === offeredSpeech)) {
+            return result.success;
+          }
+        }
+        return false;
+      })().finally(() => {
+        delivery = undefined;
+      });
+      return delivery;
     };
     try {
       const { generateVoiceResponse } = await loadResponseGeneratorModule();
@@ -946,10 +958,14 @@ export class VoiceCallWebhookServer {
         await speakResponse("Sorry, I hit a problem working out a response. Please try again.");
       }
     } finally {
-      if (!delivered && !response.isCurrent()) {
+      const superseded = !response.isCurrent();
+      response.release();
+      if (delivery) {
+        await Promise.allSettled([delivery]);
+      }
+      if (!delivered && superseded) {
         this.logger.info(`Automatic reply discarded ${callId} stage=response`);
       }
-      response.release();
     }
   }
 }

@@ -24,6 +24,12 @@ const mocks = vi.hoisted(() => ({
   createTranscription: vi.fn<(request: RealtimeTranscriptionSessionCreateRequest) => void>(),
 }));
 vi.mock("./response-generator.js", () => ({ generateVoiceResponse: mocks.generate }));
+vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./providers/shared/guarded-json-api.js")>()),
+  guardedJsonApiRequest: () => {
+    throw new Error("Unexpected carrier REST request during stream playback");
+  },
+}));
 vi.mock("./realtime-transcription.runtime.js", () => {
   const provider = {
     id: "test-transcription",
@@ -46,7 +52,7 @@ vi.mock("./realtime-transcription.runtime.js", () => {
 });
 
 class SpeechProvider extends FakeProvider {
-  private readonly streamOwner = new TwilioProvider({
+  readonly streamOwner = new TwilioProvider({
     accountSid: "test-account",
     authToken: "test-auth",
   });
@@ -70,6 +76,10 @@ const managers: CallManager[] = [];
 const servers: VoiceCallWebhookServer[] = [];
 const pendingResponses: ReturnType<typeof createDeferred<ResponseResult>>[] = [];
 const responseCompletions: ReturnType<typeof createDeferred<void>>[] = [];
+const playbackWaits: Array<{
+  entered: ReturnType<typeof createDeferred<void>>;
+  settled: boolean;
+}> = [];
 
 async function startCall(streaming = false) {
   const config = normalizeVoiceCallConfig({
@@ -89,8 +99,19 @@ async function startCall(streaming = false) {
     const guard = createGuard(call);
     const completion = createDeferred<void>();
     responseCompletions.push(completion);
+    const playbackWait = { entered: createDeferred<void>(), settled: false };
+    playbackWaits.push(playbackWait);
     return {
       ...guard,
+      waitForPlayback() {
+        const pending = guard.waitForPlayback();
+        const settled = () => {
+          playbackWait.settled = true;
+        };
+        void pending.then(settled, settled);
+        playbackWait.entered.resolve();
+        return pending;
+      },
       release() {
         guard.release();
         completion.resolve();
@@ -151,7 +172,7 @@ async function startCall(streaming = false) {
       ws.ping();
       await pong;
     };
-    return { ws, callbacks, audio };
+    return { ws, callbacks, audio, streamId };
   };
   const expectPlayback = (...texts: string[]) =>
     expect(provider.playTtsCalls.map((entry) => entry.text)).toEqual(texts);
@@ -162,13 +183,16 @@ async function responseAt(index: number) {
   await vi.waitFor(() => expect(pendingResponses.length).toBeGreaterThan(index));
   const response = pendingResponses[index];
   const completion = responseCompletions[index];
+  const playbackWait = playbackWaits[index];
   const early = mocks.generate.mock.calls[index]?.[0].onEarlyText;
   expect(responseCompletions).toHaveLength(pendingResponses.length);
-  if (!response || !early || !completion) {
+  if (!response || !early || !completion || !playbackWait) {
     throw new Error("Expected pending response and early delivery callback");
   }
   return {
     early,
+    playbackEntered: playbackWait.entered.promise,
+    isPlaybackWaiting: () => !playbackWait.settled,
     finish: async (text: string) => {
       response.resolve({ text, deliveredEarly: false });
       await completion.promise;
@@ -210,6 +234,64 @@ async function withPausedPersistence(
 }
 
 type TestCall = Awaited<ReturnType<typeof startCall>>;
+function useStreamPlayback(call: TestCall, stream: Awaited<ReturnType<TestCall["openStream"]>>) {
+  const handler = call.server.getMediaStreamHandler();
+  if (!handler) {
+    throw new Error("Expected media stream handler");
+  }
+  const provider = call.provider.streamOwner;
+  provider.setMediaStreamHandler(handler);
+  provider.setTTSProvider({
+    synthesisTimeoutMs: 1000,
+    synthesizeForTelephony: async () => Buffer.alloc(160, 0x80),
+  });
+  const mark = createDeferred<string>();
+  const returned = createDeferred<void>();
+  const speech: Buffer[] = [];
+  let firstMark: string | undefined;
+  stream.ws.on("message", (data) => {
+    const message = JSON.parse(rawDataToString(data)) as {
+      event: string;
+      mark?: { name: string };
+      media?: { payload: string };
+    };
+    if (message.event === "media" && message.media) {
+      const frame = Buffer.from(message.media.payload, "base64");
+      if (frame.some((byte) => byte !== 0xff)) {
+        speech.push(frame);
+      }
+    }
+    if (message.event === "mark" && message.mark) {
+      if (!firstMark) {
+        firstMark = message.mark.name;
+        mark.resolve(firstMark);
+      } else {
+        stream.ws.send(
+          JSON.stringify({ event: "mark", streamSid: stream.streamId, mark: message.mark }),
+        );
+      }
+    }
+  });
+  call.provider.clearTtsQueue.mockImplementation(() => provider.clearTtsQueue("request-uuid"));
+  const playback = vi.spyOn(call.provider, "playTts").mockImplementation(async (input) => {
+    expect(provider.hasRegisteredStream(input.providerCallId, stream.streamId)).toBe(true);
+    const result = await provider.playTts(input);
+    returned.resolve();
+    return result;
+  });
+  return {
+    handler,
+    playback,
+    speech,
+    firstMark: mark.promise,
+    returned: returned.promise,
+    acknowledge: async () => {
+      const name = await mark.promise;
+      stream.ws.send(JSON.stringify({ event: "mark", streamSid: stream.streamId, mark: { name } }));
+    },
+  };
+}
+
 async function deliverAcrossIgnoredEvent(
   call: TestCall,
   first: Awaited<ReturnType<typeof responseAt>>,
@@ -243,6 +325,7 @@ afterEach(async () => {
     await server.stop();
   }
   await Promise.all(responseCompletions.splice(0).map((completion) => completion.promise));
+  playbackWaits.length = 0;
   for (const manager of managers.splice(0)) {
     await finalizeTestManagerCalls(manager);
   }
@@ -405,58 +488,25 @@ describe("automatic phone reply ownership", () => {
 
   it("restarts interrupted stream playback without recording it twice", async () => {
     const call = await startCall(true);
-    const streamId = "stream-playback-recovery";
-    const { callbacks, audio, ws } = await call.openStream(streamId);
-    const handler = call.server.getMediaStreamHandler();
-    if (!handler) {
-      throw new Error("Expected media stream handler");
-    }
-    const firstMark = createDeferred<void>();
-    const interrupted = createDeferred<void>();
-    const spoken: string[] = [];
-    let mediaFrames = 0;
-    ws.on("message", (data) => {
-      const message = JSON.parse(rawDataToString(data)) as {
-        event: string;
-        mark?: { name: string };
-      };
-      if (message.event === "media") {
-        mediaFrames += 1;
-      }
-      if (message.event === "mark") {
-        if (message.mark?.name === "reply-1") {
-          firstMark.resolve();
-        } else {
-          ws.send(JSON.stringify({ event: "mark", streamSid: streamId, mark: message.mark }));
-        }
-      }
-    });
-    call.provider.clearTtsQueue.mockImplementation(() => handler.clearTtsQueue(streamId));
-    vi.spyOn(call.provider, "playTts").mockImplementation(async ({ text }) => {
-      spoken.push(text);
-      const attempt = spoken.length;
-      await handler.queueTts(streamId, async (signal) => {
-        handler.sendAudio(streamId, Buffer.alloc(160, 0x80));
-        await handler.sendMarkAndWait(streamId, `reply-${attempt}`, 20, signal);
-      });
-      if (attempt === 1) {
-        interrupted.resolve();
-      }
-    });
-    callbacks.onTranscript?.("first question");
+    const stream = await call.openStream("stream-playback-recovery");
+    const playback = useStreamPlayback(call, stream);
+    stream.callbacks.onTranscript?.("first question");
     const completion = (await responseAt(0)).finish("Complete answer.");
-    await firstMark.promise;
-    callbacks.onPartial?.("uh");
-    await interrupted.promise;
-    await audio(0x80, 100);
-    expect(spoken).toEqual(["Complete answer."]);
+    await playback.firstMark;
+    stream.callbacks.onPartial?.("uh");
+    await playback.returned;
+    await stream.audio(0x80, 100);
+    expect(playback.speech).toHaveLength(1);
     expect(
       call.manager.getCall(call.callId)?.transcript.filter((entry) => entry.speaker === "bot"),
     ).toEqual([]);
-    await audio(0xff, 100);
+    await stream.audio(0xff, 100);
     await completion;
-    expect(spoken).toEqual(["Complete answer.", "Complete answer."]);
-    expect(mediaFrames).toBe(2);
+    expect(playback.playback.mock.calls.map(([input]) => input.text)).toEqual([
+      "Complete answer.",
+      "Complete answer.",
+    ]);
+    expect(playback.speech).toHaveLength(2);
     expect(
       call.manager
         .getCall(call.callId)
@@ -466,6 +516,182 @@ describe("automatic phone reply ownership", () => {
     expect(mocks.generate).toHaveBeenCalledOnce();
   });
 
+  it.each(["partial", "final"] as const)(
+    "keeps completed stream playback while a later %s precedes its queued history write",
+    async (laterSpeech) => {
+      const call = await startCall(true);
+      const stream = await call.openStream("stream-completed-history");
+      const playback = useStreamPlayback(call, stream);
+      const acknowledged = createDeferred<void>();
+      const releaseMark = createDeferred<void>();
+      const sendMarkAndWait = playback.handler.sendMarkAndWait.bind(playback.handler);
+      vi.spyOn(playback.handler, "sendMarkAndWait").mockImplementationOnce(async (...args) => {
+        await sendMarkAndWait(...args);
+        acknowledged.resolve();
+        await releaseMark.promise;
+      });
+      stream.callbacks.onTranscript?.("first question");
+      const first = await responseAt(0);
+      const completion = first.finish("Completed answer.");
+      try {
+        await playback.firstMark;
+        await playback.acknowledge();
+        await acknowledged.promise;
+        await withPausedPersistence(call.manager, async (persistence) => {
+          const active = call.manager.getCall(call.callId);
+          if (!active) {
+            throw new Error("Expected active call");
+          }
+          const mutation = call.manager.updateCallMetadata(active, (metadata) => metadata, {
+            persist: true,
+          });
+          await persistence.entered;
+          if (laterSpeech === "partial") {
+            stream.callbacks.onPartial?.("uh");
+          } else {
+            stream.callbacks.onTranscript?.("replacement question");
+          }
+          releaseMark.resolve();
+          await playback.returned;
+          persistence.release();
+          await mutation;
+          if (laterSpeech === "partial") {
+            await stream.audio(0xff, 100);
+          }
+          await completion;
+          if (laterSpeech === "final") {
+            await (await responseAt(1)).finish("Replacement answer.");
+          }
+        });
+        const expected =
+          laterSpeech === "partial"
+            ? ["Completed answer."]
+            : ["Completed answer.", "Replacement answer."];
+        expect(playback.playback.mock.calls.map(([input]) => input.text)).toEqual(expected);
+        expect(playback.speech).toHaveLength(expected.length);
+        expect(
+          call.manager
+            .getCall(call.callId)
+            ?.transcript.filter((entry) => entry.speaker === "bot")
+            .map((entry) => entry.text),
+        ).toEqual(expected);
+      } finally {
+        releaseMark.resolve();
+      }
+    },
+  );
+
+  it("records native carrier acceptance even when a new turn arrives before its response", async () => {
+    const call = await startCall();
+    const accepted = createDeferred<void>();
+    const release = createDeferred<void>();
+    const playTts = call.provider.playTts.bind(call.provider);
+    vi.spyOn(call.provider, "playTts").mockImplementationOnce(async (input) => {
+      await playTts(input);
+      accepted.resolve();
+      await release.promise;
+    });
+    await call.speech("first question");
+    const completion = (await responseAt(0)).finish("Accepted answer.");
+    try {
+      await accepted.promise;
+      await call.speech("replacement question");
+      release.resolve();
+      await completion;
+      await (await responseAt(1)).finish("Replacement answer.");
+      call.expectPlayback("Accepted answer.", "Replacement answer.");
+      expect(
+        call.manager
+          .getCall(call.callId)
+          ?.transcript.filter((entry) => entry.speaker === "bot")
+          .map((entry) => entry.text),
+      ).toEqual(["Accepted answer.", "Replacement answer."]);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  it.each([
+    { kind: "same final", text: "Early answer.", expected: ["Early answer."] },
+    { kind: "different final", text: "Final answer.", expected: ["Final answer."] },
+    {
+      kind: "generation failure",
+      text: "",
+      expected: ["Sorry, I hit a problem working out a response. Please try again."],
+    },
+    { kind: "intentional silence", text: "", expected: [] },
+  ])("settles overlapping early delivery and $kind once", async ({ kind, text, expected }) => {
+    const call = await startCall(true);
+    const stream = await call.openStream("stream-overlapping-delivery");
+    stream.callbacks.onTranscript?.("first question");
+    const first = await responseAt(0);
+    stream.callbacks.onPartial?.("uh");
+    const early = first.early("Early answer.");
+    await first.playbackEntered;
+    expect(first.isPlaybackWaiting()).toBe(true);
+    const completion =
+      kind === "generation failure" ? first.fail("generation failed") : first.finish(text);
+    await stream.audio(0x80, 100);
+    call.expectPlayback();
+    await stream.audio(0xff, 100);
+    await Promise.all([early, completion]);
+    call.expectPlayback(...expected);
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(
+      call.manager
+        .getCall(call.callId)
+        ?.transcript.filter((entry) => entry.speaker === "bot")
+        .map((entry) => entry.text),
+    ).toEqual(expected);
+  });
+
+  it("joins a different final with early stream playback already in progress", async () => {
+    const call = await startCall(true);
+    const stream = await call.openStream("stream-early-playing");
+    const playback = useStreamPlayback(call, stream);
+    stream.callbacks.onTranscript?.("first question");
+    const first = await responseAt(0);
+    const early = first.early("Early answer.");
+    await playback.firstMark;
+    const completion = first.finish("Final answer.");
+    await stream.audio(0x80, 100);
+    await playback.acknowledge();
+    await Promise.all([early, completion]);
+    expect(playback.playback.mock.calls.map(([input]) => input.text)).toEqual(["Early answer."]);
+    expect(playback.speech).toHaveLength(1);
+    expect(
+      call.manager
+        .getCall(call.callId)
+        ?.transcript.filter((entry) => entry.speaker === "bot")
+        .map((entry) => entry.text),
+    ).toEqual(["Early answer."]);
+  });
+
+  it("delivers the final offer after an in-flight early playback fails", async () => {
+    const call = await startCall(true);
+    const stream = await call.openStream("stream-early-failure");
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    vi.spyOn(call.provider, "playTts").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      throw new Error("TTS unavailable");
+    });
+    stream.callbacks.onTranscript?.("first question");
+    const first = await responseAt(0);
+    const early = first.early("Early answer.");
+    try {
+      await entered.promise;
+      const completion = first.finish("Final answer.");
+      await stream.audio(0x80, 100);
+      release.resolve();
+      await Promise.all([early, completion]);
+      call.expectPlayback("Final answer.");
+    } finally {
+      release.resolve();
+    }
+  });
+
   it.each(["end", "stop", "disconnect"] as const)("settles a held answer on %s", async (action) => {
     const call = await startCall(true);
     const { callbacks, audio, ws } = await call.openStream("stream-held-shutdown");
@@ -473,6 +699,8 @@ describe("automatic phone reply ownership", () => {
     const first = await responseAt(0);
     callbacks.onPartial?.("uh");
     const completion = first.finish("Canceled answer.");
+    await first.playbackEntered;
+    expect(first.isPlaybackWaiting()).toBe(true);
     if (action === "end") {
       expect((await call.manager.endCall(call.callId)).success).toBe(true);
     } else if (action === "stop") {
