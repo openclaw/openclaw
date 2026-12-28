@@ -5,11 +5,12 @@ export interface AgentCoreRuntimeDeps {
   completeSimple: CompleteSimpleFn;
   runStream?: <T>(stream: ReturnType<StreamFn>, consume: () => T) => T;
   isLocalError?: (error: unknown) => boolean;
+  logToolError?: (message: string) => void;
 }
 
 export type AgentCoreStreamRuntimeDeps = Pick<
   AgentCoreRuntimeDeps,
-  "streamSimple" | "runStream" | "isLocalError"
+  "streamSimple" | "runStream" | "isLocalError" | "logToolError"
 >;
 export type AgentCoreCompletionRuntimeDeps = Pick<
   AgentCoreRuntimeDeps,

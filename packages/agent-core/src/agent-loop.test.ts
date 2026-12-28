@@ -395,8 +395,8 @@ describe("agentLoop tool termination", () => {
           ? message.message.content
           : [];
       const text = content.map((block) => (block.type === "text" ? block.text : "")).join("");
-      expect(text.length).toBeLessThanOrEqual(8_000);
-      expect(text).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
+      expect(text.length).toBeLessThanOrEqual(2_000);
+      expect(text).toMatch(/^FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
       expect(getInternalToolResultProvenance(end.result)).toBe(
         phase === "after-call" ? undefined : provenance,
       );

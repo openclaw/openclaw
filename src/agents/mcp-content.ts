@@ -4,6 +4,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMcpStructuredContentMirrorMatcher } from "./mcp-structured-mirror.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
+import { presentToolError } from "./tool-error-text.js";
 import { isToolResultError } from "./tool-result-error.js";
 import { toToolSearchJsonSafe } from "./tool-search-json.js";
 
@@ -181,6 +182,19 @@ function projectMcpCallToolResultContent(
   return { content: sourceContent.map(mcpContentBlockToAgentContent) };
 }
 
+function presentMcpErrorContent(
+  content: McpAgentContentBlock[],
+  server: string,
+  tool: unknown,
+): McpAgentContentBlock[] {
+  const text = content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+  const toolName = typeof tool === "string" ? `${server}/${tool}` : server;
+  const presented = presentToolError({ toolName, text });
+  return presented === text
+    ? content
+    : [{ type: "text", text: presented }, ...content.filter((block) => block.type !== "text")];
+}
+
 export function projectMcpCallToolResult(
   result: { content?: unknown; structuredContent?: unknown; isError?: unknown },
   details: Record<string, unknown> = {},
@@ -189,7 +203,10 @@ export function projectMcpCallToolResult(
   const projectedContent = projectMcpCallToolResultContent(sourceContent, result.structuredContent);
   const unprojectable = projectedContent.unprojectable === true;
   const isError = result.isError === true || unprojectable;
-  const content = projectedContent.content;
+  const content =
+    isError && typeof details.mcpServer === "string"
+      ? presentMcpErrorContent(projectedContent.content, details.mcpServer, details.mcpTool)
+      : projectedContent.content;
   const projected: AgentToolResult<unknown> = {
     content:
       content.length > 0

@@ -251,7 +251,7 @@ describe("plugin tools MCP server", () => {
     expect(result.content).toEqual([{ type: "text", text: '{"answer":42}' }]);
   });
 
-  it("bounds a large thrown error and keeps both ends", async () => {
+  it("shortens a large thrown error and keeps both ends", async () => {
     const error = new Error(`FIRST ${"traceback line ".repeat(4_000)}LAST`);
     const result = await createPluginToolsMcpHandlers([
       createTool("search", vi.fn().mockRejectedValue(error)),
@@ -259,8 +259,10 @@ describe("plugin tools MCP server", () => {
     const block = result.content[0];
     const text = block?.type === "text" ? block.text : "";
 
-    expect(text.length).toBeLessThanOrEqual(8_000);
-    expect(text).toMatch(/^Tool error: FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).toMatch(
+      /^Tool error: FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\. Full error/u,
+    );
   });
 
   it.each([false, true])(

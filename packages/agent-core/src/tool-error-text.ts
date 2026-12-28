@@ -1,7 +1,8 @@
 import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { findExternalContentFrames } from "./external-content-frames.js";
 
-export const MAX_TOOL_ERROR_TEXT_CHARS = 8_000;
+export const MAX_TOOL_ERROR_TEXT_CHARS = 2_000;
+const KEPT_TOOL_ERROR_TEXT_CHARS = 1_500;
 
 function keepToolErrorTextEnds(text: string, maxChars: number): string {
   if (text.length <= maxChars) {
@@ -15,7 +16,7 @@ function keepToolErrorTextEnds(text: string, maxChars: number): string {
   return `${head}\n\n[... ${text.length - head.length - tail.length} chars omitted]\n\n${tail}`;
 }
 
-export function boundToolErrorText(text: string, maxChars = MAX_TOOL_ERROR_TEXT_CHARS): string {
+function boundToolErrorText(text: string, maxChars: number): string {
   if (text.length <= maxChars) {
     return text;
   }
@@ -56,4 +57,56 @@ export function boundToolErrorText(text: string, maxChars = MAX_TOOL_ERROR_TEXT_
     remainingChars -= kept.length;
   }
   return segments.map((segment) => shares.get(segment) ?? segment.text).join("");
+}
+
+const encodedLength = (text: string) => JSON.stringify(text).length - 2;
+
+export function isOversizedToolErrorText(
+  text: string,
+  maxChars = MAX_TOOL_ERROR_TEXT_CHARS,
+): boolean {
+  return text.length > maxChars || encodedLength(text) > maxChars;
+}
+
+function dropStackFrames(text: string): string {
+  const marker = "Traceback (most recent call last):";
+  const kept: string[] = [];
+  let inTraceback = false;
+  for (const line of text.split("\n")) {
+    if (line.trimEnd().endsWith(marker)) {
+      const prefix = line.slice(0, line.lastIndexOf(marker)).trimEnd();
+      if (prefix) {
+        kept.push(prefix);
+      }
+      inTraceback = true;
+    } else if (inTraceback && /^\s/u.test(line)) {
+      continue;
+    } else if (!/^\s+at .*(?::\d+\)?|<anonymous>\)?|native\)?)\s*$/u.test(line)) {
+      inTraceback &&= line === "";
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
+
+export function shortenToolErrorText(
+  text: string,
+  note = "",
+  maxChars = MAX_TOOL_ERROR_TEXT_CHARS,
+): string {
+  const footer = `\n[Shortened from ${text.length} characters.${note ? ` ${note}` : ""}]`;
+  const budget = Math.max(0, maxChars - encodedLength(footer));
+  const core = dropStackFrames(text).trimEnd() || text;
+  if (!isOversizedToolErrorText(core, budget)) {
+    return `${core}${footer}`;
+  }
+  let limit = Math.min(budget, KEPT_TOOL_ERROR_TEXT_CHARS);
+  while (true) {
+    const bounded = boundToolErrorText(core, limit);
+    const encoded = encodedLength(bounded);
+    if (encoded <= budget || limit === 0) {
+      return `${bounded}${footer}`;
+    }
+    limit = Math.floor((Math.min(limit, bounded.length) * budget) / encoded);
+  }
 }

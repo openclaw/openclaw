@@ -71,34 +71,39 @@ describe("agent tool definition adapter logging", () => {
     expect(JSON.stringify(result)).not.toContain("workspaceOnly");
   });
 
-  it("bounds the model copy of a large error and keeps the full error in the log", async () => {
-    const message = `FIRST ${"traceback line ".repeat(4_000)}LAST`;
+  it("shows the model the reason and keeps the full error in the log", async () => {
+    const source = "import os; ".repeat(5_000);
+    const reason = "PermissionError: [Errno 1] hardlinked file is not allowed: 'note.txt'";
+    const message = `Sandbox read failed (1): Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n    exec("${source}")\n${reason}`;
+    const error = Object.assign(new Error(message), { name: "SandboxError", code: "EPERM_LINK" });
     const result = await invoke("dispatch_action", {}, async () => {
-      throw new Error(message);
+      throw error;
     });
     const block = result.content[0];
     const shown = JSON.parse(block?.type === "text" ? block.text : "null");
 
-    expect(shown).toMatchObject({ status: "error", tool: "dispatch_action" });
-    expect(shown.error.length).toBeLessThanOrEqual(8_000);
-    expect(shown.error.length).toBeGreaterThan(7_500);
-    expect(shown.error).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
+    expect(shown).toEqual({
+      status: "error",
+      tool: "dispatch_action",
+      error: `SandboxError EPERM_LINK: Sandbox read failed (1):\n${reason}\n[Shortened from ${message.length + 25} characters. Full error is in the OpenClaw log: "[tools] dispatch_action failed".]`,
+    });
     expect(result.details).toEqual({ status: "error", tool: "dispatch_action", error: message });
-    expect(firstLog()).toBe(`[tools] dispatch_action failed: Error: ${message}`);
+    expect(mocks.logError).toHaveBeenCalledOnce();
+    expect(firstLog()).toContain("[tools] dispatch_action failed: SandboxError: ");
+    expect(firstLog()).toContain(message);
   });
 
   it.each(["\n", '"', "\u001b"])(
     "counts JSON escaping of %j toward the model limit",
     async (char) => {
       const result = await invoke("dispatch_action", {}, async () => {
-        throw new Error(`FIRST ${char.repeat(7_900)} LAST`);
+        throw new Error(`FIRST ${char.repeat(1_900)} LAST`);
       });
       const block = result.content[0];
       const encoded = block?.type === "text" ? block.text : "null";
 
-      expect(encoded.length).toBeLessThanOrEqual(8_100);
-      expect(encoded.length).toBeGreaterThan(7_000);
-      expect(JSON.parse(encoded).error).toMatch(/^FIRST[\s\S]*LAST$/u);
+      expect(encoded.length).toBeLessThanOrEqual(2_100);
+      expect(JSON.parse(encoded).error).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened/u);
     },
   );
 

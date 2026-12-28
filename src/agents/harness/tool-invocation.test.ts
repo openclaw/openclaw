@@ -37,6 +37,12 @@ import {
   textToolResult,
 } from "./tool-result-facts.test-support.js";
 
+const logError = vi.hoisted(() => vi.fn());
+vi.mock("../../logger.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../logger.js")>()),
+  logError,
+}));
+
 const call = { toolCallId: "call-1", toolName: "exec", threadId: "thread-1", turnId: "turn-1" };
 type Middleware = Parameters<typeof runAgentHarnessToolInvocation>[0]["applyMiddleware"];
 
@@ -343,6 +349,7 @@ it.each([false, true])(
 );
 
 it.each([32_000, 1_000_000])("bounds model error text in a %s-token window", async (window) => {
+  logError.mockClear();
   const message = `FIRST-LINE\n${"error detail ".repeat(20_000)}\nLAST-LINE`;
   const failure = await runAgentHarnessToolInvocation({
     tool: {
@@ -365,11 +372,12 @@ it.each([32_000, 1_000_000])("bounds model error text in a %s-token window", asy
     onError: (bounded) => bounded,
   });
 
-  expect(failure.message.length).toBeLessThanOrEqual(8_000);
+  expect(failure.message.length).toBeLessThanOrEqual(2_000);
+  expect(logError).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(message));
   expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(32_000))).toBe(true);
   expect(failure.message).toContain("FIRST-LINE");
   expect(failure.message).toContain("LAST-LINE");
-  expect(failure.message).toContain("Incomplete result");
+  expect(failure.message).toContain("[tools] exec failed (call call-1)");
 });
 
 function invokeTool(

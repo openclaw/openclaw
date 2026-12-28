@@ -43,12 +43,13 @@ import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
 import { isExecLikeToolName } from "./tool-error-summary.js";
+import { shortenLoggedToolError } from "./tool-error-text.js";
 import { ToolInputError } from "./tool-input-error.js";
 import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
-import { jsonResult, payloadTextResult } from "./tools/tool-results.js";
+import { jsonResult, jsonResultWithModelPayload, payloadTextResult } from "./tools/tool-results.js";
 
 type ToolExecuteArgs = Parameters<ToolDefinition["execute"]>;
 const toolDefinitionSources = new WeakMap<ToolDefinition, AnyAgentTool>();
@@ -77,15 +78,20 @@ function buildToolExecutionErrorResult(params: {
   const permissionMissing = readNodePermissionError(params.cause);
   const execDenied =
     isExecLikeToolName(params.toolName) && extractErrorCode(params.cause) === "SYSTEM_RUN_DENIED";
-  return jsonResult({
+  const error = readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message;
+  const payload = {
     status: "error",
     tool: params.toolName,
-    error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
+    error,
     ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
     ...(execDenied && isRecord(params.cause) && params.cause.timedOut === true
       ? { timedOut: true }
       : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
+  };
+  return jsonResultWithModelPayload(payload, {
+    ...payload,
+    error: shortenLoggedToolError({ toolName: params.toolName, text: error, error: params.cause }),
   });
 }
 

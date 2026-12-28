@@ -9,7 +9,7 @@ import {
   wrapToolWithBeforeToolCallHook,
 } from "../agents/agent-tools.before-tool-call.js";
 import { getBeforeToolCallHookContext } from "../agents/before-tool-call-metadata.js";
-import { boundToolErrorText } from "../agents/tool-error-text.js";
+import { presentToolError } from "../agents/tool-error-text.js";
 import { isToolResultError } from "../agents/tool-result-error.js";
 import { isAutomationsToolName } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -112,7 +112,15 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
       } catch (err) {
         return {
           content: [
-            { type: "text", text: boundToolErrorText(`Tool error: ${formatErrorMessage(err)}`) },
+            {
+              type: "text",
+              text: presentToolError({
+                toolName: params.name,
+                toolCallId,
+                text: `Tool error: ${formatErrorMessage(err)}`,
+                error: err,
+              }),
+            },
           ],
           isError: true,
         };

@@ -15,6 +15,7 @@ import {
   consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
   readToolExecutionRefusal,
 } from "../tool-effect-receipt.js";
+import { presentToolError } from "../tool-error-text.js";
 import { formatToolExecutionErrorMessage } from "../tool-execution-error.js";
 import { resolveToolResultFailureKind } from "../tool-result-error.js";
 import { createAgentHarnessToolExecutionBoundaryRegistry } from "./tool-execution.js";
@@ -155,20 +156,14 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     return isPromiseLike(response) ? await response : response;
   } catch (error) {
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
-    const failureText = await boundToolResult(
-      {
-        content: [
-          { type: "text", text: formatToolExecutionErrorMessage(error, "Tool execution failed.") },
-        ],
-      },
-      params.resultBound?.contextWindowTokens,
-      params.resultBound?.spill,
-      0,
-      "error",
-    );
     const response = params.onError({
       error,
-      message: failureText.content.map((block) => block.text).join("\n"),
+      message: presentToolError({
+        toolName: params.call.toolName,
+        toolCallId: params.call.toolCallId,
+        text: formatToolExecutionErrorMessage(error, "Tool execution failed."),
+        error,
+      }),
       boundary,
       startedAt,
       executedArguments: boundary.executedArguments,

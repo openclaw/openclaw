@@ -147,18 +147,3 @@ describe("untrusted-content frames survive the bound", () => {
     expect(await fs.readFile(notice[2]!, "utf8")).toBe(full);
   });
 });
-
-it.each([
-  { details: { mcpServer: "docs", status: "error" }, maxChars: 8_000 },
-  { details: { mcpServer: "docs" }, maxChars: 60_000 },
-  { details: { status: "failed", exitCode: 1 }, maxChars: 60_000 },
-])("limits only MCP server errors to the error size: $details", async ({ details, maxChars }) => {
-  const text = "x".repeat(60_000);
-  const bounded = await boundToolResult(
-    { content: [{ type: "text", text }], details },
-    1_000_000,
-    false,
-  );
-  expect(textOf(bounded.content)[0]?.length).toBeLessThanOrEqual(maxChars);
-  expect(textOf(bounded.content)[0] === text).toBe(maxChars === 60_000);
-});

@@ -19,6 +19,7 @@ import {
   resolveHostToolConstructionPlan,
   type ToolGrantOptions,
   boundAgentHarnessToolResult,
+  presentAgentHarnessToolError,
   getInternalToolResultContentSource,
   createAgentHarnessToolSurfaceRuntimeAsync,
   readToolExecutionRefusal,
@@ -397,14 +398,14 @@ function convertOpenClawToolToSdkTool(
       console.warn("[copilot-tool-bridge] onToolCompleted handler threw; continuing", error);
     }
   };
-  const failureResult = async (
+  const failureResult = (
     executedArgs: unknown,
     invocation: ToolInvocation,
     startedAt: number,
     message: string,
     error: unknown,
     executionStarted: boolean,
-  ): Promise<ToolResultObject> => {
+  ): ToolResultObject => {
     const errorMessage = toCopilotToolError(error).message;
     const terminal = input.attemptParams.observeToolTerminal?.({
       toolCallId: invocation.toolCallId,
@@ -429,15 +430,13 @@ function convertOpenClawToolToSdkTool(
       error: errorMessage,
       startedAt,
     });
-    const bounded = await boundAgentHarnessToolResult(
-      textResult(message, undefined),
-      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
-      resolveCopilotSpill(input),
-      0,
-      "error",
-    );
     return createFailureResult(
-      bounded.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"),
+      presentAgentHarnessToolError({
+        toolName: sourceTool.name,
+        toolCallId: invocation.toolCallId,
+        text: message,
+        error,
+      }),
       error,
     );
   };

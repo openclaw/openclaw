@@ -8,15 +8,11 @@ import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-r
 import { executeAgentToolGate } from "../agents/agent-tool-availability.js";
 import { runBeforeToolCallHook, type HookContext } from "../agents/agent-tools.before-tool-call.js";
 import { runLoopbackTool } from "../agents/cli-runner/loopback-tool-interruption.js";
-import {
-  boundToolResult,
-  isMcpServerErrorResult,
-} from "../agents/embedded-agent-runner/tool-result-bound.js";
 import { extractToolErrorMessage } from "../agents/embedded-agent-tool-results.js";
 import { createGatewayToolPolicyAssertion } from "../agents/gateway-tool-policy.js";
 import { runAgentHarnessAfterToolCallHook } from "../agents/harness/hook-helpers.js";
 import { readToolExecutionRefusal } from "../agents/tool-effect-receipt.js";
-import { boundToolErrorText } from "../agents/tool-error-text.js";
+import { presentToolError } from "../agents/tool-error-text.js";
 import {
   formatToolExecutionErrorMessage,
   protectNetworkToolExecutionError,
@@ -85,10 +81,7 @@ export async function handleMcpJsonRpc(params: {
 }): Promise<object | null> {
   const { id, method, params: methodParams } = params.message;
   const toolError = (text: string) =>
-    jsonRpcResult(id, {
-      content: [{ type: "text", text: boundToolErrorText(text) }],
-      isError: true,
-    });
+    jsonRpcResult(id, { content: [{ type: "text", text }], isError: true });
 
   switch (method) {
     case "initialize": {
@@ -132,27 +125,26 @@ export async function handleMcpJsonRpc(params: {
       if (!tool) {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
+      const toolCallId = `mcp-${crypto.randomUUID()}`;
       const execution = await executeMcpLoopbackToolCall({
         tool,
         toolName,
         toolArgs,
-        toolCallId: `mcp-${crypto.randomUUID()}`,
+        toolCallId,
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
         onToolCallResult: params.onToolCallResult,
         onToolCallPrepared: params.onToolCallPrepared,
-        present: async (result, isError) => {
-          const visible = isMcpServerErrorResult(result)
-            ? await boundToolResult(result, undefined)
-            : result;
-          return copyInternalToolResultState(
+        present: (result, isError) =>
+          copyInternalToolResultState(
             result,
-            jsonRpcResult(id, { content: normalizeToolCallContent(visible), isError }),
-          );
-        },
+            jsonRpcResult(id, { content: normalizeToolCallContent(result), isError }),
+          ),
       });
-      return "message" in execution ? toolError(execution.message) : execution.value;
+      return "message" in execution
+        ? toolError(presentToolError({ toolName, toolCallId, text: execution.message }))
+        : execution.value;
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);
@@ -177,7 +169,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
   ) => void;
   onToolCallPrepared?: (call: { toolName: string; args: Record<string, unknown> }) => void;
   validateFinalArgs?: (args: Record<string, unknown>) => Promise<void>;
-  present: (result: McpLoopbackToolResult, isError: boolean) => T | Promise<T>;
+  present: (result: McpLoopbackToolResult, isError: boolean) => T;
 }): Promise<{ value: T } | { message: string }> {
   const { tool, toolName, toolArgs, toolCallId } = params;
   const startedAt = Date.now();
@@ -214,7 +206,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
     if (readToolExecutionRefusal(tool.execute)?.pureGate === true) {
       const result = await executeAgentToolGate(tool, toolCallId, toolArgs, params.signal);
       reportToolCallResult({ outcome: "blocked", deniedReason: "tool_result_blocked" }, result);
-      return { value: await params.present(result, true) };
+      return { value: params.present(result, true) };
     }
     const assertGatewayToolPolicy = createGatewayToolPolicyAssertion(
       tool,
@@ -298,7 +290,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
         result,
         USER_TOOL_INTERRUPTION_MESSAGE,
       );
-      return { value: await params.present(result, false) };
+      return { value: params.present(result, false) };
     }
     const refusal = readToolExecutionRefusal(result);
     const failureKind = refusal ? "blocked" : resolveToolResultFailureKind(result);
@@ -310,7 +302,7 @@ export async function executeMcpLoopbackToolCall<T>(params: {
       refusal?.reason ??
         (failureKind ? (extractToolErrorMessage(result) ?? "Tool execution failed") : undefined),
     );
-    return { value: await params.present(result, failureKind !== undefined) };
+    return { value: params.present(result, failureKind !== undefined) };
   } catch (error) {
     const message = formatToolExecutionErrorMessage(error, "tool execution failed");
     reportToolCallResult(

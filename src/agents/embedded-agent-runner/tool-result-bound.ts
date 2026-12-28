@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { MAX_TOOL_ERROR_TEXT_CHARS } from "../../../packages/agent-core/src/tool-error-text.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
   findExternalContentFrames,
@@ -160,28 +159,16 @@ function cutFrames<T extends { content: unknown[] }>(
   return { ...result, content };
 }
 
-export function isMcpServerErrorResult(result: { details?: unknown }): boolean {
-  return (
-    isRecord(result.details) &&
-    typeof result.details.mcpServer === "string" &&
-    result.details.status === "error"
-  );
-}
-
 export async function boundToolResult<T extends { content: unknown[]; details?: unknown }>(
   result: T,
   contextWindowTokens: number | undefined,
   spill?: PrivateTempFileOptions | false,
   reservedChars = 0,
-  kind: "result" | "error" = "result",
 ): Promise<T> {
   const budget = resolveToolResultBudget(contextWindowTokens) ?? {
     maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
     maxContextChars: Infinity,
   };
-  if (kind === "error" || isMcpServerErrorResult(result)) {
-    budget.maxChars = Math.min(budget.maxChars, MAX_TOOL_ERROR_TEXT_CHARS);
-  }
   budget.maxChars = Math.max(0, budget.maxChars - reservedChars);
   if (
     truncateToolResultMessage(result, budget.maxChars) === result &&

@@ -508,19 +508,15 @@ describe("createCopilotToolBridge tool conversion", () => {
     await fs.rm(spillPath!, { force: true });
   });
 
-  it("bounds a large thrown error for the model and keeps it whole for observers", async () => {
+  it("shortens a large thrown error for the model and keeps it whole for observers", async () => {
     const error = new Error(`FIRST ${"traceback line ".repeat(4_000)}LAST`);
     const sourceTool = makeTool({ execute: vi.fn().mockRejectedValue(error) });
     const result = await invoke(await toSdk(sourceTool, {}), {});
     const text = (result as { textResultForLlm: string }).textResultForLlm;
-    const spillPath = /Full output: ([^\]\s]+)/u.exec(text)?.[1];
 
-    expect(text.length).toBeLessThanOrEqual(8_000);
-    expect(text).toContain("FIRST");
-    expect(text).toMatch(/LAST$/u);
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(text).toMatch(/FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\. Full error is in/u);
     expect(result).toMatchObject({ resultType: "failure", error: error.message });
-    expect(await fs.readFile(spillPath!, "utf8")).toContain(error.message);
-    await fs.rm(spillPath!, { force: true });
   });
 
   it("returns a failure result when prepareArguments throws", async () => {
