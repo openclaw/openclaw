@@ -1,5 +1,7 @@
-import type { Model } from "openclaw/plugin-sdk/llm";
+import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
+import { convertResponsesMessages } from "../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
+import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../packages/ai/src/transports/provider-replay-context.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { applyAgentCompactionSettingsFromConfig } from "../agent-settings.js";
@@ -417,6 +419,65 @@ describe("AgentSession small-context compaction", () => {
     expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
       1,
     );
+  });
+
+  it("drops the oldest sent reasoning when a summary request is refused", async () => {
+    const model = { ...testModel, reasoning: true, contextWindow: 64_000, maxTokens: 1_024 };
+    const sessionManager = SessionManager.inMemory();
+    await sessionManager.appendMessageAsync(makeUserMessage("Count every shelf.", 1));
+    for (let turn = 0; turn < 8; turn += 1) {
+      const source = turn < 2 ? { ...model, baseUrl: "https://earlier.example.test" } : model;
+      const thinking = {
+        type: "thinking" as const,
+        thinking: "",
+        thinkingSignature: JSON.stringify({
+          type: "reasoning",
+          id: `rs_${turn}`,
+          summary: [],
+          encrypted_content: `sealed-${turn}`,
+        }),
+        openclawReasoningReplay: buildOpenAIResponsesReasoningReplayMetadata(source),
+      };
+      const reply = createAssistant(
+        model,
+        [thinking, { type: "toolCall", id: `call-${turn}`, name: "read", arguments: {} }],
+        "toolUse",
+      );
+      Object.assign(reply.usage, { reasoningTokens: 6_000 });
+      await sessionManager.appendMessageAsync(reply);
+      await sessionManager.appendMessageAsync(
+        makeTextToolResult(`call-${turn}`, "read", "box ".repeat(2_000), false, turn + 2),
+      );
+    }
+    await sessionManager.appendMessageAsync(makeUserMessage("Now finish.", 20));
+    const { session } = await createTestSession({
+      model,
+      settingsManager: smallSettings(),
+      sessionManager,
+    });
+    const sent: string[][] = [];
+    streamMocks.streamSimple.mockImplementation(
+      (activeModel: Model, context: Context, options?: SimpleStreamOptions) => {
+        const input = convertResponsesMessages(activeModel, context, new Set(), {
+          replayResponsesItemIds: false,
+        });
+        void options?.onPayload?.({ input }, activeModel);
+        sent.push(JSON.stringify(input).match(/sealed-\d/g) ?? []);
+        return createAssistantResultStream(
+          sent.length === 1
+            ? {
+                ...createAssistant(activeModel, [], "error"),
+                errorMessage: "Your input exceeds the context window of this model.",
+              }
+            : createAssistant(activeModel, checkpointText()),
+        );
+      },
+    );
+
+    await session.compact();
+
+    const eligible = ["sealed-2", "sealed-3", "sealed-4", "sealed-5", "sealed-6", "sealed-7"];
+    expect(sent).toEqual([eligible, eligible.slice(1)]);
   });
 
   it("fits a manual checkpoint's quotes to the model window", async () => {

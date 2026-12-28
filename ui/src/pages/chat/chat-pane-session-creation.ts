@@ -288,7 +288,10 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     };
   }
 
-  protected readonly createSession = async (harnessUpdateSummary?: string): Promise<boolean> => {
+  protected readonly createSession = async (
+    harnessUpdateSummary?: string,
+    newCommandText?: string,
+  ): Promise<boolean> => {
     const state = this.state;
     if (
       !state ||
@@ -331,7 +334,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     const scope = { context, state, client, generation: this.connectionGeneration };
     const isCurrent = () =>
       this.isConnectionScopeCurrent(scope) && this.context.sessions === sessions;
-    if (!canCreateChatSession(state)) {
+    if (!canCreateChatSession(state, preservesBoard ? undefined : newCommandText)) {
       setChatError(state, t("chat.sendErrors.newSessionBusy"));
       return false;
     }
@@ -360,6 +363,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         preservesBoard,
         createParams,
         harnessUpdateSummary,
+        newCommandText,
         readCreateAccess,
         signal,
         isCurrent,

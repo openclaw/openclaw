@@ -64,6 +64,7 @@ async function collectWorkspaceStatusPluginVersionReadiness(params: {
     const status = await gatherDaemonStatus({
       rpc: { timeout: params.options?.nonInteractive === true ? "3000" : "10000", json: true },
       probe: true,
+      probeForPluginVersionOnly: true,
       requireRpc: false,
       deep: params.options?.deep === true,
       allowExecSecretRefs: params.options?.allowExec === true,

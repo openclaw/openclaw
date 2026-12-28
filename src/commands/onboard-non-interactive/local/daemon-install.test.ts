@@ -28,6 +28,12 @@ const serviceReadCommand = vi.hoisted(() => vi.fn());
 const ensureSystemdUserLingerNonInteractive = vi.hoisted(() => vi.fn(async () => {}));
 const isSystemdUserServiceAvailable = vi.hoisted(() => vi.fn(async () => true));
 
+// mock-isolation: Onboarding fixtures do not publish host launchers or edit host PATH.
+vi.mock("../../../daemon/terminal-cli.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../daemon/terminal-cli.js")>()),
+  installGatewayTerminalCli: vi.fn(async () => {}),
+}));
+
 vi.mock("../../daemon-install-helpers.js", () => ({
   buildGatewayInstallPlan,
   gatewayInstallErrorHint,

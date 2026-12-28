@@ -43,6 +43,7 @@ import {
   reserveSessionControllerSource,
   retireSessionControllerInput,
   sessionControllerMailboxes,
+  type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
 import { captureSessionTarget } from "../../../sessions/session-controller.target.js";
 import { buildAgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
@@ -205,11 +206,16 @@ export function registerRequesterRestartDeliveryTests<Response>({
     },
   );
 
+  const arriving = { pile: true, busy: true, arriving: true } as const;
   it.each([
     { name: "a later turn answered something else", turn: "later", status: "done", wakes: 1 },
     { name: "five results wait", turn: "later", status: "done", pile: true, wakes: 1 },
     { name: "a pile lost its queue rows", turn: "later", pile: true, unqueued: true, wakes: 1 },
     { name: "a later turn is still running", turn: "later", busy: true, wakes: 1 },
+    { name: "more arrive", turn: "later", ...arriving, wakes: 2 },
+    { name: "the queued turn fails", turn: "later", ...arriving, fails: true, wakes: 2 },
+    { name: "the queued turn is stopped", turn: "later", ...arriving, stopped: true, wakes: 1 },
+    { name: "a restart finds one queued", turn: "later", pile: true, restarted: true, wakes: 1 },
     { name: "the newer turn fails", turn: "later", status: "done", fails: true, wakes: 2 },
     { name: "the newer turn is stopped", turn: "later", busy: true, stopped: true, wakes: 1 },
     { name: "an interrupted turn will resume", turn: "later", resuming: true, wakes: 1 },
@@ -240,12 +246,14 @@ export function registerRequesterRestartDeliveryTests<Response>({
       fails?: boolean;
       pile?: boolean;
       unqueued?: boolean;
+      arriving?: boolean;
+      restarted?: boolean;
       older?: "cancelled" | "consumed";
       people?: "two" | "one" | "unknown" | "changed";
       followup?: boolean;
     } = scenario;
     const hasRunningChild = facts.sibling || facts.nested;
-    const olderStarts = hasRunningChild || facts.stopped;
+    const olderStarts = hasRunningChild || (facts.stopped && !facts.arriving);
     const at = (second: number) => Date.now() - 60_000 + second * 1_000;
     const wake = { status: "dispatching" as const, attemptCount: 1, rearmGeneration: 1 };
     const names = ["first", "second", ...(facts.pile ? ["third", "fourth", "fifth"] : [])];
@@ -278,7 +286,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       }).runId;
     const olderRunId = children[0]!.runId;
     const savedRunIds = new Map([[olderRunId, facts.older ? wakeRunId(olderRunId) : "saved-wake"]]);
-    if (facts.pile) {
+    if (facts.pile && !facts.restarted) {
       savedRunIds.set(newestRunId, wakeRunId(newestRunId));
     }
     const queued = [...savedRunIds.values()].map((runId): Owed => ({
@@ -291,7 +299,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       kind: "exec",
       text: "Saved wake",
     }));
-    for (const input of facts.unqueued || facts.older ? [] : queued) {
+    for (const input of facts.unqueued || facts.older || facts.arriving ? [] : queued) {
       await owe(input);
     }
     if (facts.older === "cancelled") {
@@ -322,14 +330,16 @@ export function registerRequesterRestartDeliveryTests<Response>({
       receipt!.finish("cancelled", "failed");
       await receipt!.settled?.();
     }
-    for (const [index, child] of children.entries()) {
-      const savedRunId = savedRunIds.get(child.runId);
+    const saveChild = async (index: number) => {
+      const child = children[index]!;
+      const savedRunId = facts.arriving ? undefined : savedRunIds.get(child.runId);
       await registry.addSubagentRunForTests({
         ...child,
         childAgentId: "main",
         childSessionIdentity: await prepareChildSession(child.childSessionKey, `sess-${index}`),
         requesterSessionKey,
         requesterAgentId: "main",
+        ...(facts.busy ? { requesterStorePath: sessionStorePath } : {}),
         ...(facts.routes
           ? { requesterOrigin: { channel: ["telegram", "discord"][index], to: "dm:operator" } }
           : {}),
@@ -378,6 +388,9 @@ export function registerRequesterRestartDeliveryTests<Response>({
             : {}),
         },
       });
+    };
+    for (const index of facts.arriving ? [0] : children.keys()) {
+      await saveChild(index);
     }
     if (hasRunningChild) {
       await registry.addSubagentRunForTests({
@@ -401,6 +414,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       });
     }
     let endTurn = facts.resuming ? () => {} : undefined;
+    let queue: SessionControllerInput[] | undefined;
     if (facts.busy) {
       const input = reserveSessionControllerSource(requesterSessionKey, {
         policy: { mode: "followup" },
@@ -418,11 +432,17 @@ export function registerRequesterRestartDeliveryTests<Response>({
       await vi.advanceTimersByTimeAsync(0);
       const claim = await pending;
       endTurn = () => releaseSessionControllerClaim(claim);
+      queue = input.mailbox.entries;
       onTestFinished(() => releaseSessionControllerClaim(claim));
     }
     const context = createGatewayContext();
-    for (const child of hasRunningChild ? [...children, sibling] : children) {
+    const bindChild = (child: (typeof children)[number]) =>
       bindGatewayContextResolver(subagentRuns.get(child.runId)!, context.resolveGatewayContext);
+    for (const child of facts.arriving ? [children[0]!] : children) {
+      bindChild(child);
+    }
+    if (hasRunningChild) {
+      bindChild(sibling);
     }
     const custody = {
       signal: new AbortController().signal,
@@ -504,12 +524,13 @@ export function registerRequesterRestartDeliveryTests<Response>({
         return dispatch(request);
       });
     }
+    const endedChild = children[facts.arriving ? 0 : 1]!;
     if (facts.fails) {
       const dispatch = callGatewayMock.getMockImplementation()!;
       onTestFinished(() => void callGatewayMock.mockImplementation(dispatch));
       callGatewayMock.mockImplementation(async (request) => {
         const runId = request.params?.idempotencyKey;
-        if (request.method !== "agent" || !String(runId).includes(children[1]!.runId)) {
+        if (request.method !== "agent" || !String(runId).includes(endedChild.runId)) {
           return dispatch(request);
         }
         const input = [...sessionControllerMailboxes()]
@@ -521,22 +542,44 @@ export function registerRequesterRestartDeliveryTests<Response>({
     }
     await registry.initSubagentRegistry();
     await registry.activateSubagentRegistry(() => context);
-    await flushOwnedWork();
+    const flushWakes = () =>
+      queue ? vi.waitFor(() => expect(queue).toHaveLength(2)) : flushOwnedWork();
+    await flushWakes();
+    for (let index = 1; facts.arriving && index < children.length; index++) {
+      await saveChild(index);
+      bindChild(children[index]!);
+      const { mock } = vi.mocked(maybeWakeRequesterAfterAllChildrenSettled);
+      const seen = mock.calls.length;
+      await registry.testing.sweepOnceForTests();
+      await vi.waitFor(() => {
+        const waited = mock.settledResults
+          .slice(seen)
+          .some(
+            ({ type }, call) =>
+              type === "fulfilled" &&
+              mock.calls[seen + call]?.[0].settledEntry.runId === children[index]!.runId,
+          );
+        expect(waited || queue!.length > 2).toBe(true);
+      });
+      expect(queue).toHaveLength(2);
+    }
     if (endTurn) {
       await registry.testing.sweepOnceForTests();
-      await flushOwnedWork();
+      await flushWakes();
       expect(getRequesterWakeCalls()).toHaveLength(0);
       const waiting = loadSubagentRegistryFromSqlite();
       expect(children.every((child) => waiting.get(child.runId)?.requesterSettleWake)).toBe(true);
       if (facts.stopped) {
-        await registry.retireSubagentObligations(subagentRuns.get(children[1]!.runId)!, () => {}, {
+        await registry.retireSubagentObligations(subagentRuns.get(endedChild.runId)!, () => {}, {
           requesterNotified: true,
         });
       }
       endTurn();
       await saveParent({ ...parent, lastRunId: turnRunId, status: "done", endedAt: at(10) });
     }
-    await registry.testing.sweepOnceForTests();
+    if (!facts.busy) {
+      await registry.testing.sweepOnceForTests();
+    }
     await flushOwnedWork();
     if (followup) {
       expect(getRequesterWakeCalls()).toHaveLength(1);
@@ -554,7 +597,15 @@ export function registerRequesterRestartDeliveryTests<Response>({
         expect(children.filter((child) => message.includes(child.runId))).toHaveLength(1);
       }
     }
-    if (facts.fails) {
+    if (facts.arriving) {
+      expect(
+        getRequesterWakeCalls().map((call) =>
+          children.flatMap((child, index) =>
+            String(call.params?.message).includes(child.runId) ? [index] : [],
+          ),
+        ),
+      ).toEqual(facts.stopped ? [[1, 2, 3, 4]] : [[0], [1, 2, 3, 4]]);
+    } else if (facts.fails) {
       expect(getRequesterWakeCalls()[1]?.params?.idempotencyKey).toContain(children[0]!.runId);
     }
     if (scenario.wakes === 1) {
@@ -571,7 +622,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       }
       const message = getRequesterWakeCalls()[0]?.params?.message;
       expect(children.filter((child) => String(message).includes(child.runId))).toEqual(
-        facts.older ? [children[1]] : children,
+        facts.older || facts.arriving ? children.slice(1) : children,
       );
     }
     const saved = loadSubagentRegistryFromSqlite();

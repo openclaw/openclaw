@@ -211,7 +211,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                 </Match>
                 <Match when={displayPhase() === "starting"}>
                   <div class="wizard-step__progress" role="status" aria-busy="true">
-                    <span class="wizard-step__spinner" aria-hidden="true" />
+                    <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
                     {t(copy().starting)}
                   </div>
                 </Match>
@@ -377,7 +377,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
                             }
                           >
                             <div class="wizard-step__progress" role="status" aria-busy="true">
-                              <span class="wizard-step__spinner" aria-hidden="true" />
+                              <span class="spinner-art wizard-step__spinner" aria-hidden="true" />
                               {t("modelSetup.wizard.working")}
                             </div>
                           </Show>

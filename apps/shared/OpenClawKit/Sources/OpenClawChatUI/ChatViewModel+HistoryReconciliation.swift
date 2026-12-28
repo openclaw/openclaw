@@ -715,23 +715,29 @@ extension OpenClawChatViewModel {
     /// Retained local rows keep their place after their nearest surviving predecessor, or before their nearest
     /// surviving successor when no predecessor survives. A row with neither is newer than every history row and
     /// goes to the end. Appending them moved unpersisted voice consult answers below every later turn.
+    /// A user message follows every row it was sent after, even one that history moved below its neighbor.
     static func insertingRetainedMessages(
         _ retainedIDs: Set<UUID>,
         from previous: [OpenClawChatMessage],
         into reconciled: [OpenClawChatMessage]) -> [OpenClawChatMessage]
     {
         guard !retainedIDs.isEmpty else { return reconciled }
-        let anchors = Set(reconciled.lazy.map(\.id))
+        let anchors = Dictionary(
+            reconciled.lazy.enumerated().map { ($0.element.id, $0.offset) },
+            uniquingKeysWith: { first, _ in first })
         var retained: [UUID?: [Int]] = [:]
         var firstAnchor: UUID?
         var anchor: UUID?
+        var lastAnchor: (id: UUID, position: Int)?
         var count = 0
         for index in previous.indices {
             let id = previous[index].id
-            if anchors.contains(id) {
+            if let position = anchors[id] {
                 firstAnchor = firstAnchor ?? id
                 anchor = id
+                if position >= lastAnchor?.position ?? 0 { lastAnchor = (id, position) }
             } else if retainedIDs.contains(id) {
+                if previous[index].role.lowercased() == "user" { anchor = lastAnchor?.id }
                 retained[anchor, default: []].append(index)
                 count += 1
             }
@@ -802,21 +808,33 @@ extension OpenClawChatViewModel {
 extension OpenClawChatViewModel {
     @discardableResult
     public func resumeFromForeground() -> Task<Void, Never> {
-        // Reconcile wall-clock expiry before presenting controls, even if a sleeping task has not resumed yet.
+        self.expireOverdueQuestions()
+        return Task { _ = await self.refreshRunStateAfterForeground() }
+    }
+
+    /// Reconciles wall-clock expiry before presenting controls, even if a sleeping task has not resumed yet.
+    func expireOverdueQuestions() {
         let now = Date()
         for model in self.questionCards where model.localExpiryDelay(at: now) == 0 {
             self.expireQuestionIfNeeded(model, at: now)
         }
-        return Task { await self.refreshRunStateAfterForeground() }
     }
 
-    private func refreshRunStateAfterForeground() async {
-        if self.usesWebConversation { self.loadWebConversationChrome()
-            return
+    func refreshRunStateAfterForeground() async -> RunHistoryRefreshResult {
+        if self.usesWebConversation {
+            self.loadWebConversationChrome()
+            return .failed
         }
+        guard await self.transport.hasLiveConnection() != false else {
+            await self.pollHealthIfNeeded(force: true, sessionSnapshot: self.currentSessionSnapshot())
+            return .failed
+        }
+        let wasPending = self.needsForegroundCatchUp
+        self.needsForegroundCatchUp = false
         let context = self.beginHistoryRequest()
         let refresh = await refreshHistoryAfterRun(historyRequest: context)
-        guard self.isCurrentSession(context.session) else { return }
+        guard self.isCurrentSession(context.session) else { return refresh }
+        if wasPending, !refresh.applied { self.needsForegroundCatchUp = true }
         if refresh.applied,
            refresh.runSnapshotApplied,
            context.runOwnershipGeneration == self.runOwnershipGeneration,
@@ -839,6 +857,8 @@ extension OpenClawChatViewModel {
             }
         }
         await pollHealthIfNeeded(force: true, sessionSnapshot: context.session)
+        if refresh.applied { await self.markCurrentSessionReadIfPresented(context.session) }
+        return refresh
     }
 
     func canApplyHistory(_ request: HistoryRequest) -> Bool {
@@ -847,7 +867,7 @@ extension OpenClawChatViewModel {
             request.cursorGeneration == self.historyCursorGeneration
     }
 
-    func invalidateHistoryCursor(replacingCanonicalHistory: Bool = false) {
+    func invalidateHistoryCursor(replacingCanonicalHistory: Bool = false, cuttingTranscript: Bool = false) {
         // A new route/session must not wait for an unresponsive old transport.
         self.historyRefresh?.task.cancel()
         self.historyRefresh = nil
@@ -855,6 +875,7 @@ extension OpenClawChatViewModel {
         self.historyDeltaCursor = nil
         if replacingCanonicalHistory { self.historyRouteLocalUserEchoIDs = [] }
         self.historyRequiresCanonicalReplacement = self.historyRequiresCanonicalReplacement || replacingCanonicalHistory
+        self.historyCutsTranscript = self.historyCutsTranscript || cuttingTranscript
         #if os(iOS)
         self.pendingRewind?.historyRevision = nil
         self.appliedRewindRevision = nil
@@ -870,6 +891,7 @@ extension OpenClawChatViewModel {
         #if os(iOS)
         self.pendingRewind = nil
         #endif
+        self.runsHeldAcrossGap = nil
         self.sessionGeneration &+= 1
         self.invalidateHistoryCursor()
     }
@@ -912,6 +934,7 @@ extension OpenClawChatViewModel {
             historyMutationGeneration: self.historyMutationGeneration,
             progressCardGeneration: self.progressCardGeneration,
             runOwnershipGeneration: self.runOwnershipGeneration,
+            settingsPatchRevision: self.settingsPatchRevisionsByTarget[self.currentModelPatchTarget(), default: 0],
             latestUserTurn: captureLatestUserTurn ? Self.latestUserTurn(in: self.conversationMessages) : nil)
     }
 
@@ -934,7 +957,18 @@ extension OpenClawChatViewModel {
         guard self.canApplyHistory(request) else { return false }
         // A retained/cache-painted transcript is display, not evidence against a fresh empty page.
         let preservingOptimisticLocalMessages = preservingOptimisticLocalMessages && !self.isShowingCachedTranscript
-        self.applyHistorySessionInfo(payload)
+        self.applyHistorySessionInfo(payload, for: request)
+        #if os(iOS)
+        self.restoreSavedModelName()
+        if self.settingsAreUnchanged(since: request),
+           let row = payload.sessionRow, row.model != nil,
+           self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),
+           let active = self.activeSessionEntry(),
+           active.model == row.model, active.modelProvider == row.modelProvider
+        {
+            self.historyModelMetadataGeneration = self.sessionMetadataGeneration
+        }
+        #endif
         let replacingCanonicalHistory = replacingCanonicalHistory || request.replacingCanonicalHistory
         let isDelta = payload.kind == "delta"
         guard request.deltaCursor == self.historyDeltaCursor else { return false }
@@ -1001,6 +1035,10 @@ extension OpenClawChatViewModel {
         if replacingCanonicalHistory { self.pendingRewind?.historyRevision = payload.sessionRow?.lifecycleRevision }
         #endif
         self.historyRequiresCanonicalReplacement = false
+        if self.historyCutsTranscript {
+            self.historyCutsTranscript = false
+            self.appliedTranscriptCuts += 1
+        }
         self.historyDeltaMessageIDs = (isDelta || retainsAnsweredTurn ? self.historyDeltaMessageIDs : [])
             .union(canonical.map(\.id)).intersection(nextMessages.map(\.id))
         // Explicit idle includes terminal persistence. Only a current, complete
@@ -1012,9 +1050,12 @@ extension OpenClawChatViewModel {
             unmatchedProvisionalFinalIDs.isEmpty &&
             (isDelta || !preservingOptimisticLocalMessages || !incoming.isEmpty)
         replaceMessages(nextMessages, narrationSettled: narrationSettled)
+        let heldByGateway = payload.heldInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys)
+        self.gatewayHeldInputRunIDs.formUnion(heldByGateway)
         confirmOutboxCommands(
             in: incoming,
-            cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys))
+            cancelledRunIDs: payload.cancelledInputRunIDs.intersection(self.outboxMessageIDsByCommandID.keys),
+            consumedEventIDs: payload.consumedInputEventIDs.filter { self.outboxMessageIDsByCommandID[$0.key] != nil })
         self.prunePendingLocalUserEchoMessageIDs()
         self.clearProvisionalFinalMarkersAdoptedByHistory(incoming)
         self.pruneProvisionalFinalMessages()
@@ -1046,6 +1087,10 @@ extension OpenClawChatViewModel {
         // Live history is the source of truth: it clears the cached marker and
         // is written through so the next cold open pre-paints current rows.
         self.hasAppliedLiveHistory = true
+        self.outboxRestoreEvidence.latestAppliedHistoryRequestID = request.id
+        let entryIDs = Set(incoming.compactMap(\.transcriptMessageID))
+        self.outboxRestoreEvidence.confirmedEntryIDs = isDelta
+            ? self.outboxRestoreEvidence.confirmedEntryIDs.union(entryIDs) : entryIDs
         self.cancelTranscriptCacheRead()
         self.isShowingCachedTranscript = false
         self.recordTranscriptPresentationTarget(from: payload, isDelta: isDelta)
@@ -1157,12 +1202,35 @@ extension OpenClawChatViewModel {
         return nextMessages
     }
 
-    private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload) {
+    #if os(iOS)
+    private func settingsAreUnchanged(since request: HistoryRequest) -> Bool {
+        !self.isUpdatingSessionSettings &&
+            request.settingsPatchRevision ==
+            self.settingsPatchRevisionsByTarget[self.currentModelPatchTarget(), default: 0]
+    }
+    #endif
+
+    private func applyHistorySessionInfo(_ payload: OpenClawChatHistoryPayload, for request: HistoryRequest) {
         let reasoningLevel = payload.sessionInfo?.reasoningLevel
         if let key = self.currentSessionEntry()?.key,
            let index = self.sessions.firstIndex(where: { $0.key == key })
         {
             if let reasoningLevel { self.sessions[index].reasoningLevel = reasoningLevel }
+            #if os(iOS)
+            if self.isLoading, !self.hasCurrentSessionMetadata, self.settingsAreUnchanged(since: request),
+               let row = payload.sessionRow,
+               self.matchesCurrentSessionKey(incoming: row.key, agentId: row.agentId, current: self.sessionKey),
+               (row.updatedAt ?? 0) >= (self.sessions[index].updatedAt ?? 0),
+               row.model != self.sessions[index].model || row.modelProvider != self.sessions[index].modelProvider
+            {
+                self.updateCurrentSessionModel(
+                    modelID: row.model,
+                    modelProvider: row.modelProvider,
+                    sessionKey: key,
+                    agentID: row.agentId,
+                    syncSelection: false)
+            }
+            #endif
             return
         }
         // An older chat can sit outside the capped roster; its history row still carries the title and project.

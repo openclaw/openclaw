@@ -15,7 +15,10 @@ import { isWorkspaceAccessUnavailableError } from "../../agents/workspace-access
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { claimSystemEventTurn } from "../../infra/system-events.js";
+import {
+  claimSystemEventTurn,
+  consumeSelectedSystemEventEntries,
+} from "../../infra/system-events.js";
 import type { SubsystemLogger } from "../../logging/subsystem.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import type {
@@ -336,15 +339,19 @@ export async function settleSessionEventAttempt(params: {
           : terminal,
     };
   }
-  if (
-    !facts.previouslyCommitted &&
+  const untouched = !facts.previouslyCommitted && !facts.adopted && !facts.started;
+  if (untouched && unavailable && options.execResultStored) {
+    // The saved row is retried, so a copy left here would add one more on every try. Removing it
+    // must not cancel this turn: its outcome still has to say that the refusal was temporary.
+    ownership.release();
+    consumeSelectedSystemEventEntries(
+      resolveSystemEventQueueKey(options.sessionKey, options.agentId),
+      options.occurrences,
+    );
+  } else if (
+    untouched &&
     (options.preserveOccurrenceOnRejection ||
-      (!privateExec &&
-        unavailable &&
-        options.source !== "restart" &&
-        !options.recoverScriptWake)) &&
-    !facts.adopted &&
-    !facts.started
+      (!privateExec && unavailable && options.source !== "restart" && !options.recoverScriptWake))
   ) {
     ownership.release();
   } else {

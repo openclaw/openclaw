@@ -78,6 +78,7 @@ openclaw-portals-page:not([embedded]) > .portals-layout {
 }
 
 .portals-rail {
+  contain: size;
   min-width: 0;
   padding: 4px;
   overflow-y: auto;
@@ -473,6 +474,7 @@ openclaw-portals-page[embedded] .portals-empty {
   }
 
   .portals-rail {
+    contain: none;
     max-height: 190px;
   }
 
