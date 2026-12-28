@@ -56,6 +56,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { log } from "../logger.js";
 import {
   clearPromptCacheObservations,
   declarePromptHistoryRewrite,
@@ -198,6 +199,149 @@ it.each([
     }
   },
 );
+
+describe("provider count at the start of a turn", () => {
+  type Context = Parameters<StreamFn>[1];
+  type Fixture = Awaited<ReturnType<typeof createFixture>>;
+  const otherModel = { ...testModel, id: "other-model" };
+  const tool = (name: string) => ({ name, description: name, parameters: { type: "object" } });
+  const user = { role: "user" as const, content: "continue", timestamp: 1 };
+  const reply = (model = testModel) => ({
+    ...createAssistant(model, "measured", "stop", 22000),
+    timestamp: 2,
+  });
+  const base: Context = { messages: [user, reply(), user], tools: [tool("read")] };
+  const row = (
+    reason: string,
+    change: {
+      earlier?: Context;
+      compacted?: boolean;
+      context?: Partial<Context>;
+      arrange?: (fixture: Fixture) => void;
+      counted?: string;
+      reused?: number;
+    } = {},
+  ) => ({ reason, change });
+  const restart = (fixture: Fixture) => {
+    fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
+  };
+
+  it.each([
+    row("reused after a restart", { reused: 22001 }),
+    row("reused with an unchanged prefix", {
+      earlier: { ...base, messages: [user] },
+      context: { messages: [user, reply(), user] },
+      reused: 22001,
+    }),
+    row("changed:tools", { earlier: { ...base, tools: [tool("write")] } }),
+    row("changed:compaction", { earlier: base, compacted: true }),
+    row("partial-history", {
+      arrange: ({ attempt }) => {
+        attempt.config = { plugins: { slots: { contextEngine: "external" } } };
+      },
+    }),
+    row("tools-not-restored", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = undefined;
+      },
+    }),
+    row("new-tool", { context: { tools: [tool("read"), tool("write")] } }),
+    row("image", {
+      context: {
+        messages: [
+          { ...user, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+          reply(),
+          user,
+        ],
+      },
+    }),
+    row("partial-measurement", {
+      arrange: ({ manager }) => {
+        manager.appendMessage(createAssistant(otherModel, "other"));
+      },
+    }),
+    row("system-prompt:restarted:model-change", { arrange: restart }),
+    row("system-prompt:restarted:model-change", {
+      earlier: { ...base, messages: [user] },
+      arrange: restart,
+    }),
+    row("reply-before-change", {
+      arrange: ({ input }) => {
+        input.prepared.sessionRuntime.state.restoredTools = {
+          names: new Set(["read"]),
+          savedAt: new Date(3).toISOString(),
+        };
+      },
+    }),
+    row("no-usable-reply", {
+      context: { messages: [user, reply(), user, reply(otherModel), user] },
+    }),
+    row("no-usable-reply", {
+      context: {
+        messages: [
+          user,
+          { ...reply(), usage: { ...reply().usage, contextUsage: { state: "unavailable" } } },
+          user,
+        ],
+      },
+      counted: "none",
+    }),
+  ])("$reason", async ({ reason, change }) => {
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    const provider = () => createAssistantMessageEventStream();
+    const { sessionId, sessionKey } = (await createFixture(provider)).attempt;
+    clearPromptCacheObservations(sessionId);
+    try {
+      if (change.earlier) {
+        const earlier = await createFixture(provider);
+        await earlier.streamGuards.onModelRequest(testModel, change.earlier);
+      }
+      if (change.compacted) {
+        declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
+      }
+      const fixture = await createFixture(provider, { deferStreamGuards: true });
+      const { state } = fixture.input.prepared.sessionRuntime;
+      state.systemPromptSeries = "pinned";
+      state.restoredTools = { names: new Set(["read"]) };
+      change.arrange?.(fixture);
+      fixture.prepareStreamGuards();
+      info.mockClear();
+      const { previousRequest } = await fixture.streamGuards.onModelRequest(testModel, {
+        ...base,
+        ...change.context,
+      });
+      expect(previousRequest?.contextTokens).toBe(change.reused);
+      const lines = info.mock.calls.flatMap(([line]) =>
+        line.startsWith("[context-pressure]") ? [line] : [],
+      );
+      expect(lines).toEqual(
+        change.reused === undefined
+          ? [
+              "[context-pressure] provider count not reused: runId=stream-custody-run " +
+                `reason=${reason} counted=${change.counted ?? "22001"} estimated=0`,
+            ]
+          : [],
+      );
+    } finally {
+      info.mockRestore();
+      clearPromptCacheObservations(sessionId);
+    }
+  });
+
+  it("stays silent in a chat without a reply", async () => {
+    const info = vi.spyOn(log, "info").mockImplementation(() => {});
+    try {
+      const { attempt, streamGuards } = await createFixture(() =>
+        createAssistantMessageEventStream(),
+      );
+      clearPromptCacheObservations(attempt.sessionId);
+      await streamGuards.onModelRequest(testModel, { messages: [user] });
+      expect(info).not.toHaveBeenCalledWith(expect.stringContaining("[context-pressure]"));
+    } finally {
+      info.mockRestore();
+    }
+  });
+});
 
 describe("installed replay repair ownership", () => {
   it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {

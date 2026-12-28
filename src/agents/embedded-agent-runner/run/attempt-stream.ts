@@ -449,6 +449,8 @@ export function installEmbeddedAttemptStreamGuards(
     );
     return messages.findLastIndex(({ timestamp }) => timestamp <= changedAt) + 1;
   };
+  const hasImage = ({ content }: Parameters<StreamFn>[1]["messages"][number]) =>
+    Array.isArray(content) && content.some(({ type }) => type === "image");
   const historyKey = attempt.sandboxSessionKey ?? attempt.sessionKey;
   const replaysWholeHistory =
     (attempt.config?.plugins?.slots?.contextEngine ?? "legacy") === "legacy" &&
@@ -502,47 +504,57 @@ export function installEmbeddedAttemptStreamGuards(
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
       const { restoredTools } = input.prepared.sessionRuntime.state;
-      const previousRequest =
+      const findStartAnchor = () => {
+        const rejected = request.prefixUnchanged
+          ? undefined
+          : request.requestGapMs !== undefined
+            ? `changed:${request.changes?.map(({ code }) => code).join("+") || "unknown"}`
+            : !replaysWholeHistory
+              ? "partial-history"
+              : !restoredTools
+                ? "tools-not-restored"
+                : !(context.tools ?? []).every(({ name }) => restoredTools.names.has(name))
+                  ? "new-tool"
+                  : context.messages.some(hasImage)
+                    ? "image"
+                    : mayHoldPartialMeasurement(
+                          sessionManager.buildSessionContext().messages,
+                          `${model.provider}/${model.id}`,
+                        )
+                      ? "partial-measurement"
+                      : undefined;
+        if (rejected || request.systemPromptSeries !== "pinned") {
+          return rejected ?? `system-prompt:${request.systemPromptSeries}`;
+        }
+        const from = request.prefixUnchanged
+          ? request.minimumAnchorIndex
+          : outdatedPrefixLength(context);
+        const usable = resolvePersistedRequestAnchor(context.messages, model, from);
+        const older = usable ?? resolvePersistedRequestAnchor(context.messages, model);
+        return usable ?? (older ? "reply-before-change" : "no-usable-reply");
+      };
+      const anchor =
         extendsRequest ??
         (adjacent && request.prefixUnchanged ? previous : undefined) ??
-        (request.requestIndex === 1 &&
-        (request.prefixUnchanged ||
-          (replaysWholeHistory &&
-            request.requestGapMs === undefined &&
-            restoredTools !== undefined &&
-            (context.tools ?? []).every(({ name }) => restoredTools.names.has(name)) &&
-            !context.messages.some(
-              ({ content }) =>
-                Array.isArray(content) && content.some(({ type }) => type === "image"),
-            ) &&
-            !mayHoldPartialMeasurement(
-              sessionManager.buildSessionContext().messages,
-              `${model.provider}/${model.id}`,
-            ))) &&
-        request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(
-              context.messages,
-              model,
-              request.prefixUnchanged ? request.minimumAnchorIndex : outdatedPrefixLength(context),
-            )
-          : undefined);
+        (request.requestIndex === 1 ? findStartAnchor() : undefined);
+      const previousRequest = typeof anchor === "string" ? undefined : anchor;
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
         context,
         fixedTokenPressure,
         previousRequest,
       });
-      const resumed = context.messages.some(({ role }) => role === "assistant");
-      if (!previousRequest && request.requestIndex === 1 && resumed) {
-        const changes = request.changes?.map(({ code }) => code).join("+") || "none";
-        const check =
-          request.requestGapMs === undefined
-            ? "no previous observation"
-            : `prefixUnchanged=${request.prefixUnchanged} minimumAnchorIndex=${request.minimumAnchorIndex} changes=${changes}`;
+      const replies = context.messages.filter((message) => message.role === "assistant");
+      if (typeof anchor === "string" && replies.length > 0) {
+        const counted = replies.flatMap(({ provider, model: id, usage }) =>
+          `${provider}/${id}` === `${model.provider}/${model.id}` &&
+          usage?.contextUsage?.state === "available"
+            ? usage.contextUsage.totalTokens
+            : [],
+        );
         log.info(
-          `[context-pressure] provider count not reused: runId=${attempt.runId} ` +
-            `estimated=${pressure.estimatedPromptTokens} messages=${context.messages.length} ` +
-            `systemPromptSeries=${request.systemPromptSeries} ${check}`,
+          `[context-pressure] provider count not reused: runId=${attempt.runId} reason=${anchor} ` +
+            `counted=${counted.at(-1) ?? "none"} estimated=${pressure.estimatedPromptTokens}`,
         );
       }
       const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
