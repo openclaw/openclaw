@@ -58,6 +58,7 @@ import { createChatPaneSessionPanelToggles } from "./chat-pane-session-panel-tog
 import {
   chatEditorHasFocus,
   focusChatComposerFromKeydown,
+  keyboardEventPathHasEditor,
   stopChatRunFromEscape,
 } from "./chat-pane-shared.ts";
 import { resolveSidebarLayoutForBoard } from "./chat-pane-sidebar-layout.ts";
@@ -399,8 +400,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   };
 
-  // The search field mounts after its lazy chunk loads. Until then, keep typed
-  // characters out of the composer draft and put them into the pending query.
+  // The search field mounts after its lazy chunk loads. Until then, put characters
+  // typed outside an editor into the pending query instead of the composer draft.
+  // An editor keeps its own keys, so it stays usable when the chunk fails to load.
   private readonly captureTranscriptSearchTyping = (event: KeyboardEvent) => {
     const search = getTranscriptState(this.presentationId).search;
     if (
@@ -415,7 +417,8 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       event.ctrlKey ||
       event.altKey ||
       event.key.length !== 1 ||
-      search.inputMounted
+      search.inputMounted ||
+      keyboardEventPathHasEditor(event)
     ) {
       return;
     }

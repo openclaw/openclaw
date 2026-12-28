@@ -142,6 +142,7 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
   });
 
   afterEach(() => {
+    searchChunk.release();
     Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_WEB_CHROME__");
     document.documentElement.classList.remove("openclaw-native-macos");
   });
@@ -169,6 +170,26 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
     expect(composer.value).toBe("draft");
     expect(document.activeElement).not.toBe(composer);
   });
+
+  it.each(["the composer", "another field"])(
+    "leaves typing in %s alone while the search field has not loaded",
+    async (field) => {
+      const pane = await mountPagePane();
+      const target =
+        field === "the composer"
+          ? getComposerTextarea(pane)
+          : document.body.appendChild(document.createElement("input"));
+
+      searchChunk.hold();
+      press(document.body, "f", { code: "KeyF", metaKey: true });
+      await settleSearch();
+      target.focus();
+      const typed = press(target, "v");
+
+      expect(typed.defaultPrevented).toBe(false);
+      expect(getTranscriptState(pane.presentationId).search.snapshot.query).toBe("");
+    },
+  );
 
   it("searches the selected page chat when the Home dock still owns input", async () => {
     const pane = await mountPagePane();

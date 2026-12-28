@@ -197,6 +197,14 @@ export function chatEditorHasFocus(root: HTMLElement): boolean {
   );
 }
 
+export function keyboardEventPathHasEditor(event: KeyboardEvent): boolean {
+  return event
+    .composedPath()
+    .some(
+      (node) => node instanceof HTMLElement && node.matches(CHAT_PRINTABLE_KEY_TARGET_SELECTOR),
+    );
+}
+
 function keyboardEventPathHasInteractiveTarget(event: KeyboardEvent): boolean {
   return event
     .composedPath()
