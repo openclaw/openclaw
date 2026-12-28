@@ -107,17 +107,14 @@ describe("failover classification", () => {
       code: catalogMiss.code,
       message: catalogMiss.message,
     },
-    { message: `503 ${JSON.stringify({ error: catalogMiss })}` },
-    {
-      status: 503,
-      message: catalogMiss.message,
-      details: [JSON.stringify({ error: catalogMiss })],
+  ])(
+    "retries a 5xx whose own code names an outage despite a generic invalid-request type: %j",
+    (signal) => {
+      const classification = classifyFailoverSignal(signal, noPlugin);
+      expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
     },
-  ])("retries a 5xx with an outage code despite a generic invalid-request type: %j", (signal) => {
-    const classification = classifyFailoverSignal(signal, noPlugin);
-    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
-    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
-  });
+  );
 
   it.each([500, 502, 503])(
     "keeps an invalid request terminal when Retry-After is its only outage sign (HTTP %i)",
@@ -205,6 +202,8 @@ describe("failover classification", () => {
 
   const outageCode = { code: catalogMiss.code };
   const validationCode = { code: validation.code };
+  const echoedOutage = JSON.stringify(outageCode);
+  const diagnostic = "Provider detail. ".repeat(40);
   it.each(
     [404, 503].flatMap((status) =>
       [validation.errorType, "not_found_error", undefined].flatMap((type) =>
@@ -226,6 +225,18 @@ describe("failover classification", () => {
               codes: "validation, nested outage",
               fields: { ...validationCode, error: outageCode },
             },
+            { codes: "outage echoed in param", fields: { param: echoedOutage } },
+            { codes: "outage echoed in detail", fields: { detail: echoedOutage } },
+            { codes: "outage echoed in body", fields: { body: echoedOutage } },
+            { codes: "outage, clipped body", fields: { ...outageCode, diagnostic } },
+            {
+              codes: "outage, validation before the cut",
+              fields: { ...outageCode, before: validationCode, diagnostic },
+            },
+            {
+              codes: "outage, validation after the cut",
+              fields: { ...outageCode, diagnostic, error: validationCode },
+            },
           ].map(
             ({ codes, fields }) =>
               [
@@ -237,14 +248,13 @@ describe("failover classification", () => {
       ),
     ),
   )(
-    "changes only a generic 5xx whose codes all name an outage: %s",
+    "changes only a generic 5xx whose own code is the only one and names an outage: %s",
     (_name, { status, type, message, codes, fields }) => {
       const error = { ...(type && { type }), message, ...fields };
+      const projected = projectProviderError({ status, message: `${status} ${message}`, error });
+      expect(projected.errorBody?.endsWith("[truncated]")).toBe("diagnostic" in fields);
       const signal = buildAssistantFailoverSignal(
-        makeAssistantMessageFixture({
-          provider: "synthetic",
-          ...projectProviderError({ status, message: `${status} ${message}`, error }),
-        }),
+        makeAssistantMessageFixture({ provider: "synthetic", ...projected }),
       );
       const generic = type === validation.errorType;
       const mainReason =
@@ -253,7 +263,7 @@ describe("failover classification", () => {
           : status === 404
             ? "model_not_found"
             : "server_error";
-      const lifted = status === 503 && generic && /^(?:nested )?outage$/.test(codes);
+      const lifted = status === 503 && generic && codes === "outage";
       expect(classifyFailoverSignal(signal, noPlugin)).toEqual({
         kind: "reason",
         reason: lifted ? "server_error" : mainReason,

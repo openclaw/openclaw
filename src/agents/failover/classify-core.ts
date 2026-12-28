@@ -1,6 +1,5 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -266,29 +265,28 @@ function hasIndependentTransientMessage(
 
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
-function readBodyErrorCodes(value: unknown): (string | undefined)[] {
-  const record = asOptionalRecord(value);
-  return record
-    ? [
-        readStringField(record, "code"),
-        ...["error", "detail", "body"].flatMap((key) => readBodyErrorCodes(record[key])),
-      ]
-    : [];
+function namesOtherErrorCode(value: unknown, key?: string): boolean {
+  if (typeof value === "string" || typeof value === "number") {
+    const code = String(value);
+    return key === "code" && !OUTAGE_CODE_RE.test(code) && !/^(?:\d{3})?$/.test(code);
+  }
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    Object.entries(value).some(([field, nested]) => namesOtherErrorCode(nested, field))
+  );
 }
 
 function isGenericRejectionOfTemporaryOutage(signal: FailoverSignal, status: number): boolean {
-  const texts = [signal.message, ...(signal.details ?? [])].filter((text) => text !== undefined);
-  const codes = [
-    signal.code,
-    ...texts.flatMap((text) => [
-      parseApiErrorInfo(text)?.code,
-      ...readBodyErrorCodes(safeParseJsonRecord(extractLeadingHttpStatus(text)?.rest ?? text)),
-    ]),
-  ].filter((code) => code && !/^\d{3}$/.test(code));
+  const details = signal.details ?? [];
   return (
-    codes.length > 0 &&
-    codes.every((code) => code && OUTAGE_CODE_RE.test(code)) &&
-    !texts.some((text) => {
+    OUTAGE_CODE_RE.test(signal.code ?? "") &&
+    !namesOtherErrorCode(parseApiErrorInfo(signal.message)) &&
+    !details.some((detail, index) => {
+      const body = safeParseJsonRecord(detail);
+      return body ? namesOtherErrorCode(body) : index === 0 || detail.startsWith("{");
+    }) &&
+    ![signal.message ?? "", ...details].some((text) => {
       const specific = classifyFailoverText(text, signal.provider, status);
       return specific?.kind === "reason" && specific.reason === "format";
     })
