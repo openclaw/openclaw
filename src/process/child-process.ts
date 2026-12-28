@@ -1,7 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 
 export const EXIT_STDIO_GRACE_MS = 100;
-const EXIT_STDIO_MAX_DRAIN_MS = 1_000;
+export const EXIT_STDIO_MAX_DRAIN_MS = 1_000;
 
 export function hasChildProcessExited(child: ChildProcess): boolean {
   return child.exitCode != null || child.signalCode != null;

@@ -10,6 +10,7 @@ import type * as lineageWriter from "../../node-host/node-worker-lineage-complet
 import { createDeferredCore } from "../../shared/deferred.js";
 import { monotonicNow, remainingMonotonicMs as left } from "../../shared/monotonic-time.js";
 import { getProcessInstanceStartTime } from "../../shared/pid-alive.js";
+import { EXIT_STDIO_MAX_DRAIN_MS } from "../child-process.js";
 import { enterAgentExecCgroup } from "../linux-exec-cgroup.js";
 import { spawnWithInheritedOomScore } from "../linux-oom-score-spawn.js";
 import { releaseProcessStdin } from "../release-stdin.js";
@@ -18,7 +19,7 @@ import {
   type BrokerChildGroupIdentity,
 } from "../spawn-broker/cleanup.js";
 import { serializeBrokerError } from "../spawn-broker/protocol.js";
-import { GRACEFUL_CANCEL_TIMEOUT_MS, ROOT_EXIT_OUTPUT_GRACE_MS } from "./cancellation-policy.js";
+import { GRACEFUL_CANCEL_TIMEOUT_MS } from "./cancellation-policy.js";
 import type { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import { createServiceChildCleanupTrace } from "./service-child-cleanup-trace.js";
 import { readServiceChildControl } from "./service-child-control-reader.js";
@@ -751,7 +752,7 @@ export function runServiceChildGroupAnchor(): void {
       settleRoot();
       if (next.releaseOnRootExit && !next.terminateOnHostLoss && state === "active") {
         void (async () => {
-          await Promise.race([rootSettledDone.promise, delay(ROOT_EXIT_OUTPUT_GRACE_MS)]);
+          await Promise.race([rootSettledDone.promise, delay(EXIT_STDIO_MAX_DRAIN_MS)]);
           await rootResultDelivery;
           await settleDescendants();
         })();
