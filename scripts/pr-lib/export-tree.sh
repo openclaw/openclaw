@@ -10,8 +10,21 @@ revision=$3
 destination=$4
 shift 4
 case "$destination" in /*) ;; *) destination=$PWD/$destination ;; esac
-scratch=$(mktemp -d "$destination/.pr-export.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+
+absolute_command() {
+  local executable
+  executable=$(type -P "$1") || return 1
+  case "$executable" in /*) ;; *) executable=$PWD/$executable ;; esac
+  printf '%s' "$executable"
+}
+
+# Some mktemp implementations require a UTF-8 template. Resolve the tools in
+# the caller's directory, then pass them ASCII names under the raw destination.
+mktemp_binary=$(absolute_command mktemp)
+rm_binary=$(absolute_command rm)
+scratch_name=$(cd -- "$destination" && "$mktemp_binary" -d .pr-export.XXXXXXXX)
+scratch=$destination/$scratch_name
+trap '(cd -- "$destination" && "$rm_binary" -rf -- "$scratch_name")' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 131' QUIT
@@ -110,7 +123,7 @@ if (process.argv[1] === "requests") {
 codec requests 5< "$scratch/list" 4< "$scratch/paths" > "$scratch/requests"
 # Regular-file stdin avoids a duplex-pipe stall. Only a local miss (or Git
 # without --no-lazy-fetch) needs the selected-only index for batched hydration.
-if ! "${git[@]}" --no-lazy-fetch cat-file '--batch-check=%(objectname)' --buffer < "$scratch/requests" 2>/dev/null | cmp -s "$scratch/requests" -; then
+if ! "${git[@]}" --no-lazy-fetch cat-file '--batch-check=%(objectname)' --buffer < "$scratch/requests" 2>/dev/null | cmp -s /dev/fd/6 - 6< "$scratch/requests"; then
   GIT_INDEX_FILE="$scratch/index" "${git[@]}" update-index -z --index-info < "$scratch/list"
   GIT_INDEX_FILE="$scratch/index" "${git[@]}" write-tree > /dev/null
 fi

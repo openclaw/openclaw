@@ -68,21 +68,21 @@ it.skipIf(process.platform !== "linux")(
     git("commit", "-qam", "later revision");
     const out = bytesPath(root, Buffer.from("out-\xfd", "latin1"));
     mkdirSync(out);
-    // Feed both paths to Bash as bytes. Node argv would replace the non-UTF-8
-    // bytes before the exporter receives them.
-    execFileSync(
-      "/bin/bash",
-      [
-        "-c",
-        'IFS= read -r -d "" out; IFS= read -r -d "" selector; exec /bin/bash -p "$@" "$out" "$selector"',
-        "fixture",
-        exporter,
-        "git",
-        root,
-        revision,
-      ],
-      { input: Buffer.concat([out, Buffer.from([0]), directory, Buffer.from([0])]) },
-    );
+    // POSIX argv accepts these bytes. Pass ASCII escapes through the JS
+    // process API and let Bash construct both native arguments.
+    const escaped = (bytes: Buffer) =>
+      Array.from(bytes, (byte) => `\\x${byte.toString(16).padStart(2, "0")}`).join("");
+    execFileSync("/bin/bash", [
+      "-c",
+      'printf -v out %b "$1"; printf -v selector %b "$2"; shift 2; exec /bin/bash -p "$@" "$out" "$selector"',
+      "fixture",
+      escaped(out),
+      escaped(directory),
+      exporter,
+      "git",
+      root,
+      revision,
+    ]);
     expect(readdirSync(out, { encoding: "buffer" })).toEqual([directory]);
     const result = bytesPath(out, directory);
     const file = bytesPath(result, executable);
