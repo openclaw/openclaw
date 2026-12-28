@@ -244,6 +244,7 @@ class ChatOutboxGatewayOwner {
     }
     const live = entries.get(id);
     if (
+      (live?.item.sendRunId && live.item.sendRunId === this.savedInputs.get(id)?.item.sendRunId) ||
       (live?.expectedDurableVersion &&
         (!durable || !sameQueuedDeliveryVersion(live.expectedDurableVersion, durable))) ||
       (live?.submissionIsCurrent && !live.submissionIsCurrent())

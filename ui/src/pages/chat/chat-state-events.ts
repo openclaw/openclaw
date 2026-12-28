@@ -148,12 +148,11 @@ function reconcileProjectedInput(
   incoming?: NonNullable<ReturnType<typeof readSessionMessageIdentity>>,
   previous?: ReturnType<typeof readSessionMessageIdentity>,
 ): boolean {
-  const item = state.chatQueue[0];
-  const single = state.chatSending && !state.chatRunId && state.chatQueue.length === 1;
-  const first = item?.sendState === "sending" && item.sendAttempts === 1;
+  const [item, other] = state.chatQueue;
+  const first = !state.chatRunId && item?.sendState === "sending" && item.sendAttempts === 1;
   const queued = item?.queueMode || item?.displayTargetRunId || item?.waitingForInjection;
   const special = item?.offlineTarget || item?.intent || item?.localCommandName;
-  const runId = state.chatRunId ?? item?.sendRunId;
+  const runId = state.chatRunId ?? (state.chatSending && !other && item?.sendRunId);
   if (
     !runId ||
     event.hasActiveRun !== true ||
@@ -162,7 +161,7 @@ function reconcileProjectedInput(
     (event.runId && event.runId !== runId) ||
     (event.clientRunId && event.clientRunId !== runId) ||
     ((!item || !incoming) && state.pendingSessionMessageReloadSessionKey !== event.key) ||
-    (item && !(single && first && !queued && !special && item.sessionId === event.sessionId))
+    (item && !(first && !queued && !special && item.sessionId === event.sessionId))
   ) {
     return false;
   }
@@ -211,7 +210,7 @@ function reconcileProjectedInput(
   const submitted = item && submittedChatLeaves.get(item)?.(accepted.activeLeafEntryId);
   const saved = submitted ? readSessionMessageIdentity(receivedTails.get(accepted)) : null;
   const adjacent = saved?.sequence === input.sequence - 1 && previous?.sequence === saved.sequence;
-  const anchor = adjacent && sameTranscriptIdentity(saved, previous);
+  const anchor = adjacent && !saved.isImported && sameTranscriptIdentity(saved, previous);
   return Boolean(
     incoming &&
     accepted.activeLeafEntryId === state.chatDisplayedLeafEntryId &&

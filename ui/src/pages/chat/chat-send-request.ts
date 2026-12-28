@@ -1,3 +1,4 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type {
@@ -23,7 +24,7 @@ import {
   isInitialChatHistoryUnavailable,
   reviewedChatRetryMatches,
 } from "./chat-history-state.ts";
-import { submittedChatLeaves } from "./chat-history-stream.ts";
+import { projectedPrompts, submittedChatLeaves } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
@@ -107,11 +108,14 @@ export async function requestChatSend(
   const hasAudio = attachments?.some((attachment) =>
     attachment.mimeType.toLowerCase().startsWith("audio/"),
   );
-  const request = chatOutboxOwner(state).admissions.beginRequest(
+  const owner = chatOutboxOwner(state);
+  const request = owner.admissions.beginRequest(
     state,
     { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
+  const head = canReuseCurrentSessionId && state.chatQueue[0];
+  const sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
@@ -174,9 +178,8 @@ export async function requestChatSend(
         : notify && !params.detachedCommand && !params.intent
           ? () => notify(client, params.runId)
           : undefined;
-    const head = canReuseCurrentSessionId && state.chatQueue[0];
-    if (head && head.sendRunId === params.runId && head.sessionId === sessionId) {
-      submittedChatLeaves.set(head, (leaf) => Boolean(leaf) && leaf === expectedLeafEntryId);
+    if (sent) {
+      submittedChatLeaves.set(sent, (leaf) => Boolean(leaf) && leaf === expectedLeafEntryId);
     }
     payload = await client.request(
       "chat.send",
@@ -218,6 +221,12 @@ export async function requestChatSend(
         retainSentResultOnAbort: true,
       },
     );
+  } catch (err) {
+    const saved = sent && projectedPrompts.get(sent);
+    if (saved && err instanceof GatewayProtocolRequestTimeoutError && err.requestSent) {
+      owner.savedInputs.set(saved.item.id, saved);
+    }
+    throw err;
   } finally {
     expectedLeafEntryId = undefined;
     request.release();

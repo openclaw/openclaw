@@ -48,14 +48,14 @@ import {
   noteRecoveryPane,
   readChatOutboxLane,
 } from "./chat-outbox-scopes.ts";
-import { reconcilePendingInputPage } from "./chat-pending-inputs.ts";
 import {
   storedChatProviderReviewRow,
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
 import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
-import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
+import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
@@ -450,8 +450,8 @@ async function drainStoredChatOutbox(
       continue;
     }
     if (saved && (!visible || saved.current?.() !== false)) {
-      reconcilePendingInputPage(host, undefined, undefined, undefined, item);
-      if (holds.has(item.id)) {
+      retainReconnectReply(host, item.sendRunId, scope, routingSessionKey, item.sessionId);
+      if (removeQueuedMessage(host, item.id) !== "removed") {
         surfaceChatDeliveryFailure(host, route, scope.agentId, t("chat.queue.cleanupFailed"), item);
         return stop();
       }
