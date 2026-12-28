@@ -303,15 +303,19 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     const [other, are, them] =
       ids.length > 1 ? ["accounts", "are", "them"] : ["account", "is", "it"];
     if (ids.length > 0) {
-      const text = `QQBot is off, so its other ${other} (${ids.join(", ")}) ${are} off too. To run ${them} without the main account: 1. Save channels.qqbot.appId and channels.qqbot.clientSecret somewhere safe, then remove both from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account starts again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
+      const text = `QQBot is off, so its other ${other} (${ids.join(", ")}) ${are} off too. To run ${them} without the main account: 1. If channels.qqbot.appId or channels.qqbot.clientSecret is set, save it somewhere safe, then remove it from the config. 2. If QQBOT_APP_ID is set for the Gateway, remove it, or the main account may start again. 3. Set channels.qqbot.enabled to true and restart the Gateway.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
     return;
   }
+  const commandsAllowFrom = cfg.commands?.allowFrom;
+  const commandList = ["qqbot", "*"]
+    .filter((key) => Array.isArray(commandsAllowFrom?.[key]))
+    .map((key) => `commands.allowFrom["${key}"]`)[0];
   for (const { entry, path: entryPath } of accounts) {
     const allowed = (entry.dmPolicy ?? "allowlist") === "allowlist" ? entry.allowFrom : undefined;
     if (Array.isArray(allowed) && allowed.join(",") === APPROVALS_DISABLED_SENTINEL) {
-      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers. If commands.allowFrom has a "qqbot" or "*" list, add them there too, or Doctor removes them again. They can then also use the admin commands, including changing approvals.`;
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers. ${commandList ? `Add them to ${commandList} too, or Doctor removes them again. ` : ""}They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
   }
