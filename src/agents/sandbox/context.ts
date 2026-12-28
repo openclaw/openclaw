@@ -390,6 +390,7 @@ async function resolveSandboxContextWithAuthority(
           const buildContext = async (
             backend: SandboxBackendHandle,
             browser?: SandboxBrowserContext,
+            preparation?: SandboxContext["fsPreparation"],
           ) => {
             const sandboxContext = {
               [Symbol.dispose]: () => lifetime.dispose(),
@@ -423,9 +424,10 @@ async function resolveSandboxContextWithAuthority(
             } satisfies SandboxContext;
 
             const fsPreparation =
-              !backend.createFsBridge || backend.capabilities?.readOnlyResourceMounts
+              preparation ??
+              (!backend.createFsBridge || backend.capabilities?.readOnlyResourceMounts
                 ? await prepareSandboxFsContext(sandboxContext)
-                : undefined;
+                : undefined);
             ownedParams.assertCurrent?.();
             localWorkspace?.assertCurrent();
             const prepared = { ...sandboxContext, ...(fsPreparation ? { fsPreparation } : {}) };
@@ -434,8 +436,9 @@ async function resolveSandboxContextWithAuthority(
               createSandboxFsBridge({ sandbox: prepared });
             return Object.assign(prepared, { fsBridge });
           };
-          const start = async () => {
-            if (await localWorkspace?.reuseChecked()) {
+          const start = async (preparation?: SandboxContext["fsPreparation"]) => {
+            const rechecked = await localWorkspace?.reuseChecked();
+            if (rechecked) {
               await ensureSkillMounts();
             }
             using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
@@ -494,7 +497,11 @@ async function resolveSandboxContextWithAuthority(
                 : undefined;
 
             startPhases.mark("attempt.setup.sandbox.finalize");
-            const sandboxContext = await buildContext(backend, browser ?? undefined);
+            const sandboxContext = await buildContext(
+              backend,
+              browser ?? undefined,
+              rechecked ? undefined : preparation,
+            );
             if (localWorkspace) {
               localWorkspace.assertCurrent();
               (await import("./local-workspace.js")).bindLocalSandboxWorkspace(
@@ -532,7 +539,7 @@ async function resolveSandboxContextWithAuthority(
             buildExecSpec: unavailableBeforeStart,
             runShellCommand: unavailableBeforeStart,
           });
-          const started = start().catch((error: unknown) => {
+          const started = start(planned.fsPreparation).catch((error: unknown) => {
             ownedParams.assertCurrent();
             const failure = hasErrnoCode(error, "GATEWAY_STATE_OWNER_REQUIRED")
               ? error

@@ -34,7 +34,6 @@ import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
-import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import {
   assertLocalWorkspaceDirectory,
@@ -58,7 +57,6 @@ import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspa
 
 type PendingWorkspaceOperation<T> = {
   result: Promise<T>;
-  signal?: AbortSignal;
   assertCurrent: () => void;
 };
 const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
@@ -137,14 +135,7 @@ async function joinLocalWorkspaceOperation<T>(
           return true;
         }
       };
-      if (
-        ownerEnded() ||
-        (pending.signal?.aborted &&
-          (error === pending.signal.reason ||
-            (error instanceof OpenClawStateLeaseError &&
-              error.code === "OPENCLAW_STATE_LEASE_ABORTED" &&
-              error.cause === pending.signal.reason)))
-      ) {
+      if (ownerEnded()) {
         return joinLocalWorkspaceOperation(pendingOperations, params, session, run, options);
       }
       throw error;
@@ -156,7 +147,7 @@ async function joinLocalWorkspaceOperation<T>(
       }
     };
     const resultPromise = run(forget).finally(forget);
-    pendingOperations.set(key, { result: resultPromise, signal: options.signal, assertCurrent });
+    pendingOperations.set(key, { result: resultPromise, assertCurrent });
     result = await resultPromise;
   }
   assertCurrent();
