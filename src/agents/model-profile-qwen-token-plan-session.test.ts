@@ -313,46 +313,72 @@ const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
 it.each([
-  ["deepseek", "deepseek-v4-pro"],
-  ["xiaomi", "mimo-v2.5"],
-] as const)("normalizes configured replay on a copied clear for %s/%s", async (providerId, id) => {
-  const model = makeProviderModelFixture<"openai-completions">({
-    id,
-    provider: providerId,
-    api: "openai-completions",
-    reasoning: true,
-    baseUrl: "https://example.invalid/v1",
-    compat: highOnly,
-  });
-  const assistant = {
-    role: "assistant",
-    content: "",
-    tool_calls: [{ id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } }],
-  };
-  const extraParams = { extra_body: { ...clearEffort, messages: [assistant] } };
-  const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
-    provider: model.provider,
-    modelId: model.id,
-    model,
-    thinkingLevel: "high",
-    extraParams,
-    streamFn: createOpenAICompletionsTransportStreamFn(),
-  });
-  assert(wrapped);
-  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-  const completion = captureCompletion(model, "high");
-  for (const detached of [false, true]) {
-    const replay = await completion.send(stream, (input) => {
+  ["deepseek", "deepseek-v4-pro", "high", undefined, "enabled"],
+  ["deepseek", "deepseek-v4-pro", "off", undefined, "disabled"],
+  ["deepseek", "deepseek-v4-pro", "off", "enabled", "disabled"],
+  ["deepseek", "deepseek-v4-pro", "high", "disabled", "enabled"],
+  ["xiaomi", "mimo-v2.5", "high", undefined, "enabled"],
+  ["xiaomi", "mimo-v2.5", "off", "enabled", "enabled"],
+  ["xiaomi", "mimo-v2.5", "high", "disabled", "disabled"],
+] as const)(
+  "normalizes configured replay on a copied clear for %s/%s at %s with switch %s",
+  async (providerId, id, level, configured, expected) => {
+    const model = makeProviderModelFixture<"openai-completions">({
+      id,
+      provider: providerId,
+      api: "openai-completions",
+      reasoning: true,
+      baseUrl: "https://example.invalid/v1",
+      compat: highOnly,
+    });
+    const assistant = {
+      role: "assistant",
+      content: "",
+      tool_calls: [
+        { id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } },
+      ],
+    };
+    const extraParams = {
+      extra_body: {
+        ...clearEffort,
+        ...(configured && { thinking: { type: configured } }),
+        messages: [
+          expected === "disabled" ? { ...assistant, reasoning_content: "prior" } : assistant,
+        ],
+      },
+    };
+    const initial = structuredClone(extraParams);
+    const wrapped = requireRegisteredProvider(providers, providerId).wrapStreamFn?.({
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      thinkingLevel: level,
+      extraParams,
+      streamFn: createOpenAICompletionsTransportStreamFn(),
+    });
+    assert(wrapped);
+    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+    const completion = captureCompletion(model, level);
+    const replacement = await completion.send(stream, (input) => {
       assert(input && typeof input === "object");
-      return detached ? structuredClone(input) : { ...input };
+      return { ...input, reasoning_effort: "low" };
     });
-    expect(replay).toMatchObject({
-      ...clearEffort,
-      messages: [{ ...assistant, reasoning_content: "" }],
-    });
-    expect(assistant).not.toHaveProperty("reasoning_content");
-  }
-});
+    assert(replacement && typeof replacement === "object");
+    expect(replacement).toMatchObject({ thinking: { type: expected } });
+    for (const detached of [false, true]) {
+      const replay = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object");
+        return detached ? structuredClone(input) : { ...input };
+      });
+      expect(replay).toEqual({
+        ...replacement,
+        ...clearEffort,
+        messages: [expected === "enabled" ? { ...assistant, reasoning_content: "" } : assistant],
+      });
+      expect(extraParams).toEqual(initial);
+    }
+  },
+);
 
 it("runs replacement cleanup for a plugin that only reconciles effort edits", async () => {
   const model = makeProviderModelFixture<"openai-completions">({

@@ -72,8 +72,6 @@ export function streamWithPayloadPatch(
               edited &&
               patchOptions?.[copiedEffortClears]?.get(edited) === replacement
             ) {
-              // Configuration can install a new history after the first provider pass.
-              // Normalize that history without regenerating the cleared effort.
               copyPolicy.normalizeReplay?.(replacement);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
