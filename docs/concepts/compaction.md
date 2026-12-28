@@ -74,9 +74,9 @@ Ask the agent to look the detail up in this session. It needs the `sessions_sear
 
 ## When the checkpoint fails
 
-OpenClaw tries to repair or shorten the summary request first. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window, and OpenClaw tries again on a later message. Otherwise you see the error.
+OpenClaw tries to repair or shorten the summary request first. When a request is too long, it drops images and earlier reasoning, then shortens old tool output, then old replies. Your own messages are cut last. It sends up to four shorter requests, using the size the provider reports when there is one. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues, and OpenClaw tries again on a later message. If the chat no longer fits in the context window, that turn uses a shortened copy of the history and shows a [notice](#compaction-notices). You see an error instead when your account or credentials need attention, or when your latest message is too large on its own.
 
-If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again. For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
+For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
 
 A failed summary request still counts toward session usage and cost.
 
