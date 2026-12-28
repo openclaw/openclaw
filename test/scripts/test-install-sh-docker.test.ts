@@ -593,6 +593,7 @@ describe("test-install-sh-docker", () => {
     "serves distinct candidate and baseline bytes when npm packs the same version",
     () => {
       const { root, bin } = fixturePaths("install-same-version");
+      mkdirSync(join(root, "scratch"));
       const receipts = join(root, "served.jsonl");
       const containerReceipts = join(root, "containers.jsonl");
       const timeoutReceipts = join(root, "timeouts.txt");
@@ -649,12 +650,13 @@ fs.appendFileSync(process.env.CONTAINER_RECEIPTS, JSON.stringify({ args, env: Ob
 `,
       });
 
-      const result = runCommand("bash", [SCRIPT_PATH], {
+      const result = runCommand("bash", [path.resolve(SCRIPT_PATH)], {
+        cwd: root,
         timeout: 30_000,
         env: {
           HOME: root,
           PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-          TMPDIR: root,
+          TMPDIR: "./scratch",
           SERVED_RECEIPTS: receipts,
           CONTAINER_RECEIPTS: containerReceipts,
           TIMEOUT_RECEIPTS: timeoutReceipts,

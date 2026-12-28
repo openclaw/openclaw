@@ -484,16 +484,15 @@ prepare_npm_cache() {
 
 start_update_server() {
   local port_file="${UPDATE_DIR}/http.port" attempt
-  (
-    cd "$HARNESS_ROOT"
-    exec node --input-type=module - "$UPDATE_DIR" "${UPDATE_PORT:-0}" "$port_file" <<'NODE'
+  node --input-type=module - "$UPDATE_DIR" "${UPDATE_PORT:-0}" "$port_file" \
+    "$HARNESS_ROOT/scripts/lib/static-directory-server.mjs" >"$UPDATE_SERVER_LOG" 2>&1 <<'NODE' &
 import { writeFileSync } from "node:fs";
-import { createStaticDirectoryServer } from "./scripts/lib/static-directory-server.mjs";
-const [directory, port, portFile] = process.argv.slice(2);
+import { pathToFileURL } from "node:url";
+const [directory, port, portFile, serverModule] = process.argv.slice(2);
+const { createStaticDirectoryServer } = await import(pathToFileURL(serverModule).href);
 const server = await createStaticDirectoryServer(directory);
 server.listen(Number(port), "0.0.0.0", () => writeFileSync(portFile, `${server.address().port}\n`));
 NODE
-  ) >"$UPDATE_SERVER_LOG" 2>&1 &
   UPDATE_SERVER_PID=$!
   for ((attempt = 0; attempt < 100; attempt++)); do
     [[ ! -s "$port_file" ]] && kill -0 "$UPDATE_SERVER_PID" 2>/dev/null || break
