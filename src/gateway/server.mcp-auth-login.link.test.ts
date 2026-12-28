@@ -197,7 +197,7 @@ describe("registered mcp.authLogin shared links", () => {
         JSON.stringify({
           access_token: "wide-access",
           token_type: "Bearer",
-          scope: `docs.read docs.write https://scopes.example/docs.admin?tenant=${privateValue}`,
+          scope: `docs.read acme-tenant-4711.docs https://scopes.example/docs.admin?tenant=${privateValue}`,
         }),
       );
       return true;
@@ -218,35 +218,40 @@ describe("registered mcp.authLogin shared links", () => {
       expect(settings.opened.searchParams.get("scope")).toBe("docs.read");
       expect((await callback(settings.state)).status).toBe(200);
       const refusal =
-        'granted OAuth scopes "docs.write", "https://scopes.example/docs.admin?***", which `oauth.strictScope` does not allow';
-      const refused = await terminal(settings.sessionId);
-      expect(refused).toMatchObject({
+        'The sign-in service for MCP server "docs" granted an OAuth scope that `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.';
+      const operatorRefusal = `${refusal} Scope names: "acme-tenant-4711.docs", "https://scopes.example/docs.admin?***".`;
+      expect(await terminal(settings.sessionId)).toMatchObject({
         status: "error",
-        error: expect.stringContaining(refusal),
+        error: operatorRefusal,
       });
-      expect(JSON.stringify(refused)).not.toContain(privateValue);
 
-      const link = (
-        await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", { serverName: "docs" })
-      ).payload;
-      if (link?.status !== "redirect") {
-        throw new Error("Expected a sign-in link");
-      }
-      const authorization = new URL(link.authorizationUrl).searchParams;
-      expect(authorization.get("scope")).toBe("docs.read");
-      const redirect = new URL(link.redirectUrl);
-      redirect.searchParams.set(
-        "state",
-        expectDefined(authorization.get("state") ?? undefined, "OAuth state"),
-      );
-      redirect.searchParams.set("code", "fixture-code");
-      const page = await fetch(redirect);
+      const approvedLink = async () => {
+        const link = (
+          await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", { serverName: "docs" })
+        ).payload;
+        if (link?.status !== "redirect") {
+          throw new Error("Expected a sign-in link");
+        }
+        const authorization = new URL(link.authorizationUrl).searchParams;
+        expect(authorization.get("scope")).toBe("docs.read");
+        const redirect = new URL(link.redirectUrl);
+        redirect.searchParams.set(
+          "state",
+          expectDefined(authorization.get("state") ?? undefined, "OAuth state"),
+        );
+        redirect.searchParams.set("code", "fixture-code");
+        return redirect.href;
+      };
+      const pasted = await rpcReq(owner, "mcp.authLogin", {
+        serverName: "docs",
+        callbackUrl: await approvedLink(),
+      });
+      expect(pasted.error?.message).toBe(operatorRefusal);
+      const page = await fetch(await approvedLink());
       expect(page.status).toBe(400);
       const html = await page.text();
-      expect(html).toContain(
-        "granted OAuth scopes &quot;docs.write&quot;, &quot;https://scopes.example/docs.admin?***&quot;",
-      );
-      expect(html).not.toContain(privateValue);
+      expect(html).toContain("granted an OAuth scope that `oauth.strictScope` does not allow");
+      expect(html).not.toMatch(/4711|scopes\.example/);
       expect((await store()).tokens?.access_token).toBe("saved-access");
     } finally {
       suite.effects.endpoint = undefined;

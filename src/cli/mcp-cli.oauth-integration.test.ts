@@ -394,7 +394,9 @@ it.each(["browser return", "--code"] as const)(
   "names the refused scope when a sign-in finished by %s is granted more than strictScope allows",
   async (finish) => {
     await withTempHome(`openclaw-mcp-strict-login-${randomUUID()}-`, async () => {
-      const fixture = await startOAuthFixture({ grantedScope: "docs.read docs.write" });
+      const fixture = await startOAuthFixture({
+        grantedScope: "docs.read acme-tenant-4711.docs.write",
+      });
       try {
         const output: string[] = [];
         const authorizationUrl = createDeferred<string>();
@@ -440,7 +442,7 @@ it.each(["browser return", "--code"] as const)(
 
         await expect(finished).rejects.toMatchObject({ code: 1 });
         expect(error).toHaveBeenCalledExactlyOnceWith(
-          'The sign-in service for MCP server "fixture" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.',
+          'The sign-in service for MCP server "fixture" granted an OAuth scope that `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again. Scope names: "acme-tenant-4711.docs.write".',
         );
         await expect(
           readMcpOAuthCredentialsStatus(

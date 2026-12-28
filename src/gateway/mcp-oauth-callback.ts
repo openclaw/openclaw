@@ -165,14 +165,11 @@ export async function handleMcpOAuthCallback(
     }
     respondHtml(res, 200, CONNECTED_HTML);
   } catch (error) {
+    const refusal = error instanceof McpOAuthScopeLimitError ? error : undefined;
     params.log.warn(
-      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${formatErrorMessage(error)}`,
+      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${refusal?.operatorMessage ?? formatErrorMessage(error)}`,
     );
-    respondHtml(
-      res,
-      400,
-      error instanceof McpOAuthScopeLimitError ? renderRetryHtml(error.message) : RETRY_HTML,
-    );
+    respondHtml(res, 400, refusal ? renderRetryHtml(refusal.message) : RETRY_HTML);
   }
   return true;
 }

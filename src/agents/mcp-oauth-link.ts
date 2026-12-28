@@ -5,7 +5,10 @@ import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { canReuseMcpOAuthRequest, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
-import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
+import {
+  createMcpOAuthSignInError,
+  type McpOAuthSignInAudience,
+} from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
@@ -30,6 +33,7 @@ type ConnectionParams = {
   cfg: OpenClawConfig;
   metadata?: PluginMetadataSnapshot;
   serverName: string;
+  audience?: McpOAuthSignInAudience;
 };
 
 type SharedConnection = { config: ResolvedHttpMcpTransportConfig };
@@ -95,6 +99,7 @@ export async function startOperatorMcpOAuthLink(
     throw await createMcpOAuthSignInError(
       error,
       "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
+      params.audience,
     );
   }
 }
@@ -143,6 +148,7 @@ export async function completeOperatorMcpOAuthLink(
     throw await createMcpOAuthSignInError(
       error,
       "MCP sign-in could not be completed. Start a new sign-in.",
+      params.audience,
     );
   }
 }

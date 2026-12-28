@@ -29,6 +29,7 @@ import {
   resolveMcpOAuthScopeLimit,
   withMcpOAuthRegistrationScope,
 } from "./mcp-oauth-scope-limit.js";
+import { logMcpOAuthScopeRefusal } from "./mcp-oauth-sign-in-failure.js";
 import {
   hasMcpOAuthIssuer,
   isStoredMcpOAuthAccessTokenUsable,
@@ -94,6 +95,19 @@ async function withMcpOAuthLease<T>(
   );
 }
 
+async function withMcpOAuthCredentialLease<T>(
+  storeKey: string,
+  run: (lease: OpenClawStateAsyncLeaseContext, context: OpenClawStateWorkerContext) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await withMcpOAuthLease(storeKey, run, signal);
+  } catch (error) {
+    logMcpOAuthScopeRefusal(error);
+    throw error;
+  }
+}
+
 type ResolveMcpOAuthAccessTokenParams = {
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
@@ -137,7 +151,7 @@ export async function resolveMcpOAuthAccessToken(
   let admitted = false;
   const onAbort = () => (admitted ? detached : waiting).abort(caller?.reason);
   caller?.addEventListener("abort", onAbort, { once: true });
-  const work = withMcpOAuthLease(
+  const work = withMcpOAuthCredentialLease(
     storeKey,
     async (lease, context) => {
       admitted = true;
@@ -279,7 +293,7 @@ export async function recordMcpOAuthAuthorizationRequired(params: {
 }): Promise<boolean> {
   const storeKey = params.identity.storeKey;
   const scopeLimit = resolveMcpOAuthScopeLimit(params.config);
-  return await withMcpOAuthLease(
+  return await withMcpOAuthCredentialLease(
     storeKey,
     async (lease, context) => {
       const store = await readMcpOAuthStore(storeKey, context);

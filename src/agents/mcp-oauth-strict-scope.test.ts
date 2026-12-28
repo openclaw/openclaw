@@ -1,4 +1,7 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { inspect } from "node:util";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { formatErrorMessage } from "../infra/errors.js";
+import * as logger from "../logger.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -11,6 +14,7 @@ import { createSessionMcpCatalogStore } from "./agent-bundle-mcp-manager-catalog
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import type { ServerMcpCatalogs } from "./agent-bundle-mcp-runtime-shared.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
+import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { buildMcpHttpFetch } from "./mcp-http-fetch.js";
@@ -43,8 +47,10 @@ import { seedMcpOAuthStoreForTest, withMcpOAuthProviderForTest } from "./mcp-oau
 
 const READ_ONLY = { scope: "docs.read", strictScope: true };
 const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
+const REFUSED_SCOPE =
+  'MCP server "docs" asked for an OAuth scope that `oauth.strictScope` does not allow. The saved sign-in was not changed.';
 const UNREQUESTED_WRITE =
-  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which OpenClaw did not ask for in this request. The new token was not saved. An operator needs to sign in again to ask for every allowed scope.';
+  'The sign-in service for MCP server "docs" granted an OAuth scope that OpenClaw did not ask for in this request. The new token was not saved. An operator needs to sign in again to ask for every allowed scope. The Gateway log shows the scope names.';
 const redirectUrl = "http://127.0.0.1:18789/oauth/mcp/callback";
 let state: OpenClawTestState;
 let fixture: Awaited<ReturnType<typeof startScopedMcpServer>>;
@@ -63,12 +69,13 @@ afterEach(async () => {
 });
 
 const operator = () => operatorMcpOAuthIdentity("docs", fixture.url);
+const requesterScope = (requesterSenderId: string): SessionMcpRequesterScope => ({
+  messageChannel: "telegram",
+  agentAccountId: "bot",
+  requesterSenderId,
+});
 const requester = (requesterSenderId: string) =>
-  requesterMcpOAuthIdentity("docs", fixture.url, {
-    messageChannel: "telegram",
-    agentAccountId: "bot",
-    requesterSenderId,
-  });
+  requesterMcpOAuthIdentity("docs", fixture.url, requesterScope(requesterSenderId));
 const configFor = (oauth: ScopedMcpOAuthConfig) =>
   scopedMcpServerConfig(fixture.url, oauth).resolved;
 const readStore = (identity = operator()) => readMcpOAuthStoreReadOnly(identity.storeKey);
@@ -126,7 +133,11 @@ function seedGrant(
   });
 }
 
-function openSession(oauth: ScopedMcpOAuthConfig, serverCatalogs?: ServerMcpCatalogs) {
+function openSession(
+  oauth: ScopedMcpOAuthConfig,
+  serverCatalogs?: ServerMcpCatalogs,
+  requesterSenderId?: string,
+) {
   const cfg = {
     plugins: { enabled: false },
     mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } },
@@ -137,6 +148,7 @@ function openSession(oauth: ScopedMcpOAuthConfig, serverCatalogs?: ServerMcpCata
     manifestRegistry: { plugins: [] },
     cfg,
     serverCatalogs,
+    ...(requesterSenderId ? { requesterScope: requesterScope(requesterSenderId) } : {}),
   });
   return {
     call: (tool: string) => runtime.callTool("docs", tool, {}),
@@ -179,13 +191,11 @@ it.each([403, 401])(
     await signIn(READ_ONLY);
     const saved = await readStore();
     await using session = openSession(READ_ONLY);
-    const refusal =
-      /MCP server "docs" asked for OAuth scope "docs\.write", which `oauth\.strictScope` does not allow/;
     await expect(session.call("read_page")).resolves.toMatchObject({
       content: [{ text: "page text" }],
     });
     for (let attempt = 0; attempt < 4; attempt++) {
-      await expect(session.call("write_page")).rejects.toThrow(refusal);
+      await expect(session.call("write_page")).rejects.toThrow(REFUSED_SCOPE);
     }
     await expect(session.call("read_page")).resolves.toMatchObject({
       content: [{ text: "page text" }],
@@ -355,7 +365,7 @@ it("closes a refused retry whose body stays open", async () => {
       method: "POST",
       body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "write_page" } }),
     }),
-  ).rejects.toThrow('asked for OAuth scope "docs.write"');
+  ).rejects.toThrow(REFUSED_SCOPE);
   expect(permissionsSent()).toEqual([undefined, "docs.read"]);
   await expect.poll(() => fixture.openRefusals.size).toBe(0);
 });
@@ -370,7 +380,7 @@ it("signs in with the configured scopes after a rejected token names a wider sco
     content: [{ text: "page text" }],
   });
   fixture.revoke("fixture-access-1");
-  await expect(session.call("write_page")).rejects.toThrow('asked for OAuth scope "docs.write"');
+  await expect(session.call("write_page")).rejects.toThrow(REFUSED_SCOPE);
   expect(fixture.bearers.at(-1)).toBe("fixture-access-2");
   expect(await statusOf(READ_ONLY)).toBe("authorized");
   seedMcpOAuthStoreForTest(operator().storeKey, {});
@@ -395,9 +405,10 @@ it("does not replace or use a grant when a code exchange returns a wider scope",
   const saved = (await readStore()).tokens;
   fixture.control.codeScope = "docs.read docs.write évil";
   await startSignIn(READ_ONLY);
-  await expect(finishSignIn(READ_ONLY)).rejects.toThrow(
-    'granted OAuth scopes "docs.write", "?vil", which `oauth.strictScope` does not allow',
-  );
+  await expect(finishSignIn(READ_ONLY)).rejects.toMatchObject({
+    message: expect.stringContaining("granted an OAuth scope that `oauth.strictScope`"),
+    operatorDetail: '"docs.write", "?vil"',
+  });
   expect((await readStore()).tokens).toEqual(saved);
   expect(await statusOf(READ_ONLY)).toBe("requires-authorization");
   await expect(accessToken(READ_ONLY)).rejects.toThrow("requires a new sign-in");
@@ -421,7 +432,9 @@ it.each(["code exchange", "refresh"])("refuses a blank scope returned by a %s", 
 
 it("judges a missing exchange scope by the request that was sent", async () => {
   await startSignIn({ scope: "docs.read docs.write" });
-  await expect(finishSignIn(READ_ONLY)).rejects.toThrow('"docs.write"');
+  await expect(finishSignIn(READ_ONLY)).rejects.toMatchObject({
+    operatorDetail: '"docs.write", "offline_access"',
+  });
   expect((await readStore()).tokens).toBeUndefined();
 });
 
@@ -461,7 +474,7 @@ it("renews only the recorded permissions of a wider original grant", async () =>
   await expect(session.call("read_page")).resolves.toMatchObject({
     content: [{ text: "page text" }],
   });
-  await expect(session.call("write_page")).rejects.toThrow('asked for OAuth scope "docs.write"');
+  await expect(session.call("write_page")).rejects.toThrow(REFUSED_SCOPE);
   expect(refreshScopesRequested()).toEqual(["docs.read"]);
   expect(new Set(permissionsSent())).toEqual(new Set(["docs.read"]));
   expect((await readStore()).tokens).toMatchObject({
@@ -531,7 +544,7 @@ it("asks for a new sign-in when the provider rejects the scope of a refresh", as
   const saved = (await readStore()).tokens;
   fixture.control.rejectsRefreshScope = true;
   await expect(accessToken(READ_ONLY)).rejects.toThrow(
-    'MCP server "docs" refused to renew the sign-in with OAuth scope "docs.read". An operator needs to sign in again.',
+    'MCP server "docs" refused to renew the sign-in with the requested OAuth scopes. An operator needs to sign in again.',
   );
   await expect(accessToken(READ_ONLY)).rejects.toThrow("requires sign-in");
   expect(refreshScopesRequested()).toEqual(["docs.read"]);
@@ -624,7 +637,7 @@ it.each([
   {
     bound: "the limit",
     oauth: READ_ONLY,
-    refusal: /granted OAuth scope "docs\.write", which `oauth\.strictScope` does not allow/,
+    refusal: "granted an OAuth scope that `oauth.strictScope` does not allow",
   },
   { bound: "the request", oauth: READ_WRITE, refusal: UNREQUESTED_WRITE },
 ])("neither saves nor uses a refresh with a scope outside $bound", async ({ oauth, refusal }) => {
@@ -863,6 +876,47 @@ it("accepts only the new link after the list grew", async () => {
   });
 });
 
+const TENANT_SCOPE = "acme-tenant-4711.docs.write";
+it.each([
+  { reader: "a shared chat", principal: operator, sender: undefined, asOwner: false },
+  { reader: "the owner's chat", principal: operator, sender: undefined, asOwner: true },
+  {
+    reader: "a requester's chat",
+    principal: () => requester("first"),
+    sender: "first",
+    asOwner: false,
+  },
+])("keeps an opaque scope name out of $reader and in one log line", async (entry) => {
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  try {
+    const oauth = entry.sender ? { ...READ_ONLY, identity: "per-requester" as const } : READ_ONLY;
+    seedGrant("docs.read", {}, entry.principal());
+    fixture.control.writeChallenge = `error="insufficient_scope", scope="${TENANT_SCOPE}"`;
+    await using session = openSession(oauth, undefined, entry.sender);
+    const attempt = entry.asOwner
+      ? (await session.ownerTurn()).get("docs__write_page")?.()
+      : session.call("write_page");
+    const error: unknown = await attempt?.catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ message: expect.stringContaining(REFUSED_SCOPE) });
+    const shown = [error, new Error("outer", { cause: error })].flatMap((reason) => [
+      String(reason),
+      JSON.stringify(reason, Object.getOwnPropertyNames(reason)),
+      inspect(reason, { depth: null, showHidden: true }),
+      formatErrorMessage(reason),
+    ]);
+    expect(shown.join("\n")).not.toContain("4711");
+    expect(warn.mock.calls.filter(([line]) => line.includes("OAuth scope limit"))).toEqual([
+      [
+        expect.stringMatching(
+          /MCP server "docs" .* Scope names: "acme-tenant-4711\.docs\.write"\.$/,
+        ),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 it.each([
   { writer: "first answer", bareFirst: false },
   { writer: "answer to the retry", bareFirst: true },
@@ -920,18 +974,18 @@ it.each([
   },
 ])("reports the refused scope $name as $shown", ({ name, shown }) => {
   const report = () => confirmMcpOAuthGrantedScope(operator(), ["docs.read"], "docs.read", name);
-  const message = /granted OAuth scope "([^"]*)", which `oauth\.strictScope` does not allow/u;
-  let reported: string | undefined;
+  let reported: unknown;
   try {
     report();
   } catch (error) {
-    reported = message.exec(String(error))?.[1];
+    reported = error instanceof McpOAuthScopeLimitError ? error.operatorDetail : error;
   }
-  expect(reported).toEqual(shown);
+  expect(String(reported).replace(/^"|"$/gu, "")).toEqual(shown);
 });
 
-it("hides private scope values from the tool error while log redaction is off", async () => {
+it("hides private scope values from the log while log redaction is off", async () => {
   await state.writeConfig({ logging: { redactSensitive: "off" } });
+  const warn = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
   try {
     seedGrant("docs.read");
     await using session = openSession(READ_ONLY);
@@ -943,9 +997,12 @@ it("hides private scope values from the tool error while log redaction is off", 
         .get("docs__read_page")?.()
         .catch((reason: unknown) => reason),
     );
-    expect(error).toContain(`docs.write", "${URI_SCOPE}?***`);
-    expect(error).not.toContain(PRIVATE_VALUE);
+    const log = String(warn.mock.calls);
+    expect(log).toContain(`Scope names: "docs.write", "${URI_SCOPE}?***".`);
+    expect(log + error).not.toContain(PRIVATE_VALUE);
+    expect(error).not.toContain("scopes.example");
   } finally {
+    warn.mockRestore();
     await state.writeConfig({});
   }
 });
@@ -958,7 +1015,7 @@ const renewWider = () => {
   fixture.control.refreshScope = "docs.read docs.write";
 };
 const WIDER_RENEWAL =
-  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.';
+  'The sign-in service for MCP server "docs" granted an OAuth scope that `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again. The Gateway log shows the scope names.';
 
 it.each<{ loss: string; oauth: ScopedMcpOAuthConfig; error: string; lose: () => void }>([
   ...[READ_ONLY, { scope: "docs.read" }].flatMap((oauth) => [
@@ -997,7 +1054,7 @@ it.each<{ loss: string; oauth: ScopedMcpOAuthConfig; error: string; lose: () => 
   },
 );
 
-it("names the refused scope when a new chat cannot connect", async () => {
+it("explains the refused scope when a new chat cannot connect", async () => {
   seedGrant("docs.read");
   const { serverCatalogs } = createSessionMcpCatalogStore(new Map(), Date.now).store;
   await using first = openSession(READ_ONLY, serverCatalogs);
@@ -1005,9 +1062,10 @@ it("names the refused scope when a new chat cannot connect", async () => {
   renewWider();
   await using second = openSession(READ_ONLY, serverCatalogs);
   const turn = await second.ownerTurn();
-  await expect(turn.get("docs__read_page")?.()).rejects.toThrow(
-    new McpOAuthScopeLimitError(WIDER_RENEWAL),
-  );
+  await expect(turn.get("docs__read_page")?.()).rejects.toMatchObject({
+    name: "McpOAuthScopeLimitError",
+    message: WIDER_RENEWAL,
+  });
   expect((await readStore()).tokens?.access_token).toBe("fixture-saved");
   expect((await readStore()).lastAuthorizationUrl).toBeUndefined();
 });

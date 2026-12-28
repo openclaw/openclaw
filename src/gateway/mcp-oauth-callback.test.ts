@@ -155,14 +155,17 @@ it("explains a grant refused by the configured scope limit", async () => {
       identity,
       ["docs.read"],
       "docs.read",
-      `<docs.write> https://scopes.example/docs.admin?tenant=${privateValue}`,
+      `acme-tenant-4711.docs https://scopes.example/docs.admin?tenant=${privateValue}`,
     ),
   );
   const result = await dispatch();
-  expectPage(result, 400, "granted OAuth scopes &quot;&lt;docs.write&gt;&quot;, ");
+  expectPage(result, 400, "granted an OAuth scope that `oauth.strictScope` does not allow");
   expect(result.response.getBody()).toContain("Ask an operator to review this permission");
+  expect(result.response.getBody()).not.toMatch(/4711|scopes\.example/);
   expect(result.warn).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining('"https://scopes.example/docs.admin?***"'),
+    expect.stringContaining(
+      'Scope names: "acme-tenant-4711.docs", "https://scopes.example/docs.admin?***".',
+    ),
   );
   expect(result.response.getBody() + String(result.warn.mock.calls)).not.toContain(privateValue);
 });

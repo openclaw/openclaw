@@ -153,7 +153,7 @@ async function loginMcpServer(
     owner.assertCurrent();
     await completeMcpOAuthAuthorization(identity, resolved, callback).catch((error: unknown) => {
       if (error instanceof McpOAuthScopeLimitError) {
-        return fail(error.message);
+        return fail(error.operatorMessage);
       }
       throw error;
     });
@@ -172,7 +172,7 @@ async function loginMcpServer(
       async (error: unknown) => {
         const diagnosis = await describeMcpOAuthSignInFailure(error);
         if (diagnosis) {
-          return fail(diagnosis.message);
+          return fail(diagnosis.operatorMessage ?? diagnosis.message);
         }
         throw error;
       },

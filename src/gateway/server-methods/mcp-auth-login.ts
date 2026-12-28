@@ -70,6 +70,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
         cfg: context.getRuntimeConfig(),
         metadata,
         serverName: params.serverName,
+        audience: "operator" as const,
       };
       try {
         const result =
@@ -207,7 +208,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             context.logGateway.warn(
               `MCP sign-in failed for server "${params.serverName}": ${diagnosis?.reason ?? "unexpected"}${diagnosis?.detail ? ` (${diagnosis.detail})` : ""}`,
             );
-            throw diagnosis ? new Error(diagnosis.message) : failure();
+            throw diagnosis ? new Error(diagnosis.operatorMessage ?? diagnosis.message) : failure();
           }
           if (saved && target) {
             try {
