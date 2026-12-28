@@ -25,10 +25,27 @@ private struct ChatIdentityButtonStyle: ButtonStyle {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openClawChatDrawerTrailingInset: CGFloat?
+}
+
+private struct ChatUncoveredAction: ViewModifier {
+    @OpenClawChatObscured private var isObscured
+    let isReady: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.isReady && !self.isObscured) { _, canAct in
+            if canAct { self.action() }
+        }
+    }
+}
+
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @OpenClawChatObscured private var isChatObscured
+    @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -162,7 +179,7 @@ struct ChatProTab: View {
             ZStack(alignment: .top) {
                 self.content
                     .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
-                    .environment(\.openClawChatIsObscured, self.isChatObscured || self.isQuestionDesktopVisible)
+                    .transformEnvironment(\.openClawChatIsObscured) { $0 = $0 || self.isQuestionDesktopVisible }
                     .accessibilityHidden(self.isQuestionDesktopVisible)
                 self.questionDesktop
             }
@@ -170,6 +187,8 @@ struct ChatProTab: View {
             // return header anchored to the available region instead of centering overflow.
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
+        .padding(.trailing, self.drawerTrailingInset ?? 0)
+        .ignoresSafeArea(.container, edges: self.drawerTrailingInset == nil ? [] : .trailing)
         .fullScreenCover(isPresented: self.$showsVideoCall) {
             TalkCameraControls(
                 manager: self.appModel.talkMode,
@@ -235,9 +254,9 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
-            if canPresent { self.presentPendingDesktopIfNeeded() }
-        }
+        .modifier(ChatUncoveredAction(isReady: self.isReadyForQuestionDesktop) {
+            self.presentPendingDesktopIfNeeded()
+        })
         .task {
             if self.speech == nil {
                 let gateway = self.appModel.operatorSession
@@ -272,7 +291,11 @@ struct ChatProTab: View {
     }
 
     private var canPresentQuestionDesktop: Bool {
-        self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
+        !self.isChatObscured && self.isReadyForQuestionDesktop
+    }
+
+    private var isReadyForQuestionDesktop: Bool {
+        self.isCurrentRoute && self.isChatVisible &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
             !self.showsPeople && !self.showsShare && !self.showsVideoCall &&
@@ -383,7 +406,7 @@ struct ChatProTab: View {
 
     private var isGatewayTransitionPending: Bool {
         self.appModel.isGatewayPickerRequestInFlight ||
-            self.gatewayController.hasPendingConnectionHandoff ||
+            self.gatewayController.hasPendingHandoff(awayFrom: self.appModel.chatTranscriptCacheGatewayID) ||
             // Route commitment precedes SwiftUI applying the new presentation.
             // A deliberately pinned attachment owner keeps its existing controls
             // so the user can remove/finish it rather than becoming stuck.
@@ -396,6 +419,11 @@ struct ChatProTab: View {
     private var areSessionActionsDisabled: Bool {
         self.viewModel == nil || !self.gatewayConnected || self.isAttachmentOwnerPinned ||
             self.isGatewayTransitionPending
+    }
+
+    private var canStartNewChat: Bool {
+        self.viewModel != nil && self.appModel.canStartNewChat && !self.isAttachmentOwnerPinned &&
+            !self.isGatewayTransitionPending
     }
 
     private var forwardedSessionAccess: OpenClawForwardedSessionAccess? {
@@ -675,7 +703,7 @@ struct ChatProTab: View {
             stored: self.endPullShortcut,
             isMainChat: self.isMainChat,
             hasInfoPage: self.canOpenInfo,
-            canStartNewChat: self.viewModel?.isNewChatDraft == false && !self.areSessionActionsDisabled)
+            canStartNewChat: self.viewModel?.isNewChatDraft == false && self.canStartNewChat)
         switch shortcut {
         case .sessions:
             return sessions
@@ -692,7 +720,7 @@ struct ChatProTab: View {
         case .newChat:
             // The same request as New Chat in the chat menu.
             return OpenClawChatEndPull(title: shortcut.title) {
-                guard !self.areSessionActionsDisabled else { return }
+                guard self.canStartNewChat else { return }
                 self.handOff { self.appModel.requestNewChat() }
             }
         }
@@ -1213,13 +1241,15 @@ struct ChatProTab: View {
             isMainChat: self.isMainChat,
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
+            canStartNewChat: self.canStartNewChat,
             newChat: {
-                guard !self.areSessionActionsDisabled else { return }
+                guard self.canStartNewChat else { return }
                 self.appModel.requestNewChat()
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
             share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
-            sideChat: self.openSideChat)
+            sideChat: self.openSideChat,
+            sideRail: self.headerSidebarAction?.sideRail)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

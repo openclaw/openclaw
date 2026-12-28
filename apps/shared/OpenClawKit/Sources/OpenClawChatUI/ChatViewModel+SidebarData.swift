@@ -12,8 +12,10 @@ extension OpenClawChatViewModel {
             } else {
                 let samePositions = self.sessionRosterIndex != nil &&
                     self.legacySessions.elementsEqual(newValue) { $0.key == $1.key && $0.agentId == $1.agentId }
-                self.legacySessions = newValue
-                if !samePositions { self.sessionRosterIndex = nil }
+                self.updateLegacySessions {
+                    self.legacySessions = newValue
+                    if !samePositions { self.sessionRosterIndex = nil }
+                }
                 self.syncContextUsageFraction()
                 self.syncActiveSessionMetadata()
             }

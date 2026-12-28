@@ -113,6 +113,7 @@ export async function ensureSandboxWorkspaceLayout(
   lifetime?: DisposableStack,
 ): Promise<{
   agentWorkspaceDir: string;
+  ensureSkillMounts: () => Promise<void>;
   scopeKey: string;
   skillsWorkspaceDir: string;
   skillsEligibility?: SkillEligibilityContext;
@@ -244,27 +245,28 @@ export async function ensureSandboxWorkspaceLayout(
   }
   const syncedSkills = await syncSandboxSkillsToWorkspace();
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
-  const createdSkillMountSources = await prepareSandboxMountSources(
-    {
-      workspaceDir,
-      agentWorkspaceDir,
-      skillsWorkspaceDir,
-      workdir: cfg.docker.workdir,
-      workspaceAccess: cfg.workspaceAccess,
-    },
-    assertCurrent,
-    guard?.stateOwnerPath,
-  );
-  if (
-    localWorkspace &&
-    createdSkillMountSources.some((directory) => isPathInside(workspaceDir, directory))
-  ) {
-    phases.mark("attempt.setup.sandbox.layout.checkpoint");
-    await localWorkspace.checkpoint({ knownMutation: true });
-    assertCurrent?.();
-  }
+  const ensureSkillMounts = async () => {
+    const created = await prepareSandboxMountSources(
+      {
+        workspaceDir,
+        agentWorkspaceDir,
+        skillsWorkspaceDir,
+        workdir: cfg.docker.workdir,
+        workspaceAccess: cfg.workspaceAccess,
+      },
+      assertCurrent,
+      guard?.stateOwnerPath,
+    );
+    if (localWorkspace && created.some((directory) => isPathInside(workspaceDir, directory))) {
+      using _ = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.checkpoint");
+      await localWorkspace.checkpoint({ knownMutation: true });
+      assertCurrent?.();
+    }
+  };
+  await ensureSkillMounts();
 
   return {
+    ensureSkillMounts,
     agentWorkspaceDir,
     scopeKey,
     skillsWorkspaceDir,

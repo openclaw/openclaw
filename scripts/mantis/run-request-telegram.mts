@@ -188,23 +188,24 @@ async function preflight(candidate: string, image: string) {
     await rm(temp, { recursive: true, force: true });
   }
   const probe = await execute(
-    "python3",
-    ["scripts/mantis/telegram-driver-preflight.py", path.join(skill, "user-driver.py")],
+    process.execPath,
+    [path.join(skill, "telegram-tdlib.mjs"), "--json"],
     {
       timeout: 30_000,
       maxBuffer: 65536,
       env: {
         PATH: process.env.PATH,
         HOME: process.env.HOME,
-        TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: process.env.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR,
       },
     },
   );
-  const tdlib = probe.stdout.trim();
+  const { path: tdlib, version: tdlibVersion } = z
+    .object({ path: z.string().min(1), version: z.string().min(1) })
+    .parse(JSON.parse(probe.stdout));
   await access(tdlib);
   const imageTag = proofImageTag(info.Id);
   await podman(["tag", info.Id, imageTag]);
-  return { imageId: info.Id, imageTag, tdlib, storageEnvironment };
+  return { imageId: info.Id, imageTag, tdlib, tdlibVersion, storageEnvironment };
 }
 const args = process.argv.slice(2);
 if (args[0] === "--preflight") {
@@ -456,7 +457,8 @@ async function run() {
         ok: z.literal(true),
         authorized: z.literal(true),
         testDc: z.literal(true),
-        tdlibVersion: z.literal("1.8.67"),
+        // The workflow's trusted skill owns TDLib. The PR image supplies the Gateway.
+        tdlibVersion: z.literal(ready.tdlibVersion),
         user: z.object({ id: z.number().int().safe().positive() }),
       })
       .parse(JSON.parse(status.stdout));

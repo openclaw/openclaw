@@ -435,7 +435,12 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           let sendResult =
             observeWrite && ok && sendResponse === send && clients.has(client)
               ? send(frame, observeWrite)
-              : sendResponse(frame);
+              : !observeWrite &&
+                  ok &&
+                  sendResponse === send &&
+                  req.method === "sessions.messages.subscribe"
+                ? send(frame, undefined, req.method)
+                : sendResponse(frame);
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);

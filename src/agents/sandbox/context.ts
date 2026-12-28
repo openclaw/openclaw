@@ -106,6 +106,7 @@ async function prepareSandboxWorkspaceSelection(
   guard?: WorkspaceStateGuard,
   operatorAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext),
   persistentExecution = false,
+  checkReuseInBackground = false,
 ) {
   const { rawSessionKey, runtime } = resolved;
   const signal =
@@ -131,6 +132,7 @@ async function prepareSandboxWorkspaceSelection(
         signal,
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
+        checkReuseInBackground,
         assertHost: () => {
           if (persistentExecution || params.admittedRunContext) {
             guard?.assertHost?.();
@@ -244,6 +246,7 @@ async function resolveSandboxContextWithAuthority(
           guard,
           operatorAuthority,
           persistentExecution,
+          startInBackground && !ownedParams.skillsSnapshot?.librarySelections?.length,
         );
         const lifetime = new DisposableStack();
         let ownedByTurn = false;
@@ -285,6 +288,7 @@ async function resolveSandboxContextWithAuthority(
           phases.mark("attempt.setup.sandbox.layout");
           const {
             agentWorkspaceDir,
+            ensureSkillMounts,
             scopeKey,
             skillsEligibility,
             skillUsagePaths,
@@ -441,6 +445,10 @@ async function resolveSandboxContextWithAuthority(
             return Object.assign(prepared, { fsBridge });
           };
           const start = async (preparation?: SandboxContext["fsPreparation"]) => {
+            const rechecked = await localWorkspace?.reuseChecked();
+            if (rechecked) {
+              await ensureSkillMounts();
+            }
             using startPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend");
             const backend = await timeWorktreePreparationPhase("containerStart", () =>
               localWorkspace ? localWorkspace.provision(provisionBackend) : provisionBackend(),
@@ -497,7 +505,11 @@ async function resolveSandboxContextWithAuthority(
                 : undefined;
 
             startPhases.mark("attempt.setup.sandbox.finalize");
-            const sandboxContext = await buildContext(backend, browser ?? undefined, preparation);
+            const sandboxContext = await buildContext(
+              backend,
+              browser ?? undefined,
+              rechecked ? undefined : preparation,
+            );
             if (localWorkspace) {
               localWorkspace.assertCurrent();
               (await import("./local-workspace.js")).bindLocalSandboxWorkspace(
