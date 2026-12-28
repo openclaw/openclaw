@@ -1440,7 +1440,7 @@ class ChatControllerStreamReplayTest {
   @Test
   fun catalogProcessPollRemainsVisibleWithAPreparedCompletion() =
     runTest {
-      for (id in listOf("mcp:tracker:process", "client:client:process")) {
+      for (id in listOf("mcp:tracker:process", "client:client:process", "process")) {
         val controller = loadSubscribedController()
         controller.handleGatewayEvent("sessions.changed", remoteActive)
         controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":{"id":"$id","args":{"action":"poll"}}}""")

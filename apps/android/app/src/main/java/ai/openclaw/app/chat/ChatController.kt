@@ -9939,7 +9939,7 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
     ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
 }
 
-private val processToolIds = setOf("process", "openclaw:core:process", "openclaw:tools:process")
+private val processToolIds = setOf("openclaw:core:process", "openclaw:tools:process")
 
 private fun isProcessPoll(
   args: JsonObject?,
