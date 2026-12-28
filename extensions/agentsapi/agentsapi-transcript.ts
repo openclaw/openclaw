@@ -3,10 +3,11 @@ import {
   createAgentHarnessToolCallMessage,
   createAgentHarnessToolResultMessage,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import type {
-  AgentHarnessAttemptParamsV2,
-  AgentMessage,
-  AnyAgentTool,
+import {
+  projectAgentHarnessTranscriptMessageForDisplay,
+  type AgentHarnessAttemptParamsV2,
+  type AgentMessage,
+  type AnyAgentTool,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { NativeSessionBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
@@ -228,7 +229,15 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
     ...target,
     config: params.config,
     runId,
-    message: attributedMessage,
+    message:
+      historical || runId !== params.runId
+        ? attributedMessage
+        : projectAgentHarnessTranscriptMessageForDisplay({
+            hidden: params.trigger === "memory" || params.privateCompletion === true,
+            privateCompletion: params.privateCompletion,
+            inputProvenance: params.inputProvenance,
+            message: attributedMessage,
+          }),
     preparation: { source: assertCurrent },
   });
   assertCurrent();

@@ -12,6 +12,7 @@ import {
   clearActiveEmbeddedRun,
   embeddedAgentLog,
   execPolicy,
+  projectAgentHarnessTranscriptMessageForDisplay,
   resolveBootstrapContextForRun,
   setActiveEmbeddedRun,
   type AgentHarnessAttemptParamsV2,
@@ -480,7 +481,12 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               finalKey = idempotencyKey;
             }
             return {
-              message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
+              message: projectAgentHarnessTranscriptMessageForDisplay({
+                hidden: params.trigger === "memory" || params.privateCompletion === true,
+                privateCompletion: params.privateCompletion,
+                inputProvenance: params.inputProvenance,
+                message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
+              }),
               idempotencyLookup: "scan" as const,
             };
           });

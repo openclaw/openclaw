@@ -174,6 +174,46 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Muse native MSP harness", () => {
+  it.each([false, true])(
+    "journals native tool pairs and final text with scheduled visibility: %s",
+    async (scheduled) => {
+      const { run } = setup();
+      writes.append.mockClear();
+      const result = await run({
+        prompt: "tool",
+        ...(scheduled && {
+          inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+        }),
+      });
+      expect(terminal(result).kind).toBe("ok");
+      expect(result.assistantTexts).toEqual(["started: hello"]);
+      const entries = writes.append.mock.calls.flatMap(([params]) => params.messages);
+      expect(entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            message: expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
+          }),
+          expect.objectContaining({
+            message: expect.objectContaining({
+              role: "assistant",
+              content: expect.arrayContaining([
+                expect.objectContaining({ type: "text", text: "started: hello" }),
+              ]),
+            }),
+          }),
+        ]),
+      );
+      for (const entry of entries) {
+        if (scheduled) {
+          expect(entry).toMatchObject({ message: { display: false } });
+          expect(entry).not.toMatchObject({ message: { excludeFromContext: true } });
+        } else {
+          expect(entry).not.toMatchObject({ message: { display: false } });
+        }
+      }
+    },
+  );
+
   it.each([
     ["catalog default endpoint", { endpointOverrides: "none" }, true],
     [

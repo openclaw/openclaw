@@ -32,6 +32,7 @@ import {
   emitAgentEventWithAssistantSourceIfCurrent,
   formatErrorMessage,
   isSubagentSessionKey,
+  projectAgentHarnessTranscriptMessageForDisplay,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
@@ -2179,7 +2180,12 @@ export async function runAcpHarnessAttempt(params: {
         config: input.config,
         runId: input.runId,
         updateMode: "inline",
-        message: { ...message, idempotencyKey },
+        message: projectAgentHarnessTranscriptMessageForDisplay({
+          hidden: input.trigger === "memory" || input.privateCompletion === true,
+          privateCompletion: input.privateCompletion,
+          inputProvenance: input.inputProvenance,
+          message: { ...message, idempotencyKey },
+        }),
         preparation,
       });
       if (written.kind !== "result") {

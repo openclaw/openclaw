@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   type AgentHarnessAttemptParamsV2,
@@ -30,6 +31,7 @@ import {
   withNativeFixture,
   withPersistenceFixture,
 } from "./agentsapi-persistence-fixture.test-support.js";
+import { appendAgentsApiTranscriptMessage } from "./agentsapi-transcript.js";
 import { createHostedSession } from "./agentsapi.test-support.js";
 
 const { createSession, fetchWithSsrFGuardMock, resolveProviderAuth } = vi.hoisted(() => ({
@@ -83,6 +85,63 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.useRealTimers();
 });
+
+it.each([false, true])(
+  "journals a native reply with scheduled visibility: %s",
+  async (scheduled) => {
+    await withPersistenceFixture("session-fixture", async (client) => {
+      vi.spyOn(AgentsApiClient.prototype, "items").mockImplementation(async (_session, turnId) => [
+        {
+          id: `reply-${turnId}`,
+          type: "message",
+          role: "assistant",
+          phase: "final_answer",
+          status: "completed",
+          turn_id: turnId,
+          content: [{ type: "output_text", text: "Scheduled fixture reply" }],
+        },
+      ]);
+      await client.run(
+        scheduled
+          ? { inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" } }
+          : {},
+      );
+      const history = await SessionManager.openAsync(
+        client.params.sessionTarget!,
+        client.params.workspaceDir,
+      );
+      const reply = history
+        .buildSessionContext()
+        .messages.findLast((message) => message.role === "assistant");
+      expect(reply).toMatchObject({ content: [{ type: "text", text: "Scheduled fixture reply" }] });
+      if (scheduled) {
+        expect(reply).toMatchObject({ display: false });
+        expect(reply).not.toMatchObject({ excludeFromContext: true });
+        const imported = await appendAgentsApiTranscriptMessage(
+          {
+            ...client.params,
+            inputProvenance: { kind: "internal_system", sourceTool: "cron_execution" },
+          },
+          {
+            ...createAgentHarnessAssistantMessage(
+              { api: "openai-responses", provider: "openai", modelId: "fixture-model" },
+              "Historical ordinary reply",
+              { aborted: false },
+            ),
+            idempotencyKey: "historical-fixture",
+          },
+          () => {},
+          undefined,
+          true,
+        );
+        expect(imported).not.toMatchObject({ display: false });
+        expect(imported).not.toMatchObject({ excludeFromContext: true });
+      } else {
+        expect(reply).not.toMatchObject({ display: false });
+      }
+    });
+  },
+);
 
 it.each([true, false])("sends only enabled forwarding surfaces: %s", async (enabled) => {
   const forwarding = enabled ? undefined : { gatewayTools: false, mcpServers: false };
