@@ -357,6 +357,7 @@ const ClaimUserStatement = Type.Object(
   {
     kind: Type.Literal("claim"),
     userExcerpt: ClaimUserExcerpt,
+    body: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
   },
   { additionalProperties: false },
 );
@@ -391,11 +392,12 @@ export const CorrectToolInput = Type.Object(
         kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]),
         due_at: ClaimInput.properties.due_at,
         userExcerpt: Type.Optional(ClaimUserStatement.properties.userExcerpt),
+        body: ClaimUserStatement.properties.body,
       },
       {
         additionalProperties: true,
         description:
-          'With a source ID use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Otherwise use full citations. Include due_at for deadlines. Use {kind:"claim",userExcerpt} for the current user’s exact words or {kind:"claim",occurred_at} for event dates alone. Relationships use create fields without fences.',
+          'With a source ID use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Otherwise use full citations. Include due_at for deadlines. Use {kind:"claim",userExcerpt} for the current user’s exact words. Add body to store a clean fact while retaining that quotation; repeating the same body and quotation reuses a compatible current fact. Use {kind:"claim",occurred_at} for event dates alone. Relationships use create fields without fences.',
       },
     ),
   },
@@ -406,6 +408,19 @@ export const CorrectionRef = Type.String({ minLength: 1, maxLength: 232 });
 export const CorrectAgentInput = Type.Object(
   {
     ...Type.Partial(CorrectToolInput).properties,
+    history: Type.Optional(
+      Type.Object(
+        {
+          sessionKey: Type.String({ minLength: 1, maxLength: 512, pattern: "^\\S+$" }),
+          through: Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 }),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Conversation Scribe only: exact source and last processed message time from a complete read. Use only a self-contained userExcerpt correction.",
+        },
+      ),
+    ),
     reason: target.reason,
     replacement: CorrectToolInput.properties.replacement,
     requestId: Type.Optional(
@@ -431,52 +446,13 @@ export function correctionRequest(
     return input;
   }
   const { correctionRef, requestId: request, reason, replacement, ...fields } = input;
-  if (
-    !correctionRef ||
-    Object.keys(fields).length ||
-    !Check(CorrectToolInput.properties.replacement, replacement)
-  ) {
-    throw new Error(invalidCorrectionRef);
-  }
-  return { ...correctionTarget(correctionRef, request, reason), replacement };
-}
-
-const invalidCorrectionRef =
-  "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.";
-const CorrectionTarget = Type.Omit(CorrectToolInput, ["replacement"]);
-
-export function missingClaimFields(
-  before: Partial<Envelope>,
-  after: Partial<Envelope>,
-  quoted = false,
-) {
-  const missing = new Set<string>();
-  for (const [key, value] of Object.entries(before)) {
-    if (
-      key !== "occurred_at" &&
-      Object.hasOwn(Envelope.properties, key) &&
-      Object.hasOwn(ClaimInput.properties, key) &&
-      !Object.hasOwn(after, key) &&
-      (!Array.isArray(value) || value.length > 0)
-    ) {
-      missing.add(key);
-    }
-  }
-  if (quoted) {
-    for (const key of ["source_page", "source_event", "attribution_confidence", "continuity"]) {
-      missing.delete(key);
-    }
-  }
-  return missing;
-}
-
-export function correctionTarget(ref: string, request: string, reason: string) {
   const [recordId, revision, expectedHash, expectedVaultId, expectedOntologyFingerprint, extra] =
-    ref.split(":");
+    correctionRef?.split(":") ?? [];
   const expectedRevision = Number(revision);
   const value = {
     requestId: request,
     reason,
+    replacement,
     id: recordId,
     expectedRevision,
     expectedHash,
@@ -484,12 +460,15 @@ export function correctionTarget(ref: string, request: string, reason: string) {
     expectedOntologyFingerprint,
   };
   if (
+    Object.keys(fields).length ||
     extra !== undefined ||
     !Number.isSafeInteger(expectedRevision) ||
     String(expectedRevision) !== revision ||
-    !Check(CorrectionTarget, value)
+    !Check(CorrectToolInput, value)
   ) {
-    throw new Error(invalidCorrectionRef);
+    throw new Error(
+      "Copy one active hit’s correctionRef unchanged, without id or expected fields, or supply the explicit fields from one verified record.",
+    );
   }
   return value;
 }

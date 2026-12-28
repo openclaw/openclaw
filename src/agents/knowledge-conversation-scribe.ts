@@ -20,11 +20,8 @@ type ConversationWindow = {
   exhausted?: boolean;
   released?: boolean;
   hasMessages?: boolean;
-  sources?: { user: boolean; newer: boolean; text: string }[][];
+  userPassages?: string[];
 };
-
-const saveOnlyRetirement =
-  "Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.";
 
 function validActivity(updatedAt: number | undefined): updatedAt is number {
   return updatedAt !== undefined && Number.isSafeInteger(updatedAt) && updatedAt >= 0;
@@ -294,7 +291,7 @@ export class ConversationScribeWork {
         window.through = undefined;
         window.nextOffset = undefined;
         window.hasMessages = false;
-        window.sources = [];
+        window.userPassages = [];
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -347,37 +344,27 @@ export class ConversationScribeWork {
       if (window.complete && !window.hasMessages) {
         window.state = "empty";
       }
-      const sources: { user: boolean; newer: boolean; text: string }[] = [];
-      for (const [messages, context] of [
-        [Array.isArray(data.contextMessages) ? data.contextMessages : [], true],
-        [data.messages, false],
-      ] as const) {
-        for (const message of messages) {
-          const row = asOptionalRecord(message);
-          const stamp = row?.timestamp;
-          if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
-            if (!context) {
-              window.through = Math.max(stamp, window.through ?? 0);
-            }
-            if (row?.role === "user" || row?.role === "assistant") {
-              const text = extractTextFromChatContent(row.content, { normalizeText: (s) => s });
-              if (text) {
-                sources.push({
-                  newer: !context && stamp > (window.cursor?.through ?? -1),
-                  user:
-                    row.role === "user" &&
-                    isQuotableUserMessage(
-                      { ...row, role: "user", content: text, timestamp: stamp },
-                      "conversation-history",
-                    ),
-                  text,
-                });
-              }
+      for (const message of data.messages) {
+        const row = asOptionalRecord(message);
+        const stamp = row?.timestamp;
+        if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
+          window.through = Math.max(stamp, window.through ?? 0);
+          if (row?.role === "user" && stamp > (window.cursor?.through ?? -1)) {
+            const text = extractTextFromChatContent(row.content, {
+              normalizeText: (value) => value,
+            });
+            if (
+              text &&
+              isQuotableUserMessage(
+                { ...row, role: "user", content: text, timestamp: stamp },
+                "conversation-history",
+              )
+            ) {
+              window.userPassages?.push(text);
             }
           }
         }
       }
-      window.sources?.push(sources);
     } else if (
       name === "knowledge_finish_conversation" &&
       !error &&
@@ -391,7 +378,7 @@ export class ConversationScribeWork {
       if (window?.state === "pending" && window.complete && data.through === window.through) {
         delete window.released;
         window.state = "published";
-        window.sources = undefined;
+        window.userPassages = undefined;
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }
@@ -540,11 +527,7 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(
-    key: string,
-    through: number,
-    corrections: string[] = [],
-  ): number | "covered" | undefined {
+  publicationWindow(key: string, through: number): number | "covered" | undefined {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
@@ -564,60 +547,18 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    if (corrections.length) {
-      const messages = window.sources?.toReversed().flat() ?? [];
-      const quotes = [...new Set(corrections)];
-      const matches = quotes.map((excerpt) =>
-        messages.flatMap((message, index) => {
-          const reply = message.text.trim();
-          const suffix = "\n\n" + reply;
-          const direct = hasExactUserMessageExcerpt(message.text, excerpt);
-          if (!direct && (!reply || !excerpt.endsWith(suffix))) {
-            return [];
-          }
-          let start = index;
-          while (start > 0) {
-            start--;
-            if (messages[start]!.user) {
-              break;
-            }
-          }
-          const context = messages
-            .slice(start, index)
-            .map(({ text }) => text)
-            .join("\n\n");
-          if (!direct && !hasExactUserMessageExcerpt(context, excerpt.slice(0, -suffix.length))) {
-            return [];
-          }
-          return [{ user: message.user && message.newer, exchange: context + suffix }];
-        }),
-      );
-      if (matches.some((entries) => entries.length === 0)) {
-        throw new Error(
-          "A correction needs an exact quote from the new messages. Nothing was published.",
-        );
-      }
-      if (matches.some((entries) => !entries.some(({ user }) => user))) {
-        throw new Error(
-          "Claim retirement requires an exact quote from a new user-written message, including an imported user message. " +
-            saveOnlyRetirement,
-        );
-      }
-      if (window.updatedAt === undefined) {
-        return undefined;
-      }
-      for (const entries of matches) {
-        const passages = [
-          ...new Set(entries.filter(({ user }) => user).map(({ exchange }) => exchange)),
-        ];
-        if (passages.length !== 1) {
-          throw new Error(
-            "The correction quote matches more than one reply. Quote the proposal, a blank line, and the complete user reply to select its context. Nothing was published.",
-          );
-        }
-      }
-    }
     return window.updatedAt;
+  }
+
+  correctionExcerpt(key: string, through: number, excerpt: string): string | undefined {
+    if (this.publicationWindow(key, through) === "covered") {
+      return undefined;
+    }
+    return this.windows
+      .get(key)
+      ?.userPassages?.some((text) => hasExactUserMessageExcerpt(text, excerpt))
+      ? excerpt
+      : undefined;
   }
 
   get trackingBatch() {
@@ -805,7 +746,9 @@ export function createConversationScribeToolBindings(
     },
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,
-    knowledge_finish_conversation: (key: string, through: number, corrections?: string[]) =>
-      getWork()?.publicationWindow(key, through, corrections),
+    knowledge_history_correction_excerpt: (key: string, through: number, excerpt: string) =>
+      getWork()?.correctionExcerpt(key, through, excerpt),
+    knowledge_finish_conversation: (key: string, through: number) =>
+      getWork()?.publicationWindow(key, through),
   };
 }

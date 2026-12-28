@@ -111,6 +111,43 @@ it("keeps an independent provider fallback separate from the requested account",
   expect(result.providers[0]?.authProfileId).toBeUndefined();
 });
 
+it("requests a proxy balance separately when the account hook declines", async () => {
+  const authProfileId = "openrouter:work";
+  const request = { auth: { mode: "authorization-bearer" as const, token: "proxy-key" } };
+  const fallback = {
+    ...snapshot,
+    provider: "openrouter",
+    displayName: "OpenRouter",
+    usageSource: "provider" as const,
+  };
+  const selection = {
+    auth: [{ provider: "openrouter", token: "saved-key", authProfileId }],
+    requiredAuthProfileId: authProfileId,
+    config: {
+      models: { providers: { openrouter: { baseUrl: "https://proxy.test", request, models: [] } } },
+    },
+    env: {},
+  };
+  await loadProviderUsageSummary(selection);
+  expect(mocks.resolve).toHaveBeenCalledTimes(1);
+  await loadProviderUsageSummary({ ...selection, config: {}, allowProviderScopedUsage: true });
+  expect(mocks.resolve).toHaveBeenCalledTimes(2);
+  mocks.resolve.mockClear().mockResolvedValueOnce(null).mockResolvedValueOnce(fallback);
+  const result = await loadProviderUsageSummary({ ...selection, allowProviderScopedUsage: true });
+  expect(mocks.resolve.mock.calls.map(([{ context }]) => context.requiredAuthProfileId)).toEqual([
+    authProfileId,
+    undefined,
+  ]);
+  expect(result.providers[0]).toMatchObject({ usageSource: "provider" });
+  expect(result.providers[0]?.authProfileId).toBeUndefined();
+  mocks.resolve.mockResolvedValueOnce(null).mockResolvedValueOnce(snapshot);
+  const unattributed = await loadProviderUsageSummary({
+    ...selection,
+    allowProviderScopedUsage: true,
+  });
+  expect(unattributed.providers).toMatchObject([{ windows: [], error: "Unsupported provider" }]);
+});
+
 it("routes plugin fetch through the configured proxy", async () => {
   mocks.fetch.mockResolvedValueOnce(new Response("{}"));
   mocks.resolve.mockImplementationOnce(async ({ context }) => {

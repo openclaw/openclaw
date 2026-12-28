@@ -53,19 +53,12 @@ export function createToolResultsFixture() {
     });
     plugin.register(f.api);
     const context = { ...toolContext(f.api).tool, memoryFlush };
-    const invocationContext = () => ({
-      ...context,
-      toolBindings: {
-        knowledge_retirement_allowed: () => true,
-        ...context.toolBindings,
-      },
-    });
     const call = async (
       name: string,
       input: Record<string, unknown> = {},
       toolCallId: string = randomUUID(),
     ) => {
-      const tool = factories.get(name)?.(invocationContext());
+      const tool = factories.get(name)?.(context);
       if (!tool || Array.isArray(tool)) {
         throw new Error("Expected registered tool " + name);
       }
@@ -115,26 +108,25 @@ export function createToolResultsFixture() {
         replacement: { kind: "claim", ...sourcedEvent, ...replacement },
       });
     const registeredTools = () =>
-      [...factories.values()].flatMap((factory) => factory(invocationContext()) ?? []);
-    const interruptConversation = async (
-      input: Parameters<KnowledgeStorage["finishConversation"]>[0],
+      [...factories.values()].flatMap((factory) => factory(context) ?? []);
+    const interruptCorrection = async (
+      input: Omit<Parameters<KnowledgeStorage["correct"]>[0], "requestId">,
+      excerpt: string,
     ) => {
+      const requestId = randomUUID();
       const access = accessFor({ source: "tool", api: f.api, tool: context }, true);
       const storage = new KnowledgeStorage(f.config, undefined, (stage) => {
         if (stage === "after-accept") {
-          throw new Error("interrupted conversation publication");
+          throw new Error("interrupted correction");
         }
       });
-      await expect(storage.finishConversation(input, access, input.through)).rejects.toThrow(
-        "interrupted conversation publication",
-      );
-      const pending = storage
-        .history(access, { limit: 1 })
-        .mutations.find((receipt) => receipt.state === "accepted");
-      expect(pending).toBeDefined();
-      return pending!.requestId;
+      await expect(
+        storage.correct({ ...input, requestId }, access, "agent", excerpt),
+      ).rejects.toThrow("interrupted correction");
+      return requestId;
     };
     return {
+      interruptCorrection,
       actions,
       attach,
       f,
@@ -146,7 +138,6 @@ export function createToolResultsFixture() {
       write,
       correctEvent,
       registeredTools,
-      interruptConversation,
     };
   };
 }

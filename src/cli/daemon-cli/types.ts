@@ -26,6 +26,7 @@ export type DaemonInstallOptions = {
   allowUnconfigured?: boolean;
   force?: boolean;
   json?: boolean;
+  shellExtraCaCerts?: string;
 };
 
 export type DaemonLifecycleOptions = {

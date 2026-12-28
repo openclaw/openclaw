@@ -135,21 +135,21 @@ export function resolveOpenClawPluginToolInputs(params: {
           : {}),
       }
     : options?.toolBindings;
-  const gatewayRetirementAllowed = isGatewayToolAllowedWithoutAction("knowledge_supersede", config);
+  const gatewayCorrectionAllowed = isGatewayToolAllowedWithoutAction("knowledge_correct", config);
   const hostToolBindings: NonNullable<OpenClawToolsOptions["toolBindings"]> = {
     ...toolBindings,
-    knowledge_retirement_allowed: () => {
+    knowledge_correct_allowed: () => {
       const assertAllowed = getGatewayToolCallerIdentity()?.assertToolAllowed;
       if (!assertAllowed) {
         return false;
       }
       try {
-        assertAllowed("knowledge_supersede");
-        return gatewayRetirementAllowed;
+        assertAllowed("knowledge_correct");
+        return gatewayCorrectionAllowed;
       } catch (error) {
         if (
           error instanceof Error &&
-          error.message === "knowledge_supersede is not allowed by this conversation's tool policy"
+          error.message === "knowledge_correct is not allowed by this conversation's tool policy"
         ) {
           return false;
         }

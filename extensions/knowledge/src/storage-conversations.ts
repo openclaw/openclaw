@@ -3,11 +3,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
-import {
-  correctionTarget,
-  requestId as requestIdSchema,
-  type Receipt,
-} from "./mutation-contract.js";
+import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import {
   type ConversationPlan,
@@ -16,9 +12,9 @@ import {
   FinishConversationInput,
   REMEMBER_EXCERPT_MAX_BYTES,
 } from "./remember-contract.js";
-import { planRemember, claimFields } from "./remember.js";
+import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
-import { InvalidBatchRecords, StorageIngestion } from "./storage-ingestion.js";
+import { StorageIngestion } from "./storage-ingestion.js";
 import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
 import { digest } from "./vault.js";
 
@@ -219,26 +215,6 @@ function publishedWindow(
 }
 
 export class StorageConversations extends StorageIngestion {
-  private assertConversationReadable(access: VaultAccess) {
-    try {
-      this.assertReadable();
-    } catch (error) {
-      let pending: Receipt | undefined;
-      try {
-        [pending] = this.history(access, { limit: 1 }).mutations;
-      } catch {
-        throw error;
-      }
-      if (pending?.state !== "accepted") {
-        throw error;
-      }
-      throw new Error(
-        `${error instanceof Error ? error.message : String(error)} Inspect request ${pending.requestId} with knowledge_mutation. Resolve any reported conflict or store-identity error, then resume this accepted request with knowledge_resume before planning or repairing the window. Do not resubmit different lessons to recover it.`,
-        { cause: error },
-      );
-    }
-  }
-
   async planConversations(
     input: ConversationPlanInput | import("typebox").Static<typeof ConversationInventory>,
     access: VaultAccess,
@@ -250,7 +226,7 @@ export class StorageConversations extends StorageIngestion {
     ) {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
     }
-    this.assertConversationReadable(access);
+    this.assertReadable();
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const withdrawn = this.store.withDatabase((db) =>
@@ -355,12 +331,7 @@ export class StorageConversations extends StorageIngestion {
       "a" + hex.slice(17, 20),
       hex.slice(20, 32),
     ].join("-");
-    const lessons = input.lessons.map(({ replaces, ...lesson }) =>
-      replaces?.length ? { ...lesson, replaces } : lesson,
-    );
-    const intent = digest(
-      canonical({ operation: "finishConversation", input: { ...input, lessons } }),
-    );
+    const intent = digest(canonical({ operation: "finishConversation", input }));
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, requestId));
     let published: (Receipt & { alreadyPublished: true }) | undefined;
@@ -380,174 +351,39 @@ export class StorageConversations extends StorageIngestion {
       this.checkReplay(prior, intent);
       return this.resume(access, requestId);
     }
-    if (
-      !published &&
-      access.allowConversationRetirement === false &&
-      input.lessons.some((lesson) => lesson.replaces?.length)
-    ) {
-      throw new Error(
-        "Claim retirement requires knowledge_supersede permission. Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.",
-      );
-    }
-    const partial = publicationRequestId(canonical(["conversation-partial", requestId, intent]));
-    const previousSave = this.store.withDatabase((db) => this.row(db, scope, partial));
-    if (previousSave && previousSave.state !== "published") {
-      this.checkReplay(previousSave, intent);
-      const receipt = this.resume(access, partial);
-      if (receipt.state !== "published") {
-        throw new Error(`Recover the lesson save ${partial} before retrying this window.`);
-      }
-    }
     const when = new Date(input.through).toISOString();
     const attribution = input.sessionKey + " through " + when;
-    this.assertConversationReadable(access);
-    const { parts, excerpts, fingerprint, corrections } = await this.run(access, async (vault) => {
+    this.assertReadable();
+    const { parts, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
-        const current = published ? [] : eligible(data, withdrawn, false);
-        const correcting = input.lessons.some((lesson) => lesson.replaces?.length);
-        const submitted = published
+        const plan = published
           ? []
           : planRemember(
               data,
-              correcting ? [] : current,
+              eligible(data, withdrawn, false),
               { items: input.lessons, attribution },
               withdrawn,
             );
-        const targets = submitted.flatMap((item, n) => {
-          const lesson = input.lessons[n]!;
-          return (lesson.replaces ?? []).map(({ correctionRef, quote }) => ({
-            target: { correctionRef, requestId, reason: lesson.text },
-            quote,
-            n,
-            group: item.sameAs ?? n,
-          }));
-        });
-        const resolved = submitted.map((item, n) => {
-          const lesson = input.lessons[n]!;
-          const inherited: Partial<ReturnType<typeof claimFields>> = {};
-          const priorClaims = targets
-            .filter((entry) => entry.n === n)
-            .map(({ target }) => {
-              try {
-                const parsed = correctionTarget(
-                  target.correctionRef,
-                  target.requestId,
-                  target.reason,
-                );
-                return current.find((record) => record.id === parsed.id)?.metadata;
-              } catch {
-                return undefined;
-              }
-            });
-          if (priorClaims.length) {
-            for (const key of [
-              "entities",
-              "dependencies",
-              "subject_hint",
-              "valid_from",
-              "valid_until",
-              "expires_at",
-              "record_class",
-            ] as const) {
-              const values = priorClaims
-                .map((claim) => claim?.[key])
-                .filter((v) => v !== undefined);
-              const comparable = values.map((v) => canonical(Array.isArray(v) ? v.toSorted() : v));
-              if (values.length && comparable.every((v) => v === comparable[0])) {
-                Object.assign(inherited, { [key]: values[0] });
-              }
-            }
-          }
-          const fields = {
-            ...inherited,
-            ...claimFields(lesson, item),
-            ...(lesson.owner ? { owner: lesson.owner } : {}),
-          };
-          if (item.subjectId && inherited.entities?.includes(item.subjectId)) {
-            fields.entities = inherited.entities;
-          }
-          return { lesson, fields };
-        });
-        const plan = correcting
-          ? planRemember(
-              data,
-              current,
-              {
-                items: resolved.map(({ lesson }) => lesson),
-                resolved: resolved.map(({ lesson, fields }) =>
-                  lesson.replaces?.length ? fields : undefined,
-                ),
-                attribution,
-              },
-              withdrawn,
-            )
-          : submitted;
-        if (correcting) {
-          for (const [n, item] of resolved.entries()) {
-            if (item.lesson.replaces?.length) {
-              continue;
-            }
-            const group = submitted[n]!.sameAs ?? n;
-            const candidates = targets
-              .filter(
-                (entry) =>
-                  entry.group === group &&
-                  (item.fields.subject_hint === undefined ||
-                    item.fields.subject_hint === resolved[entry.n]!.fields.subject_hint),
-              )
-              .map((entry) => entry.n);
-            const outcomes = new Set(
-              candidates.map((index) => plan[index]!.duplicateOf ?? plan[index]!.sameAs ?? index),
-            );
-            if (outcomes.size === 1) {
-              const selected = candidates[0]!;
-              const outcome = plan[selected]!;
-              resolved[n] = resolved[selected]!;
-              plan[n] = {
-                ...outcome,
-                ...(outcome.duplicateOf ? {} : { sameAs: outcome.sameAs ?? selected }),
-              };
-            }
-          }
-        }
-        const destinations = plan.map((item, n) => {
-          const group = item.sameAs ?? n;
-          const members = plan.flatMap((entry, index) =>
-            (entry.sameAs ?? index) === group ? [index] : [],
-          );
-          const selected =
-            members.find((index) => resolved[index]!.lesson.replaces?.length) ?? group;
-          const duplicateOf = plan[group]!.duplicateOf;
-          return { by: duplicateOf ?? "@lesson" + group, duplicateOf, selected };
-        });
-        const plannedCorrections = targets.map(({ target, quote, n }) => {
-          const { by, duplicateOf } = destinations[n]!;
-          return {
-            target,
-            quote,
-            by,
-            byHash: duplicateOf && current.find((r) => r.id === duplicateOf)?.hash,
-          };
-        });
-        const pendingExcerpts = destinations.flatMap(({ by, selected }, n) => {
+        const pendingExcerpts = plan.flatMap((item, n) => {
           const { id, pending } = resolveExcerptUpload(
             db,
             this.config.root,
             scope,
             publicationRequestId(canonical(["conversation-excerpt", requestId, intent, n])),
           );
-          const create = by === "@lesson" + n;
-          if (!create && !pending) {
+          const duplicate = item.duplicateOf || item.sameAs !== undefined;
+          if (duplicate && !pending) {
             return [];
           }
-          return [{ id, pending, ...resolved[selected]!, create, n }];
+          return [
+            { id, pending, lesson: input.lessons[n]!, item: duplicate ? undefined : item, n },
+          ];
         });
         return {
           parts: checkpointParts(data, withdrawn),
           excerpts: pendingExcerpts,
-          corrections: plannedCorrections,
           fingerprint: data.ontology?.fingerprint,
         };
       });
@@ -645,8 +481,8 @@ export class StorageConversations extends StorageIngestion {
       access,
       new Map(excerpts.filter((entry) => entry.pending).map(({ id }) => [id, randomUUID()])),
     );
-    for (const [index, { lesson, fields, create, n }] of excerpts.entries()) {
-      if (!create) {
+    for (const [index, { lesson, item, n }] of excerpts.entries()) {
+      if (!item) {
         continue;
       }
       const upload = uploads[index]!;
@@ -656,55 +492,24 @@ export class StorageConversations extends StorageIngestion {
       items.push({
         key: "lesson" + n,
         kind: "claim",
-        input: {
-          ...fields,
+        input: claimPayload(
+          lesson,
+          item,
+          { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
           attribution,
-          evidence: [
-            { ...upload.evidence, start_line: 1, end_line: lesson.excerpt.split(/\r?\n/).length },
-          ],
-        },
+        ),
       });
     }
-    const batch = {
-      requestId,
-      expectedVaultId: this.config.vaultId,
-      expectedOntologyFingerprint: fingerprint,
-      items,
-    };
-    try {
-      return await this.batch(batch, access, "agent", {
-        intent,
-        corrections,
-        conversationWindow: { sessionKey: input.sessionKey, through: input.through },
-      });
-    } catch (error) {
-      if (!(error instanceof InvalidBatchRecords) || error.keys.includes("checkpoint")) {
-        throw error;
-      }
-      const independent = items.filter(
-        ({ key }) =>
-          key !== "checkpoint" &&
-          !error.keys.includes(key) &&
-          !corrections.some(({ by }) => by === "@" + key),
-      );
-      if (!independent.length) {
-        throw error;
-      }
-      const receipt = await this.batch(
-        { ...batch, requestId: partial, items: independent },
-        access,
-        "agent",
-        { intent },
-      );
-      if (receipt.state !== "published") {
-        throw new Error(`Recover the lesson save ${partial} before retrying this window.`, {
-          cause: error,
-        });
-      }
-      throw new Error(
-        `${error.message}. Saved ${(receipt.items ?? []).map((item) => item.key).join(", ")}. No corrections or checkpoint were published. Fix the invalid lessons and retry the window.`,
-        { cause: error },
-      );
-    }
+    return this.batch(
+      {
+        requestId,
+        expectedVaultId: this.config.vaultId,
+        expectedOntologyFingerprint: fingerprint,
+        items,
+      },
+      access,
+      "agent",
+      { intent, conversationWindow: { sessionKey: input.sessionKey, through: input.through } },
+    );
   }
 }

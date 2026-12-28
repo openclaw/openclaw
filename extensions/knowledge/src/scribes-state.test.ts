@@ -4,7 +4,6 @@ import { locationParams, readLocation } from "./page-location.js";
 import {
   checkRunMessage,
   defaultOptions,
-  ongoingPrompt,
   rescheduledRunMessage,
   REVIEW_NIGHTLY_SCHEDULE,
   REVIEW_WEEKLY_SCHEDULE,
@@ -255,46 +254,11 @@ describe("scribes catalog", () => {
     }
   });
 
-  it("preserves settings and learning mode for previous generated prompts", () => {
+  it("changes generated run messages only together with RUN_WORDINGS", () => {
     const messages = [
-      ...editableChoices.map(({ id, options }) => {
-        const setup = scribeSetup(id, "ongoing", options as never, "UTC");
-        const message = runPrompt(setup);
-        if (id !== "conversations") {
-          return message;
-        }
-        for (const prompt of [message, setupPrompt(setup)]) {
-          expect(prompt).toContain("accepted-request recovery, partial saves and save-only");
-          expect(prompt).toContain("Never bypass authority, store or evidence refusals");
-        }
-        const allTime = "since" in options && options.since === "all";
-        for (const generated of allTime ? [message, ongoingPrompt(setup)] : [message]) {
-          const previous = generated.split("\n").slice(0, -1).join("\n");
-          if ("scope" in options && options.scope === "active" && options.since === "30d") {
-            expect(checkRunMessage(id, previous + "\nSkip the release-planning chat.")).toEqual({
-              state: "custom",
-            });
-          }
-          const saveOnly =
-            previous +
-            "\nA retirement denial that explicitly says this attempt published nothing and offers a save-only retry is recoverable: follow that action without replaces, leave existing claims unchanged and report skipped retirement. Complete the window only after its ordinary publication succeeds. Other failures still stop the run.";
-          const expected = allTime
-            ? { state: "current", options }
-            : { state: "outdated", current: generated, options };
-          for (const prompt of [previous, saveOnly]) {
-            expect(checkRunMessage(id, prompt)).toEqual(expected);
-            expect(checkRunMessage(id, prompt, undefined, true)).toEqual(
-              allTime && generated === message
-                ? { state: "differs", current: ongoingPrompt(setup), options }
-                : expected,
-            );
-          }
-        }
-        expect(checkRunMessage(id, message + "\nKeep my custom scope.")).toEqual({
-          state: "custom",
-        });
-        return message.split("\n").slice(0, -1).join("\n");
-      }),
+      ...editableChoices.map(({ id, options }) =>
+        runPrompt(scribeSetup(id, "ongoing", options as never, "UTC")),
+      ),
       ...([REVIEW_WEEKLY_SCHEDULE, REVIEW_NIGHTLY_SCHEDULE] as const).map((schedule) =>
         runPrompt(scribeSetup("claim-consolidation", "ongoing", { schedule }, "UTC")),
       ),

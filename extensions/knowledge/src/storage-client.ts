@@ -98,7 +98,6 @@ export class StorageClient {
           scope: access.scope,
           agentId: access.agentId,
           activity: access.activity,
-          allowConversationRetirement: access.allowConversationRetirement,
         } satisfies HostMessage<keyof StorageOperations>,
         [],
       );

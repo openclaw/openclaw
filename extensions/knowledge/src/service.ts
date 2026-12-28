@@ -100,6 +100,12 @@ const WRITE_TOOLS = new Set([
   "knowledge_merge",
   "knowledge_recall",
 ]);
+const conversationScribe = (context: FeatureInvocationContext) =>
+  context.source === "tool" && context.tool.toolBindings?.knowledge_scribe === "conversations";
+const scribeCorrectionOnly = () =>
+  new Error(
+    "Conversation Scribes retire claims only through knowledge_correct with verified historical userExcerpt evidence.",
+  );
 const chatOnly = () =>
   new Error("Knowledge changes must be requested through chat and agent tools.");
 const operatorOnly = () =>
@@ -211,10 +217,6 @@ export function createKnowledgeService(
       }
       const access = {
         ...opened.access,
-        allowConversationRetirement:
-          context.source !== "tool" ||
-          (typeof context.tool.toolBindings?.knowledge_retirement_allowed === "function" &&
-            context.tool.toolBindings.knowledge_retirement_allowed() === true),
         signal: context.source === "tool" ? context.signal : undefined,
         ...(context.source === "tool" &&
         context.tool.sessionKey &&
@@ -435,16 +437,8 @@ export function createKnowledgeService(
           throw chatOnly();
         }
         const window = context.tool.toolBindings?.knowledge_finish_conversation;
-        const corrections = input.lessons.flatMap((lesson) =>
-          lesson.replaces?.length ? [lesson.excerpt] : [],
-        );
         const observed: unknown =
-          typeof window === "function"
-            ? window(input.sessionKey, input.through, corrections)
-            : undefined;
-        if (corrections.length && observed === undefined) {
-          throw new Error("Corrections require a complete read of this conversation.");
-        }
+          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
         return {
           ...(await agentChange("finishConversation")(
             {
@@ -777,24 +771,67 @@ export function createKnowledgeService(
           : agentChange("relink")(input, context),
       create_claim: authored("createClaim"),
       create_relationship: authored("createRelationship"),
-      correct: (value, context) =>
-        context.source !== "tool"
-          ? Promise.reject(chatOnly())
-          : use(context, "write", (runtime, access) =>
-              runtime.client.call("correct", access, {
-                value: correctionRequest({
-                  ...value,
-                  requestId:
-                    value.requestId ?? toolRequestId("correct", context.tool, context.toolCallId),
-                }),
-                authoredExcerpt:
-                  value.replacement?.userExcerpt && !context.tool.memoryFlush
-                    ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
-                    : undefined,
-              }),
-            ),
-      withdraw: agentChange("withdraw"),
-      supersede: agentChange("supersede"),
+      correct: (value, context) => {
+        if (context.source !== "tool") {
+          return Promise.reject(chatOnly());
+        }
+        const { history, ...input } = value;
+        if (
+          conversationScribe(context) &&
+          (!history ||
+            input.replacement.kind !== "claim" ||
+            !input.replacement.userExcerpt ||
+            Object.keys(input.replacement).some(
+              (key) => key !== "kind" && key !== "userExcerpt" && key !== "body",
+            ))
+        ) {
+          throw scribeCorrectionOnly();
+        }
+        const excerpt = input.replacement.userExcerpt;
+        let authoredExcerpt: string | undefined;
+        if (history) {
+          const resolveHistory = context.tool.toolBindings?.knowledge_history_correction_excerpt;
+          const observed: unknown =
+            conversationScribe(context) &&
+            typeof resolveHistory === "function" &&
+            typeof excerpt === "string"
+              ? resolveHistory(history.sessionKey, history.through, excerpt)
+              : undefined;
+          if (typeof observed !== "string") {
+            throw new Error(
+              "Historical correction requires an exact quote from a new user-written message in a completely read pending conversation window. Nothing was corrected.",
+            );
+          }
+          authoredExcerpt = observed;
+        } else {
+          authoredExcerpt =
+            excerpt && !context.tool.memoryFlush
+              ? context.tool.resolveUserMessageExcerpt?.(excerpt)
+              : undefined;
+        }
+        return use(context, "write", (runtime, access) =>
+          runtime.client.call("correct", access, {
+            value: correctionRequest({
+              ...input,
+              requestId:
+                input.requestId ?? toolRequestId("correct", context.tool, context.toolCallId),
+            }),
+            authoredExcerpt,
+          }),
+        );
+      },
+      withdraw: (input, context) => {
+        if (conversationScribe(context)) {
+          throw scribeCorrectionOnly();
+        }
+        return agentChange("withdraw")(input, context);
+      },
+      supersede: (input, context) => {
+        if (conversationScribe(context)) {
+          throw scribeCorrectionOnly();
+        }
+        return agentChange("supersede")(input, context);
+      },
       merge: agentChange("merge"),
       unmerge: agentChange("unmerge"),
       recall: async (input, context) => {
@@ -818,9 +855,29 @@ export function createKnowledgeService(
       },
       connections_detail: call("connections"),
       resume: (input, context) =>
-        use(context, "write", (runtime, access) =>
-          runtime.client.call("resume", access, { requestId: input.requestId }),
-        ),
+        use(context, "write", async (runtime, access) => {
+          const { receipt } = await runtime.client.call("mutation", access, {
+            requestId: input.requestId,
+            includeFiles: false,
+          });
+          if (receipt?.state === "accepted") {
+            if (
+              conversationScribe(context) &&
+              ["withdraw", "supersede", "unsupersede"].includes(receipt.operation ?? "")
+            ) {
+              throw scribeCorrectionOnly();
+            }
+            if (receipt.operation === "correct" && context.source === "tool") {
+              const allowed = context.tool.toolBindings?.knowledge_correct_allowed;
+              if (typeof allowed !== "function" || allowed() !== true) {
+                throw new Error(
+                  "Resuming this correction requires knowledge_correct permission. Nothing was published by this attempt.",
+                );
+              }
+            }
+          }
+          return runtime.client.call("resume", access, { requestId: input.requestId });
+        }),
       revision: call("revision"),
       mutation: call("mutation"),
       history: call("history", false, () => ({

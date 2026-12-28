@@ -22,6 +22,7 @@ import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 export type NodeJoinOptions = {
   shellProxyUrl?: string;
+  shellExtraCaCerts?: string;
   service?: boolean;
   discoveryUrl?: string;
   displayName?: string;
@@ -162,6 +163,7 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
     }
     await runNodeDaemonInstall({
       shellProxyUrl: opts.shellProxyUrl,
+      shellExtraCaCerts: opts.shellExtraCaCerts,
       displayName,
       commands,
       allCommands: opts.allCommands,

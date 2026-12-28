@@ -159,7 +159,7 @@ struct RootSidebarFooter: View {
         .glassEffect(
             .regular.tint(self.axis == .vertical ? OpenClawSidebarPalette.textStrong : nil).interactive(),
             in: Capsule())
-        .disabled(!self.appModel.isOperatorGatewayConnected)
+        .disabled(!self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
     }
 

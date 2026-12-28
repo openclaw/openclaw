@@ -104,8 +104,7 @@ changed page, claim and relationship for substance, and the cited passages for
 quotes and attribution. Test exact lookup and a distinctive keyword. On
 interruption or repeat ingestion, reconcile the work log, receipts and existing
 connections before creating anything. An explicit correction goes through
-`knowledge-correct`, except conversation Scribe windows: use their
-`knowledge_finish_conversation` correction or save-only path below. A saved summary alone is not a completed
+`knowledge-correct`, not automatic conflict resolution. A saved summary alone is not a completed
 multi-record ingestion.
 
 ## Output format

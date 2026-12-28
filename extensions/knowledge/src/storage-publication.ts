@@ -442,20 +442,59 @@ export class StoragePublication extends StorageJournal {
         );
       }
     }
+    let shared: LoadedRecord | undefined;
+    if (
+      corrected &&
+      claimChange &&
+      "userExcerpt" in claimChange &&
+      claimChange.body !== undefined
+    ) {
+      const assertion = (item: LoadedRecord) => {
+        const fields = new Map<string, unknown>(Object.entries(item.metadata));
+        return canonical([
+          item.body,
+          Object.keys(ClaimInput.properties).map((key) => {
+            const value =
+              key === "evidence"
+                ? (item.metadata.evidence ?? []).map(
+                    ({ sha256, start_line, end_line, attribution, quote }) => ({
+                      sha256,
+                      start_line,
+                      end_line,
+                      attribution,
+                      quote,
+                    }),
+                  )
+                : fields.get(key);
+            return [key, Array.isArray(value) ? value.map(canonical).toSorted() : value];
+          }),
+        ]);
+      };
+      const expected = assertion(record);
+      shared = allowed.find(
+        (item) => item.kind === "claim" && item.id !== corrected.id && assertion(item) === expected,
+      );
+    }
     const additional =
       corrected && correction
         ? [
             {
               before: corrected,
-              after: lifecycleRecord(corrected, "superseded", correction, actor, id),
+              after: lifecycleRecord(corrected, "superseded", correction, actor, shared?.id ?? id),
             },
           ]
         : undefined;
     return {
-      record,
-      artifacts,
-      requiredDescriptors: encoded.requiredDescriptors,
-      previous,
+      record: shared ?? record,
+      artifacts: shared ? {} : artifacts,
+      requiredDescriptors: shared
+        ? encodeRecordEvidence(
+            shared,
+            (p) => readSourceDescriptor(path.join(this.config.root, scope), p),
+            { retainInlineFrom: shared.metadata },
+          ).requiredDescriptors
+        : encoded.requiredDescriptors,
+      previous: shared ?? previous,
       data,
       snapshot,
       additional,

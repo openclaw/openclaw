@@ -242,7 +242,7 @@ export async function persistMatrixDeliveryPlan(
     events: readonly MatrixPreparedEvent[];
     dispatch: MatrixMessageWireDispatch;
   },
-): Promise<MatrixDeliveryPlan> {
+): Promise<{ plan: MatrixDeliveryPlan; discardIfUnsent?: () => Promise<boolean> }> {
   if (params.events.length === 0) {
     throw new Error("Matrix durable delivery plan must contain at least one event");
   }
@@ -278,8 +278,16 @@ export async function persistMatrixDeliveryPlan(
   const bytes = new TextEncoder().encode(JSON.stringify(plan));
   const store = createDeliveryPlanStore();
   await store.deleteExpired();
-  if (await store.registerIfAbsent(planKey(params.identity), bytes, {})) {
-    return plan;
+  const key = planKey(params.identity);
+  if (await store.registerIfAbsent(key, bytes, {})) {
+    return {
+      plan,
+      discardIfUnsent:
+        params.identity.partIndex === 0 &&
+        params.events[0]?.transactionId === params.dispatch.transactionId
+          ? () => store.delete(key)
+          : undefined,
+    };
   }
   const existing = await loadMatrixDeliveryPlan(params);
   if (!existing || JSON.stringify(existing) !== JSON.stringify(plan)) {
@@ -287,7 +295,7 @@ export async function persistMatrixDeliveryPlan(
       "Matrix durable delivery plan no longer matches the prepared event batch",
     );
   }
-  return existing;
+  return { plan: existing };
 }
 
 async function loadQueuePlans(queueId: string): Promise<MatrixDeliveryPlan[]> {

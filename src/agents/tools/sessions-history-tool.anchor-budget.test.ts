@@ -266,11 +266,7 @@ it("finishes the new window at the saved cursor even when older text was clipped
     expect(() => work.publicationWindow("main", 900)).toThrow("No complete read");
   }
 
-  const page = await tool.execute("after-checkpoint", {
-    sessionKey: "main",
-    offset: 0,
-    conversationOnly: true,
-  });
+  const page = await tool.execute("after-checkpoint", { sessionKey: "main", offset: 0 });
   expect(page.details).toMatchObject({
     messages: [{ timestamp: 1000, content: "new decision" }],
     truncated: false,

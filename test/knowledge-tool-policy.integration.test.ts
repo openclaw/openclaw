@@ -67,9 +67,7 @@ import {
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
 import { selectAlwaysLoadedPluginToolNames } from "../src/agents/tool-surface-plan.js";
-import { withGatewayToolCallerIdentity } from "../src/agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
-import { captureUserMessageExcerptResolver } from "../src/agents/tools/user-message-excerpt.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -1838,6 +1836,110 @@ it("selects only granted operations, including the overlapping oldest-first sinc
   await expect(call("unmerge", undo)).resolves.toHaveProperty("id");
 });
 
+it("persists observed listing activity through the plugin-harness tool surface", async () => {
+  const f = await register();
+  const src = "agent:main:readable";
+  const msgs = [
+    { role: "user", timestamp: 1001, content: "Earlier context." },
+    { role: "user", timestamp: 1003, content: "We chose glass for underwater legibility." },
+  ];
+  let listedAt = 1046;
+  const gateway = vi
+    .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
+    .mockImplementation(async ({ method, params }) => {
+      const { offset = 0, limit = 2 } = (params ?? {}) as { offset?: number; limit?: number };
+      const start = Math.max(0, 2 - offset - limit);
+      return method === "sessions.list"
+        ? { sessions: [{ key: src, sessionId: "src-1", updatedAt: listedAt }], hasMore: false }
+        : method === "sessions.resolve"
+          ? { key: src, agentId: "main" }
+          : {
+              messages: msgs.slice(start, 2 - offset),
+              offset,
+              nextOffset: 2 - start,
+              hasMore: start > 0,
+              totalMessages: 2,
+            };
+    });
+  const pluginResolve = vi
+    .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+    .mockImplementation(async ({ options }) => {
+      f.context.toolBindings = options?.toolBindings;
+      return f.registeredTools();
+    });
+  const { admittedAttempt, closeAdmissions } = admissionFixture();
+  const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+  const base = { config, workspaceDir: f.f.stateRoot, cwd: f.f.stateRoot };
+  setRuntimeConfigSnapshot(config);
+  onTestFinished(() => {
+    gateway.mockRestore();
+    pluginResolve.mockRestore();
+    closeAdmissions();
+    clearRuntimeConfigSnapshot();
+  });
+  const lesson = { excerpt: msgs[1]!.content, text: "Team chose glass.", kind: "decision" };
+  const open = async (runId: string, extra?: Record<string, unknown>) => {
+    const { attempt } = await admittedAttempt(runId, {
+      ...base,
+      sessionKey: "agent:main:scribe",
+      prompt: "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+      toolBindings: { knowledge_scribe: "conversations" },
+    });
+    const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+    onTestFinished(host.close);
+    const tools = await host.capabilities.createToolSurfaceAsync!({
+      ...base,
+      agentId: "main",
+      sessionKey: attempt.sessionKey,
+      toolBindings: { knowledge_scribe: "conversations", ...extra },
+    });
+    const call = (n: string, a: Record<string, unknown>) =>
+      tools
+        .find((t) => t.name === n)!
+        .execute(n, a)
+        .then((r) => r.details);
+    await call("sessions_list", {});
+    return call;
+  };
+  const plan = (c: Awaited<ReturnType<typeof open>>) =>
+    c("knowledge_plan_conversations", { sources: [{ sessionKey: src, updatedAt: listedAt }] });
+  const hist = (c: Awaited<ReturnType<typeof open>>, a: Record<string, unknown>) =>
+    c("sessions_history", { sessionKey: src, conversationOnly: true, ...a });
+  const fin = (c: Awaited<ReturnType<typeof open>>, lessons: unknown[] = [lesson]) =>
+    c("knowledge_finish_conversation", { sessionKey: src, through: 1003, lessons });
+
+  const s1 = await open("codex-scribe-1");
+  expect(await plan(s1)).toEqual({ pending: [src], covered: [] });
+  for (const a of [
+    { offset: 1, limit: 1 },
+    { offset: 0, maxChars: 10 },
+    { offset: 0, limit: 1 },
+  ]) {
+    await hist(s1, a);
+    await expect(fin(s1)).rejects.toThrow("No complete read");
+  }
+  await hist(s1, { offset: 1, limit: 1 });
+  const pub = (await fin(s1)) as { requestId: string; items: { key: string; id: string }[] };
+  expect(pub).toMatchObject({ state: "published", through: 1003 });
+  const cpId = pub.items.find((i) => i.key === "checkpoint")!.id;
+  expect((await f.detail(cpId)).body).toContain(`\t${listedAt}\t${pub.requestId}`);
+  const cov = () => ({
+    pending: [],
+    covered: [{ sessionKey: src, updatedAt: listedAt, through: 1003, requestId: pub.requestId }],
+  });
+
+  expect(await plan(await open("codex-scribe-2"))).toEqual(cov());
+
+  listedAt += 1;
+  const s3 = await open("codex-scribe-3", { knowledge_finish_conversation: () => 999_999 });
+  expect(await plan(s3)).toEqual({
+    pending: [src],
+    covered: [],
+    previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
+  });
+  await expect(fin(s3, [])).rejects.toThrow("No complete read");
+});
+
 function knowledgeHarness(f: Awaited<ReturnType<typeof register>>) {
   const pluginResolve = vi
     .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
@@ -1876,498 +1978,216 @@ function knowledgeHarness(f: Awaited<ReturnType<typeof register>>) {
   };
 }
 
-it("does not resume accepted retirement under a new run that denies supersession", async () => {
+async function historicalCorrectionFixture() {
   const f = await register();
-  const old = "The team chose option B.";
-  f.context.resolveUserMessageExcerpt = (text: string) => (text === old ? text : undefined);
-  const saved = await f.tool("knowledge_remember", {
-    attribution: "Alex",
-    excerpt: old,
-    items: [{ kind: "decision", text: old }],
-  });
-  const hit = (await f.tool("knowledge_grep", { query: "option B", kind: "claim" })).hits[0];
-  const requestId = await f.interruptConversation({
-    sessionKey: "agent:main:recovered-correction",
-    through: 2000,
-    lessons: [
-      {
-        kind: "decision",
-        text: "The team chose option C.",
-        excerpt: "We approved option C instead of B.",
-        replaces: [{ correctionRef: hit.correctionRef, quote: old }],
-      },
-    ],
-  });
-  const open = knowledgeHarness(f);
-  const state = async () =>
-    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state;
-  const resumes: AnyAgentTool[] = [];
-  for (const [name, tools] of [
-    ["conversation", { deny: ["knowledge_supersede"] }],
-    ["gateway", { gatewayPolicy: { allow: ["knowledge_resume"] } }],
-  ] satisfies [string, NonNullable<OpenClawConfig["tools"]>][]) {
-    const surface = await open("recovery-without-" + name, tools);
-    expect(surface.some((tool) => tool.name === "knowledge_supersede")).toBe(false);
-    const resume = surface.find((tool) => tool.name === "knowledge_resume")!;
-    await expect(resume.execute("resume-denied", { requestId })).rejects.toThrow(
-      /supersede|retirement/i,
-    );
-    expect(await state()).toBe("accepted");
-    resumes.push(resume);
-  }
-  const permitted = await open("recovery-with-retirement", {
-    gatewayPolicy: { allow: ["knowledge_resume", "knowledge_supersede"] },
-  });
-  const result = await permitted
-    .find((tool) => tool.name === "knowledge_resume")!
-    .execute("resume-allowed", { requestId });
-  expect(await state()).toBe("published");
-  expect((await f.detail(saved.items[0].id)).lifecycle).toBe("superseded");
-  for (const resume of resumes) {
-    expect((await resume.execute("resume-published", { requestId })).details).toEqual(
-      result.details,
-    );
-  }
-});
-
-async function conversationHarness() {
-  const f = await register();
-  const old = "Delivery on May 15. We approved May 15.";
+  const old = "Delivery on May 15. We agreed to deliver on May 15.";
   f.context.resolveUserMessageExcerpt = (text: string) => (text === old ? text : undefined);
   await f.tool("knowledge_remember", {
-    attribution: "user",
+    attribution: "Maya",
     excerpt: old,
     items: [
-      { kind: "decision", text: "Delivery on May 15.", about: "Delivery schedule" },
-      { kind: "decision", text: "We approved May 15." },
+      { kind: "fact", text: "Delivery on May 15." },
+      { kind: "fact", text: "We agreed to deliver on May 15." },
     ],
   });
   const copies: { id: string; correctionRef: string }[] = (
     await f.tool("knowledge_grep", { query: "May 15", kind: "claim" })
   ).hits;
   expect(copies).toHaveLength(2);
-  const replaces = await Promise.all(
-    copies.map(async ({ id, correctionRef }) => ({
-      correctionRef,
-      quote: (await f.detail(id)).body,
-    })),
-  );
-  const snippets = ["Delivery moved to May 22. Use large text.", "We agreed to deliver on May 22."];
-  const native = {
-    role: "user" as const,
-    timestamp: 1001,
-    content: snippets[0]!,
-    __openclaw: { mirrorOrigin: "codex-app-server", upstreamUserText: snippets[0]! },
-  };
-  const imported = {
-    role: "user" as const,
-    timestamp: 1003,
-    content: snippets[1]!,
-    __openclaw: { mirrorOrigin: "sample-catalog-import", catalogSource: true as const },
-  };
-  const messages: unknown[] = [native, imported];
-  expect(captureUserMessageExcerptResolver([imported])(snippets[1]!)).toBeUndefined();
-  const source = { key: "agent:main:readable", updatedAt: 1046 };
+  const excerpt = "No, delivery moved to May 22.";
+  const fact = "Delivery is due on May 22.";
+  const source = "agent:main:imported";
+  const messages: unknown[] = [
+    {
+      role: "user",
+      timestamp: 1003,
+      content: excerpt,
+      __openclaw: { mirrorOrigin: "sample-import", catalogSource: true },
+    },
+  ];
   const gateway = vi
     .spyOn(inProcessGateway, "callAgentToolGatewayRequest")
-    .mockImplementation(async ({ method, params }) => {
-      const {
-        offset = 0,
-        limit = 2,
-        maxChars,
-      } = (params ?? {}) as { offset?: number; limit?: number; maxChars?: number };
-      const start = Math.max(0, messages.length - offset - limit);
-      return method === "sessions.list"
+    .mockImplementation(async ({ method }) =>
+      method === "sessions.list"
         ? {
-            sessions: [{ key: source.key, sessionId: "src-1", updatedAt: source.updatedAt }],
+            sessions: [{ key: source, sessionId: "source-session", updatedAt: 1046 }],
             hasMore: false,
           }
         : method === "sessions.resolve"
-          ? { key: source.key, agentId: "main" }
+          ? { key: source, agentId: "main" }
           : {
-              messages: sanitizeChatHistoryMessages(
-                messages.slice(start, messages.length - offset),
-                maxChars,
-              ),
-              offset,
-              nextOffset: messages.length - start,
-              hasMore: start > 0,
+              messages: sanitizeChatHistoryMessages(messages),
+              offset: 0,
+              hasMore: false,
               totalMessages: messages.length,
-            };
-    });
+            },
+    );
   onTestFinished(() => gateway.mockRestore());
   const surface = knowledgeHarness(f);
-  const hits = async (query: string) =>
-    (await f.tool("knowledge_grep", { query, kind: "claim", mode: "all" })).hits;
-  return {
-    ...f,
-    source,
-    messages,
-    snippets,
-    copies,
-    hits,
-    lesson: (index = 0) => ({
-      kind: "decision",
-      text: "Delivery on May 22.",
-      excerpt: snippets[index]!,
-      replaces,
-    }),
-    unchanged: async () => {
-      for (const copy of copies) {
-        expect((await f.detail(copy.id)).lifecycle).toBe("active");
-      }
-      expect(await hits("May 22")).toHaveLength(0);
-    },
-    open: async (
-      name: string,
-      tools: NonNullable<OpenClawConfig["tools"]> = {},
-      extra: Record<string, unknown> = {},
-    ) => {
-      const admitted = await surface(name, tools, { knowledge_scribe: "conversations", ...extra });
-      const call = (tool: string, args: Record<string, unknown>) =>
-        admitted
-          .find((entry) => entry.name === tool)!
-          .execute(tool, args)
-          .then((result) => result.details);
-      await call("sessions_list", {});
-      return {
-        plan: () =>
-          call("knowledge_plan_conversations", {
-            sources: [{ sessionKey: source.key, updatedAt: source.updatedAt }],
-          }),
-        history: (args: Record<string, unknown> = {}) =>
-          call("sessions_history", {
-            sessionKey: source.key,
-            conversationOnly: true,
-            offset: 0,
-            limit: messages.length,
-            ...args,
-          }),
-        finish: (lessons: unknown[], through = 1003) =>
-          call("knowledge_finish_conversation", { sessionKey: source.key, through, lessons }),
-      };
-    },
+  const open = async (runId: string, tools: NonNullable<OpenClawConfig["tools"]> = {}) => {
+    const available = await surface(runId, tools, { knowledge_scribe: "conversations" });
+    const call = (name: string, input: Record<string, unknown>) =>
+      available
+        .find((t) => t.name === name)!
+        .execute(randomUUID(), input)
+        .then((r) => r.details);
+    return {
+      call,
+      available,
+      plan: () =>
+        call("knowledge_plan_conversations", {
+          sources: [{ sessionKey: source, updatedAt: 1046 }],
+        }),
+      read: async () => {
+        await call("sessions_list", {});
+        await call("knowledge_plan_conversations", {
+          sources: [{ sessionKey: source, updatedAt: 1046 }],
+        });
+        await call("sessions_history", { sessionKey: source, conversationOnly: true, offset: 0 });
+      },
+    };
   };
+  const correction = (copy = copies[0]!) => ({
+    correctionRef: copy.correctionRef,
+    reason: "The user changed the delivery date.",
+    history: { sessionKey: source, through: 1003 },
+    replacement: { kind: "claim", userExcerpt: excerpt, body: fact },
+  });
+  return { ...f, copies, excerpt, fact, source, messages, open, correction };
 }
 
-it("propagates a lost caller grant before examining correction evidence", async () => {
-  const interrupted = new Error("The admitted caller is unavailable.");
+it("corrects every imported old copy before checkpointing the window", async () => {
+  const f = await historicalCorrectionFixture();
+  const run = await f.open("imported-correction");
+  await expect(run.call("knowledge_correct", f.correction())).rejects.toThrow(/complete read/);
+  await run.read();
   await expect(
-    withGatewayToolCallerIdentity(
-      {
-        agentId: "main",
-        sessionKey: "agent:main:scribe",
-        assertToolAllowed: () => {
-          throw interrupted;
-        },
-      },
-      () => {
-        const allowed = resolveOpenClawPluginToolInputs({}).context.toolBindings
-          ?.knowledge_retirement_allowed;
-        return typeof allowed === "function" && allowed();
-      },
-    ),
-  ).rejects.toBe(interrupted);
-});
-
-it("honors conversation and Gateway policy before publishing retirement", async () => {
-  const s = await conversationHarness();
-  for (const [name, tools, error] of [
-    [
-      "conversation",
-      { deny: ["knowledge_correct", "knowledge_supersede"] },
-      /knowledge_supersede permission.*Nothing was published.*without replaces/,
-    ],
-    [
-      "gateway",
-      {
-        gatewayPolicy: {
-          allow: [
-            "sessions_list",
-            "sessions_history",
-            "knowledge_plan_conversations",
-            "knowledge_finish_conversation",
-          ],
-        },
-      },
-      /knowledge_supersede permission.*Nothing was published.*without replaces/,
-    ],
-  ] satisfies [string, NonNullable<OpenClawConfig["tools"]>, RegExp][]) {
-    s.source.key = "agent:main:" + name;
-    const run = await s.open(name, tools);
-    await run.plan();
-    await run.history();
-    await expect(run.finish([s.lesson()])).rejects.toThrow(error);
-    await s.unchanged();
-    expect(
-      await run.finish([
-        { kind: "preference", text: "Use large text.", excerpt: "Use large text." },
-      ]),
-    ).toMatchObject({ state: "published" });
+    run.call("knowledge_correct", {
+      ...f.correction(),
+      history: { sessionKey: f.source, through: 1002 },
+    }),
+  ).rejects.toThrow(/complete read/);
+  const ids = [];
+  for (const copy of f.copies) {
+    const result = (await run.call("knowledge_correct", f.correction(copy))) as { id: string };
+    expect((await f.detail(copy.id)).lifecycle).toBe("superseded");
+    expect((await f.detail(result.id)).body).toBe(f.fact);
+    ids.push(result.id);
   }
+  expect(new Set(ids).size).toBe(1);
+  expect((await f.tool("knowledge_grep", { query: "May 22", kind: "claim" })).hits).toHaveLength(1);
+  expect(
+    (await f.tool("knowledge_record", { id: ids[0], includeEvidence: true })).evidence[0].excerpt,
+  ).toBe(f.excerpt);
+  expect(await run.plan()).toMatchObject({ pending: [f.source], covered: [] });
+  await run.call("knowledge_finish_conversation", {
+    sessionKey: f.source,
+    through: 1003,
+    lessons: [],
+  });
+  expect(await run.plan()).toMatchObject({ pending: [] });
 });
 
-it("keeps assistant and synthetic messages out of retirement evidence", async () => {
-  const s = await conversationHarness();
-  for (const origin of [
-    "assistant",
-    "widget",
-    "catalog-widget",
-    "unattributed-mirror",
-    "internal",
-  ]) {
-    s.source.key = "agent:main:" + origin;
-    s.messages.splice(0, s.messages.length, {
+it.each(["assistant", "synthetic", "internal", "unattributed", "widget"])(
+  "rejects %s historical correction evidence",
+  async (origin) => {
+    const f = await historicalCorrectionFixture();
+    f.messages.splice(0, 1, {
       role: origin === "assistant" ? "assistant" : "user",
       timestamp: 1003,
-      content: s.snippets[0],
-      __openclaw:
-        origin === "assistant"
-          ? undefined
-          : {
-              widgetPrompt: origin.includes("widget") || undefined,
-              catalogSource: origin === "catalog-widget" || undefined,
-              mirrorOrigin: origin === "internal" ? "codex-app-server" : "sample-catalog-import",
-              upstreamUserText: origin === "unattributed-mirror" ? undefined : s.snippets[0],
-            },
+      content: f.excerpt,
+      synthetic: origin === "synthetic" || undefined,
       provenance: origin === "internal" ? { kind: "internal_system" } : undefined,
+      __openclaw: {
+        mirrorOrigin: "sample-import",
+        catalogSource: origin !== "unattributed",
+        widgetPrompt: origin === "widget" || undefined,
+      },
     });
-    const run = await s.open(origin);
-    await run.plan();
-    await run.history();
-    await expect(run.finish([s.lesson()])).rejects.toThrow(
-      /new user-written message.*without replaces/,
+    const run = await f.open("rejected-" + origin);
+    await run.read();
+    await expect(run.call("knowledge_correct", f.correction())).rejects.toThrow(
+      /new user-written message/,
     );
-    await s.unchanged();
+    for (const copy of f.copies) {
+      expect((await f.detail(copy.id)).lifecycle).toBe("active");
+    }
+    expect(await run.plan()).toMatchObject({ pending: [f.source] });
+  },
+);
+
+it("blocks alternate Scribe retirement routes and checks named correction permission on recovery", async () => {
+  const f = await historicalCorrectionFixture();
+  const run = await f.open("alternate-routes");
+  await run.read();
+  const original = await f.detail(f.copies[0]!.id);
+  const status = await f.tool("knowledge_status");
+  const target = {
+    id: original.id,
+    expectedRevision: original.revision,
+    expectedHash: original.hash,
+  };
+  const reason = "The user changed the date.";
+  await expect(
+    run.call("knowledge_correct", {
+      ...f.correction(),
+      replacement: {
+        kind: "claim",
+        body: f.excerpt,
+        attribution: "Assistant",
+        evidence: original.metadata.evidence,
+      },
+    }),
+  ).rejects.toThrow(/Scribes retire claims only/);
+  await expect(
+    run.call("knowledge_withdraw", { ...target, requestId: randomUUID(), reason }),
+  ).rejects.toThrow(/Scribes retire claims only/);
+  await expect(
+    run.call("knowledge_supersede", {
+      requestId: randomUUID(),
+      by: target,
+      superseded: [target],
+      reason,
+    }),
+  ).rejects.toThrow(/Scribes retire claims only/);
+  const first = (await run.call("knowledge_correct", f.correction())) as { id: string };
+  const second = await f.detail(f.copies[1]!.id);
+  const requestId = await f.interruptCorrection(
+    {
+      id: second.id,
+      expectedRevision: second.revision,
+      expectedHash: second.hash,
+      expectedVaultId: status.vault,
+      expectedOntologyFingerprint: status.ontologyFingerprint,
+      reason,
+      replacement: { kind: "claim", userExcerpt: f.excerpt, body: f.fact },
+    },
+    f.excerpt,
+  );
+  for (const [name, tools] of [
+    ["conversation", { deny: ["knowledge_correct"] }],
+    ["gateway", { gatewayPolicy: { allow: ["knowledge_resume", "knowledge_mutation"] } }],
+  ] satisfies [string, NonNullable<OpenClawConfig["tools"]>][]) {
+    const denied = await f.open("denied-" + name, tools);
+    expect(denied.available.some((tool) => tool.name === "knowledge_correct")).toBe(false);
+    await expect(denied.call("knowledge_resume", { requestId })).rejects.toThrow(
+      /knowledge_correct permission/,
+    );
     expect(
-      await run.finish([
-        { kind: "fact", text: origin + " discussed large text.", excerpt: "Use large text." },
-      ]),
-    ).toMatchObject({ state: "published" });
-    expect(await run.plan()).toMatchObject({ pending: [] });
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+    ).toBe("accepted");
+    await expect(f.detail(second.id)).rejects.toThrow(/publication pending/);
   }
+  const allowed = await f.open("allowed-recovery");
+  const published = await allowed.call("knowledge_resume", { requestId });
+  expect(
+    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+  ).toBe("published");
+  expect(await f.detail(second.id)).toMatchObject({
+    lifecycle: "superseded",
+    metadata: { superseded_by: first.id },
+  });
+  expect((await f.detail(first.id)).body).toBe(f.fact);
+  const replay = await f.open("published-replay", { deny: ["knowledge_correct"] });
+  expect(await replay.call("knowledge_resume", { requestId })).toEqual(published);
 });
-
-it("rejects incorrect correction evidence before any partial save", async () => {
-  const s = await conversationHarness();
-  s.messages.push({ role: "assistant", timestamp: 1003, content: "Use the later delivery date." });
-  const run = await s.open("quotes");
-  await run.plan();
-  await run.history();
-  const invalid = [
-    { ...s.lesson(), excerpt: "Use the later delivery date." },
-    { ...s.lesson(), text: "Delivery on May 2.", excerpt: "We agreed to deliver on May 2" },
-  ];
-  await expect(run.finish([invalid[1]])).rejects.toThrow(/exact quote/);
-  await s.unchanged();
-  for (const lessons of [invalid, invalid.toReversed()]) {
-    await expect(
-      run.finish([
-        ...lessons,
-        { kind: "preference", text: "Use large text.", excerpt: "Use large text." },
-      ]),
-    ).rejects.toThrow("A correction needs an exact quote from the new messages.");
-    expect(await s.hits("large")).toHaveLength(0);
-    await s.unchanged();
-    expect(await run.plan()).toMatchObject({ pending: [s.source.key], covered: [] });
-  }
-});
-
-it.each([0, 1])(
-  "persists observed listing activity through the plugin-harness tool surface (%s)",
-  async (origin) => {
-    const s = await conversationHarness();
-    const run = await s.open("readable");
-    expect(await run.plan()).toEqual({ pending: [s.source.key], covered: [] });
-    for (const args of [
-      { offset: 1, limit: 1 },
-      { offset: 0, limit: 1, maxChars: 5 },
-      { offset: 0, limit: 1 },
-    ]) {
-      await run.history(args);
-      await expect(run.finish([])).rejects.toThrow("No complete read");
-    }
-    await run.history({ offset: 1, limit: 1 });
-    const lesson = s.lesson(origin);
-    const pub = (await run.finish([lesson])) as {
-      requestId: string;
-      items: { key: string; id: string }[];
-    };
-    expect(pub).toMatchObject({ state: "published", through: 1003 });
-    const current = pub.items.find((item) => item.key === "lesson0")!;
-    expect((await s.detail(current.id)).metadata.subject_hint).toBe("Delivery schedule");
-    for (const copy of s.copies) {
-      expect(await s.detail(copy.id)).toMatchObject({
-        lifecycle: "superseded",
-        metadata: { superseded_by: current.id },
-      });
-    }
-    expect((await s.hits("May 22")).map((hit: { id: string }) => hit.id)).toEqual([current.id]);
-    const checkpoint = pub.items.find((item) => item.key === "checkpoint")!;
-    expect((await s.detail(checkpoint.id)).body).toContain(
-      "\t" + s.source.updatedAt + "\t" + pub.requestId,
-    );
-    const replay = await s.open("replay", { deny: ["knowledge_correct", "knowledge_supersede"] });
-    expect(await replay.plan()).toEqual({
-      pending: [],
-      covered: [
-        {
-          sessionKey: s.source.key,
-          updatedAt: s.source.updatedAt,
-          through: 1003,
-          requestId: pub.requestId,
-        },
-      ],
-    });
-    expect(await replay.finish([lesson])).toMatchObject({
-      requestId: pub.requestId,
-      items: pub.items,
-      alreadyPublished: true,
-    });
-    s.source.updatedAt += 1;
-    const refreshed = await s.open("refresh", {}, { knowledge_finish_conversation: () => 999_999 });
-    expect(await refreshed.plan()).toEqual({
-      pending: [s.source.key],
-      covered: [],
-      previousCursors: [{ sessionKey: s.source.key, through: 1003, recoverBoundary: true }],
-    });
-    await expect(refreshed.finish([])).rejects.toThrow("No complete read");
-  },
-);
-
-it.each(["crossed confirmation", "standalone correction"])(
-  "keeps correction citations within the selected exchange: %s",
-  async (scenario) => {
-    const s = await conversationHarness();
-    const proposal = "Shall we move delivery to May 22?";
-    const crossed = scenario === "crossed confirmation";
-    s.messages.splice(
-      0,
-      s.messages.length,
-      ...(crossed
-        ? [
-            { role: "assistant", timestamp: 1000, content: proposal },
-            { role: "user", timestamp: 1001, content: "No. Keep May 15." },
-            { role: "assistant", timestamp: 1002, content: "Shall we use a blue box?" },
-            { role: "user", timestamp: 1003, content: "yes" },
-          ]
-        : [
-            { role: "user", timestamp: 1000, content: "Use green labels." },
-            { role: "assistant", timestamp: 1001, content: "Green labels noted." },
-            { role: "user", timestamp: 1003, content: s.snippets[0] },
-          ]),
-    );
-    const run = await s.open("citation-boundary");
-    await run.plan();
-    await run.history();
-    const excerpt = crossed ? proposal + "\n\nyes" : s.snippets[0]!;
-    const publication = run.finish([{ ...s.lesson(), excerpt }]);
-    if (crossed) {
-      await expect(publication).rejects.toThrow(/exact quote/);
-      await s.unchanged();
-    } else {
-      const saved = (await publication) as { items: { key: string; id: string }[] };
-      const id = saved.items.find((item) => item.key === "lesson0")!.id;
-      s.messages.splice(0);
-      const result = await s.tool("knowledge_record", { id, includeEvidence: true });
-      expect(result.evidence[0].excerpt).toBe(excerpt);
-    }
-  },
-);
-
-it.each(["checkpoint", "assistant-only", "ambiguous", "long"] as const)(
-  "retains only the confirmed proposal after source removal: %s",
-  async (scenario) => {
-    const s = await conversationHarness();
-    const proposal = "Shall we move delivery from May 15 to May 22?";
-    const earlier = "Keep delivery on May 15.";
-    const assistant = (timestamp: number, content: string) => ({
-      role: "assistant",
-      timestamp,
-      content,
-    });
-    const userMessage = (timestamp: number, content: string) => ({
-      role: "user",
-      timestamp,
-      content,
-    });
-    s.messages.splice(0);
-    if (scenario === "checkpoint") {
-      s.messages.push(userMessage(999, earlier), assistant(1001, proposal));
-      const pending = await s.open("pending-proposal");
-      await pending.plan();
-      await pending.history();
-      expect(await pending.finish([], 1001)).toMatchObject({ state: "published" });
-      s.source.updatedAt += 1;
-    } else if (scenario === "ambiguous") {
-      s.messages.push(assistant(1000, "Shall we use June 1 instead?"), userMessage(1001, "yes"));
-    }
-    if (scenario !== "checkpoint") {
-      s.messages.push(
-        assistant(1002, proposal + (scenario === "long" ? "\n" + "Details ".repeat(7000) : "")),
-      );
-    }
-    s.messages.push(
-      scenario === "assistant-only"
-        ? assistant(1003, "yes")
-        : {
-            ...userMessage(1003, "yes"),
-            ...(scenario === "checkpoint" ? { provenance: { kind: "external_user" } } : {}),
-          },
-    );
-    const run = await s.open(scenario);
-    await run.plan();
-    if (scenario === "checkpoint" || scenario === "long") {
-      await run.history({ offset: 0, limit: 1, maxChars: 64000 });
-      await run.history({ offset: 1, limit: s.messages.length - 1, maxChars: 64000 });
-    } else {
-      await run.history();
-    }
-    if (scenario === "checkpoint" || scenario === "ambiguous") {
-      const rejected = run.finish([
-        { ...s.lesson(), excerpt: scenario === "checkpoint" ? earlier : "yes" },
-      ]);
-      if (scenario === "ambiguous") {
-        await expect(rejected).rejects.toThrow(/more than one reply/);
-      } else {
-        await expect(rejected).rejects.toThrow();
-      }
-      await s.unchanged();
-    }
-    const excerpt = proposal + "\n\nyes";
-    const publication = run.finish([{ ...s.lesson(), excerpt }]);
-    if (scenario === "assistant-only") {
-      await expect(publication).rejects.toThrow(/new user-written message/);
-      await s.unchanged();
-      return;
-    }
-    const receipt = (await publication) as { items: { key: string; id: string }[] };
-    const id = receipt.items.find((item) => item.key === "lesson0")!.id;
-    for (const copy of s.copies) {
-      expect(await s.detail(copy.id)).toMatchObject({
-        lifecycle: "superseded",
-        metadata: { superseded_by: id },
-      });
-    }
-    s.messages.splice(0);
-    const saved = await s.tool("knowledge_record", { id, includeEvidence: true });
-    expect(saved.record.text).toBe("Delivery on May 22.");
-    expect(saved.evidence[0].excerpt).toBe(excerpt);
-    if (scenario === "long") {
-      const citation = (await s.detail(id)).metadata.evidence[0];
-      const source = { id, path: citation.path, sha256: citation.sha256 };
-      expect(
-        (await s.tool("knowledge_evidence_read", { ...source, startLine: 1, endLine: 1 })).text,
-      ).toContain(proposal);
-      expect(
-        (
-          await s.tool("knowledge_evidence_read", {
-            ...source,
-            startLine: citation.end_line,
-            endLine: citation.end_line,
-          })
-        ).text,
-      ).toBe("yes");
-    }
-  },
-);
