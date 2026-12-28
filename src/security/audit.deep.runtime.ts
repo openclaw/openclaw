@@ -175,7 +175,10 @@ export async function collectPluginsCodeSafetyFindings(params: {
     stateDir: params.stateDir,
     onReadError: (err, source) => {
       findings.push({
-        checkId: "plugins.code_safety.scan_failed",
+        checkId:
+          source === "extensions"
+            ? "plugins.code_safety.scan_failed"
+            : "plugins.code_safety.recorded.scan_failed",
         severity: "warn",
         title:
           source === "extensions"

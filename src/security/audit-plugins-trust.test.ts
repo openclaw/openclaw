@@ -278,10 +278,14 @@ describe("security audit install metadata findings", () => {
     ]);
   });
 
-  it("preserves the copied aggregate when a linked ID wins", async () => {
+  it.each([
+    ["some-plugin", "Enabled extension plugins: some-plugin, zcopy."],
+    ["previous-demo", "Enabled extension plugins: previous-demo, zcopy."],
+    ["some-plugin", "agents.entries.linkonly"],
+  ])("preserves the copied aggregate for %s matching %s", async (encoded, detailIncludes) => {
     const stateDir = await makeTmpDir("saved-selector");
     const extensions = path.join(stateDir, "extensions");
-    const encoded = "some-plugin";
+
     const copied = path.join(extensions, encoded);
     await fs.mkdir(copied, { recursive: true });
     await fs.mkdir(path.join(extensions, "zcopy"));
@@ -291,11 +295,12 @@ describe("security audit install metadata findings", () => {
       "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
     });
     const checkId = "plugins.tools_reachable_permissive_policy";
-    const detailIncludes = `Enabled extension plugins: ${encoded}, zcopy.`;
+
     const report = await runSecurityAuditCore({
       stateDir,
       env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
       config: {
+        agents: { entries: { linkonly: { tools: { allow: ["some_plugin_tool"] } } } },
         security: {
           audit: { suppressions: [{ checkId, detailIncludes, reason: "accepted copied tools" }] },
         },
@@ -449,6 +454,11 @@ describe("security audit install metadata findings", () => {
         });
       await fs.chmod(parent, 0);
       try {
+        const deep = await collectPluginsCodeSafetyFindings({ stateDir });
+        expect(deep.map((item) => item.checkId)).toContain(
+          "plugins.code_safety.recorded.scan_failed",
+        );
+        expect(deep.map((item) => item.checkId)).not.toContain("plugins.code_safety.scan_failed");
         const { findings } = await audit();
         expect(findings.map((item) => item.checkId)).not.toContain("plugins.allow_phantom_entries");
         expect(requireInstallFinding(findings, "plugins.allow_inventory_incomplete")).toMatchObject(

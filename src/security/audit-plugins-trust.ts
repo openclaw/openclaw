@@ -302,9 +302,11 @@ export async function collectPluginsTrustFindings(params: {
         continue;
       }
       for (const id of runtimeIds ?? [entry.id]) {
-        // Preserve directory order for saved aggregate selectors. Only the winning root contributes tools.
         if (entry.directoryName) {
-          copiedLabels.push({ id: id.toLowerCase(), label: entry.directoryName.toLowerCase() });
+          copiedLabels.push({
+            id: normalizePluginId(id).toLowerCase(),
+            label: entry.directoryName.toLowerCase(),
+          });
         }
         const selectedRoot = runtimeRootById.get(normalizePluginId(id).toLowerCase());
         if (selectedRoot && selectedRoot !== root) {
@@ -466,24 +468,28 @@ export async function collectPluginsTrustFindings(params: {
         return { label: context.label, policies };
       });
 
-      for (const copied of [true, false]) {
-        const ids = enabledExtensionPluginIds.filter((id) => copiedIds.has(id) === copied);
-        const tools = ids.flatMap(
-          (id) => pluginGroups.byPlugin.get(normalizePluginId(id).toLowerCase()) ?? [],
-        );
-        const permissiveContexts = policiesByContext
+      const enabledIds = new Set(
+        enabledExtensionPluginIds.map((id) => normalizePluginId(id).toLowerCase()),
+      );
+      const aggregate = copiedLabels.filter(({ id }) => enabledIds.has(id));
+      const reachableContexts = (ids: string[]) => {
+        const tools = ids.flatMap((id) => pluginGroups.byPlugin.get(id) ?? []);
+        return policiesByContext
           .filter(({ policies }) => tools.some((tool) => isToolAllowedByPolicies(tool, policies)))
           .map(({ label }) => label);
-        if (!permissiveContexts.length) {
+      };
+      for (const copied of [true, false]) {
+        const ids = enabledExtensionPluginIds.filter((id) => copiedIds.has(id) === copied);
+        const selectedContexts = reachableContexts(
+          ids.map((id) => normalizePluginId(id).toLowerCase()),
+        );
+        if (!selectedContexts.length) {
           continue;
         }
-        const labels = new Set(
-          copied
-            ? copiedLabels
-                .filter(({ id }) => enabledExtensionPluginIds.includes(id))
-                .map(({ label }) => label)
-            : ids,
-        );
+        const labels = new Set(copied ? aggregate.map(({ label }) => label) : ids);
+        const permissiveContexts = copied
+          ? reachableContexts(aggregate.map(({ id }) => id))
+          : selectedContexts;
         findings.push({
           checkId: copied
             ? "plugins.tools_reachable_permissive_policy"
