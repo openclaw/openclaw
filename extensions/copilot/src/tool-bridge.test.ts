@@ -515,10 +515,7 @@ describe("createCopilotToolBridge tool conversion", () => {
     const text = (result as { textResultForLlm: string }).textResultForLlm;
 
     expect(text.length).toBeLessThanOrEqual(2_000);
-    expect(text).toMatch(/FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\. Full/u);
-    const saved = /Full output: (.+)\]$/u.exec(text)?.[1] ?? "";
-    expect(await fs.readFile(saved, "utf8")).toContain(error.message);
-    await fs.rm(saved);
+    expect(text).toMatch(/FIRST[\s\S]*LAST\n\[Shortened from \d+ characters\.\]$/u);
     expect(result).toMatchObject({ resultType: "failure", error: error.message });
   });
 

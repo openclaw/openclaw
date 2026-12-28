@@ -128,47 +128,40 @@ export async function handleMcpJsonRpc(params: {
       if (!tool) {
         return toolError(`Tool not available: ${toolName || "unknown"}`);
       }
-      const toolCallId = `mcp-${crypto.randomUUID()}`;
-      let delivered:
-        | { content: ContentBlock[]; details?: Record<string, unknown>; isError: boolean }
-        | undefined;
+      const errorSource = { toolName, toolCallId: `mcp-${crypto.randomUUID()}` };
       const execution = await executeMcpLoopbackToolCall({
         tool,
-        toolName,
+        ...errorSource,
         toolArgs,
-        toolCallId,
         hookContext: params.hookContext,
         signal: params.signal,
         authorizeToolCall: params.authorizeToolCall,
         onToolCallResult: params.onToolCallResult,
         onToolCallPrepared: params.onToolCallPrepared,
-        present: (result, isError) => {
-          delivered = {
-            content: normalizeToolCallContent(result),
-            details: readToolResultDetails(result),
-            isError,
-          };
-          return copyInternalToolResultState(
+        present: (result, isError) =>
+          copyInternalToolResultState(
             result,
-            jsonRpcResult(id, { content: delivered.content, isError }),
-          );
-        },
+            jsonRpcResult(id, {
+              content: presentToolErrorResult(
+                {
+                  content: normalizeToolCallContent(result),
+                  details: readToolResultDetails(result),
+                  isError,
+                },
+                errorSource,
+              ).content,
+              isError,
+            }),
+          ),
       });
-      const errorSource = { toolName, toolCallId };
-      if ("message" in execution) {
-        return toolError(
-          execution.thrown
-            ? await presentToolError({ ...errorSource, text: execution.message })
-            : execution.message,
-        );
+      if (!("message" in execution)) {
+        return execution.value;
       }
-      const shown = delivered && (await presentToolErrorResult(delivered, errorSource));
-      return !shown || shown === delivered
-        ? execution.value
-        : copyInternalToolResultState(
-            execution.value,
-            jsonRpcResult(id, { content: shown.content, isError: shown.isError }),
-          );
+      return toolError(
+        execution.thrown
+          ? presentToolError({ ...errorSource, text: execution.message })
+          : execution.message,
+      );
     }
     default:
       return jsonRpcError(id, -32601, `Method not found: ${method}`);

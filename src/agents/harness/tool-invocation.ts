@@ -26,7 +26,6 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
   unavailableToolMessage?: string;
   call: AgentHarnessToolCall;
   runId?: string;
-  sessionKey?: string;
   startedAt?: number;
   signal: AbortSignal;
   boundaries: ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>;
@@ -59,12 +58,6 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     arguments: initialArguments,
     retainAfterCompletion: params.retainExecutionSnapshot,
   });
-  const errorSource = {
-    toolName: params.call.toolName,
-    toolCallId: params.call.toolCallId,
-    sessionKey: params.sessionKey,
-    spill: params.resultBound?.spill,
-  };
   let rawResult: AgentToolResult<unknown> | undefined;
   try {
     const tool = params.tool;
@@ -142,19 +135,13 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
       isError: execution.rawIsError,
       result: rawResult,
     });
-    const bound = (candidate: AgentToolResult<unknown>) =>
-      boundToolResult(
-        candidate,
-        params.resultBound?.contextWindowTokens,
-        params.resultBound?.spill,
-        params.resultBound?.reservedChars?.(candidate.content),
-      );
-    const observed = await bound(middlewareResult);
-    const modelResult = await presentToolErrorResult(middlewareResult, {
-      ...errorSource,
-      bounded: observed,
-    });
-    const result = modelResult === middlewareResult ? observed : await bound(modelResult);
+    const observed = await boundToolResult(
+      middlewareResult,
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+      params.resultBound?.reservedChars?.(middlewareResult.content),
+    );
+    const result = presentToolErrorResult(middlewareResult, params.call, observed);
     const presentation = resolveAgentHarnessToolResultPresentation({
       result: observed,
       executionIsError: execution.rawIsError,
@@ -170,26 +157,19 @@ export async function runAgentHarnessToolInvocation<TResult>(params: {
     return isPromiseLike(response) ? await response : response;
   } catch (error) {
     boundary.capture({ noStart: consumeTrustedToolNoStartError(error) });
-    const fullText = formatToolExecutionErrorMessage(error, "Tool execution failed.");
-    const bound = (candidate: string) =>
-      boundToolResult(
-        { content: [{ type: "text", text: candidate }], details: {} },
-        params.resultBound?.contextWindowTokens,
-        params.resultBound?.spill,
-      );
-    const joinText = ({ content }: Awaited<ReturnType<typeof bound>>) =>
-      content.map((block) => block.text).join("\n");
-    const observed = await bound(fullText);
-    const observerMessage = joinText(observed);
-    const text = await presentToolError({
-      ...errorSource,
-      bounded: observed,
-      text: fullText,
-      error,
-    });
+    const failureText = await boundToolResult(
+      {
+        content: [
+          { type: "text", text: formatToolExecutionErrorMessage(error, "Tool execution failed.") },
+        ],
+      },
+      params.resultBound?.contextWindowTokens,
+      params.resultBound?.spill,
+    );
+    const observerMessage = failureText.content.map((block) => block.text).join("\n");
     const response = params.onError({
       error,
-      message: text === fullText ? observerMessage : joinText(await bound(text)),
+      message: presentToolError({ ...params.call, text: observerMessage, error }),
       observerMessage,
       boundary,
       startedAt,

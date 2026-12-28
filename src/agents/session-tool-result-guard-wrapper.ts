@@ -17,7 +17,6 @@ import {
   restorePreparedUserTurnOperationalMetaForRuntime,
   type UserTurnTranscriptRecorder,
 } from "../sessions/user-turn-transcript.js";
-import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import type { AssistantErrorTranscript } from "./assistant-error-transcript.js";
 import { readPersistedImageBlockFactIndexes } from "./embedded-agent-runner/run/prompt-image-metadata.js";
 import { isRequestBoundaryCompactedMessage } from "./embedded-agent-runner/run/request-boundary-signal.js";
@@ -399,21 +398,12 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: async (result, spill) => {
-      const errorSpill = isIncognitoSessionKey(sessionKey) ? false : spill;
-      const bounded = await boundToolResult(result, contextWindowTokens, errorSpill);
-      const presented = await presentToolErrorResult(result, {
-        toolName: result.toolName ?? "tool",
-        toolCallId: result.toolCallId,
-        sessionKey,
-        spill: errorSpill,
-        bounded,
-      });
-      if (presented === result) {
-        return errorSpill === spill ? bounded : boundToolResult(result, contextWindowTokens, spill);
-      }
-      return boundToolResult(presented, contextWindowTokens, errorSpill);
-    },
+    bound: async (result, spill) =>
+      presentToolErrorResult(
+        result,
+        { toolName: result.toolName ?? "tool", toolCallId: result.toolCallId },
+        await boundToolResult(result, contextWindowTokens, spill),
+      ),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

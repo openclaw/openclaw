@@ -376,7 +376,7 @@ it.each([4_000, 32_000, 1_000_000])(
 
     expect(failure.message.length).toBeLessThanOrEqual(2_000);
     expect(logError).toHaveBeenCalledExactlyOnceWith(
-      `[tools] exec failed (call call-1): ${message.length} character error shortened`,
+      expect.stringMatching(/^\[tools\] exec failed \(call call-1\): \d+ character error/u),
     );
     expect(toolResultFitsBudget(failure.message, resolveToolResultBudget(window))).toBe(true);
     expect(failure.observerMessage.length).toBeGreaterThan(failure.message.length);

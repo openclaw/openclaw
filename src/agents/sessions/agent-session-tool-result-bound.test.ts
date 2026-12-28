@@ -130,7 +130,8 @@ describe("session tool-result bound", () => {
 
     expect(seen).toHaveLength(1);
     expect(seen[0]!.length).toBeGreaterThan(huge.length);
-    expect(live.length).toBeLessThanOrEqual(2_100);
+    expect(live.length).toBeLessThanOrEqual(2_300);
+    expect(live).toContain(`Full output: ${path}`);
     expect(JSON.parse(await fs.readFile(path, "utf8")).error).toBe(huge);
     expect(stored).toBe(live);
     expect(sent).toBe(live);

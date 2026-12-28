@@ -399,14 +399,14 @@ function convertOpenClawToolToSdkTool(
       console.warn("[copilot-tool-bridge] onToolCompleted handler threw; continuing", error);
     }
   };
-  const failureResult = async (
+  const failureResult = (
     executedArgs: unknown,
     invocation: ToolInvocation,
     startedAt: number,
     message: string,
     error: unknown,
     executionStarted: boolean,
-  ): Promise<ToolResultObject> => {
+  ): ToolResultObject => {
     const errorMessage = toCopilotToolError(error).message;
     const terminal = input.attemptParams.observeToolTerminal?.({
       toolCallId: invocation.toolCallId,
@@ -432,11 +432,9 @@ function convertOpenClawToolToSdkTool(
       startedAt,
     });
     return createFailureResult(
-      await presentAgentHarnessToolError({
+      presentAgentHarnessToolError({
         toolName: sourceTool.name,
         toolCallId: invocation.toolCallId,
-        sessionKey: input.attemptParams.sessionKey,
-        spill: resolveCopilotSpill(input),
         text: message,
         error,
       }),
@@ -457,7 +455,7 @@ function convertOpenClawToolToSdkTool(
         );
       }
     } catch (error) {
-      return await failureResult(
+      return failureResult(
         args,
         invocation,
         startedAt,
@@ -468,14 +466,14 @@ function convertOpenClawToolToSdkTool(
     }
     if (input.attemptParams.abortSignal?.aborted) {
       const error = new Error("[copilot-tool-bridge] aborted before execution");
-      return await failureResult(args, invocation, startedAt, error.message, error, false);
+      return failureResult(args, invocation, startedAt, error.message, error, false);
     }
 
     let preparedArgs;
     try {
       preparedArgs = sourceTool.prepareArguments ? sourceTool.prepareArguments(args) : args;
     } catch (error: unknown) {
-      return await failureResult(
+      return failureResult(
         args,
         invocation,
         startedAt,
@@ -494,7 +492,7 @@ function convertOpenClawToolToSdkTool(
         undefined,
       );
     } catch (error: unknown) {
-      return await failureResult(
+      return failureResult(
         preparedArgs,
         invocation,
         startedAt,
@@ -504,24 +502,20 @@ function convertOpenClawToolToSdkTool(
       );
     }
 
-    const bound = (candidate: typeof rawResult) =>
-      boundAgentHarnessToolResult(
-        candidate,
-        input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
-        resolveCopilotSpill(input),
-      );
-    const result = await bound(rawResult);
-    const modelResult = await presentAgentHarnessToolErrorResult(rawResult, {
-      toolName: sourceTool.name,
-      toolCallId: invocation.toolCallId,
-      sessionKey: input.attemptParams.sessionKey,
-      spill: resolveCopilotSpill(input),
-      bounded: result,
-    });
+    const result = await boundAgentHarnessToolResult(
+      rawResult,
+      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
+      resolveCopilotSpill(input),
+    );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
+    const modelResult = presentAgentHarnessToolErrorResult(
+      rawResult,
+      { toolName: sourceTool.name, toolCallId: invocation.toolCallId },
+      result,
+    );
     const sdkResult = sdk.convertMcpCallToolResult({
-      content: (modelResult === rawResult ? result : await bound(modelResult)).content,
+      content: modelResult.content,
       isError: resultIsError,
     });
     const resultError = resultIsError ? extractToolErrorMessage(sanitizedResult) : undefined;

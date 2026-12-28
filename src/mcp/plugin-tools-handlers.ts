@@ -108,11 +108,9 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
           ? rawContent.map(toMcpContentBlock)
           : [{ type: "text", text: coerceChatContentText(rawContent) }];
         return {
-          content: (
-            await presentToolErrorResult(
-              { content, details: readToolResultDetails(result), isError },
-              errorSource,
-            )
+          content: presentToolErrorResult(
+            { content, details: readToolResultDetails(result), isError },
+            errorSource,
           ).content,
           ...(isError ? { isError: true } : {}),
         };
@@ -121,7 +119,7 @@ export function createPluginToolsMcpHandlers(tools: AnyAgentTool[]) {
           content: [
             {
               type: "text",
-              text: await presentToolError({
+              text: presentToolError({
                 ...errorSource,
                 text: `Tool error: ${formatErrorMessage(err)}`,
                 error: err,
