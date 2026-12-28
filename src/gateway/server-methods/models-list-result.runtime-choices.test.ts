@@ -21,7 +21,9 @@ import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import { prepareModelsListResult } from "./models-list-result.js";
 import {
+  createModelsListTestContext,
   modelAuthStore,
+  requestModelsList,
   withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
@@ -477,6 +479,56 @@ it.each(["selected", "alternative"] as const)(
             contextWindow: 128_000,
           });
         }
+      },
+      { agentEnv: "main" },
+    );
+  },
+);
+
+it.each([true, false])(
+  "checks recording on the selected built-in variant, not the native-first row (audio: %s)",
+  async (audio) => {
+    await withModelsListState(
+      async (state) => {
+        const provider = "picker-fixture";
+        const nativeRuntime = "picker-native";
+        const cfg = pickerConfig(state.workspaceDir, `${provider}/model`, nativeRuntime, [
+          "openclaw",
+        ]);
+        cfg.gateway = { controlUi: { experimental: { audioRecordings: true } } };
+        const host = modelEntry(provider, {
+          api: "openai-responses",
+          baseUrl: "https://picker.invalid/v1",
+          input: audio ? ["text", "audio"] : ["text"],
+        });
+        const native = nativeModel(host, nativeRuntime, "native-only");
+        native.input = audio ? ["text"] : ["text", "audio"];
+        const { params } = preparePicker(
+          cfg,
+          { entries: [native], routeVariants: [native, host] },
+          { pluginRegistry: registryFor(nativeRuntime) },
+          provider,
+        );
+        const prepared = await prepareModelsListResult(params);
+        const context = createModelsListTestContext({ cfg, catalog: [native] });
+        context.readPreparedModelsList = async () => prepared.read();
+        const response = await requestModelsList(context, {
+          agentId: "main",
+          view: "configured",
+          includeDetails: true,
+          recordingTarget: { provider, model: host.id, agentRuntime: "openclaw" },
+        });
+        expect(response.mock.calls[0]?.[1]).toMatchObject({
+          models: [
+            {
+              agentRuntime: { id: nativeRuntime },
+              runtimeChoices: [
+                { agentRuntime: { id: "openclaw" }, available: true, input: host.input },
+              ],
+            },
+          ],
+          recording: { supported: audio },
+        });
       },
       { agentEnv: "main" },
     );

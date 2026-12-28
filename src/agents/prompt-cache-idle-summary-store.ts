@@ -1,6 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
-import { snapshotTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
+import { storedTranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
 import type { SessionTranscriptTargetBinding } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry, SessionIdleSummary } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -35,7 +35,7 @@ function storedIdleSummary(
   const { source, route, expiresAt, endedAt, result } = idle;
   return {
     deferredRecovery: true,
-    source: snapshotTranscriptEntryAnchor(source),
+    source: storedTranscriptEntryAnchor(source),
     route: {
       provider: route.provider,
       model: route.model,
@@ -54,7 +54,21 @@ function storedIdleSummary(
 
 /** Saves a held summary on its session row, so a Gateway restart keeps it. */
 export function persistIdleSummary(idle: PromptCacheIdleCompaction): Promise<void> {
-  return idle.row ? write(idle.row, { idleSummary: storedIdleSummary(idle) }) : Promise.resolve();
+  return idle.row && idle.notesDue !== true
+    ? write(idle.row, { idleSummary: storedIdleSummary(idle) })
+    : Promise.resolve();
+}
+
+/** Stores a held summary once no notes attempt remains: saved, not needed or given up. */
+export async function settleIdleSummaryNotes(
+  key: string,
+  target: SessionTranscriptTargetBinding,
+): Promise<void> {
+  const idle = promptCacheKeepWarmState.held.get(key, target);
+  if (idle?.notesDue) {
+    delete idle.notesDue;
+    await persistIdleSummary(idle);
+  }
 }
 
 /** Removes a summary no longer held from its session row. */
@@ -107,7 +121,7 @@ export function restoreHeldIdleSummary(params: {
   if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
     return undefined;
   }
-  const idle: PromptCacheIdleCompaction = { ...stored, row };
+  const idle: PromptCacheIdleCompaction = { ...stored, row, notesDue: "restored" };
   {
     using preparation = held.prepare(key, target);
     preparation.hold(idle);

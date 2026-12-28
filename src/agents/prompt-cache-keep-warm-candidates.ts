@@ -29,15 +29,56 @@ export type PromptCacheIdleCompaction = {
   endedAt: number;
   result: CompactionResult;
   applicationAttempted?: true;
+  /**
+   * A memory-notes attempt for the history it replaces is still open; until then only this process
+   * holds it. Earlier versions stored a summary first, so a restored one gets one more attempt
+   * before it replaces an active chat's history.
+   */
+  notesDue?: true | "restored";
   pendingAppend?: { itemId: string; before: ReturnType<typeof captureSessionModelContextView> };
   /** The session row that stores it while held. */
   row?: { agentId: string; sessionKey: string; storePath: string };
 };
 
+/** One summary request at the provider: the last message it covers and when it ended. */
+type SummaryRequest = { throughEntryId: string; ended: Promise<void>; end: () => void };
+
+export type EarlySummary = {
+  route: { provider: string; model: string };
+  /** The summary request now at the provider; absent while one is queued. */
+  sent?: SummaryRequest;
+  cancel: () => void;
+  /** Cancels the summary when its chat was reset or deleted. */
+  cancelIfReplaced: () => void;
+  done: Promise<boolean>;
+};
+
+/** An idle summary being written, and the early summary that waits to use it. */
+type RunningIdleSummary = {
+  sent?: SummaryRequest;
+  early?: EarlySummary;
+  cancel: () => void;
+  done: Promise<void>;
+};
+
+/** Records that a summary request reached the provider, or without an entry that the last one ended. */
+export function trackSummaryRequest(owner: { sent?: SummaryRequest }, throughEntryId?: string) {
+  const previous = owner.sent;
+  if (throughEntryId) {
+    const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+    owner.sent = { throughEntryId, ended, end };
+  } else {
+    delete owner.sent;
+  }
+  previous?.end();
+}
+
 type PreparedSlot = {
   target: SessionTranscriptTargetBinding;
   databasePath?: string;
   idle?: PromptCacheIdleCompaction;
+  /** A replacement is being written, so the slot outlives the summary it still holds. */
+  replacing?: boolean;
 };
 
 // A summary no longer held leaves its session row too.
@@ -83,9 +124,10 @@ class HeldIdleCompactions {
   }
 
   prepare(key: string, target: SessionTranscriptTargetBinding, databasePath?: string) {
-    const slot: PreparedSlot = { target, databasePath };
     const slots = this.#prepared.get(key) ?? new Set<PreparedSlot>();
     const previous = this.#slot(key, target, databasePath);
+    const replaced = previous?.idle;
+    const slot: PreparedSlot = { target, databasePath, idle: replaced, replacing: true };
     if (previous) {
       slots.delete(previous);
     }
@@ -93,11 +135,16 @@ class HeldIdleCompactions {
     this.#prepared.set(key, slots);
     return {
       hold: (idle: PromptCacheIdleCompaction) => {
-        if (this.#prepared.get(key)?.has(slot) && !this.get(key, target)) {
+        const current = this.get(key, target);
+        if (
+          this.#prepared.get(key)?.has(slot) &&
+          (!current || (current === replaced && !current.pendingAppend))
+        ) {
           slot.idle = idle;
         }
       },
       [Symbol.dispose]: () => {
+        slot.replacing = false;
         if (!slot.idle) {
           this.#remove(key, slot);
         }
@@ -108,7 +155,11 @@ class HeldIdleCompactions {
   discard(key: string, idle: PromptCacheIdleCompaction) {
     for (const slot of this.#prepared.get(key) ?? []) {
       if (slot.idle === idle) {
-        this.#remove(key, slot);
+        if (slot.replacing) {
+          slot.idle = undefined;
+        } else {
+          this.#remove(key, slot);
+        }
         release(idle);
         return;
       }
@@ -123,6 +174,7 @@ class HeldIdleCompactions {
     idle: PromptCacheIdleCompaction,
     pending: NonNullable<PromptCacheIdleCompaction["pendingAppend"]>,
   ) {
+    idle.applicationAttempted = true;
     idle.pendingAppend = pending;
     const key = promptCacheKeepWarmCandidateKey(idle.source.agentId, idle.source.sessionKey);
     const appends = this.#appends.get(key) ?? new Set<PromptCacheIdleCompaction>();
@@ -164,6 +216,11 @@ export const promptCacheKeepWarmState = resolveGlobalSingleton(
     candidates: new Map<string, PromptCacheKeepWarmCandidate>(),
     providerBackoffUntil: new Map<string, number>(),
     held: new HeldIdleCompactions(),
+    early: new Map<string, EarlySummary>(),
+    /** An early summary waits for its chat's idle summary instead of sending a second request. */
+    idleSummaries: new Map<string, RunningIdleSummary>(),
+    /** Chats whose last early summary was unusable, by the time of the next attempt. */
+    earlyPausedUntil: new Map<string, number>(),
     notedSkips: new Map<string, string>(),
     recovered: false,
   }),
@@ -187,10 +244,22 @@ export function notePromptCacheKeepWarmChange(
   change: SessionRowChange,
   now: number,
 ): number | undefined {
-  if ("all" in change || change.scope !== "transcript" || !change.storePath) {
+  if ("all" in change) {
     return undefined;
   }
-  const { sessionKey, storePath } = change;
+  const { sessionKey, storePath, facts } = change;
+  if (
+    facts?.kind === "removed" ||
+    (facts && "lifecycleChanged" in facts && facts.lifecycleChanged)
+  ) {
+    const agentId = change.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
+    promptCacheKeepWarmState.early
+      .get(promptCacheKeepWarmCandidateKey(agentId, sessionKey))
+      ?.cancelIfReplaced();
+  }
+  if (change.scope !== "transcript" || !storePath) {
+    return undefined;
+  }
   if (!isPromptCacheKeepWarmSessionKey(sessionKey)) {
     return undefined;
   }

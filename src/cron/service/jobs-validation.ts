@@ -210,7 +210,7 @@ export function assertTriggerSupport(
   if (job.schedule.kind === "every" && job.schedule.everyMs < minIntervalMs) {
     throw new Error(`cron trigger every interval must be at least ${minIntervalMs}ms`);
   }
-  if (opts?.validateAuthoredTrigger) {
+  if (opts?.validateAuthoredTrigger || opts?.lint) {
     assertCronScriptSyntax(
       job.trigger.script,
       "trigger script",

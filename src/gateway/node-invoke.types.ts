@@ -6,6 +6,8 @@ export type NodeSystemRunEventSource = {
   release: () => void;
 };
 
+export type OnDispatchContention = (revalidate: () => Promise<boolean>) => void;
+
 export type NodeInvokeParams = {
   nodeId: string;
   expectedConnId?: string;
@@ -25,7 +27,7 @@ export type NodeInvokeParams = {
   ) => Promise<NodeSystemRunEventSource | undefined>;
   onDispatchReady?: (invokeId: string, deadlineAtMs?: number) => void;
   authorizeDispatch?: () => Promise<boolean>;
-  isDispatchAuthorized?: () => boolean;
+  isDispatchAuthorized?: (onContention?: OnDispatchContention) => boolean;
 };
 
 export type NodeInvokeResult = {

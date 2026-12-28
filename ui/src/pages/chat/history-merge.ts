@@ -463,17 +463,28 @@ export function getChatSessionProjection(
 export function advanceProjectedInputLeaf(
   owner: ChatSessionProjectionOwner,
   entryId: string,
+  inputIndex = owner.chatMessages.length - 1,
 ): boolean {
   const current = chatSessionProjections.get(owner);
   const projection = current?.projection;
-  const input = projection?.entries.at(-1);
+  const input = projection?.entries[inputIndex];
   if (
     !current ||
     !projection ||
     input?.pending ||
     input?.identity?.id !== entryId ||
-    input.message !== owner.chatMessages.at(-1)
+    !input.identity.sequence ||
+    input.message !== owner.chatMessages[inputIndex]
   ) {
+    return false;
+  }
+  const leaf = owner.chatDisplayedLeafEntryId;
+  const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
+  const followsLeaf =
+    leaf === null
+      ? input.identity.sequence === 1
+      : Boolean(leaf && previous?.id === leaf && previous.sequence === input.identity.sequence - 1);
+  if (!followsLeaf) {
     return false;
   }
   current.projection = {

@@ -485,7 +485,6 @@ export class DraftSubmissionFlow {
       const placementTarget = startup ? null : resolveDraftSessionPlacement(pending, this.place);
       const remoteProject =
         !this.place.hostedEnvironment &&
-        !this.place.execNode &&
         !startup &&
         !input.pendingPlacement &&
         !placementTarget &&

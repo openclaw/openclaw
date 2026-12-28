@@ -45,9 +45,8 @@ function readSubmittedModel(value: unknown): SubmittedModel | undefined {
     : undefined;
 }
 
-export function createSubmittedModelNoticeProjector() {
-  let previous: SubmittedModel | undefined;
-  let hasConversation = false;
+export function createSubmittedModelNoticeProjector(seed = "[null,false]") {
+  let [previous, hasConversation]: [SubmittedModel | null | undefined, boolean] = JSON.parse(seed);
   const project = (item: Extract<ChatItem, { kind: "message" }>): ChatItem | undefined => {
     const raw = asRecord(item.message);
     const metadata = asRecord(raw?.["__openclaw"]);
@@ -213,7 +212,6 @@ export function projectChatSystemNotice(
     }
   }
   const provenance = asRecord(raw?.provenance);
-  const agentUpdate = provenance?.kind === "inter_session";
   let pendingText: string | undefined;
   if (pending?.status === "cancelled") {
     const { endCause, canResend } = pending;
@@ -223,13 +221,7 @@ export function projectChatSystemNotice(
     ) {
       pendingText = t(`chat.pendingInputs.${canResend ? "endCause" : "reason"}.${endCause}`);
     } else if (endCause !== "user-stop") {
-      pendingText = t(
-        agentUpdate
-          ? "chat.pendingInputs.agentUpdate.cancelled"
-          : canResend
-            ? "chat.pendingInputs.cancelled"
-            : "common.cancelled",
-      );
+      pendingText = t(canResend ? "chat.pendingInputs.cancelled" : "common.cancelled");
     }
   } else if (pending && pending.status !== "queued") {
     pendingText = t(`chat.pendingInputs.${pending.status}`);

@@ -2,10 +2,20 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { WorktreesGcResultSchema } from "../../packages/gateway-protocol/src/schema/worktrees.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { addSession } from "../agents/bash-process-registry.js";
+import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
+import {
+  openPrivateTempFileStream,
+  spillFolderName,
+  spillRootName,
+  writePrivateTempFile,
+} from "../agents/sessions/tools/private-temp-file.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
 import { formatWorktreeGcResult } from "../agents/worktrees/gc-result.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
@@ -16,6 +26,9 @@ import {
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -28,6 +41,13 @@ import {
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { emitMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
+import {
+  createAgentDatabaseHeldRefusal,
+  createAgentDatabaseInspectionRefusal,
+  recordAgentDatabaseAdmissions,
+} from "../state/agent-database-admission.js";
+import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -139,6 +159,162 @@ it("reports scratch progress and deferrals before GC and preserves completed rem
   }
 });
 
+it.runIf(process.platform !== "win32")(
+  "expires saved command output after 30 idle days, but not an active chat's or a running command's",
+  async () => {
+    const dirs = createTrackedTempDirs();
+    try {
+      const root = await fs.realpath(await dirs.make("worktree-maintenance-output-"));
+      vi.stubEnv("TMPDIR", root);
+      vi.stubEnv("OPENCLAW_STATE_DIR", await dirs.make("worktree-maintenance-state-"));
+      const now = 1_800_000_000_000;
+      const day = 24 * 60 * 60 * 1000;
+      const age = (file: string, days: number) =>
+        fs.utimes(file, (now - days * day) / 1000, (now - days * day) / 1000);
+      const chat = async (sessionId: string, fileDays: number[], folderDays = 31) => {
+        const folder = path.join(
+          root,
+          spillRootName(),
+          spillFolderName({ agentId: "main", sessionId }),
+        );
+        await fs.mkdir(folder, { recursive: true, mode: 0o700 });
+        for (const [index, days] of fileDays.entries()) {
+          const file = path.join(folder, `openclaw-exec-${String(index).padStart(16, "0")}.log`);
+          await fs.writeFile(file, "proof");
+          await age(file, days);
+        }
+        await age(folder, folderDays);
+        return folder;
+      };
+      const loose = async (name: string, days: number) => {
+        const file = path.join(root, name);
+        await fs.writeFile(file, "proof");
+        await age(file, days);
+        return file;
+      };
+      const record = (key: string, days: number, sessionId: string, earlier?: string[]) =>
+        replaceSessionEntry(
+          {
+            agentId: "main",
+            sessionKey: `agent:main:${key}`,
+            storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+          },
+          { sessionId, updatedAt: now - days * day, usageFamilySessionIds: earlier },
+        );
+      await record("idle", 31, "idle");
+      await record("active", 1, "active");
+      await record("compacted", 1, "compacted", ["before-compaction"]);
+      await record("cron:job", 1, "latest-run", ["earlier-run"]);
+      await record("cron:job:run:resumed", 1, "resumed", ["before-resume"]);
+      const expired = [
+        await chat(
+          "idle",
+          Array.from({ length: 300 }, () => 31),
+        ),
+        await chat("no-record", [31]),
+        await chat("earlier-run", [31]),
+        await chat("empty", []),
+      ];
+      for (let index = 0; index < 140; index++) {
+        expired.push(await loose(`openclaw-exec-${index.toString(16).padStart(16, "a")}.log`, 31));
+      }
+      const publicFolder = await chat("public", [31]);
+      await fs.chmod(publicFolder, 0o755);
+      const foreign = path.join(root, "openclaw-exec-0123456789abcdef.log");
+      await fs.mkdir(foreign);
+      await fs.writeFile(path.join(foreign, "notes.txt"), "proof");
+      await age(path.join(foreign, "notes.txt"), 40);
+      await age(foreign, 40);
+      const kept = [
+        path.join(await chat("active", [31]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("before-compaction", [31]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("before-resume", [31]), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("other-gateway", [31], 1), "openclaw-exec-0000000000000000.log"),
+        path.join(await chat("newer-file", [29]), "openclaw-exec-0000000000000000.log"),
+        path.join(publicFolder, "openclaw-exec-0000000000000000.log"),
+        path.join(foreign, "notes.txt"),
+        await loose("openclaw-exec-fedcba9876543210.log", 29),
+        await loose("openclaw-exec-notes.log", 40),
+        await loose("another-program.log", 40),
+      ];
+      for (const owner of [undefined, { agentId: "main", sessionId: "quiet" }]) {
+        const stream = await openPrivateTempFileStream("openclaw-exec", 1024, { owner });
+        await stream.close();
+        await age(stream.path, 40);
+        if (owner) {
+          await age(path.dirname(stream.path), 40);
+        }
+        addSession(
+          Object.assign(createProcessSessionFixture({ id: stream.path }), { outputFile: stream }),
+        );
+        kept.push(stream.path);
+      }
+      await using fixture = maintenanceFixture();
+      fixture.clock.setTime(now);
+      fixture.start().request();
+      await fixture.runToEnd();
+      expect(fixture.onError).not.toHaveBeenCalled();
+      for (const file of expired) {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+      for (const file of kept) {
+        await expect(fs.stat(file)).resolves.toBeDefined();
+      }
+      expect(fixture.onComplete.mock.calls[0]![0].scratch).toMatchObject({
+        entriesRemoved: 144,
+        filesRemoved: 442,
+        errors: [],
+      });
+    } finally {
+      resetProcessRegistryForTests();
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabaseForTest();
+      await dirs.cleanup();
+    }
+  },
+);
+
+it.runIf(process.platform !== "win32").each(["own store", "shared store", "held database"])(
+  "keeps chat output when the sessions of one agent cannot be read (%s)",
+  async (kind) => {
+    const stateDir = tempDirs.make("worktree-maintenance-state-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const now = 1_800_000_000_000;
+    const owner = { agentId: "other", sessionId: "unknown" };
+    const file = await writePrivateTempFile("openclaw-exec", "proof", { owner });
+    for (const entry of [file, path.dirname(file)]) {
+      await fs.utimes(entry, 1, 1);
+    }
+    const database = resolveSqliteTargetFromSessionStorePath(
+      resolveSessionStorePathCore(undefined, { agentId: "other" }),
+      { agentId: "other" },
+    ).path;
+    if (kind === "own store") {
+      await fs.mkdir(path.dirname(database), { recursive: true });
+      await fs.symlink(path.join(stateDir, "unreadable.sqlite"), database);
+    } else {
+      const refused = { agentId: "other", paths: [database], reason: "synthetic damage" };
+      recordAgentDatabaseAdmissions([
+        kind === "held database"
+          ? createAgentDatabaseHeldRefusal(refused.agentId, refused.paths)
+          : createAgentDatabaseInspectionRefusal(refused),
+      ]);
+      onTestFinished(() => recordAgentDatabaseAdmissions([]));
+    }
+    await using fixture = maintenanceFixture({
+      agents: { entries: { main: {}, other: {} } },
+      ...(kind !== "own store" && { session: { store: path.join(stateDir, "sessions.json") } }),
+    });
+    fixture.clock.setTime(now);
+    fixture.start().request();
+    await fixture.runToEnd();
+    expect(fixture.onError).toHaveBeenCalledWith(
+      expect.stringContaining("sessions of other cannot be read"),
+    );
+    await expect(fs.readFile(file, "utf8")).resolves.toBe("proof");
+  },
+);
+
 it("reports counted scratch deferrals with a bounded sample only in the completion summary", async () => {
   vi.mocked(prepareScratchMaintenanceTargets).mockResolvedValueOnce({
     targets: Array.from({ length: 17 }, (_, index) => ({
@@ -191,6 +367,17 @@ function maintenanceFixture(config: OpenClawConfig = {}) {
       const running = clock.advanceBy(0);
       pending.push(running);
       return running;
+    },
+    async runToEnd() {
+      const running = this.run();
+      await vi.waitFor(
+        async () => {
+          await clock.advanceBy(100);
+          expect(params.onComplete).toHaveBeenCalled();
+        },
+        { timeout: 20_000 },
+      );
+      await running;
     },
     hold(repeat = false, onRun = () => {}) {
       const held = holdGc(repeat, onRun);
@@ -480,7 +667,13 @@ function templateUse() {
   return { unregister, notify: (repoRoot: string) => notify(repoRoot) };
 }
 
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
 beforeEach(() => {
+  const root = tempDirs.make("worktree-maintenance-tmp-");
+  for (const name of ["TMPDIR", "TEMP", "TMP"]) {
+    vi.stubEnv(name, root);
+  }
   vi.mocked(prepareScratchMaintenanceTargets).mockReset();
   vi.spyOn(hostIoPressure, "createBtrfsReservationProbe").mockReturnValue(async () => false);
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
@@ -605,6 +798,7 @@ afterEach(() => {
   resetConfigRuntimeState();
   resetGatewayWorkAdmission();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 it("refreshes used repositories serially in maintenance context, once per pending repository", async () => {

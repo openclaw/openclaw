@@ -435,6 +435,7 @@ suite.define(() => {
         const destinationPhysical = same ? sourcePhysical : "recorded-destination-physical";
         const text = "Recorded Blob for confirmed recovery";
         const gateway = await installMockGateway(page, {
+          authMethod: "device-token",
           sessionKey: source,
           sessions: [
             createControlUiSessionRow(source, "Recorded source", 1, { sessionId: sourcePhysical }),

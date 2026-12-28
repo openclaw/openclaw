@@ -91,6 +91,8 @@ working directory, environment and approvals. Do not set `workspace` or
 `exec` tool. It never falls back to direct host execution or HTTPS. Direct
 Control UI calls do not carry the agent's execution grant. Use the agent chat
 for these commands and the CLI for background jobs, cleanup and terminal actions.
+If [exec](/tools/exec) returns a process handle, the command is still running.
+Follow its instructions to collect the result instead of starting the command again.
 
 In the other modes, when `transport` is `auto` (default), supported brokered control-plane commands
 (`status` with a lease ID, `inspect`, `whoami`, `capacity` without

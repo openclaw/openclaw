@@ -119,7 +119,7 @@ export async function inspectUpdateRecoveryBackups(readRun = getUpdateRunAsync) 
           directory: entry.directory,
           status: "incomplete" as const,
           nextAction: "openclaw update cleanup --dry-run",
-          message: `Update capture at ${entry.directory} is incomplete: no sealed manifest is available. Retained files are unverified evidence for manual inspection; cleanup explains their protection (${cleanup.reason}).`,
+          message: `Update capture at ${entry.directory} is incomplete and cannot be restored automatically. Cleanup keeps its files for now (${cleanup.reason}).`,
         };
       }
       const { ref, manifest, outcome, run } = entry;

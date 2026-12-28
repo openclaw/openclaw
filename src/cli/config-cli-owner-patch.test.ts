@@ -1,5 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { normalizeConfigPatchReplacePaths } from "../config/patch-replace-paths.js";
 import { resolveConfigPath } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -12,6 +13,7 @@ async function commitThroughOwner(
   change: { previous: OpenClawConfig; next: OpenClawConfig },
   owner: { hash?: string; config?: unknown } = {},
   patchResponse: Record<string, unknown> = {},
+  replaceObjectPaths?: string[][],
 ) {
   const env = { OPENCLAW_CONFIG_PATH: path.resolve("synthetic-owner", "openclaw.json") };
   const sent: Record<string, unknown>[] = [];
@@ -28,7 +30,7 @@ async function commitThroughOwner(
     { effectiveEngines: resolveDatabaseFamilyEngines({}) },
     () => bindConfigOwner(requestOwner, env),
   );
-  lastCommitted = await commit(change);
+  lastCommitted = await commit(change, replaceObjectPaths);
   return sent[0] as { raw: string; baseHash?: string; replacePaths?: string[] };
 }
 
@@ -94,5 +96,62 @@ describe("bindConfigOwner", () => {
         next: JSON.parse('{"gateway":{"remote":{"url":null}}}'),
       }),
     ).rejects.toThrow("cannot be expressed as a Gateway config patch");
+  });
+
+  it("preserves a literal [] suffix when the Gateway normalizes replacement intent", async () => {
+    const cfg = (rules: unknown): OpenClawConfig => ({
+      agents: { entries: { main: { params: { "rules[]": rules } } } },
+    });
+    const request = await commitThroughOwner(
+      { previous: cfg(["x"]), next: cfg({ mode: "all" }) },
+      {},
+      {},
+      [["agents", "entries", "main", "params", "rules[]"]],
+    );
+    expect([...normalizeConfigPatchReplacePaths(request.replacePaths)]).toEqual([
+      "agents.entries.main.params.rules[]",
+    ]);
+  });
+
+  it("normalizes and deduplicates array replace paths after checking final values", async () => {
+    const cfg = (params: Record<string, unknown>): OpenClawConfig => ({
+      agents: { entries: { main: { params } } },
+    });
+    const base = ["agents", "entries", "main", "params"];
+    const prefix = base.join(".");
+    const p1 = [...base, "a.b", "c"];
+    const request = await commitThroughOwner(
+      {
+        previous: cfg({
+          "a.b": { c: ["x"] },
+          same: ["z"],
+          stages: [{ id: "one", rules: ["x"] }],
+          items: { "0": { rules: ["y"] } },
+        }),
+        next: cfg({
+          "a.b": { c: { ok: true } },
+          a: { "b.c": { ok: true } },
+          same: ["z"],
+          stages: [{ id: "one", rules: { mode: "all" } }],
+          items: { "0": { rules: { mode: "any" } } },
+        }),
+      },
+      {},
+      {},
+      [
+        p1,
+        p1,
+        [...base, "a", "b.c"],
+        [...base, "same"],
+        [...base, "stages", "0", "rules"],
+        [...base, "items", "0", "rules"],
+      ],
+    );
+    expect(request.replacePaths).toEqual([
+      `${prefix}.stages`,
+      `${prefix}.a.b.c`,
+      `${prefix}.stages[].rules`,
+      `${prefix}.items.0.rules`,
+    ]);
   });
 });

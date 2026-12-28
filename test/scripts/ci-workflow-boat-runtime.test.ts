@@ -372,6 +372,40 @@ it("keeps baseline memory and retry routing independent", () => {
   }
 });
 
+it.each(["blacksmith", "hybrid"] as const)(
+  "keeps the full baseline compiler on a 16-GB %s runner",
+  (backend) => {
+    const baseline = readCiWorkflow().jobs["checks-baseline-ratchets"];
+    const context = {
+      eventName: "pull_request" as const,
+      repository: "openclaw/openclaw",
+      headRepository: "openclaw/openclaw",
+      runAttempt: 1,
+      runnerBackend: backend,
+      preflightOutputs: {
+        effective_runner_backend: backend,
+        placement_runner_backend: backend,
+        node_runner_backend: "blacksmith",
+        ci_qualification: "true",
+      },
+    };
+    expect(evaluateWorkflowExpression(baseline["runs-on"], context)).toBe(
+      "blacksmith-4vcpu-ubuntu-2404",
+    );
+    expect(
+      evaluateWorkflowExpression(baseline["runs-on"], {
+        ...context,
+        eventName: "workflow_dispatch",
+        dispatchId: "full-release-validation-fixture",
+        releaseRunnerGroup: "fixture-group",
+      }),
+    ).toEqual({ group: "fixture-group", labels: "blacksmith-4vcpu-ubuntu-2404" });
+    expect(evaluateWorkflowExpression(baseline["runs-on"], { ...context, runAttempt: 2 })).toBe(
+      "ubuntu-24.04",
+    );
+  },
+);
+
 it.each(["boat", "hybrid"] as const)(
   "keeps the %s lint shell aligned with its matrix",
   (backend) => {

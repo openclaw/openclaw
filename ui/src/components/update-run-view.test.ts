@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { formatNodeSecurityWarning } from "../../../node-version.mjs";
 import type { UpdateRunRecord as Run } from "../../../src/infra/update-run-record.ts";
 import { projectUpdateRun } from "../app/update-run-projection.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createUpdateRunFixture as run } from "../test-helpers/update-run.ts";
@@ -62,10 +63,7 @@ function mount(initial: Partial<Run>) {
   };
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("omits native progress for OCM-managed runs", () => {
   const view = project({ target: { kind: "package", installationMethod: "ocm" } });
@@ -700,6 +698,36 @@ it("doesn’t blame a primary failure on a later recovery check or conflicting r
   expect(engine.report.lines.join(" ")).toContain("Check the Node.js version");
 });
 
+it("shows the failed service start for a saved update that could not roll back", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "state-migrated-no-rollback",
+    origin: { cause: "state-migration-failed" },
+    steps: [
+      {
+        ...makeStep("verify"),
+        status: "failed",
+        failureFacts: [{ check: "gateway", code: "service-not-running" }],
+      },
+    ],
+  });
+  const text = view.report.lines.join(" ");
+  expect(text).not.toContain("saved data");
+  expect(text).toContain("The Gateway service check failed.");
+});
+
+it("keeps the saved cause when an update that could not roll back has no failed step", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "state-migrated-no-rollback",
+    origin: { cause: "service-failed" },
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toContain("The Gateway service check failed.");
+});
+
 it.each(["succeeded", "skipped"] as const)(
   "keeps confirmed settings migrations when an update is %s",
   (status) => {
@@ -969,7 +997,9 @@ it("keeps downgrade confirmation on the original target and profile", () => {
     reason: "downgrade-confirmation-required",
     steps: [],
   });
-  expect(view.report.lines.join(" ")).toContain("same target and profile");
+  const message = view.report.lines.join(" ");
+  expect(message).toContain("same target and profile");
+  expect(message).toContain("Step details in the update window");
 });
 
 it("does not infer a Git revision from a verified version shared by two builds", () => {

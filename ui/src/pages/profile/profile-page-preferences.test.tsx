@@ -101,8 +101,6 @@ it.each([
         "users.prefs.get",
         "users.channelIdentity",
         "users.channelIdentity",
-        "users.channelIdentity",
-        "users.channelIdentity",
       ].toSorted(),
     );
     if (updated === undefined) {
@@ -120,8 +118,6 @@ it.each([
         "users.listModelAccounts",
         "users.prefs.get",
         "users.prefs.set",
-        "users.channelIdentity",
-        "users.channelIdentity",
         "users.channelIdentity",
         "users.channelIdentity",
       ].toSorted(),

@@ -681,3 +681,9 @@ export function resetPluginRuntimeStateForTest(): void {
   clearPluginHostRuntimeState();
   clearPluginMetadataLifecycleCaches();
 }
+
+export function listFailedPluginIds(): string[] {
+  return (getActivePluginRegistry()?.plugins ?? []).flatMap((plugin) =>
+    plugin.status === "error" && plugin.activated === true ? [plugin.id] : [],
+  );
+}

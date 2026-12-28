@@ -354,14 +354,23 @@ export function createAgentsApiHarness(runtime: PluginRuntime): AgentHarnessV2 {
 }
 
 function validateAgentsApiInput(params: AgentHarnessAttemptParamsV2) {
+  const gatewayExec = params.scheduledToolPolicy?.execTarget?.host === "gateway";
   const runtimeToolAllowed = toolPolicy.createToolPolicyMatcher({ allow: params.toolsAllow });
   if (
+    gatewayExec ||
     params.disableTools ||
     params.pluginHarnessToolPolicyRestricted ||
     params.toolExecutionAllow !== undefined ||
     params.toolsAllow?.length === 0 ||
     AGENTS_API_NATIVE_TOOL_REQUIREMENTS.some((name) => !runtimeToolAllowed(name))
   ) {
+    if (gatewayExec || params.trigger === "cron" || (params.trigger === "event" && params.jobId)) {
+      const reason = gatewayExec
+        ? "This automation requires commands to run on the Gateway, but Agents API uses its own execution environment."
+        : "Agents API cannot enforce the tool restrictions for this automation on its native tools.";
+      const message = `${reason} Choose an authorized runtime that enforces the same restrictions.`;
+      throw new AgentHarnessPreflightError(message, { scope: "harness", userMessage: message });
+    }
     throw new AgentHarnessPreflightError(
       "Agents API cannot enforce this run's restrictions on native shell, file, or web-search tools.",
       {

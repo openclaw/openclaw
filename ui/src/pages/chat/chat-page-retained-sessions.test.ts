@@ -37,6 +37,7 @@ import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts"
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
 import { routeDraft } from "./route-draft.ts";
 import type { SessionChatRouteData } from "./route-loader.ts";
+import { openSplitPane } from "./side-chat-split.ts";
 
 type RenderedPane = ChatPaneElement & ChatPaneProps;
 
@@ -160,6 +161,7 @@ describe("chat page retained sessions", () => {
       narrow: () => false,
       selectReplacement: () => {},
       adoptNavigation: () => {},
+      warmSnapshot: () => undefined,
     });
     retention.retain([pane]);
     expect(retention.retainProvisional([{ ...pane, sessionKey: distinct }]).get("p1")).toEqual([
@@ -598,6 +600,55 @@ describe("chat page retained sessions", () => {
     ).toEqual(["agent:main:a", "agent:main:d", "agent:main:e"]);
   });
 
+  it("drops a snapshot-held open once newer navigation or a history step takes over", async () => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const reads = new Map<string, () => void>();
+    const retention = new ChatPageRetainedSessions(host, {
+      context: () => undefined,
+      presented: () => true,
+      routeHref: () => window.location.href,
+      layout: () => ({
+        activePaneId: "p1",
+        columnWeights: [1],
+        columns: [
+          { id: "c1", paneWeights: [1], panes: [{ id: "p1", sessionKey: "agent:main:a" }] },
+        ],
+      }),
+      narrow: () => false,
+      selectReplacement: () => {},
+      adoptNavigation: () => {},
+      warmSnapshot: (key) => {
+        const read = createDeferred();
+        reads.set(key, read.resolve);
+        return read.promise;
+      },
+    });
+    retention.connect();
+    try {
+      const commitB = vi.fn(() => true);
+      const commitC = vi.fn(() => true);
+      const commitD = vi.fn(() => true);
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat", commitB));
+      window.dispatchEvent(navigationIntent("agent:main:c", "chat", commitC));
+      reads.get("agent:main:b")?.();
+      reads.get("agent:main:c")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commitB).not.toHaveBeenCalled();
+      expect(commitC).toHaveBeenCalledOnce();
+
+      window.dispatchEvent(navigationIntent("agent:main:d", "chat", commitD));
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      reads.get("agent:main:d")?.();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(commitD).not.toHaveBeenCalled();
+    } finally {
+      retention.disconnect();
+      host.remove();
+    }
+  });
+
   it("rolls a retained preview back when authoritative navigation never commits", async () => {
     vi.useFakeTimers();
     try {
@@ -727,7 +778,7 @@ describe("chat page retained sessions", () => {
     expect(parent.presented).toBe(true);
     expect(
       parent.onPaneSessionChange?.(parent.paneId, "agent:main:late", {
-        splitRight: { draft: "" },
+        splitRight: openSplitPane(""),
       }),
     ).toBe(false);
     expect(loadSettings().chatSplitLayout).toEqual(selected);
@@ -760,7 +811,9 @@ describe("chat page retained sessions", () => {
       } else if (entry === "side-chat") {
         const pane = paneIn(page);
         expect(
-          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, { splitRight: { draft: "" } }),
+          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, {
+            splitRight: openSplitPane(""),
+          }),
         ).toBe(true);
       } else if (entry === "command") {
         command({
@@ -939,4 +992,75 @@ describe("chat page retained sessions", () => {
       }
     },
   );
+
+  describe("while the previous chat covers a switch", () => {
+    async function startSwitch(first = "agent:main:a") {
+      const frames = stubFrames();
+      registerTestCleanup(() => void vi.restoreAllMocks());
+      const { page, paneFor } = await mountRetainedPage(first, "agent:main:a");
+      const pane = (key: string, settled: boolean) =>
+        Object.assign(expectDefined(paneFor(key), key), { transcriptSettled: settled });
+      const step = () => {
+        const pending = [...frames.values()];
+        frames.clear();
+        pending.forEach((frame) => frame(16));
+      };
+      const source = pane("agent:main:a", true);
+      window.dispatchEvent(navigationIntent("agent:main:b", "chat"));
+      await showSession(page, "agent:main:b");
+      const incoming = pane("agent:main:b", false);
+      step();
+      const covered = () => source.hasAttribute("data-outgoing");
+      expect(covered()).toBe(true);
+      expect(source.hasAttribute("inert")).toBe(true);
+      expect(incoming.hasAttribute("inert")).toBe(false);
+      return { page, pane, step, incoming, covered };
+    }
+
+    it.each([
+      ["types", () => new KeyboardEvent("keydown", { key: "h", bubbles: true })],
+      ["tabs", () => new KeyboardEvent("keydown", { key: "Tab", bubbles: true })],
+      ["presses the chat", () => new MouseEvent("click", { bubbles: true })],
+      ["goes back", () => new PopStateEvent("popstate", { bubbles: true })],
+    ])("shows the picked chat as soon as someone %s", async (_action, input) => {
+      const { incoming, covered } = await startSwitch();
+      incoming.dispatchEvent(input());
+      expect(covered()).toBe(false);
+    });
+
+    it("reveals the picked chat on Escape without stopping its reply", async () => {
+      const { incoming, covered } = await startSwitch();
+      const onKey = vi.fn();
+      incoming.addEventListener("keydown", onKey);
+      const press = () => incoming.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      press();
+      expect(covered()).toBe(false);
+      expect(onKey).not.toHaveBeenCalled();
+      press();
+      expect(onKey).toHaveBeenCalledOnce();
+    });
+
+    it("stays covered while someone uses another split", async () => {
+      const { page, step, incoming, covered } = await startSwitch();
+      page.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(covered()).toBe(true);
+      incoming.transcriptSettled = true;
+      step();
+      expect(covered()).toBe(false);
+    });
+
+    it("waits for the last chat picked, not one that finishes loading first", async () => {
+      const { page, pane, step, incoming, covered } = await startSwitch("agent:main:c");
+      const last = pane("agent:main:c", false);
+      window.dispatchEvent(navigationIntent("agent:main:c", "chat"));
+      incoming.transcriptSettled = true;
+      step();
+      expect(covered()).toBe(true);
+      await showSession(page, "agent:main:c");
+      last.transcriptSettled = true;
+      step();
+      expect(covered()).toBe(false);
+      expectPresentation(last, { visible: true, presented: true, active: true, inert: false });
+    });
+  });
 });

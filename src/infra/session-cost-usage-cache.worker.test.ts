@@ -259,7 +259,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
     expect(readSessionCostUsageRollupRows(agentId)).toHaveLength(staleKeys.length + 1);
 
     let batches = 0;
-    let oversized = false;
     const committedKeys: string[] = [];
     const failure = new Error("Prune batch interrupted");
     const prepareLock = usageCacheSqlite.prepareSessionCostUsageRefreshLock;
@@ -276,7 +275,6 @@ it("bounds prune writer batches and recovers partial cleanup after restart witho
             );
             expect(rows.length).toBeLessThanOrEqual(1_024);
             expect(bytes <= 1024 * 1024 || rows.length === 1).toBe(true);
-            oversized ||= bytes > 1024 * 1024;
             if (++batches === 2) {
               throw failure;
             }

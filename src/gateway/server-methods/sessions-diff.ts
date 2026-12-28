@@ -1,5 +1,4 @@
 import { performance } from "node:perf_hooks";
-import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
   errorShape,
@@ -49,8 +48,7 @@ function prepareDiffMetadata(params: SessionsDiffParams, cfg: OpenClawConfig) {
       params.agentId,
       (previous, current) =>
         !hasSessionReadAccessChanged(previous, current) &&
-        sessionFileWorkspaceMatches(previous, current) &&
-        isDeepStrictEqual(previous.sessionDiffBaseline, current.sessionDiffBaseline),
+        sessionFileWorkspaceMatches(previous, current),
       cfg,
       { projection: ["sessionDiffBaseline", "skillsSnapshot"] },
     );
@@ -165,8 +163,8 @@ export async function loadSessionDiff(
       retained,
     },
     context?.getRuntimeConfig() ?? getRuntimeConfig(),
-    async (loaded, assertSourceCurrent) => {
-      const { agentId, entry, storePath } = loaded;
+    async (loaded, assertSourceCurrent, readEntry) => {
+      const { agentId, storePath } = loaded;
       const assertCurrent = () => {
         assertSourceCurrent();
         assertAuthorized();
@@ -179,6 +177,7 @@ export async function loadSessionDiff(
         }
       };
       assertCurrent();
+      const entry = readEntry();
       if (!entry?.sessionId || !storePath || !agentId) {
         return empty("unknown_session");
       }

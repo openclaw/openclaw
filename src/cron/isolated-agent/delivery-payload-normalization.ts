@@ -119,6 +119,7 @@ export function labelCronDeliveryPayloads(
   }
   const index = payloads.findIndex(
     (payload) =>
+      (!payload.isStatusNotice || payload.isError) &&
       Boolean(payload.text && parseReplyDirectives(payload.text).text.trim()) &&
       hasReplyPayloadContent(payload, { trimText: true }),
   );

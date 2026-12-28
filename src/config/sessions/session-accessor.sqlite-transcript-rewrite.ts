@@ -233,7 +233,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
 export function updateSqliteTranscriptEventJsonInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
-  updates: ReadonlyArray<{ seq: number; eventJson: string }>,
+  updates: ReadonlyArray<{ seq: number; eventJson: string | (() => string) }>,
   options: { indexUnchanged?: boolean } = {},
 ): void {
   if (updates.length === 0) {
@@ -246,7 +246,8 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
     const update = createTranscriptPayloadUpdater(database.db, sessionId);
     for (const row of updates) {
-      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, row.eventJson) });
+      const eventJson = typeof row.eventJson === "string" ? row.eventJson : row.eventJson();
+      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, eventJson) });
     }
     const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
     priorWorkspace?.commit(generation);

@@ -26,13 +26,16 @@ import {
 import { resolveGatewayTaskScriptPath as resolveTaskScriptPath } from "./paths.js";
 import { assertTaskInspectionDeadline, readTaskFile } from "./schtasks-inspection-deadline.js";
 import {
+  areScheduledTaskDefinitionPathsAbsent,
   isScheduledTaskDefinitionAbsent,
+  type ScheduledTaskSnapshot,
   probeScheduledTaskState,
   ScheduledTaskInspectionError,
 } from "./schtasks-state-probe.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
 import type {
+  GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceCommandSnapshot,
   GatewayServiceEnv,
@@ -93,6 +96,26 @@ export function resolveStartupEntryPaths(env: GatewayServiceEnv): string[] {
   return uniqueStrings([primaryPath, legacyCmdPath, hiddenLauncherPath]);
 }
 
+function resolveScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
+  return [resolveTaskScriptPath(env), ...resolveStartupEntryPaths(env)];
+}
+
+export function resolveLiteralScheduledTaskDefinitionPaths(env: GatewayServiceEnv): string[] {
+  const paths = resolveScheduledTaskDefinitionPaths(env);
+  for (const file of paths) {
+    // Filesystem inspection passes this path directly to lstat. A percent sign
+    // is only ambiguous when decoding a launcher command that can expand it.
+    if (
+      !path.win32.isAbsolute(file) ||
+      path.win32.parse(file).root.length <= 1 ||
+      /[\r\n"]/.test(file)
+    ) {
+      throw new Error("Scheduled Task definition path is not absolute and literal");
+    }
+  }
+  return paths;
+}
+
 export function quoteSchtasksArg(value: string): string {
   if (!/[ \t"]/g.test(value)) {
     return value;
@@ -115,10 +138,23 @@ export function resolveTaskLauncherScriptPath(env: GatewayServiceEnv, scriptPath
   return path.join(parsed.dir, `${parsed.name}.vbs`);
 }
 
+function isAbsoluteTaskPath(value: string): boolean {
+  return /^(?:[a-z]:[\\/]|\\\\)/i.test(value) && !/[\r\n"]/.test(value);
+}
+
 function assertStaticTaskPath(value: string): void {
-  if (!/^(?:[a-z]:[\\/]|\\\\)/i.test(value) || /[%\r\n"]/.test(value)) {
+  if (!isAbsoluteTaskPath(value) || value.includes("%")) {
     throw new Error("Scheduled Task launcher path is not absolute and literal");
   }
+}
+
+function resolveCmdActionLauncher(
+  action: { path: string; arguments: string },
+  env: GatewayServiceEnv,
+): string | undefined {
+  return action.path.toLowerCase() === getWindowsCmdExePath(env).toLowerCase()
+    ? /^\/d \/s \/c ""([^"%\r\n]+\.(?:cmd|bat))""$/i.exec(action.arguments.trim())?.[1]
+    : undefined;
 }
 
 async function readTaskLauncher(
@@ -126,6 +162,7 @@ async function readTaskLauncher(
   onLauncherContent?: LauncherContentObserver,
   startup = false,
   deadline?: number,
+  readFile = readTaskFile,
 ): Promise<{ scriptPath: string; content?: string }> {
   assertTaskInspectionDeadline(deadline);
   assertStaticTaskPath(launcherPath);
@@ -135,7 +172,7 @@ async function readTaskLauncher(
   if (!/\.(?:vbs|cmd)$/i.test(launcherPath)) {
     throw new Error("Unsupported Scheduled Task action");
   }
-  const content = await readTaskFile(launcherPath, deadline);
+  const content = await readFile(launcherPath, deadline);
   onLauncherContent?.(content, launcherPath);
   const cmd = /\.cmd$/i.test(launcherPath);
   const lines = content
@@ -186,6 +223,7 @@ async function readTaskLaunchers(
   actionPath?: string,
   onLauncherContent?: LauncherContentObserver,
   deadline?: number,
+  readFile = readTaskFile,
 ) {
   const launchers: Array<{ pathname: string; scriptPath: string; content?: string }> = [];
   for (const pathname of actionPath === undefined ? resolveStartupEntryPaths(env) : [actionPath]) {
@@ -197,6 +235,7 @@ async function readTaskLaunchers(
           onLauncherContent,
           actionPath === undefined,
           deadline,
+          readFile,
         )),
       });
     } catch (error) {
@@ -214,16 +253,47 @@ async function readTaskLaunchers(
   return launchers;
 }
 
-export async function readScheduledTaskCommand(
+type TaskCommandOptions = GatewayServiceReadOptions & {
+  onLauncherContent?: LauncherContentObserver;
+  profileScope?: "registered";
+  deadline?: number;
+};
+
+export function readScheduledTaskCommand(env: GatewayServiceEnv, options?: TaskCommandOptions) {
+  return readSelectedTaskCommand(env, options);
+}
+
+export async function inspectWindowsInvokingTaskDefinition(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions & {
-    onLauncherContent?: LauncherContentObserver;
-    profileScope?: "registered";
-    deadline?: number;
-  },
+  deadline: number,
+) {
+  assertTaskInspectionDeadline(deadline);
+  const { openScheduledTaskDefinitionSession } = await import("./schtasks-definition-session.js");
+  await using session = await openScheduledTaskDefinitionSession(deadline, resolveTaskName(env));
+  const opening = session.tasks[0];
+  const missingPaths =
+    !opening &&
+    (await areScheduledTaskDefinitionPathsAbsent(
+      () => resolveLiteralScheduledTaskDefinitionPaths(env),
+      deadline,
+    ));
+  const [current] = await session.readClosing();
+  if (opening && !current) {
+    throw new Error("Scheduled Task registration disappeared during inspection.");
+  }
+  const readObservedCommand: GatewayService["readCommand"] | undefined = current
+    ? (selected, options) => readSelectedTaskCommand(selected, { ...options, deadline }, current)
+    : undefined;
+  return { absent: !current && missingPaths, readObservedCommand };
+}
+
+async function readSelectedTaskCommand(
+  env: GatewayServiceEnv,
+  options?: TaskCommandOptions,
+  task?: ScheduledTaskSnapshot,
 ): Promise<GatewayServiceCommandConfig | null> {
   try {
-    const command = await readWindowsTaskCommand({ kind: "scheduled-task", env }, options);
+    const command = await readWindowsTaskCommand({ kind: "scheduled-task", env, task }, options);
     options?.onCommandInspection?.(command ? { kind: "present", command } : { kind: "absent" });
     return command;
   } catch (error) {
@@ -249,9 +319,34 @@ export async function readStartupEntryCommand(
   return command;
 }
 
+export function readInventoriedScheduledTaskCommand(
+  env: GatewayServiceEnv,
+  task: ScheduledTaskSnapshot,
+  deadline: number,
+  readFile: typeof readTaskFile,
+  onLauncherContent: LauncherContentObserver,
+): Promise<GatewayServiceCommandConfig | null> {
+  return readWindowsTaskCommand(
+    { kind: "inventory-task", env, task, readFile },
+    {
+      deadline,
+      onLauncherContent,
+      requireEffective: true,
+      requireLoaded: true,
+      profileScope: "registered",
+    },
+  );
+}
+
 async function readWindowsTaskCommand(
   target:
-    | { kind: "scheduled-task"; env: GatewayServiceEnv }
+    | { kind: "scheduled-task"; env: GatewayServiceEnv; task?: ScheduledTaskSnapshot }
+    | {
+        kind: "inventory-task";
+        env: GatewayServiceEnv;
+        task: ScheduledTaskSnapshot;
+        readFile: typeof readTaskFile;
+      }
     | { kind: "startup-entry"; path: string },
   options?: GatewayServiceReadOptions & {
     onLauncherContent?: LauncherContentObserver;
@@ -259,7 +354,8 @@ async function readWindowsTaskCommand(
     deadline?: number;
   },
 ): Promise<GatewayServiceCommandConfig | null> {
-  const env = target.kind === "scheduled-task" ? target.env : {};
+  const env = target.kind === "startup-entry" ? {} : target.env;
+  const readFile = target.kind === "inventory-task" ? target.readFile : readTaskFile;
   const startupEntryPath = target.kind === "startup-entry" ? target.path : undefined;
   const requireEffective = options?.requireEffective || options?.requireLoaded;
   const inspectionFailureMessage =
@@ -294,9 +390,11 @@ async function readWindowsTaskCommand(
     assertInspectionDeadline();
     const taskName = resolveTaskName(env);
     const registered =
-      target.kind === "scheduled-task" && options?.requireLoaded
-        ? probeScheduledTaskState(taskName, remainingTimeout(), deadline)
-        : undefined;
+      target.kind !== "startup-entry" && target.task
+        ? { ...target.task, status: "found" as const }
+        : target.kind === "scheduled-task" && options?.requireLoaded
+          ? probeScheduledTaskState(taskName, remainingTimeout(), deadline)
+          : undefined;
     if (registered?.status === "unknown") {
       throw new ScheduledTaskInspectionError(registered);
     }
@@ -337,9 +435,16 @@ async function readWindowsTaskCommand(
             assertStaticTaskPath(pathname);
             const scriptPath = /\.bat$/i.test(pathname)
               ? pathname
-              : (await readTaskLauncher(pathname, options.onLauncherContent, false, deadline))
-                  .scriptPath;
-            options.onLauncherContent(await readTaskFile(scriptPath, deadline), scriptPath);
+              : (
+                  await readTaskLauncher(
+                    pathname,
+                    options.onLauncherContent,
+                    false,
+                    deadline,
+                    readFile,
+                  )
+                ).scriptPath;
+            options.onLauncherContent(await readFile(scriptPath, deadline), scriptPath);
           } catch {
             assertInspectionDeadline();
           }
@@ -359,10 +464,7 @@ async function readWindowsTaskCommand(
     if (action?.workingDirectory) {
       assertStaticTaskPath(action.workingDirectory);
     }
-    const cmdLauncher =
-      action && action.path.toLowerCase() === getWindowsCmdExePath(env).toLowerCase()
-        ? /^\/d \/s \/c ""([^"%\r\n]+\.(?:cmd|bat))""$/i.exec(action.arguments.trim())?.[1]
-        : undefined;
+    const cmdLauncher = action && resolveCmdActionLauncher(action, env);
     const wscriptLauncher =
       action &&
       ["wscript.exe", getWindowsSystem32ExePath("wscript.exe", env).toLowerCase()].includes(
@@ -380,10 +482,10 @@ async function readWindowsTaskCommand(
         ? [
             {
               pathname: startupEntryPath,
-              ...(await readTaskLauncher(startupEntryPath, onContent, true, deadline)),
+              ...(await readTaskLauncher(startupEntryPath, onContent, true, deadline, readFile)),
             },
           ]
-        : readTaskLaunchers(env, registeredLauncher ?? action?.path, onContent, deadline);
+        : readTaskLaunchers(env, registeredLauncher ?? action?.path, onContent, deadline, readFile);
     const launchers =
       (registered && !directExecutable) || startupEntryPath !== undefined
         ? await captureLaunchers(options?.onLauncherContent)
@@ -412,7 +514,7 @@ async function readWindowsTaskCommand(
       return null;
     }
     const scriptPath = launchers?.[0]?.scriptPath ?? resolveTaskScriptPath(env);
-    const content = await readTaskFile(scriptPath, deadline);
+    const content = await readFile(scriptPath, deadline);
     options?.onLauncherContent?.(content, scriptPath);
     let workingDirectory = "";
     let commandLine = "";
@@ -536,6 +638,15 @@ async function readWindowsTaskCommand(
     if (!requireEffective) {
       return null;
     }
+    if (
+      options?.allowMissingDefinition &&
+      target.kind === "scheduled-task" &&
+      hasErrnoCode(error, "ENOENT") &&
+      (await hasOrphanedGatewayLauncher(env, deadline))
+    ) {
+      assertInspectionDeadline();
+      return null;
+    }
     const remaining = deadline === undefined ? undefined : deadline - performance.now();
     if (
       target.kind === "scheduled-task" &&
@@ -543,10 +654,7 @@ async function readWindowsTaskCommand(
       (remaining === undefined || remaining > 0) &&
       (await isScheduledTaskDefinitionAbsent({
         taskName: resolveTaskName(env),
-        resolveDefinitionPaths: () => [
-          resolveTaskScriptPath(env),
-          ...resolveStartupEntryPaths(env),
-        ],
+        resolveDefinitionPaths: () => resolveScheduledTaskDefinitionPaths(env),
         deadline,
       }).catch((inspectionError: unknown) => {
         if (inspectionError instanceof ServiceInspectionError) {
@@ -637,29 +745,93 @@ export async function findExistingGatewayStartupEntry(
   if (await fs.lstat(companion).catch(ignoreMissingPath)) {
     return companion;
   }
-  const entry = await readRegularFile({ filePath: file }).catch(() => null);
-  if (!entry) {
-    return undefined;
-  }
-  const contents = entry.buffer;
+  return (await matchesGatewayStartupEntry(env, file, scriptPath).catch(() => false))
+    ? file
+    : undefined;
+}
+
+async function matchesGatewayStartupEntry(
+  env: GatewayServiceEnv,
+  file: string,
+  scriptPath: string,
+): Promise<boolean> {
+  const { buffer: contents } = await readRegularFile({ filePath: file });
   const text = decodeWindowsLauncherScript({ buffer: contents });
-  const comment = text.split("\r\n", 2)[1] ?? "";
+  const hidden = file.endsWith(".vbs");
+  const comment = text.split("\r\n", 2)[hidden ? 0 : 1] ?? "";
   const unversioned = comment.replace(
     /( \(|, )v\d+\.\d+\.\d+(?:-[\w.-]+)?\)$/u,
     (_suffix, prefix: string) => (prefix === ", " ? ")" : ""),
   );
-  if (unversioned !== `rem ${resolveGatewayServiceDescription({ env })}`) {
-    return undefined;
+  const prefix = hidden ? "' " : "rem ";
+  if (unversioned !== `${prefix}${resolveGatewayServiceDescription({ env })}`) {
+    return false;
+  }
+  const description = comment.slice(prefix.length);
+  if (hidden) {
+    return [true, false].some((taskSupervisor) =>
+      contents.equals(
+        encodeWindowsLauncherScript({
+          format: "vbs",
+          content: buildHiddenLauncherScript({ description, scriptPath, taskSupervisor }),
+        }),
+      ),
+    );
   }
   const historical = `@echo off\r\n${comment}\r\nstart "" /min cmd.exe /d /c ${quoteCmdScriptArg(scriptPath)}\r\n`;
   if (contents.equals(Buffer.from(historical))) {
-    return file;
+    return true;
   }
-  const current = buildStartupLauncherScript({ description: comment.slice(4), scriptPath });
-  return text === current &&
+  const current = buildStartupLauncherScript({ description, scriptPath });
+  return (
+    text === current &&
     contents.equals(encodeWindowsLauncherScript({ format: "cmd", content: current }))
-    ? file
-    : undefined;
+  );
+}
+
+export async function managedGatewayStartupEntries(env: GatewayServiceEnv, scriptPath: string) {
+  const entries: string[] = [];
+  for (const file of resolveStartupEntryPaths(env)) {
+    if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
+      continue;
+    }
+    if (!(await matchesGatewayStartupEntry(env, file, scriptPath))) {
+      return undefined;
+    }
+    entries.push(file);
+  }
+  return entries;
+}
+
+export async function hasOrphanedGatewayLauncher(
+  env: GatewayServiceEnv,
+  deadline?: number,
+): Promise<boolean> {
+  const scriptPath = resolveTaskScriptPath(env);
+  if (await fs.lstat(scriptPath).catch(ignoreMissingPath)) {
+    return false;
+  }
+  const entries = await managedGatewayStartupEntries(env, scriptPath);
+  if (!entries) {
+    return false;
+  }
+  const task = probeScheduledTaskState(
+    resolveTaskName(env),
+    deadline === undefined ? undefined : deadline - performance.now(),
+    deadline,
+  );
+  if (task.status !== "found") {
+    return task.status === "missing" && entries.length > 0;
+  }
+  const action = task.actions?.length === 1 ? task.actions[0] : undefined;
+  if (action?.type !== 0 || task.state !== 3) {
+    return false;
+  }
+  const launcher =
+    resolveCmdActionLauncher(action, env) ?? (action.arguments.trim() ? "" : action.path);
+  return (
+    path.win32.normalize(launcher).toLowerCase() === path.win32.normalize(scriptPath).toLowerCase()
+  );
 }
 
 function quoteVbsString(value: string): string {

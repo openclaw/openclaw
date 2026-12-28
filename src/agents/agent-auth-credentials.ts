@@ -25,6 +25,7 @@ type AgentCredential = ApiKeyCredential | AgentOAuthCredential;
 export type AgentCredentialMap = Record<string, AgentCredential>;
 
 type ResolveAgentCredentialMapOptions = {
+  readOnly?: boolean;
   includeSecretRefPlaceholders?: boolean;
   selectedProfileIds?: Map<string, string>;
   config?: OpenClawConfig;
@@ -136,7 +137,9 @@ export function resolveAgentCredentialMapFromStore(
       cfg: options?.config,
       store,
       provider,
-      ...(options?.includeSecretRefPlaceholders === true ? { readinessMode: "read-only" } : {}),
+      ...(options?.readOnly === true || options?.includeSecretRefPlaceholders === true
+        ? { readinessMode: "read-only" }
+        : {}),
     });
     for (const profileId of profileIds) {
       const profile = store.profiles[profileId];

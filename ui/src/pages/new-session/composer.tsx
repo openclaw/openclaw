@@ -115,6 +115,14 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    deviceEnvironments: options.deviceEnvironments,
+    commitDraft: (next) => {
+      const mentions = options.getMentions?.() ?? options.mentions;
+      options.onInput(
+        next,
+        mentions?.length ? updateHumanMentions(options.message, next, mentions) : undefined,
+      );
+    },
     resolveArgOptions: (command) => command.argOptions ?? [],
     runCommand: () => submitNewSession(options, textarea),
     canRun: (inline) => !inline,

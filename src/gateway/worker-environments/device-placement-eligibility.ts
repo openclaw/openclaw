@@ -20,7 +20,7 @@ import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 type DevicePlacementEligibility =
   | { ok: true; availableSlots: number; node: NodeWorkerSupervisorNodeProof }
-  | { ok: false; error: string; issue?: NodeRunnerInventoryIssue };
+  | { ok: false; error: string; issue?: NodeRunnerInventoryIssue; offline?: true };
 
 export type WorkerNodePlacementAuthority = (
   node: NodeWorkerSupervisorNodeProof,
@@ -55,6 +55,7 @@ export class DevicePlacementUnavailableError extends Error {
   constructor(
     readonly deviceId: string,
     message: string,
+    readonly offline = false,
   ) {
     super(message);
   }
@@ -85,7 +86,13 @@ export async function resolveDevicePlacementEligibility(params: {
   }
   const availability = await resolveDeviceWorkerAvailability(params.environmentService, deviceId);
   if (!availability.available || !availability.node) {
-    return { ok: false, error: deviceUnavailableText(deviceId, availability) };
+    return {
+      ok: false,
+      error: deviceUnavailableText(deviceId, availability),
+      ...(!availability.issue && availability.unavailableReason === "disconnected"
+        ? { offline: true }
+        : {}),
+    };
   }
   const node = availability.node;
   const sandboxIssue = requirement.sandboxExec

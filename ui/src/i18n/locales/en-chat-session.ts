@@ -12,7 +12,6 @@ const enChatSession = {
       contextWindow: "Couldn’t change the context window. Try again. {error}",
       accessProgram: "Couldn’t change the access program. Try again. {error}",
     },
-    savedConversation: "{status} · Saved conversation",
     sessionAutomation: {
       everyDuration: "Every {duration}",
       onceAt: "{day} at {time}",
@@ -93,6 +92,7 @@ const enChatSession = {
     sessionHeader: {
       sideChat: "Side chat",
       people: "People",
+      participants: "Participants",
       mentionRejected: "Couldn’t insert the mention. Return to the message box and try again.",
       mentionsTruncated: "Some people are not included. Type @ in the composer to search.",
       mention: "Mention",
@@ -214,8 +214,8 @@ const enChatSession = {
       copyPath: en.chat.workspaceFiles.copyPath,
     },
     pendingInputs: {
+      steering: "Steering…",
       sendNow: "Send now",
-      steerBlocked: "Waiting for the current step to finish",
       agentUpdate: {
         cancelled: "This agent update was canceled before delivery.",
       },

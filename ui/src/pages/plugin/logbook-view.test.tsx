@@ -463,6 +463,37 @@ describe("Logbook request ownership", () => {
     expect(model.state.status).toBeNull();
   });
 
+  it("keeps the selected day's standup pending when a previous day finishes", async () => {
+    const today = "2026-07-04";
+    const previous = "2026-07-03";
+    const first = createDeferred<unknown>();
+    const second = createDeferred<unknown>();
+    const model = createModel(async (method, params) => {
+      const day = params && typeof params === "object" && "day" in params ? params.day : today;
+      if (method === "logbook.standup") {
+        return day === today ? first.promise : second.promise;
+      }
+      return method === "logbook.status" ? logbookStatus(today) : logbookTimeline(String(day));
+    });
+    await model.load();
+    const old = model.standup(false);
+    await model.load({ day: previous });
+    expect(model.state.standupLoading).toBe(false);
+    const current = model.standup(false);
+    expect(current).toBeDefined();
+    await model.load({ day: today });
+    expect(model.standup(false)).toBeUndefined();
+    await model.load({ day: previous });
+    first.resolve({ day: today, text: "Later day", updatedMs: 1 });
+    await old;
+    expect(model.state.standupLoading).toBe(true);
+    expect(model.state.standup).toBeNull();
+    second.resolve({ day: previous, text: "Earlier day", updatedMs: 2 });
+    await current;
+    expect(model.state.standupLoading).toBe(false);
+    expect(model.state.standup?.text).toBe("Earlier day");
+  });
+
   it.each(["standup", "ask"] as const)(
     "retires older reads and %s results when the day changes",
     async (action) => {

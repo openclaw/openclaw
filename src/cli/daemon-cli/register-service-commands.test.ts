@@ -5,7 +5,9 @@ import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-util
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 import { ensureConfigReady } from "../program/config-guard.js";
+import { createProgramContext } from "../program/context.js";
 import { registerPreActionHooks } from "../program/preaction.js";
+import { setProgramContext } from "../program/program-context.js";
 import { requireMockCallArg } from "./lifecycle.test-helpers.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { registerDaemonCli } from "./register.js";
@@ -122,6 +124,19 @@ describe("addGatewayServiceCommands", () => {
     ]);
     expect(ensureConfigReady).not.toHaveBeenCalled();
     expect(runDaemonInstall).toHaveBeenCalledOnce();
+  });
+
+  it("passes the shell's pre-.env CA to gateway install", async () => {
+    const program = new Command().name("openclaw");
+    setProgramContext(
+      program,
+      createProgramContext({ runtimeRecoveryEnv: { NODE_EXTRA_CA_CERTS: "./shell-ca.pem" } }),
+    );
+    addGatewayServiceCommands(program.command("gateway"));
+    await parseStartup(program, ["node", "openclaw", "gateway", "install", "--json"]);
+    expect(expectSingleDaemonCall(runDaemonInstall)).toMatchObject({
+      shellExtraCaCerts: "./shell-ca.pem",
+    });
   });
 
   it.each([

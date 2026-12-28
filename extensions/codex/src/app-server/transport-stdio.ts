@@ -12,7 +12,11 @@ import {
 import { appendCodexGitConfigParameters } from "./config-utils.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { normalizeCodexAppServerArgs } from "./launch-args.js";
-import { resolveManagedCodexNativeCommand } from "./managed-binary.js";
+import {
+  isManagedCodexScript,
+  needsHostNode,
+  resolveManagedCodexNativeCommand,
+} from "./managed-binary.js";
 import { observeManagedCodexLauncherFailure } from "./managed-launcher-failure.js";
 import { getCodexAppServerSpawnFailure, recordCodexAppServerSpawnFailure } from "./spawn-error.js";
 import { spawnCodexStdio, type CodexStdioChild } from "./stdio-worker.js";
@@ -47,11 +51,16 @@ export function resolveCodexAppServerSpawnInvocation(
   if (
     options.commandSource === "resolved-managed" &&
     resolved.resolution === "direct" &&
-    [".cjs", ".js", ".mjs"].includes(path.extname(resolved.command).toLowerCase())
+    isManagedCodexScript(resolved.command)
   ) {
+    if (!options.managedNodePath && needsHostNode(resolved.command)) {
+      throw new Error(
+        `OpenClaw couldn’t find a supported Node.js runtime for ${resolved.command}. Install Node.js or a native Codex binary.`,
+      );
+    }
     return {
       ...resolved,
-      command: resolveLaunchableNodePath(),
+      command: options.managedNodePath ?? resolveLaunchableNodePath(),
       argv: [resolved.command, ...resolved.argv],
       resolution: "node-entrypoint",
     };
@@ -60,7 +69,10 @@ export function resolveCodexAppServerSpawnInvocation(
 }
 
 export function resolveCodexAppServerSpawnEnv(
-  options: Pick<CodexAppServerStartOptions, "env" | "clearEnv" | "managedGitConfigParameters">,
+  options: Pick<
+    CodexAppServerStartOptions,
+    "env" | "clearEnv" | "managedGitConfigParameters" | "managedNodePath"
+  >,
   baseEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
@@ -83,6 +95,9 @@ export function resolveCodexAppServerSpawnEnv(
     if (keysToClear.has(normalizeKey(key)) || runtimeInjection) {
       delete env[key];
     }
+  }
+  if (options.managedNodePath) {
+    delete env.BUN_BE_BUN;
   }
   if (options.managedGitConfigParameters !== undefined) {
     env.GIT_CONFIG_PARAMETERS = options.managedGitConfigParameters;

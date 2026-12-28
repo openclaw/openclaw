@@ -411,6 +411,59 @@ function parsePluginsListRouteArgs(argv: string[]) {
   };
 }
 
+const TUI_ROUTE_COMMANDS = ["tui", "chat", "terminal"] as const;
+const TUI_ROUTE_BOOLEAN_FLAGS = ["--local", "--deliver"];
+const TUI_ROUTE_VALUE_FLAGS = [
+  "--url",
+  "--token",
+  "--password",
+  "--tls-fingerprint",
+  "--session",
+  "--thinking",
+  "--message",
+  "--timeout-ms",
+  "--history-limit",
+];
+
+function parseTuiRouteArgs(argv: string[]) {
+  for (const command of TUI_ROUTE_COMMANDS) {
+    const positionals = getRoutedCommandPositionals(argv, {
+      commandPath: [command],
+      booleanFlags: TUI_ROUTE_BOOLEAN_FLAGS,
+      valueFlags: TUI_ROUTE_VALUE_FLAGS,
+    });
+    if (!positionals || positionals.length > 1) {
+      continue;
+    }
+    const values = new Map<string, string | undefined>();
+    for (const flag of TUI_ROUTE_VALUE_FLAGS) {
+      const value = getFlagValue(argv, flag);
+      if (value === null) {
+        return null;
+      }
+      values.set(flag, value);
+    }
+    return {
+      invokedSubcommand: command,
+      target: positionals[0],
+      opts: {
+        local: hasFlag(argv, "--local"),
+        url: values.get("--url"),
+        token: values.get("--token"),
+        password: values.get("--password"),
+        tlsFingerprint: values.get("--tls-fingerprint"),
+        session: values.get("--session"),
+        deliver: hasFlag(argv, "--deliver"),
+        thinking: values.get("--thinking"),
+        message: values.get("--message"),
+        timeoutMs: values.get("--timeout-ms"),
+        historyLimit: values.get("--history-limit"),
+      },
+    };
+  }
+  return null;
+}
+
 function defineRoutedCommand<TArgs>(
   parseArgs: (argv: string[]) => TArgs | null,
   runParsedArgs: (args: TArgs) => Promise<void>,
@@ -490,6 +543,10 @@ const routedCommandDefinitions = {
   "plugins-list": defineRoutedCommand(parsePluginsListRouteArgs, async (args) => {
     const { runPluginsListCommand } = await import("./plugins-list-command.js");
     await runPluginsListCommand(args, defaultRuntime);
+  }),
+  tui: defineRoutedCommand(parseTuiRouteArgs, async (args) => {
+    const { runTuiCliCommand } = await import("./tui-cli.js");
+    await runTuiCliCommand(args.target, args.opts, args.invokedSubcommand);
   }),
 };
 

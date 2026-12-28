@@ -3,6 +3,7 @@ import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { resolveGatewayRpcOptionsWithLocalPort } from "../gateway-rpc.js";
+import { getProgramContext } from "../program/program-context.js";
 import type { DaemonInstallOptions, DaemonLifecycleOptions } from "./types.js";
 
 function updateExecutorOption(): Option {
@@ -22,6 +23,14 @@ async function runUpdateCommand(
   }
   const { runGatewayServiceUpdateCommand } = await import("./update-executor.js");
   await runGatewayServiceUpdateCommand(mode, action, operation);
+}
+
+function resolveShellExtraCaCerts(command: Command): string | undefined {
+  let program = command;
+  while (program.parent) {
+    program = program.parent;
+  }
+  return getProgramContext(program)?.runtimeRecoveryEnv?.NODE_EXTRA_CA_CERTS;
 }
 
 function resolveJsonOption(cmdOpts: { json?: boolean }, command?: Command): boolean {
@@ -130,7 +139,10 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
           }
         }
         const { runDaemonInstall } = await import("./install.js");
-        await runDaemonInstall(options);
+        await runDaemonInstall({
+          ...options,
+          shellExtraCaCerts: resolveShellExtraCaCerts(command),
+        });
       });
     });
 
@@ -185,8 +197,8 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     )
     .option(
       "--wait <duration>",
-      "Wait duration before restart (ms, 10s, 5m; 0 waits indefinitely). " +
-        "For non-safe restarts (plain restart); not compatible with --force or --safe",
+      "Accepted for older scripts (ms, 10s, 5m); does not keep active replies running. " +
+        "Use --safe for that; not compatible with --force or --safe",
     )
     .option("--json", "Output JSON", false)
     .action(async (cmdOpts, command) => {

@@ -7,7 +7,10 @@ import type {
 } from "./session-controller.contracts.js";
 import { logSessionControllerSourceClaim } from "./session-controller.diagnostics.js";
 import { releaseSessionControllerClaim } from "./session-controller.mailbox-claim.js";
-import { settleSessionControllerSourceInjectionOrder } from "./session-controller.mailbox-source.js";
+import {
+  publishSessionControllerTurn,
+  settleSessionControllerSourceInjectionOrder,
+} from "./session-controller.mailbox-source.js";
 import { emitSessionLifecycleEvent } from "./session-lifecycle-events.js";
 
 export function claimSessionControllerTask(
@@ -62,6 +65,9 @@ export function claimSessionControllerTask(
   settleSessionControllerSourceInjectionOrder(input, false);
   logSessionControllerSourceClaim(input, "waiting");
   input.mailbox.wake();
+  if (!input.claim?.operation) {
+    publishSessionControllerTurn(input);
+  }
   if (!input.claim) {
     emitSessionLifecycleEvent({
       sessionKey: input.mailbox.key,
@@ -102,6 +108,9 @@ export function tryClaimSessionControllerTask(
   input.phase = "waiting";
   try {
     input.mailbox.wake();
+    if (selected) {
+      publishSessionControllerTurn(input);
+    }
     return selected;
   } finally {
     input.task = undefined;
