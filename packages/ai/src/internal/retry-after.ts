@@ -1,10 +1,3 @@
-import {
-  MAX_GOOGLE_ERROR_DETAILS,
-  ownDataValue,
-  readHttpRetryBody,
-  visitRetryDetails,
-} from "../utils/provider-failure.js";
-
 const HTTP_DATE_MONTH_INDEX = new Map(
   ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"].map(
     (month, index) => [month, index],
@@ -35,6 +28,12 @@ type HttpDateInstant = {
   timestampMs: number;
   leapSecond: boolean;
 };
+
+function ownDataValue(value: unknown, key: string): unknown {
+  return value && typeof value === "object"
+    ? Object.getOwnPropertyDescriptor(value, key)?.value
+    : undefined;
+}
 
 const QUOTA_RESET_HEADERS = [
   ...["tokens", "requests", "project-tokens"].map((dimension) => ({
@@ -264,7 +263,7 @@ export function parseRetryAfterTextSeconds(
   return retryAtMs === undefined ? undefined : Math.max(0, (retryAtMs - nowMs) / MS_PER_SECOND);
 }
 
-export function parseRetryTextFloorSeconds(text: unknown, nowMs: number): number | undefined {
+function parseRetryTextFloorSeconds(text: unknown, nowMs: number): number | undefined {
   if (typeof text !== "string" || !text) {
     return undefined;
   }
@@ -279,70 +278,23 @@ export function hasExplicitRetryText(text: unknown, nowMs = Date.now()): boolean
   return parseRetryTextFloorSeconds(text, nowMs) !== undefined;
 }
 
+const GOOGLE_RETRY_DELAY_TEXT_RE = /"retryDelay"\s*:\s*"(\d+(?:\.\d{1,9})?)s"/g;
 const GOOGLE_RETRY_DELAY_VALUE_RE = /^(\d+(?:\.\d{1,9})?)s$/;
 const GOOGLE_RETRY_INFO_TYPE = "type.googleapis.com/google.rpc.RetryInfo";
+const MAX_GOOGLE_ERROR_DETAILS = 16;
 
-function googleDetailDelaySeconds(detail: unknown, encoded = false): number | undefined {
-  const type = ownDataValue(detail, "@type");
-  // Serialized SDK errors can omit the RetryInfo annotation.
-  if (type !== GOOGLE_RETRY_INFO_TYPE && !(encoded && type === undefined)) {
-    return undefined;
-  }
-  const delay = ownDataValue(detail, "retryDelay");
-  const match = typeof delay === "string" ? GOOGLE_RETRY_DELAY_VALUE_RE.exec(delay) : null;
-  return match?.[1] ? Number(match[1]) : undefined;
-}
-
-// Enter the diagnostic only after selecting a proxy attempt or decoding
-// a serialized response. Raw SDK envelopes keep their shallow read path.
-const MAX_GOOGLE_DIAGNOSTICS = 64;
-
-function diagnosticRetryDelaySeconds(value: unknown, sdkError?: unknown): number | undefined {
+function googleRetryDelayTextSeconds(text: string): number | undefined {
   let floor: number | undefined;
-  visitRetryDetails(value, {
-    sdkError,
-    maxRecords: MAX_GOOGLE_DIAGNOSTICS,
-    maxItems: MAX_GOOGLE_ERROR_DETAILS,
-    envelope(body) {
-      // Each entry in an SDK's serialized response list can state a
-      // minimum wait. This does not apply to intervening proxy attempts.
-      const responses = Array.isArray(body) ? body.slice(0, MAX_GOOGLE_ERROR_DETAILS) : [body];
-      for (const status of responses) {
-        floor = maxDefined(
-          floor,
-          googleStatusFloor(status),
-          googleStatusFloor(ownDataValue(status, "error")),
-        );
-      }
-    },
-    record(detail, encoded) {
-      floor = maxDefined(floor, googleDetailDelaySeconds(detail, encoded));
-    },
-  });
+  for (const match of text.matchAll(GOOGLE_RETRY_DELAY_TEXT_RE)) {
+    floor = maxDefined(floor, Number(match[1]));
+  }
   return floor;
 }
 
-function googleStatusRetryDelaySeconds(status: unknown, sdkError?: unknown): number | undefined {
+function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   if (typeof status === "string") {
-    return diagnosticRetryDelaySeconds(status, sdkError);
+    return googleRetryDelayTextSeconds(status);
   }
-  const floor = googleStatusFloor(status);
-  // Preserve the SDK projection's descriptor budget for ordinary errors.
-  if (!status || typeof status !== "object" || !("attempts" in status)) {
-    return floor;
-  }
-  const attempts = ownDataValue(status, "attempts");
-  return Array.isArray(attempts)
-    ? maxDefined(
-        floor,
-        diagnosticRetryDelaySeconds(ownDataValue(attempts, String(attempts.length - 1))),
-      )
-    : floor;
-}
-
-// A typed RetryInfo belongs to the responding service. An untyped
-// duration on a proxy wrapper cannot override the selected attempt.
-function googleStatusFloor(status: unknown): number | undefined {
   const details = ownDataValue(status, "details");
   if (!Array.isArray(details)) {
     return undefined;
@@ -350,7 +302,12 @@ function googleStatusFloor(status: unknown): number | undefined {
   let floor: number | undefined;
   for (let index = 0; index < Math.min(details.length, MAX_GOOGLE_ERROR_DETAILS); index += 1) {
     const detail = ownDataValue(details, String(index));
-    floor = maxDefined(floor, googleDetailDelaySeconds(detail));
+    if (ownDataValue(detail, "@type") !== GOOGLE_RETRY_INFO_TYPE) {
+      continue;
+    }
+    const delay = ownDataValue(detail, "retryDelay");
+    const match = typeof delay === "string" ? GOOGLE_RETRY_DELAY_VALUE_RE.exec(delay) : null;
+    floor = maxDefined(floor, match?.[1] ? Number(match[1]) : undefined);
   }
   return floor;
 }
@@ -358,7 +315,7 @@ function googleStatusFloor(status: unknown): number | undefined {
 export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined {
   try {
     if (typeof value === "string") {
-      return diagnosticRetryDelaySeconds(value);
+      return googleRetryDelayTextSeconds(value);
     }
     const response = ownDataValue(value, "response");
     const candidates = [
@@ -372,7 +329,7 @@ export function parseGoogleRetryDelaySeconds(value: unknown): number | undefined
     ];
     return maxDefined(
       ...candidates.flatMap((candidate) => [
-        googleStatusRetryDelaySeconds(candidate, value),
+        googleStatusRetryDelaySeconds(candidate),
         typeof candidate === "string"
           ? undefined
           : googleStatusRetryDelaySeconds(ownDataValue(candidate, "error")),
@@ -387,25 +344,14 @@ export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
 ): number | undefined {
-  return resolveProviderErrorRetryTiming(error, nowMs)?.retryAfterSeconds;
-}
-
-export function resolveProviderErrorRetryTiming(
-  error: unknown,
-  nowMs = Date.now(),
-): { retryAfterSeconds?: number; resetSeconds?: number } | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
-    // HTTP transports validate the response before the error body becomes
-    // a short, redacted preview. Keep that minimum separate from local backoff.
-    const retryAfterMs = error instanceof Error ? ownDataValue(error, "retryAfterMs") : undefined;
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
-      typeof retryAfterMs === "number" && retryAfterMs >= 0 ? retryAfterMs / 1000 : undefined,
       parseGoogleRetryDelaySeconds(error),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
-      return explicitSeconds === undefined ? undefined : { retryAfterSeconds: explicitSeconds };
+      return explicitSeconds;
     }
     const response = ownDataValue(error, "response");
     const textSources = [
@@ -416,12 +362,9 @@ export function resolveProviderErrorRetryTiming(
       ownDataValue(response, "data"),
       ownDataValue(ownDataValue(error, "error"), "message"),
     ];
-    // A raw headline may belong to an earlier attempt. Keep the reset
-    // separate until the runner has selected the actual failure.
-    const resetSeconds = timing.resetSeconds;
     return textSources.some((source) => hasExplicitRetryText(source, nowMs))
-      ? { resetSeconds }
-      : { retryAfterSeconds: resetSeconds, resetSeconds };
+      ? undefined
+      : timing.resetSeconds;
   } catch {
     return undefined;
   }
@@ -435,35 +378,23 @@ export function resolveHttpResponseRetryFloorSeconds(params: {
   headers: unknown;
   status?: number;
   bodyText?: string;
-  bodyTruncated?: boolean;
   nowMs?: number;
 }): number | undefined {
   const nowMs = params.nowMs ?? Date.now();
   const headerTiming = parseRetryAfterHeadersTiming(params.headers, nowMs, params.status);
-  const body = readHttpRetryBody(params.bodyText ?? "", params.status, params.bodyTruncated);
-  // A clipped error can retain a complete validation message. A quoted
-  // example in it must not become an irrevocable transport minimum.
-  const proseFloor = (message: unknown) =>
-    parseRetryTextFloorSeconds(
-      typeof message === "string" &&
-        /\b(?:invalid|unsupported|incorrect|validation|received)\b/iu.test(message)
-        ? message.replace(/"(?:[^"\\]|\\.)*(?:"|$)/gu, '""')
-        : message,
-      nowMs,
-    );
-  // A reset is only the fallback when the response has no explicit
-  // instruction. Once forwarded, this value cannot be shortened by the host.
-  let floor = headerTiming?.explicitSeconds;
-  if (typeof body === "string") {
-    return maxDefined(floor, proseFloor(body)) ?? headerTiming?.resetSeconds;
+  let body: unknown;
+  try {
+    body = params.bodyText ? JSON.parse(params.bodyText) : undefined;
+  } catch {
+    body = undefined;
   }
-  const responses = Array.isArray(body) ? body.slice(0, MAX_GOOGLE_ERROR_DETAILS) : [body];
-  for (const response of responses) {
-    const message =
-      ownDataValue(ownDataValue(response, "error"), "message") ?? ownDataValue(response, "message");
-    floor = maxDefined(floor, parseGoogleRetryDelaySeconds(response), proseFloor(message));
-  }
-  return floor ?? headerTiming?.resetSeconds;
+  const message =
+    ownDataValue(ownDataValue(body, "error"), "message") ?? ownDataValue(body, "message");
+  return maxDefined(
+    headerTiming?.explicitSeconds ?? headerTiming?.resetSeconds,
+    parseGoogleRetryDelaySeconds(body ?? params.bodyText),
+    parseRetryTextFloorSeconds(typeof message === "string" ? message : params.bodyText, nowMs),
+  );
 }
 
 export function parseRetryAfterHttpDateMs(value: string, nowMs = Date.now()): number | undefined {

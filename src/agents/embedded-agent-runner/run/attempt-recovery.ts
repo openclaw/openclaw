@@ -26,7 +26,6 @@ import {
   classifyRateLimitWindow,
   readErrorRetrySignal,
   resolveRetryAfterMs,
-  resolveRetryMessage,
 } from "../../failover/retry-evidence.js";
 import type { FailoverReason } from "../../failover/signal.js";
 import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
@@ -699,7 +698,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       sameModelRetry: retryPolicy?.sameModelRetry,
       retryDelaysMs: retryPolicy?.retryDelaysMs,
       code: retryCode,
-      message: resolveRetryMessage(retryMessage, promptError ?? attemptAssistant?.errorBody),
+      message: retryMessage,
       retryAfterMs: promptError
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,

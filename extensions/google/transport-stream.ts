@@ -14,6 +14,7 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
+  readResponseTextLimited,
   resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
@@ -42,7 +43,6 @@ import {
   prepareSystemPrompt,
   transformTransportMessages,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { readResponseTextPrefix } from "openclaw/plugin-sdk/response-limit-runtime";
 import {
   resolveHttpResponseRetryFloorSeconds,
   sleepWithAbort,
@@ -362,26 +362,29 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
-async function readGoogleVertexRetryAfterMs(
+async function resolveGoogleVertexStreamRetryDelayMs(
   response: Response,
+  retryIndex: number,
+  maxDelayMs: number,
   signal?: AbortSignal,
 ): Promise<number | undefined> {
-  let prefix: Awaited<ReturnType<typeof readResponseTextPrefix>> | undefined;
+  let bodyText: string | undefined;
   try {
-    prefix = await readResponseTextPrefix(response.clone(), 16 * 1024, {
-      signal,
-      chunkTimeoutMs: 10_000,
-    });
+    bodyText = await readResponseTextLimited(response.clone(), 16 * 1024, { signal });
   } catch {
     signal?.throwIfAborted();
   }
   const floorSeconds = resolveHttpResponseRetryFloorSeconds({
     headers: response.headers,
     status: response.status,
-    bodyText: prefix?.text,
-    bodyTruncated: prefix?.truncated,
+    bodyText,
   });
-  return floorSeconds === undefined ? undefined : Math.ceil(floorSeconds * 1_000);
+  if (floorSeconds !== undefined) {
+    const floorMs = Math.ceil(floorSeconds * 1_000);
+    return floorMs > maxDelayMs ? undefined : floorMs;
+  }
+  const backoffMs = GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS * 2 ** (retryIndex - 1);
+  return Math.min(maxDelayMs, Math.round(backoffMs * (1 + 0.25 * Math.random())));
 }
 
 function usesEffectiveGoogleVertexAdc(
@@ -404,7 +407,8 @@ async function fetchGooglePreStreamResponse(params: {
   body: BodyInit;
   maxRetryDelayMs?: number;
   signal?: AbortSignal;
-}): Promise<{ response: Response; retryAfterMs?: number }> {
+}): Promise<Response> {
+  const maxRetries = params.kind === "google-vertex" ? GOOGLE_VERTEX_STREAM_MAX_RETRIES : 0;
   const requestedMaxDelayMs = params.maxRetryDelayMs;
   const maxDelayMs =
     requestedMaxDelayMs !== undefined &&
@@ -420,24 +424,22 @@ async function fetchGooglePreStreamResponse(params: {
       signal: params.signal,
     });
     if (
-      params.kind !== "google-vertex" ||
+      response.ok ||
+      retryIndex > maxRetries ||
       (response.status !== 429 && response.status !== 503) ||
       params.signal?.aborted
     ) {
-      return { response };
+      return response;
     }
-    // The final response owns the host's wait even after we exhaust local retries.
-    // The redacted HTTP error preview may end before the complete RetryInfo.
-    const retryAfterMs = await readGoogleVertexRetryAfterMs(response, params.signal);
-    if (
-      retryIndex > GOOGLE_VERTEX_STREAM_MAX_RETRIES ||
-      (retryAfterMs !== undefined && retryAfterMs > maxDelayMs)
-    ) {
-      return { response, retryAfterMs };
+    const delayMs = await resolveGoogleVertexStreamRetryDelayMs(
+      response,
+      retryIndex,
+      maxDelayMs,
+      params.signal,
+    );
+    if (delayMs === undefined) {
+      return response;
     }
-    const backoffMs = GOOGLE_VERTEX_STREAM_RETRY_BASE_DELAY_MS * 2 ** (retryIndex - 1);
-    const delayMs =
-      retryAfterMs ?? Math.min(maxDelayMs, Math.round(backoffMs * (1 + 0.25 * Math.random())));
     await response.body?.cancel().catch(() => undefined);
     await sleepWithAbort(delayMs, params.signal, { ref: false });
   }
@@ -461,7 +463,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       assertGoogleRequestSize(body.byteLength);
     }
     signal?.throwIfAborted();
-    const { response, retryAfterMs } = await fetchGooglePreStreamResponse({
+    const response = await fetchGooglePreStreamResponse({
       kind: params.kind,
       guardedFetch: params.guardedFetch,
       url: params.url,
@@ -478,11 +480,7 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
     });
     if (!response.ok) {
       attemptSignal?.clearDeadline();
-      const error = await createProviderHttpError(response, params.errorPrefix);
-      if (retryAfterMs !== undefined) {
-        error.retryAfterMs = retryAfterMs;
-      }
-      throw error;
+      throw await createProviderHttpError(response, params.errorPrefix);
     }
     if (
       params.requireEof &&

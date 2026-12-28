@@ -249,82 +249,43 @@ describe("Google Vertex pre-stream retry and effective-ADC 401 recovery", () => 
     expect(guardedFetch).toHaveBeenCalledTimes(1);
     expect(result.stopReason).toBe("error");
     expect(result.errorMessage).toContain("429");
-    expect(result.retryAfterMs).toBe(3_600_000);
   });
 
-  it.each([
-    ["json", 429, 0],
-    ["event", 503, 0],
-    ["clipped JSON", 429, 0],
-    ["clipped event", 429, 0],
-    ["clipped list", 503, 0],
-    ["clipped list", 429, 2],
-  ] as const)(
-    "hands the %s minimum to the host on HTTP %i after %i retries",
-    async (format, status, retries) => {
-      vi.useFakeTimers();
-      await makeAuthorizedUserAdcEnv();
-      const tokenFetch = vi.fn(async () =>
-        Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
-      );
-      const error = JSON.stringify({
-        error: {
-          code: status,
-          message: "Resource exhausted",
-          status: status === 429 ? "RESOURCE_EXHAUSTED" : "UNAVAILABLE",
-          details: [
-            {
-              "@type": "type.googleapis.com/google.rpc.RetryInfo",
-              retryDelay: format === "json" ? "32s" : "75s",
-            },
-            ...(format.startsWith("clipped")
-              ? [
-                  {
-                    "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                    description: "x".repeat(17 * 1024),
-                  },
-                ]
-              : []),
-          ],
-        },
-      });
-      for (let i = 0; i < retries; i++) {
-        guardedFetch.mockResolvedValueOnce(
-          new Response("busy", { status, headers: { "retry-after": "0" } }),
-        );
-      }
-      const event = format.endsWith("event");
-      const data = format === "clipped list" ? `[{},${error}]` : error;
-      guardedFetch.mockResolvedValueOnce(
-        new Response(event ? "event: error\ndata: " + data + "\n\n" : data, {
-          status,
-          headers: {
-            "content-type": event ? "text/event-stream" : "application/json",
-            "retry-after": "1",
+  it("defers headerless 429 responses whose google.rpc.RetryInfo delay exceeds the local cap", async () => {
+    await makeAuthorizedUserAdcEnv();
+    const tokenFetch = vi.fn(async () =>
+      Response.json({ access_token: "ya29.retry-token", token_type: "Bearer", expires_in: 3600 }),
+    );
+    guardedFetch.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 429,
+            message: "Resource exhausted",
+            status: "RESOURCE_EXHAUSTED",
+            details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "32s" }],
           },
         }),
-      );
+        { status: 429, headers: { "content-type": "application/json" } },
+      ),
+    );
 
-      const streamFn = createGoogleVertexTransportStreamFn();
-      const stream = await streamFn(
-        makeVertexModel(),
-        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
-        {
-          apiKey: "gcp-vertex-credentials",
-          maxRetryDelayMs: 60_000,
-          fetch: tokenFetch,
-        } as never,
-      );
-      const pending = stream.result();
-      await vi.advanceTimersByTimeAsync(2_200);
-      const result = await pending;
+    const streamFn = createGoogleVertexTransportStreamFn();
+    const stream = await streamFn(
+      makeVertexModel(),
+      { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+      {
+        apiKey: "gcp-vertex-credentials",
+        maxRetryDelayMs: 60_000,
+        fetch: tokenFetch,
+      } as never,
+    );
+    const result = await stream.result();
 
-      expect(guardedFetch).toHaveBeenCalledTimes(retries + 1);
-      expect(result.stopReason).toBe("error");
-      expect(result.errorMessage).toContain(String(status));
-      expect(result.retryAfterMs).toBe(format === "json" ? 32_000 : 75_000);
-    },
-  );
+    expect(guardedFetch).toHaveBeenCalledTimes(1);
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain("429");
+  });
 
   it("honors google.rpc.RetryInfo delay within the local cap before replaying", async () => {
     vi.useFakeTimers();

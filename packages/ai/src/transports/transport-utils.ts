@@ -58,7 +58,7 @@ const PROVIDER_ERROR_BODY_READ_IDLE_TIMEOUT_MS = 10_000;
 export async function readProviderErrorSnippet(
   response: Response,
   provider: string,
-): Promise<{ text: string; truncated: boolean } | undefined> {
+): Promise<string | undefined> {
   const reader = response.body?.getReader();
   if (!reader) {
     return undefined;
@@ -99,5 +99,5 @@ export async function readProviderErrorSnippet(
   if (!text) {
     return undefined;
   }
-  return { text: truncated ? `${text}…` : text, truncated };
+  return truncated ? `${text}…` : text;
 }

@@ -18,7 +18,6 @@ import type {
   FailoverSignal,
   ProviderFailoverReason,
 } from "./signal.js";
-
 const NO_BODY_HTTP_WRAPPER_RE =
   /^(?:no body(?: response)?|no response body|status code \(no body\))$/i;
 const REDACTION_DESTROYED_BODY_RE =
@@ -232,11 +231,7 @@ export function classifyFailoverClassificationFromHttpStatus(
   messageClassification: FailoverClassification | null,
   explicitStatus: number | undefined,
   provider?: string,
-  opts?: {
-    preserveProviderSignalClassification?: boolean;
-    details?: readonly string[];
-    selectedErrorLabels?: readonly (string | undefined)[];
-  },
+  opts?: { preserveProviderSignalClassification?: boolean; details?: readonly string[] },
 ): FailoverClassification | null {
   const messageReason = failoverReasonFromClassification(messageClassification);
   if (status === undefined || !Number.isFinite(status)) {
@@ -267,15 +262,10 @@ export function classifyFailoverClassificationFromHttpStatus(
     ) {
       return messageClassification;
     }
-    const ambiguous = isAmbiguousGeneric429BalanceMessage(message ?? "", opts?.selectedErrorLabels);
-    if (messageReason === "billing" && !ambiguous) {
+    if (messageReason === "billing" && !isAmbiguousGeneric429BalanceMessage(message ?? "")) {
       return toReasonClassification("billing");
     }
-    if (
-      message &&
-      isBillingErrorMessage(message) &&
-      (!ambiguous || treatsBalanceAsBilling(provider))
-    ) {
+    if (message && isBilling429MessageForProvider(message, provider)) {
       return toReasonClassification("billing");
     }
     return toReasonClassification("rate_limit");
@@ -399,44 +389,42 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["upstream_error", "server_error"],
   ["overloaded_error", "overloaded"],
 ]);
-export type FormatEvidence = "oversized" | "request" | "field" | undefined;
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
-  format: FormatEvidence,
+  requestBodyTooLarge: boolean,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
-  if ((format === "oversized" || format === "request") && normalized === "invalid_request_error") {
+  if (requestBodyTooLarge && normalized === "invalid_request_error") {
     return null;
   }
-  // A selected field rejection can omit its error type. Use it before the
-  // bare HTTP status, while keeping explicit provider and service errors.
-  const reason = normalized ? FAILOVER_ERROR_TYPE_REASONS.get(normalized) : undefined;
-  return reason ?? (format === "field" ? "format" : null);
+  return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
 }
-function isBillingErrorType(value?: string): boolean {
-  const type = normalizeOptionalLowercaseString(value);
+function hasStructuredBilling429Signal(raw: string): boolean {
+  if (hasBillingApiErrorType(raw)) {
+    return true;
+  }
+  const leadingStatus = extractLeadingHttpStatus(raw.trim());
+  return Boolean(leadingStatus?.rest && hasBillingApiErrorType(leadingStatus.rest));
+}
+function hasBillingApiErrorType(raw: string): boolean {
+  const type = normalizeOptionalLowercaseString(parseApiErrorInfo(raw)?.type);
   if (!type) {
     return false;
   }
   return isBillingErrorMessage(type) || isBillingErrorMessage(type.replaceAll("_", " "));
 }
-function isAmbiguousGeneric429BalanceMessage(
-  raw: string,
-  selectedLabels?: readonly (string | undefined)[],
-): boolean {
-  if (
-    !/\binsufficient\s+account\s+balance\b/i.test(raw) ||
-    selectedLabels?.some(isBillingErrorType) ||
-    isBillingErrorType(parseApiErrorInfo(raw)?.type)
-  ) {
+function isAmbiguousGeneric429BalanceMessage(raw: string): boolean {
+  return /\binsufficient\s+account\s+balance\b/i.test(raw) && !hasStructuredBilling429Signal(raw);
+}
+function isBilling429MessageForProvider(raw: string, provider: string | undefined): boolean {
+  if (!isBillingErrorMessage(raw)) {
     return false;
   }
-  const leadingStatus = extractLeadingHttpStatus(raw.trim());
-  return !leadingStatus?.rest || !isBillingErrorType(parseApiErrorInfo(leadingStatus.rest)?.type);
-}
-function treatsBalanceAsBilling(provider: string | undefined): boolean {
   const normalizedProvider = normalizeOptionalLowercaseString(provider) ?? "";
-  return ["xai", "moonshot", "kimi"].some((name) => normalizedProvider.includes(name));
+  return (
+    ["xai", "moonshot", "kimi"].some((name) => normalizedProvider.includes(name)) ||
+    !isAmbiguousGeneric429BalanceMessage(raw)
+  );
 }
 const REPLAY_INVALID_RE =
   /\bprevious_response_id\b.*\b(?:invalid|unknown|not found|does not exist|expired|mismatch)\b|\btool_(?:use|call)\.(?:input|arguments)\b.*\b(?:missing|required)\b|\bincorrect role information\b|\broles must alternate\b|\binput item id does not belong to this connection\b/i;

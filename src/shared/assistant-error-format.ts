@@ -17,25 +17,12 @@ import { extractHttpResponseBody } from "./http-error-response.js";
 import { CLAUDE_FIVE_HOUR_LIMIT_CODE } from "./provider-run-failure-shape.js";
 export {
   captureApiRejection,
-  detachedRetryMessage,
-  providerErrorParts,
-  readProviderResetAfterMs,
-  FAILOVER_DETAIL_KEYS,
-  retryDetailKeys,
-  visitRetryDetails,
   type ApiRejection,
-  isNonValidationClientStatus,
   isNonValidationStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorPayload,
 } from "../../packages/ai/src/utils/provider-failure.js";
-export {
-  extractLeadingHttpStatus,
-  extractErrorHttpStatus,
-  parseApiErrorInfo,
-  readDiagnostic,
-  stripRetryTiming,
-};
+export { extractLeadingHttpStatus, extractErrorHttpStatus, parseApiErrorInfo, stripRetryTiming };
 
 const HTML_ERROR_PREFIX_RE = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 const HTML_CLOSE_RE = /<\/html>/i;

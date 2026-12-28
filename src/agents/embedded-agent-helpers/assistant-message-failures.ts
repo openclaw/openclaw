@@ -2,10 +2,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
-import {
-  extractErrorHttpStatus,
-  readProviderResetAfterMs,
-} from "../../shared/assistant-error-format.js";
+import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import { failoverReasonFromClassification } from "../failover/classification-rules.js";
 import {
   classifyFailoverSignal,
@@ -16,9 +13,8 @@ import {
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { serviceFailures } from "../failover/service-failures.generated.js";
-import { extractFailoverSignalDetails } from "../failover/signal-details.js";
+import { extractFailoverSignalDetails, withoutRejectedInput } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
-import { withoutRejectedInput } from "./thinking-rejection.js";
 export function buildAssistantFailoverSignal(
   msg: AssistantHistoryMessage,
   opts?: { provider?: string; nowMs?: number },
@@ -28,7 +24,7 @@ export function buildAssistantFailoverSignal(
     msg.retryAfterMs === null
       ? Infinity
       : msg.retryAfterMs === undefined
-        ? (textRetryAfterMs ?? readProviderResetAfterMs(msg))
+        ? textRetryAfterMs
         : Math.max(msg.retryAfterMs, textRetryAfterMs ?? 0);
   return {
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,

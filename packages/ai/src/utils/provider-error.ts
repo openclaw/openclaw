@@ -2,7 +2,7 @@ import { asOptionalRecord, stableStringify } from "@openclaw/normalization-core"
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { normalizeStringifiedOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { hasExplicitRetryText, resolveProviderErrorRetryTiming } from "../internal/retry-after.js";
+import { resolveProviderErrorRetrySeconds } from "../internal/retry-after.js";
 import {
   isRedactedDiagnosticJson,
   projectDiagnosticValue,
@@ -11,7 +11,6 @@ import {
 import {
   apiErrorInfo,
   captureApiRejection,
-  providerErrorParts,
   rejectionStatus,
   replayedProviderFailure,
   rememberProviderFailure,
@@ -127,10 +126,16 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
 
 function buildProjection(snapshot: unknown, signal?: AbortSignal) {
   const error = asOptionalRecord(snapshot);
-  const { response, nestedError, bodyValue } = providerErrorParts(error);
+  const response = asOptionalRecord(error?.response);
+  const nestedError =
+    asOptionalRecord(error?.error) ??
+    asOptionalRecord(response?.error) ??
+    asOptionalRecord(asOptionalRecord(error?.payload)?.error);
   const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isFinite(value),
   );
+  const bodyValue =
+    error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
   const body = stringifyField(bodyValue);
   const originalMessage =
     (typeof snapshot === "string" ? snapshot : undefined) ??
@@ -245,8 +250,7 @@ export function projectProviderError(
     if (replay) {
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
-    const nowMs = Date.now();
-    const timing = resolveProviderErrorRetryTiming(error, nowMs);
+    const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
     let localSnapshot = projectDiagnosticValue(error);
     let localServiceFailure = false;
     for (
@@ -270,12 +274,6 @@ export function projectProviderError(
     } else if (projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
       projection.errorCode = "provider_error";
     }
-    // An SDK can keep the only prose wait in an object body. A refill
-    // must not replace that wait or disappear if the runner rejects it.
-    const retryAfterSeconds =
-      timing?.resetSeconds !== undefined && hasExplicitRetryText(projection.errorBody, nowMs)
-        ? undefined
-        : timing?.retryAfterSeconds;
     if (retryAfterSeconds !== undefined) {
       const retryAfterMs = Math.ceil(retryAfterSeconds * 1000);
       if (Number.isSafeInteger(retryAfterMs)) {
@@ -286,11 +284,7 @@ export function projectProviderError(
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
     }
-    return rememberProviderFailure(
-      projection,
-      failure,
-      retryAfterSeconds === undefined ? timing?.resetSeconds : undefined,
-    );
+    return rememberProviderFailure(projection, failure);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

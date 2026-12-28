@@ -7,7 +7,6 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost, resolveAiTransportHeaderSentinels } from "../host.js";
-import { resolveHttpResponseRetryFloorSeconds } from "../internal/retry-after.js";
 import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import { resolveProviderContext, PROVIDER_MODEL_INPUT } from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
@@ -453,18 +452,8 @@ export const streamGoogleInteractions: StreamFunction<
       });
 
       if (!response.ok) {
-        const snippet = await readProviderErrorSnippet(response, "Google Interactions API");
-        const errorText = snippet?.text ?? "";
-        const retrySeconds = snippet?.truncated
-          ? resolveHttpResponseRetryFloorSeconds({
-              status: response.status,
-              // Project only the body minimum here. The SDK still has the
-              // headers and uses bucket resets only without explicit timing.
-              headers: undefined,
-              bodyText: errorText,
-              bodyTruncated: true,
-            })
-          : undefined;
+        const errorText =
+          (await readProviderErrorSnippet(response, "Google Interactions API")) ?? "";
         logGoogleInteractionsDebug("request failed", {
           status: response.status,
         });
@@ -476,7 +465,6 @@ export const streamGoogleInteractions: StreamFunction<
           {
             status: response.status,
             headers: response.headers,
-            ...(retrySeconds !== undefined ? { retryAfterMs: Math.ceil(retrySeconds * 1000) } : {}),
             ...(planErrorCode
               ? {
                   code: planErrorCode,
