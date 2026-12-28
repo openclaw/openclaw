@@ -440,7 +440,7 @@ it.each(["browser return", "--code"] as const)(
 
         await expect(finished).rejects.toMatchObject({ code: 1 });
         expect(error).toHaveBeenCalledExactlyOnceWith(
-          'The sign-in service for MCP server "fixture" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.',
+          'The sign-in service for MCP server "fixture" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.',
         );
         await expect(
           readMcpOAuthCredentialsStatus(

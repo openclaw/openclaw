@@ -33,10 +33,12 @@ function describeScopes(names: readonly string[]): string {
   return `OAuth scope${names.length === 1 ? "" : "s"} ${shown}${hidden > 0 ? ` and ${hidden} more` : ""}`;
 }
 
-function nextStep(identity: McpOAuthIdentity, operatorStep: string, requesterEnd = ""): string {
-  return identity.principal === "requester"
-    ? `Ask an operator to review this permission${requesterEnd}.`
-    : operatorStep;
+function nextStep(identity: McpOAuthIdentity, shared: string, requester: string): string {
+  return identity.principal === "requester" ? requester : shared;
+}
+
+export function mcpOAuthSavedScopeReason(identity: McpOAuthIdentity): string {
+  return `requires a new sign-in${nextStep(identity, " by an operator", "")} because its saved sign-in is not confirmed to be within \`oauth.scope\`, which \`oauth.strictScope\` requires.`;
 }
 
 export function resolveMcpOAuthScopeLimit(
@@ -95,14 +97,14 @@ export function assertMcpOAuthScopeChallengeAllowed(params: {
   const refused = requested.filter((name) => !limit.includes(name));
   if (refused.length > 0) {
     throw new McpOAuthScopeLimitError(
-      `MCP server "${params.identity.serverName}" asked for ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The saved sign-in was not changed. ${nextStep(params.identity, "To allow this request, add the scope to `oauth.scope` and sign in again.")}`,
+      `MCP server "${params.identity.serverName}" asked for ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The saved sign-in was not changed. ${nextStep(params.identity, "An operator can allow this by adding the scope to `oauth.scope` and signing in again.", "Ask an operator to review this permission.")}`,
     );
   }
   const granted = scopeNames(params.granted);
   const needed = requested.length > 0 ? requested : limit.filter((name) => name !== OFFLINE_ACCESS);
   if (needed.every((name) => granted.includes(name))) {
     throw new McpOAuthScopeLimitError(
-      `MCP server "${params.identity.serverName}" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under \`oauth.strictScope\`, so signing in again would not change this.${params.identity.principal === "requester" ? " Ask an operator to review which scopes are allowed." : ""}`,
+      `MCP server "${params.identity.serverName}" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under \`oauth.strictScope\`, so signing in again would not change this. ${nextStep(params.identity, "An operator can change the allowed scopes in `oauth.scope`.", "Ask an operator to review which scopes are allowed.")}`,
     );
   }
 }
@@ -121,11 +123,11 @@ export function confirmMcpOAuthGrantedScope(
     return granted.join(" ");
   }
   const service = `The sign-in service for MCP server "${identity.serverName}" granted`;
-  let message = `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. Sign in again.`;
+  let message = `The scope granted for MCP server "${identity.serverName}" could not be confirmed, which \`oauth.strictScope\` requires. The new token was not saved. ${nextStep(identity, "An operator needs to sign in again.", "Sign in again.")}`;
   if (refused.length > 0) {
-    message = `${service} ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.", ", then sign in again")}`;
+    message = `${service} ${describeScopes(refused)}, which \`oauth.strictScope\` does not allow. The new token was not saved. ${nextStep(identity, "An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.", "Ask an operator to review this permission, then sign in again.")}`;
   } else if (unasked.length > 0) {
-    message = `${service} ${describeScopes(unasked)}, which OpenClaw did not ask for in this request. The new token was not saved. Sign in again to ask for every allowed scope.`;
+    message = `${service} ${describeScopes(unasked)}, which OpenClaw did not ask for in this request. The new token was not saved. ${nextStep(identity, "An operator needs to sign in again to ask for every allowed scope.", "Sign in again to ask for every allowed scope.")}`;
   }
   throw new McpOAuthScopeLimitError(message);
 }
@@ -147,7 +149,7 @@ export function mcpOAuthRefreshScopeRejectedError(
   cause: Error,
 ): McpOAuthScopeLimitError {
   return new McpOAuthScopeLimitError(
-    `The sign-in service for MCP server "${identity.serverName}" refused to renew the sign-in with ${describeScopes(scopeNames(requested))}. Sign in again. ${nextStep(identity, "If this happens again, remove the scopes that the service does not grant from `oauth.scope`.")}`,
+    `The sign-in service for MCP server "${identity.serverName}" refused to renew the sign-in with ${describeScopes(scopeNames(requested))}. ${nextStep(identity, "An operator needs to sign in again. If this happens again, they can remove the scopes that the service does not grant from `oauth.scope`.", "Sign in again. If this happens again, ask an operator to review the allowed scopes.")}`,
     { cause },
   );
 }

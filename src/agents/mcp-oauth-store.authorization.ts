@@ -3,6 +3,7 @@ import { registerOpenClawStateDatabaseLifecycleListener } from "../state/opencla
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import type { McpOAuthAuthorizationFact } from "./mcp-oauth-authorization-facts.js";
 import { McpOAuthDiagnosticError, type McpOAuthIdentity } from "./mcp-oauth-identity.js";
+import { mcpOAuthSavedScopeReason } from "./mcp-oauth-scope-limit.js";
 import { recordMcpStartupAuthorizationRequired } from "./mcp-startup-backoff.js";
 
 type AuthorizationState = {
@@ -147,17 +148,18 @@ export function retainMcpOAuthAuthorizationState(
 const signInReasons = {
   required: "requires OAuth authorization.",
   additional: "requires additional OAuth authorization.",
-  scopeLimit:
-    "requires a new sign-in because its saved sign-in is not confirmed to be within `oauth.scope`, which `oauth.strictScope` requires.",
   uncertainRefresh: "requires sign-in because its previous OAuth refresh outcome is uncertain.",
 } as const;
 
 export function mcpOAuthAuthorizationRequiredError(
   identity: McpOAuthIdentity,
   admission: OpenClawStateDatabaseReadAdmission,
-  reason: keyof typeof signInReasons = "required",
+  reason: keyof typeof signInReasons | "scopeLimit" = "required",
 ): Error {
-  const error = new McpOAuthDiagnosticError(identity, signInReasons[reason]);
+  const error = new McpOAuthDiagnosticError(
+    identity,
+    reason === "scopeLimit" ? mcpOAuthSavedScopeReason(identity) : signInReasons[reason],
+  );
   recordMcpStartupAuthorizationRequired(error, () => {
     const owner = retainMcpOAuthAuthorizationState(admission, identity.storeKey);
     return { isCurrent: owner.captureRevision(), dispose: owner.release };

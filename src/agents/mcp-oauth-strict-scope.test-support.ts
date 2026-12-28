@@ -27,7 +27,6 @@ export async function startScopedMcpServer() {
     rejectsRefreshScope?: boolean;
     rotatesOnlyForOfflineAccess?: boolean;
     expiresIn: number;
-    rejectsBearers?: boolean;
     unauthorizedError: string;
     unauthorizedScope?: string;
     writeStatus: number;
@@ -122,7 +121,7 @@ export async function startScopedMcpServer() {
     const message = JSON.parse(await readRequestText(request)) as RpcMessage;
     const bearer = request.headers.authorization?.replace(/^Bearer /u, "") ?? "";
     bearers.push(bearer);
-    const permissions = control.rejectsBearers ? undefined : accessScopes.get(bearer);
+    const permissions = accessScopes.get(bearer);
     if (permissions === undefined) {
       const scope = control.unauthorizedScope;
       return refuse(

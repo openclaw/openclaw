@@ -44,7 +44,7 @@ import { seedMcpOAuthStoreForTest, withMcpOAuthProviderForTest } from "./mcp-oau
 const READ_ONLY = { scope: "docs.read", strictScope: true };
 const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
 const UNREQUESTED_WRITE =
-  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which OpenClaw did not ask for in this request. The new token was not saved. Sign in again to ask for every allowed scope.';
+  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which OpenClaw did not ask for in this request. The new token was not saved. An operator needs to sign in again to ask for every allowed scope.';
 const redirectUrl = "http://127.0.0.1:18789/oauth/mcp/callback";
 let state: OpenClawTestState;
 let fixture: Awaited<ReturnType<typeof startScopedMcpServer>>;
@@ -530,7 +530,7 @@ it("asks for a new sign-in when the provider rejects the scope of a refresh", as
   const saved = (await readStore()).tokens;
   fixture.control.rejectsRefreshScope = true;
   await expect(accessToken(READ_ONLY)).rejects.toThrow(
-    'MCP server "docs" refused to renew the sign-in with OAuth scope "docs.read". Sign in again.',
+    'MCP server "docs" refused to renew the sign-in with OAuth scope "docs.read". An operator needs to sign in again.',
   );
   await expect(accessToken(READ_ONLY)).rejects.toThrow("requires sign-in");
   expect(refreshScopesRequested()).toEqual(["docs.read"]);
@@ -540,58 +540,84 @@ it("asks for a new sign-in when the provider rejects the scope of a refresh", as
   expect(await accessToken(READ_ONLY)).toBe("fixture-access-1");
 });
 
-it.each(["operator", "requester"] as const)(
-  "tells the %s what to do about a refused scope",
-  async (principal) => {
-    const identity = principal === "operator" ? operator() : requester("first");
-    const action =
-      principal === "operator" ? /`oauth\.scope`/ : /Ask an operator to review this permission/;
-    const refused = async (attempt: () => Promise<unknown>) => {
-      const error = await attempt().then(
-        () => undefined,
-        (reason: unknown) => reason,
-      );
-      expect(error).toBeInstanceOf(McpOAuthScopeLimitError);
-      expect(String(error)).toMatch(action);
-      expect(String(error).includes("`oauth.scope`")).toBe(principal === "operator");
-    };
+it.each([
+  {
+    reader: "anyone who uses a shared sign-in",
+    identity: operator,
+    steps: {
+      refused:
+        "An operator can allow this by adding the scope to `oauth.scope` and signing in again.",
+      covered: "An operator can change the allowed scopes in `oauth.scope`.",
+      wider:
+        "An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.",
+      unasked: "An operator needs to sign in again to ask for every allowed scope.",
+      unconfirmed: "An operator needs to sign in again.",
+      rejected:
+        "An operator needs to sign in again. If this happens again, they can remove the scopes that the service does not grant from `oauth.scope`.",
+      saved: "requires a new sign-in by an operator because its saved sign-in is not confirmed",
+    },
+  },
+  {
+    reader: "a person with their own sign-in",
+    identity: () => requester("first"),
+    steps: {
+      refused: "Ask an operator to review this permission.",
+      covered: "Ask an operator to review which scopes are allowed.",
+      wider: "Ask an operator to review this permission, then sign in again.",
+      unasked: "Sign in again to ask for every allowed scope.",
+      unconfirmed: "Sign in again.",
+      rejected:
+        "Sign in again. If this happens again, ask an operator to review the allowed scopes.",
+      saved: "requires a new sign-in because its saved sign-in is not confirmed",
+    },
+  },
+])("tells $reader who can act on a refused scope", async ({ identity: identify, steps }) => {
+  const identity = identify();
+  const reportOf = (attempt: Promise<unknown>) =>
+    attempt.then(
+      () => "no error",
+      (reason: unknown) => String(reason),
+    );
+  const challenge = (scope?: string) => {
     seedGrant("docs.read", {}, identity);
-    await refused(() =>
+    return reportOf(
       resolveMcpOAuthAccessToken({
         identity,
         config: READ_ONLY,
         authorizationChallenge: true,
         interactiveAuthorizationRequired: true,
         rejectedAccessToken: "fixture-saved",
-        scope: "docs.write",
+        scope,
       }),
     );
-    const covered = resolveMcpOAuthAccessToken({
-      identity,
-      config: READ_ONLY,
-      authorizationChallenge: true,
-      interactiveAuthorizationRequired: true,
-      rejectedAccessToken: "fixture-saved",
-    });
-    await expect(covered).rejects.toThrow(
-      principal === "operator"
-        ? /would not change this\.$/
-        : /would not change this\. Ask an operator to review which scopes are allowed\.$/,
-    );
-    for (const control of [{ refreshScope: "docs.write" }, { rejectsRefreshScope: true }]) {
-      seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, identity);
-      Object.assign(fixture.control, control);
-      await refused(() => accessToken(READ_ONLY, identity));
-    }
-    fixture.control.codeScope = "docs.write";
-    await refused(() => signIn(READ_ONLY, identity));
+  };
+  const renew = (oauth: ScopedMcpOAuthConfig, control: Partial<typeof fixture.control>) => {
     seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, identity);
-    Object.assign(fixture.control, { rejectsRefreshScope: false, refreshScope: "docs.write" });
-    await expect(accessToken(READ_WRITE, identity)).rejects.toThrow(
-      new McpOAuthScopeLimitError(UNREQUESTED_WRITE),
-    );
-  },
-);
+    Object.assign(fixture.control, { rejectsRefreshScope: false }, control);
+    return reportOf(accessToken(oauth, identity));
+  };
+  const useSavedGrant = () => {
+    seedGrant("docs.read docs.write", {}, identity);
+    return reportOf(accessToken(READ_ONLY, identity));
+  };
+  const reports = {
+    refused: await challenge("docs.write"),
+    covered: await challenge(),
+    wider: await renew(READ_ONLY, { refreshScope: "docs.write" }),
+    unasked: await renew(READ_WRITE, { refreshScope: "docs.write" }),
+    unconfirmed: await renew(READ_ONLY, { refreshScope: " " }),
+    rejected: await renew(READ_ONLY, { rejectsRefreshScope: true }),
+    saved: await useSavedGrant(),
+  };
+  for (const [refusal, step] of Object.entries(steps)) {
+    const report = Object.entries(reports).find(([key]) => key === refusal)?.[1];
+    expect(report).toContain('MCP server "docs" ');
+    expect(report).toContain(step);
+  }
+  if (identity.principal === "operator") {
+    expect(Object.values(reports).join("\n")).not.toMatch(/\. (?:Sign in again|Add the scope)/);
+  }
+});
 
 it.each([
   {
@@ -900,7 +926,7 @@ const renewWider = () => {
   fixture.control.refreshScope = "docs.read docs.write";
 };
 const WIDER_RENEWAL =
-  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. Add the scope to `oauth.scope`, or limit what the service grants, then sign in again.';
+  'The sign-in service for MCP server "docs" granted OAuth scope "docs.write", which `oauth.strictScope` does not allow. The new token was not saved. An operator can add the scope to `oauth.scope`, or limit what the service grants, and then sign in again.';
 
 it.each<{ loss: string; oauth: ScopedMcpOAuthConfig; error: string; lose: () => void }>([
   ...[READ_ONLY, { scope: "docs.read" }].flatMap((oauth) => [
