@@ -198,6 +198,7 @@ export async function allowsExecReport(
   agentId: string,
   sessionKey: string,
   entry: SessionEntry | undefined,
+  requireHarnessDefault = false,
 ) {
   if (
     !entry ||
@@ -232,6 +233,7 @@ export async function allowsExecReport(
       entry,
       sessionKey,
       sessionAgentId: agentId,
+      requireHarnessDefault,
       chatType: route.chatType,
       ctx: {
         SessionKey: sessionKey,

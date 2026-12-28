@@ -177,7 +177,12 @@ export async function checkExecReportRoute(
   if (
     !route?.channel ||
     !route.accountId ||
-    !(await allowsExecReport(cfg, agentId, sessionKey, entry))
+    !(await allowsExecReport(cfg, agentId, sessionKey, entry, true).catch((error: unknown) => {
+      if (recovery) {
+        throw error;
+      }
+      return false;
+    }))
   ) {
     return false;
   }

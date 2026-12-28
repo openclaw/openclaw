@@ -610,9 +610,9 @@ it.each([
   { channel: "webchat", finalMedia: true, toolMedia: false },
   { channel: "webchat", finalMedia: false, toolMedia: true },
   { channel: "telegram", finalMedia: false, toolMedia: false },
-  { channel: "telegram", finalMedia: false, toolMedia: true, selectedOnly: true },
+  { channel: "telegram", finalMedia: false, toolMedia: true, finalOnly: true },
 ])("keeps CLI media with its delivery owner (%j)", (scenario) => {
-  const { channel, finalMedia, toolMedia, selectedOnly } = scenario;
+  const { channel, finalMedia, toolMedia, finalOnly } = scenario;
   const image = "https://example.test/preview.png";
   const toolImage = "https://example.test/result.png";
   const note = "Checking the preview.\nMEDIA:" + image;
@@ -640,7 +640,7 @@ it.each([
   parser.finish();
   const context = replyContext();
   context.params.messageChannel = channel;
-  context.params.selectedToolMediaOnly = selectedOnly;
+  context.params.finalAnswerOnly = finalOnly;
   const output = parser.getOutput()!;
   const result = testRunResult({
     context,
@@ -653,11 +653,13 @@ it.each([
     (payload) => normalizeReplyPayloadDirectives({ payload, parseMode: "always" }).payload,
   );
   expect(delivered.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
-    ...(channel === "telegram" || finalMedia ? [image] : []),
-    ...(toolMedia && !selectedOnly ? [toolImage] : []),
+    ...((channel === "telegram" && !finalOnly) || finalMedia ? [image] : []),
+    ...(toolMedia && !finalOnly ? [toolImage] : []),
   ]);
   expect(delivered.map((payload) => payload.text).join("\n")).toContain("The preview is ready.");
-  if (channel === "telegram") {
+  if (finalOnly) {
+    expect(delivered.map((payload) => payload.text)).toEqual(["The preview is ready."]);
+  } else if (channel === "telegram") {
     expect(delivered.map((payload) => payload.text).join("\n")).toContain("Checking the preview.");
   }
 });

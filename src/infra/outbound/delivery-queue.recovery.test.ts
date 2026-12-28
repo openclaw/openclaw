@@ -575,9 +575,10 @@ describe("delivery-queue recovery", () => {
     "revoked",
     "confirmed-revoked",
     "harness",
+    "harness-outage",
   ])("recovers a queued final with sender binding %s", async (scenario) => {
     const route = { channel: "telegram", to: "-100001", accountId: "work", threadId: "42" };
-    const direct = scenario === "harness";
+    const direct = scenario.startsWith("harness");
     const confirmed = scenario.startsWith("confirmed");
     let bot = "original";
     let outage = scenario.endsWith("-outage");
@@ -706,7 +707,12 @@ describe("delivery-queue recovery", () => {
     }
     using defaults = vi.spyOn(harness, "resolveAgentHarnessDeliveryDefaults");
     if (direct) {
-      defaults.mockReturnValue({ visibleReplies: "message_tool" });
+      defaults.mockImplementation(() => {
+        if (outage) {
+          throw new Error("harness defaults offline");
+        }
+        return { visibleReplies: scenario === "harness" ? "message_tool" : "automatic" };
+      });
     }
     using reads = vi.spyOn(sessionReads, "readSessionEntryReadOnlyInWorker");
     if (scenario === "unavailable") {

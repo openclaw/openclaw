@@ -352,7 +352,7 @@ export function prepareEmbeddedRunTerminal(input: {
             toolAudioAsVoice: attempt.toolAudioAsVoice,
             toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
             sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
-            selectedToolMediaOnly: runParams.selectedToolMediaOnly,
+            finalAnswerOnly: runParams.finalAnswerOnly,
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );

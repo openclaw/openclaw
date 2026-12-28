@@ -861,7 +861,7 @@ test("a mark keeps ordinary failure delivery in a visible chat", async ({ signal
   model.mockImplementationOnce(async (params) => {
     await admitModelTurn(params);
     expect(params.terminalReplyExpectation).toBe("result-required");
-    expect(params.selectedToolMediaOnly).toBeUndefined();
+    expect(params.finalAnswerOnly).toBeUndefined();
     return {
       payloads: [setReplyPayloadMetadata({ text, isError: true }, { runFailureReply: true })],
       meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
@@ -986,7 +986,7 @@ test("reports only the marked command after a private parent turn closes", async
     }
     model.mockImplementationOnce(async (params) => {
       await admitModelTurn(params);
-      expect(params.selectedToolMediaOnly, name).toBe(name === "internal" ? undefined : true);
+      expect(params.finalAnswerOnly, name).toBe(name === "internal" ? undefined : true);
       const text = name + " answer";
       await params.onBlockReply?.({ text });
       await params.onBlockReplyFlush?.({ reason: "terminal" });

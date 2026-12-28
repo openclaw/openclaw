@@ -105,6 +105,7 @@ export async function resolveVisibleRepliesPolicy(params: {
   sessionStore?: Record<string, SessionEntry>;
   turnModelOverride?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
+  requireHarnessDefault?: boolean;
 }): Promise<{
   configuredVisibleReplies?: "automatic" | "message_tool";
   harnessDefaultVisibleReplies?: "automatic" | "message_tool";
@@ -129,6 +130,7 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
   sessionStore?: Record<string, SessionEntry>;
   turnModelOverride?: string;
   metadataSnapshot?: PluginMetadataSnapshot;
+  requireHarnessDefault?: boolean;
 }): Promise<HarnessSourceVisibleRepliesDefault | undefined> {
   if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
     return undefined;
@@ -247,6 +249,9 @@ async function resolveHarnessSourceVisibleRepliesDefault(params: {
     }
     return defaultModelRef && resolveCandidateDefault(defaultModelRef);
   } catch (error) {
+    if (params.requireHarnessDefault) {
+      throw error;
+    }
     logVerbose(
       `dispatch-from-config: could not resolve harness visible-reply defaults: ${formatErrorMessage(error)}`,
     );

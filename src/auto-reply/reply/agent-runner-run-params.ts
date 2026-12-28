@@ -275,7 +275,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     ...(sourceDelivery
       ? { messageToolFinalByDefault: sourceDelivery.messageTool.finalByDefault }
       : {}),
-    ...(event?.replyOnExit && event.privateParentCompletion ? { selectedToolMediaOnly: true } : {}),
+    ...(event?.replyOnExit && event.privateParentCompletion ? { finalAnswerOnly: true } : {}),
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),

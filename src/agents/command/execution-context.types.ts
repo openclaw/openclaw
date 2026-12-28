@@ -51,7 +51,7 @@ export type AgentRunMessageContext = Pick<
   replyToMode?: ReplyToMode;
   requireExplicitMessageTarget?: boolean;
   messageToolFinalByDefault?: boolean;
-  selectedToolMediaOnly?: boolean;
+  finalAnswerOnly?: boolean;
 };
 
 export type AgentRunChannelContext = Pick<

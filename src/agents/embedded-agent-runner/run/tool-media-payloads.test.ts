@@ -186,7 +186,7 @@ describe("mergeAttemptToolMediaPayloads", () => {
     const answer = {
       payloads: [note, reply],
       toolAutoDeliveryMediaUrls: spoken,
-      selectedToolMediaOnly: true,
+      finalAnswerOnly: true,
     };
     expect(mergeAttemptToolMediaPayloads({ ...batch, ...answer })).toEqual([note, expected]);
     const carried = pending(batch).merge({ ...answer, toolAutoDeliveryMediaUrls: undefined }) ?? [];

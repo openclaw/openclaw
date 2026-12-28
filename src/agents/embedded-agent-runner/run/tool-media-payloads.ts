@@ -31,7 +31,7 @@ type ToolMediaBatch = {
 type ToolMediaMergeParams = ToolMediaBatch & {
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  selectedToolMediaOnly?: boolean;
+  finalAnswerOnly?: boolean;
 };
 
 function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUrls: string[]) {
@@ -66,7 +66,7 @@ function findAnswerWithSelectedMedia(payloads: EmbeddedRunPayload[], toolMediaUr
 function selectToolMedia(params: ToolMediaMergeParams) {
   let mediaUrls = normalizeUniqueTrimmedStringList(params.toolMediaUrls);
   const payloads = params.payloads?.length ? [...params.payloads] : [];
-  const answer = params.selectedToolMediaOnly
+  const answer = params.finalAnswerOnly
     ? findAnswerWithSelectedMedia(payloads, mediaUrls)
     : undefined;
   if (answer) {
@@ -104,7 +104,7 @@ export function mergeAttemptToolMediaPayloads(
   params: ToolMediaMergeParams,
 ): EmbeddedRunPayload[] | undefined {
   const selected = selectToolMedia(params);
-  return params.selectedToolMediaOnly && selected.mediaUrls.length === 0
+  return params.finalAnswerOnly && selected.mediaUrls.length === 0
     ? params.payloads
     : mergeSelectedToolMedia(params, selected);
 }
