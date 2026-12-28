@@ -316,6 +316,7 @@ describe("telegram bot message processor", () => {
       const events: string[] = [];
       const receipt = createDeferred<void>();
       const receiptStarted = createDeferred<void>();
+      const assertDispatchable = vi.fn();
       const callbackStarted = createDeferred<void>();
       const receiptError = reason === "queue-cap-new" ? new Error("receipt failed") : undefined;
       const result: TelegramMessageProcessingResult = reason
@@ -364,6 +365,7 @@ describe("telegram bot message processor", () => {
         },
         {
           abortSignal: new AbortController().signal,
+          assertDispatchable,
           onAdopted: settleReceipt,
           onDropped: settleReceipt,
           onDeferred: () => {},
@@ -372,6 +374,12 @@ describe("telegram bot message processor", () => {
       );
       try {
         await callbackStarted.promise;
+        expect(dispatchTelegramMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            turnAdoptionLifecycle: expect.objectContaining({ assertDispatchable }),
+          }),
+        );
+        expect(assertDispatchable).not.toHaveBeenCalled();
         const source = expectDefined(sourceResult, "source settlement");
         expect(
           await Promise.race([

@@ -1,7 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInboundDebouncer } from "../../auto-reply/inbound-debounce.js";
-import { enqueueFollowupRun, scheduleFollowupDrain } from "../../auto-reply/reply/queue.js";
+import {
+  admitFollowupRunLifecycle,
+  completeFollowupRunLifecycle,
+  enqueueFollowupRun,
+  scheduleFollowupDrain,
+} from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { clearFollowupQueue } from "../../auto-reply/reply/queue/state.js";
 import { runDetachedWebhookWork } from "../../plugin-sdk/webhook-request-guards.js";
@@ -9,11 +14,13 @@ import {
   getActiveGatewayRootWorkCount,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { captureSessionControllerSourceSettlement } from "../../sessions/session-controller.mailbox.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import type { ChannelIngressDispatchLifecycle } from "./ingress-drain-lifecycle.js";
 import {
+  bindIngressLifecycleToReplyOptions,
   createChannelIngressDrain,
   DEFAULT_INGRESS_ADOPTION_STALL_MS,
   isIngressAdoptionLostError,
@@ -102,7 +109,22 @@ describe("channel ingress drain watchdog", () => {
           { id: "evt-stall", attempts: 1, lastError: expect.stringContaining("handler-timeout") },
           { id: "evt-next", attempts: 0 },
         ]);
-        await expect(stalledLifecycle?.onAdopted()).rejects.toSatisfy(isIngressAdoptionLostError);
+        // The follow-up runner reports a visible failure for lost claims.
+        // A generic abort here would turn the watchdog into silent cancellation.
+        const source = expectDefined(stalledLifecycle, "stalled lifecycle");
+        const run = createQueueTestRun({ prompt: "late admission" });
+        run.turnAdoptionLifecycle =
+          bindIngressLifecycleToReplyOptions(source).turnAdoptionLifecycle;
+        const pending = admitFollowupRunLifecycle(run, "dispatch");
+        const lost = { name: "IngressAdoptionLostError", code: "guillotined" };
+        try {
+          await expect(pending).rejects.toSatisfy(isIngressAdoptionLostError);
+          await expect(pending).rejects.toMatchObject(lost);
+        } finally {
+          completeFollowupRunLifecycle(run);
+          const input = expectDefined(run.controllerInput, "late reply source");
+          await expect(captureSessionControllerSourceSettlement(input)).rejects.toMatchObject(lost);
+        }
 
         expect(await drain.drainOnce()).toEqual({ started: 0 });
         finishStalledHandler.resolve();

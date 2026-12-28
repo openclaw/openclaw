@@ -187,6 +187,7 @@ export function createFeishuBroadcastIngressSettlement(params: {
       return {
         lifecycle: {
           abortSignal: params.lifecycle?.abortSignal ?? fallbackAbort.signal,
+          assertDispatchable: params.lifecycle?.assertDispatchable,
           onAdopted: async () => {
             if (
               terminal ||

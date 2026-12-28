@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createAgentRunDirectAbortError } from "../../../agents/run-termination.js";
 import { captureSessionControllerSourceSettlement as settleSource } from "../../../sessions/session-controller.mailbox.js";
 import {
   admitFollowupRunLifecycle as admit,
@@ -12,6 +13,11 @@ import type { FollowupRun } from "./types.js";
 
 let run: FollowupRun;
 const queue = queueFixture("followup");
+
+function watchSource(abortSignal: AbortSignal) {
+  return { abortSignal, assertDispatchable: () => abortSignal.throwIfAborted() };
+}
+
 beforeEach(() => {
   run = queue.source("lifecycle");
 });
@@ -33,23 +39,87 @@ it("keeps the public deferral callback free of internal observation arguments", 
 });
 
 it.each([false, true])(
+  "abandons queued=%s input when cancelled before dispatch takes custody",
+  async (enqueued) => {
+    const watch = new AbortController();
+    const cancelled = queue.source("cancelled");
+    const onAdopted = vi.fn();
+    const onAbandoned = vi.fn();
+    cancelled.turnAdoptionLifecycle = {
+      admission: "exclusive",
+      ...watchSource(watch.signal),
+      onAdopted,
+      onAbandoned,
+    };
+    if (enqueued) {
+      expect(markEnqueued(cancelled)).toBe(true);
+    }
+    const pending = admit(cancelled, "dispatch");
+    const reason = new Error("watch stopped");
+    watch.abort(reason);
+    try {
+      await expect(pending).rejects.toBe(reason);
+    } finally {
+      complete(cancelled);
+    }
+    await expect(queue.settle(cancelled)).rejects.toBe(reason);
+    expect(onAdopted).not.toHaveBeenCalled();
+    expect(onAbandoned).toHaveBeenCalledOnce();
+  },
+);
+
+it("keeps a user-stopped reply consumed while the watch is still active", async () => {
+  const watch = new AbortController();
+  const user = new AbortController();
+  const onAdopted = vi.fn();
+  const onAbandoned = vi.fn();
+  run.abortSignal = AbortSignal.any([watch.signal, user.signal]);
+  run.turnAdoptionLifecycle = {
+    admission: "exclusive",
+    ...watchSource(watch.signal),
+    onAdopted,
+    onAbandoned,
+  };
+  const pending = admit(run, "dispatch");
+  user.abort(createAgentRunDirectAbortError("user-stop"));
+  await pending;
+  complete(run);
+  await queue.settle(run);
+  expect(run.abortSignal.aborted).toBe(true);
+  expect(onAdopted).toHaveBeenCalledOnce();
+  expect(onAbandoned).not.toHaveBeenCalled();
+});
+
+it("acknowledges an already consumed input after the watch stops", async () => {
+  const onAdopted = vi.fn();
+  run.turnAdoptionLifecycle = { ...watchSource(AbortSignal.abort()), onAdopted };
+  await admit(run);
+  expect(onAdopted).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])(
   "adopts queued=%s input once across concurrent attempts",
   async (enqueued) => {
     const release = queue.gate();
     const failure = new Error("source adoption failed");
     const onAdopted = vi.fn(release.wait).mockRejectedValueOnce(failure);
-    run.turnAdoptionLifecycle = { onAdopted };
+    const watch = new AbortController();
+    run.turnAdoptionLifecycle = {
+      ...watchSource(watch.signal),
+      onAdopted,
+    };
     if (enqueued) {
       expect(markEnqueued(run)).toBe(true);
     }
     await expect(admit(run)).rejects.toThrow(failure);
-    const retry = admit(run);
-    const concurrent = admit(run);
+    const retry = admit(run, "dispatch");
     await release.entered;
+    watch.abort();
+    const concurrent = admit(run, "dispatch");
     expect(onAdopted).toHaveBeenCalledTimes(2);
     release.resolve();
     await Promise.all([retry, concurrent]);
-    await admit(run);
+    await admit(run, "dispatch");
     expect(onAdopted).toHaveBeenCalledTimes(2);
   },
 );

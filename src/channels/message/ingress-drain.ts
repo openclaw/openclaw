@@ -332,6 +332,13 @@ export function createChannelIngressDrainOwner<
         : undefined;
     return {
       abortSignal: state.abortController.signal,
+      assertDispatchable: () => {
+        // Only shutdown cancels a still-owned claim. Reclaimed or superseded
+        // claims report their specific adoption errors in onAdopted.
+        if (isPreAdoptionState(state)) {
+          state.abortController.signal.throwIfAborted();
+        }
+      },
       readLaneBacklog: async (readOptions) => {
         const { pending, claims } = await readUnsettled(state.laneKey);
         const waiting = [
@@ -400,14 +407,12 @@ export function createChannelIngressDrainOwner<
       onCancelled: async () => {
         await releaseUnadopted(state, { recordAttempt: false });
       },
-      // Queued replies retire through onAbandoned, even when cancellation
-      // came from the owner stopping before the turn could start.
+      // The mailbox can retire input before it publishes deferral. Owner
+      // shutdown must leave the same retry budget in either phase.
       onAbandoned: () =>
         releaseUnadopted(
           state,
-          state.phase === "deferred" && options.abortSignal?.aborted
-            ? { recordAttempt: false }
-            : { lastError: "turn-abandoned" },
+          options.abortSignal?.aborted ? { recordAttempt: false } : { lastError: "turn-abandoned" },
         ),
       onDropped: (reason) => onFailed(new IngressQueueCapDropError(reason)),
     };

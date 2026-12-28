@@ -6,6 +6,7 @@ export type ChannelIngressDispatchLifecycle = {
   readLaneBacklog?: (options?: {
     includeRetryBackoff?: boolean;
   }) => Promise<readonly ChannelIngressQueueRecord<unknown>[]>;
+  assertDispatchable?: () => void;
   onAdopted: () => void | Promise<void>;
   onDeferred: () => void;
   onDeferredHeartbeat?: () => void;
@@ -26,6 +27,7 @@ export function bindIngressLifecycleToReplyOptions(lifecycle: ChannelIngressDisp
   return {
     turnAdoptionLifecycle: {
       admission: "exclusive",
+      assertDispatchable: lifecycle.assertDispatchable,
       onAdopted: lifecycle.onAdopted,
       onDeferred: lifecycle.onDeferred,
       onDeferredHeartbeat: lifecycle.onDeferredHeartbeat,

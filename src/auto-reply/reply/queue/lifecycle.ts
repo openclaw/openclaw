@@ -287,6 +287,7 @@ export async function prepareFollowupRunOperatorAuthority(
 
 export async function admitFollowupRunLifecycle(
   run: FollowupRun | FollowupLifecycleSource,
+  intent: "dispatch" | "acknowledge" = "acknowledge",
 ): Promise<void> {
   const state = custody(run);
   if (state.adopted) {
@@ -299,7 +300,13 @@ export async function admitFollowupRunLifecycle(
     throw new Error("Input completed before source adoption");
   }
   const admission = Promise.resolve().then(async () => {
-    await run.turnAdoptionLifecycle?.onAdopted();
+    const source = run.turnAdoptionLifecycle;
+    // Only the source can distinguish shutdown from an expired claim. Check
+    // once before dispatch, never after an action has already consumed input.
+    if (intent === "dispatch") {
+      source?.assertDispatchable?.();
+    }
+    await source?.onAdopted();
     state.adopted = true;
     state.failure = undefined;
     state.stopHeartbeat?.();

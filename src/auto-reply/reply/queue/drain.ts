@@ -204,6 +204,11 @@ async function executeClaim(
         cronCreatorAuthorityUnavailable: sources.find(
           (item) => item.turnAdoptionLifecycle?.cronCreatorAuthorityUnavailable,
         )?.turnAdoptionLifecycle?.cronCreatorAuthorityUnavailable,
+        assertDispatchable: () => {
+          for (const item of sources) {
+            item.turnAdoptionLifecycle?.assertDispatchable?.();
+          }
+        },
         onAdopted: adopt,
         onAbandoned: () => settleSources(),
         onSettled: () => settleSources("consumed"),

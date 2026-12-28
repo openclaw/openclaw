@@ -2,6 +2,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createChannelReplayGuard } from "openclaw/plugin-sdk/persistent-dedupe";
 import { expect, it, vi } from "vitest";
 import { createFeishuBroadcastIngressSettlement } from "./bot-broadcast.js";
+import { buildFeishuFlushIngressLifecycle } from "./feishu-ingress.js";
 
 it("releases dropped lanes independently while retaining admitted broadcast custody", async () => {
   const started = createDeferred<void>();
@@ -89,5 +90,49 @@ it("releases dropped lanes independently while retaining admitted broadcast cust
     await adoption;
     await abandonment;
     await completion;
+  }
+});
+
+it("redelivers only the unadopted lane when a buffered broadcast stops", async () => {
+  const replay = createChannelReplayGuard<string>({
+    dedupe: { ttlMs: 60_000, memoryMaxSize: 10 },
+    buildReplayKey: (key) => key,
+  });
+  const first = await replay.claim("first");
+  const pending = await replay.claim("pending");
+  if (first.kind !== "claimed" || pending.kind !== "claimed") {
+    throw new Error("expected two fresh replay claims");
+  }
+  const stop = new AbortController();
+  const abandon = vi.fn();
+  const flush = buildFeishuFlushIngressLifecycle([
+    {
+      lifecycle: {
+        abortSignal: stop.signal,
+        assertDispatchable: () => stop.signal.throwIfAborted(),
+        onAdopted: vi.fn(),
+        onDeferred: vi.fn(),
+        onAdoptionFinalizing: vi.fn(),
+        onAbandoned: abandon,
+      },
+    },
+  ]);
+  const broadcast = createFeishuBroadcastIngressSettlement({ lifecycle: flush.lifecycle });
+  const committed = broadcast.createLane(first.handle);
+  const queued = broadcast.createLane(pending.handle);
+  queued.lifecycle.onDeferred();
+  await committed.lifecycle.onAdopted();
+  await broadcast.onDispatchComplete();
+  const reason = new Error("stopping broadcast");
+  stop.abort(reason);
+  expect(() => queued.lifecycle.assertDispatchable?.()).toThrow(reason);
+  await queued.lifecycle.onAbandoned();
+  await flush.settle();
+  expect(abandon).toHaveBeenCalledOnce();
+  expect((await replay.claim("first")).kind).toBe("duplicate");
+  const retry = await replay.claim("pending");
+  expect(retry.kind).toBe("claimed");
+  if (retry.kind === "claimed") {
+    retry.handle.release();
   }
 });

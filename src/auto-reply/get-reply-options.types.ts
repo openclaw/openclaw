@@ -132,6 +132,8 @@ export type TurnAdoptionLifecycle = {
     read: (signal: AbortSignal) => Promise<string | undefined>;
   };
   originatingLeafEntryId?: string | null;
+  /** Synchronous source check immediately before dispatch takes custody. */
+  assertDispatchable?: () => void;
   onAdopted: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
   onDeferredHeartbeat?: () => void;

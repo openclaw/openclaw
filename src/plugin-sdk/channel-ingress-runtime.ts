@@ -294,6 +294,13 @@ export function fanInChannelIngressLifecycles(
   return {
     lifecycle: {
       abortSignal,
+      // Check the whole batch before its first write. After that point even
+      // a disconnect must let every claim finish taking custody.
+      assertDispatchable: () => {
+        for (const lifecycle of lifecycles) {
+          lifecycle.assertDispatchable?.();
+        }
+      },
       onAdopted: async () => {
         handedOff = true;
         await adoptAll();

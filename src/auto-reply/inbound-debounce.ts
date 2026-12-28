@@ -37,6 +37,7 @@ type InboundDebounceFlush = {
 };
 
 type InboundDebounceAdmissionLifecycleInput = {
+  assertDispatchable?: () => void;
   abortSignal?: AbortSignal;
   onAdopted?: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
@@ -49,6 +50,7 @@ type InboundDebounceAdmissionLifecycleInput = {
 };
 
 type InboundDebounceAdmissionLifecycle = {
+  assertDispatchable?: () => void;
   abortSignal: AbortSignal;
   onAdopted: () => Promise<void>;
   onDeferred: () => boolean | void;
@@ -73,6 +75,7 @@ function createInboundDebounceFlush(params: {
   const source = params.lifecycle;
   const lifecycle: InboundDebounceAdmissionLifecycle = {
     abortSignal: source?.abortSignal ?? new AbortController().signal,
+    assertDispatchable: source?.assertDispatchable,
     onAdopted: async () => {
       await source?.onAdopted?.();
       markAdmitted();

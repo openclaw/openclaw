@@ -85,13 +85,21 @@ describe("plugin-sdk/channel-ingress-runtime", () => {
 
   it("keeps deferred batches cancellable until adoption starts", async () => {
     const stop = new AbortController();
-    const sources = [createLifecycle(), { ...createLifecycle(), abortSignal: stop.signal }];
+    const sources = [
+      createLifecycle(),
+      {
+        ...createLifecycle(),
+        abortSignal: stop.signal,
+        assertDispatchable: () => stop.signal.throwIfAborted(),
+      },
+    ];
     const { lifecycle } = fanInChannelIngressLifecycles(sources);
     lifecycle?.onDeferred();
     lifecycle?.onAdoptionFinalizing();
     const reason = new Error("watch stopped");
     stop.abort(reason);
     expect(lifecycle?.abortSignal.reason).toBe(reason);
+    expect(() => lifecycle?.assertDispatchable?.()).toThrow(reason);
 
     // A transport can settle a completed side effect after its watch stopped.
     const late = fanInChannelIngressLifecycles(sources);

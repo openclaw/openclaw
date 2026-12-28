@@ -256,6 +256,7 @@ export function buildFeishuFlushIngressLifecycle(
   return {
     lifecycle: {
       abortSignal: transportLifecycle.abortSignal,
+      assertDispatchable: transportLifecycle.assertDispatchable,
       onAdopted: async () => {
         handedOff = true;
         const adoption = adoptAll();

@@ -452,7 +452,7 @@ describe("iMessage monitor last-route updates", () => {
     },
   );
 
-  it.for(["returns", "throws", "defers"] as const)(
+  it.for(["returns", "throws", "abandons", "defers"] as const)(
     "replays an unadopted GUID once when cancelled dispatch %s",
     async (outcome, { signal }) => {
       const message = createInboundMessage({ id: 101, guid: "watch-loss", text: "hello" });
@@ -466,13 +466,13 @@ describe("iMessage monitor last-route updates", () => {
           throw new Error("Expected a durable iMessage dispatch");
         }
         aborted.addEventListener("abort", () => release.resolve(), { once: true });
+        started.resolve(aborted);
         if (outcome === "defers") {
           turn.onDeferred?.();
+          return EMPTY_DISPATCH_RESULT;
         }
-        started.resolve(aborted);
         await release.promise;
-        if (outcome === "defers") {
-          // The mailbox retires a queued source through abandonment.
+        if (outcome === "abandons") {
           await turn.onAbandoned?.();
         }
         if (outcome === "throws") {
@@ -485,22 +485,40 @@ describe("iMessage monitor last-route updates", () => {
         onClose: async (notify) => {
           notify(message);
           await withinTest(started.promise, signal);
+          if (outcome === "defers") {
+            // Finish dispatch before the watch closes. Only the mailbox owns the claim now.
+            await withinTest(currentIngress().waitForIdle(), signal);
+          }
           expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
         },
       });
-      const watching = runIMessageMonitor();
+      let returned = false;
+      const watching = runIMessageMonitor().finally(() => {
+        returned = true;
+      });
       try {
-        await withinTest(watching, signal);
+        if (outcome === "defers") {
+          await withinTest(Promise.race([release.promise, watching]), signal);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(returned).toBe(false);
+          const turn =
+            dispatchReplyWithBufferedBlockDispatcherMock.mock.calls.at(-1)?.[0].replyOptions
+              ?.turnAdoptionLifecycle;
+          expect(() => turn?.assertDispatchable?.()).toThrow();
+          expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
+        } else {
+          await withinTest(watching, signal);
+        }
       } finally {
         release.resolve();
-        if (signal.aborted) {
-          // Release even a stranded deferred handoff before suite teardown.
+        if (outcome === "defers" || signal.aborted) {
+          // Retire the queued source independently of the already returned dispatcher.
           const turn =
             dispatchReplyWithBufferedBlockDispatcherMock.mock.calls.at(-1)?.[0].replyOptions
               ?.turnAdoptionLifecycle;
           await withinTest(
-            Promise.allSettled([turn?.onAbandoned?.(), watching]),
-            AbortSignal.timeout(1_000),
+            Promise.all([turn?.onAbandoned?.(), watching]),
+            signal.aborted ? AbortSignal.timeout(1_000) : signal,
           );
         }
       }
@@ -1228,6 +1246,7 @@ describe("iMessage monitor last-route updates", () => {
     const monitor = { imessage: { dbPath } };
     const persisted = createDeferred<void>();
     const resume = createDeferred<void>();
+    const failure = new Error("watch stream failed");
     const client = createIMessageWatchClient({
       closeDuringDispatch: true,
       onClose: async (notify) => {
@@ -1241,17 +1260,22 @@ describe("iMessage monitor last-route updates", () => {
           await resume.promise;
           await advance(facts);
         });
+        client.stop.mockImplementationOnce(async () => {
+          // The child can flush a frame while being reaped, after dispatch has stopped.
+          await currentIngress().stop();
+          insertChatDbMessage(dbPath, last);
+          notify({ ...last, chat_id: 123 });
+        });
         signalWatchFailure();
-        await currentIngress().stop();
-        // The child flushes its final frame after the input pipe has failed.
-        insertChatDbMessage(dbPath, last);
-        notify({ ...last, chat_id: 123 });
+        throw failure;
       },
     });
     let returned = false;
-    const watching = runIMessageMonitor(monitor).finally(() => {
-      returned = true;
-    });
+    const watching = runIMessageMonitor(monitor)
+      .catch((error: unknown) => error)
+      .finally(() => {
+        returned = true;
+      });
     try {
       await withinTest(Promise.race([persisted.promise, watching]), signal);
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -1260,6 +1284,7 @@ describe("iMessage monitor last-route updates", () => {
       resume.resolve();
       await withinTest(watching, signal);
     }
+    expect(await watching).toBe(failure);
     expectWatchSubscription(client, 1);
     expect(await loadRecoveryCursor(dbPath)).toBe(last.id);
     expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
