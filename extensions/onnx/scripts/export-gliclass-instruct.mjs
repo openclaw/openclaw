@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import {
   link,
   lstat,
@@ -7,15 +8,16 @@ import {
   mkdtemp,
   open,
   readFile,
+  realpath,
   rm,
-  rmdir,
-  unlink,
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { writePinnedGraph } from "./gliclass-graph.mjs";
+
+const readFlags = constants.O_RDONLY | constants.O_NONBLOCK;
 
 const checkpoints = {
   edge: {
@@ -91,7 +93,9 @@ async function verifySource(file, name, expected, retainBytes = false) {
   const options = { start: 0, end: expected.size - 1, autoClose: false };
   for await (const chunk of file.createReadStream(options)) {
     hash.update(chunk);
-    if (retainBytes) chunks.push(chunk);
+    if (retainBytes) {
+      chunks.push(chunk);
+    }
   }
   if (hash.digest("hex") !== expected.sha256) {
     throw new Error(`Source ${name} does not match the official checkpoint.`);
@@ -101,43 +105,38 @@ async function verifySource(file, name, expected, retainBytes = false) {
 
 async function publish(staged, output, names) {
   await mkdir(output);
-  const directory = await lstat(output);
-  const added = [];
-  try {
-    for (const name of names) {
-      await link(path.join(staged, name), path.join(output, name));
-      added.push(name);
-    }
-  } catch (error) {
-    for (const name of added.reverse()) {
-      const from = await lstat(path.join(staged, name));
-      const to = await lstat(path.join(output, name)).catch(() => null);
-      if (to?.dev === from.dev && to.ino === from.ino) await unlink(path.join(output, name));
-    }
-    const current = await lstat(output).catch(() => null);
-    if (current?.dev === directory.dev && current.ino === directory.ino) {
-      await rmdir(output).catch((failure) => {
-        if (failure.code !== "ENOTEMPTY" && failure.code !== "EEXIST") throw failure;
-      });
-    }
-    throw error;
+  // Link the manifest last. If a link fails, the reserved directory stays visibly incomplete.
+  for (const name of names) {
+    await link(path.join(staged, name), path.join(output, name));
   }
 }
 
 async function exportCheckpoint({ model, source, output }) {
   const selected = checkpoints[model];
-  const present = await lstat(output).catch((error) => {
-    if (error.code === "ENOENT") return null;
+  let target = output;
+  // A trailing "/." names the directory itself. Keep ".." for filesystem resolution.
+  while (target !== "." && path.basename(target) === ".") {
+    target = path.dirname(target);
+  }
+  const present = await lstat(target).catch((error) => {
+    if (error.code === "ENOENT") {
+      return null;
+    }
     throw error;
   });
-  if (present) throw new Error("Output already exists; choose a new directory.");
-  const input = await open(path.join(source, "model.safetensors"));
+  if (present) {
+    throw new Error("Output already exists; choose a new directory.");
+  }
+  const sourceDirectory = await realpath(source);
+  const input = await open(path.join(sourceDirectory, "model.safetensors"), readFlags);
   try {
     await verifySource(input, "model.safetensors", selected.files["model.safetensors"]);
     const sidecars = new Map();
     for (const [name, expected] of Object.entries(selected.files)) {
-      if (name === "model.safetensors") continue;
-      const file = await open(path.join(source, name));
+      if (name === "model.safetensors") {
+        continue;
+      }
+      const file = await open(path.join(sourceDirectory, name), readFlags);
       try {
         sidecars.set(name, await verifySource(file, name, expected, true));
       } finally {
@@ -146,11 +145,16 @@ async function exportCheckpoint({ model, source, output }) {
     }
     const planPath = new URL(`./gliclass-instruct-${model}.json.gz`, import.meta.url);
     const template = JSON.parse(gunzipSync(await readFile(planPath)).toString("utf8"));
-    if (template.sourceRevision !== selected.revision)
+    if (template.sourceRevision !== selected.revision) {
       throw new Error("ONNX template has the wrong checkpoint revision.");
-    const absolute = path.resolve(output);
-    await mkdir(path.dirname(absolute), { recursive: true });
-    const staged = await mkdtemp(path.join(path.dirname(absolute), `.${path.basename(absolute)}-`));
+    }
+    const parent = path.dirname(target);
+    await mkdir(parent, { recursive: true });
+    // Resolve the parent through the filesystem before joining. It may contain a symlink and "..".
+    const destinationParent = await realpath(parent);
+    const outputName = path.basename(target);
+    const destination = path.join(destinationParent, outputName);
+    const staged = await mkdtemp(path.join(destinationParent, `.${outputName}-`));
     try {
       const graph = await open(path.join(staged, "model.onnx"), "wx");
       let info;
@@ -179,7 +183,7 @@ async function exportCheckpoint({ model, source, output }) {
         ) + "\n",
         { flag: "wx" },
       );
-      await publish(staged, absolute, [...files.map(({ name }) => name), "model.json"]);
+      await publish(staged, destination, [...files.map(({ name }) => name), "model.json"]);
       console.log(`Exported ${modelId} to ${output}`);
     } finally {
       await rm(staged, { recursive: true, force: true });
@@ -199,15 +203,17 @@ try {
       output: { type: "string" },
     },
   }).values;
-  if (!args.help && (!Object.hasOwn(checkpoints, args.model) || !args.source || !args.output))
+  if (!args.help && (!Object.hasOwn(checkpoints, args.model) || !args.source || !args.output)) {
     throw new Error(usage);
+  }
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;
 }
 if (!process.exitCode) {
-  if (args.help) console.log(usage);
-  else {
+  if (args.help) {
+    console.log(usage);
+  } else {
     try {
       await exportCheckpoint(args);
     } catch (error) {

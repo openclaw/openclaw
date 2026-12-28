@@ -82,8 +82,9 @@ The downloadable models use FP32 graphs. For licenses and conversion sources, se
 [DeBERTa](https://huggingface.co/MoritzLaurer/deberta-v3-base-zeroshot-v2.0).
 
 For Instruct models, run the installed plugin's `dist/scripts/export-gliclass-instruct.mjs`
-helper with Node.js. Supply a local copy of
-the exact official checkpoint revision printed by `openclaw onnx models`:
+helper with Node.js. When upgrading an existing export script, replace
+`python export-gliclass-instruct.py` with `node export-gliclass-instruct.mjs` and keep
+the same arguments. Supply the exact local checkpoint revision printed by `openclaw onnx models`:
 
 ```sh
 node export-gliclass-instruct.mjs --model edge \
@@ -94,8 +95,8 @@ openclaw onnx verify gliclass-instruct-edge-v1.0 --model-dir /path/to/models
 
 The helper verifies the checkpoint and four tokenizer/config files. It reconstructs
 the pinned FP32 graph locally and writes the graph, tokenizer, and `model.json` to
-a new directory. OpenClaw
-checks a local export against its own manifest, not against a published hash.
+a new directory. If publication stops before `model.json` appears, rerun with a fresh
+output directory. OpenClaw checks a local export against its own manifest.
 Few-shot example sections are not supported by this export.
 
 ## Question semantics
