@@ -52,6 +52,21 @@ type RollupScan = Omit<
   "file" | "previous" | "sqliteRollup"
 >;
 
+function canUseUsageCostPartitions(params: {
+  startMs?: number;
+  endMs?: number;
+  includeUntimestamped?: boolean;
+}): boolean {
+  const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
+  const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
+  const aligned =
+    (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
+    (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
+  const lifetimeThroughCutoff =
+    params.startMs === undefined && params.includeUntimestamped === true;
+  return aligned || lifetimeThroughCutoff;
+}
+
 export function prepareUsageCostReportEntry(params: {
   row: SessionCostUsageRollupRow;
   body: (row: SessionCostUsageRollupRow) => Uint8Array | null;
@@ -66,15 +81,8 @@ export function prepareUsageCostReportEntry(params: {
   const blob = params.body(params.row);
   const envelope = decodeUsageCostRollupEnvelope(params.row.valueJson, params.pricingFingerprint);
   params.throwIfCancelled();
-  const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
-  const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  const aligned =
-    (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
-    (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
-  const lifetimeThroughCutoff =
-    params.startMs === undefined && params.includeUntimestamped === true;
   const selected =
-    blob && envelope?.projection && (aligned || lifetimeThroughCutoff)
+    blob && envelope?.projection && canUseUsageCostPartitions(params)
       ? params.partitions(params.row.key)
       : undefined;
   return { valueJson: params.row.valueJson, blob, envelope, selected };
@@ -84,17 +92,11 @@ function areRollupBucketsAlignedToRange(params: {
   buckets: Record<string, SessionUsageRollupData["buckets"][string]>;
   startMs?: number;
   endMs?: number;
-  includeUntimestamped?: boolean;
   dayBucket: UsageDailyBucket;
 }): boolean {
   const startMs = params.startMs ?? Number.NEGATIVE_INFINITY;
   const endMs = params.endMs ?? Number.POSITIVE_INFINITY;
-  const aligned =
-    (!Number.isFinite(startMs) || startMs % USAGE_COST_QUARTER_MS === 0) &&
-    (!Number.isFinite(endMs) || (endMs + 1) % USAGE_COST_QUARTER_MS === 0);
-  const lifetimeThroughCutoff =
-    params.startMs === undefined && params.includeUntimestamped === true;
-  if (!aligned && !lifetimeThroughCutoff) {
+  if (Number.isFinite(startMs) && startMs % USAGE_COST_QUARTER_MS !== 0) {
     return false;
   }
   const calendar = createUsageCalendar(params.dayBucket);
@@ -246,7 +248,6 @@ export async function readUsageCostReportEntry(params: {
         buckets: rollup.buckets,
         startMs: params.startMs,
         endMs: params.endMs,
-        includeUntimestamped: true,
         dayBucket: params.dayBucket,
       })
     ) {
@@ -381,11 +382,11 @@ export async function projectUsageCostSessionsInWorker(params: {
         const fromTables = tableEntries.get(row.key);
         if (fromTables) {
           if (
+            canUseUsageCostPartitions(operation) &&
             areRollupBucketsAlignedToRange({
               buckets: fromTables.rollup.buckets,
               startMs,
               endMs,
-              includeUntimestamped: operation.includeUntimestamped,
               dayBucket,
             })
           ) {
@@ -475,17 +476,13 @@ export async function projectUsageCostSessionsInWorker(params: {
             const rows: SessionCostUsageRollupRow[] = [];
             const tableEntries = new Map<string, UsageCostRollupEntry>();
             for (const [key, sourceEntry] of loaded) {
+              const rollup = sessionUsageRollupFromRows(sourceEntry.rows);
               if (
                 sourceEntry.appliedAt !== undefined &&
-                (operation.startMs === undefined ||
-                  operation.startMs % USAGE_COST_QUARTER_MS === 0) &&
-                (operation.endMs === undefined ||
-                  sourceEntry.rows.quarters.every(
-                    (row) => row.quarter_time + row.last_offset_ms <= operation.endMs!,
-                  ))
+                areRollupBucketsAlignedToRange({ buckets: rollup.buckets, ...operation })
               ) {
                 applied.set(key, {
-                  rollup: sessionUsageRollupFromRows(sourceEntry.rows),
+                  rollup,
                   computedAt: Math.max(sourceEntry.appliedAt, sourceEntry.facts?.scannedAt ?? 0),
                   staleSince: pendingPricing?.has(key) ? sourceEntry.appliedAt : undefined,
                 });
@@ -503,7 +500,7 @@ export async function projectUsageCostSessionsInWorker(params: {
                 parsedRecords: 0,
                 countedRecords: 0,
                 checkpoint: sourceEntry.facts.checkpoint,
-                rollup: sessionUsageRollupFromRows(sourceEntry.rows),
+                rollup,
               });
             }
             return { rows, entries: new Map(), tableEntries };

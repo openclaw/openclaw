@@ -645,6 +645,7 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
         await writeUsage(held, state.workspaceDir, 40, timestamp + 1, 0.4);
         await writeUsage(held, state.workspaceDir, 20, timestamp + 2, 0);
       }
+      const releaseHealthy = createDeferred();
       const refresh = vi
         .spyOn(aggregation, "refreshCostUsageCacheForAgent")
         .mockImplementationOnce(async (params) => {
@@ -655,6 +656,9 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
           }
           const files = params.sessionFiles ?? [];
           params.onUnreadableTranscripts?.(files.filter((file) => file.includes(":held-price:")));
+          if (failure === "detail") {
+            await releaseHealthy.promise;
+          }
           return refreshAgent({
             ...params,
             sessionFiles: files.filter((file) => file.includes(":healthy-price:")),
@@ -673,6 +677,20 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
             },
             [held, healthy],
           );
+        if (failure === "detail") {
+          const work = new AsyncWorkScope();
+          const active = await work.track(read).finally(() => releaseHealthy.resolve());
+          await work.runWhenIdle(() => {});
+          await work.drain();
+          expect(active.cacheStatus?.status).toBe("refreshing");
+          expect(
+            active.sessions.find((row) => row.sessionId === healthy.sessionId)?.usage,
+          ).toMatchObject({
+            totalTokens: 200,
+            totalCost: 2,
+            refreshing: true,
+          });
+        }
         for (const result of [await read(), await read()]) {
           expect.soft(result.cacheStatus).toMatchObject({ status: "partial", pendingFiles: 0 });
           expect(
@@ -824,6 +842,25 @@ it("reports stale detail as refreshing only while whole-store repair is active",
       await work.drain();
     }
     expectFreshRow(await read(), target.sessionId, 100);
+  });
+});
+
+it("splits a counted SQLite detail quarter at local midnight", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const target = seedUsage("split-quarter");
+    await appendUsage(target, Date.parse("2026-09-18T18:20:00Z"), 10);
+    await appendUsage(target, Date.parse("2026-09-18T18:25:00Z"), 20);
+    await aggregation.refreshCostUsageCacheForAgent({ config, agentId: target.agentId });
+    const result = await readUsageReport(target, config, { range: "all", utcOffset: "UTC+05:37" });
+    expect(result.sessions[0]?.usage).toMatchObject({
+      totalTokens: 30,
+      dailyBreakdown: [
+        { date: "2026-09-18", totalTokens: 10 },
+        { date: "2026-09-19", totalTokens: 20 },
+      ],
+    });
   });
 });
 
