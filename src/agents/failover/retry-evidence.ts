@@ -26,7 +26,7 @@ import {
   isTooManyConcurrentRequestsErrorMessage,
   MALFORMED_SSE_MESSAGE_RE,
 } from "./message-patterns.js";
-import { classificationSignal } from "./signal-details.js";
+import { classificationSignal, withoutRejectedInput } from "./signal-details.js";
 import type { FailoverClassification, FailoverSignal } from "./signal.js";
 
 type RateLimitWindow =
@@ -174,7 +174,8 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   return undefined;
 }
 
-function retryTextSeconds(message: string | undefined, nowMs: number): number | undefined {
+function retryTextSeconds(raw: string | undefined, nowMs: number): number | undefined {
+  const message = raw && withoutRejectedInput(raw);
   return maxDefined(
     parseGoogleRetryDelaySeconds(message),
     proseRetrySeconds(message, nowMs),
@@ -262,7 +263,7 @@ export function shouldRetryFailoverSignal(params: {
   classification: FailoverClassification | null;
   signal: Pick<FailoverSignal, "code" | "message" | "status" | "details" | "errorType">;
 }): boolean {
-  const signal = classificationSignal(params.signal);
+  const { signal } = classificationSignal(params.signal);
   const reason =
     params.classification?.kind === "reason" ? params.classification.reason : undefined;
   if (

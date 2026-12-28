@@ -639,6 +639,81 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it("keeps complete rejections out of bounded details seen by the registered provider", async () => {
+    const { api, providers } = createCapturedPluginRegistration({ registrationMode: "discovery" });
+    const provider = "amazon-bedrock-mantle";
+    (await loadBundledProviderPlugin(provider)).register(api);
+    const providerOwner = requireRegisteredProvider(providers, provider);
+    const rejected = `Invalid value for mode: "too many concurrent requests (429) ${"a".repeat(1100)}"`;
+    for (const suffix of ["", " Upstream: too many requests"]) {
+      const message = rejected + suffix;
+      for (const errorMessage of ["400 Invalid request.", "400 " + message]) {
+        const assistant = makeAssistantMessageFixture({
+          provider,
+          stopReason: "error",
+          errorType: "invalid_request_error",
+          errorMessage,
+          errorBody: JSON.stringify({ error: { message } }),
+        });
+        const signal = buildAssistantFailoverSignal(assistant);
+        expect(signal.details?.every((text) => text.length <= 1000)).toBe(true);
+        expect(classifyAssistantFailoverReason(assistant, { providerOwner })).toBe(
+          suffix ? "rate_limit" : "format",
+        );
+        if (!suffix) {
+          expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("recognizes a clipped preview only when it repeats a complete rejected value", () => {
+    const message = `Invalid value for mode: "too many concurrent requests ${"a".repeat(1100)}"`;
+    const error = new APIError(400, { message }, undefined, new Headers());
+    const assistant = makeAssistantMessageFixture(projectProviderError(error));
+    const signal = buildAssistantFailoverSignal(assistant);
+    expect(assistant.errorBody).toContain("[truncated]");
+    expect(classifyAssistantFailoverReason(assistant)).toBe("format");
+    expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
+
+    const unrelated = { ...signal, message: '400 Invalid value for mode: "something else"' };
+    expect(shouldRetryFailoverSignal({ signal: unrelated, classification: null })).toBe(true);
+  });
+
+  it("retains a proxy outage when the last attempt has a status and no details", () => {
+    const summary = 'Invalid value for mode: "too many requests"';
+    const error = {
+      type: "invalid_request_error",
+      message: summary,
+      attempts: [{ status: 400 }, { status: 503 }],
+    };
+    const signal = {
+      status: 503,
+      errorType: error.type,
+      message: "503 " + JSON.stringify({ error }),
+    };
+    const classification = classifyFailoverSignalCore(signal);
+    expect(classification).toMatchObject({ reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each([
+    ["", 2000],
+    [" Retry in 12 seconds.", 12000],
+  ] as const)(
+    "keeps the independent retry wait outside a rejected value %j",
+    (suffix, expected) => {
+      const message = 'Invalid value for mode: "retry in 75 seconds"' + suffix;
+      const error = new APIError(429, { message }, undefined, new Headers({ "retry-after": "2" }));
+      const assistant = makeAssistantMessageFixture(projectProviderError(error));
+      expect(buildAssistantFailoverSignal(assistant)).toMatchObject({
+        status: 429,
+        retryAfterMs: expected,
+      });
+      expect(assistant.errorMessage).toContain(message);
+    },
+  );
+
   it("keeps transient markers inside rejected values separate from service errors", async () => {
     await fc.assert(
       fc.property(

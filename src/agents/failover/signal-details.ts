@@ -22,7 +22,7 @@ function isFailureEnvelope(value: unknown): boolean {
   );
 }
 
-function cleanDiagnostic(json: string, depth: number): string {
+function cleanDiagnostic(json: string, depth: number, rejected?: string[]): string {
   const envelope = safeParseJsonRecord(json);
   if (!envelope) {
     return json;
@@ -32,7 +32,7 @@ function cleanDiagnostic(json: string, depth: number): string {
     if (typeof field !== "string") {
       return field;
     }
-    const prose = withoutRejectedInput(field, depth + 1);
+    const prose = withoutRejectedInput(field, depth + 1, rejected);
     changed ||= prose !== field;
     return prose;
   };
@@ -60,7 +60,7 @@ function cleanDiagnostic(json: string, depth: number): string {
   }
 }
 
-export function withoutRejectedInput(raw: string, depth = 0): string {
+export function withoutRejectedInput(raw: string, depth = 0, rejected?: string[]): string {
   if (
     depth > 4 ||
     !/["'`]/u.test(raw) ||
@@ -81,9 +81,11 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
       if (fragment && fragment.startIndex <= index) {
         return match;
       }
-      return namesRejectedField(label) || OFFER.test(raw.slice(index + match.length))
-        ? label + "(omitted)"
-        : match;
+      if (!namesRejectedField(label) && !OFFER.test(raw.slice(index + match.length))) {
+        return match;
+      }
+      rejected?.push(match);
+      return label + "(omitted)";
     },
   );
   if (text !== raw) {
@@ -106,10 +108,11 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
           ? named || !data.some(isFailureEnvelope)
           : asOptionalRecord(data) && (named || !isFailureEnvelope(data))
       ) {
+        rejected?.push(label + json);
         value = "(omitted)";
       }
     } else {
-      value = cleanDiagnostic(json, depth);
+      value = cleanDiagnostic(json, depth, rejected);
     }
     filtered += prefix + value;
     offset = endIndex + 1;
@@ -117,10 +120,39 @@ export function withoutRejectedInput(raw: string, depth = 0): string {
   return filtered + text.slice(offset);
 }
 
-export function classificationSignal(input: FailoverSignal): FailoverSignal {
-  const message = input.message && withoutRejectedInput(input.message);
-  const details = input.details?.map((detail) => withoutRejectedInput(detail));
-  return message === input.message && !details ? input : { ...input, message, details };
+const CLIPPED_SUFFIX = "... [truncated]";
+
+function cleanDetail(detail: string, rejected?: readonly string[]) {
+  // The SDK can clip the body before we see it. Remove only a prefix of
+  // an input confirmed by the complete message, keeping any separate error.
+  if (rejected?.length && detail.endsWith(CLIPPED_SUFFIX)) {
+    const start = detail.search(REJECTED_LABEL);
+    if (start >= 0) {
+      const prefix = detail.slice(start, -CLIPPED_SUFFIX.length);
+      if (
+        rejected.some(
+          (text) => text.startsWith(prefix) || JSON.stringify(text).startsWith(prefix, 1),
+        )
+      ) {
+        return withoutRejectedInput(detail.slice(0, start));
+      }
+    }
+  }
+  return withoutRejectedInput(detail);
+}
+
+export function classificationSignal(input: FailoverSignal) {
+  const previews: string[] | undefined = input.details?.some((text) =>
+    text.endsWith(CLIPPED_SUFFIX),
+  )
+    ? []
+    : undefined;
+  const message = input.message && withoutRejectedInput(input.message, 0, previews);
+  const details = input.details?.map((text) => cleanDetail(text, previews));
+  const rejectedInput =
+    message !== input.message ||
+    Boolean(details?.some((text, index) => text !== input.details?.[index]));
+  return { signal: rejectedInput ? { ...input, message, details } : input, rejectedInput };
 }
 
 const MAX_FAILOVER_DETAIL_CANDIDATES = 12;
@@ -135,17 +167,20 @@ function collectFailoverDetailCandidates(
     return;
   }
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    const normalized = truncateUtf16Safe(String(value).trim(), MAX_FAILOVER_DETAIL_CHARS);
+    const text = String(value).trim();
+    // Clipping first can lose a closing quote and turn a rejected value
+    // into an apparently independent service error in the detail copy.
+    const normalized = truncateUtf16Safe(
+      text.length > MAX_FAILOVER_DETAIL_CHARS ? withoutRejectedInput(text) : text,
+      MAX_FAILOVER_DETAIL_CHARS,
+    );
     if (normalized && !candidates.includes(normalized)) {
       candidates.push(normalized);
     }
-    if (typeof value === "string") {
-      const trimmed = value.trim();
-      if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
-        try {
-          collectFailoverDetailCandidates(JSON.parse(trimmed) as unknown, candidates, seen);
-        } catch {}
-      }
+    if (text.startsWith("{") && text.endsWith("}")) {
+      try {
+        collectFailoverDetailCandidates(JSON.parse(text) as unknown, candidates, seen);
+      } catch {}
     }
     return;
   }

@@ -259,7 +259,7 @@ export function classifyFailoverSignalCore(
   input: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
 ): FailoverClassification | null {
-  const signal = classificationSignal(input);
+  const { signal, rejectedInput } = classificationSignal(input);
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
   }
@@ -384,10 +384,23 @@ export function classifyFailoverSignalCore(
   if (codeReason === "auth_permanent") {
     return toReasonClassification(codeReason);
   }
+  // A bare final proxy status can confirm a real server failure even when
+  // the wrapper still labels its rejected input as a format error.
+  const confirmedOutage =
+    rejectedInput &&
+    !providerPluginReason &&
+    effectiveMessageClassification?.kind === "reason" &&
+    effectiveMessageClassification.reason === "format" &&
+    inferredStatus !== undefined &&
+    inferredStatus >= 500 &&
+    inferredStatus < 600 &&
+    [signal.message, ...(signal.details ?? [])].some(
+      (text) => parseApiErrorInfo(text, "rejection")?.upstreamStatus === inferredStatus,
+    );
   const statusClassification = classifyFailoverClassificationFromHttpStatus(
     inferredStatus,
     signal.message,
-    effectiveMessageClassification,
+    confirmedOutage ? null : effectiveMessageClassification,
     signal.status,
     signal.provider,
     {
@@ -422,7 +435,9 @@ export function classifyFailoverSignalCore(
       return { ...classification, sameModelRetry: false };
     }
   }
-  return classification;
+  // A confirmed rejection without an HTTP status still explains an empty
+  // assistant turn. Treating it as unknown would resubmit the same input.
+  return classification ?? (rejectedInput ? toReasonClassification("format") : null);
 }
 export function isCloudCodeAssistFormatError(raw: string): boolean {
   return !isImageDimensionErrorMessage(raw) && matchesFormatErrorPattern(raw);

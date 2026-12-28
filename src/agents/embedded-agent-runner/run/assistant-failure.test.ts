@@ -1315,6 +1315,7 @@ describe("assistant failure fallback guards", () => {
     return failure;
   }
   it.each([
+    { errorMessage: 'Invalid value for mode: "too many requests"' },
     { errorMessage: "Model prompt projection lost its canonical user turn" },
     { errorMessage: "Request rejected by content policy", errorType: "invalid_request_error" },
   ])("stops unchanged retries and model fallback for $errorMessage", async (fields) => {
