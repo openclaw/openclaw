@@ -43,7 +43,7 @@ describe("applyMemoryWikiMutation", () => {
     };
     if (update) {
       const original =
-        "---\n# provenance: imported from the OKF export\npageType: entity\nid: entity.alpha\ntitle: Alpha\nsourceIds: [source.old]\nconfidence: 0.3\nbuild: 00123\nbig: 12345678901234567890\ntags:\n  - alpha # team tag\n---\n\n# Alpha\n\n## Notes\n<!-- openclaw:human:start -->\nkeep this note\n<!-- openclaw:human:end -->\n";
+        "---\n# provenance: imported from the OKF export\npageType: entity\nid: entity.alpha\ntitle: Alpha\nsourceIds: [source.old]\nconfidence: 0.3\nbuild: 00123\nbig: 12345678901234567890\ntags:\n  - alpha # team tag\n---\n\n# Alpha\n\n## Notes\n<!-- openclaw:human:start -->\nkeep this note\rsecond line\n<!-- openclaw:human:end -->\n";
       await write(target, original);
     }
     const result = await mutate(config, {
@@ -81,7 +81,7 @@ describe("applyMemoryWikiMutation", () => {
         "build: 00123\nbig: 12345678901234567890\ntags:\n  - alpha # team tag\n",
       );
       expect(parsed.frontmatter).not.toHaveProperty("confidence");
-      expect(parsed.body).toContain("keep this note");
+      expect(raw).toContain("keep this note\rsecond line");
     } else {
       expect(parsed.body).toContain("## Summary");
       expect(parsed.body).toContain("<!-- openclaw:wiki:generated:start -->");

@@ -136,12 +136,11 @@ export function parseWikiMarkdown(
   content: string,
   format: "wiki" | "okf" = "wiki",
 ): ParsedWikiMarkdown {
-  const source = format === "wiki" ? content.replace(/\r(?!\n)/g, "\n") : content;
-  const match = source.match(format === "okf" ? OKF_FRONTMATTER_PATTERN : FRONTMATTER_PATTERN);
+  const match = content.match(format === "okf" ? OKF_FRONTMATTER_PATTERN : FRONTMATTER_PATTERN);
   if (!match) {
     return { hasFrontmatter: false, frontmatter: {}, body: content };
   }
-  const frontmatter = match[1]!;
+  const frontmatter = format === "wiki" ? match[1]!.replace(/\r(?!\n)/g, "\n") : match[1]!;
   const parsed = asNullableRecord(YAML.parse(frontmatter) as unknown);
   if (!parsed) {
     throw new TypeError("Wiki frontmatter must be a YAML mapping");
@@ -149,7 +148,7 @@ export function parseWikiMarkdown(
   return {
     hasFrontmatter: true,
     frontmatter: parsed,
-    body: source.slice(match[0].length),
+    body: content.slice(match[0].length),
   };
 }
 
