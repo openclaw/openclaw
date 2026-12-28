@@ -1239,6 +1239,72 @@ export function collectUnusedDependencyCaches(lock, current = "") {
   return retired.map(({ path }) => path);
 }
 
+function assertTransitionPath(cache, row) {
+  const name = basename(row.path);
+  if (
+    row.path !== join(cache, name) ||
+    !/^[a-f0-9]{64}$/.test(row.entry_key) ||
+    !(
+      (row.kind === "install" && /^install-[0-9]+-[A-Za-z0-9]+$/.test(name)) ||
+      (row.kind === "retire" && /^retired-[a-f0-9-]+$/.test(name))
+    )
+  ) {
+    throw new Error("PR dependency transition is outside the lifetime namespace");
+  }
+}
+
+// scripts/pr removes failed stages in finally. Only the missing stage whose
+// recorded directory reached the entry can own an interrupted publication.
+function classifyDependencyReplay(cache, rows, identity) {
+  const stages = [];
+  const missing = [];
+  const detaches = [];
+  for (const row of rows) {
+    assertTransitionPath(cache, row);
+    const present = lstatSync(row.path, { throwIfNoEntry: false });
+    if (row.kind === "retire") {
+      if (!present) {
+        detaches.push(row);
+      }
+    } else if (!present) {
+      missing.push(row);
+    } else if (rowMatches(row, "", directory(row.path))) {
+      stages.push(row);
+    } else {
+      throw new Error("PR dependency stage identity changed");
+    }
+  }
+  const publication = missing.find((row) => rowMatches(row, "", identity));
+  // A nonmatching legacy stage without an operation lifetime cannot own the
+  // entry. Leave its record alone when replaying a verified detach.
+  if (!publication && missing.every((row) => row.retired === null)) {
+    return { detaches };
+  }
+  const leases = new Set();
+  const inodes = new Set();
+  for (const row of missing) {
+    if (
+      !publication ||
+      (row.retired !== 0 && row.retired !== 1) ||
+      row.dev !== String(identity.dev) ||
+      row.uid !== String(identity.uid) ||
+      row.mode !== String(identity.mode) ||
+      !/^[1-9][0-9]{0,19}$/.test(row.ino) ||
+      BigInt.asUintN(64, BigInt(row.ino)) !== BigInt(row.ino) ||
+      inodes.has(row.ino) ||
+      leases.has(row.lease_path) ||
+      dirname(row.lease_path) !== cache ||
+      !/^lifetime-[0-9]+-[a-f0-9-]+$/.test(basename(row.lease_path)) ||
+      !rowMatches(row, "lease_", physicalFile(row.lease_path))
+    ) {
+      throw new Error("PR dependency publication identity changed or ambiguous");
+    }
+    inodes.add(row.ino);
+    leases.add(row.lease_path);
+  }
+  return { publication, stages, missing };
+}
+
 function collectDependencyRetirements(lock, current, retired) {
   const context = ledger(lock);
   // Retained workflow versions call this export directly, without the wrapper sweep.
@@ -1255,9 +1321,11 @@ function collectDependencyRetirements(lock, current, retired) {
   const registered = context.db.prepare("SELECT 1 FROM installations WHERE key = ?");
   const anchorKey = (row) => JSON.stringify([row.anchor_path, row.anchor_dev, row.anchor_ino]);
   const transitions = `
-    SELECT t.*, l.retired FROM dependency_transitions t
+    SELECT t.*, l.retired, l.lease_path, l.dev AS lease_dev, l.ino AS lease_ino,
+      l.uid AS lease_uid, l.mode AS lease_mode FROM dependency_transitions t
     LEFT JOIN operation_lifetimes l ON l.anchor_path = t.anchor_path
       AND l.anchor_dev = t.anchor_dev AND l.anchor_ino = t.anchor_ino`;
+  const related = context.db.prepare(`${transitions} WHERE t.entry_key = ?`);
   const requestedKey = basename(current);
   const blocking = new Map();
   const publishers = new Set();
@@ -1267,35 +1335,27 @@ function collectDependencyRetirements(lock, current, retired) {
     !registered.get(requestedKey) &&
     lstatSync(current, { throwIfNoEntry: false })
   ) {
-    const related = context.db
-      .prepare(`${transitions} WHERE t.entry_key = ?`)
-      .all(requestedKey)
-      .filter((row) => dirname(row.path) === context.cache);
-    const missingStages = related.filter(
-      (row) =>
-        row.kind === "install" &&
-        row.retired !== null &&
-        !lstatSync(row.path, { throwIfNoEntry: false }),
+    const replay = classifyDependencyReplay(
+      context.cache,
+      related.all(requestedKey),
+      directory(current),
     );
-    const [publication] = missingStages;
-    if (
-      missingStages.length > 1 ||
-      (publication && !rowMatches(publication, "", directory(current)))
-    ) {
-      throw new Error("PR dependency publication identity changed or ambiguous");
-    }
-    for (const row of related) {
-      if (row.kind === "install") {
-        if (!publication || row.retired === null) {
-          continue;
-        }
-        if (!row.retired) {
+    if (replay.publication) {
+      for (const row of [...replay.stages, ...replay.missing]) {
+        if (row.retired === 0) {
           publishers.add(anchorKey(row));
         }
-        // Resolve competitors first. An old, already-drained retirement cannot
-        // own the renamed stage or take a slot from its publication.
-        blocking.set(row.path, row === publication ? 1 : 2);
-      } else if (!publication && !lstatSync(row.path, { throwIfNoEntry: false })) {
+      }
+      // Absent failed competitors cost no directory slots. Resolve physical
+      // competitors first, then the publication, before stale retirements.
+      for (const row of replay.stages) {
+        if (row.retired !== null) {
+          blocking.set(row.path, 2);
+        }
+      }
+      blocking.set(replay.publication.path, 1);
+    } else {
+      for (const row of replay.detaches) {
         blocking.set(row.path, 1);
       }
     }
@@ -1410,9 +1470,8 @@ function collectDependencyRetirements(lock, current, retired) {
     }
   }
   const ordered = context.db.prepare(`${transitions} ORDER BY t.path`).all();
-  const competingStages = context.db.prepare(
-    `${transitions} WHERE t.entry_key = ? AND t.path != ? AND t.kind = 'install'`,
-  );
+  const removeTransition = context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?");
+  const absentCompetitors = new Set();
   if (blocking.size) {
     ordered.sort((a, b) => (blocking.get(b.path) ?? 0) - (blocking.get(a.path) ?? 0));
   }
@@ -1420,48 +1479,47 @@ function collectDependencyRetirements(lock, current, retired) {
     if (budget <= 0) {
       break;
     }
-    if (row.kind === "install" && !row.retired) {
+    if (row.kind === "install" && (row.retired !== 1 || absentCompetitors.has(row.path))) {
       continue;
     }
+    assertTransitionPath(context.cache, row);
     const entry = join(context.cache, row.entry_key);
-    if (
-      dirname(row.path) !== context.cache ||
-      !/^[a-f0-9]{64}$/.test(row.entry_key) ||
-      !/^(?:install-[0-9]+-[A-Za-z0-9]+|retired-[a-f0-9-]+)$/.test(basename(row.path))
-    ) {
-      throw new Error("PR dependency transition is outside the lifetime namespace");
-    }
     const source = lstatSync(row.path, { throwIfNoEntry: false }) ? row.path : entry;
-    if (source === entry && registered.get(row.entry_key)) {
-      context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
-      continue;
-    }
-    if (!lstatSync(source, { throwIfNoEntry: false })) {
-      context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
+    if (
+      (source === entry && registered.get(row.entry_key)) ||
+      !lstatSync(source, { throwIfNoEntry: false })
+    ) {
+      removeTransition.run(row.path);
       continue;
     }
     const identity = directory(source);
-    // An old retirement can match a live publication after inode reuse. A
-    // competing install still at its recorded stage cannot own the entry.
+    let completed = [row];
+    // Re-read after settlement under the same lock, including on standalone
+    // sweeps. A stale retirement can match a live publication after inode reuse.
     if (source === entry) {
-      const stages = competingStages.all(row.entry_key, row.path);
-      const blocked = stages.some((stage) => {
-        if (row.kind === "install" || rowMatches(stage, "", identity)) {
-          return true;
+      const replay = classifyDependencyReplay(context.cache, related.all(row.entry_key), identity);
+      if (replay.publication) {
+        // Only the matching row acts. Skip its absent siblings in this
+        // snapshot, including after the transaction removes their records.
+        for (const stage of replay.missing) {
+          if (stage !== replay.publication) {
+            absentCompetitors.add(stage.path);
+          }
         }
-        // Failed legacy stages with no lifetime and a different identity
-        // cannot have published this directory.
-        if (stage.retired === null) {
-          return false;
+        if (
+          replay.publication.path !== row.path ||
+          replay.stages.length ||
+          replay.missing.some((stage) => stage.retired !== 1)
+        ) {
+          continue;
         }
-        return (
-          dirname(stage.path) !== context.cache ||
-          !lstatSync(stage.path, { throwIfNoEntry: false }) ||
-          !rowMatches(stage, "", directory(stage.path))
-        );
-      });
-      if (blocked) {
-        continue;
+        if (
+          replay.missing.some((stage) => lstatSync(stage.path, { throwIfNoEntry: false })) ||
+          !same(directory(entry), identity)
+        ) {
+          throw new Error("PR dependency publication changed before replay");
+        }
+        completed = replay.missing;
       }
     }
     const unrecordedStage = row.kind === "install" && source === row.path && row.dev === null;
@@ -1470,7 +1528,11 @@ function collectDependencyRetirements(lock, current, retired) {
     }
     if (row.kind === "install") {
       rmSync(source, { recursive: true });
-      context.db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(row.path);
+      transaction(context, () => {
+        for (const stage of completed) {
+          removeTransition.run(stage.path);
+        }
+      });
     } else {
       if (source !== row.path) {
         renameSync(source, row.path);

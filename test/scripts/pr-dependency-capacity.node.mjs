@@ -543,90 +543,196 @@ function seedInstallations(cache, db) {
   }
 }
 
+async function replayFixture(t) {
+  const f = fixture(t);
+  const api = await import(pathToFileURL(lifetime));
+  const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+  api.withDependencyCacheLock(cache, () => {});
+  const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+  t.after(() => db.close());
+  const requested = join(cache, key(0));
+  const transitions = db.prepare("SELECT kind FROM dependency_transitions ORDER BY kind");
+  const kinds = () => transitions.all().map((row) => row.kind);
+  const stdio = ["pipe", "pipe", "pipe", ...Array(4).fill("ignore")];
+  const run = (role, body, lifetimePath, lifetimeFd) => {
+    const path = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${role}`);
+    mkdirSync(path, { mode: 0o700 });
+    const anchorFd = openSync(path, "r");
+    try {
+      return f.run(process.execPath, ["--input-type=module", "-", cache, requested, path], {
+        input: `import * as api from ${JSON.stringify(pathToFileURL(lifetime).href)};
+const [cache, entry, path] = process.argv.slice(2);
+const anchor = api.claimCreatedAnchor(path, process.ppid);
+${body}`,
+        env: lifetimePath ? { ...f.env, OPENCLAW_PR_LIFETIME_FILE: lifetimePath } : f.env,
+        stdio: [...stdio, lifetimeFd ?? "ignore", "ignore", anchorFd],
+      });
+    } finally {
+      closeSync(anchorFd);
+    }
+  };
+  const stage = (suffix) => {
+    const lease = join(cache, `lifetime-${process.pid}-${suffix}`);
+    const fd = openSync(lease, "wx+", 0o600);
+    let open = true;
+    const release = () => {
+      if (open) {
+        closeSync(fd);
+        open = false;
+      }
+    };
+    t.after(release);
+    succeeded(
+      f.run(
+        "python3",
+        ["-I", "-B", "-S", resolve("scripts/pr-lib/cache-lifetime-process.py"), "shared", "7"],
+        { stdio: [...stdio, fd] },
+      ),
+    );
+    const result = run(
+      `publisher-${suffix}`,
+      "process.stdout.write(api.withDependencyCacheLock(cache, lock => api.stageDependencyCache(lock, entry, anchor)));",
+      lease,
+      fd,
+    );
+    succeeded(result);
+    const path = result.stdout;
+    assert.ok(path.startsWith(cache + "/install-") && realpathSync(path) === path);
+    return { path, release };
+  };
+  const miss = (role) => {
+    const result = run(
+      role,
+      'if (api.collectAndHoldDependencyCache(cache, entry, anchor)) throw new Error("unexpected hit");',
+    );
+    succeeded(result);
+    assert.doesNotMatch(result.stderr, /Warning:/);
+    assert.equal(existsSync(requested), false);
+    assert.deepEqual(kinds(), []);
+  };
+  const collect = () => {
+    const result = f.run(process.execPath, [lifetime, "collect"]);
+    succeeded(result);
+    assert.doesNotMatch(result.stderr, /Warning:/);
+  };
+  return { api, cache, db, requested, kinds, stage, miss, collect };
+}
+
 test(
   "interrupted publication after a completed eviction replays before the stale retirement",
   { skip: process.platform === "win32" },
   async (t) => {
-    const f = fixture(t);
-    const api = await import(pathToFileURL(lifetime));
-    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
-    api.withDependencyCacheLock(cache, () => {});
-    const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
-    t.after(() => db.close());
+    const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
     seedInstallations(cache, db);
-    const requested = join(cache, key(0));
-    const transitions = db.prepare("SELECT kind FROM dependency_transitions ORDER BY kind");
-    const kinds = () => transitions.all().map((row) => row.kind);
-    const stdio = ["pipe", "pipe", "pipe", ...Array(4).fill("ignore")];
-    const run = (role, body, lifetimePath, lifetimeFd) => {
-      const path = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${role}`);
-      mkdirSync(path, { mode: 0o700 });
-      const anchorFd = openSync(path, "r");
-      try {
-        return f.run(process.execPath, ["--input-type=module", "-", cache, requested, path], {
-          input: `import * as api from ${JSON.stringify(pathToFileURL(lifetime).href)};
-import { renameSync } from "node:fs";
-const [cache, entry, path] = process.argv.slice(2);
-const anchor = api.claimCreatedAnchor(path, process.ppid);
-${body}`,
-          env: lifetimePath ? { ...f.env, OPENCLAW_PR_LIFETIME_FILE: lifetimePath } : f.env,
-          stdio: [...stdio, lifetimeFd ?? "ignore", "ignore", anchorFd],
-        });
-      } finally {
-        closeSync(anchorFd);
-      }
-    };
     const prior = identity(requested);
-    succeeded(f.run(process.execPath, [lifetime, "collect"]));
+    collect();
     assert.equal(existsSync(requested), false);
     assert.deepEqual(kinds(), ["retire"]);
-    const lease = join(cache, `lifetime-${process.pid}-abc`);
-    const fd = openSync(lease, "wx+", 0o600);
-    try {
-      succeeded(
-        f.run(
-          "python3",
-          ["-I", "-B", "-S", resolve("scripts/pr-lib/cache-lifetime-process.py"), "shared", "7"],
-          { stdio: [...stdio, fd] },
-        ),
+    const publisher = stage("a");
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    assert.deepEqual(kinds(), ["install", "retire"]);
+    // Model inode reuse while the publisher still owns the renamed stage.
+    const publication = identity(requested);
+    const update = db.prepare("UPDATE dependency_transitions SET ino = ? WHERE kind = 'retire'");
+    update.run(publication[1]);
+    for (const current of ["", join(cache, key(1)), requested]) {
+      const detached = api.withDependencyCacheLock(cache, (cacheLock) =>
+        api.collectUnusedDependencyCaches(cacheLock, current),
       );
-      succeeded(
-        run(
-          "publisher",
-          `const stage = api.withDependencyCacheLock(cache, lock => api.stageDependencyCache(lock, entry, anchor));
-renameSync(stage, entry);`,
-          lease,
-          fd,
-        ),
-      );
+      assert.deepEqual(detached, []);
+      assert.deepEqual(identity(requested), publication);
       assert.deepEqual(kinds(), ["install", "retire"]);
-      // Model inode reuse while the publisher still owns the renamed stage.
-      const publication = identity(requested);
-      const update = db.prepare("UPDATE dependency_transitions SET ino = ? WHERE kind = 'retire'");
-      update.run(publication[1]);
-      for (const current of ["", join(cache, key(1)), requested]) {
-        const detached = api.withDependencyCacheLock(cache, (cacheLock) =>
-          api.collectUnusedDependencyCaches(cacheLock, current),
-        );
-        assert.deepEqual(detached, []);
-        assert.deepEqual(identity(requested), publication);
-        assert.deepEqual(kinds(), ["install", "retire"]);
-      }
-      update.run(prior[1]);
-    } finally {
-      closeSync(fd);
     }
+    update.run(prior[1]);
+    publisher.release();
     for (const role of ["caller", "again"]) {
-      const result = run(
-        role,
-        'if (api.collectAndHoldDependencyCache(cache, entry, anchor)) throw new Error("unexpected hit");',
-      );
-      succeeded(result);
-      assert.doesNotMatch(result.stderr, /Warning:/);
-      assert.equal(existsSync(requested), false);
-      assert.deepEqual(kinds(), []);
+      miss(role);
       assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
     }
+  },
+);
+
+for (const first of ["lookup", "standalone"]) {
+  test(
+    `interrupted publication with a failed competing installer recovers on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const publisher = stage("a");
+      const failed = stage("b");
+      assert.notEqual(identity(publisher.path)[1], identity(failed.path)[1]);
+      // scripts/pr removes a failed stage in finally. Another publisher may
+      // then exit between the rename and its installation transaction.
+      rmSync(failed.path, { recursive: true });
+      api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+      const before = identity(requested);
+      publisher.release();
+      if (first === "standalone") {
+        collect();
+        assert.deepEqual(identity(requested), before);
+        assert.deepEqual(kinds(), ["install", "install"]);
+      }
+      failed.release();
+      if (first === "standalone") {
+        collect();
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), []);
+      } else {
+        miss("caller");
+      }
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+}
+
+test(
+  "interrupted publication retains ambiguous or unverified competing records",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, requested, kinds, stage } = await replayFixture(t);
+    const publisher = stage("a");
+    const failed = stage("b");
+    const record = db
+      .prepare("SELECT rowid, * FROM dependency_transitions WHERE path = ?")
+      .get(failed.path);
+    const replacementPath = join(cache, "replacement");
+    mkdirSync(replacementPath, { mode: 0o700 });
+    rmSync(failed.path, { recursive: true });
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    publisher.release();
+    failed.release();
+    const before = identity(requested);
+    const refusal = (error) => {
+      for (const current of [requested, ""]) {
+        assert.throws(
+          () =>
+            api.withDependencyCacheLock(cache, (cacheLock) =>
+              api.collectUnusedDependencyCaches(cacheLock, current),
+            ),
+          error,
+        );
+        assert.deepEqual(identity(requested), before);
+        assert.deepEqual(kinds(), ["install", "install"]);
+      }
+    };
+    for (const [field, value, error] of [
+      ["ino", before[1], /ambiguous/],
+      ["ino", null, /ambiguous/],
+      ["ino", "invalid", /ambiguous/],
+      ["ino", "18446744073709551616", /ambiguous/],
+      ["anchor_ino", "0", /ambiguous/],
+      ["path", join(cache, "retired-a"), /outside the lifetime namespace/],
+    ]) {
+      const update = db.prepare(`UPDATE dependency_transitions SET ${field} = ? WHERE rowid = ?`);
+      update.run(value, record.rowid);
+      refusal(error);
+      update.run(record[field], record.rowid);
+    }
+    const replacement = identity(replacementPath);
+    renameSync(replacementPath, failed.path);
+    refusal(/stage identity changed|transition identity changed/);
+    assert.deepEqual(identity(failed.path), replacement);
   },
 );
 
