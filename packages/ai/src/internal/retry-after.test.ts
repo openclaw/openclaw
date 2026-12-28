@@ -181,6 +181,8 @@ describe("provider error retry authority", () => {
     expect(delay({ details: [{ received: nested }] })).toBe(2);
     expect(delay({ attempts: [nested, {}] })).toBe(2);
     expect(delay({ attempts: [{}, nested] })).toBe(12);
+    expect(delay({ attempts: [{}], detail: details[0] })).toBe(12);
+    expect(delay({ attempts: [{}], body: { message: "notice" }, error: nested })).toBe(12);
     expect(delay({ attempts: [{}, { details: { error: { details } } }] })).toBe(12);
     expect(delay({ body: { details: [{ "@type": "other", retryDelay: "12s" }] } })).toBe(2);
     expect(get).not.toHaveBeenCalled();

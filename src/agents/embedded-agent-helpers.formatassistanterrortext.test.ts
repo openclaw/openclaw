@@ -1330,6 +1330,29 @@ describe("formatAssistantErrorText", () => {
     expect(shadowed.retryAfterMs).toBe(2000);
   });
 
+  it("honors independent provider waits beside a proxy attempt list before clipping", () => {
+    const wait = (seconds: number) => ({
+      details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: `${seconds}s` }],
+    });
+    for (const [selected, sibling, expected] of [
+      [{}, 75, 75000],
+      [wait(12), 75, 75000],
+      [wait(75), 12, 75000],
+      [{}, 12, 12000],
+    ] as const) {
+      const projected = projectProviderError({
+        status: 429,
+        message: "Too many requests",
+        headers: { "retry-after": "2" },
+        body: { attempts: [wait(95), selected], detail: wait(sibling), padding: "x".repeat(800) },
+      });
+      expect(projected.errorBody).toContain("[truncated]");
+      expect(projected.retryAfterMs).toBe(expected);
+      const copy = makeAssistantMessageFixture(structuredClone(projected));
+      expect(buildAssistantFailoverSignal(copy).retryAfterMs).toBe(expected);
+    }
+  });
+
   it("counts captured RetryInfo beyond the raw SDK scan without borrowing a shadowed body", () => {
     const headers = { "retry-after": "2" };
     const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };

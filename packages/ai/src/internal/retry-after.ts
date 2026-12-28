@@ -326,25 +326,19 @@ function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
     if (Array.isArray(value)) {
       for (const key of Object.keys(value)) {
         if (/^(?:0|[1-9]\d*)$/u.test(key)) {
-          const entry = ownDataValue(value, key);
-          floor = maxDefined(floor, retryInfoSeconds(entry));
-          visit(entry);
+          visit(ownDataValue(value, key));
         }
       }
       return;
     }
+    floor = maxDefined(floor, retryInfoSeconds(value));
     const attempts = ownDataValue(value, "attempts");
     if (Array.isArray(attempts) && attempts.length) {
       visit(ownDataValue(attempts, String(attempts.length - 1)));
-      return;
     }
-    visit(
-      ownDataValue(value, "errorBody") ??
-        ownDataValue(value, "body") ??
-        ownDataValue(value, "error"),
-    );
-    visit(ownDataValue(value, "detail"));
-    visit(ownDataValue(value, "details"));
+    for (const key of ["error", "body", "errorBody", "detail", "details"]) {
+      visit(ownDataValue(value, key));
+    }
   }
   visit(snapshot);
   return floor;
