@@ -501,6 +501,32 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       { "*": denyList(), G1: allowAll, g1: { name: "Room" } },
       { "*": none, G1: full, g1: {} },
     ],
+    [
+      "an allowed group over a default that was already off",
+      { "*": none, G1: allowAll },
+      { "*": none, G1: full, g1: full },
+    ],
+    [
+      "an empty sender list beside a rule",
+      { "*": { toolsBySender: {} }, G1: denyList() },
+      { "*": {}, G1: none, g1: none },
+    ],
+    ["only an empty sender list", { "*": { toolsBySender: {} } }, { "*": {} }],
+    [
+      "a blocked default and a group with an empty rule",
+      { "*": denyList(), G1: { tools: {} } },
+      { "*": none, G1: full, g1: full },
+    ],
+    [
+      "a sender list that limits nobody beside a rule",
+      { "*": { toolsBySender: { M1: { allow: ["*"] } } }, G1: denyList() },
+      { "*": {}, G1: none, g1: none },
+    ],
+    [
+      "only a sender list that limits nobody",
+      { "*": { toolsBySender: { M1: { allow: ["*"] } } } },
+      { "*": {} },
+    ],
     ["only converted rules", { "*": none }, undefined],
     ["no tool rules", { "*": { requireMention: false } }, undefined],
   ])("keeps the root's group tools for named accounts with %s", (_name, groups, expected) => {
@@ -516,6 +542,22 @@ describe("Tencent QQBot 2.0 config migrations", () => {
       expected !== undefined,
     );
     expect(migrate(config).changes).toEqual([]);
+  });
+
+  it.each([
+    ["no senders", { toolsBySender: {} }, {}],
+    ["an unlimited sender", { toolsBySender: { M1: { allow: ["*"] } } }, {}],
+    ["a rule", denyList(), none],
+  ])("keeps %s after the retired plugin rewrites the root's groups", (_name, rule, expected) => {
+    const { config, qqbot } = migrateChannel({
+      groups: { "*": rule },
+      accounts: { work: { appId: "2" } },
+    });
+    expect(qqbot?.groups).toEqual({ "*": none });
+    Object.assign(qqbot ?? {}, { groups: { "*": { tools: { deny: ["*"] } } } });
+    const again = migrate(config).qqbot;
+    expect(again?.groups).toEqual({ "*": none });
+    expect(again).toHaveProperty("accounts.work.groups", { "*": expected });
   });
 
   it("keeps an account's own groups and reads an empty list like before", () => {

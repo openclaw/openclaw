@@ -279,13 +279,20 @@ function mostRestrictiveTencentToolPolicy(
 }
 
 function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: object): void {
-  const groups = Object.entries(rootGroups).map(([groupId, group]) => {
-    const rules = Object.entries(getRecord(group) ?? {}).filter(
-      ([key, value]) => key.startsWith("tools") || (key === "toolPolicy" && value === "none"),
+  let hasRules = false;
+  const groups = Object.entries(rootGroups).map(([groupId, value]) => {
+    const group = getRecord(value) ?? {};
+    const rules = Object.entries(group).filter(
+      ([key, rule]) =>
+        key === "tools" ||
+        (key === "toolsBySender" &&
+          Object.values(getRecord(rule) ?? [rule]).some((p) => mapTencentToolPolicy(p) === "none")),
     );
-    return [groupId, Object.fromEntries(rules)] as const;
+    hasRules ||= rules.length > 0 || Object.hasOwn(group, "toolsBySender");
+    const off = group.toolPolicy === "none";
+    return [groupId, off ? { tools: { deny: ["*"] } } : Object.fromEntries(rules)] as const;
   });
-  if (groups.some(([, rules]) => "tools" in rules || "toolsBySender" in rules)) {
+  if (hasRules) {
     const usable = params.entry.groups == null || getRecord(params.entry.groups) !== null;
     params.entry.groups = usable ? Object.fromEntries(groups) : params.entry.groups;
     params.changes.push(
