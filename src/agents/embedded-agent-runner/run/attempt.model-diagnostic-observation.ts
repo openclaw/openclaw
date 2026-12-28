@@ -365,9 +365,10 @@ function observeModelResponse(
   if (kind === "chunk") {
     if (toolIndex !== undefined && isRecord(value)) {
       const decision = typeof timing?.pendingOutput === "object" ? timing.pendingOutput : toolIndex;
+      const observed = state.timeToFirstTokenMs ?? state.timeToFirstTokenUpperBoundMs;
+      const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
       if (
-        state.timeToFirstTokenMs === undefined &&
-        state.timeToFirstTokenUpperBoundMs === undefined &&
+        (observed === undefined || arrival < observed) &&
         ((value.type === "toolcall_delta" &&
           typeof value.delta === "string" &&
           (typeof decision === "number"
@@ -377,9 +378,10 @@ function observeModelResponse(
           (value.type === "toolcall_end" && isNormalizedToolCall(value.toolCall)))
       ) {
         const tools = (state.pendingTools ??= new Map());
-        if (!tools.has(decision)) {
+        const previous = tools.get(decision);
+        if (!previous || arrival < previous.elapsed) {
           tools.set(decision, {
-            elapsed: toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt),
+            elapsed: arrival,
             buffered:
               toolSnapshot !== undefined ||
               value.type !== "toolcall_delta" ||

@@ -426,6 +426,13 @@ function retainedValueFragment(preview: ToolPreview, text: string) {
   return undefined;
 }
 
+function rejectPreview(preview: ToolPreview) {
+  preview.decision.confirmed = false;
+  for (const part of preview.fragments ?? []) {
+    part.decision.confirmed = false;
+  }
+}
+
 function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
   if (!tool || tool.id !== preview.id || tool.name !== preview.name || !preview.raw.trim()) {
     return false;
@@ -445,14 +452,19 @@ function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
     if (encoded.startsWith(value) || raw?.startsWith(value)) {
       return true;
     }
+    try {
+      const original: unknown = JSON.parse(value);
+      if (stableStringify(original) === stableStringify(tool.arguments)) {
+        return true;
+      }
+    } catch {}
     const part =
       retainedValueFragment(preview, encoded) ?? (raw && retainedValueFragment(preview, raw));
     if (part) {
       part.confirmed = true;
       return part === preview.decision;
     }
-    const original: unknown = JSON.parse(value);
-    return stableStringify(original) === stableStringify(tool.arguments);
+    return false;
   } catch {
     return false;
   }
@@ -496,7 +508,7 @@ export class AssistantMessageEventStream
     let preview = pending[key];
     if (!preview || preview.id !== block.id || preview.name !== block.name) {
       if (preview) {
-        preview.decision.confirmed = false;
+        rejectPreview(preview);
       }
       const seed = pending.seed;
       const prefix =
@@ -740,9 +752,7 @@ export class AssistantMessageEventStream
           : undefined;
       for (const preview of [pending.seed, pending.live, pending.end]) {
         if (preview) {
-          for (const part of preview.fragments ?? []) {
-            part.decision.confirmed = false;
-          }
+          rejectPreview(preview);
           preview.decision.confirmed = confirmsPreview(preview, accepted);
         }
       }

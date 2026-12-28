@@ -2256,6 +2256,46 @@ it.each(
   },
 );
 
+it.each(["name", "id"])("SDK retained preview: replaced %s before error", async (field) => {
+  const source = createAssistantMessageEventStream();
+  const stream = await wrapStreamFnWithDiagnosticModelCallEvents(() => source, {
+    runId: "replaced",
+    provider: openRouterModel.provider,
+    model: openRouterModel.id,
+    api: openRouterModel.api,
+    trace: createDiagnosticTraceContext(),
+    nextCallId: () => "sdk",
+  })(openRouterModel, { messages: [] });
+  const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: {} };
+  const parts = ['{"q":"', 'old"}', '{"q":'];
+  for (const [index, delta] of parts.entries()) {
+    const partial = makeAssistantMessageFixture({
+      content: [index === 2 ? { ...tool, [field]: "changed" } : tool],
+    });
+    source.push({ type: "toolcall_delta", contentIndex: 0, partial, delta });
+  }
+  const error = makeAssistantMessageFixture({
+    stopReason: "error",
+    content: [],
+    errorMessage: "rejected",
+  });
+  source.push({ type: "error", reason: "error", error });
+  source.end(error);
+  const seen = [];
+  for await (const ev of stream) {
+    if (ev.type === "toolcall_delta") {
+      seen.push(ev.delta);
+    }
+  }
+  expect(seen).toEqual(parts);
+  expect((await stream.result()).content).toEqual([]);
+  expect(await exportedTiming()).toEqual({
+    bound: undefined,
+    first: undefined,
+    generation: undefined,
+  });
+});
+
 it.each(
   (["length", "stop"] as const).flatMap((reason) =>
     [false, true].flatMap((resultOnly) =>
@@ -2297,6 +2337,11 @@ it.each(
         "syntax revised",
         "seed syntax revised",
         "seed syntax shared",
+        "spaced complete",
+        "backdated retained",
+        "backdated revised",
+        "backdated buffered retained",
+        "backdated buffered revised",
         ...(resultOnly ? [] : ["ended retained", "ended revised"]),
       ].map((mode) => ({ reason, resultOnly, mode })),
     ),
@@ -2381,23 +2426,32 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 60);
-    const fragments = mode.startsWith("snapshot only ")
-      ? []
-      : mode.includes("syntax ")
-        ? [mode.startsWith("seed syntax ") ? ',"q":"' : '{"q":"', "rea", 'dy"}']
-        : mode.includes(" fragmented ")
-          ? ['{"q":"rea', 'dy"}']
-          : mode.includes(" partial ")
-            ? ['{"q":"rea']
-            : mode.startsWith("nested ")
-              ? ['{"status":']
-              : mode.startsWith("prefix ")
-                ? ['"ready"}']
-                : mode.startsWith("signature ")
-                  ? ['{"q": "rea']
-                  : mode.startsWith("split ")
-                    ? ['{"q":"', 'ready"}']
-                    : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
+    const backdated = mode.startsWith("backdated ");
+    const heldText = mode.startsWith("backdated buffered ");
+    const fragments =
+      mode === "spaced complete"
+        ? ['{"q":"', "ready", '" }']
+        : backdated || mode.startsWith("snapshot only ")
+          ? []
+          : mode.includes("syntax ")
+            ? [mode.startsWith("seed syntax ") ? ',"q":"' : '{"q":"', "rea", 'dy"}']
+            : mode.includes(" fragmented ")
+              ? ['{"q":"rea', 'dy"}']
+              : mode.includes(" partial ")
+                ? ['{"q":"rea']
+                : mode.startsWith("nested ")
+                  ? ['{"status":']
+                  : mode.startsWith("prefix ")
+                    ? ['"ready"}']
+                    : mode.startsWith("signature ")
+                      ? ['{"q": "rea']
+                      : mode.startsWith("split ")
+                        ? ['{"q":"', 'ready"}']
+                        : [
+                            mode === "formatted"
+                              ? '{ "q": "ready" }'
+                              : JSON.stringify(tool.arguments),
+                          ];
     if (mode === "prefix end revised") {
       source.push({
         type: "toolcall_end",
@@ -2444,7 +2498,19 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 80);
-    source.push({ type: "text_delta", contentIndex: 1, delta: "ready" });
+    source.push({
+      type: "text_delta",
+      contentIndex: 1,
+      delta: "ready",
+      ...(heldText ? { buffered: true as const } : {}),
+    });
+    if (backdated) {
+      clock.mockReturnValue(start + 90);
+      source.push(
+        { type: "toolcall_end", contentIndex: 0, partial, toolCall: { ...tool, async: true } },
+        { snapshotAt: start + 40 },
+      );
+    }
     clock.mockReturnValue(start + 100);
     const message = makeAssistantMessageFixture({
       stopReason: reason,
@@ -2482,40 +2548,45 @@ it.each(
       ...(dropped ? [] : [retained]),
       { type: "text", text: "ready" },
     ]);
-    const snapshot = mode === "snapshot earlier" || mode === "snapshot only retained";
-    const first = snapshot
-      ? undefined
-      : mode.endsWith("syntax shared")
-        ? 70
-        : terminalCase
-          ? mode.endsWith(" retained") ||
-            mode.endsWith(" partial shared") ||
-            mode.endsWith(" fragmented shared")
-            ? 60
-            : 80
-          : mode === "seed retained"
-            ? undefined
-            : [
-                  "async",
-                  "split retained",
-                  "formatted",
-                  "ended retained",
-                  "prefix retained",
-                  "signature retained",
-                  "early retained",
-                  "nested retained",
-                  "signature after end",
-                  "buffered object",
-                ].includes(mode)
+    const snapshot =
+      mode === "snapshot earlier" ||
+      mode === "snapshot only retained" ||
+      (backdated && mode.endsWith(" retained"));
+    const first =
+      snapshot || heldText
+        ? undefined
+        : mode.endsWith("syntax shared")
+          ? 70
+          : terminalCase
+            ? mode.endsWith(" retained") ||
+              mode.endsWith(" partial shared") ||
+              mode.endsWith(" fragmented shared")
               ? 60
-              : 80;
+              : 80
+            : mode === "seed retained"
+              ? undefined
+              : [
+                    "async",
+                    "split retained",
+                    "spaced complete",
+                    "formatted",
+                    "ended retained",
+                    "prefix retained",
+                    "signature retained",
+                    "early retained",
+                    "nested retained",
+                    "signature after end",
+                    "buffered object",
+                  ].includes(mode)
+                ? 60
+                : 80;
     expect(await exportedTiming()).toEqual({
       first,
       generation:
         first === undefined
           ? undefined
-          : (resultOnly && mode !== "late revised" ? 80 : 100) - first,
-      bound: snapshot ? 40 : mode === "seed retained" ? 60 : undefined,
+          : (resultOnly && mode !== "late revised" ? (backdated ? 90 : 80) : 100) - first,
+      bound: snapshot ? 40 : heldText ? 80 : mode === "seed retained" ? 60 : undefined,
     });
   },
 );
